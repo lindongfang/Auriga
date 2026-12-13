@@ -53,7 +53,10 @@ impl DirectoryLock {
         history: Vec<PathBuf>,
     ) -> Result<Self, PlatformError> {
         if history.iter().any(|p| {
-            p.as_os_str().is_empty()
+            !include_str!("../../history-scopes.txt")
+                .lines()
+                .any(|entry| p == Path::new(entry))
+                || p.as_os_str().is_empty()
                 || !p
                     .components()
                     .all(|c| matches!(c, std::path::Component::Normal(_)))

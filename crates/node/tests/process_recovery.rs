@@ -97,7 +97,9 @@ async fn separate_samples() {
     cb.attach(&b);
     assert!(matches!(
         launch(&a, true).await,
-        Err(DriverError::Launch(LaunchFault::SpawnFailed))
+        Err(DriverError::Launch(LaunchFault::SpawnFailed {
+            code: Some(_)
+        }))
     ));
     let (x, y) = tokio::join!(launch(&a, false), launch(&b, false));
     let (x, y) = (x.unwrap(), y.unwrap());
@@ -153,4 +155,141 @@ async fn immutable_close_receipt() {
         .unwrap();
     drop(host);
     let _ = std::fs::remove_dir_all(root);
+}
+mod support;
+use auriga_harness_protocol::{
+    AcpLaunchConfig, CodexAppServerLaunchConfig, SessionNewParams, ThreadStartParams, connect_acp,
+    connect_codex_app_server,
+};
+
+fn fixture(codex: bool) -> ManagedProcessSpec {
+    let (program, key) = if codex {
+        (
+            support::find_mock_codex_exe(),
+            "AURIGA_HOST_TEST_MOCK_CODEX",
+        )
+    } else {
+        (support::find_mock_acp_exe(), "AURIGA_HOST_TEST_MOCK_ACP")
+    };
+    let mut spec = ManagedProcessSpec::new(program);
+    spec.env_overrides.insert(key.into(), "1".into());
+    spec.env_overrides
+        .insert("AURI_TEST_HOLD_EOF".into(), "1".into());
+    spec
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn negotiated_shutdown_receipts() {
+    let tmp = support::TempTestDir::new("negotiated-close");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).unwrap();
+    let mut cfg = HeadlessHostConfig::for_paths(paths).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    let host = Arc::new(HeadlessHost::start(cfg).unwrap());
+    let scope = host.process_registry();
+    let cwd = tmp.sub("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let request = SessionNewParams {
+        cwd: cwd.display().to_string(),
+        mcp_servers: None,
+        extra: std::collections::BTreeMap::new(),
+    };
+    for codex_first in [true, false] {
+        let (acp, _events) = connect_acp(scope.clone(), AcpLaunchConfig::new(fixture(false)))
+            .await
+            .unwrap();
+        let (codex, _updates) = connect_codex_app_server(
+            scope.clone(),
+            CodexAppServerLaunchConfig::new(fixture(true)),
+        )
+        .await
+        .unwrap();
+        let close = |native| {
+            let a = &acp;
+            let c = &codex;
+            async move {
+                if native {
+                    c.shutdown().await
+                } else {
+                    a.shutdown().await
+                }
+            }
+        };
+        let before = scope.snapshot().pending.confirmed;
+        scope.inject_termination_failure(true);
+        tokio::select! {
+        biased;
+        _=close(codex_first)=>panic!("首等待者应在收尾中取消"),
+        ()=tokio::task::yield_now()=>{}
+        }
+        let (first, second) = tokio::join!(close(codex_first), close(codex_first));
+        assert!(matches!(first, Err(DriverError::ShutdownFailed { .. })));
+        assert_eq!(first, second);
+        until(|| scope.snapshot().pending.remaining == 1).await;
+        if codex_first {
+            acp.session_new(&request).await.unwrap();
+        } else {
+            codex
+                .thread_start(&ThreadStartParams {
+                    cwd: Some(request.cwd.clone()),
+                    model: None,
+                    approval_policy: None,
+                    sandbox: None,
+                    extra: std::collections::BTreeMap::new(),
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(close(codex_first).await, first);
+        scope.inject_termination_failure(false);
+        until(|| scope.snapshot().pending.confirmed > before).await;
+        assert_eq!(close(codex_first).await, first);
+        let (a, b) = tokio::join!(close(!codex_first), close(!codex_first));
+        a.unwrap();
+        b.unwrap();
+        assert!(scope.snapshot().drained());
+    }
+    host.shutdown_with_timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_first_group_cannot_starve_next() {
+    let tmp = support::TempTestDir::new("retry-order");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).unwrap();
+    let mut cfg = HeadlessHostConfig::for_paths(paths).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    let host = Arc::new(HeadlessHost::start(cfg).unwrap());
+    let scope = host.process_registry();
+    let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+    spec.args.push("--list".into());
+    let a = scope.spawn(&spec).unwrap();
+    let b = scope.spawn(&spec).unwrap();
+    scope.inject_slow_group(a.pid());
+    scope.inject_termination_failure(true);
+    drop(a);
+    drop(b);
+    until(|| scope.snapshot().pending.active == 1).await;
+    assert_eq!(scope.snapshot().pending.remaining, 2);
+    scope.inject_termination_failure(false);
+    until(|| scope.snapshot().pending.confirmed == 1).await;
+    assert_eq!(scope.snapshot().pending.remaining, 1);
+    scope.inject_slow_group(0);
+    host.shutdown_with_timeout(Duration::from_secs(8))
+        .await
+        .unwrap();
+    assert_eq!(scope.snapshot().pending.confirmed, 2);
+}
+#[tokio::test]
+async fn partial_start_is_not_created() {
+    let scope = ManagedProcessRegistry::new();
+    let counts = Counts::default();
+    counts.attach(&scope);
+    scope.inject_partial_start(true);
+    assert!(matches!(
+        launch(&scope, false).await,
+        Err(DriverError::Launch(LaunchFault::SpawnFailed {
+            code: Some(5)
+        }))
+    ));
+    until(|| scope.snapshot().drained()).await;
+    assert_eq!(counts.read(), [1, 0, 0]);
 }

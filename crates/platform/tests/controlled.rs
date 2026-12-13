@@ -156,11 +156,28 @@ fn same_lock_does_not_authorize_other_purposes() {
     let lock =
         auriga_platform::lock::DirectoryLock::try_acquire(&base.join("host.lock"), None).unwrap();
     let root = Directory::root(&base).unwrap();
-    let allowed = std::path::PathBuf::from("area/selected");
+    let allowed = std::path::PathBuf::from(
+        include_str!("../../history-scopes.txt")
+            .lines()
+            .next()
+            .unwrap(),
+    );
     std::fs::create_dir_all(base.join(&allowed)).unwrap();
-    let selected = root.existing("area").unwrap().existing("selected").unwrap();
+    let selected = root
+        .existing("runtime")
+        .unwrap()
+        .existing(allowed.file_name().unwrap().to_str().unwrap())
+        .unwrap();
     assert!(matches!(selected.history(&lock),Err(f) if f.kind==Kind::Range));
     drop(lock);
+    assert!(
+        auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &base.join("host.lock"),
+            None,
+            vec!["blobs/aa".into()]
+        )
+        .is_err()
+    );
     let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
         &base.join("host.lock"),
         None,

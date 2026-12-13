@@ -262,12 +262,46 @@ pub(super) fn build_checked(
         temp_dir.remove_staged_files(&staged_local_images);
         return Err(err);
     }
-    if stop.is_cancelled() || temp_dir.verify_delivery(&staged_local_images).is_err() {
-        temp_dir.remove_staged_files(&staged_local_images);
-        return Err(DriverError::InternalUnavailable);
-    }
+    verify_images(temp_dir, &staged_local_images, stop.is_cancelled())?;
     Ok(CodexTurnInputs {
         inputs,
         staged_local_images,
     })
+}
+fn verify_images(
+    temp_dir: &StagedAttachmentManager,
+    paths: &[std::path::PathBuf],
+    cancelled: bool,
+) -> Result<(), DriverError> {
+    let delivery = if cancelled {
+        Err(DriverError::InternalUnavailable)
+    } else {
+        temp_dir.verify_delivery(paths)
+    };
+    if delivery.is_err() {
+        temp_dir.remove_staged_files(paths);
+    }
+    delivery
+}
+#[test]
+fn changed_delivery_identity_reaches_consumer() {
+    let base = &std::env::temp_dir().join(format!(
+        "auri-verify-{}",
+        auriga_platform::random::generate_host_boot_id().unwrap()
+    ));
+    std::fs::create_dir(base).unwrap();
+    let mgr = StagedAttachmentManager::for_data_dir(base, "codex");
+    let src = base.join("original");
+    std::fs::write(&src, b"safe").unwrap();
+    let path = mgr
+        .stage_file(&mut std::fs::File::open(src).unwrap(), "image", "png")
+        .unwrap();
+    std::fs::rename(&path, path.with_extension("old")).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    assert!(
+        matches!(verify_images(&mgr,std::slice::from_ref(&path),false),Err(DriverError::Staging(f)) if f.kind==crate::api::Kind::Identity)
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+    drop(mgr);
+    std::fs::remove_dir_all(base).unwrap();
 }

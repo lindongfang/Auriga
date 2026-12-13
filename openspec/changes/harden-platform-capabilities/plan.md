@@ -91,6 +91,12 @@ mode: required
 | TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | 02bfbed9 | closed | 原 tester 核实原生诊断与进程回收成功，两位 R2 审查人增量通过 |
 | DQA-R2-01 | R2 Spec/QA | blocker | 2de69114 | 恢复帧原生标识仅判非空 | 326bfba4 | closed | 逐帧核对原始标识，原审查者增量核销，三项实机通过 |
 | TEST-DAEM-007B | 开发实机 | major | 02bfbed9 | 助手完整快照被当作增量重复追加 | 6d31fb9b | closed | 两位审查者复核及独立 tester 3 项复测通过，临时模型下 DAEM-007 和 ACP-038 实机通过 |
+| TEST-R01-COUNT | tester、双视角 | major | b6d72130 | 分路漏计与慢组饥饿，关联 R01-TS1、DQA-R2-03 | pending | open | 逐件出队与慢组实测 |
+| R02-TS1 | 双视角 | blocker | b6d72130 | 任意路径扩大历史授权，关联 DQA-R2-02 | pending | open | 编译期清单与普通锁反例 |
+| R03-TS1 | Tech/Sec | major | b6d72130 | 最终交付及创建系统码丢失 | pending | open | 透传及替换回归 |
+| R04-TS1 | 双视角 | major | b6d72130 | 升级缺少消费者直接证据，关联 DQA-R2-05 | pending | open | 旧根零启动及新根实际建会话 |
+| DQA-R2-06 | Spec/QA | major | b6d72130 | 部分创建计入成功 | pending | open | 部分失败不计入 |
+| R07-TS1 | 双视角 | major | b6d72130 | 关闭未穿过真实协议，关联 DQA-R2-04 | pending | open | 两轨握手及同伴交互 |
 | R01 | 用户复审 | blocker | 7140e56a | 生产宿主缺少两路回收恢复 | pending | open | 真实宿主停机及运行中恢复 |
 | R02 | 用户复审 | major | 7140e56a | 平台保留驱动目录业务规则 | pending | open | 保留 TEST-110 强度 |
 | R03 | 用户复审 | major | 7140e56a | 消费者丢失结构化失败 | pending | open | 内部类型及公开脱敏 |

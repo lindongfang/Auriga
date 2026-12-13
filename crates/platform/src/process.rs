@@ -21,7 +21,7 @@ pub enum LaunchFault {
     ScopeClosed,
     RecoveryPending,
     SupervisorUnavailable,
-    SpawnFailed,
+    SpawnFailed { code: Option<i32> },
     Directory(OperationFailure),
 }
 
@@ -40,7 +40,10 @@ impl From<crate::PlatformError> for LaunchFault {
     fn from(e: crate::PlatformError) -> Self {
         match e {
             crate::PlatformError::Controlled(f) => Self::Directory(f.into()),
-            _ => Self::SpawnFailed,
+            crate::PlatformError::Io { source, .. } => Self::SpawnFailed {
+                code: source.raw_os_error(),
+            },
+            _ => Self::SpawnFailed { code: None },
         }
     }
 }
@@ -241,6 +244,10 @@ pub struct ManagedProcessRegistry {
     #[cfg(feature = "test-support")]
     fault: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
+    slow: AtomicU64,
+    #[cfg(feature = "test-support")]
+    partial: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
     observation: std::sync::OnceLock<(
         Arc<dyn std::any::Any + Send + Sync>,
         Arc<std::sync::atomic::AtomicUsize>,
@@ -394,28 +401,32 @@ impl ManagedProcessRegistry {
     /// 仅由登记范围的责任方显式重试，未确认记录不重新发信号。
     pub fn retry_pending(&self, limit: usize, timeout: Duration) {
         let start = std::time::Instant::now();
-        let records = {
-            let mut pending = self
-                .pending
+        let queue = || {
+            self.pending
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut records = Vec::new();
-            while records.len() < limit {
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let initial = queue()
+            .iter()
+            .filter(|g| g.state == ReapState::Failed)
+            .take(limit)
+            .count();
+        for _ in 0..initial.min(limit) {
+            let (mut group, left) = {
+                let mut pending = queue();
                 let Some(i) = pending.iter().position(|g| g.state == ReapState::Failed) else {
                     break;
                 };
-                records.push(pending.remove(i));
-            }
-            self.resources.fetch_add(records.len(), Ordering::SeqCst);
-            records
-        };
-        for mut group in records {
-            let left = timeout.saturating_sub(start.elapsed());
-            if !left.is_zero() {
+                let left = timeout.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                self.resources.fetch_add(1, Ordering::SeqCst);
                 self.begin_retry(0);
-                let _ = group.terminate_and_wait(left);
-                self.end_retry(0, group.state);
-            }
+                (pending.remove(i), left)
+            };
+            let _ = group.terminate_bounded(left, true);
+            self.end_retry(0, group.state);
             drop(group);
             self.resources.fetch_sub(1, Ordering::SeqCst);
         }
@@ -476,6 +487,14 @@ impl ManagedProcessRegistry {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn inject_slow_group(&self, pid: u32) {
+        self.slow.store(u64::from(pid), Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    pub fn inject_partial_start(&self, on: bool) {
+        self.partial.store(on, Ordering::SeqCst);
+    }
     #[cfg(feature = "test-support")]
     pub fn inject_termination_failure(&self, on: bool) {
         self.fault.store(on, Ordering::SeqCst);
@@ -683,6 +702,9 @@ impl ManagedProcessGroup {
     ///
     /// 在超时上限内进程树仍未清空时返回 [`PlatformError::ProcessTerminationTimeout`]。
     pub fn terminate_and_wait(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+        self.terminate_bounded(timeout, false)
+    }
+    fn terminate_bounded(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
         if self.state == ReapState::Unconfirmed {
             return Err(PlatformError::ProcessTerminationTimeout {
                 reason: "无法确认组身份".into(),
@@ -693,7 +715,7 @@ impl ManagedProcessGroup {
             return Ok(());
         }
         self.state = ReapState::Terminating;
-        let res = self.terminate_inner(timeout);
+        let res = self.terminate_inner(timeout, retry);
         if res.is_ok() {
             self.join_pumps();
         }
@@ -723,7 +745,18 @@ impl ManagedProcessGroup {
         }
         Ok(())
     }
-    fn terminate_inner(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+    fn terminate_inner(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
+        #[cfg(all(windows, not(feature = "test-support")))]
+        let _ = retry;
+        #[cfg(feature = "test-support")]
+        if self.registry.slow.load(Ordering::SeqCst) == u64::from(self.pid) {
+            if retry {
+                std::thread::sleep(timeout);
+            }
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: String::new(),
+            });
+        }
         #[cfg(any(test, feature = "test-support"))]
         self.test_termination()?;
         #[cfg(windows)]
@@ -801,16 +834,27 @@ impl ManagedProcessGroup {
         }
 
         #[cfg(unix)]
+        self.terminate_unix(timeout, retry)
+    }
+    #[cfg(unix)]
+    fn terminate_unix(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
         {
             if self.child.is_none() {
                 return Err(PlatformError::ProcessTerminationTimeout {
                     reason: "无组长凭据".into(),
                 });
             }
-            for (signal, budget) in [
-                (libc::SIGTERM, timeout),
-                (libc::SIGKILL, Duration::from_secs(2)),
-            ] {
+            let started = Instant::now();
+            for signal in [libc::SIGTERM, libc::SIGKILL] {
+                let budget = match (retry, signal) {
+                    (true, libc::SIGTERM) => timeout / 2,
+                    (true, _) => timeout.saturating_sub(started.elapsed()),
+                    (false, libc::SIGTERM) => timeout,
+                    (false, _) => Duration::from_secs(2),
+                };
+                if retry && budget.is_zero() {
+                    break;
+                }
                 // 发送信号前确认仍有未收割的直接子进程。
                 self.try_wait()?;
                 // SAFETY: 持有未收割组长，pgid 来自该子进程。

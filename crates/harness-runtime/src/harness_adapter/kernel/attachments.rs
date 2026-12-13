@@ -973,7 +973,7 @@ mod tests {
             std::fs::write(&source, b"source").expect("source");
             let mut input = std::fs::File::open(source).expect("read source");
             let cleanup = StagedAttachmentCleanup::new(
-                StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+                StagedAttachmentManager::for_data_dir(temp.path(), "codex"),
                 DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
             );
             let staged = cleanup
@@ -1007,13 +1007,10 @@ mod tests {
                 let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
                     &temp.path().join("host.lock"),
                     None,
-                    vec![staged_attachments_dir_for_harness(
-                        Path::new(""),
-                        "mock-driver",
-                    )],
+                    vec![staged_attachments_dir_for_harness(Path::new(""), "codex")],
                 )
                 .unwrap();
-                sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
+                sweep_orphan_staged_attachments_for_harness(&lock, "codex");
                 assert!(!staged.exists(), "startup sweep recovers the released file");
             }
         }
@@ -1031,8 +1028,7 @@ mod tests {
         let authentic_blob = blobs_a.join("00aa000000000001");
         std::fs::write(&authentic_blob, b"authentic-payload").expect("write blob");
 
-        let orphan_dir =
-            staged_attachments_dir_for_harness(&root_a, "mock-driver").join("s-321-1-456");
+        let orphan_dir = staged_attachments_dir_for_harness(&root_a, "codex").join("s-321-1-456");
         std::fs::create_dir_all(&orphan_dir).expect("mkdir orphan");
         let orphan_file = orphan_dir.join("1-dead.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -1044,33 +1040,29 @@ mod tests {
         std::fs::create_dir_all(&outside_dir).expect("outside_dir");
         let outside_file = outside_dir.join("keep.txt");
         std::fs::write(&outside_file, b"keep-intact").expect("write outside");
-        let decoy = staged_attachments_dir_for_harness(&root_a, "mock-driver").join("decoy-link");
+        let decoy = staged_attachments_dir_for_harness(&root_a, "codex").join("decoy-link");
         #[cfg(unix)]
         let symlink_created = std::os::unix::fs::symlink(&outside_dir, &decoy).is_ok();
         #[cfg(windows)]
         let symlink_created = std::os::windows::fs::symlink_dir(&outside_dir, &decoy).is_ok();
 
-        let live_b = staged_attachments_dir_for_harness(&root_b, "mock-driver")
+        let live_b = staged_attachments_dir_for_harness(&root_b, "codex")
             .join("s-live-1")
             .join("1-live.png");
         std::fs::create_dir_all(live_b.parent().expect("parent")).expect("mkdir live_b");
         std::fs::write(&live_b, b"live-b").expect("write live_b");
 
-        let unknown =
-            staged_attachments_dir_for_harness(&root_a, "mock-driver").join("s-unrelated");
+        let unknown = staged_attachments_dir_for_harness(&root_a, "codex").join("s-unrelated");
         std::fs::create_dir_all(&unknown).unwrap();
         let unrelated = unknown.join("1-dead.png");
         std::fs::write(&unrelated, b"keep").unwrap();
         let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
             &root_a.join("host.lock"),
             None,
-            vec![staged_attachments_dir_for_harness(
-                Path::new(""),
-                "mock-driver",
-            )],
+            vec![staged_attachments_dir_for_harness(Path::new(""), "codex")],
         )
         .unwrap();
-        sweep_orphan_staged_attachments_for_harness(&lock, "mock-driver");
+        sweep_orphan_staged_attachments_for_harness(&lock, "codex");
         drop(lock);
         assert!(unrelated.exists());
         assert!(!orphan_file.exists());

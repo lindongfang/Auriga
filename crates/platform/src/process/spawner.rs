@@ -220,10 +220,22 @@ impl Pool {
                     reason: "受管创建异常".into(),
                 })
             });
+            #[cfg(feature = "test-support")]
+            let outcome = outcome.map(|mut process| {
+                if scope.partial.load(Ordering::SeqCst) {
+                    process.startup_error = Some(PlatformError::io(
+                        "test",
+                        std::io::Error::from_raw_os_error(5),
+                    ));
+                }
+                process
+            });
             let mut s = self.lock();
             s.starts -= 1;
             #[cfg(feature = "test-support")]
-            if outcome.is_ok()
+            if outcome
+                .as_ref()
+                .is_ok_and(|process| process.startup_error.is_none())
                 && let Some((_, counter)) = scope.observation.get()
             {
                 counter.fetch_add(1, Ordering::Release);

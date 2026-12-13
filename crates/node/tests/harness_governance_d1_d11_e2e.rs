@@ -2371,15 +2371,20 @@ async fn upgrade_legacy_sample() {
             ),
         ]))));
         let host = HeadlessHost::start(cfg).unwrap();
-        let adapter = host.harness_adapter();
-        let acp = adapter.probe_single_acp_handshake_for_doctor("agy").await;
-        adapter.snapshot_runtime_configs().await.unwrap();
+        verify_upgrade_drivers(&host, &root, old).await;
+        if old {
+            assert_eq!(
+                fs::read_dir(data.join("runtime/staged-attachments/codex"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
         let src = root.join("source");
         assert_eq!(fs::read(&src).unwrap(), vec![42u8; 1024 * 1024]);
         let mgr = StagedAttachmentManager::for_data_dir(&data, "codex");
         let staged = mgr.stage_file(&mut fs::File::open(src).unwrap(), "legacy", "png");
         if old {
-            assert!(acp.is_err());
             assert!(
                 matches!(staged,Err(auriga_harness_api::DriverError::Staging(f)) if f.kind==auriga_harness_api::Kind::Permission)
             );
@@ -2390,7 +2395,6 @@ async fn upgrade_legacy_sample() {
             }
             assert!(data.join("runtime/codex-attachments/unknown").exists());
         } else {
-            acp.unwrap();
             assert_eq!(fs::read(staged.unwrap()).unwrap(), vec![42u8; 1024 * 1024]);
         }
         drop(mgr);
@@ -2406,5 +2410,31 @@ async fn upgrade_legacy_sample() {
         ] {
             assert!(data.join("runtime").join(name).exists(), "{name}");
         }
+    }
+}
+#[cfg(windows)]
+async fn verify_upgrade_drivers(host: &HeadlessHost, root: &Path, old: bool) {
+    use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let adapter = host.harness_adapter();
+    let counter = Arc::new(AtomicUsize::new(0));
+    assert!(
+        host.process_registry()
+            .observe_creations(Arc::new(()), counter.clone())
+    );
+    let acp = adapter.probe_single_acp_handshake_for_doctor("agy").await;
+    assert_eq!(acp.is_err(), old);
+    assert_eq!(counter.load(Ordering::Acquire), usize::from(!old));
+    let session = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".into(),
+            workspace_path: root.display().to_string(),
+            root_session_id: None,
+        })
+        .await;
+    assert_eq!(session.is_err(), old);
+    assert_eq!(counter.load(Ordering::Acquire), if old { 0 } else { 2 });
+    if let Ok(s) = session {
+        s.handle.shutdown().await.unwrap();
     }
 }

@@ -96,6 +96,18 @@ pub fn startup_scopes() -> Result<Vec<PathBuf>, RegistrationError> {
     Ok(scopes)
 }
 
+#[test]
+fn registered_history_scopes_match_manifest() {
+    let mut actual = startup_scopes().unwrap();
+    let mut expected: Vec<_> = include_str!("../../../../history-scopes.txt")
+        .lines()
+        .map(PathBuf::from)
+        .collect();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
 struct StaticDescriptorRef(&'static dyn HarnessDescriptor);
 
 impl HarnessDescriptor for StaticDescriptorRef {

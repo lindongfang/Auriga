@@ -60,7 +60,7 @@ pub fn launch(f: p::LaunchFault) -> api::DriverError {
         P::ScopeClosed => A::ScopeClosed,
         P::RecoveryPending => A::RecoveryPending,
         P::SupervisorUnavailable => A::SupervisorUnavailable,
-        P::SpawnFailed => A::SpawnFailed,
+        P::SpawnFailed { code } => A::SpawnFailed { code },
         P::Directory(d) => A::Directory(convert(d)),
     })
 }
@@ -103,7 +103,10 @@ mod tests {
             (P::ScopeClosed, A::ScopeClosed),
             (P::RecoveryPending, A::RecoveryPending),
             (P::SupervisorUnavailable, A::SupervisorUnavailable),
-            (P::SpawnFailed, A::SpawnFailed),
+            (
+                P::SpawnFailed { code: Some(2) },
+                A::SpawnFailed { code: Some(2) },
+            ),
         ] {
             assert_eq!(launch(cause), api::DriverError::Launch(expected));
         }

@@ -49,7 +49,7 @@ pub enum LaunchFault {
     ScopeClosed,
     RecoveryPending,
     SupervisorUnavailable,
-    SpawnFailed,
+    SpawnFailed { code: Option<i32> },
     Directory(OperationFailure),
 }
 
