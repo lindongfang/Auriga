@@ -1,6 +1,6 @@
 // 对 Vue 候选单独采样。计时止于 desktop_bootstrap_state，不代表历史已渲染。
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -8,13 +8,24 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const release = process.argv[2] === "--release";
-assert.ok(process.argv.length === 2 || (release && process.argv.length === 3));
-const dist = "clients/apps/desktop-workbench/dist/vue-candidate";
+const flags = process.argv.slice(2);
+const release = flags.includes("--release");
+const standalone = flags.includes("--vue-only");
+assert.equal(flags.length, Number(release) + Number(standalone));
+const app = "clients/apps/desktop-workbench";
+const dist = app + (standalone ? "/dist/web" : "/dist/vue-candidate");
+const env = { ...process.env };
+if (standalone) {
+  assert.ok(!existsSync(join(root, app, "src")) && !existsSync(join(root, app, "vue/dev")));
+  assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /id="workbench"/);
+  delete env.TAURI_CONFIG;
+} else {
+  env.TAURI_CONFIG = JSON.stringify({ build: { frontendDist: "../../" + dist } });
+}
 assert.match(readFileSync(join(root, dist, "index.html"), "utf8"), /<script[^>]*type="module"/);
 const build = spawnSync("cargo", ["build", "--locked", "-p", "auriga-host", "--features", "desktop-shell",
   "--bin", "auri", "--bin", "auri-desktop", "--message-format=json-render-diagnostics", ...(release ? ["--release"] : [])], {
-  cwd: root, env: { ...process.env, TAURI_CONFIG: JSON.stringify({ build: { frontendDist: "../../" + dist } }) },
+  cwd: root, env,
   stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024,
 });
 assert.equal(build.status, 0, "candidate desktop build failed");

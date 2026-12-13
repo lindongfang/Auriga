@@ -1,4 +1,5 @@
 # 从当前提交导出最小 Vue 源码树，验证清退可行性，不改变工作区生产入口。
+param([switch]$NativeRelease)
 $ErrorActionPreference='Stop'
 Set-Location (Join-Path $PSScriptRoot '../../..')
 $revision=git rev-parse HEAD
@@ -9,6 +10,7 @@ Write-Output $work
 git archive --format=tar -o "$work/input.tar" $revision -- assets/brand `
   clients/vitest.config.ts 'clients/tests/unit/vue-*.test.ts' 'clients/tests/e2e/vue-*.spec.ts' 'clients/tests/support/*.ts' `
   ':(exclude)clients/tests/e2e/vue-preview.spec.ts' ':(exclude)clients/tests/e2e/vue-workbench.spec.ts' `
+  ':(exclude)clients/tests/e2e/vue-component.spec.ts' `
   clients/packages/contract-client clients/package.json clients/package-lock.json clients/tsconfig.base.json `
   clients/apps/desktop-workbench/package.json clients/apps/desktop-workbench/code clients/apps/desktop-workbench/markdown clients/apps/desktop-workbench/vue `
   clients/apps/desktop-workbench/vite.candidate.config.ts clients/apps/desktop-workbench/candidate/index.html clients/apps/desktop-workbench/tsconfig.vue.json ':(exclude)clients/apps/desktop-workbench/vue/dev'
@@ -60,4 +62,13 @@ export default defineConfig({
 '@ | Set-Content playwright.config.ts
 node node_modules/@playwright/test/cli.js test
 if($LASTEXITCODE){throw 'isolated desktop tests failed'}
+if ($NativeRelease) {
+  Set-Location (Join-Path $PSScriptRoot '../../..')
+  git archive --format=tar -o "$work/native.tar" $revision -- Cargo.toml Cargo.lock crates patches rust-toolchain.toml testing/suites/desktop-workbench/vue-startup.mjs
+  if ($LASTEXITCODE) { throw 'native export failed' }
+  tar -xf "$work/native.tar" -C $work
+  if ($LASTEXITCODE) { throw 'native extraction failed' }
+  node "$work/testing/suites/desktop-workbench/vue-startup.mjs" --vue-only --release
+  if ($LASTEXITCODE) { throw 'standalone desktop startup failed' }
+}
 Write-Output 'PASS standalone'

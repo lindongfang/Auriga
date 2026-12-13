@@ -323,7 +323,9 @@ Windows 可改用 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-so
 
 ## 旧前端清退与版本回退
 
-清退前可在仓库根目录运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-only.ps1`。需要本机 npm 离线缓存、已安装的双内核浏览器和空闲端口 4175。脚本从 HEAD 向 `testing/runs/` 导出 Vue、协议包、共享解析器及 Vue 回归，排除旧源码和两个开发预览用例。在隔离目录将候选配置改作唯一入口，重新生成锁文件，干净安装后构建到 `dist/web`，检查旧框架依赖和产物标记，再执行单测与双内核测试。保留导出目录供复核。该演练不验证桌面安装包，也不替代正式删除后的整仓检查。
+清退前可在仓库根目录运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-only.ps1`。需要本机 npm 离线缓存、已安装的双内核浏览器和空闲端口 4175。脚本从 HEAD 向 `testing/runs/` 导出 Vue、协议包、共享解析器及 Vue 回归，排除旧源码和开发预览用例（vue-preview、vue-workbench 和仅挂载预览 SessionPicker 的 vue-component）。在隔离目录将候选配置改作唯一入口，重新生成锁文件，干净安装后构建到 `dist/web`，检查旧框架依赖和产物标记，再执行单测与双内核测试。保留导出目录供复核。该演练不验证桌面安装包，也不替代正式删除后的整仓检查。
+
+附加 `-NativeRelease` 时还会导出相同提交的 Rust 工作区，直接使用 Tauri 配置的 `dist/web`，不覆写资源目录。需要可构建桌面外壳的本机环境。可将 `CARGO_TARGET_DIR` 设为隔离测试构建缓存的绝对路径。启动脚本检查旧源码和开发预览目录不存在，测量 5 次冷启动与 5 次热附着。计时只覆盖启动状态与退出，不能据此推断会话内容已渲染。
 
 1. 从受测版本干净安装依赖并构建。核对工作区清单、锁文件及实际依赖树，追踪 `solid-js`、`@kobalte/core`、`vite-plugin-solid`、`eslint-plugin-solid` 的残留来源。检查旧 JSX 配置、样式、入口参数、预览脚本和兼容分支。区分历史记录与仍生效的工程引用。
 2. 检查生产模块图及完整产物，包括懒加载分块、静态资源和实际安装包。启动正式根入口并尝试旧预览参数，确认只能进入正式 Vue 应用或受控拒绝，不能装配旧 UI 或模拟宿主。
