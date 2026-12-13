@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 476ab45a 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 载荷与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 载荷与归属 | 同提交独立验收且高危闭环 | passed | c20ce2e9b95627140d9e51bef70712b8cfdcd6ed，R1 销单，R2 通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,6 +54,7 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VFIL-R2-01 | reviewer | minor | b06f699b | src/old 合法路径误判 | c20ce2e9 | closed | R2 实测两类路径 |
 | VFIL-R1-01 | reviewer | major | 3bf269b1 | 引用拒绝缺少动作测试 | b06f699b | closed | R1 复核非法行号、切换、归档与撤权 |
 | VFIL-R1-02 | reviewer | major | 3bf269b1 | 焦点移走跳过搜索与选区 | b06f699b | closed | R1 复核跨焦点返回顺序 |
 | VFIL-R1-03 | reviewer | minor | 3bf269b1 | 首字符 @ 丢失 | b06f699b | closed | R1 复核同名回跳 |
@@ -62,3 +63,8 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VFIL-001 | tester | c20ce2e9b95627140d9e51bef70712b8cfdcd6ed | passed | 双源与归属 |
+| VFIL-002 | tester | c20ce2e9b95627140d9e51bef70712b8cfdcd6ed | passed | 快照和差异 |
+| VFIL-003 | tester | c20ce2e9b95627140d9e51bef70712b8cfdcd6ed | passed | 行号选择、归档、撤权和返回 |
+
+独立验收 3bf269b1 全量 18 项边界、364 项单测、2 项构建、232 项双内核，另有 1 项单测和 4 项浏览器补测。b06f699b 增量 PV1、静态、365 项单测、候选构建及 72 项双内核通过。c20ce2e9 23 项单测、双入口构建和 20 项双内核通过，3184acc0 修正文档状态后 PV1 重测通过。日志位于 `testing/runs/review-vue-files/`。不覆盖真实远端、原生剪贴板及真实模型。
