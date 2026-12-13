@@ -59,6 +59,7 @@ mode: required
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | VCON-R1-01 | reviewer | minor | 24f16ecc | 缺少同代次旧枚举前已收到摘要及同桥重挂断言 | — | open | 已补回归，待复核 |
 | VCON-R1-02 | reviewer | major | 24f16ecc | 同步或异步解绑失败导致未处理错误 | — | open | 两项负例先失败，见 testing/runs/connect-vue-workbench/red.log |
+| VCON-R2-01 | reviewer | blocker | cf53e087 | 解绑内断言可能被捕获且集合去重 | — | open | 改为外部逐项比较全部调用并补重复记录反例 |
 
 ## Verification Results
 

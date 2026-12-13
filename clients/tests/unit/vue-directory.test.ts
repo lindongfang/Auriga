@@ -10,7 +10,7 @@ const rows = (title: string) => title ? [{ sessionId: "same", title }, { session
 
 function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = false) {
   const handlers = new Map<string, (data: unknown) => void>();
-  const stops = new Set<string>();
+  const stops: string[] = [];
   const sent: { id: string; frame: ClientFrame }[] = [];
   const calls: string[] = [];
   const gate = Promise.withResolvers<void>();
@@ -24,8 +24,7 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
       handlers.set(name.slice(9), receive as (data: unknown) => void);
       await step(name.slice(9));
       return () => {
-        expect(stops.has(name)).toBe(false);
-        stops.add(name);
+        stops.push(name);
         if (rejectCleanup) {
           if (name.endsWith("server-frame")) throw new Error("private-marker");
           return Promise.reject(new Error("private-marker"));
@@ -71,7 +70,11 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
       if (frame.type === "subscribe") expect(frame.target).toEqual({ kind: "watch", topic: "sessions_summary" });
     }
   }
-  return { ...app, bridge, dispose, fire, state, node, reply, frames, calls, stops, sent, go: () => gate.resolve() };
+  function checkStops() {
+    const expected = events.filter(name => name !== fail).map(name => "auriga://" + name);
+    expect([...stops].sort()).toEqual(expected.sort());
+  }
+  return { ...app, bridge, dispose, fire, state, node, reply, frames, calls, stops, checkStops, sent, go: () => gate.resolve() };
 }
 
 const events = ["server-frame", "host-disconnected", "remote-server-frame", "remote-node-state"];
@@ -216,7 +219,7 @@ it.each([...events, "boot", "list", "watch", ""])("VCON-006 释放 %s", async de
   f.state(remote("X"));
   f.fire("host-disconnected");
   await tick();
-  expect(f.stops.size).toBe(4);
+  f.checkStops();
   expect(f.nodes.value).toBe(nodes);
   expect(f.sent).toHaveLength(count);
   for (const id of ["local", "A", "B"]) {
@@ -229,7 +232,8 @@ it("VCON-006 注册失败清理迟到句柄", async () => {
   const f = fixture("remote-node-state", "local_owner", "host-disconnected");
   await tick();
   f.go();
-  await vi.waitFor(() => expect(f.stops.size).toBe(3));
+  await vi.waitFor(() => expect(f.stops.length).toBeGreaterThanOrEqual(3));
+  f.checkStops();
   expect(f.error.value).toBe("host");
   expect(f.sent).toEqual([]);
 });
@@ -240,15 +244,15 @@ it.each([false, true])("VCON-006 同步和异步解绑失败不影响其他句�
   f.dispose();
   f.go();
   await tick();
-  expect(f.stops.size).toBe(late ? 3 : 4);
+  f.checkStops();
 });
 
 it("VCON-006 同桥重挂后只有新订阅生效", async () => {
   const f = fixture();
   await tick();
   f.dispose();
-  expect(f.stops.size).toBe(4);
-  f.stops.clear();
+  f.checkStops();
+  f.stops.length = 0;
   const next = startDirectory(f.bridge);
   await tick();
   f.reply("local", "old", true);
@@ -257,7 +261,16 @@ it("VCON-006 同桥重挂后只有新订阅生效", async () => {
   expect(next.nodes.value[0]?.sessions[0]?.title).toBe("new");
   expect(f.node()?.sessions).toEqual([]);
   next.dispose();
-  expect(f.stops.size).toBe(4);
+  f.checkStops();
   expect(f.frames("local").map(x => x.type)).toEqual(["subscribe", "command", "unsubscribe",
     "subscribe", "command", "unsubscribe"]);
+});
+
+it("VCON-006 重复解绑必须被外部断言识别", async () => {
+  const f = fixture();
+  await tick();
+  f.dispose();
+  f.checkStops();
+  f.stops.push("auriga://server-frame");
+  expect(() => f.checkStops()).toThrow();
 });
