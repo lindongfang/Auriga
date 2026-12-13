@@ -36,6 +36,7 @@ export interface DirectoryNode {
     readonly pendingApprovals?: number;
     readonly images?: boolean;
     readonly supportsFork?: boolean;
+    readonly supportsRevert?: boolean;
     readonly isWorktree?: boolean;
     readonly worktreePath?: string | null | undefined;
     readonly worktreeCleaned?: boolean;

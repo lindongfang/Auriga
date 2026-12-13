@@ -2,10 +2,11 @@ import { shallowReactive } from "vue";
 import type { SessionRow } from "../shared/directory";
 
 export interface Attachment { blobId: string; name: string; image: boolean }
-export interface SavedDraft { text: string; references: string[]; uncertain: boolean; notice: string }
+export interface SavedDraft { revisionText?: string; text: string; references: string[]; uncertain: boolean; notice: string }
 
 export function draft(row: SessionRow, saved?: SavedDraft) {
   return shallowReactive({
+    revisionText: saved?.revisionText ?? "", reverting: false,
     row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
     attachments: [] as Attachment[], uploading: 0, pending: false, disposed: false,
     paths: null as string[] | null, truncated: false, loading: false,

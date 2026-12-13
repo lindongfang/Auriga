@@ -3,11 +3,13 @@ import { computed, nextTick, ref } from "vue";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
-import type { Timeline, Message } from "../../models";
+import type { Timeline } from "../../models";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
+import MessageActions from "./MessageActions.vue";
+import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; forkable?: boolean; position?: number; usage?: Message["turnUsage"] | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const emit = defineEmits<{ fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
 const source = ref<HTMLElement>();
@@ -72,22 +74,22 @@ const kinds: Record<string, string> = {
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
-    <button v-if="forkable && item.kind === 'assistant_message' && item.isComplete" class="fork"
-            @click="emit('fork', $event.currentTarget)">派生当前会话</button>
-    <small v-if="usage || item.turnUsage">本轮 {{ (usage ?? item.turnUsage)?.last?.totalTokens ?? "—" }} · 累计 {{ (usage ?? item.turnUsage)?.total?.totalTokens ?? "—" }} tokens</small>
+    <MessageActions v-if="item.kind === 'user_prompt' || (item.kind === 'assistant_message' && item.isComplete)"
+                    :item="item" :turn="turn" :revision-block="revisionBlock" :model="model"
+                    :forkable="forkable" @fork="emit('fork', $event)" />
   </article>
 </template>
 
 <style scoped>
-.fork { color: var(--accent); padding: 6px; font-size: 13px; }
-@media (hover: hover) {
-  article:not(:hover):not(:focus-within) .fork { opacity: 0; }
+@media (hover: hover) and (pointer: fine) {
+  article:not(:hover):not(:focus-within) .actions:not(.shown) { opacity: 0; }
 }
 .inspect { position: sticky; top: 0; background: var(--bg-elevated); border: 1px solid var(--divider);
   padding: 8px 12px; border-radius: 8px; color: var(--accent); }
 article { margin: 16px auto 26px; max-width: var(--reading-width); overflow-wrap: anywhere; }
 small { display: block; font-weight: 600; margin-bottom: 6px; }
-.body { white-space: pre-wrap; line-height: 1.75; }
+.body, .prose { font-size: 14px; line-height: 1.65; }
+.body { white-space: pre-wrap; }
 .mine .body { background: var(--accent-soft); padding: 12px 16px; border-radius: 14px 4px 14px 14px; }
 details { border: 1px solid var(--divider); padding: 10px 14px; border-radius: 10px; }
 summary { cursor: pointer; font-size: 13px; color: var(--text-muted); }

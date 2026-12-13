@@ -163,7 +163,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   }
 
   async function edit(kind: Operation, directory = "") {
-    if (disposed || state.editor || state.submitting || state.listing) return;
+    if (disposed || state.editor || state.submitting || state.listing || (kind !== "create" && turn?.state.reverting)) return;
     if (kind === "fork" && (external.state.directory || !canFork(state.selected, state.archived))) return;
     if (external.state.directory) clear();
     const target = kind === "create" ? null : state.selected;

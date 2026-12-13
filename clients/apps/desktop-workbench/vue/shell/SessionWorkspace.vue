@@ -101,6 +101,13 @@ watch(() => s.timeline?.index, (index, _, cleanup) => {
     if (gates !== index.gates) { gates = index.gates; gateRevision.value++; }
   }));
 }, { immediate: true });
+const revisionBlock = computed(() => {
+  void gateRevision.value;
+  if (!s.selected?.supportsRevert || s.archived || !s.timeline || !props.actions.turn ||
+      props.node.status !== "ready" || external.directory) return null;
+  if (s.editor || s.submitting || s.listing) return "请等待当前操作完成";
+  return props.actions.turn.revision.reason();
+});
 const reviewBlock = computed(() => {
   void gateRevision.value;
   if (!s.selected?.supportsReview || s.archived || !s.timeline || !props.actions.turn ||
@@ -156,7 +163,7 @@ function activated() {
   closeStage();
   void nextTick(() => detail.value?.focus());
 }
-const forkable = computed(() => canFork(s.selected, s.archived) && !external.directory);
+const forkable = computed(() => canFork(s.selected, s.archived) && !external.directory && !props.actions.turn?.state.reverting);
 let editorOrigin: HTMLElement | null = null;
 function openEditor(kind: Parameters<Management["edit"]>[0], origin: EventTarget | null, path = "") {
   editorOrigin = origin instanceof HTMLElement ? origin : null;
@@ -270,24 +277,25 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             <button v-if="width < 640" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)"><PanelRight /></button>
           </header>
           <nav aria-label="会话操作">
-            <button v-if="!s.archived" @click="edit($event, 'rename')">重命名</button>
+            <button v-if="!s.archived" :disabled="actions.turn?.state.reverting" @click="edit($event, 'rename')">重命名</button>
             <button v-if="forkable" @click="edit($event, 'fork')">派生会话</button>
-            <button v-if="!s.archived" @click="edit($event, 'archive')">归档</button>
+            <button v-if="!s.archived" :disabled="actions.turn?.state.reverting" @click="edit($event, 'archive')">归档</button>
             <button v-else @click="edit($event, 'restore')">恢复会话</button>
-            <button class="danger" @click="edit($event, 'delete')"><Trash2 />彻底删除</button>
+            <button class="danger" :disabled="actions.turn?.state.reverting" @click="edit($event, 'delete')"><Trash2 />彻底删除</button>
           </nav>
           <p v-if="s.warning" class="detail-warning" role="alert">{{ s.warning }}</p>
           <template v-if="s.timeline">
             <div class="meta">
               <span>{{ modes[s.timeline.mode] }} · 子会话 {{ s.history?.subagentIndex.length ?? "—" }}</span>
               <button v-if="!s.archived && s.history && ['snapshot', 'following'].includes(s.timeline.mode)"
-                      @click="actions.toggle">{{ s.timeline.mode === "following" ? "停止跟随" : "跟随" }}</button>
-              <button @click="actions.reload">重新读取</button>
+                      :disabled="actions.turn?.state.reverting" @click="actions.toggle">{{ s.timeline.mode === "following" ? "停止跟随" : "跟随" }}</button>
+              <button :disabled="actions.turn?.state.reverting" @click="actions.reload">重新读取</button>
             </div>
             <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
             <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
             <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
-            <TimelineReader :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
+            <TimelineReader :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
+                            :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
                           :ready="!!s.history && ['snapshot', 'following'].includes(s.timeline.mode)" />

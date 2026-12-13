@@ -1,3 +1,4 @@
+import { revisionActions } from "./revision";
 import { reviewTarget, type ReviewForm } from "../shared/native-review";
 import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
@@ -185,12 +186,13 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } else state.notice = "已请求停止";
   }
 
-  return { state, submit, files, attach, configure, configurable, review, reviewBlock,
+  const revision = revisionActions(state, api, () => visible ? feed : undefined, feeds, follow);
+  return { state, revision, submit, files, attach, configure, configurable, review, reviewBlock,
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
     bind(current: Feed) { feed = current; visible = true; },
-    unbind() { visible = false; },
+    unbind() { visible = false; revision.leave(); },
     edit(text: string) {
       if (state.locked) return;
       state.text = text;
@@ -219,12 +221,13 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       state.attachments = state.attachments.filter(a => a.blobId !== blobId);
       release(blobId);
     },
+    clearRevision() { if (!state.locked) state.revisionText = ""; },
     checked() { state.uncertain = false; state.notice = ""; },
     dispose(): SavedDraft {
       state.disposed = true;
       if (!dispatched) state.attachments.forEach(a => release(a.blobId));
-      const unknown = reviewing || dispatched || state.uncertain;
-      return { text: state.text, references: state.references, uncertain: unknown,
+      const unknown = state.reverting || reviewing || dispatched || state.uncertain;
+      return { revisionText: state.revisionText, text: state.text, references: state.references, uncertain: unknown,
         notice: unknown ? uncertain : state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
     },
   };

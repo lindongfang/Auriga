@@ -39,6 +39,17 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
 
   return {
     refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
+    async revert(sessionId: string, beforeTurnIndex: number, previous: string) {
+      let generation: TimelineGenerationToken | undefined;
+      const result = await confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_revert", { sessionId, beforeTurnIndex });
+        generation = ack.generation;
+        return ack.sessionId === sessionId && ack.filesystemUnchanged === true &&
+          ack.revertedToTurnIndex === beforeTurnIndex && typeof generation === "string" &&
+          !!generation.trim() && generation !== previous;
+      });
+      return { result, generation };
+    },
     async review(sessionId: string, target: ReviewTargetWire) {
       let generation: string | undefined;
       const result = await confirm(async () => {
@@ -229,6 +240,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
 
 export function summary({ sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
   return { sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    ...(capabilities?.supportsRevert === true && { supportsRevert: true }),
     ...(capabilities?.supportsFork === true && { supportsFork: true }),
     ...(capabilities?.supportsReview === true && { supportsReview: true }), options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }

@@ -8,6 +8,8 @@
 
 ## 逐项核销
 
+`edit-vue-messages` 为 Vue 消息操作栏接入正文复制、时间和模型、受控编辑与确认重发。见[消息单测](../../../clients/tests/unit/vue-messages.test.ts)、[双内核用例](../../../clients/tests/e2e/vue-messages.spec.ts)和[验证边界](../../../testing/guides/vue-workbench.md#消息复制与编辑)。生产入口与真实驱动切换仍待验收。
+
 `stream-vue-timeline` 将[纯解析与着色](../../../clients/apps/desktop-workbench/markdown)迁出旧组件，保留原导出。候选的[时间线视图](../../../clients/apps/desktop-workbench/vue/features/timeline)与[跟随逻辑](../../../clients/apps/desktop-workbench/vue/actions/streams.ts)复用协议索引和恢复状态机。见[定向单测](../../../clients/tests/unit/vue-timeline.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-timeline.spec.ts)和[验证指南](../../../testing/guides/vue-workbench.md#消息跟随与恢复)。
 
 `resolve-vue-gates` 为普通会话主时间线加入[审批与提问操作](../../../clients/apps/desktop-workbench/vue/actions/approval.ts)，包括冒泡来源、表单与本机网页授权。VGAT-001 至 006 对应[单元测试](../../../clients/tests/unit/vue-gates.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-gates.spec.ts)和[验证说明](../../../testing/guides/vue-workbench.md#审批与提问)。完整过程密度、子会话展开与跳转、真实设备和驱动仍待核销。
