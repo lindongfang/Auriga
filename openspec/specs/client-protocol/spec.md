@@ -297,3 +297,27 @@
 
 - **WHEN** 构造并编解码：（1）携带完整 6 个能力布尔位与覆盖 `session`/`turn` 双作用域（含带候选项枚举与自由文本、带/不带默认值）的 `HarnessCapabilities`、`SessionCreateParams`、`SessionConfigUpdateParams`、`SessionSummary`、`SessionPromptParams` 与 `ExternalSessionPromptParams`；（2）省略全部新增字段及包含未知 `SessionOptionScopeWire` 枚举值的旧版与跨版本 `v1` JSON 样本；（3）包含敏感口令特征扩展选项值的结构体 `Debug` 文本检验；以及（4）在不设导出环境变量条件下执行 `auriga-protocol` TS/Schema 零漂移校验与前端正负向类型断言时
 - **THEN** 全量新样本 MUST 按 `camelCase` 与 `snake_case` 规则无损往返且所有 `v1` `WireSample` 覆盖闭环；省略新字段的旧版样本 MUST 正常解码为 conservative 默认（新增布尔位全为 `false`、`optionDescriptors` 为空、`sessionOptions`/`turnOptions` 为空映射），未知 `SessionOptionScopeWire` MUST 安全退化为 `Unknown`；请求与摘要 `Debug` 输出 MUST 绝不泄露 `sessionOptions`/`turnOptions` 中的用户敏感值文本；生成的 `contract.ts` 与 `auriga-protocol.v1.schema.json`（闭合 `46` 个指令变体，其中 TS 中扩展选项字段保持向后兼容可选）MUST 与 Rust 真源逐字零漂移且客户端正负向类型检查全绿通过
+
+### Requirement: 只读扩展的未知值兼容和执行拒绝
+
+客户端协议 MUST 解码未知扩展操作与事件为 Unknown，保留状态中已知项；宿主 MUST 在执行前拒绝未知操作或未知事件，禁止产生授权、投递或成功幂等记录。
+
+#### Scenario: 状态包含未来事件
+- **WHEN** 订阅和授权列表混有未来事件
+- **THEN** 整帧 MUST 可读且未知项不能解释为已知事件
+
+#### Scenario: 请求包含未来操作或授权事件
+- **WHEN** 已协商的本机所有者提交未知操作或携带未知事件的授权或撤权命令
+- **THEN** 宿主 MUST 返回 InvalidRequest，策略和成功幂等记录不变
+
+### Requirement: 配对与临时附件旁路兼容
+
+配对响应 MUST 保留线上轮询令牌且调试格式隐藏其内容；临时附件协议默认上限 MUST 为 16 MiB，存储策略可独立收紧，旁路元数据省略有效期 MUST 解码为 600 秒。
+
+#### Scenario: 轮询令牌仅通过线上响应交付
+- **WHEN** 同一配对提交结果被调试格式化并序列化
+- **THEN** 调试文本 MUST 隐藏令牌且线上值无损往返
+
+#### Scenario: 附件默认边界和有效期
+- **WHEN** 上传恰好达到默认上限或多一字节且省略有效期
+- **THEN** 默认大小检查 MUST 允许前者并拒绝后者，有效期为 600 秒，显式值仍按原规则处理

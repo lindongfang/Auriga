@@ -29,7 +29,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 未知值与生成物 [Lens-Security] 授权与令牌 [Lens-Governance] 依赖 | verify-suite 和 check:spec 通过且无有效高危 | passed | R1 独立 reviewplan 核对六份产物及 PROT-053–058，结构与全仓规格通过，零发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 样本与兼容 [Lens-Security] 无副作用与授权 [Lens-Governance] 依赖 | 独立验收通过且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 样本与兼容 [Lens-Security] 无副作用与授权 [Lens-Governance] 依赖 | 独立验收通过且高危闭环 | passed | b210722e 独立 reviewdelivery R1 零发现，独立 acceptance 验收通过，无需 R2 |
 
 ## Main E2E
 ```yaml
@@ -50,3 +50,13 @@ ts-rs 已有 serde(other) 警告，逐字校验生成结果与类型断言。当
 ## Verification Results
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| PROT-053 | acceptance | b210722e | passed | 普通和美化 Debug 隐藏标记，线上 JSON 无损 |
+| PROT-054 | acceptance | b210722e | passed | 41 项协议测试中覆盖完整帧和零漂移，前端静态检查及 187 项单测通过 |
+| PROT-055 | acceptance | b210722e | passed | 真实节点 8 项扩展测试，覆盖新旧标识拒绝、状态和投递不变、重启重放 |
+| PROT-056 | acceptance | b210722e | passed | 控制面、控制存储和网关 189 项，中继 4 项，依赖 14 项 |
+| PROT-057 | acceptance | b210722e | passed | 附件 19 项，桌面默认上限和多一字节、存储 64/65 字节与租约边界 |
+| PROT-058 | acceptance | b210722e | passed | 全工作区所有目标编译、格式、规格与差异检查通过 |
+
+受测版本 `b210722e4ea33a9eeff62b03771af325e007ebe7`，Windows 独立验收，PV1–PV3 退出码 0。日志见 `testing/runs/harden-protocol-boundaries/tester-*.log`。节点使用模拟驱动，未执行真实模型或 macOS、Linux 验收。ts-rs 对 serde(other) 的既有警告仍在。
+
+开发自测中原实现的令牌脱敏和未知事件用例先失败，修复后关闭生成开关复测通过。全工作区 Clippy 通过。双内核首轮 7 项失败，限制为三个并发工作进程后 114 项全通过。
