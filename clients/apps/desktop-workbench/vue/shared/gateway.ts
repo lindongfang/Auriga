@@ -25,7 +25,7 @@ export function address(value: string) {
   } catch { return false; }
 }
 
-export function pairingPreview(code: string) {
+export function pairingPreview(code: string, note = "") {
   try {
     if (code.length > 16384 || !/^auriga-pair:v1:[a-zA-Z0-9_-]+$/.test(code)) return;
     const bytes = Uint8Array.from(atob(code.slice("auriga-pair:v1:".length).replaceAll("-", "+").replaceAll("_", "/")),
@@ -36,7 +36,8 @@ export function pairingPreview(code: string) {
         typeof data.expiresAtMs !== "number" || !Number.isSafeInteger(data.expiresAtMs) || data.expiresAtMs <= Date.now() ||
         typeof data.url !== "string" || !/^(https|wss):\/\/(\[[a-f0-9:.]+\]|[\w.-]+):\d{1,5}\/?$/i.test(data.url)) return;
     if (!/^(https|wss):\/\//.test(data.url) || /[\p{Cc}]/u.test(data.nodeId) ||
-        (data.pairingToken.length >= 8 && [data.url, data.nodeId, data.spkiSha256].some(v => v.includes(String(data.pairingToken))))) return;
+        data.pairingToken.trim() !== data.pairingToken || /\p{Cc}/u.test(data.pairingToken) ||
+        [data.url, data.nodeId, data.spkiSha256, note].some(v => v.includes(String(data.pairingToken)))) return;
     const url = new URL(data.url);
     if (url.port === "0") return;
     return { node: data.nodeId, url: data.url, fingerprint: data.spkiSha256, expires: data.expiresAtMs };

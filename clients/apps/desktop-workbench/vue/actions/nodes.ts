@@ -1,5 +1,6 @@
 import type { NodeApi } from "../backend/api";
 import type { DirectoryNode } from "../shared/directory";
+import { pairingPreview } from "../shared/gateway";
 import { nodeState } from "../models/nodes";
 
 export function nodeActions(api: NodeApi, releaseDrafts?: (id: string) => boolean) {
@@ -39,7 +40,7 @@ export function nodeActions(api: NodeApi, releaseDrafts?: (id: string) => boolea
       state.notice = "配对码已过期";
       return;
     }
-    if (/[\p{Cc}]|auriga-pair:|pt_[0-9a-f]{32}/iu.test(name) || name.length > 100) {
+    if (/[\p{Cc}]|auriga-pair:|pt_[0-9a-f]{32}/iu.test(name) || name.length > 100 || !pairingPreview(code, name)) {
       state.notice = "请检查节点备注";
       return;
     }

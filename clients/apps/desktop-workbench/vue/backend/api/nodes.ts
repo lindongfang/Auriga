@@ -7,6 +7,7 @@ export function remoteSummary(node?: RemoteState): DirectoryNode["remote"] {
   const reasons = new Map([
     ["network_unreachable", "网络不可达"], ["tls_spki_mismatch", "证书指纹不匹配"],
     ["auth_rejected", "认证失败或授权被撤销"], ["protocol_incompatible", "协议不兼容"],
+    ["unconfirmed", "重配结果未确认，请核对指纹并重新连接"],
     ["user_disconnected", "手动断开"], ["self_loopback", "已拦截自连"],
   ]);
   return { generation: node.connectionGeneration, added: node.addedAtMs ?? 0, status: node.status,
@@ -15,22 +16,33 @@ export function remoteSummary(node?: RemoteState): DirectoryNode["remote"] {
 }
 
 export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined,
-  remotes: Map<string, RemoteState>, apply: (node: RemoteState) => void, forget: (id: string) => void) {
+  remotes: Map<string, RemoteState>, apply: (node: RemoteState) => void, forget: (id: string) => void,
+  isolate: (node: RemoteState) => void) {
   const pool = bridge.connections;
   const removed = new Set<string>();
   const retained = new Map<string, number | undefined>();
+  const isolated = new Set<string>();
   let waiting = "";
   let stopped = false;
   let latest: RemoteState | undefined;
   let lastProbe = -Infinity;
   function allowed(id: string) { return !stopped && !!local() && !!id && id !== local(); }
   function accept(node: RemoteState) {
-    if (waiting && waiting === node.nodeId && (!remotes.has(node.nodeId) || node.addedAtMs !== remotes.get(node.nodeId)?.addedAtMs)) {
+    const id = node.nodeId;
+    const old = remotes.get(id);
+    if (old?.addedAtMs && (!node.addedAtMs || old.addedAtMs > node.addedAtMs)) return false;
+    const replaced = old && (old.addedAtMs !== node.addedAtMs ||
+      (node.spkiSha256 && old.spkiSha256 && node.spkiSha256 !== old.spkiSha256));
+    if (replaced && (waiting === id || retained.has(id))) {
+      isolated.add(id);
+      isolate(node);
+    }
+    if (waiting && waiting === id && (!old || isolated.has(id))) {
       if (!latest || (node.addedAtMs ?? 0) > (latest.addedAtMs ?? 0) ||
           (node.addedAtMs === latest.addedAtMs && node.connectionGeneration >= latest.connectionGeneration)) latest = node;
       return false;
     }
-    return !removed.has(node.nodeId) && (!retained.has(node.nodeId) || retained.get(node.nodeId) === node.addedAtMs);
+    return !isolated.has(id) && !removed.has(node.nodeId) && (!retained.has(node.nodeId) || retained.get(node.nodeId) === node.addedAtMs);
   }
   function matches(node: DirectoryNode) {
     const entry = remotes.get(node.nodeId);
@@ -55,7 +67,7 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
     },
     async submit(code: string, name: string | null) {
       const info = api.preview(code);
-      if (typeof info === "string" || !pool || waiting) throw new Error("无法提交");
+      if (typeof info === "string" || !pool || waiting || !pairingPreview(code, name ?? "")) throw new Error("无法提交");
       waiting = info.node;
       const response = await pool.submit(code, name);
       if (stopped || response.nodeId !== info.node || response.status !== "pending" ||
@@ -77,7 +89,10 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
       return { commit() {
         if (stopped || waiting !== node.nodeId) return false;
         const newer = latest;
+        const existing = remotes.get(node.nodeId);
+        if (existing?.addedAtMs && (!node.addedAtMs || node.addedAtMs < existing.addedAtMs)) return false;
         end();
+        if (isolated.delete(node.nodeId)) remotes.delete(node.nodeId);
         removed.delete(node.nodeId);
         retained.delete(node.nodeId);
         apply(node);
@@ -93,6 +108,7 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
       if (kind === "remove") {
         await pool.remove(id);
         if (stopped) return;
+        isolated.delete(id);
         retained.delete(id);
         removed.add(id);
         forget(id);
@@ -101,6 +117,14 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
       } else {
         const result = await pool.connect(id);
         if (stopped || id !== result.nodeId || result.status !== "connected") throw new Error("连接结果未知");
+        if (isolated.has(id)) {
+          const saved = remotes.get(id);
+          if (!saved || result.addedAtMs !== saved.addedAtMs || !fingerprint(result.spkiSha256) ||
+              result.spkiSha256 !== saved.spkiSha256 || result.connectionGeneration <= saved.connectionGeneration)
+            throw new Error("连接归属不匹配");
+          isolated.delete(id);
+          retained.delete(id);
+        }
         apply(result);
       }
     },
@@ -111,7 +135,7 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
       void pool.probe().catch(() => {});
     },
   };
-  return { api, accept, dispose() { stopped = true; end(); removed.clear(); retained.clear(); } };
+  return { api, accept, dispose() { stopped = true; end(); removed.clear(); retained.clear(); isolated.clear(); } };
 }
 
 export type NodeApi = ReturnType<typeof nodeApi>["api"];

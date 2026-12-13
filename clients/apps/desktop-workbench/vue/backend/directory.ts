@@ -42,6 +42,11 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     release(nodeId, true);
     remotes.delete(nodeId);
     emit({ type: "removed", nodeId });
+  }, node => {
+    release(node.nodeId);
+    remotes.set(node.nodeId, { ...node, grantedScope: null, acceptedFeatures: [], status: "disconnected",
+      disconnectCategory: "unconfirmed" });
+    publish(node.nodeId, "disconnected");
   });
 
   function publish(nodeId: string, status: DirectoryStatus, rows: readonly SessionSummary[] = []) {

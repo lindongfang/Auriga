@@ -25,7 +25,7 @@ async function fixture(initial: RemoteState[] = []) {
     async bootstrap() { return { nodeId: "L", protocolVersion: 1, productVersion: "1", grantedScope: "local_admin",
       acceptedFeatures: [], connected: true }; },
     async send() {}, async remotes() { return initial; },
-    connections: { submit, poll, remove, probe, async disconnect() {}, async connect() { return saved(); } },
+    connections: { submit, poll, remove, probe, async disconnect() {}, async connect() { return saved(9); } },
   };
   const directory = startDirectory(bridge);
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -33,19 +33,29 @@ async function fixture(initial: RemoteState[] = []) {
   function done() { actions.dispose(); directory.dispose(); }
   const remote = () => directory.nodes.value.find(n => n.nodeId === "R");
   const event = (data: RemoteState) => handlers.get("auriga://remote-node-state")?.(data);
-  return { actions, state: actions.state, event, remote, done, ticket, submit, poll, probe, remove };
+  return { directory, actions, state: actions.state, event, remote, done, ticket, submit, poll, probe, remove };
 }
 afterEach(() => { vi.useRealTimers(); });
 
 it.each([{ v: 2 }, { nodeId: "L" }, { nodeId: "" }, { pairingToken: "" }, { spkiSha256: "a" },
   { url: "http://host:1" }, { url: "https://host" }, { url: "https://user@host:123" }, { url: "https://host:1?q" },
-  { url: "wss://host:0" }, { expiresAtMs: 1 }, { nodeId: "private-marker" }])("VNOD-001 无效码 %#", async patch => {
+  { url: "wss://host:0" }, { expiresAtMs: 1 }, { nodeId: "private-marker" }, { pairingToken: " private-marker ", nodeId: "private-marker" },
+  { pairingToken: "ab", nodeId: "ab" }])("VNOD-001 无效码 %#", async patch => {
   const f = await fixture();
   f.actions.paste(code(patch));
   expect(f.state.preview).toBeNull();
   expect(f.state.notice).toBeTruthy();
   await f.actions.pair("");
   expect(f.submit).not.toHaveBeenCalled();
+  f.done();
+});
+
+it("VNOD-001 不提交包含令牌的备注", async () => {
+  const f = await fixture();
+  f.actions.paste(code());
+  await f.actions.pair("note-private-marker");
+  expect(f.submit).not.toHaveBeenCalled();
+  expect(JSON.stringify(f.state)).not.toContain("private-marker");
   f.done();
 });
 
@@ -120,6 +130,32 @@ it("VNOD-003 旧确认失效、移除、重新配对后忽略原记录的高代�
   f.event(saved(10, 100));
   expect(f.remote()?.remote?.generation).toBe(1);
   expect(f.remote()?.status).toBe("restricted");
+  f.done();
+});
+
+it.each([true, false])("VNOD-003 在线节点重配期间先回收旧授权，失败后可显式重连 %s", async fails => {
+  const online = { ...saved(7, 100), grantedScope: "remote_client" };
+  const f = await fixture([online]);
+  const old = f.remote()!;
+  expect(f.directory.sessions("R", old.epoch)).toBeDefined();
+  f.actions.paste(code());
+  let isolated = false;
+  f.poll.mockImplementationOnce(async () => {
+    f.event({ ...saved(8), status: "connecting" });
+    f.event(online);
+    isolated = !f.directory.sessions("R", old.epoch) && !f.remote()?.settings;
+    if (fails) throw new Error("private-marker");
+    return { ...f.ticket, status: "approved", node: saved(8) };
+  });
+  await f.actions.pair("");
+  expect(isolated).toBe(true);
+  if (fails) {
+    f.event({ ...saved(8), grantedScope: "remote_client" });
+    expect(f.remote()?.status).toBe("disconnected");
+    await f.actions.connect(f.remote()!);
+  }
+  expect(f.remote()?.status).toBe("restricted");
+  expect(f.remote()?.remote?.generation).toBe(fails ? 9 : 8);
   f.done();
 });
 
