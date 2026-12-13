@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { X } from "@lucide/vue";
 import type { Timeline } from "../../models";
 import type { Management } from "../sessions";
+import AgentBrowser from "./AgentBrowser.vue";
 import FileBrowser from "./FileBrowser.vue";
 import type { Snapshot } from "./files";
 import { projectStage } from "./projection";
@@ -11,7 +12,8 @@ const props = defineProps<{ timeline: Timeline; page: string; session: string; a
 defineEmits<{ close: []; cited: []; select: [page: string] }>();
 const { view, dispose } = projectStage(props.timeline.index, props.inspect);
 const browser = ref<InstanceType<typeof FileBrowser>>();
-defineExpose({ escape: () => browser.value?.escape() });
+const agents = ref<InstanceType<typeof AgentBrowser>>();
+defineExpose({ escape: () => browser.value ? browser.value.escape() : agents.value?.escape() });
 const close = ref<HTMLButtonElement>();
 const snapshot = shallowRef<{ files: Snapshot[]; index: number }>();
 let source: HTMLElement | undefined;
@@ -43,8 +45,8 @@ onBeforeUnmount(dispose);
         <button v-for="tab in ['文件','任务','变更','子代理']" :key="tab" :aria-pressed="page === tab"
                 @click="$emit('select', tab)">{{ tab }}</button>
       </nav>
-      <FileBrowser ref="browser" v-if="page === '文件' || (page === '变更' && snapshot)" :session="session" :actions="actions"
-                   :history="page === '变更' ? snapshot : undefined" :target="target" @back="back" @cited="$emit('cited')" />
+      <FileBrowser ref="browser" v-if="page === '文件' || snapshot" :session="session" :actions="actions"
+                   :history="snapshot" :return-label="page === '子代理' ? '子代理' : '变更'" :target="target" @back="back" @cited="$emit('cited')" />
       <div v-if="page !== '文件'" v-show="!snapshot">
       <p>仅显示已载入的会话记录</p>
       <template v-if="page === '任务'">
@@ -64,12 +66,7 @@ onBeforeUnmount(dispose);
           </details>
         </div>
       </template>
-      <template v-else>
-        <p v-if="!timeline.history?.subagentIndex.length">暂无子代理记录</p>
-        <div v-for="agent in timeline.history?.subagentIndex" :key="agent.delegationId" class="entry">
-          {{ agent.title || "未命名子代理" }}<small>{{ agent.status || "未知" }}</small>
-        </div>
-      </template>
+      <AgentBrowser v-else ref="agents" :actions="actions" :timeline="timeline" :live="view.agents" @file="review" />
       </div>
     </template>
   </div>

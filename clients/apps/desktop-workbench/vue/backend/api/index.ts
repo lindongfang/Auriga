@@ -165,9 +165,9 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     remove(sessionId: string) {
       return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree: false });
     },
-    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null) {
+    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null) {
       return manager.sendCommand(nodeId, id(), "session_history_page", {
-        sessionId, generation, subagentSessionId: null, direction: "backward_from_latest", cursorTurn, turnsPerPage: 10,
+        sessionId, generation, subagentSessionId, direction: "backward_from_latest", cursorTurn, turnsPerPage: 10,
       });
     },
     children(sessionId: string, generation: TimelineGenerationToken | null) {

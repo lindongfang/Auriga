@@ -20,6 +20,12 @@ test("scan both source trees", () => {
   assert.deepEqual(inspectSources(files), []);
 });
 
+test("shared density engine only calls the contract grouping helper", () => {
+  for (const code of ["import 'vue'", "import { TimelineIndex } from '@auriga/contract-client'", "import '../src/bad'"]) {
+    assert.deepEqual(inspectSources(new Map([["code/density.ts", code]])), ["code/density.ts:1 density dependency"]);
+  }
+});
+
 test("shared diff engine permits contract types only", () => {
   for (const code of ["import 'vue'", "import { TimelineIndex } from '@auriga/contract-client'", "import '../src/bad'"]) {
     assert.deepEqual(inspectSources(new Map([["code/diff-engine.ts", code]])), ["code/diff-engine.ts:1 diff dependency"]);

@@ -1,13 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "dist"
   },
   "references": [
     { "path": "../../packages/contract-client" }
   ],
   "include": [
+    "main.ts",
+    "code/density.ts",
     "src/main.ts",
     "src/styles/**/*.ts",
     "src/components/harness-presentation.ts",

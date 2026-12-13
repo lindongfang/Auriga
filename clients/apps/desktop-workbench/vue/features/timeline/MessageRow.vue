@@ -6,13 +6,14 @@ import type { ApprovalActions } from "../../actions/approval";
 import type { Timeline } from "../../models";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const emit = defineEmits<{ inspect: [key: string, origin: HTMLElement] }>();
 const source = ref<HTMLElement>();
 const menu = ref<HTMLButtonElement>();
 const open = ref(false);
 function showMenu() {
+  if (props.readonlyDetail) return;
   open.value = true;
   void nextTick(() => menu.value?.focus());
 }
@@ -41,10 +42,18 @@ const kinds: Record<string, string> = {
     </template>
     <GateCard v-else-if="item.kind === 'approval_card' || item.kind === 'elicitation_card'"
               :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
-    <details v-else-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
+    <details :open="expanded" v-else-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
       <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span></summary>
       <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
       <MarkdownText v-else :text="item.text" />
+    </details>
+    <details v-else-if="item.planChecklist && readonlyDetail" :open="expanded">
+      <summary>{{ item.planChecklist.title || "任务" }}</summary>
+      <p v-for="task in item.planChecklist.items" :key="task.id">{{ task.text }} · {{ task.status }}</p>
+    </details>
+    <details v-else-if="item.delegation && readonlyDetail" :open="expanded">
+      <summary>{{ item.delegation.title }} · {{ item.delegation.status }}</summary>
+      <div class="body">{{ item.text }}</div>
     </details>
     <template v-else>
       <small>{{ kinds[item.kind] ?? "其他记录" }}

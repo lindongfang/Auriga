@@ -45,6 +45,8 @@ export function approvalActions(api: SessionApi, feed: Feed, records: Records, a
         !model.index.generation || item.diagnosticNotice) return false;
     const a = item.approvalCard, e = item.elicitationCard;
     const source = a?.subagentSessionId ?? e?.subagentSessionId;
+    const scope = source ?? item.subagentSessionId;
+    if (scope && model.history.subagentTimelines[scope]?.hasWriteGap) return false;
     if (source && item.subagentSessionId && source !== item.subagentSessionId) return false;
     if (a && !e && item.kind === "approval_card" && a.approvalId && a.status === "pending") {
       return Array.isArray(a.options) && distinct(a.options.map(o => o.optionId)) &&

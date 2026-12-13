@@ -22,6 +22,11 @@ const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
 
 function checkEdge(file, spec, symbols, files, ports, report) {
+  if (file === "code/density.ts") {
+    if (spec !== "@auriga/contract-client" || !symbols.length ||
+        symbols.some(s => !s.type && s.name !== "buildRenderBlocks")) report("density dependency");
+    return;
+  }
   if (file === "code/diff-engine.ts") {
     if (spec !== "@auriga/contract-client" || !symbols.length ||
         symbols.some(s => !s.type || !["WorkspaceFileChangeKind", "FileDiffChangeKind"].includes(s.name))) {
@@ -70,6 +75,8 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     return;
   }
   if (/^markdown\/(parser|highlight)\.ts$/.test(target)) return target;
+  if (target === "code/density.ts" && (file === "src/components/timeline/density.ts" ||
+      file.startsWith("vue/features/timeline/"))) return target;
   if (target === "code/diff-engine.ts" && (file === "src/components/code/diff-engine.ts" ||
       file.startsWith("vue/features/") || from === "models")) return target;
   if (target.startsWith("src/") !== old) report("framework");

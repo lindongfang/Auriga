@@ -2,6 +2,7 @@ import type { SessionApi } from "../backend/api";
 import { managementState, type Operation } from "../models/management";
 import type { SessionRow, Selection } from "../shared/directory";
 
+import { childPage } from "./child-page";
 import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
 import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
@@ -14,11 +15,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   let disposed = false;
   const feeds = background ?? new Map<string, Feed>();
   let listing = 0;
+  let selection = 0;
   let selected: Feed | null = null;
   let turn: Turn | undefined;
   let approvals: ApprovalActions | undefined;
 
   function clear() {
+    selection++;
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
     selected = null;
     turn?.unbind();
@@ -209,6 +212,11 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   }
 
   const review = {
+    child(scope: string, signal: AbortSignal) {
+      if (!selected || disposed || !state.selected || !current(state.selected)) return Promise.resolve(false);
+      const version = selection;
+      return childPage(api, selected.model, scope, signal, () => version === selection);
+    },
     files: api.files, read: api.readFile, patch: api.patch,
   };
   return { state, review, get turn() { return turn; }, get approvals() { return approvals; },

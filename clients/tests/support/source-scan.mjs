@@ -186,6 +186,8 @@ export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
     if (targetRel.startsWith("..")) {
       if (fromRel.replaceAll("\\", "/") === "components/code/diff-engine.ts" &&
           specifier === "../../../code/diff-engine.js") continue;
+      if (fromRel.replaceAll("\\", "/") === "components/timeline/density.ts" &&
+          specifier === "../../../code/density.js") continue;
       const shared = /^components\/markdown\/(parser|highlight)\.ts$/.exec(fromRel.replaceAll("\\", "/"));
       if (shared && specifier === `../../../markdown/${shared[1]}.js`) continue;
       violations.push({

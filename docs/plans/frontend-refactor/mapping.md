@@ -73,14 +73,14 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 ## 协作区、设置与运维
 
-管理节点时复用[五区布局](../../../clients/apps/desktop-workbench/vue/shell/layout/WorkbenchLayout.vue)与[协作检查](../../../clients/apps/desktop-workbench/vue/features/stage/SessionStage.vue)。仅覆盖已载入主时间线的计划、变更预览、历史子代理索引及显式投影检查。只读文件审阅见下节，子会话历史仍待验证。见[单测](../../../clients/tests/unit/vue-stage.test.ts)与[双内核回归](../../../clients/tests/e2e/vue-stage.spec.ts)。
+管理节点时复用[五区布局](../../../clients/apps/desktop-workbench/vue/shell/layout/WorkbenchLayout.vue)与[协作检查](../../../clients/apps/desktop-workbench/vue/features/stage/SessionStage.vue)。仅覆盖已载入主时间线的计划、变更预览、历史子代理索引及显式投影检查。只读文件审阅见下节，子会话历史与四档展示见[子代理验收](../../../testing/guides/vue-workbench.md#子代理历史)。见[单测](../../../clients/tests/unit/vue-stage.test.ts)与[双内核回归](../../../clients/tests/e2e/vue-stage.spec.ts)。
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
 | [文件筛选、变更与子代理列表](../../../openspec/specs/desktop-workbench/spec.md#L197) | `InspectorPanel` | `stage/files、subagents` | 重写 | 025、026 | [workbench-inspector-model](../../../clients/tests/unit/workbench-inspector-model.test.ts) | 待验证 | 待核对 |
 | [双源读取、快照隔离与分段解码](../../../openspec/specs/desktop-workbench/spec.md#L216) | `blob-text-loader、inspector-model` | `backend/transport、models/workspace` | 保留 | 025、026、027 | [workbench-blob-text-loader](../../../clients/tests/unit/workbench-blob-text-loader.test.ts) | 待验证 | 待核对 |
 | [审阅入口、差异导航与选区引用](../../../openspec/specs/desktop-workbench/spec.md#L216) | `CodeReviewModal` | `stage/code-review` | 调整 | 025、026、027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 待同步规格 | 待核对 |
-| [子代理详情与返回](../../../openspec/specs/desktop-workbench/spec.md#L240) | `SubagentWorkbenchModal` | `stage/subagents` | 调整 | 027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 待同步规格 | 待核对 |
+| [子代理详情与返回](../../../openspec/specs/desktop-workbench/spec.md#L240) | `SubagentWorkbenchModal` | `stage/AgentBrowser` | 调整 | 027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | [VAGT-001 至 003](../../../clients/tests/e2e/vue-agents.spec.ts) | 真实驱动待核对 |
 | [原始载荷检查器](../../../openspec/specs/desktop-workbench/spec.md#L55) | `RawInspectorDrawer` | `stage/raw-inspector` | 调整 | 038、039 | [workbench-ops-inspector](../../../clients/tests/unit/workbench-ops-inspector.test.ts) | 待同步规格 | 待核对 |
 | [设置分组与权限导航](../../../openspec/specs/desktop-workbench/spec.md#L281) | `SettingsModal` | `settings` | 调整 | 031、032、033、035、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待同步规格 | 待核对 |
 | [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |

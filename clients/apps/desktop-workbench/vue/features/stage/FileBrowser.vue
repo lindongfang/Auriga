@@ -7,7 +7,7 @@ import { readDocument, type CodeDocument, type Entry, type Snapshot } from "./fi
 import CodeReview from "./CodeReview.vue";
 
 const props = defineProps<{ actions: Management; session: string;
-  history?: { files: Snapshot[]; index: number } | undefined; target?: string | undefined }>();
+  history?: { files: Snapshot[]; index: number } | undefined; returnLabel?: string; target?: string | undefined }>();
 const emit = defineEmits<{ back: []; cited: [] }>();
 const rows = shallowRef<Entry[]>([]);
 const query = ref("");
@@ -110,7 +110,7 @@ function keydown(event: KeyboardEvent) {
       <button v-if="filtered.length > limit" @click="limit += 100">更多文件</button>
     </div>
     <template v-if="opened">
-      <button @click="back">返回{{ history ? "变更" : "文件列表" }}</button>
+      <button @click="back">返回{{ history ? returnLabel : "文件列表" }}</button>
       <strong>{{ opened.path }}</strong>
       <p v-if="warning" role="alert">{{ warning }}</p>
       <CodeReview ref="review" v-else-if="doc" :key="rows.indexOf(opened)" :doc="doc" :entry="opened" :turn="actions.turn"
