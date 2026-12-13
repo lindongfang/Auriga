@@ -54,9 +54,9 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VFIL-R1-01 | reviewer | major | 3bf269b1 | 引用拒绝缺少动作测试 | b06f699b | closed (fixed) | R1 复核非法行号、切换、归档与撤权 |
-| VFIL-R1-02 | reviewer | major | 3bf269b1 | 焦点移走跳过搜索与选区 | b06f699b | closed (fixed) | R1 复核跨焦点返回顺序 |
-| VFIL-R1-03 | reviewer | minor | 3bf269b1 | 首字符 @ 丢失 | b06f699b | closed (fixed) | R1 复核同名回跳 |
+| VFIL-R1-01 | reviewer | major | 3bf269b1 | 引用拒绝缺少动作测试 | b06f699b | closed | R1 复核非法行号、切换、归档与撤权 |
+| VFIL-R1-02 | reviewer | major | 3bf269b1 | 焦点移走跳过搜索与选区 | b06f699b | closed | R1 复核跨焦点返回顺序 |
+| VFIL-R1-03 | reviewer | minor | 3bf269b1 | 首字符 @ 丢失 | b06f699b | closed | R1 复核同名回跳 |
 
 ## Verification Results
 
