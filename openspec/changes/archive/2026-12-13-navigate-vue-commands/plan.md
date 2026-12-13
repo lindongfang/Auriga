@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | cfaf6c85 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | c7f29362c658036242de9629931bcdd7b085059c，R1 销单，R2 无发现，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VCMD-R1-01 | reviewer | major | 2ae257dc | 同路径二次打开可能仍停留列表 | c7f29362 | closed | 同路径重开双内核通过 |
+| VCMD-R1-02 | reviewer | major | 2ae257dc | 受限角色与迟到回执覆盖不足 | c7f29362 | closed | 跨节点、跨会话与仅通知角色复测通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VCMD-001 | tester | c7f29362c658036242de9629931bcdd7b085059c | passed | 键盘互斥与还焦 |
+| VCMD-002 | tester | c7f29362c658036242de9629931bcdd7b085059c | passed | 跨节点归档与分支 |
+| VCMD-003 | tester | c7f29362c658036242de9629931bcdd7b085059c | passed | 文件重开与窗口命令 |
+
+独立验收 2ae257dc PV1、PV2 全量通过，静态 19、单测 520、构建 2、双内核 358，补测 4。c7f29362 增量 PV1、3 项命令单测、候选构建和双内核 32 项通过。旧端口 14173，模拟桥，未覆盖真实宿主与系统输入法。日志 testing/runs/navigate-vue-commands/tester-*.log。
