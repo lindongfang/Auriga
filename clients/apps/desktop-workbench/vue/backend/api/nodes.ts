@@ -21,12 +21,18 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
   const pool = bridge.connections;
   const removed = new Set<string>();
   const retained = new Map<string, number | undefined>();
-  const isolated = new Set<string>();
+  const isolated = new Map<string, RemoteState>();
   let waiting = "";
   let stopped = false;
   let latest: RemoteState | undefined;
   let lastProbe = -Infinity;
   function allowed(id: string) { return !stopped && !!local() && !!id && id !== local(); }
+  function newer(node: RemoteState, prev?: RemoteState) {
+    if (!prev || (node.addedAtMs ?? 0) > (prev.addedAtMs ?? 0)) return true;
+    if (node.addedAtMs !== prev.addedAtMs) return false;
+    if (node.connectionGeneration !== prev.connectionGeneration) return node.connectionGeneration > prev.connectionGeneration;
+    return prev.status !== "disconnected" && (node.status !== "connecting" || prev.status === "connecting");
+  }
   function accept(node: RemoteState) {
     const id = node.nodeId;
     const old = remotes.get(id);
@@ -34,12 +40,12 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
     const replaced = old && (old.addedAtMs !== node.addedAtMs ||
       (node.spkiSha256 && old.spkiSha256 && node.spkiSha256 !== old.spkiSha256));
     if (replaced && (waiting === id || retained.has(id))) {
-      isolated.add(id);
+      isolated.set(id, node);
       isolate(node);
     }
+    if (isolated.has(id) && newer(node, isolated.get(id))) isolated.set(id, node);
     if (waiting && waiting === id && (!old || isolated.has(id))) {
-      if (!latest || (node.addedAtMs ?? 0) > (latest.addedAtMs ?? 0) ||
-          (node.addedAtMs === latest.addedAtMs && node.connectionGeneration >= latest.connectionGeneration)) latest = node;
+      if (newer(node, latest)) latest = node;
       return false;
     }
     return !isolated.has(id) && !removed.has(node.nodeId) && (!retained.has(node.nodeId) || retained.get(node.nodeId) === node.addedAtMs);
@@ -88,16 +94,15 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
           !Number.isSafeInteger(node.connectionGeneration) || !Array.isArray(node.acceptedFeatures)) return "mismatch";
       return { commit() {
         if (stopped || waiting !== node.nodeId) return false;
-        const newer = latest;
+        const observed = latest;
         const existing = remotes.get(node.nodeId);
         if (existing?.addedAtMs && (!node.addedAtMs || node.addedAtMs < existing.addedAtMs)) return false;
         end();
         if (isolated.delete(node.nodeId)) remotes.delete(node.nodeId);
         removed.delete(node.nodeId);
         retained.delete(node.nodeId);
-        apply(node);
-        if (newer?.nodeId === node.nodeId && newer.addedAtMs === node.addedAtMs &&
-            newer.connectionGeneration >= node.connectionGeneration && newer.spkiSha256 === node.spkiSha256) apply(newer);
+        apply(observed && observed.addedAtMs === node.addedAtMs && observed.spkiSha256 === node.spkiSha256 &&
+          newer(observed, node) ? observed : node);
         return true;
       } };
     },
@@ -119,7 +124,8 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
         if (stopped || id !== result.nodeId || result.status !== "connected") throw new Error("连接结果未知");
         if (isolated.has(id)) {
           const saved = remotes.get(id);
-          if (!saved || result.addedAtMs !== saved.addedAtMs || !fingerprint(result.spkiSha256) ||
+          const observed = isolated.get(id);
+          if (!saved || !newer(result, observed) || result.addedAtMs !== saved.addedAtMs || !fingerprint(result.spkiSha256) ||
               result.spkiSha256 !== saved.spkiSha256 || result.connectionGeneration <= saved.connectionGeneration)
             throw new Error("连接归属不匹配");
           isolated.delete(id);

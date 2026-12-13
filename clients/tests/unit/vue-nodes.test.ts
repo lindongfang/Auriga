@@ -19,13 +19,14 @@ async function fixture(initial: RemoteState[] = []) {
   const submit = vi.fn<(code: string, name: string | null) => Promise<typeof ticket>>(async () => ticket);
   const poll = vi.fn<(id: string) => Promise<typeof ticket & { node?: RemoteState }>>(async () => ticket);
   const probe = vi.fn(async () => {});
+  const connect = vi.fn(async () => saved(9));
   const remove = vi.fn(async () => {});
   const bridge: DirectoryBridge = {
     async on(name, receive) { handlers.set(name, receive as (d: unknown) => void); return () => { handlers.delete(name); }; },
     async bootstrap() { return { nodeId: "L", protocolVersion: 1, productVersion: "1", grantedScope: "local_admin",
       acceptedFeatures: [], connected: true }; },
     async send() {}, async remotes() { return initial; },
-    connections: { submit, poll, remove, probe, async disconnect() {}, async connect() { return saved(9); } },
+    connections: { submit, poll, remove, probe, async disconnect() {}, connect },
   };
   const directory = startDirectory(bridge);
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -33,7 +34,7 @@ async function fixture(initial: RemoteState[] = []) {
   function done() { actions.dispose(); directory.dispose(); }
   const remote = () => directory.nodes.value.find(n => n.nodeId === "R");
   const event = (data: RemoteState) => handlers.get("auriga://remote-node-state")?.(data);
-  return { directory, actions, state: actions.state, event, remote, done, ticket, submit, poll, probe, remove };
+  return { directory, connect, actions, state: actions.state, event, remote, done, ticket, submit, poll, probe, remove };
 }
 afterEach(() => { vi.useRealTimers(); });
 
@@ -156,6 +157,27 @@ it.each([true, false])("VNOD-003 在线节点重配期间先回收旧授权，�
   }
   expect(f.remote()?.status).toBe("restricted");
   expect(f.remote()?.remote?.generation).toBe(fails ? 9 : 8);
+  f.done();
+});
+
+it.each([9, 10])("VNOD-003 隔离重连不能越过已断开的第 %s 代", async generation => {
+  const f = await fixture([saved(7, 100)]);
+  f.poll.mockImplementationOnce(async () => {
+    f.event({ ...saved(8), status: "connecting" });
+    throw new Error("private-marker");
+  });
+  f.actions.paste(code());
+  await f.actions.pair("");
+  f.connect.mockImplementationOnce(async () => {
+    f.event(saved(9));
+    f.event({ ...saved(generation), status: "disconnected" });
+    f.event(saved(9));
+    return saved(9);
+  });
+  await f.actions.connect(f.remote()!);
+  expect(f.connect).toHaveBeenCalledOnce();
+  expect(f.remote()?.status).toBe("disconnected");
+  expect(f.remote()?.settings).toBeUndefined();
   f.done();
 });
 
