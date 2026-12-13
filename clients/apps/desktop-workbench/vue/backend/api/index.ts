@@ -1,0 +1,268 @@
+import { folders } from "./folders";
+import type { TreeRequest } from "../../shared/worktree";
+import type { NativeRow } from "../../shared/external";
+import { readTextBlob, toolPages } from "../blob";
+import { relativeFile } from "../../shared/review";
+import { ContractCommandError, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
+import type { Selection, RunOptions } from "../../shared/directory";
+import type { DirectoryBridge } from "../desktop";
+import type {
+  MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
+  PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
+} from "@auriga/contract-client";
+
+function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
+  if (!c) return;
+  return {
+    models: c.models ?? [], permissions: c.permissionModes ?? [],
+    efforts: c.supportsEffort ? c.supportedEfforts ?? [] : [],
+    defaultModel: c.defaultModel || null, defaultPermission: permission || c.defaultPermissionMode || null,
+  };
+}
+
+export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
+  localOwner: boolean, stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
+  function id() {
+    if (!valid()) throw new Error("连接已变更");
+    return crypto.randomUUID();
+  }
+
+  async function confirm(run: () => Promise<boolean>) {
+    try {
+      return await run() && valid() ? "accepted" as const : "unknown" as const;
+    } catch (error) {
+      return error instanceof ContractCommandError &&
+        ["invalid_request", "unauthorized", "capability_unsupported"].includes(error.category)
+        ? "rejected" as const : "unknown" as const;
+    }
+  }
+
+  return {
+    toolPages: (resource: string, signal: AbortSignal) => toolPages(nodeId, resource, signal),
+    refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
+    async revert(sessionId: string, beforeTurnIndex: number, previous: string) {
+      let generation: TimelineGenerationToken | undefined;
+      const result = await confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_revert", { sessionId, beforeTurnIndex });
+        generation = ack.generation;
+        return ack.sessionId === sessionId && ack.filesystemUnchanged === true &&
+          ack.revertedToTurnIndex === beforeTurnIndex && typeof generation === "string" &&
+          !!generation.trim() && generation !== previous;
+      });
+      return { result, generation };
+    },
+    async review(sessionId: string, target: ReviewTargetWire) {
+      let generation: string | undefined;
+      const result = await confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_review", { sessionId, target });
+        generation = ack.generation;
+        return ack.sessionId === sessionId && typeof ack.runId === "string" && !!ack.runId.trim() &&
+          typeof generation === "string" && !!generation.trim();
+      });
+      return { result, generation };
+    },
+    decide(sessionId: string, approvalId: string, decision: PermissionDecisionInput) {
+      return confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "approval_decide", { sessionId, approvalId, decision });
+        return ack.sessionId === sessionId && ack.approvalId === approvalId && ack.applied === true;
+      });
+    },
+    respond(sessionId: string, elicitationId: string, decision: ElicitationDecisionInput, web: boolean) {
+      return confirm(async () => {
+        if ((web || decision.kind === "url_auth_completed") && !localOwner) return false;
+        const ack = await manager.sendCommand(nodeId, id(), "elicitation_respond", { sessionId, elicitationId, decision });
+        return ack.sessionId === sessionId && ack.elicitationId === elicitationId &&
+          ack.status === (decision.kind === "cancelled" ? "cancelled" : "submitted");
+      });
+    },
+    openAuthorization(sessionId: string, elicitationId: string) {
+      return confirm(async () => {
+        if (!localOwner) return false;
+        const ack = await manager.sendCommand(nodeId, id(), "elicitation_open_url", { sessionId, elicitationId });
+        return ack.sessionId === sessionId && ack.elicitationId === elicitationId && ack.opened === true;
+      });
+    },
+    async patch(blobId: string, signal: AbortSignal) {
+      if (!valid()) throw new Error("连接已变更");
+      const text = await readTextBlob(nodeId, blobId, signal, limit * 2);
+      if (!valid()) throw new Error("连接已变更");
+      return text;
+    },
+    async readFile(sessionId: string, path: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (!relativeFile(path)) throw new Error("文件路径无效");
+      const r = await manager.sendCommand(nodeId, id(), "workspace_read_file", { sessionId, path, includeBase: true });
+      signal.throwIfAborted();
+      if (!valid() || r.sessionId !== sessionId || r.path !== path) throw new Error("文件已失效");
+      if (r.isBinary) return { warning: "无法预览二进制文件" } as const;
+      if (r.exceedsSizeLimit || r.byteLen > limit || (r.baseByteLen ?? 0) > limit) {
+        return { warning: "文件超过 512 KiB" } as const;
+      }
+      async function side(text?: string | null, blobId?: string | null) {
+        if (text != null) {
+          if (new TextEncoder().encode(text).length > limit) throw new Error("正文超限");
+          return text;
+        }
+        return blobId ? readTextBlob(nodeId, blobId, signal, limit) : null;
+      }
+      const [content, base] = await Promise.all([side(r.content, r.contentBlobId), side(r.baseContent, r.baseContentBlobId)]);
+      if (!valid() || (content == null && base == null)) throw new Error("文件不可用");
+      return { content, base };
+    },
+    async files(sessionId: string) {
+      const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly: false });
+      if (result.sessionId !== sessionId || !valid()) throw new Error("列表已失效");
+      return result;
+    },
+    async upload(file: File) {
+      if (!stage || !valid()) throw new Error("上传不可用");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return stage(nodeId, id(), bytes, file.type || "application/octet-stream");
+    },
+    async release(blobId: string) {
+      const result = await manager.sendCommand(nodeId, id(), "blob_lease_release", { blobId });
+      if (result.accepted !== true) throw new Error("释放未确认");
+    },
+    configure(sessionId: string, change: Selection) {
+      return confirm(async () => {
+        const ack = await manager.sendCommand(nodeId, id(), "session_config_update", { sessionId, ...change });
+        return ack.sessionId === sessionId;
+      });
+    },
+    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null):
+      Promise<{ result: "accepted" | "rejected" | "unknown"; notice?: string }> {
+      try {
+        if (content) {
+          const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
+          if (result.sessionId !== sessionId || !result.runId) return { result: "unknown" };
+        } else {
+          const result = await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
+          if (result.accepted !== true) return { result: result.accepted === false ? "rejected" : "unknown" };
+        }
+        return { result: "accepted" };
+      } catch (error) {
+        // 错配响应也可能由本地传输层归为协议不兼容，无法据此判定宿主拒绝。
+        if (!(error instanceof ContractCommandError)) return { result: "unknown" };
+        const rejected = [
+          "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
+          "harness_tos_restricted", "harness_quota_exhausted",
+        ].includes(error.category);
+        const notice = content ? promptNotice(error) : "";
+        return { result: rejected ? "rejected" : "unknown", notice };
+      }
+    },
+    follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
+      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
+      if (!valid()) throw new Error("连接已变更");
+      let stopped = false;
+      const subscription = manager.subscribeStreamWithRecovery(nodeId, {
+        ...handlers, sessionId, includeSubagentIndex: true,
+        // 节点释放传输时也会关闭流。此时由目录事件保留跟随意图，不当作服务端拒绝。
+        onClose(reason) { if (valid() && !stopped) handlers.onClose?.(reason); },
+        onError(error) { if (valid() && !stopped) handlers.onError?.(error); },
+        createRequestId() {
+          if (stopped) throw new Error("订阅已结束");
+          return id();
+        },
+      });
+      if (!subscription) throw new Error("连接不可用");
+      return () => {
+        stopped = true;
+        subscription.stop();
+      };
+    },
+    async archived() {
+      const result = await manager.sendCommand(nodeId, id(), "session_list", { includeArchived: true });
+      return result.sessions.filter(row => row.archived).map(summary);
+    },
+    async externalList(workspacePath: string, harnessId: string, cursor: string | null) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_sessions_list", { workspacePath, harnessId, cursor });
+      } catch (error) {
+        if (error instanceof ContractCommandError && error.category === "capability_unsupported") return null;
+        throw new Error("读取外部会话失败");
+      }
+    },
+    async preview({ workspacePath, harnessId, nativeSessionId }: NativeRow) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_session_preview", { workspacePath, harnessId, nativeSessionId });
+      } catch (error) {
+        if (error instanceof ContractCommandError && error.category === "capability_unsupported") return null;
+        throw new Error("读取预览失败");
+      }
+    },
+    async adopt({ workspacePath, harnessId, nativeSessionId, title }: NativeRow,
+      text: string | null, attachmentBlobIds: string[], effort: string) {
+      try {
+        return await manager.sendCommand(nodeId, id(), "external_session_prompt", {
+          workspacePath, harnessId, nativeSessionId, title: title ?? null, text, attachmentBlobIds,
+          ...(effort ? { effort } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ContractCommandError && ["unauthorized", "invalid_request", "capability_unsupported"]
+          .includes(error.category)) return null;
+        throw new Error("接管未确认");
+      }
+    },
+    async drivers() {
+      const result = await manager.sendCommand(nodeId, id(), "harness_config_list", {});
+      return result.harnesses.filter(h => h.enabled).map(h => ({
+        images: !!h.capabilities?.supportsImageAttachments, list: !!h.capabilities?.supportsExternalSessions,
+        preview: !!h.capabilities?.supportsExternalPreview, resume: !!h.capabilities?.supportsNativeResume,
+        id: h.harnessId, name: h.displayName || h.harnessId, options: options(h.capabilities, h.defaultPermissionMode),
+      }));
+    },
+    fork(sessionId: string, tree: TreeRequest) {
+      return manager.sendCommand(nodeId, id(), "session_fork", { sessionId, useWorktree: true,
+        baseBranch: tree.baseBranch, newBranch: tree.newBranch });
+    },
+    create(workspacePath: string, harnessId: string, title: string | null, choice: Selection = {}, tree?: TreeRequest) {
+      return manager.sendCommand(nodeId, id(), "session_create", { workspacePath, harnessId, title, ...choice,
+        ...(tree && { useWorktree: true, baseBranch: tree.baseBranch, newBranch: tree.newBranch }) });
+    },
+    rename(sessionId: string, title: string) {
+      return manager.sendCommand(nodeId, id(), "session_rename", { sessionId, title });
+    },
+    archive(sessionId: string, archived: boolean, cleanup = false) {
+      return manager.sendCommand(nodeId, id(), "session_archive", { sessionId, archived, cleanupWorktree: archived && cleanup });
+    },
+    remove(sessionId: string, cleanupWorktree = false) {
+      return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree });
+    },
+    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null) {
+      return manager.sendCommand(nodeId, id(), "session_history_page", {
+        sessionId, generation, subagentSessionId, direction: "backward_from_latest", cursorTurn, turnsPerPage: 10,
+      });
+    },
+    children(sessionId: string, generation: TimelineGenerationToken | null) {
+      return manager.sendCommand(nodeId, id(), "session_subagents_list", {
+        sessionId, generation, parentSessionId: null,
+      });
+    },
+  };
+}
+
+function promptNotice(error: ContractCommandError) {
+  const known = [
+    "当前工具不支持会话恢复，原会话已结束。请新建会话继续使用，历史记录仍可查看。",
+    "本次会话恢复失败，请稍后重试原会话。",
+    "Harness 凭证未认证 (401)",
+    "Harness 触发服务条款或账号限制 (403/ToS)",
+    "Harness 触发配额或速率上限 (429)",
+    "提交提示词失败",
+  ];
+  return known.find(text => text === error.publicMessage) ?? "";
+}
+
+export function summary({ idleWarning, sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+  return { sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    ...(isRunning && idleWarning && { idleSecs: idleWarning.idleSecs }),
+    ...(capabilities?.supportsNativeResume === true && { supportsNativeResume: true }),
+    ...(capabilities?.supportsRevert === true && { supportsRevert: true }),
+    ...(capabilities?.supportsFork === true && { supportsFork: true }),
+    ...(capabilities?.supportsReview === true && { supportsReview: true }), options: options(capabilities), images: capabilities?.supportsImageAttachments };
+}
+
+export type { NodeApi } from "./nodes";
+export type { SystemApi } from "./system";
+export type SessionApi = ReturnType<typeof sessionApi>;
