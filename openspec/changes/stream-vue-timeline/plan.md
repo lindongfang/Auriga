@@ -55,6 +55,11 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VTLM-R1-01 | R1 | major | 516a1a4c | 摘要换代打断跟随 | — | open | VTLM-005 三种时序 |
+| VTLM-R1-02 | R1 | major | 516a1a4c | 旧页水位跳过新事件 | — | open | VTLM-004 |
+| T-VTLM-02 | tester | major | 516a1a4c | 同 VTLM-R1-02 | — | open | VTLM-004 |
+| VTLM-R1-03 | R1 | major | 516a1a4c | 缺少指定视口及浏览器错误断言 | — | open | VTLM-007 至 009 |
+| T-VTLM-01 | tester | major | 516a1a4c | 同 VTLM-R1-03 | — | open | VTLM-007 至 009 |
 
 ## Verification Results
 

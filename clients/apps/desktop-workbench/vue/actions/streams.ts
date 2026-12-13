@@ -204,9 +204,11 @@ export function windowStreams() {
     const rows = new Map(node.sessions.map(row => [row.sessionId, row]));
     for (const [key, feed] of feeds) {
       const row = rows.get(key);
-      if (!row || row.generation !== feed.row.generation) {
+      if (!row || (!feed.following && row.generation !== feed.row.generation)) {
         feed.dispose();
         feeds.delete(key);
+      } else {
+        feed.row = row;
       }
     }
     const keys = resume.get(id);

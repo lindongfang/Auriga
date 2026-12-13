@@ -42,7 +42,14 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     if (state.selected) {
       const row = current(state.selected);
       if (row) state.selected = row;
-      else clear();
+      else {
+        // 同连接的摘要与流重置独立到达，旧编辑失效，跟随重建由流负责。
+        const next = !state.archived && selected?.following &&
+          activeRows().find(r => r.sessionId === selected?.row.sessionId);
+        if (!next) return clear();
+        state.editor = null;
+        state.selected = next;
+      }
     }
   }
 

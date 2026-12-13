@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 async function open(page: Page, large = false) {
   const errors: string[] = [];
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.type()); });
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(big => {
     const handlers = new Map<number, (event: unknown) => void>();
@@ -101,101 +102,112 @@ async function open(page: Page, large = false) {
   return { button, probe, errors };
 }
 
-test("VTLM-007 安全 Markdown、过程卡与复制", async ({ page }) => {
-  const { probe, button, errors } = await open(page);
-  await expect(page.locator("article h1")).toHaveText("Title");
-  await expect(page.locator("article li")).toHaveCount(2);
-  await expect(page.locator("article td")).toHaveCount(2);
-  await expect(page.locator("article blockquote")).toContainText("quote");
-  await expect(page.locator("article img, article script, article [onerror]")).toHaveCount(0);
-  await expect(page.locator("article a")).toHaveCount(2);
-  await expect(page.locator("article a:not([href^='http'])")).toHaveCount(0);
-  await expect(page.locator("article .tok-kw")).toHaveText("const");
-  await expect(page.getByText("输出中…")).toBeVisible();
-  await button("复制代码").click();
-  await expect(button("已复制")).toBeVisible();
-  expect((await probe("reject")).copied).toBe("const n = 1;");
-  await button("已复制").click();
-  await expect(button("复制失败，请手动复制")).toBeVisible();
-  await probe("append", 1, "\n```");
-  await expect(page.getByText("输出中…")).toHaveCount(0);
-  for (const [i, text] of ["reasoning text", "tool output"].entries()) {
-    const card = page.locator("details").nth(i);
-    await card.locator("summary").click();
-    await expect(card.getByText(text)).toBeVisible();
-    await card.locator("summary").click();
-    await expect(card.getByText(text)).toBeHidden();
-  }
-  await expect(page.locator(".notice")).toContainText("待审批 1 · 待回答 1");
-  expect((await probe()).calls).toEqual(["session_list", "session_history_page", "session_subagents_list", "follow-A"]);
-  expect(errors).toEqual([]);
-});
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 }]) {
+  test.describe(String(viewport.width), () => {
+    test.use({ viewport });
+    test.afterEach(async ({ page }) => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
 
-test("VTLM-008 后台跟随、重连与停止", async ({ page }) => {
-  const { button, probe, errors } = await open(page);
-  await button("B").click();
-  await expect(button("跟随")).toBeVisible();
-  expect((await probe("replace", 1, "background")).calls).not.toContain("follow-B");
-  await expect(page.locator("article")).toHaveText(/B-only/);
-  await button("跟随").click();
-  await button("A").click();
-  await expect(page.getByText("background")).toBeVisible();
-  const before = (await probe("offline")).calls;
-  await expect(page.locator("article")).toHaveCount(0);
-  await probe("online");
-  await expect.poll(async () => (await probe()).calls.filter(c => c === "session_list").length).toBe(2);
-  expect((await probe()).calls.filter(c => c === "session_history_page")).toHaveLength(2);
-  await probe("ready");
-  await expect.poll(async () => (await probe()).calls.filter(c => c.startsWith("follow")).length).toBe(4);
-  expect(before.filter(c => c.startsWith("follow"))).toEqual(["follow-A", "follow-B"]);
-  await button("管理会话").click();
-  await button("A").click();
-  await probe("replace", 1, "current");
-  await expect(page.getByText("current")).toBeVisible();
-  await button("停止跟随").click();
-  await probe("replace", 1, "obsolete");
-  await expect(page.getByText("current")).toBeVisible();
-  expect((await probe()).calls.at(-1)).toBe("stop");
-  expect(errors).toEqual([]);
-});
+    test("VTLM-007 安全 Markdown、过程卡与复制", async ({ page }) => {
+      const { probe, button, errors } = await open(page);
+      await expect(page.locator("article h1")).toHaveText("Title");
+      await expect(page.locator("article li")).toHaveCount(2);
+      await expect(page.locator("article td")).toHaveCount(2);
+      await expect(page.locator("article blockquote")).toContainText("quote");
+      await expect(page.locator("article img, article script, article [onerror]")).toHaveCount(0);
+      await expect(page.locator("article a")).toHaveCount(2);
+      await expect(page.locator("article a:not([href^='http'])")).toHaveCount(0);
+      await expect(page.locator("article .tok-kw")).toHaveText("const");
+      await expect(page.getByText("输出中…")).toBeVisible();
+      await button("复制代码").click();
+      await expect(button("已复制")).toBeVisible();
+      expect((await probe("reject")).copied).toBe("const n = 1;");
+      await button("已复制").click();
+      await expect(button("复制失败，请手动复制")).toBeVisible();
+      await probe("append", 1, "\n```");
+      await expect(page.getByText("输出中…")).toHaveCount(0);
+      for (const [i, text] of ["reasoning text", "tool output"].entries()) {
+        const card = page.locator("details").nth(i);
+        await card.locator("summary").click();
+        await expect(card.getByText(text)).toBeVisible();
+        await card.locator("summary").click();
+        await expect(card.getByText(text)).toBeHidden();
+      }
+      await expect(page.locator(".notice")).toContainText("待审批 1 · 待回答 1");
+      expect((await probe()).calls).toEqual(["session_list", "session_history_page", "session_subagents_list", "follow-A"]);
+      expect(errors).toEqual([]);
+    });
 
-test("VTLM-009 长历史、变高锚点与跟底", async ({ page }) => {
-  const { button, probe, errors } = await open(page, true);
-  const box = page.locator(".reader");
-  const articles = page.locator("article");
-  const bottom = () => box.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
-  await expect(articles).toHaveCount(80);
-  await expect.poll(bottom).toBeLessThan(3);
-  await probe("append", 141, "row-141");
-  await expect(articles.last()).toContainText("row-141");
-  await expect.poll(bottom).toBeLessThan(3);
-  await button("上一组消息").click();
-  await expect(articles.first()).toContainText("row-31");
-  const before = page.locator("article").filter({ hasText: "row-31 " });
-  const y = (await before.boundingBox())!.y;
-  await button("加载更早消息").click();
-  await expect(articles.first()).toContainText("row-1 ");
-  expect(Math.abs((await before.boundingBox())!.y - y)).toBeLessThan(2);
-  await box.evaluate(el => { el.scrollTop = 630; });
-  await expect(button("回到最新")).toBeVisible();
-  const anchor = () => box.evaluate(el => {
-    const top = el.getBoundingClientRect().top;
-    const row = [...el.querySelectorAll("article")].find(r => r.getBoundingClientRect().bottom > top)!;
-    return { text: row.textContent, y: row.getBoundingClientRect().top - top };
+    test("VTLM-008 后台跟随、重连与停止", async ({ page }) => {
+      const { button, probe, errors } = await open(page);
+      if (viewport.width === 390) await button("返回列表").click();
+      await button("B").click();
+      await expect(button("跟随")).toBeVisible();
+      expect((await probe("replace", 1, "background")).calls).not.toContain("follow-B");
+      await expect(page.locator("article")).toHaveText(/B-only/);
+      await button("跟随").click();
+      if (viewport.width === 390) await button("返回列表").click();
+      await button("A").click();
+      await expect(page.getByText("background")).toBeVisible();
+      const before = (await probe("offline")).calls;
+      await expect(page.locator("article")).toHaveCount(0);
+      await probe("online");
+      await expect.poll(async () => (await probe()).calls.filter(c => c === "session_list").length).toBe(2);
+      expect((await probe()).calls.filter(c => c === "session_history_page")).toHaveLength(2);
+      await probe("ready");
+      await expect.poll(async () => (await probe()).calls.filter(c => c.startsWith("follow")).length).toBe(4);
+      expect(before.filter(c => c.startsWith("follow"))).toEqual(["follow-A", "follow-B"]);
+      await button("管理会话").click();
+      await button("A").click();
+      await probe("replace", 1, "current");
+      await expect(page.getByText("current")).toBeVisible();
+      await button("停止跟随").click();
+      await probe("replace", 1, "obsolete");
+      await expect(page.getByText("current")).toBeVisible();
+      expect((await probe()).calls.at(-1)).toBe("stop");
+      expect(errors).toEqual([]);
+    });
+
+    test("VTLM-009 长历史、变高锚点与跟底", async ({ page }) => {
+      const { button, probe, errors } = await open(page, true);
+      const box = page.locator(".reader");
+      const articles = page.locator("article");
+      const bottom = () => box.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await expect(articles).toHaveCount(80);
+      await expect.poll(bottom).toBeLessThan(3);
+      await probe("append", 141, "row-141");
+      await expect(articles.last()).toContainText("row-141");
+      await expect.poll(bottom).toBeLessThan(3);
+      await button("上一组消息").click();
+      await expect(articles.first()).toContainText("row-31");
+      const before = page.locator("article").filter({ hasText: "row-31 " });
+      const y = (await before.boundingBox())!.y;
+      await button("加载更早消息").click();
+      await expect(articles.first()).toContainText("row-1 ");
+      expect(Math.abs((await before.boundingBox())!.y - y)).toBeLessThan(2);
+      await box.evaluate(el => { el.scrollTop = 630; });
+      await expect(button("回到最新")).toBeVisible();
+      const anchor = () => box.evaluate(el => {
+        const top = el.getBoundingClientRect().top;
+        const row = [...el.querySelectorAll("article")].find(r => r.getBoundingClientRect().bottom > top)!;
+        return { text: row.textContent, y: row.getBoundingClientRect().top - top };
+      });
+      const original = await anchor();
+      await probe("append", 142, "row-142");
+      await probe("replace", 1, "taller ".repeat(300));
+      await expect(articles.first()).toContainText("taller");
+      const adjusted = await anchor();
+      expect(adjusted.text).toBe(original.text);
+      expect(Math.abs(adjusted.y - original.y)).toBeLessThanOrEqual(1);
+      console.log("VTLM-009", { mounted: await articles.count(), offset: adjusted.y - original.y });
+      await button("下一组消息").click();
+      await button("回到最新").click();
+      await probe("append", 143, "row-143");
+      await expect(articles.last()).toContainText("row-143");
+      await expect.poll(bottom).toBeLessThan(3);
+      await expect(articles).toHaveCount(80);
+      expect(errors).toEqual([]);
+    });
   });
-  const original = await anchor();
-  await probe("append", 142, "row-142");
-  await probe("replace", 1, "taller ".repeat(300));
-  await expect(articles.first()).toContainText("taller");
-  const adjusted = await anchor();
-  expect(adjusted.text).toBe(original.text);
-  expect(Math.abs(adjusted.y - original.y)).toBeLessThanOrEqual(1);
-  console.log("VTLM-009", { mounted: await articles.count(), offset: adjusted.y - original.y });
-  await button("下一组消息").click();
-  await button("回到最新").click();
-  await probe("append", 143, "row-143");
-  await expect(articles.last()).toContainText("row-143");
-  await expect.poll(bottom).toBeLessThan(3);
-  await expect(articles).toHaveCount(80);
-  expect(errors).toEqual([]);
-});
+}

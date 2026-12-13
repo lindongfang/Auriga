@@ -3,6 +3,7 @@ import { TimelineIndex } from "@auriga/contract-client";
 import { parseMarkdownDocument, streamingMarkdown } from "../../apps/desktop-workbench/markdown/parser";
 import { parseMarkdownDocument as legacy } from "../../apps/desktop-workbench/src/components/markdown/parser";
 import { bindWindow } from "../../apps/desktop-workbench/vue/features/timeline/window";
+import { sessionActions } from "../../apps/desktop-workbench/vue/actions/management";
 import { windowStreams } from "../../apps/desktop-workbench/vue/actions/streams";
 import { setup, row, second, side, tick } from "../support/session-bridge";
 
@@ -152,7 +153,8 @@ it.each(["ok", "short", "gap", "wrong", "scope", "side", "fail", "disjoint", "di
   await tick();
   if (kind === "dispose") expect(f.commands()).toHaveLength(count);
   else if (kind !== "fail") {
-    f.reply("session_history_page", { ...page(kind === "disjoint" ? 9 : 6, 10), hasWriteGap: kind === "gap",
+    f.reply("session_history_page", { ...page(kind === "disjoint" ? 9 : 6, 10), persistedWatermarkSeq: 19,
+      hasWriteGap: kind === "gap",
       sessionId: kind === "wrong" ? "other" : "s", subagentSessionId: kind === "scope" ? "child" : null });
     await tick();
     f.reply("session_subagents_list", { ...side, generation: kind === "side" ? "wrong" : "g" });
@@ -168,6 +170,42 @@ it.each(["ok", "short", "gap", "wrong", "scope", "side", "fail", "disjoint", "di
     expect(index.range(null, 0, 1).total).toBe(5);
     if (kind !== "dispose") expect(["interrupted", "gap"]).toContain(f.s.timeline!.mode);
   }
+  f.dispose();
+});
+
+it.each(["before", "during", "after"])("VTLM-005 跟随中的摘要换代 %s", async order => {
+  const f = await fixture();
+  const pool = windowStreams();
+  const api = f.directory.sessions("R", f.node().epoch)!;
+  const sync = () => pool.sync(f.node(), api)!;
+  const feeds = sync();
+  const actions = sessionActions("R", api, () => f.node().sessions, feeds);
+  const active = { ...row, isRunning: true };
+  f.push([active]);
+  const ready = actions.read(active);
+  f.reply("session_history_page", page(1, 5));
+  f.reply("session_subagents_list", side);
+  await ready;
+  await actions.edit("rename");
+  const change = () => {
+    f.push([{ ...active, generation: "new" }]);
+    sync();
+    actions.reconcile();
+    expect(actions.state.editor).toBeNull();
+    expect(actions.state.selected?.generation).toBe("new");
+  };
+  if (order === "before") change();
+  f.send("stream_reset", { generation: "new" });
+  if (order === "during") change();
+  f.reply("session_history_page", page(1, 3, "new"));
+  f.reply("session_subagents_list", { ...side, generation: "new" });
+  await tick();
+  if (order === "after") change();
+  expect(f.streams()).toHaveLength(2);
+  f.send("stream_delta", { frame: delta(4, 3, "new") });
+  expect(actions.state.timeline!.index.read(null, "key3").item?.text).toBe("3!");
+  actions.dispose();
+  pool.dispose();
   f.dispose();
 });
 

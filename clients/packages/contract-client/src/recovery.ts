@@ -85,10 +85,9 @@ export async function recoverLaggedStream(
       };
     }
 
+    // 旧页返回查询时的全局水位，不能证明首页之后新增的事件已包含在回补内容中。
     if (pageIdx === 0) {
       latestPersistedSeq = page.persistedWatermarkSeq;
-    } else {
-      latestPersistedSeq = Math.max(latestPersistedSeq, page.persistedWatermarkSeq);
     }
 
     if (page.hasWriteGap) {
