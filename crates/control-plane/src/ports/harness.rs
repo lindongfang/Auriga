@@ -1,7 +1,7 @@
 //! 下行 ACP Harness 运行时端口（依赖反转边界）。
 //!
-//! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-driver` 具体实现（见 ADR-0013）：
-//! - 生产环境由顶层 `auriga-host` 将 `auriga-harness-driver` 适配注入；
+//! `auriga-control-plane` 仅依赖本模块定义的窄端口与生命周期事件，不依赖 `auriga-harness-protocol` 具体实现（见 ADR-0013）：
+//! - 生产环境由顶层 `auriga-node` 将 `auriga-harness-protocol` 适配注入；
 //! - 控制面单元与并发测试注入确定性的假 Harness，可复现验证时序不变量。
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
     ElicitationUrlAuthWire, FileDiffChangeKind, HarnessCapabilities, HarnessCatalogEntry,
     HarnessConfigRemoveParams, HarnessConfigRemoveResult, HarnessConfigUpdateParams,
@@ -321,7 +321,7 @@ pub enum HarnessStreamEvent {
         /// 脱敏展示标题或任务摘要。
         title: String,
         /// 子 Agent 当前运行状态。
-        status: auriga_contract::SubagentStatus,
+        status: auriga_protocol::SubagentStatus,
     },
     /// 指定子 Agent 单轮执行结束（仅 fail-close 该子会话下的待决审批，不影响其他树节点）。
     SubagentTurnFinished {
@@ -667,7 +667,7 @@ impl ExternalPreviewBudget {
             return false;
         }
         let text_cut = truncate_preview_text_utf8(&mut entry.text, self.max_item_text_bytes);
-        let wire_item = auriga_contract::ExternalPreviewItem {
+        let wire_item = auriga_protocol::ExternalPreviewItem {
             kind: entry.kind,
             text: entry.text,
             is_complete: entry.is_complete,

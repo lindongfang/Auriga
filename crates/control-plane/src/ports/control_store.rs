@@ -1,7 +1,7 @@
 //! 核心控制面数据库（`control.db`）存储端口（依赖反转边界）与纯内存参考实现。
 //!
 //! 领域模块通过本端口提交类型化原子变更与持久级记录，不直接耦合底层 SQLite 连接（见 ADR-0013）：
-//! - 生产环境由 `auriga-host` 绑定专用单写线程与独占锁的 `SqliteControlStore` 实现注入；
+//! - 生产环境由 `auriga-node` 绑定专用单写线程与独占锁的 `SqliteControlStore` 实现注入；
 //! - 控制面领域单测使用零磁盘 I/O 的 [`InMemoryControlStore`] 验证状态转换与语义一致性。
 
 use std::collections::BTreeMap;
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use auriga_contract::{ContractErrorCategory, HostBackupCreatedResult};
+use auriga_protocol::{ContractErrorCategory, HostBackupCreatedResult};
 
 /// 控制面持久存储健康与迁移就绪状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -915,10 +915,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `6` 的纯内存控制面存储（与 `control.db` v6 契约对齐）。
+    /// 构造默认结构版本为 `7` 的纯内存控制面存储（与 `control.db` v7 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(6)
+        Self::with_schema_version(7)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。

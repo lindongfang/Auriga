@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-- 在仓库根目录针对同一提交，先用 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run` 编译对端，再运行 `cargo test --locked -p auriga-host --test driver_conformance` 覆盖 DCONF-001 至 DCONF-005。专项回归用 `cargo test --locked -p auriga-host --test <目标> <过滤词>`。核对实际运行的测试名和数量，零匹配不能通过。
+- 在仓库根目录针对同一提交，先用 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run` 编译对端，再运行 `cargo test --locked -p auriga-node --test driver_conformance` 覆盖 DCONF-001 至 DCONF-005。专项回归用 `cargo test --locked -p auriga-node --test <目标> <过滤词>`。核对实际运行的测试名和数量，零匹配不能通过。
 - 每组隔离临时工作区、登录环境快照、日志和受管进程登记表。真实宿主适配器和驱动通过标准输入输出连接受管测试程序，无需端口或用户凭据。核对对端实收记录，等待有时限。成功、失败及取消均关闭会话和适配器，回收本组进程树后释放临时目录。原始执行日志仅存于 `testing/runs/add-driver-conformance-suite/`。
 
 ## 需求关联
@@ -55,5 +55,5 @@
 ### DCONF-007 新驱动接入与工程门禁
 
 - 用例级别：L1
-- 操作步骤：运行 `cargo test --locked -p auriga-host --test workspace_dependency_rules --test harness_governance_rules`。对照接入说明、注册点和公共流程，逐项追踪 ACP 与 Codex 如何提供预期和观测。核对 `acp-driver`、`session-execution` 长期套件及宿主专项的对应关系。
+- 操作步骤：运行 `cargo test --locked -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`。对照接入说明、注册点和公共流程，逐项追踪 ACP 与 Codex 如何提供预期和观测。核对 `acp-driver`、`session-execution` 长期套件及宿主专项的对应关系。
 - 预期结果：两项门禁实际执行并通过。说明列明新增驱动涉及的公共模块、夹具注册、复跑命令和保留的方言专项。两种夹具共享判据，公共流程不按驱动名分支，不接收夹具自报通过。新增同类驱动仅需提供夹具、能力预期并登记，无需修改公共判据，无重复用例编号。

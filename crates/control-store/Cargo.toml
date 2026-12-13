@@ -1,0 +1,15 @@
+[package]
+name = "auriga-control-store"
+description = "Auriga 控制库、单写事务与在线快照"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+auriga-protocol.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

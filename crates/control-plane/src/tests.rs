@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ClientKind, ContractErrorCategory, DeltaMergeMode, DeviceAssertion, HelloFrame,
     MAX_SAFE_TIMELINE_SEQ, RemotePeerRole, TimelineGeneration,
 };
@@ -730,7 +730,7 @@ fn indexed_stream_coalescer_folds_interleaved_subagents_and_enforces_byte_cap() 
     let outcome = coalescer.push(s8, DeltaMergeMode::Append, oversized);
     assert_eq!(
         outcome,
-        ingress::CoalesceOutcome::Lagged(auriga_contract::StreamLaggedNotice {
+        ingress::CoalesceOutcome::Lagged(auriga_protocol::StreamLaggedNotice {
             generation: s8.generation(),
             watermark_event_seq: 8,
         })
@@ -896,7 +896,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -1048,7 +1048,7 @@ mod runtime_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientFrame, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, DisconnectReason, HelloFrame, PROTOCOL_VERSION, ServerFrame,
         SessionCancelParams, SessionCreateParams, SessionPromptParams, StreamResumeCursor,
@@ -1389,7 +1389,7 @@ mod runtime_tests {
     async fn sess_002_capability_tokens_block_unauthorized_actions_and_idempotency_conflicts() {
         struct AllowVerifier;
         impl crate::domain::trust::DeviceSignatureVerifier for AllowVerifier {
-            fn verify(&self, _pk: &[u8], _a: &auriga_contract::DeviceAssertion) -> bool {
+            fn verify(&self, _pk: &[u8], _a: &auriga_protocol::DeviceAssertion) -> bool {
                 true
             }
         }
@@ -1418,7 +1418,7 @@ mod runtime_tests {
         assert!(
             adm_tx
                 .send(ClientFrame::Hello {
-                    hello: HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                    hello: HelloFrame::current(auriga_protocol::ClientKind::LocalAdminCli),
                     device_assertion: None,
                 })
                 .await
@@ -1426,17 +1426,17 @@ mod runtime_tests {
         );
         assert!(matches!(
             adm_out_rx.recv().await,
-            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalAdmin
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_protocol::AccessScope::LocalAdmin
         ));
 
         for (rid, cmd) in [
             (
                 "adm-1",
-                CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
             ),
             (
                 "adm-2",
-                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostDoctor(auriga_protocol::EmptyCommandParams {}),
             ),
         ] {
             let _ = adm_tx
@@ -1540,7 +1540,7 @@ mod runtime_tests {
             let local = app
                 .trust()
                 .admit_local(
-                    &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                    &HelloFrame::current(auriga_protocol::ClientKind::LocalAdminCli),
                     &LocalPeerEvidence::OsPeerCredential(owner_id),
                 )
                 .unwrap_or_else(|e| unreachable!("{e:?}"));
@@ -1556,8 +1556,8 @@ mod runtime_tests {
             );
             app.trust()
                 .admit_remote(
-                    &HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
-                    &auriga_contract::DeviceAssertion {
+                    &HelloFrame::current(auriga_protocol::ClientKind::RemoteNotifierRelay),
+                    &auriga_protocol::DeviceAssertion {
                         device_id: "relay-1".to_owned(),
                         compact_jws: "ok".to_owned(),
                     },
@@ -1576,7 +1576,7 @@ mod runtime_tests {
         ));
         let _ = not_tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::RemoteNotifierRelay),
                 device_assertion: None,
             })
             .await;
@@ -1612,13 +1612,13 @@ mod runtime_tests {
         );
         let _ = own_tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
         assert!(matches!(
             own_rx.recv().await,
-            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalOwner
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_protocol::AccessScope::LocalOwner
         ));
         let _ = own_tx
             .send(ClientFrame::Command {
@@ -1684,13 +1684,13 @@ mod runtime_tests {
         ));
         let _ = spoof_tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
         assert!(matches!(
             spoof_out_rx.recv().await,
-            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_contract::AccessScope::LocalAdmin
+            Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == auriga_protocol::AccessScope::LocalAdmin
         ));
         let _ = spoof_tx
             .send(ClientFrame::Command {
@@ -1775,7 +1775,7 @@ mod runtime_tests {
         let _ = bad_first_tx
             .send(ClientFrame::Command {
                 request_id: "r1".to_owned(),
-                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams {}),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
             })
             .await;
         assert!(matches!(
@@ -1796,7 +1796,7 @@ mod runtime_tests {
                 hello: HelloFrame {
                     protocol_version: PROTOCOL_VERSION + 1,
                     product_version: "0.1.0".to_owned(),
-                    client_kind: auriga_contract::ClientKind::LocalWorkbench,
+                    client_kind: auriga_protocol::ClientKind::LocalWorkbench,
                     features: vec![],
                 },
                 device_assertion: None,
@@ -1817,7 +1817,7 @@ mod runtime_tests {
         );
         let _ = unk_tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::Unknown),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::Unknown),
                 device_assertion: None,
             })
             .await;
@@ -1853,7 +1853,7 @@ mod runtime_tests {
         );
         let _ = tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
@@ -2010,7 +2010,7 @@ mod runtime_tests {
         );
         let _ = tx
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
@@ -2066,17 +2066,24 @@ mod runtime_tests {
             .await;
 
         let mut seqs = Vec::new();
+        let mut finished = false;
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
         {
-            if let ServerFrame::StreamDelta { frame, .. } = frame {
+            if let ServerFrame::StreamDelta {
+                frame,
+                subscription_id,
+            } = frame
+            {
+                assert_eq!(subscription_id, "s-live");
                 seqs.push(frame.stamp.event_seq().get());
-                if seqs.len() >= 15 {
+                if frame.delta.item_key.ends_with(":turn_end") {
+                    finished = true;
                     break;
                 }
             }
         }
-        assert!(seqs.len() >= 15);
+        assert!(finished && seqs.len() >= 15, "必须收到完整回合");
         for pair in seqs.windows(2) {
             assert!(pair[1] > pair[0], "eventSeq 必须严格单调递增：{pair:?}");
         }
@@ -2088,8 +2095,9 @@ mod runtime_tests {
             .unwrap_or_else(|| unreachable!());
         assert_eq!(stored_row.native_session_id.as_deref(), Some("native-1"));
 
-        // 1. 环内游标续接（总共有 22 帧左右，回放环保留最近 10 帧，取第 15 条仍在环内）。
-        let seq_mid = seqs[14];
+        // 完整回合最后五帧位于容量为十的环内，按实际直播序号逐帧比对。
+        let cut = seqs.len() - 5;
+        let seq_mid = seqs[cut - 1];
         let _ = tx
             .send(ClientFrame::Subscribe {
                 subscription_id: "s-ring-ok".to_owned(),
@@ -2107,10 +2115,16 @@ mod runtime_tests {
             tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
         {
             match frame {
-                ServerFrame::StreamReset {
+                ServerFrame::StreamLagged {
+                    subscription_id, ..
+                }
+                | ServerFrame::SubscriptionClosed {
+                    subscription_id, ..
+                }
+                | ServerFrame::StreamReset {
                     subscription_id, ..
                 } if subscription_id == "s-ring-ok" => {
-                    panic!("同代际环内续接绝不该下发 StreamReset");
+                    panic!("同代际环内续接绝不该发生溢出、关闭或重置");
                 }
                 ServerFrame::StreamDelta {
                     subscription_id,
@@ -2121,10 +2135,7 @@ mod runtime_tests {
                 _ => {}
             }
         }
-        assert!(
-            resumed_seqs.iter().all(|&s| s > seq_mid),
-            "仅补发高于游标的增量：{resumed_seqs:?}"
-        );
+        assert_eq!(resumed_seqs, seqs[cut..]);
 
         // 2. 过旧游标（超出 10 帧环下界）必须返回 StreamLagged + SubscriptionClosed(Lagged)。
         let _ = tx
@@ -2239,7 +2250,7 @@ mod runtime_tests {
         );
         let _ = tc
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
@@ -2307,7 +2318,7 @@ mod runtime_tests {
         );
         let _ = tx_a
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
@@ -2356,7 +2367,7 @@ mod runtime_tests {
         ));
         let _ = tx_b_in
             .send(ClientFrame::Hello {
-                hello: HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                hello: HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 device_assertion: None,
             })
             .await;
@@ -2611,18 +2622,18 @@ mod runtime_tests {
                 if probe_failed.load(Ordering::Relaxed) {
                     return Err(ContractErrorCategory::InternalUnavailable);
                 }
-                Ok(auriga_contract::HostDoctorSummary {
+                Ok(auriga_protocol::HostDoctorSummary {
                     os: "test-os".to_owned(),
                     arch: "x86_64".to_owned(),
                     data_dir_ok: true,
                     path_entries_count: 17,
                     keyring_available: false,
-                    key_protection: auriga_contract::KeyProtectionLevel::Unknown,
+                    key_protection: auriga_protocol::KeyProtectionLevel::Unknown,
                     key_degraded: false,
                     identity_fingerprint: None,
                     trust_tampered_count: 0,
                     harnesses: Vec::new(),
-                    effective_log_level: auriga_contract::HostLogLevel::Info,
+                    effective_log_level: auriga_protocol::HostLogLevel::Info,
                     log_level_elevated: false,
                 })
             })
@@ -2640,7 +2651,7 @@ mod runtime_tests {
         let grant = app
             .trust()
             .admit_local(
-                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &HelloFrame::current(auriga_protocol::ClientKind::LocalAdminCli),
                 &LocalPeerEvidence::OsPeerCredential(super::owner()),
             )
             .unwrap_or_else(|e| unreachable!("管理员准入失败：{e:?}"));
@@ -2648,7 +2659,7 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &grant,
                 "doc-req-1",
-                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostDoctor(auriga_protocol::EmptyCommandParams {}),
             )
             .await;
         match outcome {
@@ -2659,7 +2670,7 @@ mod runtime_tests {
                 assert_eq!(summary.path_entries_count, 17);
                 assert_eq!(
                     summary.effective_log_level,
-                    auriga_contract::HostLogLevel::Info
+                    auriga_protocol::HostLogLevel::Info
                 );
                 assert!(!summary.log_level_elevated);
             }
@@ -2670,7 +2681,7 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &grant,
                 "doc-req-2",
-                CommandPayload::HostDoctor(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HostDoctor(auriga_protocol::EmptyCommandParams {}),
             )
             .await;
         assert!(matches!(
@@ -2691,7 +2702,7 @@ mod runtime_tests {
             Box::new(super::FixedJwsVerifier),
         ));
         let mut cfg = AppConfig::new("elevated-log-node");
-        cfg.effective_log_level = auriga_contract::HostLogLevel::Debug;
+        cfg.effective_log_level = auriga_protocol::HostLogLevel::Debug;
         cfg.log_level_elevated = true;
         let app = Arc::new(ControlPlaneApp::new(
             cfg,
@@ -2706,7 +2717,7 @@ mod runtime_tests {
         let grant = app
             .trust()
             .admit_local(
-                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &HelloFrame::current(auriga_protocol::ClientKind::LocalAdminCli),
                 &LocalPeerEvidence::OsPeerCredential(super::owner()),
             )
             .unwrap_or_else(|e| unreachable!("管理员准入失败：{e:?}"));
@@ -2717,19 +2728,19 @@ mod runtime_tests {
             .expect("host_status");
         assert_eq!(
             status.effective_log_level,
-            auriga_contract::HostLogLevel::Debug
+            auriga_protocol::HostLogLevel::Debug
         );
         assert!(status.log_level_elevated);
 
         let watch = app
-            .read_watch_snapshot(&grant, auriga_contract::WatchTopic::HostStatus)
+            .read_watch_snapshot(&grant, auriga_protocol::WatchTopic::HostStatus)
             .await
             .expect("watch host_status");
         match watch {
-            auriga_contract::WatchState::HostStatus(snap) => {
+            auriga_protocol::WatchState::HostStatus(snap) => {
                 assert_eq!(
                     snap.effective_log_level,
-                    auriga_contract::HostLogLevel::Debug
+                    auriga_protocol::HostLogLevel::Debug
                 );
                 assert!(snap.log_level_elevated);
             }
@@ -2742,7 +2753,7 @@ mod runtime_tests {
             .expect("host_doctor");
         assert_eq!(
             doctor.effective_log_level,
-            auriga_contract::HostLogLevel::Debug
+            auriga_protocol::HostLogLevel::Debug
         );
         assert!(doctor.log_level_elevated);
     }
@@ -2753,7 +2764,7 @@ mod runtime_tests {
             ExternalPreviewResult, ExternalSessionPage, HarnessLaunchSpec, HarnessPort,
             OpenedHarnessSession,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             DriverTrackWire, HarnessCapabilities, HarnessConfigUpdateParams,
             HarnessPermissionModeWire, HarnessRuntimeConfigItem,
         };
@@ -2800,7 +2811,7 @@ mod runtime_tests {
                         },
                         display_name: Some("Codex".to_owned()),
                         custom_args: vec!["--secret-arg-SENTINEL".to_owned()],
-                        source: Some(auriga_contract::HarnessIntegrationSource::BuiltinPlugin),
+                        source: Some(auriga_protocol::HarnessIntegrationSource::BuiltinPlugin),
                         removable: false,
                     },
                     HarnessRuntimeConfigItem {
@@ -2917,13 +2928,13 @@ mod runtime_tests {
 
         let owner_grant = trust
             .admit_local(
-                &HelloFrame::current(auriga_contract::ClientKind::LocalWorkbench),
+                &HelloFrame::current(auriga_protocol::ClientKind::LocalWorkbench),
                 &LocalPeerEvidence::InProcessChannel,
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let admin_grant = trust
             .admit_local(
-                &HelloFrame::current(auriga_contract::ClientKind::LocalAdminCli),
+                &HelloFrame::current(auriga_protocol::ClientKind::LocalAdminCli),
                 &LocalPeerEvidence::OsPeerCredential(super::owner()),
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
@@ -2952,13 +2963,13 @@ mod runtime_tests {
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let remote_grant = trust
             .admit_remote(
-                &HelloFrame::current(auriga_contract::ClientKind::RemoteSessionClient),
+                &HelloFrame::current(auriga_protocol::ClientKind::RemoteSessionClient),
                 &super::assertion("dev-remote-1", "valid-jws"),
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let notifier_grant = trust
             .admit_remote(
-                &HelloFrame::current(auriga_contract::ClientKind::RemoteNotifierRelay),
+                &HelloFrame::current(auriga_protocol::ClientKind::RemoteNotifierRelay),
                 &super::assertion("dev-notifier-1", "valid-jws"),
             )
             .unwrap_or_else(|e| unreachable!("{e:?}"));
@@ -2971,7 +2982,7 @@ mod runtime_tests {
                 .execute_idempotent_command(
                     grant,
                     &format!("{tag}-list"),
-                    CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                    CommandPayload::HarnessConfigList(auriga_protocol::EmptyCommandParams {}),
                 )
                 .await;
             let CommandOutcome::Ok {
@@ -2988,7 +2999,7 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &remote_grant,
                 "rem-list",
-                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HarnessConfigList(auriga_protocol::EmptyCommandParams {}),
             )
             .await;
         let CommandOutcome::Ok {
@@ -3025,7 +3036,7 @@ mod runtime_tests {
             .execute_idempotent_command(
                 &notifier_grant,
                 "not-list",
-                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HarnessConfigList(auriga_protocol::EmptyCommandParams {}),
             )
             .await;
         assert!(matches!(
@@ -3066,19 +3077,19 @@ mod runtime_tests {
         // 5. PROT-043 & PROT-044: harness_reload_env 与 harness_config_remove 仅限 LocalAdminToken、
         //    归类 Ephemeral、空白 harnessId 返回 InvalidRequest、占位阶段返回 CapabilityUnsupported。
         let reload_all_cmd =
-            CommandPayload::HarnessReloadEnv(auriga_contract::HarnessReloadEnvParams {
+            CommandPayload::HarnessReloadEnv(auriga_protocol::HarnessReloadEnvParams {
                 harness_id: None,
             });
         let reload_blank_cmd =
-            CommandPayload::HarnessReloadEnv(auriga_contract::HarnessReloadEnvParams {
+            CommandPayload::HarnessReloadEnv(auriga_protocol::HarnessReloadEnvParams {
                 harness_id: Some("   ".to_owned()),
             });
         let remove_cmd =
-            CommandPayload::HarnessConfigRemove(auriga_contract::HarnessConfigRemoveParams {
+            CommandPayload::HarnessConfigRemove(auriga_protocol::HarnessConfigRemoveParams {
                 harness_id: "custom-acp".to_owned(),
             });
         let remove_blank_cmd =
-            CommandPayload::HarnessConfigRemove(auriga_contract::HarnessConfigRemoveParams {
+            CommandPayload::HarnessConfigRemove(auriga_protocol::HarnessConfigRemoveParams {
                 harness_id: "   ".to_owned(),
             });
         assert_eq!(
@@ -3357,7 +3368,7 @@ mod runtime_tests {
             HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
             OpenedHarnessSession,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
             DeltaMergeMode, SessionCancelParams, SessionCreateParams, SessionDeleteHardParams,
             SessionPromptParams, TimelineItemKind, UserPromptStatus,
@@ -3965,7 +3976,7 @@ mod runtime_tests {
             HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
             OpenedHarnessSession,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
             SessionCreateParams, SessionPromptParams,
         };
@@ -4242,7 +4253,7 @@ mod runtime_tests {
                 &grant,
                 "ext21-fail",
                 CommandPayload::ExternalSessionPrompt(
-                    auriga_contract::ExternalSessionPromptParams {
+                    auriga_protocol::ExternalSessionPromptParams {
                         workspace_path: env!("CARGO_MANIFEST_DIR").to_owned(),
                         harness_id: "mock".to_owned(),
                         native_session_id: "ext-nat-21".to_owned(),
@@ -4390,7 +4401,7 @@ mod runtime_tests {
             ExternalPreviewBudget, ExternalPreviewEntry, MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES,
             MAX_EXTERNAL_PREVIEW_ITEMS,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             CommandOutcome, CommandResponse, ExternalPreviewItem, ExternalSessionPreviewResult,
             MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind, codec::encode_frame_bytes,
         };
@@ -4477,7 +4488,7 @@ mod runtime_tests {
             BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, HarnessLaunchSpec, HarnessPort,
             OpenedHarnessSession,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
             ExternalSessionPreviewParams, MAX_CONTROL_FRAME_BYTES, ServerFrame, TimelineItemKind,
             codec::encode_frame_bytes,
@@ -4587,7 +4598,7 @@ mod superset_control_tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use auriga_contract::{
+    use auriga_protocol::{
         AccessScope, ClientKind, CommandOutcome, CommandPayload, ContractErrorCategory,
         DeviceAssertion, DriverTrackWire, FileDiffChangeKind, HarnessCapabilities, HelloFrame,
         ReviewTargetWire, SessionCreateParams, SessionForkParams, SessionListParams,
@@ -4648,7 +4659,7 @@ mod superset_control_tests {
             &self,
             root_session_id: &str,
             stamp: TimelineEventStamp,
-            _merge_mode: auriga_contract::DeltaMergeMode,
+            _merge_mode: auriga_protocol::DeltaMergeMode,
             delta: TimelineDelta,
         ) {
             if let Ok(mut g) = self.state.lock() {
@@ -4720,11 +4731,11 @@ mod superset_control_tests {
             root_session_id: &str,
             _generation: Option<TimelineGeneration>,
             _subagent_session_id: Option<&str>,
-            _direction: auriga_contract::TurnPageDirectionWire,
+            _direction: auriga_protocol::TurnPageDirectionWire,
             _cursor_turn: Option<u32>,
             _turns_per_page: u16,
-        ) -> Result<auriga_contract::SessionHistoryPageResult, ContractErrorCategory> {
-            Ok(auriga_contract::SessionHistoryPageResult {
+        ) -> Result<auriga_protocol::SessionHistoryPageResult, ContractErrorCategory> {
+            Ok(auriga_protocol::SessionHistoryPageResult {
                 session_id: root_session_id.to_owned(),
                 subagent_session_id: None,
                 generation: Some(TimelineGeneration::new(1, 1)),
@@ -4740,8 +4751,8 @@ mod superset_control_tests {
             root_session_id: &str,
             _generation: Option<TimelineGeneration>,
             _parent_session_id: Option<&str>,
-        ) -> Result<auriga_contract::SessionSubagentsListResult, ContractErrorCategory> {
-            Ok(auriga_contract::SessionSubagentsListResult {
+        ) -> Result<auriga_protocol::SessionSubagentsListResult, ContractErrorCategory> {
+            Ok(auriga_protocol::SessionSubagentsListResult {
                 session_id: root_session_id.to_owned(),
                 generation: Some(TimelineGeneration::new(1, 1)),
                 subagents: Vec::new(),
@@ -5188,7 +5199,7 @@ mod superset_control_tests {
     async fn control_plane_diff_anti_bloat_df_cas_usage_and_effort() {
         let (app, harness, snap, blob, owner, _ro) = build_superset_app(false);
         let CommandOutcome::Ok {
-            response: auriga_contract::CommandResponse::SessionCreate(created),
+            response: auriga_protocol::CommandResponse::SessionCreate(created),
         } = app
             .execute_idempotent_command(
                 &owner,
@@ -5284,7 +5295,7 @@ mod superset_control_tests {
     async fn control_plane_steer_fork_revert_review_and_rbac_boundaries() {
         let (app, harness, snap, _blob, owner, ro) = build_superset_app(true);
         let CommandOutcome::Ok {
-            response: auriga_contract::CommandResponse::SessionCreate(created),
+            response: auriga_protocol::CommandResponse::SessionCreate(created),
         } = app
             .execute_idempotent_command(
                 &owner,
@@ -5357,7 +5368,7 @@ mod superset_control_tests {
         assert!(matches!(
             active_steer,
             CommandOutcome::Ok {
-                response: auriga_contract::CommandResponse::SessionSteer(ref r)
+                response: auriga_protocol::CommandResponse::SessionSteer(ref r)
             } if r.turn_id == "native-turn-0"
         ));
         assert_eq!(harness.steer_calls.load(Ordering::Relaxed), 1);
@@ -5418,7 +5429,7 @@ mod superset_control_tests {
         assert!(matches!(
             forked,
             CommandOutcome::Ok {
-                response: auriga_contract::CommandResponse::SessionFork(ref r)
+                response: auriga_protocol::CommandResponse::SessionFork(ref r)
             } if r.source_session_id == created.session_id && r.forked_session_id != created.session_id
         ));
 
@@ -5456,7 +5467,7 @@ mod superset_control_tests {
             )
             .await;
         let CommandOutcome::Ok {
-            response: auriga_contract::CommandResponse::SessionRevert(rev_res),
+            response: auriga_protocol::CommandResponse::SessionRevert(rev_res),
         } = rev_ok
         else {
             panic!("session_revert must succeed: {rev_ok:?}");
@@ -5627,7 +5638,7 @@ mod superset_control_tests {
         assert_eq!(remote_notifier.access_scope(), AccessScope::RemoteNotifier);
 
         let CommandOutcome::Ok {
-            response: auriga_contract::CommandResponse::SessionCreate(created),
+            response: auriga_protocol::CommandResponse::SessionCreate(created),
         } = app
             .execute_idempotent_command(
                 &owner,
@@ -5818,7 +5829,7 @@ mod superset_control_tests {
             }
         ));
         let CommandOutcome::Ok {
-            response: auriga_contract::CommandResponse::SessionList(list_after_fail),
+            response: auriga_protocol::CommandResponse::SessionList(list_after_fail),
         } = app
             .execute_idempotent_command(
                 &owner,
@@ -5898,7 +5909,7 @@ mod superset_control_tests {
 mod c01_contract_stubs_tests {
     use std::sync::Arc;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, HarnessRuntimeConfigItem, HelloFrame, PairingRequestDecideParams,
         RemotePeerRole, SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams,
@@ -6129,7 +6140,7 @@ mod c01_contract_stubs_tests {
             .execute_idempotent_command(
                 &admin_grant,
                 "hcfg-list-defaults",
-                CommandPayload::HarnessConfigList(auriga_contract::EmptyCommandParams {}),
+                CommandPayload::HarnessConfigList(auriga_protocol::EmptyCommandParams {}),
             )
             .await;
         assert!(
@@ -6357,7 +6368,7 @@ mod c01_contract_stubs_tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn prot_034_035_c02_control_plane_stubs_durability_and_auth() {
-        use auriga_contract::{
+        use auriga_protocol::{
             ElicitationDecisionInput, ElicitationQuestionAnswerWire, ElicitationRespondParams,
             WorkspaceFilesListParams, WorkspaceReadFileParams,
         };
@@ -6578,7 +6589,7 @@ mod b01_session_rename_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, HarnessCapabilities, HarnessRuntimeConfigItem, HelloFrame,
         SessionArchiveParams, SessionCreateParams, SessionRenameParams, TimelineDelta,
@@ -7107,7 +7118,7 @@ mod b01_session_rename_tests {
             HarnessLaunchSpec, HarnessPort, HarnessSessionHandle, HarnessStreamEvent,
             OpenedHarnessSession,
         };
-        use auriga_contract::{
+        use auriga_protocol::{
             DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
             SubagentStatus, TimelineItemKind,
         };
@@ -7386,7 +7397,7 @@ mod worktree_control_plane_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, ExternalSessionsListParams, HarnessCapabilities, HelloFrame,
         SessionArchiveParams, SessionCreateParams, SessionDeleteHardParams, SessionForkParams,
@@ -8225,7 +8236,7 @@ mod sess_025_026_config_update_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DriverTrackWire, HarnessCapabilities, HarnessPermissionModeWire, HelloFrame,
         SessionArchiveParams, SessionConfigUpdateParams, SessionCreateParams, SessionListParams,
@@ -8425,7 +8436,7 @@ mod sess_025_026_config_update_tests {
             &self,
             _root_session_id: &str,
             _stamp: TimelineEventStamp,
-            _merge_mode: auriga_contract::DeltaMergeMode,
+            _merge_mode: auriga_protocol::DeltaMergeMode,
             _delta: TimelineDelta,
         ) {
         }
@@ -9240,7 +9251,7 @@ mod b06_elicitation_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         AttentionUrgency, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
         ContractErrorCategory, DeltaMergeMode, ElicitationCardStatus, ElicitationDecisionInput,
         ElicitationOptionWire, ElicitationQuestionAnswerWire, ElicitationQuestionWire,
@@ -9914,7 +9925,7 @@ mod b06_elicitation_tests {
 mod b07_workspace_fs_tests {
     use std::sync::{Arc, Mutex};
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
         DeltaMergeMode, HarnessCapabilities, HarnessRuntimeConfigItem, HelloFrame,
         HostCreateDirectoryParams, HostCreateDirectoryResult, HostDirectoryEntryWire,
@@ -10782,7 +10793,7 @@ mod cp01_session_init_config_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
         ContractErrorCategory, DeltaMergeMode, DriverTrackWire, HarnessCapabilities,
         HarnessPermissionModeWire, HelloFrame, ServerFrame, SessionConfigUpdateParams,
@@ -11405,7 +11416,7 @@ mod cp01_session_init_config_tests {
     struct IngressTestClient {
         tx: mpsc::Sender<ClientFrame>,
         rx: mpsc::Receiver<ServerFrame>,
-        buffered_watch_sessions: Vec<(u64, Vec<auriga_contract::SessionSummary>)>,
+        buffered_watch_sessions: Vec<(u64, Vec<auriga_protocol::SessionSummary>)>,
     }
 
     impl IngressTestClient {
@@ -11539,9 +11550,9 @@ mod cp01_session_init_config_tests {
             &mut self,
             mut predicate: F,
             timeout: Duration,
-        ) -> (u64, Vec<auriga_contract::SessionSummary>)
+        ) -> (u64, Vec<auriga_protocol::SessionSummary>)
         where
-            F: FnMut(&[auriga_contract::SessionSummary]) -> bool,
+            F: FnMut(&[auriga_protocol::SessionSummary]) -> bool,
         {
             if let Some(pos) = self
                 .buffered_watch_sessions
@@ -11910,7 +11921,7 @@ mod cp01_session_init_config_tests {
     #[tokio::test]
     async fn sess_065_rejected_open_configuration_closes_without_binding() {
         use crate::ports::harness::SessionConfigApplyError;
-        use auriga_contract::{SessionOptionDescriptorWire, SessionOptionScopeWire};
+        use auriga_protocol::{SessionOptionDescriptorWire, SessionOptionScopeWire};
 
         enum Rejection {
             Permission,
@@ -14440,7 +14451,7 @@ mod p3_cp1_issue424_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse,
         ContractErrorCategory, DeltaMergeMode, DriverTrackWire, ElicitationQuestionWire,
         HarnessCapabilities, HarnessPermissionModeWire, HarnessReloadEnvParams,
@@ -15506,7 +15517,7 @@ mod p3_cp1_issue424_tests {
         trust: &TrustGate,
         shutdown: CancellationToken,
         device_id: Option<&str>,
-    ) -> Vec<auriga_contract::SessionSummary> {
+    ) -> Vec<auriga_protocol::SessionSummary> {
         let (tx, server_rx) = mpsc::channel(32);
         let (server_tx, mut rx) = mpsc::channel(32);
         let (client_kind, auth) = match device_id {
@@ -15899,7 +15910,7 @@ mod p3_cp1_issue424_tests {
         assert_eq!(command_durability(&reload_all_cmd), reload_meta.durability);
 
         let remove_cmd =
-            CommandPayload::HarnessConfigRemove(auriga_contract::HarnessConfigRemoveParams {
+            CommandPayload::HarnessConfigRemove(auriga_protocol::HarnessConfigRemoveParams {
                 harness_id: "custom".to_owned(),
             });
         assert_eq!(
@@ -16684,7 +16695,7 @@ mod p3_cp1_issue424_tests {
         use crate::domain::ops::command_operation_meta;
         use crate::ports::browser::ExternalBrowserPort;
         use crate::ports::harness::HarnessElicitationUrlAuth;
-        use auriga_contract::{
+        use auriga_protocol::{
             DiagnosticNoticeKind, ElicitationCardStatus, ElicitationDecisionInput, ElicitationMode,
             ElicitationOpenUrlParams, ElicitationOpenUrlResult, ElicitationRespondParams,
             ElicitationRespondedResult, ElicitationUrlAuthWire,
@@ -17171,18 +17182,18 @@ mod p3_cp1_issue424_tests {
 
     fn option_descriptor_fixture(
         key: &str,
-        scope: auriga_contract::SessionOptionScopeWire,
+        scope: auriga_protocol::SessionOptionScopeWire,
         choices: &[(&str, &str)],
         default_value: &str,
-    ) -> auriga_contract::SessionOptionDescriptorWire {
-        auriga_contract::SessionOptionDescriptorWire {
+    ) -> auriga_protocol::SessionOptionDescriptorWire {
+        auriga_protocol::SessionOptionDescriptorWire {
             key: key.to_owned(),
             label: key.to_owned(),
             description: None,
             scope,
             choices: choices
                 .iter()
-                .map(|(value, label)| auriga_contract::SessionOptionChoiceWire {
+                .map(|(value, label)| auriga_protocol::SessionOptionChoiceWire {
                     value: (*value).to_owned(),
                     label: (*label).to_owned(),
                     description: None,
@@ -17193,7 +17204,7 @@ mod p3_cp1_issue424_tests {
     }
 
     fn rich_acp_caps_fixture() -> HarnessCapabilities {
-        use auriga_contract::SessionOptionScopeWire;
+        use auriga_protocol::SessionOptionScopeWire;
 
         HarnessCapabilities {
             models: vec!["claude-sonnet".to_owned()],
@@ -17224,7 +17235,7 @@ mod p3_cp1_issue424_tests {
     }
 
     fn partial_fail_caps_fixture() -> HarnessCapabilities {
-        use auriga_contract::SessionOptionScopeWire;
+        use auriga_protocol::SessionOptionScopeWire;
 
         HarnessCapabilities {
             models: vec!["m-v1".to_owned(), "m-v2".to_owned()],
@@ -17454,7 +17465,7 @@ mod p3_cp1_issue424_tests {
                 owner,
                 "s40-bad-ext-turn",
                 CommandPayload::ExternalSessionPrompt(
-                    auriga_contract::ExternalSessionPromptParams {
+                    auriga_protocol::ExternalSessionPromptParams {
                         workspace_path: "D:/repo".to_owned(),
                         harness_id: "plain-acp".to_owned(),
                         native_session_id: "nat-ext-40".to_owned(),

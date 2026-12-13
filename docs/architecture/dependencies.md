@@ -19,21 +19,22 @@
 
 | 依赖 | 允许范围 | 特性与隔离要求 |
 |---|---|---|
-| `serde` | `auriga-contract`（及需序列化的后端模块） | 关闭默认特性，仅启用 `derive` 和 `std`。线上格式见[客户端协议](protocol.md)。 |
-| `serde_json` | `auriga-contract`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-transcript`、`auriga-host` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
-| `ts-rs` | `auriga-contract`（仅 `dev-dependencies`） | 仅启用 `serde-compat`，仅测试时生成并校验 TypeScript 契约。 |
-| `schemars` | `auriga-contract`（仅 `dev-dependencies`） | 关闭默认特性，仅启用 `derive` 和 `std`。仅测试时生成 JSON Schema，避免进入产品依赖闭包。 |
-| `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
-| `rusqlite` | 存储适配层（`auriga-transcript`、`auriga-host` 控制面存储实现） | 必须启用 `bundled`、`backup`，不依赖系统动态库。 |
-| `zstd` | `auriga-transcript` | 关闭默认特性，禁止 `pkg-config` 和 `zstdmt`。静态编译，流式解压必须限长。 |
-| `RustCrypto（p256、sha2、zeroize 等）` 与 `base64` | `auriga-platform`、`auriga-transcript`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` | 只使用已审计实现。敏感缓冲区用 `zeroize` 清零，严格区分标准与 URL 安全编码。 |
-| `hpke` | `auriga-control-plane`、`auriga-host`（`dev-dependencies` 解密验证） | 关闭默认特性，仅启用 `alloc`、`getrandom`、`nistp`、`chacha`。宿主仅测试解密，禁止契约与网关引入。 |
-| `rustls`、`tokio-rustls`、`rustls-pki-types`、`rcgen`、`der`、`ring` | `auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 仅 TLS 1.3，固定 `ring`，关闭 `tls12` 和 `aws-lc-rs`。宿主客户端仅限桌面特性与测试。 |
-| `hyper`、`hyper-util`、`http`、`http-body-util`、`bytes`、`futures-util`、`tokio-tungstenite`、`tungstenite` | `auriga-remote-gateway`、`auriga-host`（可选特性 `desktop-shell` 及测试端客户端） | 限制于网关传输及宿主桌面客户端和测试。帧与载荷限制见[协议](protocol.md)。 |
-| `tracing`、`tracing-subscriber` | 后端运行时各模块（日志初始化集中于 `auriga-host`） | `tracing-subscriber` 关闭默认特性，仅启用 `std`、`fmt`。禁用 `env-filter` 和 `ansi`，风险依据见 `RUSTSEC-2025-0055`。 |
+| `serde` | `auriga-protocol`（及需序列化的后端模块） | 关闭默认特性，仅启用 `derive` 和 `std`。线上格式见[客户端协议](protocol.md)。 |
+| `serde_json` | `auriga-desktop`、`auriga-harness-runtime`、`auriga-client`、`auriga-protocol`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-node` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
+| `ts-rs` | `auriga-protocol`（仅 `dev-dependencies`） | 仅启用 `serde-compat`，仅测试时生成并校验 TypeScript 契约。 |
+| `schemars` | `auriga-protocol`（仅 `dev-dependencies`） | 关闭默认特性，仅启用 `derive` 和 `std`。仅测试时生成 JSON Schema，避免进入产品依赖闭包。 |
+| `tokio`（仅 `sync`） | `auriga-harness-api` | 为独立驱动提供有界事件通道与一次性应答。独立消费不启用执行器、网络、信号或计时器。 |
+| `tokio`、`tokio-util` | `auriga-desktop`、`auriga-harness-runtime`、`auriga-client`、`auriga-node`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
+| `rusqlite` | `auriga-desktop`（仅测试）、存储适配层（`auriga-transcript-store`、`auriga-control-store` 及 `auriga-node` 测试） | 必须启用 `bundled`、`backup`，不依赖系统动态库。 |
+| `zstd` | `auriga-transcript-store` | 关闭默认特性，禁止 `pkg-config` 和 `zstdmt`。静态编译，流式解压必须限长。 |
+| `RustCrypto（p256、sha2、zeroize 等）` 与 `base64` | `auriga-desktop`、`auriga-harness-runtime`、`auriga-platform`、`auriga-transcript-store`、`auriga-control-plane`、`auriga-node`、`auriga-remote-gateway` | 只使用已审计实现。敏感缓冲区用 `zeroize` 清零，严格区分标准与 URL 安全编码。 |
+| `hpke` | `auriga-control-plane`、`auriga-node`（`dev-dependencies` 解密验证） | 关闭默认特性，仅启用 `alloc`、`getrandom`、`nistp`、`chacha`。宿主仅测试解密，禁止契约与网关引入。 |
+| `rustls`、`tokio-rustls`、`rustls-pki-types`、`rcgen`、`der`、`ring` | `auriga-client`、`auriga-remote-gateway`、`auriga-desktop`、`auriga-node`（仅测试） | 仅 TLS 1.3，固定 `ring`，关闭 `tls12` 和 `aws-lc-rs`。普通桌面通过客户端复用传输。 |
+| `hyper`、`hyper-util`、`http`、`http-body-util`、`bytes`、`futures-util`、`tokio-tungstenite`、`tungstenite` | `auriga-harness-runtime`、`auriga-client`、`auriga-remote-gateway`、`auriga-desktop`、`auriga-node`（仅测试） | 限制于网关、独立客户端传输及宿主桌面客户端和测试。帧与载荷限制见[协议](protocol.md)。 |
+| `tracing`、`tracing-subscriber` | `auriga-harness-runtime`、后端运行时各模块（原生日志组件位于 `auriga-client` 的 native 特性，由节点命令和桌面入口分别初始化） | `tracing-subscriber` 关闭默认特性，仅启用 `std`、`fmt`。禁用 `env-filter` 和 `ansi`，风险依据见 `RUSTSEC-2025-0055`。 |
 | `getrandom` | `auriga-platform`、`auriga-control-plane` | 仅启用 `std`，使用系统安全熵源。传递依赖的版本例外见 [deny.toml](../../deny.toml) 的 `bans.skip`。 |
 
-- Tauri 与构建工具仅用于 `auriga-host` 的 `desktop-shell` 特性，关闭默认特性，运行时仅启用 `wry`、`custom-protocol`、`x11`。仓库根 `[patch.crates-io]` 使用保留 MIT／Apache-2.0 原许可的 `patches/dirs-sys/` 最小补丁，以标准库等值比较移除 `option-ext` 运行依赖；[license 审计策略](../../deny.toml) 仅对四项构建期脚本包精确登记 `MPL-2.0` 例外，并由 [工作区依赖方向与闭包守卫测试](../../crates/host/tests/workspace_dependency_rules.rs) 对全部六大桌面目标强制验证运行时零 `option-ext`、零 `MPL-2.0` 与默认无头 `auri` 零 GUI 依赖。
+- Tauri 与构建工具仅用于 `auriga-desktop`，关闭默认特性，运行时仅启用 `wry`、`custom-protocol`、`x11`。仓库根 `[patch.crates-io]` 使用保留 MIT／Apache-2.0 原许可的 `patches/dirs-sys/` 最小补丁，以标准库等值比较移除 `option-ext` 运行依赖；[license 审计策略](../../deny.toml) 仅对四项构建期脚本包精确登记 `MPL-2.0` 例外，并由 [工作区依赖方向与闭包守卫测试](../../crates/node/tests/workspace_dependency_rules.rs) 对全部六大桌面目标强制验证运行时零 `option-ext`、零 `MPL-2.0` 与默认无头 `auri` 零 GUI 依赖。
 - 桌面 UI 依赖仅限工作台，`@tauri-apps/api` 限于获准的通信和平台适配模块。协议内核保持零 DOM、零桌面运行时依赖。构建、测试与仓库工具不得进入产品运行时闭包。
 
 ## 3. 许可证合规红线

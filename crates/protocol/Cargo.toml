@@ -1,0 +1,18 @@
+[package]
+name = "auriga-protocol"
+description = "Auriga 单一真源跨端通信契约、响应式流原语模型与标准错误码定义"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+schemars.workspace = true
+ts-rs.workspace = true
+
+[lints]
+workspace = true

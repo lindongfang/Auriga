@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     AccessScope, ApprovalCardPayload, ApprovalCardStatus, ApprovalDecideParams,
     ApprovalDecidedResult, BlobLeaseReleaseParams, ClientFrame, ClientKind, CommandOutcome,
     CommandPayload, CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
@@ -611,11 +611,11 @@ impl InteractiveHarnessPort {
 }
 
 impl HarnessPort for InteractiveHarnessPort {
-    fn capabilities(&self, _: &str) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+    fn capabilities(&self, _: &str) -> BoxFuture<'_, auriga_protocol::HarnessCapabilities> {
         Box::pin(async {
             self.probe.capability_calls.fetch_add(1, Ordering::SeqCst);
             self.probe.capability_read.notify_one();
-            auriga_contract::HarnessCapabilities {
+            auriga_protocol::HarnessCapabilities {
                 default_model: self.probe.default_model.lock().unwrap().clone(),
                 ..Default::default()
             }
@@ -1061,7 +1061,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -1603,7 +1603,7 @@ async fn sess_009_multi_client_shared_input_queue_and_monotonic_watch_updates() 
 #[tokio::test]
 async fn sess_010_blob_lease_port_validation_claim_and_zero_conn_cleanup() {
     let cargo_toml = include_str!("../Cargo.toml");
-    assert!(!cargo_toml.contains("auriga-transcript"));
+    assert!(!cargo_toml.contains("auriga-transcript-store"));
 
     let env = build_env(
         InteractiveScript::Immediate,
@@ -2046,7 +2046,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
                     .send(ClientFrame::Command {
                         request_id: "do-cancel".to_owned(),
                         command: CommandPayload::SessionCancel(
-                            auriga_contract::SessionCancelParams {
+                            auriga_protocol::SessionCancelParams {
                                 session_id: sid.clone(),
                             },
                         ),
@@ -2633,7 +2633,7 @@ type OpenHook = Box<
 
 struct ManualHarnessPort {
     next_open: Mutex<Option<OpenHook>>,
-    permission_modes: Mutex<Vec<auriga_contract::HarnessPermissionModeWire>>,
+    permission_modes: Mutex<Vec<auriga_protocol::HarnessPermissionModeWire>>,
     calls: Arc<ManualCalls>,
     supports_revert: bool,
     supports_fork: bool,
@@ -2675,9 +2675,9 @@ impl HarnessPort for ManualHarnessPort {
     fn capabilities(
         &self,
         _harness_id: &str,
-    ) -> BoxFuture<'_, auriga_contract::HarnessCapabilities> {
+    ) -> BoxFuture<'_, auriga_protocol::HarnessCapabilities> {
         Box::pin(async move {
-            auriga_contract::HarnessCapabilities {
+            auriga_protocol::HarnessCapabilities {
                 supports_revert: self.supports_revert,
                 supports_fork: self.supports_fork,
                 permission_modes: self.permission_modes.lock().unwrap().clone(),
@@ -3224,7 +3224,7 @@ async fn sess_012_cancel_fails_whole_tree_while_subagent_finish_isolates_sibling
     client
         .send(ClientFrame::Command {
             request_id: "cancel-all".to_owned(),
-            command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
+            command: CommandPayload::SessionCancel(auriga_protocol::SessionCancelParams {
                 session_id: sid.clone(),
             }),
         })
@@ -3676,7 +3676,7 @@ mod m2_3_tests {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         AccessScope, ApprovalDecideParams, ClientFrame, ClientKind, CommandOutcome, CommandPayload,
         CommandResponse, ContractErrorCategory, DeltaMergeMode, DeviceAssertion,
         ExternalNativeSessionSummary, ExternalPreviewItem, ExternalSessionPreviewParams,
@@ -4439,7 +4439,7 @@ mod m2_3_tests {
         async fn query_active_sessions(&mut self, req_id: &str) -> u32 {
             self.send(ClientFrame::Command {
                 request_id: req_id.to_owned(),
-                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams::default()),
             })
             .await;
             match self.recv_cmd_outcome(req_id).await {
@@ -4487,7 +4487,7 @@ mod m2_3_tests {
         let _ = tx
             .send(ClientFrame::Command {
                 request_id: req_id.to_owned(),
-                command: CommandPayload::HostStatus(auriga_contract::EmptyCommandParams::default()),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams::default()),
             })
             .await;
         match recv_cmd_outcome(rx, req_id).await {
@@ -4554,7 +4554,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 6 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 7 }));
 
         store
             .register_workspace(WorkspaceRecord {
@@ -4805,12 +4805,12 @@ mod m2_3_tests {
                     crate::ports::harness::HarnessElicitationRequest {
                         elicitation_id: "elicit-m23-14".to_owned(),
                         subagent_session_id: None,
-                        questions: vec![auriga_contract::ElicitationQuestionWire {
+                        questions: vec![auriga_protocol::ElicitationQuestionWire {
                             id: "q1".to_owned(),
                             short_stem: Some("确认".to_owned()),
                             prompt: "是否继续".to_owned(),
                             multi_select: false,
-                            options: vec![auriga_contract::ElicitationOptionWire {
+                            options: vec![auriga_protocol::ElicitationOptionWire {
                                 id: "yes".to_owned(),
                                 label: "是".to_owned(),
                                 description: None,
@@ -4841,11 +4841,11 @@ mod m2_3_tests {
             .send(ClientFrame::Command {
                 request_id: "elicit-dec-14".to_owned(),
                 command: CommandPayload::ElicitationRespond(
-                    auriga_contract::ElicitationRespondParams {
+                    auriga_protocol::ElicitationRespondParams {
                         session_id: sid.clone(),
                         elicitation_id: "elicit-m23-14".to_owned(),
-                        decision: auriga_contract::ElicitationDecisionInput::Submit {
-                            answers: vec![auriga_contract::ElicitationQuestionAnswerWire {
+                        decision: auriga_protocol::ElicitationDecisionInput::Submit {
+                            answers: vec![auriga_protocol::ElicitationQuestionAnswerWire {
                                 question_id: "q1".to_owned(),
                                 selected_option_ids: vec!["yes".to_owned()],
                             }],
@@ -5161,7 +5161,7 @@ mod m2_3_tests {
             fclient
                 .send(ClientFrame::Command {
                     request_id: cancel_req.clone(),
-                    command: CommandPayload::SessionCancel(auriga_contract::SessionCancelParams {
+                    command: CommandPayload::SessionCancel(auriga_protocol::SessionCancelParams {
                         session_id: fsid.clone(),
                     }),
                 })
@@ -5202,7 +5202,7 @@ mod m2_3_tests {
                     .send(ClientFrame::Command {
                         request_id: req_c.clone(),
                         command: CommandPayload::SessionCancel(
-                            auriga_contract::SessionCancelParams { session_id: fsid_c },
+                            auriga_protocol::SessionCancelParams { session_id: fsid_c },
                         ),
                     })
                     .await;
@@ -6331,4 +6331,102 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
 
     shutdown2.cancel();
     app2.shutdown_sessions().await;
+}
+
+#[tokio::test]
+async fn roext_006_idle_disconnect_after_terminal_does_not_issue_failure() {
+    use crate::{
+        domain::extensions::{Broadcast, Recipient},
+        ports::extensions::{ExtensionStore, Policy},
+    };
+    use auriga_protocol::{ContractErrorCategory as Error, ExtensionKind as Kind};
+    #[derive(Default)]
+    struct Sink(std::sync::Mutex<Vec<Kind>>);
+    impl ExtensionStore for Sink {
+        fn load(&self, _: &str) -> Result<Policy, Error> {
+            Ok(Policy {
+                enabled: true,
+                grants: vec![(Kind::TurnCompleted, 1), (Kind::TurnFailed, 1)],
+                ..Policy::default()
+            })
+        }
+        fn save(
+            &self,
+            _: &str,
+            _: &Policy,
+            _: crate::ports::control_store::PersistentIdempotencyEntry,
+        ) -> Result<(u32, u32), Error> {
+            unreachable!()
+        }
+        fn enqueue(&self, _: String, k: Kind, _: Vec<(String, i64)>) -> Result<(), Error> {
+            self.0.lock().unwrap().push(k);
+            Ok(())
+        }
+    }
+    for reason in ["end_turn", "cancelled", "active"] {
+        let env = build_manual_env();
+        let sink = Arc::new(Sink::default());
+        let bus = Arc::new(
+            Broadcast::new(
+                sink.clone(),
+                vec![Recipient {
+                    id: "test".into(),
+                    version: "1".into(),
+                    subscriptions: vec![Kind::TurnCompleted, Kind::TurnFailed],
+                    offline: CancellationToken::new(),
+                    received: Arc::default(),
+                }],
+            )
+            .unwrap(),
+        );
+        let _online = bus.connect("test").unwrap();
+        assert!(env.app.session_hub().attach_extensions(bus));
+        let mut c_full = connect_manual_owner_with_cap(&env, 128).await;
+        let sid = create_and_subscribe_manual(&mut c_full, "sub-full").await;
+
+        c_full
+            .send(ClientFrame::Command {
+                request_id: "p-tree".to_owned(),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: sid,
+                    text: "spawn-tree".to_owned(),
+                    attachment_blob_ids: vec![],
+                    effort: None,
+                    turn_options: std::collections::BTreeMap::new(),
+                }),
+            })
+            .await;
+        assert!(matches!(
+            c_full.recv_cmd_outcome("p-tree").await,
+            CommandOutcome::Ok { .. }
+        ));
+
+        let ev_tx = env.harness.sender();
+
+        if reason != "active" {
+            ev_tx
+                .send(HarnessStreamEvent::TurnFinished {
+                    stop_reason: reason.into(),
+                })
+                .await
+                .unwrap();
+        }
+        ev_tx
+            .send(HarnessStreamEvent::Failed {
+                category: Error::InternalUnavailable,
+                message: "closed".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), ev_tx.closed())
+            .await
+            .unwrap();
+        let expected = match reason {
+            "active" => vec![Kind::TurnFailed],
+            "end_turn" => vec![Kind::TurnCompleted],
+            _ => vec![],
+        };
+        assert_eq!(*sink.0.lock().unwrap(), expected);
+        env.shutdown.cancel();
+    }
 }

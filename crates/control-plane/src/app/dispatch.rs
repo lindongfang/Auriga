@@ -1,0 +1,535 @@
+use super::{
+    CommandOutcome, CommandPayload, CommandResponse, ConnectionGrant, ContractErrorCategory,
+    ControlPlaneApp, err_outcome, map_outcome, map_prompt_outcome, unauthorized_outcome,
+};
+
+impl ControlPlaneApp {
+    /// 在受 `(clientId, requestId)` 两级有界幂等与在途防重保护下执行控制指令。
+    pub async fn execute_idempotent_command(
+        &self,
+        grant: &ConnectionGrant,
+        request_id: &str,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        if !self.trust.is_grant_current(grant) {
+            return CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message: "连接授权已失效".to_owned(),
+            };
+        }
+        if matches!(command, CommandPayload::ReadOnlyExtension(_)) && grant.owner_token().is_none()
+        {
+            return unauthorized_outcome("需要本机所有者授权");
+        }
+        let client_id = grant.client_id();
+        let command_for_exec = command.clone();
+        self.idempotency
+            .execute(client_id, request_id, &command, move || async move {
+                self.dispatch_authorized_command(request_id, grant, command_for_exec)
+                    .await
+            })
+            .await
+    }
+
+    async fn manage_extension(
+        &self,
+        grant: &ConnectionGrant,
+        request_id: &str,
+        cmd: auriga_protocol::ExtensionCommand,
+    ) -> CommandOutcome {
+        if cmd.node_id != self.config.node_id {
+            return err_outcome(ContractErrorCategory::InvalidRequest, "扩展节点不匹配");
+        }
+        let Some(bus) = self.session_hub.extensions() else {
+            return err_outcome(ContractErrorCategory::InternalUnavailable, "扩展不可用");
+        };
+        let Ok(fingerprint) = crate::domain::ops::command_payload_sha256(
+            &CommandPayload::ReadOnlyExtension(cmd.clone()),
+        ) else {
+            return err_outcome(
+                ContractErrorCategory::InternalUnavailable,
+                "扩展请求摘要失败",
+            );
+        };
+        let entry = crate::ports::control_store::PersistentIdempotencyEntry {
+            client_id: grant.client_id().to_owned(),
+            request_id: request_id.to_owned(),
+            fingerprint,
+            outcome_json: String::new(),
+            created_at_ms: crate::domain::ops::current_unix_ms(),
+        };
+
+        map_outcome(
+            tokio::task::spawn_blocking(move || bus.manage(&cmd, entry))
+                .await
+                .unwrap_or(Err(ContractErrorCategory::InternalUnavailable)),
+            CommandResponse::ReadOnlyExtension,
+            "扩展操作失败",
+        )
+    }
+
+    async fn dispatch_authorized_command(
+        &self,
+        request_id: &str,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        if !self.trust.is_grant_current(grant) {
+            return CommandOutcome::Err {
+                category: ContractErrorCategory::Unauthorized,
+                message: "连接授权已失效".to_owned(),
+            };
+        }
+        match command {
+            CommandPayload::ReadOnlyExtension(cmd) => {
+                self.manage_extension(grant, request_id, cmd).await
+            }
+            CommandPayload::HostStatus(_)
+            | CommandPayload::HostDoctor(_)
+            | CommandPayload::HostShutdown(_)
+            | CommandPayload::HostBackupCreate(_)
+            | CommandPayload::HarnessConfigList(_)
+            | CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_)
+            | CommandPayload::SessionList(_)
+            | CommandPayload::ExternalSessionsList(_)
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
+                self.dispatch_admin_or_read_command(grant, command).await
+            }
+            CommandPayload::DeviceList(_)
+            | CommandPayload::DeviceApprove(_)
+            | CommandPayload::DeviceRevoke(_)
+            | CommandPayload::RemoteStatus(_)
+            | CommandPayload::RemoteEnable(_)
+            | CommandPayload::RemoteDisable(_)
+            | CommandPayload::RemotePairingCode(_)
+            | CommandPayload::PairingRequestsList(_)
+            | CommandPayload::PairingRequestDecide(_)
+            | CommandPayload::HarnessConfigUpdate(_)
+            | CommandPayload::HarnessConfigRemove(_)
+            | CommandPayload::HarnessReloadEnv(_) => {
+                self.dispatch_device_admin_command(grant, command).await
+            }
+            CommandPayload::SessionCreate(_)
+            | CommandPayload::SessionRename(_)
+            | CommandPayload::SessionConfigUpdate(_)
+            | CommandPayload::SessionPrompt(_)
+            | CommandPayload::SessionCancel(_)
+            | CommandPayload::SessionSteer(_)
+            | CommandPayload::SessionFork(_)
+            | CommandPayload::SessionRevert(_)
+            | CommandPayload::SessionReview(_)
+            | CommandPayload::ApprovalDecide(_)
+            | CommandPayload::ElicitationRespond(_)
+            | CommandPayload::BlobLeaseRelease(_)
+            | CommandPayload::HostListDirectories(_)
+            | CommandPayload::HostCreateDirectory(_) => {
+                self.dispatch_session_write_command(grant, command).await
+            }
+            CommandPayload::PushTargetRegister(params) => map_outcome(
+                self.push_target_register(grant, params).await,
+                CommandResponse::PushTargetRegister,
+                "绑定推送目标失败",
+            ),
+            CommandPayload::PushTargetUnregister(_) => map_outcome(
+                self.push_target_unregister(grant).await,
+                CommandResponse::PushTargetUnregister,
+                "注销推送目标失败",
+            ),
+            CommandPayload::SessionArchive(_)
+            | CommandPayload::SessionDeleteHard(_)
+            | CommandPayload::ExternalSessionPrompt(_) => {
+                self.dispatch_lifecycle_write_command(grant, command).await
+            }
+            CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
+                self.dispatch_storage_command(grant, command).await
+            }
+            CommandPayload::ElicitationOpenUrl(params) => {
+                if grant.owner_token().is_none() {
+                    return unauthorized_outcome("仅本机桌面所有者可执行外部网页授权跳转");
+                }
+                map_outcome(
+                    self.session_hub.open_elicitation_url(params).await,
+                    CommandResponse::ElicitationOpenUrl,
+                    "打开外部授权页面失败",
+                )
+            }
+        }
+    }
+
+    async fn dispatch_session_write_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(write) = grant.write_token() else {
+            let msg = match command {
+                CommandPayload::ApprovalDecide(_) => "当前连接范围无权限审批裁决资格",
+                CommandPayload::ElicitationRespond(_) => "当前连接范围无结构化提问回答权限",
+                CommandPayload::BlobLeaseRelease(_) => "当前连接范围无附件租约释放权限",
+                CommandPayload::HostListDirectories(_) => "当前连接范围无宿主机目录浏览权限",
+                CommandPayload::HostCreateDirectory(_) => "当前连接范围无宿主机目录创建权限",
+                _ => "当前连接范围无会话写入权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionCreate(params) => {
+                match self.session_create_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::SessionCreate(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
+            CommandPayload::SessionRename(params) => map_outcome(
+                self.session_rename(write, params).await,
+                CommandResponse::SessionRename,
+                "重命名会话失败",
+            ),
+            CommandPayload::SessionConfigUpdate(params) => map_outcome(
+                self.session_config_update(write, params).await,
+                CommandResponse::SessionConfigUpdate,
+                "更新会话配置失败",
+            ),
+            CommandPayload::SessionPrompt(params) => map_prompt_outcome(
+                self.session_prompt_detailed(grant, write, params).await,
+                CommandResponse::SessionPrompt,
+                "提交提示词失败",
+            ),
+            CommandPayload::SessionCancel(params) => map_outcome(
+                self.session_cancel(write, params).await,
+                CommandResponse::SessionCancel,
+                "取消会话失败",
+            ),
+            CommandPayload::SessionSteer(params) => map_outcome(
+                self.session_steer(grant, write, params).await,
+                CommandResponse::SessionSteer,
+                "活跃回合实时插话失败",
+            ),
+            CommandPayload::SessionFork(params) => map_outcome(
+                self.session_fork(write, params).await,
+                CommandResponse::SessionFork,
+                "派生分支会话失败",
+            ),
+            CommandPayload::SessionRevert(params) => map_outcome(
+                self.session_revert(write, params).await,
+                CommandResponse::SessionRevert,
+                "回退会话历史失败",
+            ),
+            CommandPayload::SessionReview(params) => map_outcome(
+                self.session_review(write, params).await,
+                CommandResponse::SessionReview,
+                "启动原生代码审查失败",
+            ),
+            CommandPayload::ApprovalDecide(params) => map_outcome(
+                self.approval_decide(grant, write, params).await,
+                CommandResponse::ApprovalDecide,
+                "权限审批裁决被拒绝",
+            ),
+            CommandPayload::ElicitationRespond(params) => map_outcome(
+                self.elicitation_respond(write, grant.owner_token().is_some(), params)
+                    .await,
+                CommandResponse::ElicitationRespond,
+                "提交结构化提问裁决失败",
+            ),
+            CommandPayload::BlobLeaseRelease(params) => map_outcome(
+                self.release_ephemeral_blob(grant, write, params).await,
+                CommandResponse::BlobLeaseRelease,
+                "释放临时附件租约失败",
+            ),
+            CommandPayload::HostListDirectories(params) => map_outcome(
+                self.host_list_directories(write, params).await,
+                CommandResponse::HostListDirectories,
+                "浏览宿主机目录失败",
+            ),
+            CommandPayload::HostCreateDirectory(params) => {
+                match self.host_create_directory_detailed(write, params).await {
+                    Ok(res) => CommandOutcome::Ok {
+                        response: CommandResponse::HostCreateDirectory(res),
+                    },
+                    Err(err) => err_outcome(err.category(), err.public_message()),
+                }
+            }
+            _ => unreachable!("仅会话写入与审批/租约指令应分发到此路由"),
+        }
+    }
+
+    async fn dispatch_storage_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::StorageStats(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无存储账单查看权限");
+                }
+                map_outcome(
+                    self.storage_stats(grant).await,
+                    CommandResponse::StorageStats,
+                    "查询节点存储账单失败",
+                )
+            }
+            CommandPayload::StorageCompactCold(params) => {
+                if grant.write_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无冷态存储瘦身权限");
+                }
+                map_outcome(
+                    self.storage_compact_cold(grant, params).await,
+                    CommandResponse::StorageCompactCold,
+                    "执行冷态存储瘦身失败",
+                )
+            }
+            _ => unreachable!("仅存储账单与冷态瘦身指令应分发到存储维护路由"),
+        }
+    }
+
+    async fn dispatch_lifecycle_write_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::SessionArchive(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话归档权限");
+                };
+                map_outcome(
+                    self.session_archive(write, params).await,
+                    CommandResponse::SessionArchive,
+                    "更新会话归档状态失败",
+                )
+            }
+            CommandPayload::SessionDeleteHard(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无会话删除权限");
+                };
+                map_outcome(
+                    self.session_delete_hard(write, params).await,
+                    CommandResponse::SessionDeleteHard,
+                    "硬删除会话失败",
+                )
+            }
+            CommandPayload::ExternalSessionPrompt(params) => {
+                let Some(write) = grant.write_token() else {
+                    return unauthorized_outcome("当前连接范围无外部会话恢复与写入权限");
+                };
+                map_prompt_outcome(
+                    self.external_session_prompt_detailed(grant, write, params)
+                        .await,
+                    CommandResponse::ExternalSessionPrompt,
+                    "恢复或提示外部原生会话失败",
+                )
+            }
+            _ => unreachable!("仅归档、硬删除与外部会话提示应分发到生命周期写命令路由"),
+        }
+    }
+
+    async fn dispatch_admin_or_read_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        match command {
+            CommandPayload::HostStatus(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_status(admin).await,
+                    CommandResponse::HostStatus,
+                    "查询宿主状态失败",
+                )
+            }
+            CommandPayload::HostDoctor(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_doctor(admin).await,
+                    CommandResponse::HostDoctor,
+                    "执行宿主诊断失败",
+                )
+            }
+            CommandPayload::HostShutdown(_) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.request_host_shutdown(admin),
+                    CommandResponse::HostShutdown,
+                    "请求宿主停机失败",
+                )
+            }
+            CommandPayload::HostBackupCreate(params) => {
+                let Some(admin) = grant.admin_token() else {
+                    return unauthorized_outcome("缺少本机管理令牌");
+                };
+                map_outcome(
+                    self.host_backup_create(admin, params).await,
+                    CommandResponse::HostBackupCreate,
+                    "创建宿主一致性备份失败",
+                )
+            }
+            CommandPayload::HarnessConfigList(_) => {
+                if grant.read_token().is_none() && grant.admin_token().is_none() {
+                    return unauthorized_outcome("当前连接范围无 Harness 能力查询权限");
+                }
+                map_outcome(
+                    self.harness_config_list(grant).await,
+                    CommandResponse::HarnessConfigList,
+                    "查询 Harness 运行配置失败",
+                )
+            }
+            CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_)
+            | CommandPayload::SessionList(_)
+            | CommandPayload::ExternalSessionsList(_)
+            | CommandPayload::ExternalSessionPreview(_)
+            | CommandPayload::WorkspaceFilesList(_)
+            | CommandPayload::WorkspaceReadFile(_) => {
+                self.dispatch_read_command(grant, command).await
+            }
+            _ => err_outcome(
+                ContractErrorCategory::InvalidRequest,
+                "未受支持的只读或管理命令",
+            ),
+        }
+    }
+
+    async fn dispatch_read_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(read) = grant.read_token() else {
+            let msg = match command {
+                CommandPayload::SessionHistoryPage(_) => "当前连接范围无会话历史只读权限",
+                CommandPayload::SessionSubagentsList(_) => "当前连接范围无子 Agent 侧表只读权限",
+                CommandPayload::SessionList(_) => "当前连接范围无会话列表只读权限",
+                CommandPayload::ExternalSessionsList(_) => "当前连接范围无外部原生会话列表只读权限",
+                CommandPayload::ExternalSessionPreview(_) => {
+                    "当前连接范围无外部原生会话只读预览权限"
+                }
+                CommandPayload::WorkspaceFilesList(_) => "当前连接范围无工作区文件列表只读权限",
+                CommandPayload::WorkspaceReadFile(_) => "当前连接范围无工作区文件只读读取权限",
+                _ => "当前连接范围无只读查询权限",
+            };
+            return unauthorized_outcome(msg);
+        };
+        match command {
+            CommandPayload::SessionHistoryPage(params) => map_outcome(
+                self.session_history_page(read, params).await,
+                CommandResponse::SessionHistoryPage,
+                "查询会话历史分页失败",
+            ),
+            CommandPayload::SessionSubagentsList(params) => map_outcome(
+                self.session_subagents_list(read, params).await,
+                CommandResponse::SessionSubagentsList,
+                "查询子 Agent 侧表失败",
+            ),
+            CommandPayload::SessionList(params) => map_outcome(
+                self.session_list(read, params).await,
+                CommandResponse::SessionList,
+                "查询会话列表失败",
+            ),
+            CommandPayload::ExternalSessionsList(params) => map_outcome(
+                self.external_sessions_list(read, params).await,
+                CommandResponse::ExternalSessionsList,
+                "列举外部原生会话失败",
+            ),
+            CommandPayload::ExternalSessionPreview(params) => map_outcome(
+                self.external_session_preview(read, params).await,
+                CommandResponse::ExternalSessionPreview,
+                "预览外部原生会话失败",
+            ),
+            CommandPayload::WorkspaceFilesList(params) => map_outcome(
+                self.workspace_files_list(read, params).await,
+                CommandResponse::WorkspaceFilesList,
+                "查询工作区文件列表失败",
+            ),
+            CommandPayload::WorkspaceReadFile(params) => map_outcome(
+                self.workspace_read_file(read, params).await,
+                CommandResponse::WorkspaceReadFile,
+                "读取工作区文件失败",
+            ),
+            _ => unreachable!("仅只读查询指令应分发到此路由"),
+        }
+    }
+
+    async fn dispatch_device_admin_command(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        let Some(admin) = grant.admin_token() else {
+            return unauthorized_outcome("缺少本机管理令牌");
+        };
+        match command {
+            CommandPayload::DeviceList(_) => map_outcome(
+                self.device_list(admin),
+                CommandResponse::DeviceList,
+                "查询已配对设备列表失败",
+            ),
+            CommandPayload::DeviceApprove(params) => map_outcome(
+                self.device_approve(admin, params).await,
+                CommandResponse::DeviceApprove,
+                "批准设备配对失败",
+            ),
+            CommandPayload::DeviceRevoke(params) => map_outcome(
+                self.device_revoke(admin, params).await,
+                CommandResponse::DeviceRevoke,
+                "撤销设备授权失败",
+            ),
+            CommandPayload::RemoteStatus(_) => CommandOutcome::Ok {
+                response: CommandResponse::RemoteStatus(self.remote_status(admin)),
+            },
+            CommandPayload::RemoteEnable(params) => match self.remote_enable(admin, params).await {
+                Ok(res) => CommandOutcome::Ok {
+                    response: CommandResponse::RemoteEnable(res),
+                },
+                Err((cat, msg)) => err_outcome(cat, &msg),
+            },
+            CommandPayload::RemoteDisable(_) => match self.remote_disable(admin).await {
+                Ok(res) => CommandOutcome::Ok {
+                    response: CommandResponse::RemoteDisable(res),
+                },
+                Err((cat, msg)) => err_outcome(cat, &msg),
+            },
+            CommandPayload::RemotePairingCode(params) => map_outcome(
+                self.remote_pairing_code(admin, params),
+                CommandResponse::RemotePairingCode,
+                "生成远程配对窗口码失败",
+            ),
+            CommandPayload::PairingRequestsList(_) => map_outcome(
+                self.pairing_requests_list(admin),
+                CommandResponse::PairingRequestsList,
+                "查询待审配对请求列表失败",
+            ),
+            CommandPayload::PairingRequestDecide(params) => map_outcome(
+                self.pairing_request_decide(admin, params).await,
+                CommandResponse::PairingRequestDecide,
+                "裁决待审配对请求失败",
+            ),
+            CommandPayload::HarnessConfigUpdate(params) => map_outcome(
+                self.harness_config_update(admin, params).await,
+                CommandResponse::HarnessConfigUpdate,
+                "更新本地 Harness 运行配置失败",
+            ),
+            CommandPayload::HarnessConfigRemove(params) => map_outcome(
+                self.harness_config_remove(admin, params).await,
+                CommandResponse::HarnessConfigRemove,
+                "移除本地 Harness 集成配置失败",
+            ),
+            CommandPayload::HarnessReloadEnv(params) => map_outcome(
+                self.harness_reload_env(admin, params).await,
+                CommandResponse::HarnessReloadEnv,
+                "重载本机登录环境失败",
+            ),
+            _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
+        }
+    }
+}

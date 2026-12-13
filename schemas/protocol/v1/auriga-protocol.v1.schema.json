@@ -403,6 +403,22 @@
       "description": "首批强类型宿主管控与单会话指令联合（`action` 为判别字段，见 ADR-0008）。",
       "oneOf": [
         {
+          "properties": {
+            "action": {
+              "const": "read_only_extension",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ExtensionCommand"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "查询宿主实时概要状态。",
           "properties": {
             "action": {
@@ -1189,6 +1205,22 @@
     "CommandResponse": {
       "description": "强类型指令成功结果联合（与 [`CommandPayload`] 一一对应）。",
       "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "const": "read_only_extension",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ExtensionStatus"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
         {
           "description": "`host_status` 响应。",
           "properties": {
@@ -2638,6 +2670,110 @@
     },
     "EmptyCommandParams": {
       "description": "无参指令统一使用的空载荷结构体（线上固定序列化为 `{}`）。",
+      "type": "object"
+    },
+    "ExtensionCommand": {
+      "properties": {
+        "extensionId": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtensionKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/ExtensionOp"
+        }
+      },
+      "required": [
+        "nodeId",
+        "extensionId",
+        "operation"
+      ],
+      "type": "object"
+    },
+    "ExtensionKind": {
+      "enum": [
+        "turn_completed",
+        "turn_failed",
+        "approval_pending"
+      ],
+      "type": "string"
+    },
+    "ExtensionOp": {
+      "enum": [
+        "status",
+        "enable",
+        "disable",
+        "grant",
+        "revoke"
+      ],
+      "type": "string"
+    },
+    "ExtensionStatus": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "enqueueErrors": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extensionId": {
+          "type": "string"
+        },
+        "failures": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/ExtensionKind"
+          },
+          "type": "array"
+        },
+        "pending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "received": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subscriptions": {
+          "items": {
+            "$ref": "#/$defs/ExtensionKind"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "extensionId",
+        "version",
+        "subscriptions",
+        "enabled",
+        "grants",
+        "pending",
+        "received",
+        "failures",
+        "enqueueErrors"
+      ],
       "type": "object"
     },
     "ExternalNativeSessionSummary": {

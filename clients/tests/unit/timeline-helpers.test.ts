@@ -278,11 +278,11 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     expect(parseToolDuration("3 matches")).toBeNull();
 
     const timedBash = extractToolHeaderMeta(
-      "[bash] cargo test -p auriga-host (1.42s)\nrunning 4 tests\ntest result: ok",
+      "[bash] cargo test -p auriga-node (1.42s)\nrunning 4 tests\ntest result: ok",
     );
     expect(timedBash).toEqual({
       toolName: "bash",
-      commandSummary: "cargo test -p auriga-host",
+      commandSummary: "cargo test -p auriga-node",
       durationLabel: "1.42s",
       durationSeconds: 1.42,
       bodyText: "running 4 tests\ntest result: ok",
@@ -307,9 +307,9 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
     });
 
     // 普通状态括号 (ok) / (3 matches) 不得被误判为耗时
-    const okRead = extractToolHeaderMeta("[read_file] crates/host/src/main.rs (ok)");
+    const okRead = extractToolHeaderMeta("[read_file] crates/node/src/lib.rs (ok)");
     expect(okRead.durationLabel).toBeNull();
-    expect(okRead.commandSummary).toBe("crates/host/src/main.rs (ok)");
+    expect(okRead.commandSummary).toBe("crates/node/src/lib.rs (ok)");
 
     expect(classifyToolCategory("read_file")).toBe("read");
     expect(classifyToolCategory("grep")).toBe("search");

@@ -3,6 +3,7 @@
 pub mod blob;
 pub mod browser;
 pub mod control_store;
+pub mod extensions;
 pub mod harness;
 pub mod remote_gateway;
 pub mod snapshot;

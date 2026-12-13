@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_contract::{CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory};
+use auriga_protocol::{CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -68,6 +68,14 @@ pub struct CommandOperationMeta {
 #[allow(clippy::too_many_lines)]
 pub const fn command_operation_meta(command: &CommandPayload) -> CommandOperationMeta {
     match command {
+        CommandPayload::ReadOnlyExtension(cmd) => CommandOperationMeta {
+            action: "read_only_extension",
+            durability: match cmd.operation {
+                auriga_protocol::ExtensionOp::Status => CommandDurability::Ephemeral,
+                _ => CommandDurability::Persistent,
+            },
+            auth: CommandAuthRequirement::LocalOwnerOnly,
+        },
         CommandPayload::HostStatus(_) => CommandOperationMeta {
             action: "host_status",
             durability: CommandDurability::Ephemeral,
@@ -653,21 +661,19 @@ impl TwoTierIdempotencyService {
             return self.replay_unpersisted_approval(approval, now_ms).await;
         }
 
-        // 1. 预检命中重放或冲突时直接返回。
-        match durability {
-            CommandDurability::Ephemeral => {
-                if let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint) {
-                    return hit;
-                }
-            }
-            CommandDurability::Persistent => {
-                if let Some(hit) = self
-                    .check_persistent(client_id, request_id, &fingerprint, now_ms)
-                    .await
-                {
-                    return hit;
-                }
-            }
+        // 同一扩展命令族的状态与变更共用请求标识，必须同时检查两个窗口。
+        let extension = matches!(command, CommandPayload::ReadOnlyExtension(_));
+        if (extension || matches!(durability, CommandDurability::Ephemeral))
+            && let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint)
+        {
+            return hit;
+        }
+        if (extension || matches!(durability, CommandDurability::Persistent))
+            && let Some(hit) = self
+                .check_persistent(client_id, request_id, &fingerprint, now_ms)
+                .await
+        {
+            return hit;
         }
 
         // 2. 实际执行命令逻辑。
@@ -684,6 +690,17 @@ impl TwoTierIdempotencyService {
             return outcome;
         }
 
+        // 扩展授权成功时已在同一事务内提交幂等结果。
+        if durability == CommandDurability::Persistent
+            && matches!(
+                outcome,
+                CommandOutcome::Ok {
+                    response: CommandResponse::ReadOnlyExtension(_)
+                }
+            )
+        {
+            return outcome;
+        }
         // 4. 确定性结果落入对应分级窗口。
         match durability {
             CommandDurability::Ephemeral => {
@@ -898,7 +915,7 @@ fn unavailable_outcome(msg: &str) -> CommandOutcome {
     }
 }
 
-fn current_unix_ms() -> i64 {
+pub(crate) fn current_unix_ms() -> i64 {
     let dur = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO);

@@ -1,0 +1,337 @@
+use super::{
+    ActorContext, Arc, BTreeMap, ContractErrorCategory, DeltaMergeMode, DispatchPromptError,
+    HarnessCapabilities, PromptError, QueuedPrompt, STORE_BRIDGE_TIMEOUT,
+    SessionConfigValidationError, SessionPromptAcceptedResult, SessionSteeredResult, TimelineDelta,
+    TimelineItemKind, TurnPromptOptions, UserPromptStatus, current_unix_ms,
+    validate_options_syntax_detailed, validate_turn_options,
+};
+
+impl ActorContext {
+    async fn claim_prompt_attachments(
+        &self,
+        blob_ids: &[String],
+        owner_client_id: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        if blob_ids.is_empty() {
+            return Ok(());
+        }
+        let blob_lease = Arc::clone(&self.blob_lease);
+        let ids = blob_ids.to_vec();
+        let sid = self.session_id.clone();
+        let owner = owner_client_id.to_owned();
+        let now_ms = current_unix_ms();
+        let bridge = tokio::task::spawn_blocking(move || {
+            blob_lease.claim_for_session(&ids, &sid, &owner, now_ms)
+        });
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        Ok(())
+    }
+
+    pub(super) const fn advance_turn_past_active(&mut self) {
+        self.turn_index = self
+            .turn_index
+            .saturating_add(1)
+            .saturating_add(self.reserved_turns_after_active);
+        self.reserved_turns_after_active = 0;
+    }
+
+    pub(super) fn drain_queued_prompts_as_cancelled(&mut self) {
+        if self.queued_prompts.is_empty() {
+            return;
+        }
+        if !self.is_dirty {
+            self.snapshot_sink.mark_session_active(&self.session_id);
+            self.is_dirty = true;
+        }
+        while let Some(queued) = self.queued_prompts.pop_front() {
+            let turn_index = if self.active_run_id.is_some() {
+                let reserved = self
+                    .turn_index
+                    .saturating_add(1)
+                    .saturating_add(self.reserved_turns_after_active);
+                self.reserved_turns_after_active =
+                    self.reserved_turns_after_active.saturating_add(1);
+                reserved
+            } else {
+                let current = self.turn_index;
+                self.turn_index = self.turn_index.saturating_add(1);
+                current
+            };
+            self.prompt_seq = self.prompt_seq.wrapping_add(1);
+            let user_item_key = format!("user_{}", self.prompt_seq);
+            self.emit_delta(
+                Some(&user_item_key),
+                TimelineDelta {
+                    item_key: user_item_key.clone(),
+                    kind: TimelineItemKind::UserPrompt,
+                    turn_index,
+                    is_complete: true,
+                    text_delta: Some(queued.text),
+                    subagent_session_id: None,
+                    delegation: None,
+                    approval_card: None,
+                    file_diff: None,
+                    turn_usage: None,
+                    prompt_status: Some(UserPromptStatus::CancelledQueued),
+                    plan_checklist: None,
+                    elicitation_card: None,
+                    diagnostic_notice: None,
+                    created_at_ms: None,
+                },
+                DeltaMergeMode::Replace,
+            );
+        }
+    }
+
+    pub(super) async fn refresh_cold_capabilities_if_needed<F>(
+        &mut self,
+        has_capability: F,
+    ) -> Result<(), PromptError>
+    where
+        F: Fn(&HarnessCapabilities) -> bool,
+    {
+        if has_capability(&self.capabilities) || self.harness.is_some() {
+            return Ok(());
+        }
+        self.capabilities = self.cold_session_capabilities().await.capabilities;
+        if !has_capability(&self.capabilities) {
+            let _ = self.ensure_harness_ready().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn handle_prompt(
+        &mut self,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        options: TurnPromptOptions,
+        submitted_by: String,
+    ) -> Result<SessionPromptAcceptedResult, PromptError> {
+        self.reset_idle_timer();
+        if text.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest.into());
+        }
+        let norm_effort = match options.effort {
+            Some(raw_effort) => {
+                let trimmed = raw_effort.trim();
+                if trimmed.is_empty() {
+                    return Err(ContractErrorCategory::InvalidRequest.into());
+                }
+                self.refresh_cold_capabilities_if_needed(|c| c.supports_effort)
+                    .await?;
+                if !self.capabilities.supports_effort {
+                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
+                }
+                if !self.capabilities.supported_efforts.is_empty()
+                    && !self
+                        .capabilities
+                        .supported_efforts
+                        .iter()
+                        .any(|allowed| allowed == trimmed)
+                {
+                    return Err(ContractErrorCategory::InvalidRequest.into());
+                }
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+        let norm_turn_options = if options.turn_options.is_empty() {
+            BTreeMap::new()
+        } else {
+            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
+            validate_options_syntax_detailed(&options.turn_options)
+                .map_err(SessionConfigValidationError::category)?;
+            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
+                self.capabilities = self.cold_session_capabilities().await.capabilities;
+            }
+            validate_turn_options(&options.turn_options, &self.capabilities)?
+        };
+        let norm_options = TurnPromptOptions {
+            effort: norm_effort,
+            turn_options: norm_turn_options,
+        };
+        if self.active_run_id.is_some() {
+            if self.queued_prompts.len() >= self.max_queued_inputs {
+                return Err(ContractErrorCategory::InvalidRequest.into());
+            }
+            // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
+            self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
+                .await?;
+            self.touch_activity();
+            self.next_run_seq = self.next_run_seq.wrapping_add(1);
+            let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
+            self.queued_prompts.push_back(QueuedPrompt {
+                run_id: run_id.clone(),
+                text,
+                attachment_blob_ids,
+                options: norm_options,
+                _submitted_by: submitted_by,
+            });
+            self.sync_live_state_and_bump_watch();
+            return Ok(SessionPromptAcceptedResult {
+                session_id: self.session_id.clone(),
+                run_id,
+            });
+        }
+
+        self.reset_idle_timer();
+        self.next_run_seq = self.next_run_seq.wrapping_add(1);
+        let run_id = format!("run_{}_{}", self.session_id, self.next_run_seq);
+        self.dispatch_prompt_now(
+            &run_id,
+            text,
+            attachment_blob_ids,
+            norm_options,
+            Some(&submitted_by),
+        )
+        .await
+        .map_err(DispatchPromptError::into_prompt_error)?;
+
+        Ok(SessionPromptAcceptedResult {
+            session_id: self.session_id.clone(),
+            run_id,
+        })
+    }
+
+    pub(super) async fn dispatch_prompt_now(
+        &mut self,
+        run_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        options: TurnPromptOptions,
+        claim_owner: Option<&str>,
+    ) -> Result<(), DispatchPromptError> {
+        // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
+        let handle = self
+            .ensure_harness_ready()
+            .await
+            .map_err(DispatchPromptError::BeforeUserPrompt)?;
+        if let Some(owner) = claim_owner {
+            self.claim_prompt_attachments(&attachment_blob_ids, owner)
+                .await
+                .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
+        }
+        if !self.is_dirty {
+            self.snapshot_sink.mark_session_active(&self.session_id);
+            self.is_dirty = true;
+        }
+
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+        let user_item_key = format!("user_{}", self.prompt_seq);
+        let turn_index = self.turn_index;
+
+        self.emit_delta(
+            Some(&user_item_key),
+            TimelineDelta {
+                item_key: user_item_key.clone(),
+                kind: TimelineItemKind::UserPrompt,
+                turn_index,
+                is_complete: true,
+                text_delta: Some(text.clone()),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: None,
+                created_at_ms: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+
+        self.active_run_id = Some(run_id.to_owned());
+        self.touch_activity();
+        self.clear_idle_warning();
+        self.sync_live_state_and_bump_watch();
+        if let Err(err) = handle
+            .prompt_with_options(&text, &attachment_blob_ids, &options)
+            .await
+        {
+            self.active_run_id = None;
+            self.sync_live_state_and_bump_watch();
+            return Err(DispatchPromptError::AfterUserPrompt(err));
+        }
+        self.attention.clear_session_failed(&self.session_id);
+        Ok(())
+    }
+
+    pub(super) async fn handle_steer(
+        &mut self,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.reset_idle_timer();
+        if text.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if !self.capabilities.supports_steer {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        let Some(run_id) = self.active_run_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let Some(expected_native_turn_id) = self.current_turn_native_id.clone() else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+        let Some(handle) = self.harness.as_ref().map(Arc::clone) else {
+            return Err(ContractErrorCategory::InvalidRequest);
+        };
+
+        // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
+        self.touch_activity();
+        let accepted_turn_id = handle
+            .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
+            .await?;
+
+        self.prompt_seq = self.prompt_seq.wrapping_add(1);
+        let user_item_key = format!("steer_{}", self.prompt_seq);
+        let turn_index = self.turn_index;
+        self.emit_delta(
+            Some(&user_item_key),
+            TimelineDelta {
+                item_key: user_item_key.clone(),
+                kind: TimelineItemKind::UserPrompt,
+                turn_index,
+                is_complete: true,
+                text_delta: Some(text),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: None,
+                created_at_ms: None,
+            },
+            DeltaMergeMode::Replace,
+        );
+        self.clear_idle_warning();
+        self.sync_live_state_and_bump_watch();
+        Ok(SessionSteeredResult {
+            session_id: self.session_id.clone(),
+            run_id,
+            turn_id: accepted_turn_id,
+        })
+    }
+
+    pub(super) async fn handle_cancel(&mut self) -> Result<(), ContractErrorCategory> {
+        self.touch_activity();
+        self.clear_idle_warning();
+        self.fail_close_pending_approvals();
+        self.fail_close_pending_elicitations();
+        self.drain_queued_prompts_as_cancelled();
+        self.sync_live_state_and_bump_watch();
+        let Some(handle) = &self.harness else {
+            return Ok(());
+        };
+        handle.cancel().await
+    }
+}

@@ -74,7 +74,7 @@
 
 ## 二、五条 Vibe Coding 防跑偏原则
 
-审查时用以下反例检查六项原则，结合[静态检查](../../../crates/host/tests/harness_governance_rules.rs)和[实机验收](../../../testing/guides/harness-verification.md)分别留证。
+审查时用以下反例检查六项原则，结合[静态检查](../../../crates/node/tests/harness_governance_rules.rs)和[实机验收](../../../testing/guides/harness-verification.md)分别留证。
 
 | 核查对象 | 必须发现的反例 |
 |---|---|
@@ -85,6 +85,8 @@
 | 资源隔离 | 浏览历史触发进程、单会话取消超时中断共享守护的其他会话、保存无关设置击穿缓存 |
 
 ### 本地配置读取边界
+
+宿主自己的 `harness-config.json` 仅在文件缺失时按首次启动处理。已有文件不可读、格式损坏或版本不支持时，节点保留原文件并拒绝启动。修复后可在原数据目录重试。配置更新成功只说明文件和运行配置已提交。首次按新配置启动失败时单独报告该错误，保留新配置，旧实例继续使用自己的快照。见[宿主规格](../../../openspec/specs/host-daemon/spec.md)。
 
 读取外部原生驱动的混合格式本地配置文件（JSON/TOML 等）仅用于冷态无副作用地发现模型、默认模式或推理档位等非密能力基线，必须采用严格的窄字段白名单只读提取：绝不解析、读取、缓存、透传或向日志/遥测写入任何 API Key、OAuth Token、Session Cookie 或私有环境变量字段；遇到格式异常或未识别键值保持静默安全忽略，绝不阻断冷启动发现。
 

@@ -1,6 +1,6 @@
 //! SESS-064：关闭定时卸载后，仅由订阅恢复的共享根仍按接收端寿命退出。
 use super::*;
-use auriga_contract::StreamResumeCursor;
+use auriga_protocol::StreamResumeCursor;
 
 async fn exercise_no_idle<F: Future<Output = ()> + Send + 'static>(
     test: impl FnOnce(Fixture) -> F,

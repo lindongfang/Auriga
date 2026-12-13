@@ -1,13 +1,20 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/contract",
+    "crates/extension",
+    "crates/protocol",
     "crates/platform",
-    "crates/harness-driver",
-    "crates/transcript",
+    "crates/client",
+    "crates/workspace",
+    "crates/harness-api",
+    "crates/harness-runtime",
+    "crates/control-store",
+    "crates/harness-protocol",
+    "crates/transcript-store",
     "crates/control-plane",
     "crates/remote-gateway",
-    "crates/host",
+    "crates/node",
+    "crates/desktop",
 ]
 
 [workspace.package]
@@ -17,13 +24,19 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-auriga-contract = { version = "0.1.0", path = "crates/contract" }
+auriga-extension = { version = "0.1.0", path = "crates/extension" }
+auriga-control-store = { version = "0.1.0", path = "crates/control-store" }
+auriga-harness-runtime = { version = "0.1.0", path = "crates/harness-runtime" }
+auriga-harness-api = { version = "0.1.0", path = "crates/harness-api" }
+auriga-client = { version = "0.1.0", path = "crates/client" }
+auriga-workspace = { version = "0.1.0", path = "crates/workspace" }
+auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }
-auriga-harness-driver = { version = "0.1.0", path = "crates/harness-driver" }
-auriga-transcript = { version = "0.1.0", path = "crates/transcript" }
+auriga-harness-protocol = { version = "0.1.0", path = "crates/harness-protocol" }
+auriga-transcript-store = { version = "0.1.0", path = "crates/transcript-store" }
 auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
 auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
-auriga-host = { version = "0.1.0", path = "crates/host" }
+auriga-node = { version = "0.1.0", path = "crates/node" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 der = { version = "0.8.3", default-features = false, features = ["std"] }

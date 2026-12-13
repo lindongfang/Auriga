@@ -1,6 +1,6 @@
 //! SESS-051 至 SESS-055，首帧交接及多观察者共享读取。
 use super::*;
-use auriga_contract::SessionListParams;
+use auriga_protocol::SessionListParams;
 use tokio::time::timeout;
 
 const DEADLINE: Duration = Duration::from_secs(4);
@@ -182,10 +182,10 @@ async fn check_observers(
 ) -> Vec<SessionSummary> {
     let frame = next(a).await;
     let other = next(b).await;
-    let bytes = auriga_contract::encode_frame_bytes(&frame).unwrap().len() - 4;
-    assert!((1..=auriga_contract::MAX_CONTROL_FRAME_BYTES).contains(&bytes));
+    let bytes = auriga_protocol::encode_frame_bytes(&frame).unwrap().len() - 4;
+    assert!((1..=auriga_protocol::MAX_CONTROL_FRAME_BYTES).contains(&bytes));
     assert_eq!(
-        auriga_contract::encode_frame_bytes(&other).unwrap().len() - 4,
+        auriga_protocol::encode_frame_bytes(&other).unwrap().len() - 4,
         bytes
     );
     eprintln!("Watch rev={revision} one={bytes} two={} bytes", 2 * bytes);
@@ -385,7 +385,7 @@ async fn issue_532_cached_rows_keep_live_and_retained_session_capabilities() {
     *probe.default_model.lock().unwrap() = Some("live".into());
     hub.ensure_session_ready("a").await.unwrap();
     *probe.default_model.lock().unwrap() = Some("retained".into());
-    hub.update_session_config(auriga_contract::SessionConfigUpdateParams {
+    hub.update_session_config(auriga_protocol::SessionConfigUpdateParams {
         session_id: "b".into(),
         model: Some("chosen".into()),
         permission_mode: None,
@@ -482,7 +482,7 @@ async fn issue_532_unchanged_recheck_and_unsubscribe_while_update_queued() {
     assert!(matches!(
         next(&mut rx).await,
         ServerFrame::SubscriptionClosed {
-            reason: auriga_contract::SubscriptionCloseReason::Unsubscribed,
+            reason: auriga_protocol::SubscriptionCloseReason::Unsubscribed,
             ..
         }
     ));

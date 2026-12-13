@@ -1,6 +1,6 @@
 use super::*;
 use crate::ingress::open_in_process_channel;
-use auriga_contract::{EmptyCommandParams, SubscriptionCloseReason};
+use auriga_protocol::{EmptyCommandParams, SubscriptionCloseReason};
 
 #[tokio::test]
 async fn sess_064_cold_cursor_limit_rejects_before_recovery_and_disconnect_releases_all() {

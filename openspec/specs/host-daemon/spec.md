@@ -215,3 +215,17 @@
 
 - **WHEN** 在单元测试及装配真实 `HeadlessHost` 的宿主沙箱集成测试中依次执行：① 由 `LocalOwner`（覆盖绝对路径与 `~/<tmp>`）和 `RemoteClient` 调用 `host_create_directory` 创建单层子目录，随后调用 `host_list_directories` 与 `session_create`；② 提交空名/空白、`.`、`..`、`a/b`、`a\b`、`bad\0name`、`bad:ads`、`CON`/`nul.txt`/`COM1`、尾部点或空格、超长名称、已存在同名目录、同名文件占位、不存在父目录、普通文件充当父目录及（非 root Unix 下）只读父目录请求；③ 分别以 `RemoteNotifier` 与 `LocalAdmin` 通道调用 `host_create_directory`；④ 停机并全量扫描轮转 `tracing` 日志目录时
 - **THEN** 合法单层创建 MUST 成功返回规范化的 `{ path, name, parentPath }`，新建目录立即可被 `host_list_directories` 枚举并可用于 `session_create` 启动会话；所有非法目录名、非法父目录、重名冲突与只读父目录 MUST 被精确拒绝、不在磁盘产生越界或多层目录且返回对应脱敏中文提示；`RemoteNotifier` 与 `LocalAdmin` MUST 返回 `Unauthorized` 且磁盘零创建目录；停机后轮转日志目录中敏感父路径与新建目录名哨兵出现次数 MUST 严格为 `0`
+
+### Requirement: 驱动配置读取失败拒启与保存后启动失败隔离
+
+宿主 MUST 仅将不存在的 harness-config.json 作为全新目录处理。已有配置不可读或损坏时 MUST 保留原文件并拒绝整个节点启动，错误不得包含配置内容。新配置已保存后首次驱动启动失败 MUST 单独报告失败并保留已保存配置，旧实例 MUST 继续使用自己的快照。
+
+#### Scenario: 配置读取失败后修复重试
+
+- **WHEN** 节点启动时配置不存在、可读且兼容、已有但不可读或解析失败，再修复失败项并重试
+- **THEN** 仅缺失按首次启动处理，兼容配置正常加载，读取或解析失败时不开放节点服务、不覆盖原配置并释放目录锁，修复后可以重新启动
+
+#### Scenario: 保存成功后新实例启动失败
+
+- **WHEN** 活跃实例运行期间提交新配置，首次按新配置启动驱动失败，随后重启节点
+- **THEN** 配置保存成功与驱动启动失败分别可见，不回滚已保存配置，不打断旧实例或覆盖其快照，重启读取已保存的新配置

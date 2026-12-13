@@ -1,38 +1,19 @@
 //! 临时上行 `Blob` 租约旁路窄端口（依赖反转边界）。
 //!
-//! `auriga-control-plane` 仅通过本模块抽象端口校验与转正临时附件，不直接依赖 `auriga-transcript`：
-//! - 生产环境由顶层 `auriga-host` 适配 `TranscriptStore` 注入；
+//! `auriga-control-plane` 仅通过本模块抽象端口校验与转正临时附件，不直接依赖 `auriga-transcript-store`：
+//! - 生产环境由顶层 `auriga-node` 适配 `TranscriptStore` 注入；
 //! - 控制面单元与并发测试使用零磁盘 I/O 的 [`InMemoryBlobLeasePort`] 或 [`NoopBlobLeasePort`]。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 use sha2::{Digest, Sha256};
 
-/// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript` 一致）。
+/// 默认单附件字节硬上限（`16 MiB`，与 `auriga-transcript-store` 一致）。
 pub const DEFAULT_PORT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
-/// 暂存或已转正的 `Blob` 脱敏元数据摘要。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StagedBlobInfo {
-    /// 合法 `Blob` 标识。
-    pub blob_id: String,
-    /// 暂存归属的权威客户端标识。
-    pub owner_client_id: String,
-    /// 媒体类型。
-    pub media_type: String,
-    /// 字节长度。
-    pub byte_len: u64,
-    /// SHA-256 十六进制摘要。
-    pub sha256_hex: String,
-    /// 是否仍处于未转正临时态。
-    pub is_ephemeral: bool,
-    /// 过期时间戳（Unix 毫秒，已转正时为 `None`）。
-    pub expires_at_ms: Option<i64>,
-    /// 绑定转正后的根主会话标识（未转正时为 `None`）。
-    pub root_session_id: Option<String>,
-}
+pub use auriga_protocol::sideband::StagedBlobInfo;
 
 /// 控制面访问临时 `Blob` 租约的依赖反转窄端口。
 pub trait BlobLeasePort: Send + Sync {

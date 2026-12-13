@@ -1,12 +1,12 @@
 //! 控制面向外操纵免配证书远程网关热插拔启停的依赖反转窄端口。
 //!
 //! 保持 `auriga-control-plane` 对 `auriga-remote-gateway` 零编译依赖：
-//! 真实实现由顶层 `auriga-host` 注入并覆盖 [`RemoteGatewayPort`]。
+//! 真实实现由顶层 `auriga-node` 注入并覆盖 [`RemoteGatewayPort`]。
 
 use std::future::Future;
 use std::pin::Pin;
 
-use auriga_contract::{ContractErrorCategory, RemoteTlsProvisioningModeWire};
+use auriga_protocol::{ContractErrorCategory, RemoteTlsProvisioningModeWire};
 
 /// 窄端口异步 Future 别名。
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -37,7 +37,7 @@ pub struct RemoteGatewayStatusSnapshot {
     pub active_remote_connections: u32,
 }
 
-/// 远程纯协议网关热插拔控制端口（默认占位保持关闭，由 `auriga-host` 注入真实实现）。
+/// 远程纯协议网关热插拔控制端口（默认占位保持关闭，由 `auriga-node` 注入真实实现）。
 pub trait RemoteGatewayPort: Send + Sync {
     /// 查询远程网关当前实时运行快照。
     fn current_status(&self) -> RemoteGatewayStatusSnapshot;

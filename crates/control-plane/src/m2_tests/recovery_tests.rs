@@ -462,7 +462,7 @@ async fn sess_047_archive_during_cold_recovery_rejects_pending_model_update() {
     let f = Fixture::new(&["a"]);
     let hub = &f.hub;
     let mut barrier = f.snapshots.reads.pause("a");
-    let update = hub.update_session_config(auriga_contract::SessionConfigUpdateParams {
+    let update = hub.update_session_config(auriga_protocol::SessionConfigUpdateParams {
         session_id: "a".into(),
         model: Some("custom-before-archive".into()),
         permission_mode: None,

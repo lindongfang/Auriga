@@ -37,5 +37,5 @@
 ## 测试与工程检查
 
 - 纯领域判断和边界转换用单元测试覆盖。跨模块调用、持久化与生命周期变化用集成测试验证。并发测试用明确的同步信号控制顺序，覆盖取消、重复提交或过期结果等相关分支。
-- 修改依赖或可见性时核对[工作区依赖检查](../../../crates/host/tests/workspace_dependency_rules.rs)，修改驱动接入时核对[驱动管控检查](../../../crates/host/tests/harness_governance_rules.rs)。涉及受限构造时保留编译失败用例，验证越权调用无法通过编译。
+- 修改依赖或可见性时核对[工作区依赖检查](../../../crates/node/tests/workspace_dependency_rules.rs)，修改驱动接入时核对[驱动管控检查](../../../crates/node/tests/harness_governance_rules.rs)。涉及受限构造时保留编译失败用例，验证越权调用无法通过编译。
 - 按[项目检查说明](../../../README.md)运行相关测试。完整 Rust 检查使用 `npm run check:rust`，具体命令以[工程配置](../../../package.json)为准。平台差异和真实驱动行为另按[测试指南](../../../testing/guides/)验证。

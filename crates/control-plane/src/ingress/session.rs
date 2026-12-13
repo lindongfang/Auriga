@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use auriga_contract::{
+use auriga_protocol::{
     ApprovalCardPayload, AttentionUrgency, ClientFrame, CommandOutcome, CommandPayload,
     ContractErrorCategory, CursorStreamFrame, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
     FEATURE_PUSH_TARGET_BINDING_V1, FileDiffPayload, HelloFrame, PRODUCT_VERSION, PROTOCOL_VERSION,
@@ -309,7 +309,7 @@ pub async fn serve_connection(
     tx_frames: mpsc::Sender<ServerFrame>,
     shutdown_token: CancellationToken,
 ) {
-    let Some(grant) =
+    let Some((grant, extensions)) =
         perform_handshake(&app, peer_auth, &mut rx_frames, &tx_frames, &shutdown_token).await
     else {
         return;
@@ -318,6 +318,7 @@ pub async fn serve_connection(
         app,
         registry,
         Arc::new(grant),
+        extensions,
         rx_frames,
         tx_frames,
         shutdown_token,
@@ -361,6 +362,10 @@ pub fn open_pre_authenticated_channel(
         app,
         registry,
         Arc::new(grant),
+        hello
+            .features
+            .iter()
+            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
         server_rx,
         server_tx,
         shutdown,
@@ -373,6 +378,7 @@ async fn run_authenticated_connection_loop(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     grant: Arc<ConnectionGrant>,
+    extensions: bool,
     mut rx_frames: mpsc::Receiver<ClientFrame>,
     tx_frames: mpsc::Sender<ServerFrame>,
     shutdown_token: CancellationToken,
@@ -447,12 +453,13 @@ async fn run_authenticated_connection_loop(
                     break;
                 }
             }
+            // 分支内也可能因客户端停读而阻塞。取消后回到循环顶部，统一注销并释放租约。
             done = cmd_done_rx.recv() => {
                 if let Some((req_id, outcome)) = done {
-                    let _ = tx_frames.send(ServerFrame::CommandResult {
+                    let _ = conn_cancel.run_until_cancelled(tx_frames.send(ServerFrame::CommandResult {
                         request_id: req_id,
                         outcome,
-                    }).await;
+                    })).await;
                 }
             }
             ended_sub = sub_done_rx.recv() => {
@@ -469,8 +476,19 @@ async fn run_authenticated_connection_loop(
                         send_goodbye_once(&tx_frames, &goodbye_sent, DisconnectReason::Unauthorized);
                         break;
                     }
+                    ClientFrame::Command {
+                        request_id, command: CommandPayload::ReadOnlyExtension(_)
+                    } if !extensions => {
+                        let outcome = CommandOutcome::Err {
+                            category: ContractErrorCategory::InvalidRequest,
+                            message: "未协商扩展管理能力".to_owned(),
+                        };
+                        let _ = conn_cancel.run_until_cancelled(tx_frames.send(
+                            ServerFrame::CommandResult { request_id, outcome }
+                        )).await;
+                    }
                     ClientFrame::Command { request_id, command } => {
-                        handle_command_frame(
+                        let _ = conn_cancel.run_until_cancelled(handle_command_frame(
                             &app,
                             &grant,
                             &in_flight,
@@ -478,10 +496,10 @@ async fn run_authenticated_connection_loop(
                             &tx_frames,
                             request_id,
                             command,
-                        ).await;
+                        )).await;
                     }
                     ClientFrame::Subscribe { subscription_id, target } => {
-                        handle_subscribe_frame(
+                        let _ = conn_cancel.run_until_cancelled(handle_subscribe_frame(
                             &app,
                             &grant,
                             &mut subscriptions,
@@ -490,15 +508,15 @@ async fn run_authenticated_connection_loop(
                             &conn_cancel,
                             subscription_id,
                             target,
-                        ).await;
+                        )).await;
                     }
                     ClientFrame::Unsubscribe { subscription_id } => {
                         if let Some(cancel) = subscriptions.remove(&subscription_id) {
                             cancel.cancel();
-                            let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
+                            let _ = conn_cancel.run_until_cancelled(tx_frames.send(ServerFrame::SubscriptionClosed {
                                 subscription_id,
                                 reason: SubscriptionCloseReason::Unsubscribed,
-                            }).await;
+                            })).await;
                         }
                     }
                 }
@@ -521,7 +539,7 @@ async fn perform_handshake(
     rx_frames: &mut mpsc::Receiver<ClientFrame>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     shutdown_token: &CancellationToken,
-) -> Option<ConnectionGrant> {
+) -> Option<(ConnectionGrant, bool)> {
     let first_frame = tokio::select! {
         () = shutdown_token.cancelled() => return None,
         res = tokio::time::timeout(app.config().handshake_timeout, rx_frames.recv()) => {
@@ -598,13 +616,20 @@ async fn perform_handshake(
     {
         return None;
     }
-    Some(grant)
+    Some((
+        grant,
+        hello
+            .features
+            .iter()
+            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
+    ))
 }
 
 fn accepted_features(hello: &HelloFrame) -> Vec<String> {
     const HOST_SUPPORTED_FEATURES: &[&str] = &[
         FEATURE_ATTENTION_DIGEST_HPKE_V1,
         FEATURE_PUSH_TARGET_BINDING_V1,
+        auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1,
     ];
     HOST_SUPPORTED_FEATURES
         .iter()
@@ -662,6 +687,13 @@ async fn handle_command_frame(
             .await;
         in_flight_cloned.fetch_sub(1, Ordering::AcqRel);
         let _ = done_tx.send((request_id, outcome)).await;
+    });
+}
+
+// 子任务可能在发送初始状态或终止帧时遇到背压，取消不能依赖客户端继续读。
+fn spawn_subscription(cancel: CancellationToken, task: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(async move {
+        let _ = cancel.run_until_cancelled(task).await;
     });
 }
 
@@ -736,6 +768,25 @@ async fn handle_subscribe_frame(
     }
 }
 
+async fn reject_excess_subscription(
+    app: &ControlPlaneApp,
+    count: usize,
+    tx_frames: &mpsc::Sender<ServerFrame>,
+    subscription_id: &str,
+) -> bool {
+    if count < app.config().max_concurrent_subscriptions_per_conn.max(1) {
+        return false;
+    }
+    reject_subscription(
+        tx_frames,
+        subscription_id.to_owned(),
+        ContractErrorCategory::InvalidRequest,
+        "单连接并发订阅数已达上限",
+    )
+    .await;
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn subscribe_watch(
     app: &Arc<ControlPlaneApp>,
@@ -757,14 +808,7 @@ async fn subscribe_watch(
         .await;
         return;
     }
-    if subscriptions.len() >= app.config().max_concurrent_subscriptions_per_conn.max(1) {
-        reject_subscription(
-            tx_frames,
-            subscription_id,
-            ContractErrorCategory::InvalidRequest,
-            "单连接并发订阅数已达上限",
-        )
-        .await;
+    if reject_excess_subscription(app, subscriptions.len(), tx_frames, &subscription_id).await {
         return;
     }
     if topic == WatchTopic::AttentionDigest {
@@ -779,16 +823,19 @@ async fn subscribe_watch(
                         state: WatchState::AttentionDigest(initial_envelopes),
                     })
                     .await;
-                tokio::spawn(run_attention_digest_subscription_task(
-                    Arc::clone(app),
-                    Arc::clone(grant),
-                    subscription_id,
-                    initial_has_active_badge,
-                    transition_rx,
-                    tx_frames.clone(),
-                    sub_done_tx.clone(),
-                    sub_cancel,
-                ));
+                spawn_subscription(
+                    sub_cancel.clone(),
+                    run_attention_digest_subscription_task(
+                        Arc::clone(app),
+                        Arc::clone(grant),
+                        subscription_id,
+                        initial_has_active_badge,
+                        transition_rx,
+                        tx_frames.clone(),
+                        sub_done_tx.clone(),
+                        sub_cancel,
+                    ),
+                );
             }
             Err(cat) => {
                 reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
@@ -830,17 +877,20 @@ async fn subscribe_watch(
             }
             let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
-            tokio::spawn(run_watch_subscription_task(
-                Arc::clone(app),
-                Arc::clone(grant),
-                subscription_id,
-                topic,
-                revisions,
-                initial_state,
-                tx_frames.clone(),
-                sub_done_tx.clone(),
-                sub_cancel,
-            ));
+            spawn_subscription(
+                sub_cancel.clone(),
+                run_watch_subscription_task(
+                    Arc::clone(app),
+                    Arc::clone(grant),
+                    subscription_id,
+                    topic,
+                    revisions,
+                    initial_state,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ),
+            );
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅 Watch 失败").await;
@@ -1093,14 +1143,7 @@ async fn subscribe_cursor(
         .await;
         return;
     };
-    if subscriptions.len() >= app.config().max_concurrent_subscriptions_per_conn.max(1) {
-        reject_subscription(
-            tx_frames,
-            subscription_id,
-            ContractErrorCategory::InvalidRequest,
-            "单连接并发订阅数已达上限",
-        )
-        .await;
+    if reject_excess_subscription(app, subscriptions.len(), tx_frames, &subscription_id).await {
         return;
     }
     match app
@@ -1110,15 +1153,18 @@ async fn subscribe_cursor(
         Ok(subscription) => {
             let sub_cancel = conn_cancel.child_token();
             subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
-            tokio::spawn(run_cursor_subscription_task(
-                subscription_id,
-                stream_id,
-                subscription,
-                app.config().stream_coalescer_max_bytes,
-                tx_frames.clone(),
-                sub_done_tx.clone(),
-                sub_cancel,
-            ));
+            spawn_subscription(
+                sub_cancel.clone(),
+                run_cursor_subscription_task(
+                    subscription_id,
+                    stream_id,
+                    subscription,
+                    app.config().stream_coalescer_max_bytes,
+                    tx_frames.clone(),
+                    sub_done_tx.clone(),
+                    sub_cancel,
+                ),
+            );
         }
         Err(cat) => {
             reject_subscription(tx_frames, subscription_id, cat, "订阅会话增量流失败").await;
@@ -1174,10 +1220,10 @@ struct AnchorMeta {
     approval_card: Option<ApprovalCardPayload>,
     file_diff: Option<FileDiffPayload>,
     turn_usage: Option<TurnUsagePayload>,
-    prompt_status: Option<auriga_contract::UserPromptStatus>,
-    plan_checklist: Option<auriga_contract::PlanChecklistPayload>,
-    elicitation_card: Option<auriga_contract::ElicitationCardPayload>,
-    diagnostic_notice: Option<auriga_contract::DiagnosticNoticePayload>,
+    prompt_status: Option<auriga_protocol::UserPromptStatus>,
+    plan_checklist: Option<auriga_protocol::PlanChecklistPayload>,
+    elicitation_card: Option<auriga_protocol::ElicitationCardPayload>,
+    diagnostic_notice: Option<auriga_protocol::DiagnosticNoticePayload>,
     created_at_ms: Option<i64>,
 }
 
@@ -1278,7 +1324,7 @@ async fn handle_cursor_stream_delta(
     let prev_created_at_ms = prev.as_ref().and_then(|m| m.created_at_ms);
     let prev_diagnostic_notice = prev.as_ref().and_then(|m| m.diagnostic_notice.clone());
     let prev_elicitation_card = prev.and_then(|m| m.elicitation_card);
-    let is_replace = frame.merge_mode == auriga_contract::DeltaMergeMode::Replace;
+    let is_replace = frame.merge_mode == auriga_protocol::DeltaMergeMode::Replace;
     let next_prompt_status = if is_replace {
         delta_prompt_status
     } else {
@@ -1465,7 +1511,7 @@ mod c02_stream_tests {
     use std::collections::HashMap;
     use std::num::NonZeroU64;
 
-    use auriga_contract::{
+    use auriga_protocol::{
         CursorStreamFrame, DeltaMergeMode, ElicitationCardPayload, ElicitationCardStatus,
         ElicitationOptionWire, ElicitationQuestionWire, PlanChecklistItem, PlanChecklistItemStatus,
         PlanChecklistPayload, ServerFrame, TimelineDelta, TimelineGeneration, TimelineItemKind,
@@ -1510,7 +1556,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e1,
                         plan_anchor
@@ -1548,7 +1594,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e2,
                         plan_anchor
@@ -1591,7 +1637,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e3,
                         plan_anchor
@@ -1627,7 +1673,7 @@ mod c02_stream_tests {
 
         let card_payload = ElicitationCardPayload {
             elicitation_id: "el-1".to_owned(),
-            mode: auriga_contract::ElicitationMode::Form,
+            mode: auriga_protocol::ElicitationMode::Form,
             status: ElicitationCardStatus::Pending,
             questions: vec![ElicitationQuestionWire {
                 id: "q-1".to_owned(),
@@ -1650,7 +1696,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e4,
                         card_anchor
@@ -1687,7 +1733,7 @@ mod c02_stream_tests {
             handle_cursor_stream_delta(
                 CursorStreamFrame {
                     stream_id: "sess-c02".to_owned(),
-                    stamp: auriga_contract::TimelineEventStamp::try_in_place_update(
+                    stamp: auriga_protocol::TimelineEventStamp::try_in_place_update(
                         generation,
                         e5,
                         card_anchor

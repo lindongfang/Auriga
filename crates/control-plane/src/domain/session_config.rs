@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::ports::harness::{PermissionModeSource, SessionOptionPatch};
-use auriga_contract::{
+use auriga_protocol::{
     ContractErrorCategory, HarnessCapabilities, SessionConfigUpdateParams, SessionOptionScopeWire,
 };
 
@@ -558,7 +558,7 @@ pub fn validate_initial_session_config(
 
 #[cfg(test)]
 mod tests {
-    use auriga_contract::{DriverTrackWire, HarnessPermissionModeWire};
+    use auriga_protocol::{DriverTrackWire, HarnessPermissionModeWire};
 
     use super::*;
 
@@ -1094,7 +1094,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn sess_040_extensible_session_and_turn_options_validation_boundaries() {
-        use auriga_contract::{SessionOptionChoiceWire, SessionOptionDescriptorWire};
+        use auriga_protocol::{SessionOptionChoiceWire, SessionOptionDescriptorWire};
 
         let mut caps = sample_caps();
         caps.option_descriptors = vec![

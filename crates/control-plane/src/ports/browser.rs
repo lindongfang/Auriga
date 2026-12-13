@@ -1,4 +1,4 @@
-use auriga_contract::ContractErrorCategory;
+use auriga_protocol::ContractErrorCategory;
 
 /// 宿主向控制面注入的外部浏览器安全拉起端口。
 ///

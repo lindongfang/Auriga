@@ -1,7 +1,7 @@
 //! SESS-063、065、066：通过真实会话中枢区分驻留执行体和已建立的原生绑定。
 use super::*;
 use crate::ports::harness::HarnessElicitationRequest;
-use auriga_contract::{HarnessPermissionModeWire, SessionConfigUpdateParams};
+use auriga_protocol::{HarnessPermissionModeWire, SessionConfigUpdateParams};
 
 impl Fixture {
     fn shutdowns(&self) -> Vec<String> {
@@ -159,7 +159,7 @@ async fn sess_065_failed_opens_do_not_displace_an_existing_binding() {
                     *f.harness.next_open.lock().unwrap() = Some(Box::new(|mut opened| {
                         Box::pin(async move {
                             opened.session_capabilities =
-                                Some(auriga_contract::HarnessCapabilities::default());
+                                Some(auriga_protocol::HarnessCapabilities::default());
                             Ok(opened)
                         })
                     }));
@@ -365,12 +365,12 @@ async fn sess_066_capacity_skips_protected_routes_and_rechecks_without_another_o
                     HarnessElicitationRequest {
                         elicitation_id: "q".into(),
                         subagent_session_id: None,
-                        questions: vec![auriga_contract::ElicitationQuestionWire {
+                        questions: vec![auriga_protocol::ElicitationQuestionWire {
                             id: "q1".into(),
                             short_stem: None,
                             prompt: "确认".into(),
                             multi_select: false,
-                            options: vec![auriga_contract::ElicitationOptionWire {
+                            options: vec![auriga_protocol::ElicitationOptionWire {
                                 id: "yes".into(),
                                 label: "是".into(),
                                 description: None,

@@ -198,7 +198,7 @@ describe("WKBN-007~009 纯 TS 运维/检查器辅助与 Mock 权限裁剪矩阵"
 
     const rawLogLeakDoc = {
       ...cleanDoc,
-      effectiveLogLevel: "auriga_host=debug,sk-secret",
+      effectiveLogLevel: "auriga_node=debug,sk-secret",
     } as unknown as HostDoctorSummary;
     expect(validateDoctorRedaction(rawLogLeakDoc).length).toBeGreaterThan(0);
 

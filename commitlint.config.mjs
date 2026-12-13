@@ -8,12 +8,21 @@ export const SCOPES = [
   "release",
   "scripts",
   "contract",
+  "protocol",
   "platform",
+  "workspace",
   "driver",
+  "harness-api",
+  "harness-runtime",
   "transcript",
   "control",
+  "control-store",
   "gateway",
-  "host",
+  "host", // 节点拆包前的提交仍在 PR 的校验范围内。
+  "node",
+  "extension",
+  "desktop",
+  "client",
   "clients",
 ];
 export default {

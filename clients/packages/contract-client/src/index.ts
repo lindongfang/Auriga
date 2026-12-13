@@ -4,7 +4,7 @@
  * 本模块显式锁定 `ES2023` 纯标准库编译环境，保持零浏览器 DOM 与零 `@tauri-apps/*` 绑定，
  * 可在纯 Node 环境下执行完整状态流转单测，同时作为外部客户端项目的标准公开协议参考。
  *
- * 协议常量与线上数据结构全部由 Rust `crates/contract` 单一真源自动生成（`./generated/contract.ts`），
+ * 协议常量与线上数据结构全部由 Rust `crates/protocol` 单一真源自动生成（`./generated/contract.ts`），
  * 本文件只维护前端专属的传输与宿主能力端口，不得手写重复的协议类型。
  */
 

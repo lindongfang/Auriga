@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU64;
 
-use auriga_contract::{DeltaMergeMode, StreamLaggedNotice, TimelineEventStamp, TimelineGeneration};
+use auriga_protocol::{DeltaMergeMode, StreamLaggedNotice, TimelineEventStamp, TimelineGeneration};
 
 /// 单条 `CursorStream` 慢连接待发缓冲区的默认字节硬上限（4 MiB）。
 pub const DEFAULT_MAX_STREAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
