@@ -82,13 +82,13 @@ flowchart BT
 - **核心职责**：Auriga 的核心业务大脑与单一响应式共享通信中枢，承载连接准入、多端会话协同调度、严格权限审批、幂等治理、最小审计与备份编排。
 - **内部单向目录分层**（见 [ADR-0013](../decisions.md)、[ADR-0018](../decisions.md)，物理目录严格按 `ingress → app → domain → ports` 单向依赖，由内部源码静态导入扫描测试守护，严禁下层反向引用上层）：
   1. **协议入口层（`src/ingress/`）**：消除与边缘远程网关的重名歧义，统一受理进程内通道、本机 Owner 通道与远程 WSS 连接，强制执行首帧 `Hello` 握手、单帧上限与并发限流，维护按设备索引的连接注册表（支撑撤销主动下发 `Goodbye` 踢出），驱动 `Command` / `Watch` / `CursorStream` 分发，并内置 `IndexedStreamCoalescer` 执行待发窗口内按 `anchorSeq` 的跨交错帧 O(1) 原位合并与慢连接 `StreamLagged` 降级。
-  2. **应用服务层（`src/app/`）**：协调准入校验、持久事务提交与领域状态流转，对外暴露类型安全的用例编排入口。
+  2. **应用服务层（`src/app/`）**：协调准入校验、持久事务提交与领域状态流转，对外暴露类型安全的用例编排入口。命令由 `dispatch` 分派，`devices`、`operations`、`workspace`、`sessions`、`external` 与 `snapshots` 分别处理设备、运维、工作空间、会话、外部接管和订阅快照。
   3. **领域核心层（`src/domain/`，三大子域）**：
      - **`domain::trust`（信任、能力令牌与连接授权）**：维护唯一准入闸门 `TrustGate`，按对端证据或配对信任账本核验身份并推进认证代际；通过 `pub(in crate::domain::trust)` 编译器可见性边界**唯一签发**不可复制、不可伪造的五类能力令牌（`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken`）与闭合连接授权凭证 `ConnectionGrant`（由 `compile_fail` 文档测试与单向目录门禁双重守护，同 Crate 的 `ingress` 等模块亦无法自行拼装授权）。
      - **`domain::session_hub`** 管理会话树。每棵树共用一个无重入的 `SessionActor`，独占不可克隆的 `SessionEventSequencer`，使用宿主级代际分配器。它在内存中路由主子会话审批，串行处理输入、审批先到裁决、回放、静默提示和卸载。生命周期规则见[会话执行规格](../../../openspec/specs/session-execution/spec.md)。
      - **写入边界**。流式输出经内存广播和展示库有界缓冲，不写 `control.db`。控制库内要求原子提交的业务变更与幂等记录应在同一事务中完成。当前通用命令路径先执行处理函数，再记录确定结果，不能由此推断业务写入、幂等记录和外部驱动调用已原子提交。具体顺序见[发送消息](#33-发送消息与增量发布)和[审批裁决](#34-权限审批与唯一裁决)。运行期幂等使用有界内存缓存，持久记录按时间或单客户端条数滑动清理。
      - **协作子域**。`domain::session_config` 校验模型语法、能力与权限模式，隔离观测值和显式覆写。`domain::elicitation` 负责结构化提问的单次裁决。`domain::attention` 与 `hpke_digest` 聚合待介入状态并生成加密摘要。
-       - 私有子模块 `session_hub::supervision` 按根会话协调创建、冷恢复、驻留和退出。监督表在查找、预留、发布、绑定更新与退出裁决时短暂加锁，存储和驱动调用在锁外进行。同根请求共享一次恢复，最后一位等待者离开时释放预留。卸载保留可接续的关闭操作直至旧实例退出，硬删除、工作区清理和停机使相应的旧预留失效。
+       - 同一执行体的 `input`、`interaction`、`events`、`replay` 和 `binding` 方法分别处理输入、交互、驱动事件、回放和原生绑定，共用原事件循环。私有子模块 `session_hub::supervision` 按根会话协调创建、冷恢复、驻留和退出。监督表在查找、预留、发布、绑定更新与退出裁决时短暂加锁，存储和驱动调用在锁外进行。同根请求共享一次恢复，最后一位等待者离开时释放预留。卸载保留可接续的关闭操作直至旧实例退出，硬删除、工作区清理和停机使相应的旧预留失效。
        - 共享守护的热队列按驱动记录已安装的原生绑定，独立于本地执行体和宿主操作租约。执行体收到回收通知后，在监督表内复核本次绑定、活动顺序、容量和忙闲状态。纯只读执行体按同一实例的在途挂接与订阅接收端存活，最后退订时由执行体复核退出。具体策略见[会话执行规格](../../../openspec/specs/session-execution/spec.md)。
      - **`domain::ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久结果写入 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](../decisions.md)）。
   4. **基础设施窄端口层（`src/ports/`）**：定义纯抽象特征——`ports::control_store::ControlStore`（`control.db` 单写线程类型化事务端口）、`ports::snapshot::SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `ports::harness::HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
@@ -227,7 +227,7 @@ sequenceDiagram
     end
 ```
 
-输出通过独立订阅到达，不能依赖它与命令响应的相对顺序。入队后仍由执行体串行派发。快照入缓冲不代表已经落盘。见[命令入口](../../../crates/control-plane/src/app/mod.rs)、[幂等实现](../../../crates/control-plane/src/domain/ops.rs)和[时间线续接](../protocol.md#cursorstream-增量定序与续接)。
+输出通过独立订阅到达，不能依赖它与命令响应的相对顺序。入队后仍由执行体串行派发。快照入缓冲不代表已经落盘。见[命令入口](../../../crates/control-plane/src/app/dispatch.rs)、[幂等实现](../../../crates/control-plane/src/domain/ops.rs)和[时间线续接](../protocol.md#cursorstream-增量定序与续接)。
 
 ### 3.4 权限审批与唯一裁决
 
