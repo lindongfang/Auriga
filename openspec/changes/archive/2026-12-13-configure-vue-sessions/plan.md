@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | 8350aeb1 加六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 模型与权限 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 模型与权限 | 同提交独立验收且高危闭环 | passed | 9fd0aeaf835c7692220ca071986d58d8e1b97e92，R1 复核通过，独立验收通过 |
 
 ## Main E2E
 
@@ -54,8 +54,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VCFG-R1-01 | reviewer | minor | 9eeaa3c5 | 缺少重开、离线和跨会话延迟拒绝等回归 | 9fd0aeaf | closed | R1 增量复核和独立验收通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VCFG-001 | tester | 9fd0aeaf835c7692220ca071986d58d8e1b97e92 | passed | 驱动隔离、默认省略和撤下候选 |
+| VCFG-002 | tester | 9fd0aeaf835c7692220ca071986d58d8e1b97e92 | passed | 单项更新、在途防重与撤权隔离 |
+| VCFG-003 | tester | 9fd0aeaf835c7692220ca071986d58d8e1b97e92 | passed | 普通发送强度校验和切换隔离 |
+
+独立 PV1 通过，PV2 静态 17、单测 346、构建检查 2、双内核 202 全过。旧入口 WKBN-020-B 未复现。模拟桥未验证真实驱动。见 testing/runs/configure-vue-sessions/tester-r1-*.log。
