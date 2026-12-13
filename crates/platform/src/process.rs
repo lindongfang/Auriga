@@ -248,6 +248,10 @@ pub struct ManagedProcessRegistry {
     #[cfg(feature = "test-support")]
     partial: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
+    drain_failure: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    drain_failures: AtomicU64,
+    #[cfg(feature = "test-support")]
     observation: std::sync::OnceLock<(
         Arc<dyn std::any::Any + Send + Sync>,
         Arc<std::sync::atomic::AtomicUsize>,
@@ -490,6 +494,26 @@ impl ManagedProcessRegistry {
     #[cfg(feature = "test-support")]
     pub fn inject_slow_group(&self, pid: u32) {
         self.slow.store(u64::from(pid), Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    pub fn inject_drain_failure(&self, on: bool) {
+        self.drain_failure.store(on, Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn drain_failures(&self) -> u64 {
+        self.drain_failures.load(Ordering::SeqCst)
+    }
+    #[cfg(feature = "test-support")]
+    fn check_drain(&self) -> Result<(), PlatformError> {
+        if self.drain_failure.load(Ordering::SeqCst) {
+            self.drain_failures.fetch_add(1, Ordering::SeqCst);
+            return Err(PlatformError::io(
+                "查询组排空",
+                std::io::Error::other("test"),
+            ));
+        }
+        Ok(())
     }
     #[cfg(feature = "test-support")]
     pub fn inject_partial_start(&self, on: bool) {
@@ -821,6 +845,8 @@ impl ManagedProcessGroup {
                 }
             }
 
+            #[cfg(feature = "test-support")]
+            self.registry.check_drain()?;
             while !is_windows_job_empty(&self.job) {
                 if Instant::now() >= deadline {
                     return Err(PlatformError::ProcessTerminationTimeout {
@@ -883,6 +909,8 @@ impl ManagedProcessGroup {
 
     #[cfg(unix)]
     fn finish_unix(&mut self) -> Result<bool, PlatformError> {
+        #[cfg(feature = "test-support")]
+        self.registry.check_drain()?;
         if !self.liveness_read.as_ref().is_some_and(is_unix_pipe_closed)
             || !group_has_no_live_members(self.pgid)
         {

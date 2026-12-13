@@ -192,7 +192,7 @@ async fn negotiated_shutdown_receipts() {
         mcp_servers: None,
         extra: std::collections::BTreeMap::new(),
     };
-    for codex_first in [true, false] {
+    for (codex_first, drain) in [(true, false), (false, false), (true, true), (false, true)] {
         let (acp, _events) = connect_acp(scope.clone(), AcpLaunchConfig::new(fixture(false)))
             .await
             .unwrap();
@@ -214,7 +214,9 @@ async fn negotiated_shutdown_receipts() {
             }
         };
         let before = scope.snapshot().pending.confirmed;
-        scope.inject_termination_failure(true);
+        let previous = scope.drain_failures();
+        scope.inject_drain_failure(drain);
+        scope.inject_termination_failure(!drain);
         tokio::select! {
         biased;
         _=close(codex_first)=>panic!("首等待者应在收尾中取消"),
@@ -239,6 +241,8 @@ async fn negotiated_shutdown_receipts() {
                 .unwrap();
         }
         assert_eq!(close(codex_first).await, first);
+        assert_eq!(scope.drain_failures() > previous, drain);
+        scope.inject_drain_failure(false);
         scope.inject_termination_failure(false);
         until(|| scope.snapshot().pending.confirmed > before).await;
         assert_eq!(close(codex_first).await, first);
