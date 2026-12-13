@@ -1,8 +1,8 @@
 # desktop-workbench 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-workbench/spec.md
-- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
+- Stable IDs: WKBN-001, WKBN-002, WKBN-003, WKBN-004, WKBN-005, WKBN-006, WKBN-007, WKBN-008, WKBN-009, WKBN-010, WKBN-011, WKBN-012, WKBN-013, WKBN-014, WKBN-017, WKBN-018, WKBN-019, WKBN-020, WKBN-021, WKBN-022, WKBN-023, WKBN-024, WKBN-025, WKBN-026, WKBN-027, WKBN-028, WKBN-029, WKBN-030, WKBN-031, WKBN-032, WKBN-033, WKBN-034, WKBN-035, WKBN-036, WKBN-037, WKBN-038, WKBN-039, WKBN-040, WKBN-041, WKBN-042, WKBN-043, WKBN-044, WKBN-045, WKBN-046, WKBN-047, WKBN-048, WKBN-049, WKBN-050, WHS-001, WHS-002, WHS-003, WHS-004, WKBN-051, WKBN-052, WKBN-053, WKBN-054, VWSH-001, VWSH-002, VWSH-003, VWSH-004, VWSH-005, VWSH-006, CTI-001, CTI-002, CTI-003, CTI-004, CTI-005, CTI-006, VCON-001, VCON-002, VCON-003, VCON-004, VCON-005, VCON-006, VCON-007, VCON-008, VSMS-001, VSMS-002, VSMS-003, VSMS-004, VSMS-005, VSMS-006, VSMS-007, VSMS-008
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-workbench-composer-f05/tests.md, openspec/changes/archive/2026-12-06-workbench-inspector-f06/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-06-workbench-settings-command-f07/tests.md, openspec/changes/archive/2026-12-06-workbench-shell-f01/tests.md, openspec/changes/archive/2026-12-06-workbench-sidebar-f03/tests.md, openspec/changes/archive/2026-12-06-workbench-store-f02/tests.md, openspec/changes/archive/2026-12-06-workbench-timeline-f04/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-workbench-simplify-fe01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-08-workbench-session-review-352/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-align-harness-settings-source/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-workbench-session-recovery/tests.md, openspec/changes/archive/2026-12-13-connect-vue-workbench/tests.md, openspec/changes/archive/2026-12-13-index-client-timeline/tests.md, openspec/changes/archive/2026-12-13-manage-vue-sessions/tests.md, openspec/changes/archive/2026-12-13-preview-vue-workbench-shell/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -19,6 +19,8 @@
 - CTI 系列在 Node 中使用合成输入，逐步与原投影全字段比对。过期请求单独断言，性能计时排除全量比对。
 
 - VCON 系列在干净提交上运行 npm run check:web，按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)隔离真实壳。单测使用可延迟的注入桥和合成数据，仅允许启动、枚举、会话摘要订退订及未归档列表读取。
+
+- VSMS 系列按[候选验证指南](../../guides/vue-workbench.md#只读宿主候选)运行。单测与双内核使用外部注入桥和合成数据，检查目标、载荷与次数。写入仅由替身截获，实机仅用独立空宿主验证入口。
 
 ## 需求关联
 
@@ -87,6 +89,9 @@
 | openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 独立构建与本机接入 | VCON-001、VCON-002、VCON-007、VCON-008 |
 | openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 节点授权与摘要刷新 | VCON-003、VCON-004、VCON-007、VCON-008 |
 | openspec/specs/desktop-workbench/spec.md | Vue 只读宿主候选与会话摘要 | 重连隔离与销毁 | VCON-005、VCON-006、VCON-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007 |
+| openspec/specs/desktop-workbench/spec.md | Vue 候选会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007 |
 
 ## Cases
 
@@ -545,3 +550,51 @@
 - 用例级别：L6
 - 操作步骤：在独立构建目录仅将 Tauri 的 `build.frontendDist` 指向本次候选产物。运行 `cargo run -p auriga-host --features desktop-shell --bin auri-desktop -- --data-dir <独立空目录> --log-dir <独立日志目录>`。先核实宿主握手，再通过真实窗口可访问性树或 WebView 自动化检查候选本机组及摘要读取完成态，关闭窗口。各平台单列证据。
 - 预期结果：宿主握手成功，候选通过真实桥显示本机在线及成功的空列表，无示例和驱动启动。握手与列表分别判定，只有启动日志或冒烟退出时，未观察到的列表项记 `not-run`。若窗口明确显示错误则判失败。
+
+### VSMS-001 授权入口与普通目录创建
+
+- 用例级别：L5
+- 操作步骤：并列在线 local_owner、remote_client、remote_notifier、离线节点。先只看摘要，再分别进入两个可管理节点的新建表单，返回禁用项、空集合及多个自定义启用项。试空目录、取消，再明确选择非首项，输入目录，分别带标题和不带标题提交。
+- 预期结果：初始保留 VCON 的摘要订阅和未归档读取，无管理页预取或写入。仅前两者有入口。打开新建才取目标节点 harness_config_list，仅启用项可选。无配置、无目录或取消均零写入。每次有效提交仅发一次 session_create，workspacePath、harnessId、title 与输入一致，无标题为 null，省略模型、权限、会话选项及工作树参数。成功后当前列表刷新，无探测或预热。
+
+### VSMS-002 改名、归档、恢复与删除
+
+- 用例级别：L5
+- 操作步骤：先以空白再以有效标题改名。对同名的不同会话分别取消和确认归档，按需切到归档列表，返回混合列表，恢复后切回。再取消和确认删除。每次提交均挂起回执并重复提交。刷新活动列表期间先推送新摘要，再返回旧列表。
+- 预期结果：空白及取消零写入。有效操作各一次，session_rename 标题正确，session_archive 的 archived 依次为 true、false，session_delete_hard 只命中确认目标，均不清理工作树。归档和删除各有独立确认。归档视图重取 includeArchived=true 并只列归档项，恢复后活动列表可见，删除后详情清空。早发列表不能覆盖新推送。
+
+### VSMS-003 失败、未知结果与连接替换
+
+- 用例级别：L5
+- 操作步骤：让写请求返回含私密标记的拒绝，再模拟已发未回时断开。同节点同会话重新连接，分别在确认前和发送后换连接。挂起配置、归档列表及写回执，切节点、降权、返回摘要或卸载后再交付旧成功和旧失败。
+- 预期结果：拒绝给出脱敏反馈，失败和结果未知均不冒充成功、不自动重发。失效目标与弹窗消失，旧确认不能向新连接发命令，迟到结果不改变新目标的列表、表单及提示。其他节点保持可用，卸载后无新增业务命令或未处理异常。
+
+### VSMS-004 历史分页与结构保留
+
+- 用例级别：L5
+- 操作步骤：选择冷会话，反序返回同代主历史和子会话索引。提供超过十轮、含结构化工具内容、原始扩展和重复锚点的重叠页。连续请求更早轮次，直到无下一页。对比合并前后的条目、顺序及子会话数。
+- 预期结果：选中后只新增 session_history_page 与 session_subagents_list。主历史 backward_from_latest 每页 10 轮，首次 cursorTurn=null，续页沿用返回游标，相同在途页不重复请求，到头停止。按作用域去重，结构字段完整，主子不串项，无预热、探测、发送或实时流订阅。
+
+### VSMS-005 缺口、重读与过期历史
+
+- 用例级别：L5
+- 操作步骤：分别注入历史缺口、页失败、子索引失败、索引与首页代际不同及续页换代，主动重读。让旧页及旧索引在新基线建立、切至同节点另一会话、跨节点同键切换、摘要移除目标、断线或销毁后返回。
+- 预期结果：缺口和读失败可识别，冲突数据不合并，重读能恢复一致快照。旧请求不能重置新基线、覆盖子索引或复活已移除详情。未发任何写入或驱动启动指令。
+
+### VSMS-006 双内核管理闭环
+
+- 用例级别：L6
+- 操作步骤：复跑 VCON-007 的无桥及只读阶段。用合成桥进入授权节点，完成新建、改名、归档、查看归档、恢复和彻底删除。对归档和删除先按 Esc 再重开，检查目标、风险文案和焦点。延迟回执时双击，另在确认中撤销权限。
+- 预期结果：无桥不回退示例，摘要页仅授权节点新增管理入口，初始调用不变。弹窗明确目标，删除说明不可撤销及原生记录风险。Esc 单次仅取消当前层并恢复焦点，撤权关闭弹窗，均无误发。成功操作各有唯一对应请求与列表变化。宽窄窗操作均可达，无页面溢出或未捕获异常。
+
+### VSMS-007 双内核快照与阅读位置
+
+- 用例级别：L6
+- 操作步骤：合成桥返回含超长文本、HTML 标签、非文本条目及子会话的快照。记录可见条目和相对位置，前插更早轮次。注入缺口和失败后重读。切至另一节点同键会话后释放旧页，最后断开当前节点。
+- 预期结果：明确标示快照，文本不生成标签或执行脚本，非文本显示类型，子会话数正确。前插后原阅读锚点保持，错误可见且重读恢复。窄窗可在列表和详情间返回，旧内容不串入，断开清空详情。核对新增请求仅为历史和索引读取，无页面溢出或控制台错误。
+
+### VSMS-008 Windows 隔离空宿主只读验证
+
+- 用例级别：L6
+- 操作步骤：按 testing/guides/vue-workbench.md 的 Windows 候选步骤在独立进程构建并运行真实桌面壳，仅临时指定候选 frontendDist，使用本次新建的空数据和日志目录。核对握手及窗口可访问性树，进入本机管理页查看空列表后返回并关闭，不提交任何会话操作。
+- 预期结果：真实桥显示本机在线、摘要加载完成且为空，管理入口可达，进入仍为空，返回摘要正常。无示例、驱动启动或会话写入，关闭后本次宿主退出。只观察到启动日志不能判定页面通过。

@@ -35,7 +35,7 @@ a51b6d78 干净分支基线。独立 tester 起草连接及展示用例，单写
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 权限与代际 [Lens-Harness] 零覆写 [Lens-Frontend] 入口隔离 | PV1 通过且高危闭环 | passed | R1 独立复核 a51b6d78 基线上的六份制品，PV1 两项复跑通过。对照桌面工作台规格、生成协议类型、Harness 和前端状态规范，核对连接授权与迟到回执、历史代际、建会话零覆写、三入口隔离及双内核用例，无 blocker 或 major。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 重连和授权 [Lens-Harness] 禁止预热 [Lens-Frontend] 构建边界与界面 | 同提交独立验收通过且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 重连和授权 [Lens-Harness] 禁止预热 [Lens-Frontend] 构建边界与界面 | 同提交独立验收通过且高危闭环 | passed | 861655d71d7666df19b7965beb30e51f6c83da68，R1 -> R2 (clean-pass)，原审查者和 tester 复核通过 |
 
 ## Main E2E
 
@@ -57,10 +57,20 @@ Windows 开发验证 check:web 通过，17 项边界、241 项单测、2 项构�
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VSMS-DEV-01 | coder / reviewer | major | f7a2fc3e | 重启后冷会话的摘要回退代际误挡历史 | — | open | 新增冷会话正例先失败，修复后通过，续页单独验证换代拒绝 |
-| VSMS-R1-02 | reviewer | major | f7a2fc3e | 连接替换用例缺少页面级迟到交付 | — | open | 补充重连后旧成功与失败、跨节点迟到读取及空配置 |
+| VSMS-DEV-01 | coder / reviewer | major | f7a2fc3e | 重启后冷会话的摘要回退代际误挡历史 | 861655d7 | closed | 新增冷会话正例先失败，修复后通过，续页单独验证换代拒绝 |
+| VSMS-R1-02 | reviewer | major | f7a2fc3e | 连接替换用例缺少页面级迟到交付 | 861655d7 | closed | 补充重连后旧成功与失败、跨节点迟到读取及空配置 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VSMS-001 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 启用配置、空配置、取消及零覆写 |
+| VSMS-002 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 改名、归档、恢复和删除确认 |
+| VSMS-003 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 同键重连及跨节点迟到回执 |
+| VSMS-004 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 冷历史及分页合并 |
+| VSMS-005 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 快照缺口、换代和空快照 |
+| VSMS-006 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 双内核宽窄窗管理闭环 |
+| VSMS-007 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | 双内核历史及阅读锚点 |
+| VSMS-008 | tester | 861655d71d7666df19b7965beb30e51f6c83da68 | passed | Windows 隔离空宿主管理入口及返回，沿用 f7a2fc3e |
+
+独立验收在 f7a2fc3e 全量通过 17 项边界、241 项单测、2 项构建、148 项浏览器回归及 Windows 空宿主。861655d7 修正历史代际并加强重连验证，独立增量通过 18 项管理单测、候选构建、14 项双内核管理测试。其余沿用首次验收。日志见 testing/runs/manage-vue-sessions/。未执行真实写入、真实驱动、远程设备或 macOS、Linux 实机。
