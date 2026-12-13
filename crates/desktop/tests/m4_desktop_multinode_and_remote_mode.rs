@@ -1433,6 +1433,14 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
     use tokio_tungstenite::tungstenite::protocol::Role;
 
+    #[derive(Default)]
+    struct Delays {
+        requests: std::sync::atomic::AtomicUsize,
+        close_first: tokio::sync::Notify,
+        received: tokio::sync::Notify,
+        deny: tokio::sync::Notify,
+    }
+
     let (acceptor, spki_hex) = test_tls_acceptor();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -1591,6 +1599,8 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     let nid2 = "node_blob_413_server".to_owned();
     let nid2_srv = nid2.clone();
 
+    let delays = Arc::new(Delays::default());
+    let server_delays = Arc::clone(&delays);
     let srv2 = tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = lis2.accept().await else {
@@ -1598,6 +1608,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
             };
             let acc = acc2.clone();
             let nid = nid2_srv.clone();
+            let delays = Arc::clone(&server_delays);
             tokio::spawn(async move {
                 let Ok(tls) = acc.accept(tcp).await else {
                     return;
@@ -1605,6 +1616,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                 let io = TokioIo::new(tls);
                 let svc = service_fn(move |req: HttpReq<Incoming>| {
                     let nid = nid.clone();
+                    let delays = Arc::clone(&delays);
                     async move {
                         let path = req.uri().path().to_owned();
                         if path == "/api/access/v1/ws" {
@@ -1626,6 +1638,10 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                         )
                                         .await;
                                     let _ = ws.next().await;
+                                    let attempt = delays.requests.fetch_add(1, Ordering::SeqCst);
+                                    if attempt == 1 {
+                                        tokio::time::sleep(Duration::from_millis(500)).await;
+                                    }
                                     let welcome = ServerFrame::Welcome {
                                         welcome: WelcomeFrame {
                                             node_id: nid,
@@ -1641,7 +1657,11 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                             serde_json::to_string(&welcome).unwrap().into(),
                                         ))
                                         .await;
-                                    let _ = ws.next().await;
+                                    if attempt == 0 {
+                                        delays.close_first.notified().await;
+                                    } else {
+                                        let _ = ws.next().await;
+                                    }
                                 }
                             });
                             return Ok::<_, std::convert::Infallible>(
@@ -1655,6 +1675,14 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                     )))
                                     .unwrap(),
                             );
+                        }
+                        if path == "/api/access/v1/blobs/late-auth-0000001" {
+                            delays.received.notify_one();
+                            delays.deny.notified().await;
+                            return Ok(HttpResp::builder()
+                                .status(StatusCode::UNAUTHORIZED)
+                                .body(http_body_util::Either::Left(Full::new(bytes::Bytes::new())))
+                                .unwrap());
                         }
                         if path == "/api/access/v1/blobs/chunked-huge-00001" {
                             let chunks = (0..35).map(|_| {
@@ -1759,6 +1787,41 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
             .any(|(k, v)| k.eq_ignore_ascii_case("Content-Range") && v == "bytes */16")
     );
 
+    let remote = Arc::clone(&pool2);
+    let node = nid2.clone();
+    let pending = tokio::spawn(async move {
+        remote
+            .fetch_blob_proxy_async(&node, "late-auth-0000001", None, MAIN_ORIGIN)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), delays.received.notified())
+        .await
+        .expect("download started");
+    delays.close_first.notify_one();
+    let end = Instant::now() + Duration::from_secs(3);
+    while pool2.node_snapshot(&nid2).expect("node").status
+        != RemoteNodeConnectionStatus::Disconnected
+    {
+        assert!(Instant::now() < end, "first connection did not close");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // 手动握手延迟超过第一档自动重连退避时间，旧任务不能抢占。
+    let manual = pool2.connect_node_async(&nid2).await;
+    delays.deny.notify_one();
+    assert_eq!(pending.await.expect("download").status, 403);
+    let current = pool2.node_snapshot(&nid2).expect("node");
+    assert_eq!(
+        (
+            manual.is_ok(),
+            delays.requests.load(Ordering::SeqCst),
+            current.status
+        ),
+        (true, 2, RemoteNodeConnectionStatus::Connected)
+    );
+    assert_eq!(
+        current.connection_generation,
+        manual.expect("manual").connection_generation
+    );
     pool2.shutdown();
     srv2.abort();
 }

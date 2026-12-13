@@ -40,6 +40,8 @@ node/src/internal.rs 迁移前实际重导出 Client blob_read，node/src/blob_r
 
 写入 Ping 前开始计时，任何待写消息均受探活期限和取消约束。超时或取消直接丢弃连接，避免半开连接继续等待关闭握手。
 
+附件请求在读取目标地址和证书指纹的同一把锁内保存代际，拒绝响应只作用于原连接。自动重连在退避后持锁核对代际、断线原因及连接意愿，再领取新代际。手动连接一旦开始，早先的重试不得覆盖它。
+
 ### 依赖检查
 
 现有 load_metadata_graphs 将除自身开发依赖外的声明混入同一集合，extract_resolve_edges 也未过滤依赖类别。保留全声明检查，用包 ID 遍历 resolve.nodes[].deps，按 dep_kinds 中存在普通边的条件纳入生产图，混合边不能被 dev 掩盖。另列 Node 到 Client 的开发边，仅供 m5_remote_notifier_and_hpke 等真实客户端测试和上传夹具使用。分别编译非测试 auri（通过路径引入 internal 与 management）与测试入口（重导出 test_support）。

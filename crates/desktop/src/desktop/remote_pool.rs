@@ -404,6 +404,22 @@ struct ActiveNodeRuntime {
     ping_sent_count: Arc<AtomicU64>,
 }
 
+struct BlobProxyTarget {
+    authority: String,
+    server_host: String,
+    spki_sha256: String,
+    jws: String,
+    device_id: String,
+    generation: u64,
+}
+
+struct ConnectAttempt {
+    saved: SavedRemoteNode,
+    authority: String,
+    server_host: String,
+    generation: u64,
+}
+
 struct ManagedNodeEntry {
     saved: SavedRemoteNode,
     authority: String,
@@ -1096,10 +1112,40 @@ impl RemoteNodePool {
         }
 
         let key = self.ensure_device_key()?;
-        let (saved, authority, server_host, generation) = self.begin_connect_attempt(node_id)?;
+        let attempt = self.begin_connect_attempt(node_id, None)?;
+        self.finish_attempt(attempt, &key).await
+    }
+
+    async fn finish_attempt(
+        self: &Arc<Self>,
+        attempt: ConnectAttempt,
+        key: &PlatformSigningKey,
+    ) -> Result<RemoteNodeSnapshot, String> {
+        let ConnectAttempt {
+            saved,
+            authority,
+            server_host,
+            generation,
+        } = attempt;
+        let node_id = saved.node_id.as_str();
+        if self
+            .local_slot
+            .as_ref()
+            .is_some_and(|slot| slot.current_local_node_id() == node_id)
+        {
+            let msg = "self_loopback: 目标节点与当前本机宿主一致，已拦截";
+            self.mark_disconnected_with_category(
+                node_id,
+                generation,
+                RemoteDisconnectCategory::SelfLoopback,
+                msg,
+                false,
+            );
+            return Err(msg.into());
+        }
 
         match self
-            .open_and_handshake_ws(&saved, &authority, &server_host, &key)
+            .open_and_handshake_ws(&saved, &authority, &server_host, key)
             .await
         {
             Ok(opened) => {
@@ -1117,7 +1163,8 @@ impl RemoteNodePool {
     fn begin_connect_attempt(
         &self,
         node_id: &str,
-    ) -> Result<(SavedRemoteNode, String, String, u64), String> {
+        retry_generation: Option<u64>,
+    ) -> Result<ConnectAttempt, String> {
         let mut nodes = self
             .nodes
             .lock()
@@ -1125,6 +1172,17 @@ impl RemoteNodePool {
         let Some(entry) = nodes.get_mut(node_id) else {
             return Err(format!("未知远程节点：{node_id}"));
         };
+        if let Some(expected) = retry_generation {
+            if entry.connection_generation != expected
+                || entry.status != RemoteNodeConnectionStatus::Disconnected
+                || entry.disconnect_category != Some(RemoteDisconnectCategory::NetworkUnreachable)
+                || !entry.desired_connected
+                || self.pool_cancel.is_cancelled()
+            {
+                return Err("重连任务已失效".into());
+            }
+            entry.auto_reconnect_attempts = entry.auto_reconnect_attempts.saturating_add(1);
+        }
         entry.task_cancel.cancel();
         if let Some(active) = entry.active.take() {
             entry.ping_sent_total = entry
@@ -1140,13 +1198,15 @@ impl RemoteNodePool {
         entry.disconnect_category = None;
         entry.error_message = None;
         let snap = entry.snapshot();
+        let attempt = ConnectAttempt {
+            saved: entry.saved.clone(),
+            authority: entry.authority.clone(),
+            server_host: entry.server_host.clone(),
+            generation: entry.connection_generation,
+        };
+        drop(nodes);
         self.emit_node_state(&snap);
-        Ok((
-            entry.saved.clone(),
-            entry.authority.clone(),
-            entry.server_host.clone(),
-            entry.connection_generation,
-        ))
+        Ok(attempt)
     }
 
     async fn finalize_connected_node(
@@ -1188,12 +1248,18 @@ impl RemoteNodePool {
             auriga_client::remote::close(ws).await;
             let msg = "self_loopback: 远端 Welcome.nodeId 与当前本机宿主相同，已发送 Close 帧断开"
                 .to_owned();
-            self.mark_self_loopback(node_id, &msg);
+            self.mark_disconnected_with_category(
+                node_id,
+                generation,
+                RemoteDisconnectCategory::SelfLoopback,
+                &msg,
+                false,
+            );
             return Err(msg);
         }
 
         let scope_str = access_scope_to_str(welcome.granted_scope);
-        let task_cancel = {
+        let (task_cancel, snap) = {
             let mut nodes = self
                 .nodes
                 .lock()
@@ -1216,12 +1282,8 @@ impl RemoteNodePool {
                 probe_in_flight: Arc::clone(&probe_in_flight),
                 ping_sent_count: Arc::clone(&ping_sent_count),
             });
-            entry.task_cancel.clone()
+            (entry.task_cancel.clone(), entry.snapshot())
         };
-
-        let snap = self
-            .node_snapshot(node_id)
-            .ok_or_else(|| "节点已移除".to_owned())?;
         self.emit_node_state(&snap);
 
         self.spawn_ws_pump(
@@ -1473,11 +1535,17 @@ impl RemoteNodePool {
         main_origin: &str,
     ) -> BlobProtocolResponse {
         let headers = blob_security_base_headers(main_origin);
-        let (authority, server_host, spki_sha256, jws, device_id) =
-            match self.prepare_blob_proxy_target(node_id, blob_id, headers.clone()) {
-                Ok(target) => target,
-                Err(early) => return early,
-            };
+        let BlobProxyTarget {
+            authority,
+            server_host,
+            spki_sha256,
+            jws,
+            device_id,
+            generation,
+        } = match self.prepare_blob_proxy_target(node_id, blob_id, headers.clone()) {
+            Ok(target) => target,
+            Err(early) => return early,
+        };
 
         let mut req_headers = vec![
             (
@@ -1508,10 +1576,12 @@ impl RemoteNodePool {
                 return empty_blob_response(413, headers);
             }
             Err(RemoteHttpsError::Connect(ConnectFailure::SpkiMismatch(msg))) => {
-                self.mark_node_failed_external(
+                self.mark_disconnected_with_category(
                     node_id,
+                    generation,
                     RemoteDisconnectCategory::TlsSpkiMismatch,
                     &msg,
+                    false,
                 );
                 return empty_blob_response(503, headers);
             }
@@ -1520,7 +1590,7 @@ impl RemoteNodePool {
             }
         };
 
-        self.build_proxied_blob_response(node_id, headers, resp)
+        self.build_proxied_blob_response(node_id, generation, headers, resp)
     }
 
     fn prepare_blob_proxy_target(
@@ -1528,7 +1598,7 @@ impl RemoteNodePool {
         node_id: &str,
         blob_id: &str,
         headers: Vec<(&'static str, String)>,
-    ) -> Result<(String, String, String, String, String), BlobProtocolResponse> {
+    ) -> Result<BlobProxyTarget, BlobProtocolResponse> {
         if validate_blob_id(blob_id).is_err() {
             return Err(empty_blob_response(400, headers));
         }
@@ -1544,10 +1614,12 @@ impl RemoteNodePool {
                     entry.authority.clone(),
                     entry.server_host.clone(),
                     entry.saved.spki_sha256.clone(),
+                    entry.connection_generation,
                 )
             })
         };
-        let Some((status, disc_cat, authority, server_host, spki_sha256)) = node_state else {
+        let Some((status, disc_cat, authority, server_host, spki_sha256, generation)) = node_state
+        else {
             return Err(empty_blob_response(404, headers));
         };
         if disc_cat == Some(RemoteDisconnectCategory::AuthRejected) {
@@ -1563,24 +1635,35 @@ impl RemoteNodePool {
         let Ok(jws) = sign_scoped_jws(&key, &device_id, node_id, &spki_sha256, "blob") else {
             return Err(empty_blob_response(500, headers));
         };
-        Ok((authority, server_host, spki_sha256, jws, device_id))
+        Ok(BlobProxyTarget {
+            authority,
+            server_host,
+            spki_sha256,
+            jws,
+            device_id,
+            generation,
+        })
     }
 
     fn build_proxied_blob_response(
         self: &Arc<Self>,
         node_id: &str,
+        generation: u64,
         mut headers: Vec<(&'static str, String)>,
         resp: RemoteHttpsResponse,
     ) -> BlobProtocolResponse {
         match resp.status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                self.mark_node_failed_external(
+                self.mark_disconnected_with_category(
                     node_id,
+                    generation,
                     RemoteDisconnectCategory::AuthRejected,
                     "远端拒绝了 Blob 读取鉴权（设备可能已被撤销）",
+                    false,
                 );
                 empty_blob_response(403, headers)
             }
+            _ if !self.still_connected(node_id, generation) => empty_blob_response(503, headers),
             StatusCode::NOT_FOUND => empty_blob_response(404, headers),
             StatusCode::PAYLOAD_TOO_LARGE => empty_blob_response(413, headers),
             StatusCode::RANGE_NOT_SATISFIABLE => {
@@ -1655,7 +1738,7 @@ impl RemoteNodePool {
         }
         validate_blob_id(blob_id).map_err(|err| format!("非法 blobId：{err}"))?;
 
-        let (status, authority, server_host, spki_sha256) = {
+        let (status, authority, server_host, spki_sha256, generation) = {
             let nodes = self
                 .nodes
                 .lock()
@@ -1668,6 +1751,7 @@ impl RemoteNodePool {
                 entry.authority.clone(),
                 entry.server_host.clone(),
                 entry.saved.spki_sha256.clone(),
+                entry.connection_generation,
             )
         };
         if status != RemoteNodeConnectionStatus::Connected {
@@ -1711,10 +1795,12 @@ impl RemoteNodePool {
                 resp_status,
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
             ) {
-                self.mark_node_failed_external(
+                self.mark_disconnected_with_category(
                     node_id,
+                    generation,
                     RemoteDisconnectCategory::AuthRejected,
                     "远端拒绝上传附件（未授权或设备已被撤销）",
+                    false,
                 );
             }
             return Err(format_remote_http_error(
@@ -1724,6 +1810,9 @@ impl RemoteNodePool {
             ));
         }
 
+        if !self.still_connected(node_id, generation) {
+            return Err("上传期间远程连接已更换，暂存结果未知".into());
+        }
         let staged: RemoteBlobStagedOutcome = serde_json::from_slice(&resp_bytes)
             .map_err(|err| format!("解析远端暂存响应失败：{err}"))?;
 
@@ -1917,23 +2006,15 @@ impl RemoteNodePool {
         });
     }
 
-    fn mark_node_failed_external(
-        self: &Arc<Self>,
-        node_id: &str,
-        category: RemoteDisconnectCategory,
-        message: &str,
-    ) {
-        let conn_gen = {
-            let nodes = self
-                .nodes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(entry) = nodes.get(node_id) else {
-                return;
-            };
-            entry.connection_generation
-        };
-        self.mark_disconnected_with_category(node_id, conn_gen, category, message, false);
+    fn still_connected(&self, node_id: &str, generation: u64) -> bool {
+        self.nodes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(node_id)
+            .is_some_and(|entry| {
+                entry.connection_generation == generation
+                    && entry.status == RemoteNodeConnectionStatus::Connected
+            })
     }
 
     fn mark_disconnected_with_category(
@@ -1990,13 +2071,13 @@ impl RemoteNodePool {
                 && let Some(rt) = g.as_ref()
             {
                 rt.spawn(async move {
-                    pool.run_reconnect_loop(target_id).await;
+                    pool.run_reconnect_loop(target_id, generation).await;
                 });
             }
         }
     }
 
-    async fn run_reconnect_loop(self: Arc<Self>, node_id: String) {
+    async fn run_reconnect_loop(self: Arc<Self>, node_id: String, mut generation: u64) {
         let mut idx = 0_usize;
         loop {
             if self.pool_cancel.is_cancelled() {
@@ -2011,58 +2092,22 @@ impl RemoteNodePool {
                 () = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
             }
 
-            let should_continue = {
-                let mut nodes = self
-                    .nodes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(entry) = nodes.get_mut(&node_id) else {
-                    break;
-                };
-                if !entry.desired_connected || entry.status == RemoteNodeConnectionStatus::Connected
-                {
-                    entry.reconnect_task_active = false;
-                    false
-                } else {
-                    entry.auto_reconnect_attempts = entry.auto_reconnect_attempts.saturating_add(1);
-                    true
-                }
+            let Ok(key) = self.ensure_device_key() else {
+                break;
             };
-            if !should_continue {
+            // 校验与领取下一次尝试在同一把节点锁内完成。旧任务不得回写新连接的状态。
+            let Ok(attempt) = self.begin_connect_attempt(&node_id, Some(generation)) else {
+                break;
+            };
+            generation = attempt.generation;
+            if self.finish_attempt(attempt, &key).await.is_ok() {
                 break;
             }
-
-            if self.connect_node_async(&node_id).await.is_ok() {
-                if let Ok(mut nodes) = self.nodes.lock()
-                    && let Some(entry) = nodes.get_mut(&node_id)
-                {
-                    entry.reconnect_task_active = false;
-                }
-                break;
-            }
-
-            // 如果建连尝试失败且已转为非 NetworkUnreachable（如 SPKI 不匹配或撤销），立即终止自动重连。
-            let stop_now = {
-                let mut nodes = self
-                    .nodes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match nodes.get_mut(&node_id) {
-                    Some(entry)
-                        if entry.desired_connected
-                            && entry.disconnect_category
-                                == Some(RemoteDisconnectCategory::NetworkUnreachable) =>
-                    {
-                        false
-                    }
-                    Some(entry) => {
-                        entry.reconnect_task_active = false;
-                        true
-                    }
-                    None => true,
-                }
-            };
-            if stop_now {
+            if !self.node_snapshot(&node_id).is_some_and(|snap| {
+                snap.connection_generation == generation
+                    && snap.disconnect_category
+                        == Some(RemoteDisconnectCategory::NetworkUnreachable)
+            }) {
                 break;
             }
         }
