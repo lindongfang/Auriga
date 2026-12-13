@@ -25,16 +25,18 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   function files() {
     if (state.disposed || state.paths) return;
     if (listing) return listing;
-    const generation = state.row.generation;
     state.loading = true;
-    listing = api.files(id).then(result => {
-      if (state.disposed || generation !== state.row.generation) return;
+    const request = api.files(id).then(result => {
+      if (state.disposed || listing !== request) return;
       state.paths = candidates(result.files);
       state.truncated = result.truncated;
     }).catch(() => {
-      if (!state.disposed) state.notice = "文件列表读取失败，未识别的引用将保留原文。";
-    }).finally(() => { listing = undefined; state.loading = false; });
-    return listing;
+      if (!state.disposed && listing === request) state.notice = "文件列表读取失败，未识别的引用将保留原文。";
+    }).finally(() => {
+      if (listing === request) { listing = undefined; state.loading = false; }
+    });
+    listing = request;
+    return request;
   }
 
   function release(blobId: string) {
@@ -216,6 +218,12 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
     bind(current: Feed) { binding++; feed = current; visible = true; },
+    invalidateFiles() {
+      binding++;
+      listing = undefined;
+      state.paths = null;
+      state.loading = state.truncated = false;
+    },
     unbind() { binding++; visible = false; revision.leave(); },
     edit(text: string) {
       if (state.locked) return;
@@ -287,10 +295,7 @@ export function windowTurns() {
     for (const [key, turn] of turns) {
       const row = rows.get(key);
       if (row) {
-        if (row.generation !== turn.state.row.generation) {
-          turn.state.paths = null;
-          turn.state.truncated = false;
-        }
+        if (row.generation !== turn.state.row.generation) turn.invalidateFiles();
         if (row.generation !== turn.state.row.generation || !row.options?.efforts.includes(turn.state.effort)) {
           turn.state.effort = "";
         }

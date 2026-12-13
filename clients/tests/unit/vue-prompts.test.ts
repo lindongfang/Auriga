@@ -66,6 +66,30 @@ it.each(["new", "leave", "return"])("VTSG-003 文件列表等待中失效 %s", a
   f.finish();
 });
 
+it.each([true, false])("VTSG-R1-01 换代后不复用预读列表，旧响应失败=%s", async failed => {
+  const f = await fixture();
+  f.turn.edit("@a.ts draft");
+  const old = f.turn.files();
+  f.update({ generation: "new" });
+  await nextHistory(f);
+  const pending = f.turn.submit();
+  expect(f.commands("workspace_files_list")).toHaveLength(2);
+  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "old/a.ts" }] }, failed, 0);
+  await old;
+  expect(f.state.notice).toBe("");
+  expect(f.state.loading).toBe(true);
+  expect(f.state.paths).toBeNull();
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "new/a.ts" }] });
+  await tick();
+  expect(f.commands("session_prompt")[0]?.command.payload).toMatchObject({
+    text: "[引用工作区文件: @new/a.ts]\n\ndraft",
+  });
+  f.reply("session_prompt", ok);
+  await pending;
+  f.finish();
+});
+
 it("VNOD-003 主动移除前仅释放目标节点的暂存附件", async () => {
   const f = await fixture();
   await f.turn.attach(file);
