@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 帧与游标 [Lens-Governance] 依赖 [Lens-Security] 授权 | 单变更与全仓规格通过且无未决高危 | passed | CLTR-R1-01 经 R1 销单，唯一 R2 冷审零新增问题 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Security] 连接隔离 [Lens-Governance] 依赖 [Lens-Contract] 帧与恢复 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Security] 连接隔离 [Lens-Governance] 依赖 [Lens-Contract] 帧与恢复 | 独立验收和审查通过，阻断项闭环 | passed | 2979da2dd4f5cfc2b585bef4ea383fd08e2a1197 独立增量复验通过，R1 销单，R2 冷审零发现 |
 
 ## Main E2E
 
@@ -64,11 +64,18 @@ alternative_checks:
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | CLTR-R1-01 | R1 reviewer | major | 编码前 | 缺少单项拒绝隔离 | CLTR-005 | closed | R1 复核，R2 通过 |
+| CLTR-INT-R1-01 | reviewer | blocker | e606d2a5 | 中继空快照不足以证明授权密文和零越权帧 | 88e27895 | closed (fixed) | 真实审批提醒解密和入口计数 |
+| CLTR-INT-R1-02 | reviewer | major | e606d2a5 | 恢复测试绕过公开调用 | 88e27895 | closed (fixed) | 真实管道多流恢复、取消和降权 |
+| CLTR-INT-R1-03 | reviewer | major | e606d2a5 | 对端停读后写入任务可能不退出 | 88e27895、2979da2d | closed (fixed) | 持续停读，回收后才释放对端，原审和 R2 通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| CLTR-001–006 | 独立 tester | 2979da2d | passed | Windows 客户端 7+1、格式和 Clippy 通过，2979da2d/。88e27895/ 另有独立对端 5 项、外部消费者编译及 E0451、平台 43 过 1 忽略、网关 6 项 |
+| CLTR-007 | 独立 tester | 88e27895 | passed | 真实本机和远程节点 2 项，含中继触发、授权解密和双端计数，88e27895/ |
+| CLTR-008 | 独立 tester | 88e27895 | passed | PV1 自动化 23 过、3 忽略，含干净目录 DESK-004，88e27895/ |
+| PV3 | 独立 tester | e606d2a5 | passed | 首次并行遇文件占用，串行 check-rust-serial.log 累计 1246 过、26 忽略，含重复。构建、规格及 deny 通过，后续按上述范围增量验证 |
+| 其他环境与交互 | 独立 tester | 2979da2d | not-run | macOS、Linux、桌面真实窗口操作和显式环境探针未执行 |
 
 开发侧 Windows 通过客户端 4 项、拒绝伪造文档编译 1 项、仅路径依赖的工作区外消费者编译、真实本机与远程节点和中继组 4 项、依赖 12 项。桌面本机与远程 10 项通过，3 项忽略。开发目录有被忽略的旧权限文件，DESK-004 留给干净工作树复验。桌面帧桥按原约定允许负向测试显式发出重复 Hello，由控制面拒绝并断开，Rust 独立调用层不接受重复握手。

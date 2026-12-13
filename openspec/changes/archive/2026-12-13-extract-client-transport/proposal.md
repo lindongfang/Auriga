@@ -2,7 +2,7 @@
 
 ## Why
 
-[后端迁移计划](../../../docs/plans/backend-refactor/overview.md)允许阶段 6 基于稳定协议提前准备。本机控制通道和远程固定公钥的安全连接只能由桌面层直接使用，独立 Rust 客户端需要复用它们。
+[后端迁移计划](../../../../docs/plans/backend-refactor/overview.md)允许阶段 6 基于稳定协议提前准备。本机控制通道和远程固定公钥的安全连接只能由桌面层直接使用，独立 Rust 客户端需要复用它们。
 
 ## Success Criteria
 
