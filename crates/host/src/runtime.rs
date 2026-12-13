@@ -2031,10 +2031,11 @@ mod tests {
         let endpoint = auriga_platform::ipc::LocalOwnerEndpoint::for_data_dir(&paths.data_dir)
             .expect("endpoint");
         for bytes in [
-            r#"{"entries":{"private-body":"#,
-            r#"{"entries":{"invalid id private-body":{}}}"#,
-            r#"{"version":99,"private-body":true}"#,
-            r#"{"entries":{"driver":{"source":"private-body"}}}"#,
+            b"{\"entries\":{},\"legacy\":\"\xff\"}".as_slice(),
+            r#"{"entries":{"private-body":"#.as_bytes(),
+            r#"{"entries":{"invalid id private-body":{}}}"#.as_bytes(),
+            r#"{"version":99,"private-body":true}"#.as_bytes(),
+            r#"{"entries":{"driver":{"source":"private-body"}}}"#.as_bytes(),
         ] {
             std::fs::write(&file, bytes).expect("fixture");
             let failure = HeadlessHost::start(config())
@@ -2042,7 +2043,7 @@ mod tests {
                 .expect("reject invalid file")
                 .to_string();
             assert!(failure.contains("harness-config.json") && !failure.contains("private-"));
-            assert_eq!(std::fs::read(&file).expect("read"), bytes.as_bytes());
+            assert_eq!(std::fs::read(&file).expect("read"), bytes);
             assert!(LocalOwnerStream::try_connect(&endpoint).is_err());
             drop(DirectoryLock::try_acquire(&paths.lock_file, None).expect("released"));
         }

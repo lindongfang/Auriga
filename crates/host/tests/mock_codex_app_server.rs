@@ -316,11 +316,18 @@ fn run_mock_codex_app_server(args: &[String]) {
             && exe
                 .file_stem()
                 .is_some_and(|name| name == "mock-codex-gen2")
-            && fs::read(&marker).is_ok_and(|v| v == b"pending")
         {
-            fs::write(marker, serde_json::to_vec(args).expect("argv"))
-                .expect("record rejected start");
-            return;
+            if !marker.exists() {
+                fs::write(
+                    exe.with_extension("started"),
+                    serde_json::to_vec(args).expect("argv"),
+                )
+                .expect("record start");
+            } else if fs::read(&marker).is_ok_and(|v| v == b"pending") {
+                fs::write(marker, serde_json::to_vec(args).expect("argv"))
+                    .expect("record rejected start");
+                return;
+            }
         }
     }
     let mut first_model_gate = env::var_os("AURIGA_MOCK_CODEX_MODEL_LIST_GATE_FILE");

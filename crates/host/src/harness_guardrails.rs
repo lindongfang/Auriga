@@ -410,8 +410,10 @@ impl HarnessRuntimeStore {
                     return Err(ConfigLoadError::Read);
                 }
                 let bytes = std::fs::read(&path).map_err(|_| ConfigLoadError::Read)?;
-                let parsed: PersistedHarnessConfigFile =
-                    serde_json::from_slice(&bytes).map_err(|_| ConfigLoadError::Format)?;
+                let parsed: PersistedHarnessConfigFile = serde_json::from_str(
+                    std::str::from_utf8(&bytes).map_err(|_| ConfigLoadError::Format)?,
+                )
+                .map_err(|_| ConfigLoadError::Format)?;
                 if parsed.version != default_config_version() {
                     return Err(ConfigLoadError::Format);
                 }

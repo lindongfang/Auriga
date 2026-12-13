@@ -1941,6 +1941,8 @@ async fn verify_generation_swap(reject_start: bool) {
     host_swap.shutdown().await;
 
     if reject_start {
+        let started = gen2_exe.with_extension("started");
+        assert!(!started.exists());
         fs::remove_file(marker).expect("repair driver");
         let (mut cfg, _, _) = base_host_config(&tmp_swap, "swap");
         cfg.harness_registry = reg_swap;
@@ -1954,6 +1956,9 @@ async fn verify_generation_swap(reject_start: bool) {
         // 替身按进程从 1 分配线程 ID，换工作区避免与旧代首条记录冲突。
         let sid = create_session(&mut client, &ws_swap_gen2, "codex", None, None).await;
         let text = send_prompt_and_collect_text(&mut client, &sid, "turn-after-restart").await;
+        let args: Vec<String> =
+            serde_json::from_slice(&fs::read(started).expect("gen2 started")).expect("actual argv");
+        assert_eq!(args, ["app-server", "--stdio"]);
         assert_ne!(extract_swap_pid(&text), pid_1);
         drop(client);
         host.shutdown().await;
