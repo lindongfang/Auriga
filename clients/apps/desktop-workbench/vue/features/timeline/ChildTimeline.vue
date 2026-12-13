@@ -3,10 +3,11 @@ import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
 import { display } from "./display";
+import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
 import { WINDOW_SIZE } from "./window";
 
-const props = defineProps<{ timeline: Timeline; scope: string }>();
+const props = defineProps<{ timeline: Timeline; readTool?: ToolOutput | undefined; scope: string }>();
 const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["fileDiff"]>["files"], index: number] }>();
 const index = props.timeline.index;
 const mode = ref(useAppearance().mode);
@@ -68,13 +69,13 @@ async function copy() {
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        <MessageRow :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>
       <details v-else :open="mode === 'expanded'">
         <summary>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</summary>
-        <MessageRow v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
+        <MessageRow :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
                     :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
       </details>
     </template>

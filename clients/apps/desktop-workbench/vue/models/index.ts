@@ -26,6 +26,7 @@ export interface Workspace {
   tasks: readonly { name: string; complete: boolean }[];
   agents: readonly { name: string; state: string }[];
 }
+export { toolDisplay } from "./tools";
 export { useSessionDefaults } from "./sessionDefaults";
 export { useSidebar } from "./sidebar";
 export { useAppearance, modes, widths, themes } from "./appearance";

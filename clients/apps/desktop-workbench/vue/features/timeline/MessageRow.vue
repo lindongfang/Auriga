@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import { messageReferences } from "../../shared/messageReferences";
+import type { ToolOutput } from "../../actions/management";
+import ToolCard from "./ToolCard.vue";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
@@ -10,7 +12,7 @@ import MessageActions from "./MessageActions.vue";
 import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const references = computed(() => props.canLocate && item.value.kind === "user_prompt" &&
   item.value.subagentSessionId == null ? messageReferences(item.value.text) : []);
@@ -48,11 +50,11 @@ const kinds: Record<string, string> = {
     </template>
     <GateCard v-else-if="item.kind === 'approval_card' || item.kind === 'elicitation_card'"
               :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
-    <details :open="expanded" v-else-if="item.kind === 'tool_call' || item.kind === 'reasoning_block'">
+    <ToolCard v-else-if="item.kind === 'tool_call'" :item="item" :read="readTool" :expanded="expanded" />
+    <details :open="expanded" v-else-if="item.kind === 'reasoning_block'">
       <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span>
         <span v-else-if="isRunningOrErrorTimelineItem(item)" class="gate"> · 可能失败</span></summary>
-      <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
-      <MarkdownText v-else :text="item.text" />
+      <MarkdownText :text="item.text" />
     </details>
     <details v-else-if="item.fileDiff" :open="expanded">
       <summary>文件变更 · {{ item.fileDiff.files.length }}</summary>

@@ -1,3 +1,4 @@
+import { toolDisplay, type Message } from "../models";
 import { canFork, managedPath, nativeFork, worktree, type TreeRequest } from "../shared/worktree";
 import type { SessionApi } from "../backend/api";
 import { managementState, type Operation } from "../models/management";
@@ -8,6 +9,8 @@ import { childPage } from "./child-page";
 import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
 import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
+
+export type ToolOutput = ReturnType<typeof sessionActions>["review"]["toolOutput"];
 
 export interface FormValues extends Selection { title: string; path: string; driver: string;
   isolated?: boolean; base?: string; branch?: string; cleanup?: boolean }
@@ -360,7 +363,25 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return { archives, jump, files, valid, close() { closed = true; } };
   }
 
+  async function* toolOutput(item: Message, resource: string, signal: AbortSignal) {
+    const target = selected;
+    const version = selection;
+    const row = state.selected;
+    const active = () => !signal.aborted && !disposed && api.valid() && target && !target.disposed &&
+      selection === version && selected === target && row && current(row) &&
+      target.model.displayGeneration === row.generation &&
+      target.model.index.read(item.subagentSessionId ?? null, item.itemKey).item === item;
+    if (item.kind !== "tool_call" || !active() || !toolDisplay(item.text).resources.includes(resource)) return;
+    const pages = api.toolPages(resource, signal);
+    while (active()) {
+      const result = await pages.next();
+      if (!active() || result.done) return;
+      yield result.value;
+    }
+  }
+
   const review = {
+    toolOutput,
     child(scope: string, signal: AbortSignal) {
       if (!selected || disposed || !state.selected || !current(state.selected)) return Promise.resolve(false);
       const version = selection;

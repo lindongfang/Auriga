@@ -1,10 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function openAgentSession(page: Page, theme = "daylight", sample = false) {
+export async function openAgentSession(page: Page, theme = "daylight", sample = false, tools: string[] = []) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("child-marker")) errors.push(e.type()); });
-  await page.addInitScript((rich: boolean) => {
+  await page.addInitScript(({ rich, tools }: { rich: boolean; tools: string[] }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (payload: object) => callbacks.get(listeners.get("auriga://server-frame")!)!({ payload });
@@ -17,11 +17,12 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
     const patch = (label: string) => ({ files: ["common.ts", label + ".ts"].map(path => ({
       path, preview: "@@ -1 +1 @@\n-old\n+" + label + "\n", kind: "update", truncated: false,
     })) });
+    const cards = tools.map((text, i) => ({ text, kind: "tool_call", isComplete: i !== 1 }));
     const child = [
       { kind: "approval_card", approvalCard: { approvalId: "early", options: [], status: "pending", toolName: "early-task" } },
       ...Array.from({ length: 81 }, () => ({ kind: "reasoning_block", text: "prior" })),
       { kind: "user_prompt", text: "@src/child.ts child-marker<img src=x>" },
-      { kind: "tool_call", text: "one" }, { kind: "tool_call", text: "two" },
+      ...cards, { kind: "tool_call", text: "one" }, { kind: "tool_call", text: "two" },
       { kind: "tool_call", text: "running", isComplete: false }, { kind: "tool_call", text: "failed" },
       { kind: "approval_card", approvalCard: { approvalId: "a", options: [], status: "pending", toolName: "tool" } },
       { kind: "elicitation_card", elicitationCard: { elicitationId: "e", status: "pending", mode: "url",
@@ -75,7 +76,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
           const { action, payload } = f.command;
           const { sessionId, subagentSessionId: scope, cursorTurn } = payload;
           calls.push(action + "/" + (scope ?? ""));
-          const body = !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }]
+          const body = !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }, ...cards]
             : scope === "child-b" ? [{ kind: "assistant_message", text: "other-only" }]
             : cursorTurn ? [{ kind: "user_prompt", text: "earlier" }] : child;
           const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 1 : i + 3), itemKey: cursorTurn ? "before" : "k" + i,
@@ -98,7 +99,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
         },
       },
     });
-  }, sample);
+  }, { rich: sample, tools });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (mode = "") => page.evaluate(key => (window as Window & {

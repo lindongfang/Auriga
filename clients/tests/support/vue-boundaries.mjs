@@ -16,7 +16,8 @@ const allowed = {
   ui: ["shared"],
   shared: [],
 };
-const projections = new Set(["TimelineIndex", "makeSessionKey", "createEmptySessionTimeline", "applyHistoryPage", "applyStreamDelta"]);
+const projections = new Set(["extractBlobReferences", "extractToolName", "summarizeLargeOutput",
+  "TimelineIndex", "makeSessionKey", "createEmptySessionTimeline", "applyHistoryPage", "applyStreamDelta"]);
 const exportsOfContract = new Set(["HelloFrame", "CommandPayload", "SessionTimelineState", "ProjectedTimelineItem"]);
 const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");

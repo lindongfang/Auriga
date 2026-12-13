@@ -1,7 +1,7 @@
 import { folders } from "./folders";
 import type { TreeRequest } from "../../shared/worktree";
 import type { NativeRow } from "../../shared/external";
-import { readTextBlob } from "../blob";
+import { readTextBlob, toolPages } from "../blob";
 import { relativeFile } from "../../shared/review";
 import { ContractCommandError, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
 import type { Selection, RunOptions } from "../../shared/directory";
@@ -38,6 +38,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   }
 
   return {
+    toolPages: (resource: string, signal: AbortSignal) => toolPages(nodeId, resource, signal),
     refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
     async revert(sessionId: string, beforeTurnIndex: number, previous: string) {
       let generation: TimelineGenerationToken | undefined;

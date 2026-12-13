@@ -94,7 +94,7 @@ function step(e: KeyboardEvent) {
       <p v-if="failed" role="alert">子代理历史读取失败</p>
       <p v-if="busy" role="status">正在读取子代理历史…</p>
       <button v-else-if="failed || history?.nextCursorTurn != null" @click="load">{{ failed ? "重试" : "加载更早消息" }}</button>
-      <ChildTimeline :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
+      <ChildTimeline :read-tool="actions.review.toolOutput" :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
                      @file="(event, files, i) => emit('file', event, files, i)" />
     </template>
   </section>
