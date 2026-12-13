@@ -9,6 +9,7 @@ use crate::model::{
     HarnessElicitationUrlAuth, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessStreamEvent,
 };
+use auriga_harness_protocol::engines::acp::external_auth::ExternalAuthUrlError;
 use auriga_harness_protocol::{
     AcpDriverError, AcpElicitationPayload, AcpElicitationRequest, AcpElicitationRouter,
     AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest, DriverElicitationDecision,
@@ -212,6 +213,33 @@ pub(crate) fn build_acp_elicitation_router(
     })
 }
 
+fn blocked_url_summary(reason: ExternalAuthUrlError) -> &'static str {
+    match reason {
+        ExternalAuthUrlError::Empty => "外部授权请求缺少目标链接，已安全取消。",
+        ExternalAuthUrlError::TooLong => "外部授权链接长度超出安全上限，已安全拦截。",
+        ExternalAuthUrlError::ControlOrWhitespace => {
+            "外部授权链接包含非法控制字符或空白字符，已安全拦截。"
+        }
+        ExternalAuthUrlError::ContainsBackslash => "外部授权链接包含反斜杠字符，已安全拦截。",
+        ExternalAuthUrlError::UnsupportedScheme => {
+            "外部授权链接使用了不受支持的危险协议（仅允许 https:// 或本机 http://localhost），已安全拦截。"
+        }
+        ExternalAuthUrlError::MissingOrInvalidHost => {
+            "外部授权链接缺少合法域名或 IP 主机，已安全拦截。"
+        }
+        ExternalAuthUrlError::UserinfoForbidden => {
+            "外部授权链接包含敏感身份前缀（@），存在钓鱼风险，已安全拦截。"
+        }
+        ExternalAuthUrlError::DisallowedHttpHost => {
+            "非加密 http:// 外部授权链接仅限本机回环地址（localhost / 127.0.0.1 / [::1]），已安全拦截。"
+        }
+        ExternalAuthUrlError::InvalidPort => "外部授权链接包含非法端口号，已安全拦截。",
+        ExternalAuthUrlError::NonAsciiHost => {
+            "外部授权链接主机名包含非 ASCII 字符，存在同形欺骗风险，已安全拦截。"
+        }
+    }
+}
+
 /// 将 ACP 未知反向请求与被拦截外部认证 URL 通知挂载到事件流中（仅路由当前会话及已发布子代理）。
 pub(crate) fn attach_acp_diagnostic_observers(
     cfg: &mut AcpLaunchConfig,
@@ -250,13 +278,13 @@ pub(crate) fn attach_acp_diagnostic_observers(
             NoticeRouteTarget::Root => {
                 let _ = tx.try_send(HarnessStreamEvent::BlockedExternalUrlAuth {
                     subagent_session_id: None,
-                    summary: notice.reason.safe_summary().to_owned(),
+                    summary: blocked_url_summary(notice.reason).to_owned(),
                 });
             }
             NoticeRouteTarget::Subagent(sub) => {
                 let _ = tx.try_send(HarnessStreamEvent::BlockedExternalUrlAuth {
                     subagent_session_id: Some(sub),
-                    summary: notice.reason.safe_summary().to_owned(),
+                    summary: blocked_url_summary(notice.reason).to_owned(),
                 });
             }
             NoticeRouteTarget::Ignore => {}
@@ -355,6 +383,106 @@ pub(crate) fn map_driver_error(err: &AcpDriverError) -> DriverError {
         | AcpDriverError::JsonRpcError { .. }
         | AcpDriverError::ShutdownFailed { .. } => {
             map_error_hint_to_category(err.risk_hint()).unwrap_or(DriverError::InternalUnavailable)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::dialect::tests::update_event;
+    use super::*;
+    use auriga_harness_protocol::{AcpProtocolGeneration, BlockedUrlAuthNotice};
+    use auriga_platform::process::ManagedProcessSpec;
+
+    #[test]
+    fn blocked_url_notices_preserve_text_and_session_scope() {
+        let mut cfg = AcpLaunchConfig::new(ManagedProcessSpec::new("unused"));
+        let root = Arc::new(OnceLock::new());
+        let (tx, mut rx) = mpsc::channel(2);
+        attach_acp_diagnostic_observers(&mut cfg, &root, &tx);
+        let notify = cfg.blocked_url_auth_observer.expect("observer");
+        let send = |reason, id: Option<&str>| {
+            notify(BlockedUrlAuthNotice {
+                reason,
+                native_session_id: id.map(str::to_owned),
+            });
+        };
+        send(ExternalAuthUrlError::Empty, Some("root"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let route = NativeSessionRoute::new("root".into(), AcpProtocolGeneration::V2, true);
+        route.observe_delegation(&update_event("root",r#"{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"running"}}"#));
+        assert!(root.set(route).is_ok());
+        send(ExternalAuthUrlError::Empty, Some("unknown"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        for (reason, expected) in [
+            (
+                ExternalAuthUrlError::Empty,
+                "外部授权请求缺少目标链接，已安全取消。",
+            ),
+            (
+                ExternalAuthUrlError::TooLong,
+                "外部授权链接长度超出安全上限，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::ControlOrWhitespace,
+                "外部授权链接包含非法控制字符或空白字符，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::ContainsBackslash,
+                "外部授权链接包含反斜杠字符，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::UnsupportedScheme,
+                "外部授权链接使用了不受支持的危险协议（仅允许 https:// 或本机 http://localhost），已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::MissingOrInvalidHost,
+                "外部授权链接缺少合法域名或 IP 主机，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::UserinfoForbidden,
+                "外部授权链接包含敏感身份前缀（@），存在钓鱼风险，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::DisallowedHttpHost,
+                "非加密 http:// 外部授权链接仅限本机回环地址（localhost / 127.0.0.1 / [::1]），已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::InvalidPort,
+                "外部授权链接包含非法端口号，已安全拦截。",
+            ),
+            (
+                ExternalAuthUrlError::NonAsciiHost,
+                "外部授权链接主机名包含非 ASCII 字符，存在同形欺骗风险，已安全拦截。",
+            ),
+        ] {
+            for (source, target) in [
+                (None, None),
+                (Some(" "), None),
+                (Some("root"), None),
+                (Some("child"), Some("child")),
+            ] {
+                send(reason, source);
+                let HarnessStreamEvent::BlockedExternalUrlAuth {
+                    subagent_session_id,
+                    summary,
+                } = rx.try_recv().expect("diagnostic")
+                else {
+                    panic!("unexpected event")
+                };
+                assert_eq!(subagent_session_id.as_deref(), target);
+                assert_eq!(summary, expected);
+                assert!(matches!(
+                    rx.try_recv(),
+                    Err(mpsc::error::TryRecvError::Empty)
+                ));
+            }
         }
     }
 }
