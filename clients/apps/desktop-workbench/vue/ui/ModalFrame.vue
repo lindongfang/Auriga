@@ -2,7 +2,7 @@
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle } from "reka-ui";
 import { onBeforeMount } from "vue";
 
-defineProps<{ title: string }>();
+defineProps<{ title: string; wide?: boolean }>();
 defineEmits<{ cancel: [] }>();
 let opener: HTMLElement | null;
 onBeforeMount(() => { opener = document.activeElement instanceof HTMLElement ? document.activeElement : null; });
@@ -12,7 +12,7 @@ onBeforeMount(() => { opener = document.activeElement instanceof HTMLElement ? d
   <DialogRoot :open="true" @update:open="!$event && $emit('cancel')">
     <DialogPortal>
       <DialogOverlay class="backdrop" />
-      <DialogContent class="modal" :aria-describedby="undefined" @close-auto-focus.prevent="opener?.focus()">
+      <DialogContent class="modal" :class="{ wide }" :aria-describedby="undefined" @close-auto-focus.prevent="opener?.focus()">
         <DialogTitle>{{ title }}</DialogTitle>
         <slot />
       </DialogContent>
@@ -28,5 +28,6 @@ onBeforeMount(() => { opener = document.activeElement instanceof HTMLElement ? d
   overflow: auto; overflow-wrap: anywhere; background: var(--bg-elevated);
   border-radius: 16px; padding: 24px; box-shadow: 0 16px 52px var(--border-subtle);
 }
+.wide { width: min(900px, calc(100vw - 24px)); padding: clamp(12px, 3vw, 24px); }
 h2 { font-size: 18px; font-weight: 600; margin-bottom: 12px; }
 </style>

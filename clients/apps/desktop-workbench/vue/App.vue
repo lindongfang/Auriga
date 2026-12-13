@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, shallowRef, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
+import { SettingsCenter } from "./features/settings";
+import { settingsActions, type Settings } from "./actions/system";
 import { sessionActions, type Management } from "./actions/management";
 import { windowStreams } from "./actions/streams";
 import { windowTurns } from "./actions/turn";
@@ -10,12 +12,40 @@ import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
 
-const { nodes, error, dispose, sessions } = startDirectory(desktopBridge());
+const { nodes, error, dispose, sessions, system } = startDirectory(desktopBridge());
 const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
 const notice = shallowRef("");
 let opener: HTMLElement | null = null;
+
+const settings = shallowRef<{ node: DirectoryNode; actions: Settings }>();
+function dismiss() {
+  settings.value?.actions.dispose();
+  settings.value = undefined;
+}
+function configure(node: DirectoryNode, target?: EventTarget | null) {
+  if (!node.settings || settings.value?.node === node) return;
+  if (target instanceof HTMLElement) target.focus();
+  const api = system(node.nodeId, node.epoch);
+  if (!api && node.settings !== "basic") return;
+  const tab = settings.value?.actions.state.tab;
+  dismiss();
+  const actions = settingsActions(api);
+  settings.value = { node, actions };
+  if (node.settings === "basic") actions.select("外观");
+  else if (tab === "存储空间") void actions.select(tab);
+}
+function keydown(e: KeyboardEvent) {
+  if (e.isComposing || e.key !== "," || !(e.ctrlKey || e.metaKey) || e.repeat ||
+      settings.value || document.querySelector('[role="dialog"]')) return;
+  const target = active.value?.node ?? nodes.value.find(n => n.settings);
+  if (target) {
+    e.preventDefault();
+    configure(target);
+  }
+}
+onMounted(() => window.addEventListener("keydown", keydown));
 
 function enter(node: DirectoryNode) {
   const api = sessions(node.nodeId, node.epoch);
@@ -41,6 +71,12 @@ watch(nodes, (rows, previous) => {
     if (api) approvalsFor(api).retain(new Set(node.sessions.map(row => row.sessionId)));
     turns.sync(node, api, streams.sync(node, api));
   });
+  const panel = settings.value;
+  if (panel) {
+    const next = rows.find(n => n.nodeId === panel.node.nodeId);
+    if (!next || next.epoch !== panel.node.epoch || next.settings !== panel.node.settings) dismiss();
+    else settings.value = { ...panel, node: next };
+  }
   const current = active.value;
   if (!current) return;
   const node = rows.find(row => row.nodeId === current.node.nodeId);
@@ -49,6 +85,8 @@ watch(nodes, (rows, previous) => {
   current.actions.reconcile();
 }, { flush: "sync" });
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", keydown);
+  dismiss();
   active.value?.actions.dispose();
   turns.dispose();
   streams.dispose();
@@ -58,6 +96,8 @@ onBeforeUnmount(() => {
 
 <template>
   <p v-if="notice" role="alert">{{ notice }}</p>
-  <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" />
-  <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" />
+  <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
+  <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />
+  <SettingsCenter v-if="settings" :node="settings.node" :actions="settings.actions" :nodes="nodes"
+                  @close="dismiss" @switch="configure" />
 </template>

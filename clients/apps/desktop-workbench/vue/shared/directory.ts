@@ -14,6 +14,7 @@ export interface DirectoryNode {
   readonly nodeId: string;
   readonly label: string;
   readonly local: boolean;
+  readonly settings?: "local" | "remote" | "basic" | undefined;
   readonly status: DirectoryStatus;
   readonly sessions: readonly {
     readonly sessionId: string;

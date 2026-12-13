@@ -69,6 +69,12 @@
 
 执行 `npm --prefix clients run test:unit -- vue-agents timeline-cards-and-density`。构建后执行 `npm --prefix clients run test:e2e -- vue-agents`。VAGT-001 至 003 覆盖分页与迟到响应、密度、复制及双内核三主题快照返回。真实多代理驱动与系统剪贴板需要实机另验。
 
+### 设置与系统运维
+
+从节点摘要或会话侧轨点击设置，也可使用 Ctrl+, 或 ⌘+,。设置目标与会话选择相互独立。按连接权限裁剪导航，系统页接入存储、诊断和备份，未接入的功能显式提示。全局用量无数据源时不从局部历史推算。
+
+执行 `npm --prefix clients run test:unit -- vue-system vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-system vue-directory`。VSYS-001 至 003 使用模拟桥核对权限、确认、脱敏与恢复命令引用。不得以模拟结果代替真实数据库瘦身或备份恢复证据。实机验证只用独立测试数据，终端恢复另按人工流程执行。
+
 ### 消息跟随与恢复
 
 打开运行中的未归档会话，确认历史首屏成功后才订阅。普通会话点击“跟随”，切换会话后原订阅仍接收增量。点击“停止跟随”只停止当前客户端展示更新。归档会话保持快照。重连时先验证节点权限与摘要，再重读已跟随会话。遇到缺口或中断后点击“重新读取”。

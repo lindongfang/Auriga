@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import { ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode } from "../shared/directory";
 import { TimelineReader } from "../features/timeline";
@@ -11,7 +11,7 @@ import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
 import { sizes } from "./layout/sizing";
 
 const props = defineProps<{ node: DirectoryNode; actions: Management }>();
-const emit = defineEmits<{ leave: [] }>();
+const emit = defineEmits<{ leave: []; settings: [node: DirectoryNode, origin: EventTarget | null] }>();
 const { state: s } = props.actions;
 const width = ref(window.innerWidth);
 const root = ref<HTMLElement>();
@@ -145,7 +145,8 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
       <template #rail>
         <div class="brand" aria-label="Auriga" />
         <button class="icon" aria-label="会话列表" @click="actions.back"><MessageSquare /></button>
-        <button class="icon mt-auto" :aria-label="'切换主题 · ' + theme" @click="cycleTheme"><Palette /></button>
+        <button class="icon mt-auto" aria-label="设置" @click="emit('settings', node, $event.currentTarget)"><Settings /></button>
+        <button class="icon" :aria-label="'切换主题 · ' + theme" @click="cycleTheme"><Palette /></button>
       </template>
       <template #sidebar>
         <aside>

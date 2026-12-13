@@ -86,10 +86,10 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 | [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
 | [网关开关、配对码、审批与设备撤销](../../../openspec/specs/desktop-workbench/spec.md#L96) | `LocalGatewaySection` | `settings/remote` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
 | [仅通知角色、推送摘要与分级撤销](../../../openspec/specs/desktop-workbench/spec.md#L114) | `LocalGatewaySection、DesktopWorkbenchApp` | `settings/remote、shell` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
-| [存储用量、水位与冷态瘦身](../../../openspec/specs/desktop-workbench/spec.md#L105) | `DiagnosticsTab、storage-helpers` | `settings/system` | 重写 | 038、039 | [storage-helpers](../../../clients/tests/unit/storage-helpers.test.ts) | 待验证 | 待核对 |
+| [存储用量、水位与冷态瘦身](../../../openspec/specs/desktop-workbench/spec.md#L105) | `DiagnosticsTab、storage-helpers` | `settings/system` | 重写 | 038、039 | [storage-helpers](../../../clients/tests/unit/storage-helpers.test.ts) | [VSYS-002](../../../clients/tests/unit/vue-system.test.ts) | 待核对 |
 | [驱动路径、参数、安装指引与环境重载](../../../openspec/specs/desktop-workbench/spec.md#L293) | `HarnessesTab` | `settings/environment` | 重写 | 031、034、038、039、042、046 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
 | [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
-| [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
+| [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | [VSYS-001 至 003](../../../clients/tests/e2e/vue-system.spec.ts) | 待核对 |
 | [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
 
 ### Vue 文件审阅
@@ -100,7 +100,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
-- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。设置按四组十二页组织，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
+- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。其余页仍需迁移，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

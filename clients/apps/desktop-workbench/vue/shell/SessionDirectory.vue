@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Monitor, Server, MessagesSquare } from "@lucide/vue";
 import type { DirectoryNode } from "../shared/directory";
-defineEmits<{ manage: [node: DirectoryNode] }>();
+defineEmits<{ manage: [node: DirectoryNode]; settings: [node: DirectoryNode, origin: EventTarget | null] }>();
 
 defineProps<{ nodes: readonly DirectoryNode[]; error: "host" | "remotes" | null }>();
 const states = {
@@ -20,6 +20,7 @@ const states = {
         <component :is="node.local ? Monitor : Server" :size="16" />
         {{ node.label }}
         <span role="status" :aria-label="states[node.status]" :class="node.status">{{ states[node.status] }}</span>
+        <button v-if="node.settings" @click="$emit('settings', node, $event.currentTarget)">设置</button>
         <button v-if="node.status === 'ready'" type="button" @click="$emit('manage', node)">管理会话</button>
       </h2>
       <ul v-if="node.sessions.length">
@@ -47,7 +48,7 @@ header svg { color: currentColor; }
 h1 { font-size: 22px; font-weight: 600; color: var(--text-primary); }
 header span { background: var(--accent-soft); padding: 2px 8px; border-radius: 6px; font-size: 12px; }
 section { margin-block: 20px; }
-h2 { font-weight: 600; padding: 10px 14px; background: var(--bg-sidebar); border-radius: 8px; }
+h2 { flex-wrap: wrap; font-weight: 600; padding: 10px 14px; background: var(--bg-sidebar); border-radius: 8px; }
 h2 span, small { margin-left: auto; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--text-muted); }
 .ready, small { color: var(--positive); }
 button { flex-shrink: 0; font-size: 13px; color: var(--accent); border-radius: 6px; padding: 5px 8px; }

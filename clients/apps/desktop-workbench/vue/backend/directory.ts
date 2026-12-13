@@ -2,6 +2,7 @@ import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryStatus } from "../shared/directory";
 import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
+import { systemApi, type SystemApi } from "./api/system";
 import { sessionApi, summary, type SessionApi } from "./api";
 
 async function detach(stop: ReleaseListener) {
@@ -15,6 +16,7 @@ async function detach(stop: ReleaseListener) {
 interface Connection {
   epoch: string;
   api?: SessionApi;
+  system?: SystemApi;
   receive?: (frame: ServerFrame) => void;
   unsubscribe?: () => void;
 }
@@ -41,13 +43,17 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const label = local ? "本机" : remotes.get(nodeId)?.label || "远程节点";
     const sessions = rows.filter(row => !row.archived).map(summary);
     const epoch = connections.get(nodeId)?.epoch ?? "";
-    emit({ type: "node", node: { nodeId, label, local, status, sessions, epoch } });
+    const api = connections.get(nodeId)?.system;
+    const settings = api?.valid() ? (api.local ? "local" : "remote") :
+      status === "restricted" && remotes.get(nodeId)?.grantedScope === "remote_notifier" ? "basic" : undefined;
+    emit({ type: "node", node: { nodeId, label, local, status, sessions, epoch, settings } });
   }
 
   async function open(welcome: WelcomeFrame) {
     const { nodeId, grantedScope } = welcome;
     const local = nodeId === localId;
-    if (grantedScope !== (local ? "local_owner" : "remote_client")) {
+    const admin = local && grantedScope === "local_admin";
+    if (!admin && grantedScope !== (local ? "local_owner" : "remote_client")) {
       publish(nodeId, "restricted");
       return;
     }
@@ -81,6 +87,11 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       });
       if (!active()) return;
       const valid = () => active() && !watchFailed;
+      entry.system = systemApi(manager, nodeId, valid, local, welcome.productVersion);
+      if (admin) {
+        publish(nodeId, "restricted");
+        return;
+      }
       entry.api = sessionApi(manager, nodeId, valid, local, bridge.stage, async () => {
         if (!valid()) throw new Error("连接已变更");
         const ticket = ++revision;
@@ -191,5 +202,9 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const entry = connections.get(nodeId);
     return entry?.epoch === epoch ? entry.api : undefined;
   }
-  return { dispose, sessions };
+  function system(nodeId: string, epoch: string) {
+    const entry = connections.get(nodeId);
+    return entry?.epoch === epoch && entry.system?.valid() ? entry.system : undefined;
+  }
+  return { dispose, sessions, system };
 }

@@ -215,4 +215,5 @@ export function summary({ sessionId, workspacePath, harnessId, title, isRunning,
     options: options(capabilities), images: capabilities?.supportsImageAttachments };
 }
 
+export type { SystemApi } from "./system";
 export type SessionApi = ReturnType<typeof sessionApi>;
