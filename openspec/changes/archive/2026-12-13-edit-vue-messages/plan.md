@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | b15952fe 与六产物，PV1 通过，独立 R1 无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 回执 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 70f713a50bb0892b7d635755b4a65e5a94d23e32，R1 无发现，独立验收通过 |
 
 ## Main E2E
 
@@ -59,3 +59,8 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VMSG-001 | tester | 70f713a50bb0892b7d635755b4a65e5a94d23e32 | passed | 正文复制、时间与模型展示通过 |
+| VMSG-002 | tester | 70f713a50bb0892b7d635755b4a65e5a94d23e32 | passed | 编辑资格、取消、撤权与归档限制通过 |
+| VMSG-003 | tester | 70f713a50bb0892b7d635755b4a65e5a94d23e32 | passed | 换代重读、重发、失败保留与跨节点隔离通过 |
+
+独立 tester 在 70f713a5 通过 PV1、静态 19、单测 574、三入口构建检查 2、双内核 446，含消息单测 22、浏览器测试 24。日志在 `testing/runs/edit-vue-messages/tester-*.log`。使用模拟桌面桥和剪贴板，未验证真实会话裁剪、磁盘状态、系统剪贴板、远程网络与真实驱动。
