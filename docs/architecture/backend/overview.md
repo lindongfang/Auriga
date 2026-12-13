@@ -82,8 +82,22 @@ flowchart BT
 外部授权链接被拒绝时，[ACP 协议层](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)只提供结构化错误和稳定原因码。[运行时审批适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/approvals.rs)根据错误枚举生成脱敏中文提示，按主子会话归属投递诊断事件。提示转换不接收原始链接。
 
 ### 2.4 `auriga-transcript-store`（[crates/transcript-store](../../../crates/transcript-store/Cargo.toml)）
-- **核心职责**：管理宿主本地应用数据目录下的结构化历史展示快照库（`transcript.db`）与 `blobs/` 大载荷存储。通过独立专用系统写线程接收流式增量并执行内存时间窗批量合并落盘（Write Coalescing），同事务维护 `session_subagents` 侧表（支撑跨页 O(1) 还原委派卡片）与会话级 `active_dirty_sessions` 活跃脏表（精准隔离异常断电缺口）；提供零进程开销的历史首屏读取、轮次分页查询、手动删除硬清理（配合 `incremental_vacuum`）与受租约管理的 `Blob` 读写。
-- **边界红线**：仅依赖 `auriga-protocol` 与 `auriga-platform`（目录及文件原语），严禁依赖 `auriga-control-plane`；只原样消费上游签发的 `TimelineEventStamp`，绝不自行分配代际或序号；队列满或磁盘异常时通过 `has_write_gap` 标记优雅降级，不阻塞上游会话执行。
+
+**核心职责**　独占管理所属节点的 `transcript.db` 和大载荷目录 `blobs/`，负责结构化会话历史与执行记录的有序持久化、完整性标识、受限查询、引用一致性与存储生命周期维护。查看已纳管会话的历史无须启动或唤醒 AI 驱动。遵守[节点间的数据边界](../overview.md#节点间的数据边界)，不为其他节点建立历史或附件镜像。
+
+**记录粒度**　按 [ADR-0041](../decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 的目标，按回合组织稳定条目，区分公开推理文本与摘要，分别保存工具调用元数据、有界输入参数和输出。新增字段、分层读取和保留规则的实施差距见[调整方案](../../plans/backend-refactor/transcript-store.md)。
+
+- **时间线写入**　通过有界队列和专用单写线程接收增量，按上游签发的 `TimelineEventStamp` 定序信息，在有限时间窗内合并同一代际、同一锚点的更新。保持正文追加顺序和原位替换语义，在事务内维护时间线与子 Agent 委派索引（`session_subagents`）。
+- **历史查询与完整性**　提供主会话和子 Agent 的分轮分页、委派索引和回合锚点查询。记录写入水位（已保存的事件进度）、写入缺口（`has_write_gap`）和活跃会话的未正常关闭状态（`active_dirty_sessions`）。队列满或写盘失败时标记受影响会话的缺口，不阻塞实时会话执行。快照不可读时向控制面报告不可用。
+- **附件与大载荷**　管理用户附件、外置文本、媒体及文件差异的存储和读取。校验对象类别、租约、归属及引用关系，执行临时附件转正、释放、过期清理和共享对象回收。解除一条会话引用时须保留其他会话仍在使用的对象。驱动使用的临时副本见[运行时附件](#运行时附件)。
+- **维护与回收**　负责库结构迁移、完整性检查、容量统计、压缩及增量空间回收。按控制面指令执行展示历史回退裁剪和彻底删除，并维护关联索引与附件引用。遵循[展示快照规格](../../../openspec/specs/session-transcript/spec.md)，不得自行按时间或容量淘汰用户历史。
+
+**职责边界**　工作区内仅依赖 `auriga-protocol` 和 `auriga-platform`，由 `auriga-node` 适配存储端口。遵循 [Harness 历史采集与独立分析边界](harness.md#历史采集与独立分析)，只处理获准记录的数据副本。存储缺口不得触发驱动补采或重试原任务，压缩、截断和维护不得改变原生载荷、实时审批、输入或驱动生命周期。
+
+- `control-plane` 负责访问授权、事件定序及回退和删除决策，并根据存储报告判断时间线能否续接。展示库不自行分配代际或序号，不管理客户端连接、网络传输或界面布局。
+- `control-store` 保存工作区与会话登记、原生会话绑定、设备信任和审批审计。展示库不直接读写 `control.db`，也不参与审批裁决。
+- Harness 掌握原生会话与模型上下文。展示库不启动驱动，不把本地历史拼成提示词或摘要回灌模型。原生会话不可恢复时，已保存的历史仍可查看，续聊能力以[原生恢复结果](#35-历史读取与原生恢复)为准。
+- 控制面判定历史分析资格。展示库不制定历史保留策略，不调用模型或向外发送历史。
 
 ### 2.5 `auriga-control-plane`（[crates/control-plane](../../../crates/control-plane/Cargo.toml)）
 - **核心职责**：Auriga 的核心业务大脑与单一响应式共享通信中枢，承载连接准入、多端会话协同调度、严格权限审批、幂等治理、最小审计与备份编排。
@@ -375,7 +389,7 @@ sequenceDiagram
 | `harness-runtime` | 驱动注册、事件转换、能力探测、实例复用与释放。由调用方提供附件访问能力 | `harness-api`、`harness-protocol`、`platform` |
 | `workspace` | 受限文件访问、仓库探测、工作树创建和清理 | `platform` |
 | `control-store` | 独占管理所属节点的 `control.db`，提供[类型化读写与库内事务](#控制库存储边界)、迁移和一致性备份 | `protocol`、`platform` |
-| `transcript-store` | 独占管理 `transcript.db` 和 `blobs/`，负责历史增量、分页、附件引用与写入缺口 | `protocol`、`platform` |
+| `transcript-store` | 独占管理所属节点的 `transcript.db` 和 `blobs/`，负责展示历史、执行记录、完整性、附件引用及空间回收 | `protocol`、`platform` |
 | `client` | 连接已有节点的 Rust SDK，提供本机与远程传输、认证和授权范围内的协议操作 | `protocol`、`platform` |
 | `remote-gateway` | 远程监听、加密传输与受权附件转交，工作区传递依赖也仅允许 `protocol` | `protocol` |
 | `control-plane` | 统一准入、信任授权、业务用例、会话树定序、审批和跨资源协调 | `protocol` |
@@ -407,7 +421,7 @@ sequenceDiagram
 | 模型上下文、原生历史与提示词缓存 | 外部原生 Harness |
 | 原生连接与请求关联 | 对应协议实现，内置协议归 `harness-protocol` |
 | 活跃实例、运行期路由和原生绑定 | `harness-runtime`，实例存在不能证明会话可恢复 |
-| 会话登记、接入来源与持久原生标识 | 控制面定义绑定规则，`control-store` 保存记录 |
+| 会话登记、接入来源与持久原生标识 | 控制面定义绑定规则，`control-store` 保存记录。按 [ADR-0041](../decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 的目标，控制面依据会话来源筛选分析对象，展示库不跨库查证 |
 | 会话树、输入队列、事件定序与审批 | `control-plane` |
 | 展示时间线、子代理索引、附件及写入缺口 | `transcript-store` |
 
