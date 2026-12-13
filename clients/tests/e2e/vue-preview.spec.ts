@@ -45,7 +45,7 @@ function observePreview() {
 }
 
 for (const [width, height] of [[1280, 800], [390, 600]] as const) {
-  test("Vue 会话搜索与卸载 " + width, async ({ page }) => {
+  test("Vue 会话搜索与卸载 " + width, async ({ page, browserName }) => {
     await page.setViewportSize({ width, height });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.name));
@@ -80,8 +80,12 @@ for (const [width, height] of [[1280, 800], [390, 600]] as const) {
         const el = document.querySelector(selector)!;
         return el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth;
       }))).toBe(true);
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Tab");
+      // macOS WebKit 默认 Tab 跳过按钮，Option+Tab 遍历所有控件。
+      const tab = browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
+      await page.keyboard.press(tab);
+      await expect(page.getByRole("button", { name: "关闭" })).toBeFocused();
+      await page.keyboard.press(tab);
+      await expect(page.getByRole("button", { name: /流式消息/ })).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading")).toHaveText("检查流式消息渲染");
       await expect(input).toHaveCount(0);
