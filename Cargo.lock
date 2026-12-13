@@ -139,6 +139,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "auriga-control-store"
+version = "0.1.0"
+dependencies = [
+ "auriga-protocol",
+ "rusqlite",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "auriga-harness-protocol"
 version = "0.1.0"
 dependencies = [
@@ -154,6 +163,7 @@ name = "auriga-host"
 version = "0.1.0"
 dependencies = [
  "auriga-control-plane",
+ "auriga-control-store",
  "auriga-harness-protocol",
  "auriga-platform",
  "auriga-protocol",

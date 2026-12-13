@@ -1397,3 +1397,84 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
         .expect("离线 compact 后必须释放 host.lock");
     drop(relock);
 }
+
+#[test]
+fn xcs_007_offline_stats_only_include_readable_archived_sessions() {
+    use auriga_host::storage_ops::collect_storage_stats_readonly;
+    let tmp = TempTestDir::new("xcs007");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("workspace");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
+    paths.prepare_storage_dirs().expect("prepare");
+    let now_ms = current_unix_ms();
+    let expired_archived_ms = now_ms - 15 * 86_400_000;
+    let cs = SqliteControlStore::open(&paths.control_db, ControlStoreConfig::default())
+        .expect("open cs");
+    cs.register_workspace(WorkspaceRecord {
+        workspace_id: "ws-on".to_owned(),
+        canonical_path: ws.to_string_lossy().into_owned(),
+        display_name: "ws-on".to_owned(),
+        created_at_ms: expired_archived_ms,
+    })
+    .expect("reg ws");
+    for (sid, archived, updated) in [
+        ("arch-expired", true, expired_archived_ms),
+        ("sess-sub-host", false, now_ms),
+    ] {
+        cs.create_session(SessionRecord {
+            session_id: sid.to_owned(),
+            workspace_id: "ws-on".to_owned(),
+            harness_id: "mock".to_owned(),
+            native_session_id: None,
+            title: Some(sid.to_owned()),
+            archived,
+            created_at_ms: updated,
+            updated_at_ms: updated,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
+        })
+        .expect("create seeded session");
+    }
+    cs.shutdown().expect("shutdown cs");
+
+    let ts = TranscriptStore::open(
+        &paths.transcript_db,
+        &paths.blobs_dir,
+        TranscriptStoreConfig::default(),
+    )
+    .expect("open");
+    for sid in ["arch-expired", "sess-sub-host"] {
+        write_heavy_tool_call(
+            &ts,
+            sid,
+            TimelineGeneration::new(0x7001, 1),
+            1,
+            0,
+            "tool",
+            None,
+            2500,
+        );
+        ts.flush_session_clean(sid).expect("flush");
+    }
+    ts.shutdown().expect("shutdown");
+    let count = || {
+        collect_storage_stats_readonly(&paths, &StorageOpsConfig::default())
+            .expect("read-only stats")
+            .eligible_archived_sessions
+    };
+    assert_eq!(count(), 1);
+    let locked =
+        SqliteControlStore::open(&paths.control_db, ControlStoreConfig::default()).expect("lock");
+    assert_eq!(count(), 0);
+    locked.shutdown().expect("unlock");
+    fs::remove_file(&paths.control_db).expect("remove fixture");
+    assert_eq!(count(), 0);
+    assert!(!paths.control_db.exists());
+    for bytes in [b"".as_slice(), b"invalid fixture"] {
+        fs::write(&paths.control_db, bytes).expect("fixture");
+        assert_eq!(count(), 0);
+        assert_eq!(fs::read(&paths.control_db).expect("unchanged"), bytes);
+    }
+}

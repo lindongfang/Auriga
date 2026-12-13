@@ -1809,17 +1809,19 @@ fn trns_018_no_prepare_cached_static_guard_zstd_features_and_large_bindings() {
         .unwrap_or_else(|| panic!("无法定位仓库根目录"));
 
     // 1. 静态源码守卫：写路径生产代码严禁出现 prepare_cached
-    let transcript_src = repo_root.join("crates/transcript-store/src");
-    for entry in fs::read_dir(&transcript_src).unwrap_or_else(|e| panic!("{e}")) {
-        let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
-        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-            let content = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
-            let prod = production_code_before_cfg_test(&content);
-            assert!(
-                !prod.contains("prepare_cached"),
-                "生产源码禁止使用 prepare_cached：{}",
-                path.display()
-            );
+    for source in ["crates/transcript-store/src", "crates/control-store/src"] {
+        let transcript_src = repo_root.join(source);
+        for entry in fs::read_dir(&transcript_src).unwrap_or_else(|e| panic!("{e}")) {
+            let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
+            if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let content = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}"));
+                let prod = production_code_before_cfg_test(&content);
+                assert!(
+                    !prod.contains("prepare_cached"),
+                    "生产源码禁止使用 prepare_cached：{}",
+                    path.display()
+                );
+            }
         }
     }
     let control_store_path = repo_root.join("crates/host/src/control_store.rs");

@@ -512,7 +512,7 @@
 
 | 长期规格 | 已有保证 | 留给历史归属校验的问题 |
 | --- | --- | --- |
-| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/host/src/control_store.rs) 当前为 v6。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
+| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/control-store/src/lib.rs) 当前为 v6。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
 | [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/host/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/host/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
 | [session-execution](../../openspec/specs/session-execution/spec.md) | 已登记的本地历史分页不启动进程。外部预览调用驱动但不落库，外部续聊自动登记或复用。手动硬删除清理本地记录并尽力删除原生会话。 | [外部列表、预览与删除](../../crates/control-plane/src/app/mod.rs) 和 [唤醒、派生与回退](../../crates/control-plane/src/domain/session_hub.rs) 各有入口。只在恢复时检查会漏掉预览、热句柄回退及删除。 |
 

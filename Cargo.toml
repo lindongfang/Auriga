@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/platform",
     "crates/workspace",
+    "crates/control-store",
     "crates/harness-protocol",
     "crates/transcript-store",
     "crates/control-plane",
@@ -18,6 +19,7 @@ rust-version = "1.98"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+auriga-control-store = { version = "0.1.0", path = "crates/control-store" }
 auriga-workspace = { version = "0.1.0", path = "crates/workspace" }
 auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }

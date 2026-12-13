@@ -12,10 +12,11 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_control_plane::ports::control_store::ControlStore;
 use auriga_control_plane::ports::snapshot::StorageMaintenancePort;
+use auriga_control_store::read_archived_session_ids_readonly;
 use auriga_platform::HostPaths;
 use auriga_platform::fs::available_disk_space_bytes;
 use auriga_platform::lock::DirectoryLock;
@@ -28,7 +29,6 @@ use auriga_transcript_store::{
     MIN_COLD_COMPACT_MIN_INLINE_BYTES, TranscriptError, TranscriptStorageStats, TranscriptStore,
     TranscriptStoreConfig,
 };
-use rusqlite::{Connection, OpenFlags};
 
 use crate::DEFAULT_CONFIG_FILE;
 use crate::control_store::{ControlStoreConfig, SqliteControlStore};
@@ -539,29 +539,6 @@ fn map_transcript_error(err: &TranscriptError) -> ContractErrorCategory {
         }
         _ => ContractErrorCategory::InternalUnavailable,
     }
-}
-
-fn read_archived_session_ids_readonly(control_db: &Path) -> Vec<String> {
-    let Ok(meta) = fs::metadata(control_db) else {
-        return Vec::new();
-    };
-    if meta.len() == 0 {
-        return Vec::new();
-    }
-    let Ok(conn) = Connection::open_with_flags(
-        control_db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return Vec::new();
-    };
-    let _ = conn.busy_timeout(Duration::ZERO);
-    let Ok(mut stmt) = conn.prepare("SELECT session_id FROM sessions WHERE archived != 0") else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
 }
 
 /// 在线无头宿主存储维护适配器（实现控制面 [`StorageMaintenancePort`]）。

@@ -2,13 +2,13 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-本文定义 Auriga 后端 Rust 工作区 **8 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+本文定义 Auriga 后端 Rust 工作区 **9 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及核心控制面（`auriga-control-plane`）内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
 ## 1. 工作区划分原则与依赖方向图
 
-后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 8-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
+后端按 **「存储事务物理隔离」**、**「平台系统调用与 `unsafe` 隔离」**、**「上下行协议解耦」** 与 **「远程暴露面最小化」** 四条边界组织为单向无环的 9-Crate Cargo Workspace。物理目录保持精简 `crates/<短名>`，Cargo `[package] name` 统一冠以 `auriga-*` 命名空间前缀，管理与应急 CLI 二进制名保持为 `auri`（见 [ADR-0018](../decisions.md)，依赖方向由 [workspace_dependency_rules.rs](../../../crates/host/tests/workspace_dependency_rules.rs) 基于 `cargo metadata` 在测试期强制守护）：
 
 ```mermaid
 flowchart BT
@@ -25,6 +25,9 @@ flowchart BT
   Workspace["crates/workspace (auriga-workspace)<br/>工作树与受限文件访问"]
   Workspace --> Platform
   Host --> Workspace
+  ControlStore["crates/control-store (auriga-control-store)<br/>控制库事务与快照"]
+  Host --> ControlStore
+  ControlStore --> Contract
   Driver --> Platform
   Transcript --> Contract
   Transcript --> Platform
@@ -45,7 +48,7 @@ flowchart BT
 3. **`auriga-harness-protocol` 不反向依赖 `auriga-protocol`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `auriga-host` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
 4. **`auriga-platform` 独占系统调用**：除 `auriga-platform` 外，其余工作区模块禁止直接引入操作系统级 FFI 依赖（如 `windows-sys`）或散落平台条件编译原语。
 
-## 2. 七大后端 Crate 职责详解
+## 2. 后端 Crate 职责详解
 
 ### 2.1 `auriga-protocol`（[crates/protocol](../../../crates/protocol/Cargo.toml)）
 - **核心职责**：跨端通信协议的唯一真源（Single Source of Truth）。承载协议版本常量、首帧 `Hello` / `Welcome` 握手结构、按通道角色对称命名的客户端形态枚举 `ClientKind`（`LocalWorkbench` / `LocalAdminCli` / `RemoteSessionClient` / `RemoteNotifierRelay`，见 [ADR-0018](../decisions.md)）、统一帧层判别联合（`ClientFrame` / `ServerFrame`）、强类型指令定义、四种连接权限范围（`AccessScope`：`LocalOwner` / `LocalAdmin` / `RemoteClient` / `RemoteNotifier`）、统一事件定序戳 `TimelineEventStamp`（受 `2^53 - 1` 跨语言安全整数上限约束）、结构化时间线条目模型与公开错误分类。
@@ -87,7 +90,7 @@ flowchart BT
 ### 2.7 `auriga-host`（[crates/host](../../../crates/host/Cargo.toml)）
 宿主是汇聚后端模块的顶层二进制，负责装配适配器并管理其生命周期。
 
-- **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。`ControlStore` 管理控制库迁移和写线程，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
+- **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。宿主将 `ControlStore` 端口适配到本地控制库，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
 - **驱动适配**。`HarnessPort` 由 `src/harness_adapter/` 实现。`registry` 管理驱动顺序、前缀和生命周期钩子，`spi` 与 `descriptor` 定义扩展边界。`kernel` 处理协议中立的回合、审批、子代理、附件和清理，`topology` 区分独立进程与共享守护。`drivers/acp` 和 `drivers/codex` 不相互导入。参数校验、探测合并和换代遵循[管控原则](harness.md)。
 - **驱动装配**。通用 ACP 通过声明式配置接入。原生方言的协议实现归 `auriga-harness-protocol`，适配器、描述符和插件注册归宿主。主 ID、别名与内置 ACP ID 共享名称空间，前缀由主项独占。别名指向已有主项，取消和停机按后端实例去重。扩展点见 [ADR-0029](../decisions.md)与[驱动接入指南](../../../testing/guides/driver-conformance.md#新驱动如何接入)。共享业务模块不得按驱动硬编码。
 - **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
@@ -105,6 +108,10 @@ flowchart BT
 [工作树操作](../../../crates/workspace/src/worktree.rs)负责仓库探测、分支校验、受管创建、重试及边界内清理。[文件操作](../../../crates/workspace/src/files.rs)在调用方给定的根内执行相对路径检查、文件遍历、Git 变更统计与有界读取，另提供目录浏览和单级创建。两者仅依赖平台包，进程组、系统错误分类与物理路径规范化集中于平台层。
 
 控制面按连接授权和会话绑定决定访问范围、创建补偿与清理时机。宿主传入登录环境中的 Git 搜索路径和受管进程登记表，将结果转换为客户端类型并执行序列化预算和只读附件登记。文件库不接收会话令牌或数据库连接。
+
+### 2.9 `auriga-control-store`（[crates/control-store](../../../crates/control-store/Cargo.toml)）
+
+独占管理本地控制库的连接、迁移、单写线程、事务和在线备份。提供归档统计及备份校验的只读入口。存储记录与控制面端口由[宿主适配器](../../../crates/host/src/control_store.rs)转换，签名回调在原写事务内执行。备份封装、身份处理与安装由宿主负责。
 
 ## 3. 核心业务执行流程
 
@@ -227,7 +234,7 @@ sequenceDiagram
     end
 ```
 
-同键同参重试先经过命令幂等层。交付未获确认时，审批卡片更新为取消，命令返回 `InvalidRequest`。不同请求竞争同一审批时，由根执行体检查待决项、有效响应通道与选项。审计预写、驱动确认和审计收尾分步完成，外部响应不在数据库事务内。见[审批规格](../../../openspec/specs/permission-approvals/spec.md)及[审计写入](../../../crates/host/src/control_store.rs)。
+同键同参重试先经过命令幂等层。交付未获确认时，审批卡片更新为取消，命令返回 `InvalidRequest`。不同请求竞争同一审批时，由根执行体检查待决项、有效响应通道与选项。审计预写、驱动确认和审计收尾分步完成，外部响应不在数据库事务内。见[审批规格](../../../openspec/specs/permission-approvals/spec.md)及[审计写入](../../../crates/control-store/src/lib.rs)。
 
 ### 3.5 历史读取与原生恢复
 

@@ -24,6 +24,10 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-transcript-store",
         &["auriga-protocol", "auriga-platform"],
     ),
+    (
+        "auriga-control-store",
+        &["auriga-protocol", "auriga-platform"],
+    ),
     ("auriga-control-plane", &["auriga-protocol"]),
     ("auriga-remote-gateway", &["auriga-protocol"]),
     (
@@ -32,6 +36,7 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-protocol",
             "auriga-platform",
             "auriga-workspace",
+            "auriga-control-store",
             "auriga-harness-protocol",
             "auriga-transcript-store",
             "auriga-control-plane",
@@ -261,6 +266,15 @@ fn every_workspace_member_follows_declared_dependency_direction() {
         "工作区依赖方向违规：\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn control_store_is_independent_of_business_and_transcript_storage() {
+    let graphs = load_metadata_graphs();
+    for name in ["auriga-control-plane", "auriga-transcript-store"] {
+        assert!(!closure(&graphs.workspace_direct, name).contains("auriga-control-store"));
+        assert!(!closure(&graphs.workspace_direct, "auriga-control-store").contains(name));
+    }
 }
 
 #[test]

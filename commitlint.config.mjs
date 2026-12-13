@@ -14,6 +14,7 @@ export const SCOPES = [
   "driver",
   "transcript",
   "control",
+  "control-store",
   "gateway",
   "host",
   "clients",

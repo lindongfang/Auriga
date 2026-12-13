@@ -15,17 +15,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
+use auriga_control_store::validate_staged_sqlite_readonly;
 use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists, rotate_node_key};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::random::generate_host_boot_id;
 use auriga_protocol::{ContractErrorCategory, HostBackupCreatedResult};
-use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::control_store::{
-    CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, ControlStoreInitError, SqliteControlStore,
-};
+use crate::control_store::{ControlStoreConfig, ControlStoreInitError, SqliteControlStore};
 use crate::keyvault_adapter::{build_keyvault_policy, resolve_allow_linux_keyfile_fallback};
 use crate::logging::redact_sensitive_text;
 
@@ -665,7 +663,8 @@ fn read_and_unpack_to_staging(
         return Err("备份封包 SHA-256 摘要校验失败：载荷可能已遭篡改或损坏".to_owned());
     }
 
-    let payload_ver = validate_staged_sqlite_readonly(staging_sqlite_path)?;
+    let payload_ver =
+        validate_staged_sqlite_readonly(staging_sqlite_path).map_err(|err| err.to_string())?;
     if payload_ver != manifest.control_schema_version {
         return Err(format!(
             "备份 Manifest 版本（v{}）与实际 SQLite 载荷版本（v{payload_ver}）不一致",
@@ -673,33 +672,6 @@ fn read_and_unpack_to_staging(
         ));
     }
     Ok((manifest, total_payload))
-}
-
-fn validate_staged_sqlite_readonly(sqlite_path: &Path) -> Result<u32, String> {
-    let conn = Connection::open_with_flags(
-        sqlite_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| redact_error(&format!("无法以只读 SQLite 打开备份载荷：{err}")))?;
-
-    let ver: u32 = conn
-        .query_row("PRAGMA user_version;", [], |r| r.get(0))
-        .map_err(|err| redact_error(&format!("读取备份 SQLite 版本号失败：{err}")))?;
-    if ver == 0 || ver > CURRENT_CONTROL_SCHEMA_VERSION {
-        return Err(format!(
-            "备份控制面结构版本不兼容：封包载荷为 v{ver}，当前宿主最高仅支持 v{CURRENT_CONTROL_SCHEMA_VERSION}"
-        ));
-    }
-
-    let integrity: String = conn
-        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
-        .map_err(|err| redact_error(&format!("执行 SQLite integrity_check 失败：{err}")))?;
-    if integrity != "ok" {
-        return Err(redact_error(&format!(
-            "备份 SQLite 完整性检查未通过：{integrity}"
-        )));
-    }
-    Ok(ver)
 }
 
 /// 校验备份封包的魔数、防 OOM Manifest、SHA-256 摘要以及内部 SQLite 完整性与版本兼容性。
@@ -1066,6 +1038,7 @@ mod tests {
     use auriga_control_plane::ports::control_store::{
         PairedDeviceRecord, SessionRecord, WorkspaceRecord,
     };
+    use auriga_control_store::CURRENT_CONTROL_SCHEMA_VERSION;
     use std::io::Cursor;
 
     struct TestDir(PathBuf);
