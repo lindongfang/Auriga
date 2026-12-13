@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 交互 [Lens-Security] 权限与脱敏 | PV1 通过且高危闭环 | passed | b737b8e3 与六产物，独立 R1 和 PV1 通过，无发现 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 分段协议 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | pending | 待核验 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 分段协议 [Lens-Frontend] 双内核 [Lens-Security] 参数校验、权限与归属 | 同提交独立验收且高危闭环 | passed | 478ccc390288123e97fb02dc65c6bcd4febe4115 独立验收与 R1 → R2 (clean-pass) |
 
 ## Main E2E
 
@@ -54,8 +54,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VTOOL-R1-01 | reviewer | major | d6cdbd2a | 已知总长时短段可能越过上限 | 478ccc39 | closed | 同时限制资源、页内和单段长度，独立复验与 R2 通过 |
+| T-VTOOL-01 | tester | major | d6cdbd2a | 首段 1 字节可多读 1 字节 | 478ccc39 | closed | 9 组边界独立复验，截断提示正确 |
+| VTOOL-R1-02 | reviewer | major | d6cdbd2a | 缺少等待回执中撤权与替换的回归 | 478ccc39 | closed | 补充跨节点切换、同键换代与撤权，独立增量与 R2 通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VTOOL-001 | tester | 478ccc390288123e97fb02dc65c6bcd4febe4115 | passed | 主子工具摘要、密度、分组与原文 |
+| VTOOL-002 | tester | 478ccc390288123e97fb02dc65c6bcd4febe4115 | passed | 字节续读、上限、迟到与重试 |
+
+独立 tester 在 d6cdbd2a 通过 PV1、静态 19、单测 618、构建 2、双内核 502，另复现 T-VTOOL-01。478ccc39 开发增量通过静态、单测 84、候选构建和双内核 56，独立增量 PV1、单测 18、构建 2、双内核 72 与 9 组边界复验通过。见 `testing/runs/load-vue-tools/tester-*.log`，模拟桥不覆盖真实驱动、宿主、远程代理与三平台实机。
