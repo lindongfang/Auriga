@@ -52,3 +52,15 @@ npm --prefix clients run test:e2e -- transcript-detail.spec.ts workbench-session
 ```
 
 两端使用独立生成的 2 MiB 夹具，先断开再重建连接，子会话先展开。浏览器测试直接读取打开中的检查器，逐段滚动遍历窗口，与宿主之外生成的预期字节比对。迟到交付计数、暂停时的非零位置、完整状态和回看请求均须命中断言。该用例不访问真实账号或调用模型。
+
+## TSREF-009
+
+复用上节内存宿主及前置环境。新用例检查所有连接的命令记录，覆盖重新编辑前的读取、确认前失效和整帧大小边界。双内核复测含既有完整短消息和独立对话预览路径。
+
+```powershell
+$env:CI = '1'
+npm --prefix clients run check:static
+npm --prefix clients run test:unit -- transcript-edit.test.ts
+npm --prefix clients run build
+npm --prefix clients run test:e2e -- transcript-edit.spec.ts desktop-workbench.spec.ts conversation-timeline.spec.ts -g 'TSREF-009|Scenario 11 \(Issue|WKBN-024:' --workers=2 --retries=0
+```

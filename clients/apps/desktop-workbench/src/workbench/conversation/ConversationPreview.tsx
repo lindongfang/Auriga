@@ -818,7 +818,15 @@ export function ConversationPreview() {
             }
             onForkWorktree={handleForkWorktree}
             onForkFromItem={handleForkFromItem}
-            onRevertMessage={handleRevertMessage}
+            onEditMessage={item => ({
+              read: async () => {
+                if (item.details?.some(d => d.field === "message")) throw new Error("预览环境无法读取完整原文");
+                return item.text;
+              },
+              current: () => true,
+              confirm: text => handleRevertMessage(item, text),
+              close: () => {},
+            })}
             onCopyCode={(code) =>
               setLastActionNote(`已复制代码块 (${code.length} 字符)`)
             }

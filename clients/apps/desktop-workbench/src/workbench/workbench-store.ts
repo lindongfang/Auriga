@@ -639,6 +639,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
       syncPendingAttachmentsMirror();
       return;
     }
+    const switched = state.nodeId !== nodeId;
     const visible = filterVisibleSessions(entry.sessions, state.includeArchived);
     setState({
       activeNodeId: entry.nodeId,
@@ -652,7 +653,9 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         ? makeSessionKey(entry.nodeId, entry.selectedSessionId)
         : null,
     });
-    setState("sessions", reconcile(visible, { key: "sessionId" }));
+    // sessionId 只在节点内唯一，跨节点原位归并会改写旧节点共享的能力对象。
+    if (switched) setState("sessions", visible.map(session => ({ ...session })));
+    else setState("sessions", reconcile(visible, { key: "sessionId" }));
     syncPendingAttachmentsMirror();
   };
 

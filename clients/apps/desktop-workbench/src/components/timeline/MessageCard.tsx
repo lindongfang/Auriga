@@ -6,7 +6,7 @@
  * - 已完成助手消息展示模型、`TurnUsage` 缓存与 Token 统计（及可选运行时耗时）、按 `supportsFork` 门控单条 `Fork` 及 `RawInspector` 入口。
  */
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { ProjectedTimelineItem, TurnUsagePayload } from "@auriga/contract-client";
 import { MarkdownContent } from "../markdown/MarkdownContent.js";
 import { DriverIcon, Icon } from "../ui/Icon.js";
@@ -15,6 +15,13 @@ import {
   formatMessageTimestamp,
   parseUserPromptMessage,
 } from "./helpers.js";
+
+export interface MessageEdit {
+  read(): Promise<string>;
+  current(): boolean;
+  confirm(text: string): Promise<void>;
+  close(notify: boolean): void;
+}
 
 export interface MessageCardProps {
   readonly item: ProjectedTimelineItem;
@@ -30,8 +37,8 @@ export interface MessageCardProps {
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onCopyCode?: ((code: string) => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
-  readonly onRevertMessage?:
-    | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
+  readonly onEditMessage?:
+    | ((item: ProjectedTimelineItem) => MessageEdit)
     | undefined;
   readonly onInspectRaw?: ((item: ProjectedTimelineItem) => void) | undefined;
   readonly onOpenFileRef?: ((refSpec: string) => void) | undefined;
@@ -73,7 +80,7 @@ export function MessageCard(props: MessageCardProps) {
     !props.isReadOnly &&
     !isCancelledQueued() &&
     Boolean(props.supportsRevert) &&
-    Boolean(props.onRevertMessage);
+    Boolean(props.onEditMessage);
 
   const canFork = () =>
     isAssistant() &&
@@ -104,36 +111,66 @@ export function MessageCard(props: MessageCardProps) {
     copyTimer = setTimeout(() => setCopied(false), 1500);
   };
 
-  const handleStartEdit = () => {
-    setEditDraft(props.item.text);
-    setConfirmingRevert(false);
-    setRevertError(null);
-    setEditing(true);
-  };
-
-  const handleCancelEdit = () => {
+  const [loading, setLoading] = createSignal(false);
+  const [binding, setBinding] = createSignal<MessageEdit | null>(null);
+  const finish = (notify: boolean) => {
+    const active = binding();
+    setBinding(null);
+    active?.close(notify);
+    setLoading(false);
     setEditing(false);
+    setEditDraft("");
     setConfirmingRevert(false);
     setRevertError(null);
   };
+  createEffect(() => {
+    const active = binding();
+    if (active && !reverting() && !active.current()) finish(true);
+  });
+  onCleanup(() => {
+    if (!reverting()) binding()?.close(true);
+  });
 
-  const handleConfirmRevert = async () => {
-    if (!props.onRevertMessage || reverting()) {
-      return;
+  const handleStartEdit = async () => {
+    if (!props.onEditMessage || !canRevert() || loading() || binding()) return;
+    setRevertError(null);
+    let active: MessageEdit | undefined;
+    try {
+      active = props.onEditMessage(props.item);
+      setBinding(active);
+      setLoading(true);
+      const text = await active.read();
+      if (binding() !== active) return;
+      if (!active.current()) {
+        finish(true);
+        return;
+      }
+      setEditDraft(text);
+      setLoading(false);
+      setEditing(true);
+    } catch (err) {
+      if (active && binding() !== active) return;
+      finish(false);
+      setRevertError(err instanceof Error ? err.message : "原文读取失败，请重试。");
     }
-    const nextText = editDraft().trim();
-    if (!nextText) {
+  };
+
+  const handleCancelEdit = () => finish(false);
+  const handleConfirmRevert = async () => {
+    const active = binding();
+    if (!active || reverting()) return;
+    if (!editDraft().trim()) {
       setRevertError("重发内容不能为空");
       return;
     }
     setReverting(true);
     setRevertError(null);
     try {
-      await props.onRevertMessage(props.item, nextText);
-      setEditing(false);
-      setConfirmingRevert(false);
+      await active.confirm(editDraft());
+      finish(false);
     } catch (err) {
-      setRevertError(err instanceof Error ? err.message : String(err));
+      setRevertError(err instanceof Error ? err.message : "回退失败，请核对会话状态。");
+      setConfirmingRevert(false);
     } finally {
       setReverting(false);
     }
@@ -360,6 +397,16 @@ export function MessageCard(props: MessageCardProps) {
               : "tl-user-bubble"
           }
         >
+          <Show when={!editing() && props.item.details?.some(d => d.field === "message")}>
+            <span class="tl-meta-muted">正文预览</span>
+          </Show>
+          <Show when={!editing() && revertError()}>
+            <div role="alert" class="tl-error-note">{revertError()}</div>
+          </Show>
+          <Show when={loading()}>
+            <span role="status">正在读取完整原文…</span>
+            <button type="button" class="desktop-button tl-btn-compact" onClick={handleCancelEdit}>取消读取</button>
+          </Show>
           <Show when={isCancelledQueued()}>
             <div class="tl-user-status-row">
               <span
@@ -445,7 +492,8 @@ export function MessageCard(props: MessageCardProps) {
                 type="button"
                 class="tl-action-link"
                 data-testid={`message-revert-${props.item.itemKey}`}
-                onClick={handleStartEdit}
+                disabled={loading()}
+                onClick={() => void handleStartEdit()}
               >
                 <Show when={props.showIcons !== false}>
                   <Icon name="pencil" size={12} />

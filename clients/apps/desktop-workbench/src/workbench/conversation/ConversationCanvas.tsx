@@ -7,6 +7,7 @@
  * - 离开底部时悬浮纯「最新输出」回底胶囊。
  */
 
+import type { MessageEdit } from "../../components/timeline/MessageCard.js";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type {
   ElicitationDecisionInput,
@@ -75,8 +76,8 @@ export interface ConversationCanvasProps {
     | undefined;
   readonly onForkWorktree?: (() => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
-  readonly onRevertMessage?:
-    | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
+  readonly onEditMessage?:
+    | ((item: ProjectedTimelineItem) => MessageEdit)
     | undefined;
   readonly onCopyCode?: ((code: string) => void) | undefined;
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
@@ -565,7 +566,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
                       : undefined
                   }
                   onForkFromItem={props.onForkFromItem}
-                  onRevertMessage={props.onRevertMessage}
+                  onEditMessage={props.onEditMessage}
                   onCopyCode={props.onCopyCode}
                   onCopyMessage={props.onCopyMessage}
                 />

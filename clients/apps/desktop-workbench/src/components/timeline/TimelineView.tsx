@@ -7,6 +7,7 @@
  * - 若设置 `delegationIds`，严格按绑定的委派标识集合过滤子代理卡片。
  */
 
+import type { MessageEdit } from "./MessageCard.js";
 import {
   For,
   Show,
@@ -80,8 +81,8 @@ export interface TimelineViewProps {
   readonly onJumpToSubagent?: ((subagentSessionId: string) => void) | undefined;
   readonly onOpenSubagentModal?: ((subagentSessionId: string) => void) | undefined;
   readonly onForkFromItem?: ((item: ProjectedTimelineItem) => void) | undefined;
-  readonly onRevertMessage?:
-    | ((item: ProjectedTimelineItem, nextText: string) => Promise<void> | void)
+  readonly onEditMessage?:
+    | ((item: ProjectedTimelineItem) => MessageEdit)
     | undefined;
   readonly onCopyCode?: ((code: string) => void) | undefined;
   readonly onCopyMessage?: ((item: ProjectedTimelineItem) => void) | undefined;
@@ -120,7 +121,7 @@ function renderTimelineItem(
           onCopyCode={props.onCopyCode}
           onCopyMessage={props.onCopyMessage}
           onForkFromItem={props.onForkFromItem}
-          onRevertMessage={props.onRevertMessage}
+          onEditMessage={props.onEditMessage}
           onInspectRaw={props.onInspectRaw}
           onOpenFileRef={props.onOpenFileRef}
         />

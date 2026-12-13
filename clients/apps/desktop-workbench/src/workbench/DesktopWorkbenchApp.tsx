@@ -10,6 +10,7 @@
  * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
+import { bindMessageEdit } from "./message-edit.js";
 import { promptFailure, recoveryNotice } from "./session-recovery.js";
 import {
   Show,
@@ -1892,37 +1893,43 @@ export function DesktopWorkbenchApp() {
     });
   };
 
-  const handleRevertMessage = async (item: ProjectedTimelineItem, nextText: string) => {
-    const t = activeTransport();
-    const sid = store.state.selectedSessionId;
+  const handleEditMessage = (item: ProjectedTimelineItem) => {
     const nid = store.state.nodeId;
-    const trimmed = nextText.trim();
-    if (!t || !sid || !nid || !canWrite() || !trimmed) return;
-    const revertRes = await t.sendCommand(nextRequestId(), "session_revert", {
-      sessionId: sid,
-      beforeTurnIndex: item.turnIndex,
+    const sid = store.state.selectedSessionId;
+    const t = activeTransport();
+    const load = sessionLoadSeq;
+    const same = () => mounted && activeTransport() === t && store.state.nodeId === nid &&
+      store.state.selectedSessionId === sid && !store.state.externalPreviewThread &&
+      canWrite() && (activeNodeEntry()?.connected ?? store.state.connected) && !selectedSummary()?.archived;
+    return bindMessageEdit(item, {
+      target: () => {
+        const timeline = activeTimeline();
+        const session = selectedSummary();
+        if (!same() || !nid || !sid || !t || !session || session.isRunning ||
+            !activeCapabilities().supportsRevert || !timeline?.generation ||
+            timeline.generation !== session.generation || timeline.nodeId !== nid ||
+            timeline.sessionId !== sid) return null;
+        return { nodeId: nid, sessionId: sid, transport: t, load: sessionLoadSeq,
+          generation: timeline.generation, items: timeline.mainItems };
+      },
+      requestId: nextRequestId,
+      effort: activeComposerEffort,
+      refresh: async generation => {
+        if (!same() || !sid || !nid || load !== sessionLoadSeq) return false;
+        store.resetGeneration(nid, sid, generation);
+        await loadSessionFirstScreenAndSubscribe(sid, nid);
+        return same() && sessionLoadSeq === load + 1 && activeTimeline()?.generation === generation;
+      },
+      unsent: text => {
+        if (!same() || !sid || !nid) return;
+        store.setDraftText(text, makeSessionKey(nid, sid));
+        store.setStatusBanner("重发失败，请核对历史后再试。");
+        composerFocusHandle?.focusUser();
+      },
+      expired: () => {
+        if (mounted) store.setStatusBanner("原消息或连接已变化，编辑已失效，请重新打开原消息。");
+      },
     });
-    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
-      return;
-    }
-    store.resetGeneration(nid, sid, revertRes.generation);
-    await loadSessionFirstScreenAndSubscribe(sid, nid);
-    if (!mounted || store.state.selectedSessionId !== sid || store.state.nodeId !== nid) {
-      return;
-    }
-    try {
-      await t.sendCommand(nextRequestId(), "session_prompt", {
-        sessionId: sid,
-        text: trimmed,
-        attachmentBlobIds: [],
-        effort: activeComposerEffort(),
-      });
-    } catch (err) {
-      store.setDraftText(trimmed, makeSessionKey(nid, sid));
-      store.setStatusBanner(err instanceof Error ? err.message : String(err));
-      composerFocusHandle?.focusUser();
-      throw err;
-    }
   };
 
   const handleUploadAttachment = async (file: File): Promise<PendingAttachmentChip> => {
@@ -2718,7 +2725,7 @@ export function DesktopWorkbenchApp() {
                     setForkTarget({ nodeId: store.state.nodeId, session: sess });
                   }
                 }}
-                onRevertMessage={handleRevertMessage}
+                onEditMessage={handleEditMessage}
                 onCopyCode={(code) => copyTextToClipboard(code)}
                 onCopyMessage={(item) => copyTextToClipboard(item.text)}
                 onCopyText={(text) => copyTextToClipboard(text)}

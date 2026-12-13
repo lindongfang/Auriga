@@ -81,6 +81,8 @@ type MockPromptError = {
 };
 
 export interface MockHistoryFixture {
+  sessionId?: string;
+  rejectRevert?: boolean;
   items: readonly TimelineHistoryItem[];
   boundary: number;
   delivered(failed: boolean): void;
@@ -89,6 +91,7 @@ export interface MockHistoryFixture {
 
 export interface MockHostTestHandle {
   setHistoryFixture(fixture: MockHistoryFixture): void;
+  resetFixtureGeneration(): void;
   emitHistoryDelta(delta: TimelineDelta, mode: "append" | "replace", anchor: number): number;
   getSessionsSummary(): readonly SessionSummary[];
   failNextPrompt(error: MockPromptError): void;
@@ -3660,6 +3663,13 @@ export function createMockWorkbenchTransport(
           ch.respondErr(requestId, "invalid_request", "无效的回退轮次索引");
           return true;
         }
+        if (!ch.isRemote && historyFixture?.sessionId === p.sessionId) {
+          if (historyFixture.rejectRevert) {
+            ch.respondErr(requestId, "internal_unavailable", "回退失败");
+            return true;
+          }
+          historyFixture = undefined;
+        }
         const nextGen = `gen-revert-${++eventSeqCounter}` as TimelineGenerationToken;
         const prunedPages = ch
           .getHistoryPages(p.sessionId)
@@ -4235,7 +4245,7 @@ export function createMockWorkbenchTransport(
       }
 
       case "history_detail": {
-        if (historyFixture && ch.canRead() && command.payload.sessionId === "sess-alpha") {
+        if (!ch.isRemote && historyFixture && ch.canRead() && command.payload.sessionId === (historyFixture.sessionId ?? "sess-alpha")) {
           const fixture = historyFixture;
           void fixture.read(command.payload).then(
             data => {
@@ -4268,13 +4278,13 @@ export function createMockWorkbenchTransport(
           return true;
         }
         const p = command.payload;
-        if (historyFixture && p.sessionId === "sess-alpha") {
+        if (!ch.isRemote && historyFixture && p.sessionId === (historyFixture.sessionId ?? "sess-alpha")) {
           const {items, boundary} = historyFixture;
           const scope = p.subagentSessionId ?? null;
           const delegation = ch.getHistoryPages(p.sessionId).flat().filter(i => i.itemKey === "alpha-sub-del-1");
           ch.respondOk(requestId, {
             action: "session_history_page", data: {
-              sessionId: p.sessionId, generation: GEN_ALPHA, subagentSessionId: scope,
+              sessionId: p.sessionId, generation: items[0]?.stamp.generation ?? GEN_ALPHA, subagentSessionId: scope,
               items: [...(scope ? [] : delegation), ...items.filter(i => i.subagentSessionId === scope)],
               persistedWatermarkSeq: boundary, boundarySeq: boundary,
               firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false,
@@ -5560,8 +5570,19 @@ export function createMockWorkbenchTransport(
       historyFixture = fixture;
       eventSeqCounter = fixture.boundary;
     },
+    resetFixtureGeneration() {
+      const fixture = historyFixture;
+      if (!fixture?.sessionId) throw Error("missing fixture");
+      const generation = "gen-edit-reset" as TimelineGenerationToken;
+      historyFixture = {...fixture, items:fixture.items.map(i => ({
+        ...i, stamp:{...i.stamp,generation},
+      }))};
+      sessions = sessions.map(s => s.sessionId === fixture.sessionId ? {...s,generation} : s);
+      localChannelContext.emitReset(fixture.sessionId,generation);
+      broadcastSessionsSummary();
+    },
     emitHistoryDelta(delta, mode, anchor) {
-      emitStreamDelta("sess-alpha", delta, mode, anchor);
+      emitStreamDelta(historyFixture?.sessionId ?? "sess-alpha", delta, mode, anchor);
       return eventSeqCounter;
     },
     getSessionsSummary: () => structuredClone(sessions),
