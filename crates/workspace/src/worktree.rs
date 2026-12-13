@@ -194,9 +194,14 @@ impl std::error::Error for WorktreeOpError {
     }
 }
 
+#[cfg(all(test, windows))]
+type BeforeOwner = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// 无 Shell `git` 命令执行配置。
 #[derive(Clone)]
 pub struct GitWorktreeExecOptions {
+    #[cfg(all(test, windows))]
+    before_owner: Option<BeforeOwner>,
     pub operation: std::sync::Arc<crate::GitOperation>,
     /// 来自登录环境或测试隔离的环境变量覆写（如 `PATH`）。
     pub base_env: BTreeMap<String, String>,
@@ -207,6 +212,8 @@ pub struct GitWorktreeExecOptions {
 impl Default for GitWorktreeExecOptions {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, windows))]
+            before_owner: None,
             operation: crate::GitHost::standalone(ManagedProcessRegistry::new()),
             base_env: BTreeMap::new(),
             timeout: DEFAULT_GIT_COMMAND_TIMEOUT,
@@ -780,14 +787,19 @@ pub fn create_git_worktree(
     }
     let canonical_wt =
         canonicalize_workspace_path(&checked_target).map_err(|_| uncertain("target.open"))?;
-    if !root_id.matches(managed_root)
-        || !parent_id.matches(parent)
-        || canonical_wt != checked_target
-    {
-        return Err(uncertain("target.identity"));
-    }
-    if owner(&canonical_root, &canonical_wt).map_err(|_| uncertain("owner.read"))? != main_repo_root
-    {
+    #[cfg(windows)]
+    let original = auriga_platform::fs::DirectoryIdentity::open(&canonical_wt)
+        .map_err(|_| uncertain("target.open"))?;
+    let same = || {
+        #[cfg(windows)]
+        if !original.matches(&canonical_wt) {
+            return false;
+        }
+        root_id.matches(managed_root) && parent_id.matches(parent) && canonical_wt == checked_target
+    };
+    let repo =
+        confirm_created_owner(&canonical_root, &canonical_wt, opts, same).map_err(uncertain)?;
+    if repo != main_repo_root {
         return Err(uncertain("owner.mismatch"));
     }
     if !registered(&main_repo_root, &canonical_wt, opts).map_err(|err| {
@@ -801,6 +813,9 @@ pub fn create_git_worktree(
         })
     })? {
         return Err(uncertain("list.absent"));
+    }
+    if !same() {
+        return Err(uncertain("target.identity"));
     }
     Ok(CreatedGitWorktree {
         canonical_worktree_path: canonical_wt,
@@ -881,11 +896,46 @@ fn registered(
     let rows = list_git_worktrees_for_root(repo, opts)?;
     Ok(rows.iter().any(|row| row.path == wt))
 }
+
+// 只重读本地归属证明。add 和登记查询均在循环外，移除路径不使用此预算。
+fn confirm_created_owner(
+    root: &Path,
+    wt: &Path,
+    opts: &GitWorktreeExecOptions,
+    same: impl Fn() -> bool,
+) -> Result<PathBuf, &'static str> {
+    let mut delays = [20, 40, 80, 120].into_iter();
+    loop {
+        #[cfg(all(test, windows))]
+        if let Some(hook) = &opts.before_owner {
+            hook(wt);
+        }
+        if opts.operation.stopped() {
+            return Err("owner.cancelled");
+        }
+        if !same() {
+            return Err("target.identity");
+        }
+        match read_owner(root, wt) {
+            Ok(repo) => return Ok(repo),
+            Err(err) if auriga_platform::fs::is_windows_sharing_violation(&err) => {
+                let delay = delays.next().ok_or("owner.sharing")?;
+                thread::sleep(Duration::from_millis(delay));
+            }
+            Err(_) => return Err("owner.read"),
+        }
+    }
+}
+
 fn owner(root: &Path, wt: &Path) -> Result<PathBuf, WorktreeOpError> {
-    let repo = parse_worktree_gitdir_commondir(wt).ok_or_else(unproven)?;
+    read_owner(root, wt).map_err(|_| unproven())
+}
+
+fn read_owner(root: &Path, wt: &Path) -> io::Result<PathBuf> {
+    let repo = parse_worktree_gitdir_commondir(wt)?;
     let hash = format!("{:016x}", fnv1a_64(repo.to_string_lossy().as_bytes()));
     if wt == repo || wt.parent() != Some(root.join(hash).as_path()) {
-        return Err(unproven());
+        return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(repo)
 }
@@ -1084,38 +1134,44 @@ where
     }
 }
 
-fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> Option<PathBuf> {
+fn canonical_pointer_path(path: &Path) -> io::Result<PathBuf> {
+    canonicalize_workspace_path(path).map_err(|err| match err {
+        auriga_platform::PlatformError::Io { source, .. } => source,
+        _ => io::ErrorKind::InvalidData.into(),
+    })
+}
+
+fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> io::Result<PathBuf> {
     let dot_git = canon_wt.join(".git");
-    let meta = fs::symlink_metadata(&dot_git).ok()?;
-    if !meta.file_type().is_file() {
-        return None;
-    }
     let content = read_small_utf8(&dot_git, 16 * 1024)?;
 
-    let gitdir_raw = content.trim_end().strip_prefix("gitdir: ")?;
+    let gitdir_raw = content
+        .trim_end()
+        .strip_prefix("gitdir: ")
+        .ok_or(io::ErrorKind::InvalidData)?;
     let canon_gitdir = resolve_git_pointer(canon_wt, gitdir_raw)?;
     let back = read_small_utf8(&canon_gitdir.join("gitdir"), 16 * 1024)?;
     if resolve_git_pointer(&canon_gitdir, back.trim_end())? != dot_git {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let common = read_small_utf8(&canon_gitdir.join("commondir"), 4096)?;
     let canon_common = resolve_git_pointer(&canon_gitdir, common.trim_end())?;
     if canon_gitdir.parent() != Some(canon_common.join("worktrees").as_path()) {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     if canon_common.file_name().is_some_and(|n| n == ".git") {
-        let parent = canon_common.parent()?;
-        canonicalize_workspace_path(parent).ok()
+        let parent = canon_common.parent().ok_or(io::ErrorKind::InvalidData)?;
+        canonical_pointer_path(parent)
     } else {
-        None
+        Err(io::ErrorKind::InvalidData.into())
     }
 }
 
 // Git 相对指针从所在目录起算。逐段检查，避免先折叠 .. 掩盖链接替换。
-fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
+fn resolve_git_pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
     let path = resolve_relative_to(base, Path::new(raw));
     if raw.is_empty() || !path.is_absolute() {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut normalized = PathBuf::new();
     let mut components = path.components().peekable();
@@ -1123,37 +1179,37 @@ fn resolve_git_pointer(base: &Path, raw: &str) -> Option<PathBuf> {
         match component {
             Component::ParentDir => {
                 if !normalized.pop() {
-                    return None;
+                    return Err(io::ErrorKind::InvalidData.into());
                 }
             }
             Component::Normal(name) => {
                 normalized.push(name);
-                let meta = fs::symlink_metadata(&normalized).ok()?;
+                let meta = fs::symlink_metadata(&normalized)?;
                 if meta.is_symlink() || (components.peek().is_some() && !meta.is_dir()) {
-                    return None;
+                    return Err(io::ErrorKind::InvalidData.into());
                 }
             }
             part => normalized.push(part),
         }
     }
-    let physical = canonicalize_workspace_path(&path).ok()?;
-    (physical == normalized).then_some(physical)
+    let physical = canonical_pointer_path(&path)?;
+    (physical == normalized)
+        .then_some(physical)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-fn read_small_utf8(path: &Path, max_bytes: usize) -> Option<String> {
-    if !fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
+fn read_small_utf8(path: &Path, max_bytes: usize) -> io::Result<String> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     let mut buf = Vec::new();
-    File::open(path)
-        .ok()?
+    File::open(path)?
         .take(max_bytes as u64 + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
+        .read_to_end(&mut buf)?;
     if buf.len() > max_bytes {
-        return None;
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    String::from_utf8(buf).ok()
+    String::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn resolve_relative_to(base: &Path, target: &Path) -> PathBuf {

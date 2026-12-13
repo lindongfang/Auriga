@@ -90,7 +90,7 @@ impl GitOperation {
         let _guard = self.host.active.lock();
         self.cancelled.store(true, Ordering::Release);
     }
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.host.closed.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire)
     }
     pub(crate) fn run(

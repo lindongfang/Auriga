@@ -171,6 +171,22 @@ pub fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// 仅 Windows 的共享模式冲突，不包含拒绝访问、字节锁或其他删除错误。
+#[must_use]
+pub fn is_windows_sharing_violation(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(32)
+}
+
+#[test]
+fn sharing_violation_is_not_the_remove_retry_policy() {
+    for code in [2, 5, 32, 33, 145, 170, 1224] {
+        assert_eq!(
+            is_windows_sharing_violation(&io::Error::from_raw_os_error(code)),
+            cfg!(windows) && code == 32
+        );
+    }
+}
+
 /// 判断删除时的系统错误是否允许在调用方预算内重试。
 #[must_use]
 pub fn is_transient_remove_io_error(err: &io::Error) -> bool {

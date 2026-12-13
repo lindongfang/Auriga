@@ -511,11 +511,102 @@ fn assert_pointer_alias_rejected(temp: &Path, target: &Path, dir: &Path) {
             destination
         );
         fs::write(&pointer, format!("{prefix}{}", via_alias.display())).unwrap();
-        assert!(parse_worktree_gitdir_commondir(target).is_none());
+        assert!(parse_worktree_gitdir_commondir(target).is_err());
         fs::write(pointer, original).unwrap();
     }
     #[cfg(unix)]
     fs::remove_file(alias).unwrap();
     #[cfg(windows)]
     fs::remove_dir(alias).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn wgit_creation_sharing_conflict_only_rechecks_readonly_proof() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::{Arc, Mutex};
+
+    let temp = test_root("sharing");
+    let [a, b] = fixture(&temp);
+    for (case, expected_attempts) in [
+        ("release", 3),
+        ("release-forward", 3),
+        ("release-common", 3),
+        ("persistent", 5),
+        ("invalid", 1),
+        ("changed", 2),
+        ("replaced", 2),
+        ("cancel", 2),
+    ] {
+        let repo = temp.join(case);
+        init_real_repo(&repo);
+        let root = temp.join("worktrees");
+        let target = compute_managed_worktree_path(&root, &repo, "replace")
+            .unwrap()
+            .0;
+        let mut opts = options(&repo, &root, [&a, &b], case);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let attempts = calls.clone();
+        let operation = opts.operation.clone();
+        let locked = Mutex::new(None);
+        let release = case.starts_with("release");
+        opts.before_owner = Some(Arc::new(move |wt| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
+            let dot_git = wt.join(".git");
+            let mut guard = locked.lock().unwrap();
+            if attempt == 1 {
+                if case == "invalid" {
+                    fs::write(dot_git, "invalid").unwrap();
+                    return;
+                }
+                let dir = resolve_relative_to(wt, &admin(wt));
+                let pointer = match case {
+                    "release-forward" => dot_git,
+                    "release-common" => dir.join("commondir"),
+                    _ => dir.join("gitdir"),
+                };
+                let file = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&pointer)
+                    .unwrap();
+                assert_eq!(File::open(&pointer).unwrap_err().raw_os_error(), Some(32));
+                *guard = Some(file);
+            } else if case != "persistent" && (!release || attempt == 3) {
+                *guard = None;
+                match case {
+                    "changed" => fs::write(dot_git, "invalid").unwrap(),
+                    "replaced" => {
+                        let moved = wt.with_extension("moved");
+                        fs::rename(wt, &moved).unwrap();
+                        fs::create_dir(wt).unwrap();
+                        fs::copy(moved.join(".git"), dot_git).unwrap();
+                        fs::write(wt.join("sentinel"), b"safe").unwrap();
+                    }
+                    "cancel" => operation.cancel(),
+                    _ => {}
+                }
+            }
+        }));
+        let result = create_git_worktree(&repo, &root, "replace", None, &opts);
+        opts.before_owner = None;
+        assert_eq!(calls.load(Ordering::Relaxed), expected_attempts, "{case}");
+        if release {
+            assert_eq!(result.unwrap().canonical_worktree_path, target);
+        } else {
+            assert!(
+                matches!(result, Err(WorktreeOpError::CreationUnconfirmed)),
+                "{case}"
+            );
+        }
+        assert_eq!(fs::read(target.join("sentinel")).unwrap(), b"safe");
+        let record = a.join("received");
+        let log = fs::read_to_string(&record).unwrap();
+        let count = |command: &str| log.lines().filter(|line| *line == command).count();
+        assert_eq!(count("add"), 1);
+        assert_eq!(count("list"), 1 + usize::from(release));
+        assert_eq!(count("remove") + count("prune"), 0);
+        fs::remove_file(record).unwrap();
+    }
+    fs::remove_dir_all(temp).unwrap();
 }
