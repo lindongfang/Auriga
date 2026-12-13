@@ -57,6 +57,10 @@ fn main() {
     let extra = usize::from(mode.ends_with("over"));
     match (name, mode.as_str()) {
         ("probe", "probe-error") | ("status", "nonzero") | ("diff", "diff-error") => exit(1),
+        ("probe", "default" | "timeout") => {
+            println!("{}\n", repo.display());
+            return;
+        }
         ("status", "default") | ("list", "default") => {
             fs::write(bin.join(name), std::process::id().to_string()).unwrap();
             std::thread::sleep(Duration::from_secs(50));

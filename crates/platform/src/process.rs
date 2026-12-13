@@ -2241,7 +2241,15 @@ mod tests {
             let pid = child.group.pid;
             // 只写文件替代一个读端，触发真实 OS 读错误。
             let path = std::env::temp_dir().join(format!("wgit-read-{}-{pid}", std::process::id()));
-            let unreadable = std::fs::File::create_new(&path).unwrap();
+            let mut unreadable = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            assert!(
+                unreadable.read(&mut [0_u8]).is_err(),
+                "故障夹具必须拒绝读取，不能返回 EOF"
+            );
             if stderr {
                 child.stderr = Some(unreadable);
             } else {

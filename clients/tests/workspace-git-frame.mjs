@@ -1,4 +1,6 @@
 // 由 workspace_fs_sandbox 的真实 Owner 连接提供长度前缀帧。只替换握手和底层传输。
+import process from "node:process";
+import { Buffer } from "node:buffer";
 import { strict as assert } from "node:assert";
 import { FrameSessionTransport } from "../packages/contract-client/dist/index.js";
 
@@ -31,7 +33,7 @@ const current = await request();
 assert.equal(current.changesAvailable, process.argv[3] === "true");
 assert.equal(current.truncated, process.argv[4] === "true");
 assert.equal(current.files.length, wire.outcome.response.data.files.length);
-reply = structuredClone(wire);
+reply = JSON.parse(bytes.subarray(4).toString("utf8"));
 delete reply.outcome.response.data.changesAvailable;
 assert.equal((await request()).changesAvailable, undefined);
 transport.dispose();

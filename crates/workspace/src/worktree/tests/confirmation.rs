@@ -1,5 +1,5 @@
 use super::*;
-use crate::files::{BoundedFileData, WorkspaceFiles};
+use crate::files::{BoundedFileData, ChangeKind, WorkspaceFiles};
 
 fn test_root(prefix: &str) -> PathBuf {
     canonicalize_workspace_path(&make_temp_dir(prefix)).unwrap()
@@ -199,6 +199,7 @@ fn wgit_file_limits_and_failures_in_both_views() {
             if valid {
                 let entry = &list.changed[0];
                 assert_eq!(entry.path, "README.md");
+                assert_eq!(entry.change_kind, Some(ChangeKind::Modified));
                 if mode == "diff-limit" {
                     assert_eq!((entry.additions, entry.deletions), (Some(7), Some(2)));
                 }
@@ -373,14 +374,24 @@ fn wgit_real_status_in_both_views() {
         assert!(
             unborn.changes_available
                 && unborn.changed.len() == 1
+                && unborn.changed[0].change_kind == Some(ChangeKind::Added)
                 && unborn.changed[0].additions.is_none()
+                && unborn.changed[0].deletions.is_none()
         );
         let list = files
             .list_files(&nested.to_string_lossy(), Some("src"), changed_only, 4)
             .unwrap();
         assert!(list.changes_available && !list.truncated);
         assert_eq!(list.changed.len(), 4);
-        assert!(list.changed.iter().all(|f| f.path.starts_with("src/")));
+        for (path, kind) in [
+            ("src/added", ChangeKind::Added),
+            ("src/modified", ChangeKind::Modified),
+            ("src/deleted", ChangeKind::Deleted),
+            ("src/binary", ChangeKind::Modified),
+        ] {
+            let entry = list.changed.iter().find(|f| f.path == path).unwrap();
+            assert_eq!(entry.change_kind, Some(kind));
+        }
         let binary = list
             .changed
             .iter()
@@ -425,6 +436,6 @@ fn wgit_default_deadlines() {
         assert_os_pid_dead(pid, "Git deadline left a live process");
         assert!(!registry.is_pid_managed(pid));
     }
-    eprintln!("WGIT-002 status={elapsed:?} list={tree_elapsed:?}");
+    eprintln!("WGIT-002 files_with_probe={elapsed:?} list={tree_elapsed:?}");
     fs::remove_dir_all(temp).unwrap();
 }
