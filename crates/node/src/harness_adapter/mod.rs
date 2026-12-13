@@ -243,6 +243,10 @@ impl HostHarnessAdapter {
     ///
     /// # Errors
     /// 内置驱动目录不合法时拒绝装配。
+    #[cfg_attr(
+        not(feature = "test-support"),
+        allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+    )]
     pub fn with_env_and_timeout(
         registry: Arc<ManagedProcessRegistry>,
         commands: HarnessRegistryConfig,
@@ -302,6 +306,10 @@ impl HostHarnessAdapter {
     /// 绑定宿主 `data_dir` 加载 `harness-config.json`（保留老用户存量配置；全新冷启动保持待发现状态）。
     /// # Errors
     /// 已有配置不可读或损坏时拒绝装配。
+    #[cfg_attr(
+        not(feature = "test-support"),
+        allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+    )]
     pub fn with_data_dir(
         self,
         data_dir: &Path,
@@ -988,6 +996,10 @@ impl HostHarnessAdapter {
     ///
     /// # Errors
     /// Returns an error if driver resolution or registry access fails.
+    #[cfg_attr(
+        not(feature = "test-support"),
+        allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+    )]
     pub fn inspect_driver_track(
         &self,
         harness_id: &str,

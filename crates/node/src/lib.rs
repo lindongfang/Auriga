@@ -1,19 +1,20 @@
 //! 无头节点的嵌入入口。调用方通过协议通道访问业务能力。
 mod internal;
+#[cfg(feature = "test-support")]
+mod management;
+#[cfg(feature = "test-support")]
+use internal::runtime;
 use internal::{
-    CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, HostStartError,
-    LocalAdminRpcError, backup, blob_adapter, blob_ingress, blob_read, control_store, device_cli,
-    execute_local_admin_rpc, execute_local_admin_rpc_detailed, format_cli_version, harness_adapter,
-    harness_guardrails, keyvault_adapter, logging, login_env, probe_harness, remote_cli,
-    remote_gateway_adapter, runtime, snapshot_adapter, storage_ops, workspace_fs, worktree_adapter,
+    DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, HostStartError, backup, blob_adapter,
+    blob_ingress, blob_read, control_store, harness_adapter, harness_guardrails, keyvault_adapter,
+    logging, login_env, remote_gateway_adapter, snapshot_adapter, storage_ops, workspace_fs,
+    worktree_adapter,
 };
-mod cli;
-#[doc(hidden)]
-pub use cli::run_cli;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
     pub use crate::internal::*;
+    pub use crate::management::*;
     pub use auriga_control_plane::domain::trust::{
         ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
     };
@@ -79,37 +80,60 @@ impl std::error::Error for NodeError {}
 /// ```compile_fail
 /// fn access(node:&auriga_node::Node){let _=node.trust_gate();}
 /// ```
-pub struct Node(HeadlessHost);
+/// ```compile_fail
+/// use auriga_node::run_cli;
+/// ```
+pub struct Node {
+    host: std::sync::Arc<HeadlessHost>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    owner: tokio::task::JoinHandle<()>,
+}
 impl Node {
     /// 在调用方 `Tokio` 运行时中启动节点，不安装进程信号或全局日志。
     /// # Errors
     /// 目录被占、配置无效或服务不可用时启动失败。
     pub fn start(config: NodeConfig) -> Result<Self, NodeError> {
-        HeadlessHost::start(config.0)
-            .map(Self)
-            .map_err(NodeError::from)
+        let host = std::sync::Arc::new(HeadlessHost::start(config.0)?);
+        let worker = host.clone();
+        let (stop, request) = tokio::sync::oneshot::channel();
+        // 调用方等待的 future 可以取消，节点的五步停机仍由同一任务负责。
+        let owner = tokio::spawn(async move {
+            worker
+                .run_until_shutdown(async {
+                    let _ = request.await;
+                })
+                .await;
+        });
+        Ok(Self { host, stop, owner })
     }
     #[must_use]
     pub fn node_id(&self) -> &str {
-        self.0.node_id()
+        self.host.node_id()
     }
     #[must_use]
     pub fn identity_fingerprint(&self) -> &str {
-        self.0.identity_fingerprint()
+        self.host.identity_fingerprint()
     }
     #[must_use]
-    pub const fn endpoint(&self) -> &LocalOwnerEndpoint {
-        self.0.endpoint()
+    pub fn endpoint(&self) -> &LocalOwnerEndpoint {
+        self.host.endpoint()
     }
     /// 返回尚未握手的进程内通道。每条通道均须独立完成 Hello。
     #[must_use]
     pub fn open_in_process_channel(
         &self,
     ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
-        self.0.open_in_process_channel()
+        self.host.open_in_process_channel()
     }
     /// 停止接入，排空会话和驱动后释放目录锁。
+    /// 收到 `auri stop` 也会启动同一清理流程。取消等待不会取消清理，
+    /// 调用方应保持 Tokio 运行时存活直到清理完成。
     pub async fn shutdown(self) {
-        self.0.shutdown().await;
+        let _ = self.stop.send(());
+        if let Err(err) = self.owner.await
+            && err.is_panic()
+        {
+            std::panic::resume_unwind(err.into_panic());
+        }
     }
 }

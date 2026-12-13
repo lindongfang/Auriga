@@ -306,6 +306,7 @@ pub struct HeadlessHost {
     blob_ingress_thread: Mutex<Option<JoinHandle<()>>>,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
 
@@ -442,6 +443,7 @@ impl HeadlessHost {
             blob_ingress_thread: Mutex::new(listeners.blob_ingress_thread),
             conn_threads: assembled.conn_threads,
             bg_tasks: assembled.bg_tasks,
+            shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
     }
@@ -553,6 +555,11 @@ impl HeadlessHost {
     pub fn open_in_process_channel(
         &self,
     ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
+        if self.shutdown_started.load(Ordering::Acquire) {
+            let (tx, _) = mpsc::channel(1);
+            let (_, rx) = mpsc::channel(1);
+            return (tx, rx);
+        }
         open_in_process_channel(
             Arc::clone(&self.app),
             Arc::clone(&self.registry),
@@ -634,7 +641,7 @@ impl HeadlessHost {
     /// 4. 排空快照 FIFO 队列并退出 `TranscriptStore`（同步清理干净脏标）；
     /// 5. 退出 `SqliteControlStore` 并释放目录独占锁。
     pub async fn shutdown(&self) {
-        if self.shutdown_completed.swap(true, Ordering::AcqRel) {
+        if self.shutdown_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
@@ -711,6 +718,7 @@ impl HeadlessHost {
         if let Ok(mut guard) = self.dir_lock.lock() {
             guard.take();
         }
+        self.shutdown_completed.store(true, Ordering::Release);
         info!("Auriga 无头守护宿主已完成五步确定性停机");
     }
 }
@@ -1860,6 +1868,10 @@ fn write_contract_frame<T: serde::Serialize>(
 ///
 /// 本机 `LocalAdminCli` RPC 细粒度错误分类（区分连接端点不可达与在线宿主业务拒绝）。
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub enum LocalAdminRpcError {
     /// 目标本机通道无在线宿主在监听（可判定当前离线）。
     Connect(String),
@@ -1880,6 +1892,10 @@ impl fmt::Display for LocalAdminRpcError {
 /// # Errors
 ///
 /// 区分端点不可达（`Connect`）与已建立通道后的拒绝/报错（`Command`）。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn execute_local_admin_rpc_detailed(
     endpoint: &LocalOwnerEndpoint,
     command: auriga_protocol::CommandPayload,
@@ -1959,6 +1975,10 @@ pub fn execute_local_admin_rpc_detailed(
 /// # Errors
 ///
 /// 连接端点失败、握手拒绝、编解码失败或命令被对端拒绝时返回可读错误说明。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn execute_local_admin_rpc(
     endpoint: &LocalOwnerEndpoint,
     command: auriga_protocol::CommandPayload,

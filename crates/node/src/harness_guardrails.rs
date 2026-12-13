@@ -218,6 +218,10 @@ pub fn validate_configured_program_path_in_env(
 /// # Errors
 ///
 /// 路径包含控制字符或属于不可解析的 Windows `.cmd`/`.bat`/`.ps1` 时返回 [`ContractErrorCategory::InvalidRequest`]。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn validate_configured_program_path(raw: &str) -> Result<PathBuf, ContractErrorCategory> {
     let empty_env = LoginEnvSnapshot::from_filtered_map(BTreeMap::new());
     validate_configured_program_path_in_env(raw, &empty_env)
@@ -225,6 +229,10 @@ pub fn validate_configured_program_path(raw: &str) -> Result<PathBuf, ContractEr
 
 /// 在给定登录环境快照下过滤自动探测命中的路径（Windows 仅放行原生二进制或通过静态解析的 npm `.cmd` shim）。
 #[must_use]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn filter_detected_binary_path_in_env(
     candidate: Option<PathBuf>,
     login_env: &LoginEnvSnapshot,

@@ -40,6 +40,10 @@ pub const MAX_BACKUP_MANIFEST_BYTES: usize = 64 * 1024;
 pub const NODE_ANCHOR_FILE: &str = "node_key.anchor";
 
 /// 交互恢复终端必须输入的精确确认口令。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub const RESTORE_CONFIRM_PHRASE: &str = "RESTORE";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -80,6 +84,10 @@ pub struct NodeAnchorInfo {
 
 /// 备份校验通过后提取的只读摘要。
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub struct VerifiedBackup {
     /// 封包 Manifest。
     pub manifest: BackupManifest,
@@ -89,6 +97,10 @@ pub struct VerifiedBackup {
 
 /// 恢复身份处置模式。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub enum RestoreIdentityMode {
     /// 本机 `node_key.anchor` 匹配：保留原 `node_id` 与全部已配对设备。
     SameMachinePreserved,
@@ -98,6 +110,10 @@ pub enum RestoreIdentityMode {
 
 /// 恢复完成后返回的权威结果摘要。
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub struct RestoreOutcome {
     /// 身份处置模式。
     pub mode: RestoreIdentityMode,
@@ -505,6 +521,10 @@ pub fn create_online_backup(
 /// # Errors
 ///
 /// 数据目录缺少有效 `control.db`、目录被运行期宿主占用或导出失败时返回脱敏错误。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn create_offline_backup(
     data_dir: &Path,
     output_path: &Path,
@@ -679,6 +699,10 @@ fn read_and_unpack_to_staging(
 /// # Errors
 ///
 /// 校验不通过或文件读取失败时返回脱敏错误文本，不遗留临时目录。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn verify_backup(input_path: &Path) -> Result<VerifiedBackup, String> {
     let work = TempWorkspaceGuard::create(None, "verify")?;
     let staged = work.path().join("verify.sqlite");
@@ -710,6 +734,10 @@ pub fn restore_backup(
 /// # Errors
 ///
 /// 非交互终端、输入确认词不匹配 `"RESTORE"`、宿主占用锁、密钥保管策略拒绝或恢复校验失败时返回脱敏错误。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn restore_backup_with_policy(
     data_dir: &Path,
     input_path: &Path,
@@ -938,6 +966,10 @@ fn apply_restore_identity(
 /// # Errors
 ///
 /// 当非交互终端调用、输入封包不存在、目录被运行中宿主锁定、密钥保管策略拒绝、确认口令不匹配或封包校验/迁移失败时返回脱敏错误，且原库与原密钥保持零改写。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn restore_backup_with_policy_and_terminal(
     data_dir: &Path,
     input_path: &Path,

@@ -638,6 +638,10 @@ impl StorageMaintenancePort for HostStorageMaintenanceAdapter {
 ///
 /// 当内置驱动目录装配失败或 `transcript.db` 版本过高、结构损坏时返回脱敏错误说明。
 /// 若数据库文件尚不存在，则安全返回全零快照统计并附带卷余量与软水位提示。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn collect_storage_stats_readonly(
     paths: &HostPaths,
     policy: &StorageOpsConfig,
@@ -663,6 +667,10 @@ pub fn collect_storage_stats_readonly(
 ///
 /// - 当 `host.lock` 已被其他宿主进程持有时立即报错拒执行；
 /// - 当打开或维护 `control.db` / `transcript.db` 失败时返回脱敏错误说明。
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "与 auri 二进制共用，仅管理命令入口调用")
+)]
 pub fn compact_offline_locked(
     paths: &HostPaths,
     params: StorageCompactColdParams,

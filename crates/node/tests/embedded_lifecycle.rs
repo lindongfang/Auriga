@@ -1,0 +1,80 @@
+//! 嵌入节点与命令行必须走同一个有序停机流程。
+mod support;
+use auriga_node::{Node, NodeConfig};
+use auriga_protocol::{ClientFrame, ClientKind, HelloFrame, ServerFrame};
+use std::time::Duration;
+use support::TempTestDir;
+
+fn start(root: &TempTestDir) -> Node {
+    Node::start(NodeConfig::new(root.sub("data"), root.sub("logs")).expect("config"))
+        .expect("start")
+}
+
+#[tokio::test]
+async fn desk_017_cancel_wait_keeps_shutdown_owner() {
+    let root = TempTestDir::new("cancel-shutdown");
+    let node = start(&root);
+    let (tx, mut rx) = node.open_in_process_channel();
+    tx.send(ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    })
+    .await
+    .expect("hello");
+    assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+    {
+        let mut wait = std::pin::pin!(node.shutdown());
+        std::future::poll_fn(|cx| {
+            assert!(wait.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = rx.recv().await {
+            assert!(matches!(frame, ServerFrame::Goodbye { .. }));
+        }
+        tx.closed().await;
+    })
+    .await
+    .expect("old channel closed");
+    let restarted = restart(&root).await;
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_017_admin_stop_releases_embedded_directory() {
+    let root = TempTestDir::new("admin-shutdown");
+    let node = start(&root);
+    let data = root.sub("data");
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_auri"))
+            .args(["stop", "--data-dir"])
+            .arg(data)
+            .output()
+    })
+    .await
+    .expect("join")
+    .expect("stop");
+    assert!(result.status.success());
+    let restarted = restart(&root).await;
+    assert_eq!(node.node_id(), restarted.node_id());
+    assert!(node.open_in_process_channel().0.is_closed());
+    node.shutdown().await;
+    restarted.shutdown().await;
+}
+
+async fn restart(root: &TempTestDir) -> Node {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(n) =
+                Node::start(NodeConfig::new(root.sub("data"), root.sub("logs")).expect("config"))
+            {
+                break n;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("drained and unlocked")
+}

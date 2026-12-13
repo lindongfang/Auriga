@@ -9,8 +9,7 @@ pub mod blob_ingress;
 
 #[path = "control_store.rs"]
 pub mod control_store;
-#[path = "device_cli.rs"]
-pub mod device_cli;
+
 #[path = "harness_adapter/mod.rs"]
 pub mod harness_adapter;
 #[path = "harness_guardrails.rs"]
@@ -20,10 +19,7 @@ pub mod keyvault_adapter;
 
 #[path = "login_env.rs"]
 pub mod login_env;
-#[path = "probe_harness.rs"]
-pub mod probe_harness;
-#[path = "remote_cli.rs"]
-pub mod remote_cli;
+
 #[path = "remote_gateway_adapter.rs"]
 pub mod remote_gateway_adapter;
 #[path = "runtime.rs"]
@@ -47,10 +43,7 @@ pub use harness_adapter::SharedDaemonIdleSleepOverride;
 pub use remote_gateway_adapter::{
     HostRemoteBackend, HostRemoteGatewayController, PlatformTlsIdentitySigner,
 };
-pub use runtime::{
-    HeadlessHost, HeadlessHostConfig, HostStartError, LocalAdminRpcError, execute_local_admin_rpc,
-    execute_local_admin_rpc_detailed,
-};
+pub use runtime::{HeadlessHost, HeadlessHostConfig, HostStartError};
 #[cfg(feature = "test-support")]
 pub use snapshot_adapter::{
     HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter, HostSnapshotWriteAdapter,
@@ -64,16 +57,13 @@ pub use worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapt
 
 #[cfg(feature = "test-support")]
 use auriga_protocol::AccessScope;
-use auriga_protocol::product_version;
+
 #[cfg(feature = "test-support")]
 pub use auriga_remote_gateway::RemoteBackend;
 #[cfg(feature = "test-support")]
 pub use auriga_remote_gateway::{
     AdmittedRemotePeer, RemoteGateway, RemoteGatewayMode, RemotePeerRole, TlsProvisioningMode,
 };
-
-/// CLI 命令名称常量。
-pub const CLI_NAME: &str = "auri";
 
 /// 默认节点配置文件名。
 pub const DEFAULT_CONFIG_FILE: &str = "auriga.toml";
@@ -122,14 +112,9 @@ impl DesktopConnectionBacking {
     }
 }
 
-/// 返回 `auri --version` 标准输出行。
-#[must_use]
-pub fn format_cli_version() -> String {
-    format!("{CLI_NAME} {}", product_version())
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::management::{CLI_NAME, format_cli_version};
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
