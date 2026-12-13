@@ -514,6 +514,28 @@ impl RemoteNodePool {
         initial_config: &DesktopClientConfig,
         options: &RemotePoolOptions,
     ) -> Arc<Self> {
+        let pool = Self::for_window(
+            data_dir,
+            key_policy,
+            local_slot,
+            emitter,
+            initial_config,
+            options,
+        );
+        pool.initialize_device_identity();
+        pool
+    }
+
+    /// 与窗口创建并行时，调用方应在显示窗口前完成设备身份初始化。
+    #[must_use]
+    pub fn for_window(
+        data_dir: impl Into<std::path::PathBuf>,
+        key_policy: DesktopDeviceKeyPolicy,
+        local_slot: Option<Arc<DesktopClientSlot>>,
+        emitter: Arc<dyn RemoteEventEmitter>,
+        initial_config: &DesktopClientConfig,
+        options: &RemotePoolOptions,
+    ) -> Arc<Self> {
         let data_dir = data_dir.into();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -521,18 +543,6 @@ impl RemoteNodePool {
             .thread_name("auriga-remote-pool")
             .build()
             .ok();
-
-        let mut initial_key = None;
-        let mut initial_key_err = None;
-        let p_policy = key_policy.to_platform_policy();
-        match load_or_init_key(KeyPurpose::DesktopDevice, &p_policy) {
-            Ok(k) => initial_key = Some(Arc::new(k)),
-            Err(err) => {
-                let msg = redact_sensitive_text(&err.to_string());
-                tracing::warn!("初始化桌面设备密钥失败（不阻塞窗口启动）：{msg}");
-                initial_key_err = Some(msg);
-            }
-        }
 
         let mut nodes_map = HashMap::new();
         for saved in &initial_config.remote_nodes {
@@ -552,8 +562,8 @@ impl RemoteNodePool {
             options: options.clone(),
             local_slot,
             emitter: Arc::new(RwLock::new(emitter)),
-            device_key: Mutex::new(initial_key),
-            device_key_error: Mutex::new(initial_key_err),
+            device_key: Mutex::new(None),
+            device_key_error: Mutex::new(None),
             nodes: Arc::new(Mutex::new(nodes_map)),
             pairing_sessions: Mutex::new(HashMap::new()),
             pool_cancel,
@@ -687,6 +697,13 @@ impl RemoteNodePool {
         }
     }
 
+    /// 初始化失败时保留本机工作台，并通过身份快照报告脱敏错误。
+    pub fn initialize_device_identity(&self) {
+        if let Err(msg) = self.ensure_device_key() {
+            tracing::warn!("初始化桌面设备密钥失败（不阻塞窗口启动）：{msg}");
+        }
+    }
+
     /// 返回已缓存或按需初始化的脱敏桌面设备身份。
     pub fn desktop_identity_snapshot(&self) -> (Option<DesktopDeviceIdentity>, Option<String>) {
         if let Ok(g) = self.device_key.lock()
@@ -706,18 +723,19 @@ impl RemoteNodePool {
     ///
     /// 系统密钥保管不可用（如 Linux 无密钥环且未授权降级）时返回脱敏错误。
     pub fn ensure_device_key(&self) -> Result<Arc<PlatformSigningKey>, String> {
-        if let Ok(g) = self.device_key.lock()
-            && let Some(k) = g.as_ref()
-        {
+        // 窗口首帧与启动线程可能同时请求身份，同一连接池只生成一次。
+        let mut cached = self
+            .device_key
+            .lock()
+            .map_err(|_| "桌面设备密钥缓存不可用".to_owned())?;
+        if let Some(k) = cached.as_ref() {
             return Ok(Arc::clone(k));
         }
         let policy = self.key_policy.to_platform_policy();
         match load_or_init_key(KeyPurpose::DesktopDevice, &policy) {
             Ok(key) => {
                 let arc_key = Arc::new(key);
-                if let Ok(mut g) = self.device_key.lock() {
-                    *g = Some(Arc::clone(&arc_key));
-                }
+                *cached = Some(Arc::clone(&arc_key));
                 if let Ok(mut err_g) = self.device_key_error.lock() {
                     *err_g = None;
                 }

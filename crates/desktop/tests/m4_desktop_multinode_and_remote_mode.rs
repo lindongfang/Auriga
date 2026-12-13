@@ -1780,3 +1780,33 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     pool2.shutdown();
     srv2.abort();
 }
+
+#[test]
+fn desk_021_window_and_bootstrap_share_one_device_key() {
+    let tmp = TempTestDir::new("desk021-device");
+    let (paths, _) = build_test_paths(&tmp, "device");
+    paths.prepare_storage_dirs().expect("storage");
+    let mut policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, true);
+    policy.prefer_hardware = false;
+    policy.isolated_namespace = Some("desk021-device".to_owned());
+    let pool = RemoteNodePool::for_window(
+        &paths.data_dir,
+        policy,
+        None,
+        Arc::new(NoopRemoteEventEmitter),
+        &DesktopClientConfig::default(),
+        &RemotePoolOptions::default(),
+    );
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let read_key = || {
+            barrier.wait();
+            pool.ensure_device_key().expect("desktop key")
+        };
+        let startup = scope.spawn(read_key);
+        let bootstrap = read_key();
+        let initialized = startup.join().expect("startup");
+        assert!(Arc::ptr_eq(&initialized, &bootstrap));
+    });
+    pool.shutdown();
+}

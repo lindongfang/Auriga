@@ -744,6 +744,25 @@ async fn handle_subscribe_frame(
     }
 }
 
+async fn reject_excess_subscription(
+    app: &ControlPlaneApp,
+    count: usize,
+    tx_frames: &mpsc::Sender<ServerFrame>,
+    subscription_id: &str,
+) -> bool {
+    if count < app.config().max_concurrent_subscriptions_per_conn.max(1) {
+        return false;
+    }
+    reject_subscription(
+        tx_frames,
+        subscription_id.to_owned(),
+        ContractErrorCategory::InvalidRequest,
+        "单连接并发订阅数已达上限",
+    )
+    .await;
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn subscribe_watch(
     app: &Arc<ControlPlaneApp>,
@@ -765,14 +784,7 @@ async fn subscribe_watch(
         .await;
         return;
     }
-    if subscriptions.len() >= app.config().max_concurrent_subscriptions_per_conn.max(1) {
-        reject_subscription(
-            tx_frames,
-            subscription_id,
-            ContractErrorCategory::InvalidRequest,
-            "单连接并发订阅数已达上限",
-        )
-        .await;
+    if reject_excess_subscription(app, subscriptions.len(), tx_frames, &subscription_id).await {
         return;
     }
     if topic == WatchTopic::AttentionDigest {
@@ -1107,14 +1119,7 @@ async fn subscribe_cursor(
         .await;
         return;
     };
-    if subscriptions.len() >= app.config().max_concurrent_subscriptions_per_conn.max(1) {
-        reject_subscription(
-            tx_frames,
-            subscription_id,
-            ContractErrorCategory::InvalidRequest,
-            "单连接并发订阅数已达上限",
-        )
-        .await;
+    if reject_excess_subscription(app, subscriptions.len(), tx_frames, &subscription_id).await {
         return;
     }
     match app

@@ -659,7 +659,7 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     ));
 
     let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
-    let remote_pool = RemoteNodePool::new(
+    let remote_pool = RemoteNodePool::for_window(
         &paths.data_dir,
         key_policy,
         Some(Arc::clone(&local_slot)),
@@ -667,10 +667,6 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         &client_cfg,
         &RemotePoolOptions::default(),
     );
-
-    if !opts.smoke_exit_after_ready {
-        remote_pool.connect_all_saved();
-    }
 
     let close_ctrl = Arc::new(DesktopCloseController::default());
     let Ok(app) = build_desktop_tauri_app(
@@ -820,7 +816,14 @@ fn build_desktop_tauri_app(
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
-            builder.build()?;
+            let window = std::thread::scope(|scope| {
+                scope.spawn(|| pool_for_setup.initialize_device_identity());
+                builder.visible(false).build()
+            })?;
+            if !smoke_exit_after_ready {
+                pool_for_setup.connect_all_saved();
+            }
+            window.show()?;
             Ok(())
         })
         .build(tauri::generate_context!())
