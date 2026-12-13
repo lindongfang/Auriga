@@ -11,7 +11,7 @@
 - **数据结构迁移、日志脱敏与质量基线**：[运行与质量基线](operations.md)
 - **历史架构取舍依据**：[架构决策记录](decisions.md)
 - **第三方依赖准入**：[依赖准入与许可证边界](dependencies.md)
-- **后续规划**：[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
+- **后续规划**：[后端模块迁移](../plans/backend-refactor/overview.md)、[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
 - **领域统一术语**：[领域术语表](glossary.md)
 
 ## 1. 一页摘要与十大核心原则
