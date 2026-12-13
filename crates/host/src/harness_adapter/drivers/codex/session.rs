@@ -11,7 +11,7 @@ use auriga_control_plane::ports::harness::{
     HarnessStreamEvent, OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch,
     TurnPromptOptions,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     CodexReviewTarget, CodexSandboxPolicy, CodexServerNotification, CodexThreadItem,
     CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus, DriverError, DriverErrorHint,
     ReviewStartParams, ThreadRevertParams, ThreadUnsubscribeParams, TurnInterruptParams,
@@ -1580,7 +1580,7 @@ impl Drop for CodexHarnessSessionHandle {
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_driver::CollabAgentToolCallStatus;
+    use auriga_harness_protocol::CollabAgentToolCallStatus;
     use std::future::{pending, ready};
 
     use super::*;
@@ -1719,7 +1719,7 @@ mod tests {
             turn_id: "t-1".to_owned(),
             item: CodexThreadItem::CollabAgentToolCall {
                 id: "collab-spoof".to_owned(),
-                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
                 status: CollabAgentToolCallStatus::InProgress,
                 sender_thread_id: "root-1".to_owned(),
                 receiver_thread_ids: vec!["rogue-child".to_owned()],
@@ -1736,7 +1736,7 @@ mod tests {
             turn_id: "t-1".to_owned(),
             item: CodexThreadItem::CollabAgentToolCall {
                 id: "collab-real".to_owned(),
-                tool: auriga_harness_driver::CollabAgentTool::SpawnAgent,
+                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
                 status: CollabAgentToolCallStatus::InProgress,
                 sender_thread_id: "root-1".to_owned(),
                 receiver_thread_ids: vec!["real-child".to_owned()],

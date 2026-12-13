@@ -12,7 +12,7 @@ use auriga_control_plane::ports::harness::{
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
     StartedHarnessSession,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     CodexAppServerConnection, CodexAppServerLaunchConfig, CodexApprovalDecision,
     CodexMultiplexClient, CodexMultiplexConfig, DriverError, ModelListParams, ThreadArchiveParams,
     ThreadDeleteParams, ThreadForkParams, ThreadListParams, ThreadReadParams, ThreadResumeParams,
@@ -1885,7 +1885,7 @@ mod tests {
             blobs_dir: Some(blobs_dir),
             attachment_guard: None,
             attachment_budget: BlobPromptBudget::for_max_line_bytes(
-                auriga_harness_driver::MAX_CODEX_LINE_BYTES,
+                auriga_harness_protocol::MAX_CODEX_LINE_BYTES,
             ),
             runtime_store: Arc::new(HarnessRuntimeStore::in_memory()),
             shutdown_token: CancellationToken::new(),

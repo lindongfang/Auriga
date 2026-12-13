@@ -39,7 +39,7 @@
 ### ACP-076 待决计数、静默窗口与会话隔离
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-harness-driver --locked --test acp_driver_integration --test codex_app_server_mux`、`cargo test -p auriga-host --locked --lib watchdog` 和 `cargo test -p auriga-host --locked --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_015_ acp_023_ acp_036_ acp_046_ sess_032_ --test-threads=1`。对照并发审批和提问中的单项撤销、剩余裁决、路由注销与宿主停机。
+- 操作步骤：运行 `cargo test -p auriga-harness-protocol --locked --test acp_driver_integration --test codex_app_server_mux`、`cargo test -p auriga-host --locked --lib watchdog` 和 `cargo test -p auriga-host --locked --test standard_acp_interop --test codex_app_server_interop --test elicitation_barrier_e2e -- acp_015_ acp_023_ acp_036_ acp_046_ sess_032_ --test-threads=1`。对照并发审批和提问中的单项撤销、剩余裁决、路由注销与宿主停机。
 - 预期结果：两种驱动各自的待决计数从 2 降至 1 再归零，撤销只影响对应请求。普通等待期间静默计时暂停，最后一项结束后从完整窗口重新计时，到期只发软提示。单路退出后同守护其他会话仍可工作，宿主停机后受管进程回收。
 
 ### ACP-077 双轨原生回复、脱敏与启动和恢复线缆

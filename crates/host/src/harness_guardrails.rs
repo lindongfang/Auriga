@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use auriga_harness_driver::DriverErrorHint;
+use auriga_harness_protocol::DriverErrorHint;
 use auriga_platform::cmd_shim::{ResolvedExecutable, discover_executable_in_env};
 #[cfg(windows)]
 use auriga_platform::cmd_shim::{

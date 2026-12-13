@@ -139,7 +139,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "auriga-harness-driver"
+name = "auriga-harness-protocol"
 version = "0.1.0"
 dependencies = [
  "auriga-platform",
@@ -154,7 +154,7 @@ name = "auriga-host"
 version = "0.1.0"
 dependencies = [
  "auriga-control-plane",
- "auriga-harness-driver",
+ "auriga-harness-protocol",
  "auriga-platform",
  "auriga-protocol",
  "auriga-remote-gateway",

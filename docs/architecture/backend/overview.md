@@ -15,7 +15,7 @@ flowchart BT
   Contract["crates/protocol (auriga-protocol)<br/>零工作区依赖 | 纯协议契约真源"]
   Platform["crates/platform (auriga-platform)<br/>零工作区依赖 | 三平台系统原语与 unsafe 收口"]
 
-  Driver["crates/harness-driver (auriga-harness-driver)<br/>多协议下行驱动引擎（标准 ACP v1/v2 + 原生方言）"]
+  Driver["crates/harness-protocol (auriga-harness-protocol)<br/>多协议下行驱动引擎（标准 ACP v1/v2 + 原生方言）"]
   Transcript["crates/transcript-store (auriga-transcript-store)<br/>transcript.db 展示快照与 Blob 存储"]
   ControlPlane["crates/control-plane (auriga-control-plane)<br/>核心控制面与共享通信中枢"]
   RemoteGW["crates/remote-gateway (auriga-remote-gateway)<br/>免配证书纯协议远程网关"]
@@ -39,7 +39,7 @@ flowchart BT
 **关键依赖铁律**：
 1. **`auriga-remote-gateway` 传递闭包严格仅含 `auriga-protocol`**：从 Cargo 依赖图根源保证公网/局域网暴露面物理无法触碰能力令牌构造器、平台系统原语或 SQLite 数据库句柄。
 2. **`auriga-control-plane` 与 `auriga-transcript-store` 互不依赖**：核心控制面库（`control.db`）与高频流式展示快照库（`transcript.db`）物理分置，恢复水位读取仅通过 `auriga-host` 适配注入的窄端口协作，快照慢查询或写入异常绝不拖垮控制面安全裁决。
-3. **`auriga-harness-driver` 不反向依赖 `auriga-protocol`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `auriga-host` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
+3. **`auriga-harness-protocol` 不反向依赖 `auriga-protocol`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `auriga-host` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
 4. **`auriga-platform` 独占系统调用**：除 `auriga-platform` 外，其余工作区模块禁止直接引入操作系统级 FFI 依赖（如 `windows-sys`）或散落平台条件编译原语。
 
 ## 2. 七大后端 Crate 职责详解
@@ -52,7 +52,7 @@ flowchart BT
 - **核心职责**：封装 Windows、macOS、Linux 三大操作系统的底层原语，包括宿主本地应用数据目录与日志目录解析（含排除系统云同步标记）、工作区物理路径规范化、系统密钥环与安全硬件保管（DPAPI / Keychain / Secret Service 及 Linux 无头显式 `0600` 降级）、短路径本机 Owner 通道（Named Pipe / 短路径 UDS）与对端操作系统用户/进程核验、非阻塞 `try_lock_exclusive` 文件独占锁、Unix 登录 Shell 环境 `PATH` 安全快照采集、受管子进程组无 Shell 拉起与确定性回收（Job Object / 独立进程组 `-pgid`），以及操作系统真随机启动标识生成。
 - **边界红线**：零工作区依赖，不感知 ACP 协议或控制面业务模型；集中收口全仓 `unsafe` 代码块（启用 `unsafe_op_in_unsafe_fn = "deny"`），所有句柄、锁与敏感内存均须具备 RAII 释放或清零守卫（见 [三平台原语与宿主生命周期](platform.md)）。
 
-### 2.3 `auriga-harness-driver`（[crates/harness-driver](../../../crates/harness-driver/Cargo.toml)）
+### 2.3 `auriga-harness-protocol`（[crates/harness-protocol](../../../crates/harness-protocol/Cargo.toml)）
 - **核心职责**：按 L1 + L2 分层组织的多协议下行驱动运行时（见 [ADR-0023](../decisions.md)）：
   1. **L1 传输底座（`src/transport/{spawner,framing,router}`）**：调用 `auriga-platform` 常驻监督线程无 Shell 拉起受管子进程组（清除本机通道线索，注入生效环境快照），提供严格 `\n` 切分且 `4 MiB` 分配前硬上限的 JSONL 分帧器、`WireEnvelopeCodec`（含 `ALLOW_BLANK_LINES` 方言策略开关）、泛化 `RpcCorrelationId::{U64, Str}` 与 `RpcTimeout`、同锁在途反向审批计数 `watch` 以及读线程同步原子钩子 `OnResponseSync`；
   2. **L2 协议方言引擎（`src/engines/acp/`、`src/engines/codex_app_server/`）**：横向平铺各协议方言客户端引擎（标准 ACP v1/v2 与原生 `codex app-server` v2），各自内部物理收口专属 `elicitation.rs` 与 `error.rs` 线结构/错误判定；顶部 `src/elicitation.rs` 与 `src/error.rs` 仅维护协议中立抽象与 `DriverErrorHint`。严格遵守 [Harness 管控原则](harness.md)（[ADR-0028](../decisions.md)），实现双阶段握手、多 `threadId` 路由器、审批原生决策 JSON 原文盲透传与零私加非入口参数；
@@ -86,7 +86,7 @@ flowchart BT
 
 - **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。`ControlStore` 管理控制库迁移和写线程，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
 - **驱动适配**。`HarnessPort` 由 `src/harness_adapter/` 实现。`registry` 管理驱动顺序、前缀和生命周期钩子，`spi` 与 `descriptor` 定义扩展边界。`kernel` 处理协议中立的回合、审批、子代理、附件和清理，`topology` 区分独立进程与共享守护。`drivers/acp` 和 `drivers/codex` 不相互导入。参数校验、探测合并和换代遵循[管控原则](harness.md)。
-- **驱动装配**。通用 ACP 通过声明式配置接入。原生方言的协议实现归 `auriga-harness-driver`，适配器、描述符和插件注册归宿主。主 ID、别名与内置 ACP ID 共享名称空间，前缀由主项独占。别名指向已有主项，取消和停机按后端实例去重。扩展点见 [ADR-0029](../decisions.md)与[驱动接入指南](../../../testing/guides/driver-conformance.md#新驱动如何接入)。共享业务模块不得按驱动硬编码。
+- **驱动装配**。通用 ACP 通过声明式配置接入。原生方言的协议实现归 `auriga-harness-protocol`，适配器、描述符和插件注册归宿主。主 ID、别名与内置 ACP ID 共享名称空间，前缀由主项独占。别名指向已有主项，取消和停机按后端实例去重。扩展点见 [ADR-0029](../decisions.md)与[驱动接入指南](../../../testing/guides/driver-conformance.md#新驱动如何接入)。共享业务模块不得按驱动硬编码。
 - **`auri` 管理与应急 CLI**：提供无头守护进程启停状态（`daemon`）、配对指纹审批与撤销（`device`）、远程网关热开关（`remote`）、一致性备份恢复（`backup`）与环境诊断（`doctor`），物理不含会话读写与权限审批入口；
 - **Tauri v2 桌面壳适配**：管理桌面窗口、本机守护进程拉起与 `AttachedOwnerPipe` 附着接入（及备选进程内通道），提供强制校验主窗口 `Origin` 与安全响应头的 `auriga-blob` 自定义协议流处理器；
 - **桌面多节点远程客户端传输**：在 Rust 侧代表桌面工作台向其他远程 Auriga 节点发起 WSS（TLS SPKI 固定 + 设备签名 + 断线重连）与 `/blobs` 代理连接，按 `nodeId` 多路复用转交前端界面，实现远程会话零本地落库。

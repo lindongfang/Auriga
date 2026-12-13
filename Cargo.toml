@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "crates/protocol",
     "crates/platform",
-    "crates/harness-driver",
+    "crates/harness-protocol",
     "crates/transcript-store",
     "crates/control-plane",
     "crates/remote-gateway",
@@ -19,7 +19,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }
-auriga-harness-driver = { version = "0.1.0", path = "crates/harness-driver" }
+auriga-harness-protocol = { version = "0.1.0", path = "crates/harness-protocol" }
 auriga-transcript-store = { version = "0.1.0", path = "crates/transcript-store" }
 auriga-control-plane = { version = "0.1.0", path = "crates/control-plane" }
 auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }

@@ -20,10 +20,10 @@
 | 依赖 | 允许范围 | 特性与隔离要求 |
 |---|---|---|
 | `serde` | `auriga-protocol`（及需序列化的后端模块） | 关闭默认特性，仅启用 `derive` 和 `std`。线上格式见[客户端协议](protocol.md)。 |
-| `serde_json` | `auriga-protocol`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-transcript-store`、`auriga-host` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
+| `serde_json` | `auriga-protocol`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-host` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
 | `ts-rs` | `auriga-protocol`（仅 `dev-dependencies`） | 仅启用 `serde-compat`，仅测试时生成并校验 TypeScript 契约。 |
 | `schemars` | `auriga-protocol`（仅 `dev-dependencies`） | 关闭默认特性，仅启用 `derive` 和 `std`。仅测试时生成 JSON Schema，避免进入产品依赖闭包。 |
-| `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-driver`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
+| `tokio`、`tokio-util` | `auriga-host`、`auriga-control-plane`、`auriga-harness-protocol`、`auriga-remote-gateway` | 与 Tauri 共用运行时。协议和平台原语保持零异步运行时依赖。 |
 | `rusqlite` | 存储适配层（`auriga-transcript-store`、`auriga-host` 控制面存储实现） | 必须启用 `bundled`、`backup`，不依赖系统动态库。 |
 | `zstd` | `auriga-transcript-store` | 关闭默认特性，禁止 `pkg-config` 和 `zstdmt`。静态编译，流式解压必须限长。 |
 | `RustCrypto（p256、sha2、zeroize 等）` 与 `base64` | `auriga-platform`、`auriga-transcript-store`、`auriga-control-plane`、`auriga-host`、`auriga-remote-gateway` | 只使用已审计实现。敏感缓冲区用 `zeroize` 清零，严格区分标准与 URL 安全编码。 |

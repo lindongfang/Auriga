@@ -18,8 +18,8 @@ use auriga_control_plane::ports::harness::{
     ExternalSessionPage, HarnessLaunchSpec, HarnessStreamEvent, OpenedHarnessSession,
     PermissionModeSource, RecoveryError, SessionCapabilities,
 };
-use auriga_harness_driver::protocol::session_modes::SessionModes;
-use auriga_harness_driver::{
+use auriga_harness_protocol::protocol::session_modes::SessionModes;
+use auriga_harness_protocol::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
     AcpPermissionDecision, AcpPermissionRequest, AcpPromptCapabilities, AcpProtocolGeneration,
     AcpUpdateEvent, PermissionDecisionOutcome, SessionDeleteParams, SessionListParams,
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn d2_d3_build_acp_capabilities_honest_defaults_and_custom_default_model() {
-        use auriga_harness_driver::AcpSessionModeOption;
+        use auriga_harness_protocol::AcpSessionModeOption;
 
         // 1. 对端未声明 default_model / default_mode 时严格保持 None（不拿第 1 项冒充默认）。
         let undeclared = AcpDiscoveredSessionConfig {
@@ -1147,7 +1147,7 @@ mod tests {
 
     #[test]
     fn d2_d3_build_acp_capabilities_preserves_custom_default_model() {
-        use auriga_harness_driver::AcpSessionModeOption;
+        use auriga_harness_protocol::AcpSessionModeOption;
 
         let custom_default = AcpDiscoveredSessionConfig {
             models: vec!["model-a".to_owned(), "model-b".to_owned()],
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn acp_057_generation_isolation_cooldown_and_non_degrading_merge() {
-        use auriga_harness_driver::AcpSessionModeOption;
+        use auriga_harness_protocol::AcpSessionModeOption;
         use std::time::Instant;
 
         let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));

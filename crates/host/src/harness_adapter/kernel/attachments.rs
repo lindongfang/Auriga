@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use auriga_harness_driver::MAX_ACP_LINE_BYTES;
+use auriga_harness_protocol::MAX_ACP_LINE_BYTES;
 use auriga_platform::open_readonly_share_delete;
 use auriga_protocol::ContractErrorCategory;
 use auriga_transcript_store::{TranscriptStore, blob_file_path, validate_blob_id};

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use auriga_control_plane::domain::trust::LocalPeerEvidence;
 use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
 use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort, HarnessStreamEvent};
-use auriga_harness_driver::MAX_ACP_LINE_BYTES;
+use auriga_harness_protocol::MAX_ACP_LINE_BYTES;
 use auriga_host::harness_adapter::HostHarnessAdapter;
 use auriga_host::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_host::{HeadlessHost, HeadlessHostConfig};

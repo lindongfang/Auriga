@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use auriga_control_plane::ports::control_store::{ControlStore, StoreReadiness};
 use auriga_control_plane::ports::snapshot::SnapshotReadSource;
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpLaunchConfig, AcpPromptResponse, SessionPromptParams as AcpPromptParams, connect_acp,
 };
 use auriga_host::HostSnapshotReadAdapter;
@@ -836,7 +836,7 @@ async fn acp_007_008_pi_compat_versionless_and_method_not_found_isolation() {
         None
     );
     let created = conn
-        .session_new(&auriga_harness_driver::SessionNewParams {
+        .session_new(&auriga_harness_protocol::SessionNewParams {
             cwd: ws.to_string_lossy().into_owned(),
             mcp_servers: None,
             extra: BTreeMap::new(),

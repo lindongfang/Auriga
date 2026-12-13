@@ -1,4 +1,4 @@
-//! `auriga-harness-driver` 原生 `codex app-server` 单连接多会话分流器（Mux）与
+//! `auriga-harness-protocol` 原生 `codex app-server` 单连接多会话分流器（Mux）与
 //! `thread/unsubscribe` 跨进程模拟桩集成验收测试（`CMUX-001`..`CMUX-005`）。
 //!
 //! 当环境变量 `AURIGA_TEST_CODEX_MUX_MOCK_MODE` 存在时，本可执行文件（`harness = false`）
@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_harness_driver::transport::router::RpcCorrelationId;
-use auriga_harness_driver::{
+use auriga_harness_protocol::transport::router::RpcCorrelationId;
+use auriga_harness_protocol::{
     CodexAppServerLaunchConfig, CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest,
     CodexMultiplexClient, CodexMultiplexConfig, CodexServerNotification, CodexThreadRouteConfig,
     CodexTurnStatus, CodexUserInputRequest, DriverElicitationAnswer, DriverElicitationDecision,

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
-use auriga_harness_driver::MAX_CODEX_LINE_BYTES;
+use auriga_harness_protocol::MAX_CODEX_LINE_BYTES;
 use auriga_protocol::ContractErrorCategory;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::value::RawValue;

@@ -38,7 +38,7 @@
 ### ACP-010 严格 v2 首帧与不兼容握手回收
 
 - 用例级别：L5
-- 操作步骤：在 `auriga-harness-driver` 的 `acp_driver_integration` 目标使用严格 v2 子进程检查首条请求为 `initialize`，且 `protocolVersion` 为 `2`、客户端实现信息使用 `info`，拒绝只含 `clientInfo` 或混入 v1 字段的请求，并检查宣告的可选能力各有实现。返回标准 `info`、`capabilities` 和未知扩展属性，使客户端随后用隔离工作区创建会话。另用独立子进程分别返回不兼容版本和显式握手错误，保持子进程运行以观察回收。
+- 操作步骤：在 `auriga-harness-protocol` 的 `acp_driver_integration` 目标使用严格 v2 子进程检查首条请求为 `initialize`，且 `protocolVersion` 为 `2`、客户端实现信息使用 `info`，拒绝只含 `clientInfo` 或混入 v1 字段的请求，并检查宣告的可选能力各有实现。返回标准 `info`、`capabilities` 和未知扩展属性，使客户端随后用隔离工作区创建会话。另用独立子进程分别返回不兼容版本和显式握手错误，保持子进程运行以观察回收。
 - 预期结果：严格 v2 子进程接受首帧。客户端选择 v2，读出 v2 实现信息、能力和扩展，`session/new` 中的 `cwd` 正确，未配置服务器时省略可选 `mcpServers`。不兼容版本返回明确协议不兼容错误，握手拒绝返回明确失败。失败路径均未派发会话请求，在截止时间内关闭连接并回收子进程树。
 
 ### ACP-011 v1 一次降级、MCP 参数和 RPC 终态

@@ -5,7 +5,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use auriga_control_plane::ports::harness::HarnessInitialSessionConfig;
-use auriga_harness_driver::{CodexSandboxPolicy, ModelListResult};
+use auriga_harness_protocol::{CodexSandboxPolicy, ModelListResult};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_protocol::{ContractErrorCategory, HarnessPermissionModeWire};
 use serde_json::value::RawValue;
@@ -845,7 +845,7 @@ sandbox_mode = " danger-full-access " # profile sandbox override
     }
     #[test]
     fn extract_codex_models_from_list_aggregates_real_efforts_and_handles_empty() {
-        use auriga_harness_driver::{CodexModelEntry, CodexReasoningEffortOption};
+        use auriga_harness_protocol::{CodexModelEntry, CodexReasoningEffortOption};
 
         let hidden_model = CodexModelEntry {
             id: Some("hidden-x".to_owned()),

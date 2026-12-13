@@ -14,7 +14,7 @@ use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlS
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, OpenedHarnessSession,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
     connect_codex_app_server,

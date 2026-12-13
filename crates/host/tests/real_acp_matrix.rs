@@ -10,7 +10,7 @@ use auriga_control_plane::ports::harness::{
     ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
     HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
 };
 use auriga_host::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};

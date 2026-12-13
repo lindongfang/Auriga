@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use auriga_control_plane::ports::harness::HarnessStreamEvent;
-use auriga_harness_driver::DriverError;
+use auriga_harness_protocol::DriverError;
 use tokio::sync::watch;
 use tokio::time::{Instant, Sleep, sleep_until};
 

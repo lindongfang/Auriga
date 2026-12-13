@@ -8,7 +8,7 @@ use auriga_control_plane::ports::harness::{
     HarnessPermissionDecision, HarnessPermissionOption, HarnessPermissionRequest,
     HarnessStreamEvent,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationQuestion,
 };
 use auriga_protocol::{ElicitationOptionWire, ElicitationQuestionWire};
@@ -272,7 +272,7 @@ async fn forward_receipt(
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_driver::DriverElicitationOption;
+    use auriga_harness_protocol::DriverElicitationOption;
 
     use super::*;
 

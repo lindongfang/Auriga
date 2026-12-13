@@ -784,7 +784,7 @@ fn production_driver_sources_contain_no_unsolicited_tuning_flags() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scan_roots = [
         "crates/host/src/harness_adapter",
-        "crates/harness-driver/src",
+        "crates/harness-protocol/src",
     ];
     let mut files = Vec::new();
     for rel_root in scan_roots {
@@ -1477,7 +1477,7 @@ impl CrossImportLayer {
     fn root_rel(self) -> &'static str {
         match self {
             Self::Drivers => "crates/host/src/harness_adapter/drivers",
-            Self::Engines => "crates/harness-driver/src/engines",
+            Self::Engines => "crates/harness-protocol/src/engines",
         }
     }
 

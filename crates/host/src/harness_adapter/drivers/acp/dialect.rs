@@ -6,7 +6,7 @@ use crate::harness_adapter::kernel::attachments::{
 };
 use crate::logging::redact_sensitive_text;
 use auriga_control_plane::ports::harness::HarnessStreamEvent;
-use auriga_harness_driver::AcpPromptCapabilities;
+use auriga_harness_protocol::AcpPromptCapabilities;
 use auriga_protocol::{
     ContractErrorCategory, DeltaMergeMode, PlanChecklistItem, PlanChecklistItemStatus,
     PlanChecklistPayload, SubagentStatus, TimelineItemKind,
@@ -663,7 +663,7 @@ pub(crate) mod tests {
     use super::super::session::NativeSessionRoute;
     use super::*;
     use crate::harness_adapter::kernel::attachments::TranscriptAttachmentGuard;
-    use auriga_harness_driver::{AcpProtocolGeneration, AcpUpdateEvent};
+    use auriga_harness_protocol::{AcpProtocolGeneration, AcpUpdateEvent};
     use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig, blob_file_path};
     use std::collections::BTreeMap;
     use std::sync::Arc;

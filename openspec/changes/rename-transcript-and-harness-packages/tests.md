@@ -49,7 +49,7 @@
 ### ACP-097 实收参数、初始化身份与恢复后的零覆写
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test --locked -p auriga-host --test harness_governance_d1_d11_e2e` 和协议包的 `acp_driver_integration`、`codex_app_server_mux` 集成测试。从受管子进程核对原始参数、ACP 初始化和新建会话。令对端返回非默认模型及配置，分别走 Codex resume 和 ACP resume/load，比较恢复前后普通回合与仅显式调整 effort 的对照帧。
+- 操作步骤：先运行 `cargo test --locked -p auriga-host --test mock_acp_harness --test mock_codex_app_server --no-run` 构建两个模拟进程的可执行文件，再运行 `cargo test --locked -p auriga-host --test harness_governance_d1_d11_e2e` 和协议包的 `acp_driver_integration`、`codex_app_server_mux` 集成测试。从受管子进程核对原始参数、ACP 初始化和新建会话。令对端返回非默认模型及配置，分别走 Codex resume 和 ACP resume/load，比较恢复前后普通回合与仅显式调整 effort 的对照帧。
 - 预期结果：Codex 实收仅 `app-server --stdio`，声明式 ACP 逐项保留入口参数及空格，无额外参数或隐式环境改写。ACP 初始化 `params.info.name` 精确为 `auriga-harness-driver`。新建仅传必要绑定，恢复复用原生标识。常规 `turn/start` 与 `session/prompt` 未改配置均省略或为 null，无额外配置调用、观测值回传或重复提示词前缀。显式 effort 仅影响目标维度和会话。
 
 ### ACP-098 单连接取消与进程回收

@@ -25,8 +25,8 @@ use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessSessionHandle, HarnessStreamEvent,
     OpenedHarnessSession, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
 };
-use auriga_harness_driver::protocol::session_modes::SessionModes;
-use auriga_harness_driver::{
+use auriga_harness_protocol::protocol::session_modes::SessionModes;
+use auriga_harness_protocol::{
     AcpConnection, AcpDriverError, AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration,
     AcpUpdateEvent, MAX_ACP_LINE_BYTES, SessionCancelParams, SessionPromptParams,
     SessionSetModeParams, SessionSetModelParams,

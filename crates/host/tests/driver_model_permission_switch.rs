@@ -15,7 +15,7 @@ use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, Paire
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, CodexAppServerLaunchConfig,
     CodexServerNotification, ModelListParams, ThreadStartParams, TurnStartParams, connect_acp,
     connect_codex_app_server,
@@ -1224,7 +1224,7 @@ async fn acp_044_real_codex_capabilities_and_model_list_probe() {
             effort: Some("low".to_owned()),
             model: Some(default_model),
             approval_policy: Some("on-request".to_owned()),
-            sandbox_policy: Some(auriga_harness_driver::CodexSandboxPolicy::ReadOnly),
+            sandbox_policy: Some(auriga_harness_protocol::CodexSandboxPolicy::ReadOnly),
             extra: BTreeMap::new(),
         })
         .await

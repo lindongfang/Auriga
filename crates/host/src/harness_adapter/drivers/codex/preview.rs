@@ -3,7 +3,7 @@
 use auriga_control_plane::ports::harness::{
     ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult,
 };
-use auriga_harness_driver::{CodexThreadItem, CodexTurn};
+use auriga_harness_protocol::{CodexThreadItem, CodexTurn};
 use auriga_protocol::TimelineItemKind;
 use serde_json::value::RawValue;
 
@@ -148,7 +148,7 @@ pub(crate) fn extract_user_message_preview_text(content: &[Box<RawValue>]) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auriga_harness_driver::CodexTurnStatus;
+    use auriga_harness_protocol::CodexTurnStatus;
     use std::collections::BTreeMap;
 
     #[test]

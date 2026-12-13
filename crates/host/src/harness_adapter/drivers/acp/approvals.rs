@@ -8,7 +8,7 @@ use auriga_control_plane::ports::harness::{
     HarnessElicitationUrlAuth, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessStreamEvent,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpDriverError, AcpElicitationPayload, AcpElicitationRequest, AcpElicitationRouter,
     AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest, DriverElicitationDecision,
     PermissionDecisionOutcome, PermissionRouter,

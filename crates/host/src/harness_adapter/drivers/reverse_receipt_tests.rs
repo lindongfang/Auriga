@@ -5,7 +5,7 @@ use std::time::Duration;
 use auriga_control_plane::ports::harness::{
     BoxFuture, HarnessElicitationDecision, HarnessPermissionDecision, HarnessStreamEvent as Event,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpElicitationParseOutcome, AcpElicitationPayload, AcpElicitationRequest, AcpPermissionRequest,
     AcpProtocolGeneration, AcpUpdateEvent, CodexApprovalDecision, CodexApprovalKind,
     CodexApprovalMeta, CodexApprovalRequest, CodexUserInputRequest, DriverElicitationDecision,

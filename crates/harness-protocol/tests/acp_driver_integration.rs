@@ -1,4 +1,4 @@
-//! `auriga-harness-driver` 标准 ACP（v1/v2）集成验收测试（含纯净 stdio 确定性模拟子进程桩）。
+//! `auriga-harness-protocol` 标准 ACP（v1/v2）集成验收测试（含纯净 stdio 确定性模拟子进程桩）。
 //!
 //! 当环境变量 `AURIGA_TEST_ACP_MOCK_MODE` 存在时，本可执行文件立即作为确定性模拟 ACP Harness 运行
 //! （输出纯净 JSON-RPC 2.0 行协议，无测试框架标准输出污染）；否则顺序运行全部 `ACP-001`~`ACP-011` 用例。
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpDriverError, AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest,
     AcpPromptCapabilities, AcpPromptResponse, AcpProtocolGeneration, DriverErrorHint, JsonRpcId,
     MAX_ACP_LINE_BYTES, PermissionCallback, PermissionDecisionOutcome, SessionCancelParams,
@@ -1481,7 +1481,7 @@ fn assert_permission_payload(request: &AcpPermissionRequest) {
 
 fn verify_resume_load_and_cancel(
     rt: &tokio::runtime::Runtime,
-    conn: &auriga_harness_driver::AcpConnection,
+    conn: &auriga_harness_protocol::AcpConnection,
     session_id: &str,
     cwd_str: &str,
     has_resume: bool,

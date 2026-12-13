@@ -8,7 +8,7 @@ use std::time::Duration;
 use auriga_control_plane::ports::harness::{
     HarnessFileDiffItem, HarnessPermissionDecision, HarnessPermissionOption, HarnessStreamEvent,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest, CodexApprovalRouter,
     CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexThreadRouteConfig,
     CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep, CodexTurnPlanStepStatus,
@@ -441,7 +441,7 @@ pub(crate) fn map_codex_driver_error(err: &DriverError) -> ContractErrorCategory
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_driver::{CodexApprovalMeta, DriverError, DriverErrorHint};
+    use auriga_harness_protocol::{CodexApprovalMeta, DriverError, DriverErrorHint};
     use tokio::sync::oneshot;
     use tokio_util::sync::CancellationToken;
 
@@ -451,7 +451,7 @@ mod tests {
     fn codex_subagent_diagnostic_routes_before_delegation_publication() {
         use crate::harness_adapter::drivers::codex::CodexDescriptor;
         use crate::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
-        use auriga_harness_driver::{
+        use auriga_harness_protocol::{
             CodexServerNotification, CodexThreadItem, CollabAgentTool, CollabAgentToolCallStatus,
             UnknownReverseRequestNotice,
         };
@@ -523,7 +523,7 @@ mod tests {
 
     #[tokio::test]
     async fn forward_codex_approval_blind_passthrough_preserves_unknown_rules_and_redacts() {
-        use auriga_harness_driver::transport::router::RpcCorrelationId;
+        use auriga_harness_protocol::transport::router::RpcCorrelationId;
 
         let secret_host = "secret-prod.internal.corp";
         let secret_cmd = "curl https://secret-prod.internal.corp/token";
@@ -610,7 +610,7 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_receipt_cancel_while_waiting_for_queue_capacity() {
-        use auriga_harness_driver::transport::router::RpcCorrelationId;
+        use auriga_harness_protocol::transport::router::RpcCorrelationId;
 
         let (events, mut rx) = mpsc::channel(1);
         events
@@ -654,7 +654,7 @@ mod tests {
 
     #[tokio::test]
     async fn forward_codex_approval_legacy_none_falls_back_to_standard_options() {
-        use auriga_harness_driver::transport::router::RpcCorrelationId;
+        use auriga_harness_protocol::transport::router::RpcCorrelationId;
 
         // 老版本 available_decisions == None 时回退标准 4 项。
         let (legacy_tx, mut legacy_rx) = mpsc::channel(4);

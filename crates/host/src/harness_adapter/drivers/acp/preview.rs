@@ -7,7 +7,7 @@ use crate::logging::redact_sensitive_text;
 use auriga_control_plane::ports::harness::{
     ExternalPreviewBudget, ExternalPreviewEntry, HarnessStreamEvent,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpConnection, AcpDriverError, AcpUpdateEvent, DriverErrorHint, SessionLoadParams,
 };
 use auriga_protocol::{PlanChecklistItemStatus, SubagentStatus, TimelineItemKind};

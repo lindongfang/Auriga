@@ -18,7 +18,7 @@ use serde_json::Value;
 const RULES: &[(&str, &[&str])] = &[
     ("auriga-protocol", &[]),
     ("auriga-platform", &[]),
-    ("auriga-harness-driver", &["auriga-platform"]),
+    ("auriga-harness-protocol", &["auriga-platform"]),
     (
         "auriga-transcript-store",
         &["auriga-protocol", "auriga-platform"],
@@ -30,7 +30,7 @@ const RULES: &[(&str, &[&str])] = &[
         &[
             "auriga-protocol",
             "auriga-platform",
-            "auriga-harness-driver",
+            "auriga-harness-protocol",
             "auriga-transcript-store",
             "auriga-control-plane",
             "auriga-remote-gateway",
@@ -281,7 +281,7 @@ fn control_plane_and_transcript_store_never_depend_on_each_other() {
     );
     assert!(
         !closure(&graphs.workspace_direct, "auriga-control-plane")
-            .contains("auriga-harness-driver")
+            .contains("auriga-harness-protocol")
     );
     assert!(
         !closure(&graphs.workspace_direct, "auriga-transcript-store")
@@ -296,13 +296,13 @@ fn control_plane_and_transcript_store_never_depend_on_each_other() {
 }
 
 #[test]
-fn harness_driver_depends_only_on_platform_and_never_on_protocol() {
+fn harness_protocol_depends_only_on_platform_and_never_on_protocol() {
     let graphs = load_metadata_graphs();
-    let reachable = closure(&graphs.workspace_direct, "auriga-harness-driver");
+    let reachable = closure(&graphs.workspace_direct, "auriga-harness-protocol");
     assert_eq!(
         reachable,
         BTreeSet::from(["auriga-platform".to_owned()]),
-        "auriga-harness-driver 的工作区传递依赖只能是 auriga-platform（严禁依赖 auriga-protocol）"
+        "auriga-harness-protocol 的工作区传递依赖只能是 auriga-platform（严禁依赖 auriga-protocol）"
     );
 }
 

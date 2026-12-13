@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     DriverError, DriverErrorHint, EventStreamConfig, EventStreamTransport,
     RawTaggedFrameClassifier, RpcCorrelationId, RpcTimeout, TaggedFrameClassifier,
     TaggedInboundFrame,

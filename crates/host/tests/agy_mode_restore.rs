@@ -4,7 +4,7 @@ mod support;
 use auriga_control_plane::ports::harness::{
     HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, SessionOptionPatch,
 };
-use auriga_harness_driver::{
+use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionLoadParams, SessionNewParams,
     SessionPromptParams, SessionResumeParams, SessionSetModeParams, connect_acp,
 };

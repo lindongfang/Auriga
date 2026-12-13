@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_harness_driver::DriverError;
+use auriga_harness_protocol::DriverError;
 use auriga_protocol::TurnIdleWarningPayload;
 use tokio::time::Instant;
 
