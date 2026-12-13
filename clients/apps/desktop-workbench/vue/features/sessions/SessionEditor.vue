@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useSessionDefaults } from "../../models";
+import { usePreferences, useSessionDefaults } from "../../models";
 import { computed, ref, watch } from "vue";
 import type { Management } from "../../actions/management";
 import { managedPath, nativeFork, worktree } from "../../shared/worktree";
@@ -15,6 +15,7 @@ const browseButton = ref<HTMLButtonElement>();
 const editor = computed(() => s.editor!);
 const { kind, target, directory } = editor.value;
 const titles = { create: "新建会话", fork: "派生会话", rename: "重命名", archive: "归档会话", restore: "恢复会话", delete: "彻底删除" };
+const recent = kind === "create" ? usePreferences().recent(props.node.nodeId) : [];
 const fork = kind === "fork";
 const creating = fork || kind === "create";
 const form = ref({
@@ -52,6 +53,11 @@ function selectDriver(driver: string) {
           <label>工作目录<input v-model="form.path" placeholder="~/ 或绝对路径" required autocomplete="off" :disabled="s.submitting" /></label>
           <button ref="browseButton" type="button" :disabled="s.submitting" @click="browsing = true">浏览文件夹</button>
         </div>
+        <details v-if="recent.length" class="recent">
+          <summary>最近工作目录</summary>
+          <button v-for="path in recent" :key="path" type="button" :disabled="s.submitting"
+                  @click="form.path = path">{{ path }}</button>
+        </details>
         <fieldset :disabled="s.submitting">
           <legend>驱动</legend>
           <p v-if="!editor.drivers">正在读取配置…</p>
@@ -92,6 +98,8 @@ function selectDriver(driver: string) {
 <style scoped>
 .path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
 .path button { margin: 0; }
+.recent summary { cursor: pointer; }
+.recent button { display: block; max-width: 100%; margin-inline: 0; text-align: left; overflow-wrap: anywhere; }
 form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; font-size: 14px; }
 input:not([type="checkbox"]) { display: block; width: 100%; margin-top: 6px; border: 1px solid var(--divider); border-radius: 6px; padding: 8px; }
 fieldset { min-width: 0; }

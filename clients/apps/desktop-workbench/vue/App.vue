@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { themes, useAppearance } from "./models";
+import { themes, useAppearance, usePreferences } from "./models";
 import { useWorktreeToggle } from "./models/sessionDefaults";
 import { settingsSections } from "./shared/settings";
 import ModalFrame from "./ui/ModalFrame.vue";
@@ -18,6 +18,8 @@ import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
 
+const preferences = usePreferences();
+preferences.restore(() => window.localStorage);
 const appearance = useAppearance();
 const root = document.documentElement;
 appearance.selectTheme(themes.find(id => id === root.dataset.theme) ?? "daylight");
@@ -90,7 +92,7 @@ function enter(node: DirectoryNode) {
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const feeds = streams.sync(node, api);
   active.value = { node, actions: sessionActions(node.nodeId, api, () => active.value?.node.sessions ?? [],
-    feeds, turns.sync(node, api, feeds)) };
+    feeds, turns.sync(node, api, feeds), preferences.remember) };
 }
 
 function leave() {
@@ -151,6 +153,7 @@ onBeforeUnmount(() => {
     <button :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
   </div>
   <p v-if="operationNotice" role="alert">{{ operationNotice }} <button @click="operationNotice = ''">知道了</button></p>
+  <p v-if="preferences.notice" role="alert">{{ preferences.notice }} <button @click="preferences.notice = ''">知道了</button></p>
   <p v-if="notice" role="alert">{{ notice }}</p>
   <SessionDirectory v-show="!active" :nodes="nodes" :error="error" @manage="enter" @settings="configure" />
   <SessionWorkspace v-if="active" :node="active.node" :actions="active.actions" @leave="leave" @settings="configure" />

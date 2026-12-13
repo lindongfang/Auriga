@@ -39,9 +39,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
       ...Array.from({ length: 22 }, (_, i) => ({ kind: "user_prompt", text: "tail-" + i })),
     ];
     if (rich) {
-      for (const key of ["localStorage", "sessionStorage"]) {
-        Object.defineProperty(window, key, { get() { calls.push(key); return undefined; } });
-      }
+      Object.defineProperty(window, "sessionStorage", { get() { calls.push("sessionStorage"); return undefined; } });
     }
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (s: string) => { copied = s; } } });
     Object.assign(window, {

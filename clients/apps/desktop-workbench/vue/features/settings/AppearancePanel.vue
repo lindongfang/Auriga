@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { modes, themes, useAppearance, widths } from "../../models";
+import { modes, themes, useAppearance, usePreferences, widths } from "../../models";
 
+const preferences = usePreferences();
 const appearance = useAppearance();
 const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 </script>
 
 <template>
-  <p>仅在当前窗口生效，重新打开后恢复默认设置。</p>
+  <p>阅读宽度保存在本机。主题和对话过程仅在当前窗口生效。</p>
+  <p v-if="preferences.notice" role="alert">{{ preferences.notice }}</p>
   <fieldset>
     <legend>主题</legend>
     <button v-for="id in themes" :key="id" :aria-pressed="appearance.theme === id"

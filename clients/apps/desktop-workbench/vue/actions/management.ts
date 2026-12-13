@@ -16,7 +16,8 @@ export interface FormValues extends Selection { title: string; path: string; dri
   isolated?: boolean; base?: string; branch?: string; cleanup?: boolean }
 
 export function sessionActions(nodeId: string, api: SessionApi, activeRows: () => readonly SessionRow[],
-  background?: Map<string, Feed>, bindTurn?: (feed: Feed) => Turn | undefined) {
+  background?: Map<string, Feed>, bindTurn?: (feed: Feed) => Turn | undefined,
+  remember?: (node: string, path: string) => void) {
   const state = managementState();
   let disposed = false;
   const feeds = background ?? new Map<string, Feed>();
@@ -290,7 +291,10 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           if (typeof checked === "string") return fail(checked);
           tree = checked;
         }
-        await api.create(values.path.trim(), values.driver, title || null, choice, tree);
+        const path = values.path.trim();
+        await api.create(path, values.driver, title || null, choice, tree);
+        if (disposed || !api.valid() || state.editor !== editor) return;
+        remember?.(nodeId, path);
         feedback = "会话已创建";
       } else if (target) {
         const id = target.sessionId;

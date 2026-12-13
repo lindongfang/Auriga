@@ -178,7 +178,8 @@ for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + wid
     await check();
   }
   expect((await probe()).some(c => c.startsWith("harness"))).toBe(false);
-  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+  expect(await page.evaluate(() => [localStorage.length, sessionStorage.length,
+    localStorage.getItem("auriga.vue.sidebarViewMode.v1")])).toEqual([1, 0, "hierarchy"]);
   await page.reload();
   await manage("本机").click();
   await expect(pin).toHaveAttribute("aria-pressed", "false");

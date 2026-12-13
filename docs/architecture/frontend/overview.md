@@ -52,7 +52,7 @@ models/
   permissions/  capabilities/  drafts/  attachments/  preferences/
 backend/
   index.ts  client.ts         公共入口与窗口级客户端工厂
-  api/                        会话、回合、审批、历史及本机界面偏好等受限接口
+  api/                        会话、回合、审批、历史等受限接口
   events/                     类型化快照、增量与连接事件
   runtime/                    连接、订阅和通信资源管理
   transport/                  Tauri 通道与 Blob 旁路适配

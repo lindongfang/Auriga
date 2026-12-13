@@ -101,7 +101,11 @@
 
 ### 窗口外观与密度
 
-`style-vue-timeline` 的 VAPP-001 至 003 使用 [窗口单测](../../clients/tests/unit/vue-appearance.test.ts)、[双内核回归](../../clients/tests/e2e/vue-appearance.spec.ts)及 [设置角色回归](../../clients/tests/e2e/vue-system.spec.ts)。在两个独立窗口核对主题，切换到仅通知节点，检查临时外观选择和命令范围。在宽窗和 390 像素窄窗间切换，检查消息与输入列上限、草稿、阅读锚点和待办定位。子代理打开时继承当前密度，局部切换不改变主会话。模拟桥不覆盖宿主重启、真实驱动与系统 WebView。长期偏好接口暂缓，旧数据保持原样。
+`style-vue-timeline` 的 VAPP-001 至 003 使用 [窗口单测](../../clients/tests/unit/vue-appearance.test.ts)、[双内核回归](../../clients/tests/e2e/vue-appearance.spec.ts)及 [设置角色回归](../../clients/tests/e2e/vue-system.spec.ts)。在两个独立窗口核对主题，切换到仅通知节点，检查临时外观选择和命令范围。在宽窗和 390 像素窄窗间切换，检查消息与输入列上限、草稿、阅读锚点和待办定位。子代理打开时继承当前密度，局部切换不改变主会话。模拟桥不覆盖宿主重启、真实驱动与系统 WebView。阅读宽度恢复见下节。
+
+## 本机前端偏好
+
+运行 `npm --prefix clients run test:unit -- vue-preferences` 与三入口构建后的 `npm --prefix clients run test:e2e -- vue-preferences vue-appearance vue-settings vue-sidebar`。VPREF-001 和 VPREF-002 使用合成数据，核对缺失、损坏、存储拒绝和重开恢复。切换节点，分别取消、模拟创建失败、重连后交付旧回执和成功创建。核对只有新建成功才更新对应节点，新键优先、旧键保持不变。Windows 运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1`，使用同一隔离 WebView 配置，在旧版选定三类偏好，升级后核对并修改，回退核对旧侧栏，再次升级验证新值。
 
 ### 会话命令中心
 
@@ -121,7 +125,7 @@
 
 ### 侧栏与状态导航
 
-运行 `npm --prefix clients run test:unit -- vue-sidebar` 和双内核 `vue-sidebar.spec.ts`。在 1280 和 390 宽度核对普通与归档命令跳转、折叠目录和通知端限制。模拟同名盘符、共享目录和 POSIX 路径，核对新建和外部浏览沿用完整路径。给正在运行的会话加载待回答投影，切到另一会话后推送完成摘要，核对当前内容保留，显式切换筛选才重选。未打开会话不额外读取历史。重新载入应重置临时偏好。真实三平台需再核对窗口、目录与重连。
+运行 `npm --prefix clients run test:unit -- vue-sidebar` 和双内核 `vue-sidebar.spec.ts`。在 1280 和 390 宽度核对普通与归档命令跳转、折叠目录和通知端限制。模拟同名盘符、共享目录和 POSIX 路径，核对新建和外部浏览沿用完整路径。给正在运行的会话加载待回答投影，切到另一会话后推送完成摘要，核对当前内容保留，显式切换筛选才重选。未打开会话不额外读取历史。重新载入应恢复普通视图并重置置顶、展开和筛选。真实三平台需再核对窗口、目录与重连。
 
 ### 消息复制与编辑
 

@@ -1,15 +1,16 @@
 import { defineStore } from "pinia";
-import { ref, reactive } from "vue";
+import { usePreferences } from "./preferences";
+import { reactive } from "vue";
 
 const windowSidebar = defineStore("sidebar", () => {
-  const priority = ref(false);
   const pinned = reactive(new Set<string>());
   const folded = reactive(new Set<string>());
   const expanded = reactive(new Set<string>());
-  return { priority, pinned, folded, expanded };
+  return { pinned, folded, expanded };
 });
 
 export function useSidebar(node: string, epoch: string) {
+  const preferences = usePreferences();
   const state = windowSidebar();
   const key = (path: string) => JSON.stringify([node, epoch, path]);
   function flag(set: Set<string>) {
@@ -22,8 +23,8 @@ export function useSidebar(node: string, epoch: string) {
     };
   }
   return {
-    get priority() { return state.priority; },
-    choose(priority: boolean) { state.priority = priority; },
+    get priority() { return preferences.priority; },
+    choose: preferences.choose,
     pinned: flag(state.pinned), folded: flag(state.folded), expanded: flag(state.expanded),
   };
 }

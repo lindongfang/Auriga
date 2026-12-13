@@ -20,6 +20,7 @@ async function setup(page: Page) {
   const check = async () => {
     expect(await probe()).toEqual(baseline);
     expect(baseline.calls.join()).not.toMatch(/Storage/);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key !== "auriga.vue.readingWidthPx.v1"))).toEqual([]);
     expect(await page.evaluate(() => [document.documentElement, document.querySelector(".reader")!]
       .every(el => el.scrollWidth <= el.clientWidth) && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
     expect(errors).toEqual([]);
@@ -47,13 +48,13 @@ test("VAPP-001 窗口主题隔离", async ({ page, context }) => {
   await expect(root).toHaveAttribute("data-theme", "daylight");
 });
 
-test("VAPP-002 主列和草稿同宽", async ({ page }) => {
+test("VAPP-002 主列和草稿同宽", async ({ page, context }) => {
   await page.setViewportSize({ width: 1800, height: 900 });
   const { reader, choose, check } = await setup(page);
   const draft = page.getByLabel("消息正文");
   await draft.fill("一行\n二行");
   const original = await draft.elementHandle();
-  for (const size of [780, 720, 920, 780]) {
+  for (const size of [780, 720, 920, 780, 920]) {
     await choose(size + " px");
     for (const width of [1800, 390, 1800]) {
       await page.setViewportSize({ width, height: width === 390 ? 600 : 900 });
@@ -66,6 +67,12 @@ test("VAPP-002 主列和草稿同宽", async ({ page }) => {
       await check();
     }
   }
+  const next = await context.newPage();
+  await setup(next);
+  await next.keyboard.press("Control+,");
+  await next.getByRole("button", { name: "外观" }).click();
+  await expect(next.getByRole("button", { name: "920 px" })).toHaveAttribute("aria-pressed", "true");
+  await next.close();
 });
 
 test("VAPP-003 折叠、锚点、定位和子代理继承", async ({ page }) => {

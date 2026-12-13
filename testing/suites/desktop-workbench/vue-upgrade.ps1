@@ -90,6 +90,24 @@ function Assert-Driver {
   if ($script:driverId -and $script:driverId -ne $found[0].ProcessId) { throw 'driver pid changed' }
   $script:driverId=$found[0].ProcessId
 }
+function Assert-Selected([string]$name) {
+  $control=Find-Control $name 'Button'
+  $toggle=$control.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+  if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { throw "未恢复选择 $name" }
+}
+function Test-RecentFolder([string]$expected) {
+  $summary=Find-Control '最近工作目录'
+  $summary.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+  $control=@(Read-Controls | Where-Object {
+    $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -eq $expected
+  })
+  if ($control.Count -ne 1) { throw '未找到预期的最近目录' }
+  $control[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $edit=Find-Control '工作目录' 'Edit'
+  if ($edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne $expected) {
+    throw '最近目录未正确回填'
+  }
+}
 function Invoke-Phase([string]$phase,[string]$version) {
   $bin="$root/bin/$version"
   $script:driverId=$null
@@ -113,6 +131,11 @@ function Invoke-Phase([string]$phase,[string]$version) {
     Start-Sleep -Seconds 4
     if ($version -eq 'old') {
       if ($phase -eq 'seed') {
+        Press-Button '状态优先级视图'
+        Press-Button '设置'
+        Press-Button '外观与排版'
+        Press-Button '920px'
+        Press-Button '关闭设置中心'
         Press-Button '新建'
         Set-Field '会话标题（可选）' $title
         Set-Field '项目工作区路径' $workspace
@@ -123,6 +146,7 @@ function Invoke-Phase([string]$phase,[string]$version) {
         Assert-Driver
         Press-Button '发送'
       } else {
+        Assert-Selected '状态优先级视图'
         $null=Find-Marker $second 'Button'
         Open-Legacy $title
       }
@@ -130,6 +154,18 @@ function Invoke-Phase([string]$phase,[string]$version) {
     } else {
       Press-Button '管理会话'
       if (!$RealCodex -and !$Lifecycle -and !$WorkspaceCheck) {
+        $upgrade=$phase -eq 'upgrade'
+        Assert-Selected $(if ($upgrade) { '状态优先级' } else { '层级树' })
+        if ($upgrade) { Press-Button '层级树' }
+        Press-Button '设置'
+        Press-Button '外观'
+        Assert-Selected $(if ($upgrade) { '920 px' } else { '720 px' })
+        if ($upgrade) { Press-Button '720 px' }
+        Press-Button '关闭设置'
+        Press-Button '新建会话'
+        Test-RecentFolder $(if ($upgrade) { $workspace } else { $otherFolder })
+        Press-Button '取消'
+        Write-Host "PASS $phase reading width, sidebar and recent folder"
         Press-Button $title
         $null=Find-Marker 'ok-pid='
         Press-Button '返回列表'
@@ -137,7 +173,7 @@ function Invoke-Phase([string]$phase,[string]$version) {
       if ($phase -in 'upgrade','real','lifecycle','workspace') {
         Press-Button '新建会话'
         Press-Button 'Codex'
-        Set-Field '工作目录' $workspace
+        Set-Field '工作目录' $(if ($phase -eq 'upgrade') { $otherFolder } else { $workspace })
         Set-Field '会话标题' $second
         if ($Lifecycle) { Test-WorkspacePicker }
         if ($WorkspaceCheck -and !$RealCodex) {
@@ -276,6 +312,7 @@ if ($RealCodex) {
   }
   exit 0
 }
+$otherFolder=(New-Item -ItemType Directory (Join-Path $workspace 'additional')).FullName
 foreach ($phase in 'seed','upgrade','rollback','repeat') {
   $version=if ($phase -in 'seed','rollback') { 'old' } else { 'vue' }
   Invoke-Phase $phase $version

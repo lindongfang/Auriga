@@ -62,7 +62,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 ## 偏好迁移验收
 
-切换正式入口前，核对[旧入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
+切换正式入口前，核对[旧入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，同源前端迁移和原生重启恢复另行验证。
 
 | 已有数据 | 迁移检查 |
 |---|---|
