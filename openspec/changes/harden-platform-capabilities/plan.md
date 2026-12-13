@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。独立验收尚缺 TEST-110 原 tester 销单与完整矩阵，2.1 保留未勾选 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | 审查 passed，`ad331a3d` R1 -> R2 (clean-pass)。原审查人关闭 12 项，独立冷审两视角零新增高危。TEST-110 已由接任 tester 独立关闭，待原生测试复核、Codex 成功回合与完整矩阵，2.1 保留未勾选 |
 
 ## Main E2E
 
@@ -83,7 +83,8 @@ mode: required
 | DQA-02 | R1 Spec/QA | blocker | aefaa24b | Pi 手工连接掩盖生产探测 | 957fb7d0 | closed | 原审查者增量复核通过 |
 | DQA-03 | R1 Spec/QA | major | aefaa24b | 回滚与遍历边界缺反例 | 957fb7d0 | closed | 原审查者增量复核通过 |
 | DQA-04 | R1 Spec/QA | major | aefaa24b | Windows 危险父允许替换 | 957fb7d0 | closed | 原审查者增量复核通过 |
-| TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | ad331a3d | open | 受控回归通过，原 tester 复核中断，未销单 |
+| TEST-110 | tester | major | aefaa24b | 无凭据删除未知子树 | ad331a3d | closed | 用户授权接任 tester 独立核销，fd6b230b 复测通过 |
+| TEST-DAEM-007 | 接任 tester | major | fd6b230b | 原生驱动被要求发出标准 ACP 专用日志 | pending | open | 待独立复核 |
 
 ## Verification Results
 
@@ -106,6 +107,13 @@ mode: required
 | PLAT-101～112、ACP-106 | 独立增量 tester | ad331a3d | partial | 平台 49 项单测、16 项集成、6 项编译失败文档测试和 7 项附件测试通过。含同一锁跨用途拒绝、读中取消和关闭。物理 TPM 和子进程夹具未单独运行，链接分支未证实 |
 | ACP-107 | 开发实机 | ad331a3d | failed | Pi 空白隔离配置下握手成功、短连接回收归零，session/new 返回 HarnessAuthRequired。后续推理未运行，见 `pi-matrix.log` |
 
-首轮独立验收有 397 项 Windows 自动化和 3 项无提示实机通过。详见 `testing/runs/harden-platform-capabilities/tester-aefaa24b-*.log` 和 `testing/runs/harden-platform-capabilities/tester-ad331a3d-*.log`。增量测试仅覆盖部分分支，原 tester 会话中断，未代签。
+| ACP-107 | 本地 Pi 实机，独立 tester 核对 | fd6b230b | partial | 用户授权使用本机已有登录，工作区及宿主数据临时隔离。默认与显式 low 两次 real_acp_matrix 均通过，另有 real_acp_new_fields 通过。详情见下文 |
+| PLAT-110 | 接任 tester | fd6b230b | partial | TEST-110 具体回归通过。History 编译失败测试 1 项通过，普通目录不能调用私有 sweep（E0624）。异常、链接与平台组合未全部验证，见 `tester-fd6b230b-history.log` |
+
+2026-12-14 复测基于 `fd6b230b`，与受测 `ad331a3d` 仅差本文档。Pi 通过独立 pi-acp 适配器运行合成请求。首轮 OK、收到增量后取消、会话列表命中、预览保留首轮回复、相同原生 ID 恢复、续聊 READY 和蓝色图片识别均通过，三个阶段关闭后受管进程均为零。握手声明支持 load、未声明 resume。建会话后解析出 4 个模式。第二次仅显式设置会话思考强度 low，回执成功，日志显示恢复值匹配。独立 tester 核查断言和脱敏日志 `pi-local-fd6b230b.log`、`pi-fields-fd6b230b.log`、`pi-mode-low-fd6b230b.log`。恢复值匹配由日志核实。真实推理测试没有逐帧核验零覆写、缓存或共享取消，不能据此判定整个 ACP-107 通过。
+
+Codex CLI 0.172.0 通过登录检查。用户授权在临时工作区使用本机登录。独立 tester 确认 ACP-038 回合探针未收到正常终态，DAEM-007 回合观测失败、回收成功，旧诊断误要求 acp_negotiated。ACP-044 能力检查通过，仅验证完成通知，不证明回复成功。独立 CLI 临时会话使用原配置及 model/list 声明的默认模型均返回模型不支持，见 `codex-direct-fd6b230b.log` 与 `codex-explicit-default-fd6b230b.log`。这只说明外部前提存在问题，不能倒推出宿主全部行为正确。
+
+首轮独立验收有 397 项 Windows 自动化和 3 项无提示实机通过。详见 `testing/runs/harden-platform-capabilities/tester-aefaa24b-*.log` 和 `testing/runs/harden-platform-capabilities/tester-ad331a3d-*.log`。增量测试仅覆盖部分分支，原 tester 会话中断，用户于 2026-12-14 授权接任人员按独立复测结果结案。
 
 开发全仓首轮复跑在 SESS-016 的模拟进程存活断言失败。单项重跑通过。后续 DESK-002 冷启动出现持锁但管道尚不可达，单组重跑通过。该次失败遗留的测试守护进程占用可执行文件，经核对程序与隔离目录后正常停机。`ad331a3d` 完整 `npm run check:rust` 返回 0，包含上述两项、D11 和脏重启，见 `rust-clean.log`。两项间歇失败的触发原因尚未确定。该提交平台包 Linux x86_64 与 macOS arm64 全目标全特性 Clippy 均通过，未运行原生测试。

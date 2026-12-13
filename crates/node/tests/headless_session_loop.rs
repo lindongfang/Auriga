@@ -1541,7 +1541,26 @@ impl AcpProbeTurn {
     }
 }
 
-fn check_real_acp_logs(log_dir: &Path, prompt: &str) -> Result<(), String> {
+#[test]
+fn daem_007_native_evidence_is_independent_of_standard_acp_logs() {
+    let tmp = TempTestDir::new("daem007-evidence");
+    let log = tmp.sub("native.log");
+    let prompt = "test-prompt-marker";
+    fs::write(&log, "INFO host started\n").unwrap();
+    assert!(check_codex_evidence(log.parent().unwrap(), prompt, true).is_ok());
+    assert!(check_codex_evidence(log.parent().unwrap(), prompt, false).is_err());
+    for marker in [
+        prompt,
+        "access_token",
+        "acp_shutdown_failed",
+        "acp_tool_update",
+    ] {
+        fs::write(&log, marker).unwrap();
+        assert!(check_codex_evidence(log.parent().unwrap(), prompt, true).is_err());
+    }
+}
+
+fn check_codex_evidence(log_dir: &Path, prompt: &str, native_wire: bool) -> Result<(), String> {
     let mut logs = String::new();
     for entry in fs::read_dir(log_dir).map_err(|_| "无法枚举 ACP 宿主日志")? {
         let path = entry.map_err(|_| "无法读取 ACP 宿主日志目录条目")?.path();
@@ -1570,26 +1589,8 @@ fn check_real_acp_logs(log_dir: &Path, prompt: &str) -> Result<(), String> {
             return Err(format!("发现非预期 ACP 诊断：{event}"));
         }
     }
-    let required: [(&str, &[&str]); 3] = [
-        (
-            "acp_negotiated",
-            &["requested_version=2", "selected_version=2"],
-        ),
-        ("acp_prompt_inserted", &[]),
-        ("acp_turn_finished", &["stop_reason=\"end_turn\""]),
-    ];
-    for (event, fields) in required {
-        let mut lines = event_lines(event);
-        let line = lines
-            .next()
-            .ok_or_else(|| format!("缺少 ACP 诊断 {event}"))?;
-        if lines.next().is_some()
-            || !fields
-                .iter()
-                .all(|field| line.split_ascii_whitespace().any(|word| word == *field))
-        {
-            return Err(format!("ACP 诊断次数或字段不符合预期：{event}"));
-        }
+    if logs.trim().is_empty() || !native_wire {
+        return Err("缺少宿主日志或 Codex 原生握手与回合证据".to_owned());
     }
     Ok(())
 }
@@ -1652,6 +1653,7 @@ async fn daem_007_real_codex_app_server_e2e() {
         .expect("无法启动 Codex CLI 检查登录状态");
     assert!(login_status.status.success(), "Codex CLI 尚未登录");
 
+    auriga_harness_protocol::transport::audit::codex();
     let tmp = TempTestDir::new("daem007-codex");
     let log_dir = tmp.sub("logs");
     let workspace = tmp.sub("ws");
@@ -1659,7 +1661,7 @@ async fn daem_007_real_codex_app_server_e2e() {
     let _writer = init_host_logging(
         RotatingLogConfig::for_dir(&log_dir),
         false,
-        Some("info,auriga_node::test_support::harness_adapter=debug"),
+        Some("info,auriga_harness_runtime::harness_adapter=debug"),
     );
     let paths = HostPaths::from_data_dir(tmp.sub("data"), &log_dir).expect("paths");
     let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
@@ -1688,7 +1690,11 @@ async fn daem_007_real_codex_app_server_e2e() {
         }),
     )
     .await;
-    let diagnostics = check_real_acp_logs(&log_dir, PROMPT);
+    let diagnostics = check_codex_evidence(
+        &log_dir,
+        PROMPT,
+        auriga_harness_protocol::transport::audit::finish(true),
+    );
     assert!(
         matches!(observation, Ok(Ok(()))) && cleanup.is_ok() && diagnostics.is_ok(),
         "真实 Codex 回合观测：{observation:?}，进程树回收：{cleanup:?}，日志诊断：{diagnostics:?}"

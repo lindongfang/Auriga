@@ -662,6 +662,8 @@ fn spawn_stdin_thread(
     std::thread::Builder::new()
         .name(format!("{prefix}-stdin"))
         .spawn(move || {
+            #[cfg(feature = "test-support")]
+            let mut handshake = super::audit::Handshake::default();
             while let Some(line) = stdin_queue.pop_blocking() {
                 if cancel.is_cancelled() {
                     break;
@@ -671,7 +673,7 @@ fn spawn_stdin_thread(
                     break;
                 }
                 #[cfg(feature = "test-support")]
-                super::audit::sent(&line);
+                super::audit::sent(&line, &mut handshake);
             }
             drop(stdin_file);
         })
