@@ -37,7 +37,7 @@ WP1 和 WP2 共享清单与门禁，串行开发，只有交付门禁并行读�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Harness] 零覆写 [Lens-Governance] 依赖 [Lens-Security] 附件 | 单变更与全仓规格通过且无未决高危 | passed | R1 销单，R2 冷审零新增高危 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 行为与默认拒绝 [Lens-Governance] 依赖 [Lens-Security] 交互和附件 | 独立验收和审查通过，阻断项闭环 | pending | 待集成 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Harness] 行为与默认拒绝 [Lens-Governance] 依赖 [Lens-Security] 交互和附件 | 独立验收和审查通过，阻断项闭环 | passed | R1 → R2 clean-pass，73cf6fdc 增量验收通过 |
 
 ## Main E2E
 
@@ -65,8 +65,13 @@ alternative_checks:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | RT-PRE-01 | reviewer R1 | major | 编码前 | 配置故障与乱序验收缺失 | ACP-103 已补 | closed | R1 复核 ACP-103 与配置前置变更，R2 通过 |
 
+| RT-R1-01 | reviewer R1 | major | e9eb8e2f | 排队及重试冻结旧配置 | 73cf6fdc | closed | 双轨延迟解析红绿验证，原 R1 复核与 R2 冷审通过 |
+| RT-TEST-01 | tester | minor | e9eb8e2f | ACP-021 Windows 回收偶发超时 | 无代码变更 | closed | 全仓及协议 68 项复测通过，保留偶发风险 |
+
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | 独立 tester | 待交接 | not-run | 尚未实施 |
+| ACP-099–104 | 独立 tester | e9eb8e2f | passed | Windows 独立消费者、分帧、PV1 83、PV2 100 通过 5 忽略。check:rust 标准 1252 含重复及自定义 27 通过，26 忽略。build:rust、deny、规格通过 |
+| ACP-103 及回归 | 独立 tester | 73cf6fdc | passed | 宿主与运行库 145、双轨集成 81 通过 5 忽略。临时文件和替换失败均保留原文与内存，恢复连续保存读回最新配置。未注入写入中途磁盘故障。同步换代无异步通知入口。Windows fix-lib、fix-host、rt103 日志 |
+| ACP-105 | 主执行者 | e9eb8e2f 提交前 | partial | 隔离 agy 握手和 Codex 生命周期通过，无鉴权回合。独立实机与 macOS、Linux 未运行 |

@@ -2,7 +2,7 @@
 
 ## Why
 
-[后端迁移计划](../../../docs/plans/backend-refactor/overview.md)阶段 4 在接口独立后抽出驱动运行库。当前内置驱动、单飞探测和插件目录依赖宿主、数据库和客户端协议，独立应用无法直接运行驱动。
+[后端迁移计划](../../../../docs/plans/backend-refactor/overview.md)阶段 4 在接口独立后抽出驱动运行库。当前内置驱动、单飞探测和插件目录依赖宿主、数据库和客户端协议，独立应用无法直接运行驱动。
 
 ## Success Criteria
 

@@ -2,7 +2,7 @@
 
 ## Context
 
-内置驱动在宿主直接使用控制面记录、协议类型、持久配置和展示数据库。接口包已定义会话、交互、受限读取及驱动模型。按[模块边界](../../../docs/architecture/backend/overview.md)建立运行库。
+内置驱动在宿主直接使用控制面记录、协议类型、持久配置和展示数据库。接口包已定义会话、交互、受限读取及驱动模型。按[模块边界](../../../../docs/architecture/backend/overview.md)建立运行库。
 
 ## Goals / Non-Goals
 
