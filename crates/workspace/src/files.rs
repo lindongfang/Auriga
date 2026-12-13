@@ -1,4 +1,5 @@
 //! 受限文件操作。调用方负责鉴权和响应大小预算，文件库只接受已授权的物理根。
+use auriga_platform::fs::is_executable_file;
 use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::{
     canonicalize_workspace_path, list_host_root_dirs, resolve_user_home_dir,
@@ -807,24 +808,6 @@ fn find_git_in_dirs(dirs: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
 }
 
 fn normalize_repo_prefix(raw: &str) -> String {

@@ -48,3 +48,18 @@ pub fn is_os_pid_alive(pid: u32) -> bool {
     }
     true
 }
+
+/// 创建拒绝共享的测试句柄，模拟 Windows 文件占用。
+///
+/// # Errors
+/// 返回创建或独占打开文件时的系统错误。
+#[cfg(windows)]
+pub fn create_exclusive_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .share_mode(0)
+        .open(path)
+}

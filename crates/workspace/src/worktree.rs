@@ -1932,16 +1932,10 @@ fn main() {{
 
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
+            use auriga_platform::test_support::create_exclusive_file;
             let lock_target = created.canonical_worktree_path.join("held_exclusive.txt");
             // 使用 share_mode(0) 独占打开文件，保证 remove_git_worktree 首次尝试必定遭遇占锁失败。
-            let held_file = fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .share_mode(0)
-                .open(&lock_target)
-                .expect("open exclusive lock file");
+            let held_file = create_exclusive_file(&lock_target).expect("open exclusive lock file");
             let retries_before = worktree_remove_retry_count();
             let holder = thread::spawn(move || {
                 thread::sleep(Duration::from_millis(320));
@@ -2300,7 +2294,7 @@ fn main() {{
     #[cfg(windows)]
     #[test]
     fn windows_real_handle_permanent_lock_exhausts_budget_and_recovers_after_release() {
-        use std::os::windows::fs::OpenOptionsExt;
+        use auriga_platform::test_support::create_exclusive_file;
 
         let temp = make_temp_dir("win-perm-lock");
         let repo_root = temp.join("repo");
@@ -2317,13 +2311,7 @@ fn main() {{
         .expect("create win perm lock worktree");
 
         let lock_file_path = created.canonical_worktree_path.join("perm_lock.txt");
-        let held = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .share_mode(0)
-            .open(&lock_file_path)
-            .expect("open perm lock");
+        let held = create_exclusive_file(&lock_file_path).expect("open perm lock");
         let short_policy = WorktreeRemoveRetryPolicy {
             initial_delay: Duration::from_millis(25),
             max_delay: Duration::from_millis(60),
@@ -2545,6 +2533,7 @@ fn main() {{
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
+    for _ in 0..200 {{ if std::path::Path::new("{pids_lit}").exists() {{ break; }} std::thread::sleep(std::time::Duration::from_millis(5)); }}
 }}
 "#
         );
@@ -2560,15 +2549,15 @@ fn main() {{
         assert_eq!(out.exit_code, 0);
         assert!(start.elapsed() < Duration::from_secs(4));
 
-        let gc_pid_text = fs::read_to_string(&pids_file).unwrap_or_default();
-        for line in gc_pid_text.lines() {
-            if let Ok(pid) = line.trim().parse::<u32>() {
-                assert_os_pid_dead(
-                    pid,
-                    &format!("grandchild {pid} still alive after pipe drain kill"),
-                );
-            }
-        }
+        let child_pid = || {
+            fs::read_to_string(&pids_file)
+                .expect("grandchild started")
+                .trim()
+                .parse::<u32>()
+                .expect("one child PID")
+        };
+        assert_os_pid_dead(child_pid(), "worktree Git child still alive");
+        fs::remove_file(&pids_file).expect("reset child evidence");
 
         // 文件读取另走共享进程登记表，同样必须回收根进程退出后仍持有管道的后代。
         let root = temp.clone();
@@ -2587,16 +2576,62 @@ fn main() {{
         });
         let completed = rx.recv_timeout(Duration::from_secs(4));
         handle.join().expect("file Git worker");
-        let pids = fs::read_to_string(&pids_file).expect("grandchild pid");
-        for pid in pids.lines().filter_map(|line| line.parse::<u32>().ok()) {
-            assert_os_pid_dead(pid, "file Git child still alive");
-            assert!(!registry.is_pid_managed(pid));
-        }
+        let pid = child_pid();
+        assert_os_pid_dead(pid, "file Git child still alive");
+        assert!(!registry.is_pid_managed(pid));
         let _ = fs::remove_dir_all(&temp);
         assert_eq!(
             completed,
             Ok(true),
             "file Git reader blocked after parent exit"
         );
+    }
+
+    #[test]
+    fn file_git_registers_process_and_reaps_it_on_timeout() {
+        let root = make_temp_dir("file-timeout");
+        let exe = build_fake_git_exe(
+            &root,
+            r#"
+fn main() {
+    assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
+    assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
+    assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["-c","core.quotepath=false","rev-parse","--show-toplevel","--show-prefix"]);
+    std::fs::write("pid",std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(6));
+}"#,
+        );
+        let registry = ManagedProcessRegistry::new();
+        let files = crate::files::WorkspaceFiles::new(registry.clone()).with_git(
+            Some(exe),
+            Vec::new(),
+            Duration::from_secs(2),
+        );
+        let dir = root.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = files.list_files(&dir.to_string_lossy(), None, true, 1);
+            let _ = tx.send(result.is_ok_and(|listing| listing.changed.is_empty()));
+        });
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut registered = None;
+        while Instant::now() < deadline {
+            if let Some(pid) = fs::read_to_string(root.join("pid"))
+                .ok()
+                .and_then(|s| s.parse().ok())
+                && registry.is_pid_managed(pid)
+            {
+                registered = Some(pid);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let result = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        worker.join().expect("file worker");
+        let _ = fs::remove_dir_all(root);
+        let pid = registered.expect("file Git process registered");
+        assert_eq!(result, Ok(true));
+        assert_os_pid_dead(pid, "file Git timeout");
+        assert!(!registry.is_pid_managed(pid));
     }
 }
