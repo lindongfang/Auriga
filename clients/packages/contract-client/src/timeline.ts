@@ -1051,7 +1051,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = {};
+  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1059,7 +1059,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = {};
+  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

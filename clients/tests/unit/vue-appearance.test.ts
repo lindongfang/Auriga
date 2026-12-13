@@ -37,6 +37,15 @@ it("VAPP-003 主消息更新仅使用祖先待办汇总，无需读取万行子�
   for (const mode of ["compact", "zen"] as const) {
     expect(display(index.range(null, 0, 80).items, mode, index.gates)[0]?.key).toBe("work");
   }
+  push(null, "another", "subagent_delegation", { delegation: { subagentSessionId: "__proto__", status: "completed" } });
+  push("constructor", "approval2", "approval_card", { approvalCard: { approvalId: "b", status: "pending" } });
+  push("__proto__", "question", "elicitation_card", { elicitationCard: { elicitationId: "e", status: "pending" } });
+  expect(index.gates.pendingApprovalCountBySubagent["constructor"]).toBe(1);
+  expect(index.gates.pendingElicitationCountBySubagent["__proto__"]).toBe(1);
+  for (const mode of ["compact", "zen"] as const) {
+    expect(display(index.range(null, 0, 80).items, mode, index.gates).map(entry => entry.key))
+      .toEqual(["work", "missing", "reply", "another"]);
+  }
 });
 
 it("VAPP-003 连续只读工具保留消息键，运行或出错时不合并", () => {
