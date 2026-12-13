@@ -71,7 +71,7 @@ cargo run -p auriga-host --bin auri -- stop --data-dir ./tmp-auri/data
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |
 | `openspec/` | OpenSpec 变更流程配置（[config.yaml](openspec/config.yaml)）、模板与长期行为规格（`specs/`） |
-| `testing/` | [测试指南](testing/guides/)、[AI 探索](testing/ai-qa/README.md)、[验证证据](testing/evidence/)、规范/链接/套件结构校验器（[verify-suite.mjs](testing/suites/verify-suite.mjs)）、CI 脚本与长期验收套件 |
+| [testing/](testing/README.md) | 长期验收用例、专项测试指南、历史证据与校验工具 |
 | [deny.toml](deny.toml) | Rust 供应链安全、许可证白名单与来源门禁配置 |
 | [AGENTS.md](AGENTS.md) | 编码 Agent 工作规范、安全红线与权威文档路由 |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | 跨平台 CI、供应链依赖审计、密钥扫描与提交规范检查 |
