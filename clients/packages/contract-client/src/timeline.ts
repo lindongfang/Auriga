@@ -188,7 +188,7 @@ function mergeSnapshotItems(
 /**
  * 将 `session_history_page` 响应归并至会话投影状态。
  *
- * - 主会话分页：允许用 `persistedWatermarkSeq` 推进 `lastEventSeq`（当未显式抑制时），并记录 `mainNextCursorTurn`；
+ * - 主会话分页：单页首尾完整且边界明确时用 `boundarySeq` 推进 `lastEventSeq`（当未显式抑制时），并记录 `mainNextCursorTurn`；
  * - 子会话分页：仅更新 `subagentTimelines[subId]`，**严禁推进主会话 `lastEventSeq`**。
  */
 export function applyHistoryPage(
@@ -242,7 +242,7 @@ export function applyHistoryPage(
   const mergedMain = mergeSnapshotItems(base.mainItems, page.items);
   return {
     ...base,
-    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete !== true || page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) || options?.historicalOnly
+    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete !== true || page.lastTurnComplete !== true || page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) || options?.historicalOnly
       ? base.lastEventSeq : Math.max(base.lastEventSeq, page.boundarySeq),
     hasWriteGap: base.hasWriteGap || page.hasWriteGap,
     mainItems: mergedMain,
@@ -251,6 +251,37 @@ export function applyHistoryPage(
       ? (page.nextCursorTurn ?? null)
       : base.mainNextCursorTurn,
   };
+}
+
+/** 主会话首屏按时间倒序补齐被截断的轮，验证全部接缝后一次提交边界。 */
+export function applyInitialHistory(
+  state: SessionTimelineState,
+  pages: readonly SessionHistoryPageResult[],
+): SessionTimelineState | null {
+  const first = pages[0];
+  const boundary = first?.boundarySeq;
+  if (!first || boundary == null || !Number.isSafeInteger(boundary) || boundary < 0 ||
+      first.lastTurnComplete !== true || pages.at(-1)?.firstTurnComplete !== true) return null;
+  const seen = new Set<string>();
+  for (const [i, page] of pages.entries()) {
+    if (page.sessionId !== state.sessionId || page.generation !== first.generation ||
+        page.boundarySeq !== boundary || page.subagentSessionId != null || page.recoveryId != null ||
+        page.hasWriteGap || page.firstTurnComplete == null || page.lastTurnComplete == null) return null;
+    const newer = pages[i - 1];
+    if (newer) {
+      const position = newer.nextContinuation;
+      const left = page.items.at(-1);
+      const right = newer.items[0];
+      if (!position || seen.has(position) || newer.firstTurnComplete || page.lastTurnComplete ||
+          !left || !right || left.turnIndex !== right.turnIndex ||
+          page.lastTurn !== left.turnIndex || newer.firstTurn !== right.turnIndex ||
+          left.stamp.anchorSeq >= right.stamp.anchorSeq) return null;
+      seen.add(position);
+    }
+  }
+  let next = state;
+  for (const page of pages) next = applyHistoryPage(next, page, { historicalOnly: true });
+  return { ...next, lastEventSeq: Math.max(next.lastEventSeq, boundary) };
 }
 
 /** 应用 `session_subagents_list` 返回的子 Agent 侧表索引。 */

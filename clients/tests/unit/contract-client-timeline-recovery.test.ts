@@ -4,6 +4,7 @@ import {
   MultiNodeSessionStore,
   PROTOCOL_VERSION,
   applyHistoryPage,
+  applyInitialHistory,
   applyStreamDelta,
   applySubagentsList,
   buildRenderBlocks,
@@ -1646,12 +1647,28 @@ it("DQA-01 旧代重启错误通过无代际查询重新发现宿主当前代", 
   stream.stop();
 });
 it("DQA-03 缺固定边界或未证实完整的页面不能推进", () => {
-  for (const fields of [{boundarySeq:20},{firstTurnComplete:true},{}]) {
+  for (const fields of [{boundarySeq:20,firstTurnComplete:true},{boundarySeq:20,firstTurnComplete:true,lastTurnComplete:false},{boundarySeq:20},{firstTurnComplete:true},{}]) {
     expect(applyHistoryPage(createEmptySessionTimeline("node-a","sess-1",GEN1),{
       sessionId:"sess-1", generation:GEN1, items:[], nextCursorTurn:null,
       persistedWatermarkSeq:20,hasWriteGap:false,...fields,
     }).lastEventSeq).toBe(0);
   }
+});
+it("DQA-03 首屏拆分轮只有完整接缝链允许一次推进", () => {
+  const base = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+  const pages = [3, 2, 1].map(seq => ({
+    sessionId: "sess-1", generation: GEN1, items: [makeHistItem(seq, seq, "m", String(seq))],
+    firstTurn: 1, lastTurn: 1, firstTurnComplete: seq === 1, lastTurnComplete: seq === 3,
+    nextContinuation: seq > 1 ? "pos-" + seq : null, nextCursorTurn: null,
+    persistedWatermarkSeq: 21, boundarySeq: 20, hasWriteGap: false,
+  }));
+  expect(applyInitialHistory(base, pages.slice(0, 2))).toBeNull();
+  expect(applyInitialHistory(base, pages.slice(1))).toBeNull();
+  expect(applyInitialHistory(base, [{ ...pages[0]!, lastTurnComplete: null }, ...pages.slice(1)])).toBeNull();
+  expect(applyInitialHistory(base, [pages[0]!, { ...pages[1]!, lastTurnComplete: true }, pages[2]!])).toBeNull();
+  expect(applyInitialHistory(base, pages)?.lastEventSeq).toBe(20);
+  expect(applyInitialHistory(base, pages)?.mainItems.map(item => item.text)).toEqual(["1", "2", "3"]);
+  expect(base.lastEventSeq).toBe(0);
 });
 it("DQA-02 主子预览追加保留续读入口并淘汰旧修订", () => {
   for (const subagentSessionId of [null,"child"]) {

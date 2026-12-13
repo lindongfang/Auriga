@@ -110,9 +110,20 @@ fn close(c: &Connection, p: &RecoveryPoint) -> rusqlite::Result<()> {
     if changed == 1 {
         return Ok(());
     }
+    // 回退可能在上一轮清脏出队前登记。只更新被封闭执行的关闭证据，不解除回退意图。
+    if p.pending.as_deref() == Some("active")
+        && c.execute(
+            "UPDATE transcript_recovery SET watermark=?4,close_receipt=?5
+         WHERE session_id=?1 AND generation=?2 AND pair_id=?3 AND pending_action='revert'
+           AND revert_from_turn IS NOT NULL AND watermark<=?4 AND ?5 IS NOT NULL",
+            params![p.root, p.generation, p.pair, p.watermark, p.receipt],
+        )? == 1
+    {
+        return Ok(());
+    }
     // 下一次准入可先于上一轮异步清脏。仅同代且起点覆盖旧水位的新执行可以取代旧关闭。
     if p.pending.as_deref()==Some("active") && c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM transcript_recovery WHERE session_id=?1 AND generation=?2 AND pending_action='active' AND pair_id!=?3 AND watermark>=?4 AND run_id IS NOT NULL)",
+        "SELECT EXISTS(SELECT 1 FROM transcript_recovery WHERE session_id=?1 AND generation=?2 AND pair_id!=?3 AND watermark>=?4 AND ((pending_action='active' AND run_id IS NOT NULL) OR (pending_action='revert' AND revert_from_turn IS NOT NULL)))",
         params![p.root,p.generation,p.pair,p.watermark],|r|r.get::<_,bool>(0))?{
         return Ok(());
     }

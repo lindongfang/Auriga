@@ -3,6 +3,8 @@
 //! 覆盖范围：`DAEM-028`、`DAEM-029`。
 
 mod support;
+#[path = "m5_probe_and_cross_client_e2e/transcript_recovery.rs"]
+mod transcript_recovery;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -263,6 +265,7 @@ async fn http_get_blob_with_auth(
     path: &str,
     device_id: &str,
     bearer_jws: &str,
+    range: Option<&str>,
 ) -> (u16, Vec<u8>) {
     let tls = connect_tls13_pinned(addr, expected_spki_hex)
         .await
@@ -278,7 +281,13 @@ async fn http_get_blob_with_auth(
         .uri(path)
         .header(http::header::HOST, "localhost")
         .header(http::header::AUTHORIZATION, format!("Bearer {bearer_jws}"))
-        .header("x-auriga-device-id", device_id)
+        .header("x-auriga-device-id", device_id);
+    let req = if let Some(range) = range {
+        req.header(http::header::RANGE, range)
+    } else {
+        req
+    };
+    let req = req
         .body(Full::new(Bytes::new()))
         .expect("build http get blob");
     let resp = sender.send_request(req).await.expect("send http get blob");
@@ -1281,6 +1290,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         &format!("/api/access/v1/blobs/{large_blob_id}"),
         "probe-mobile-1",
         &blob_jws,
+        None,
     )
     .await;
     assert_eq!(blob_status, 200);

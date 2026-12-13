@@ -9,6 +9,7 @@ import { createPromptFeedback } from "./session-recovery.js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import {
   applyHistoryPage,
+  applyInitialHistory,
   applyStreamDelta,
   projectLiveText,
   applySubagentsList,
@@ -1246,6 +1247,19 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     );
   };
 
+  const commitInitialHistory = (
+    nodeId: string,
+    sessionId: string,
+    pages: readonly SessionHistoryPageResult[],
+  ) => {
+    const key = ensureSessionKey(nodeId, sessionId);
+    const current = state.timelinesByKey[key];
+    const next = current && applyInitialHistory(current, pages);
+    if (!next) return false;
+    setState("timelinesByKey", key, toMutableTimeline(next));
+    return true;
+  };
+
   const commitRecovery = (
     nodeId: string,
     sessionId: string,
@@ -1724,6 +1738,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     },
     setLoadingHistory,
     setStatusBanner,
+    commitInitialHistory,
     commitRecovery,
     mergeHistoryPage,
     mergeSubagentsList,

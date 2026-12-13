@@ -218,3 +218,34 @@ fn ts_dt_01_successor_supersedes_delayed_close() {
     assert!(store.write_failure("r").is_none());
     assert_eq!(store.markers().expect("marker")[0].watermark, 2);
 }
+
+#[test]
+fn ts_dt_01_revert_preserves_intent_during_delayed_close() {
+    let tmp = support::TempTestDir::new("revert-delayed-close");
+    let (store, _control, sink) = stores(&tmp);
+    let g = TimelineGeneration::new(26, 1);
+    let next = TimelineGeneration::new(26, 2);
+    store.set_block_writer_for_test(true);
+    sink.admit_execution("r", g, 0, "run").expect("admit");
+    let entry = history_entry(g, 1);
+    let submitted = sink.try_submit("r", entry.stamp, entry.merge_mode, entry.delta);
+    let queued = sink.try_flush_clean("r", g, 1);
+    let prepared = sink.begin_change("r", Some((g, 0)));
+    store.set_block_writer_for_test(false);
+    assert!(submitted && queued);
+    prepared.expect("prepare");
+    sink.flush_pending_keep_dirty("r").expect("prior close");
+    assert!(store.write_failure("r").is_none());
+    assert!(sink.admit_execution("r", g, 1, "premature").is_err());
+    let reverted = sink.revert_session_turns("r", next, 0).expect("revert");
+    assert_eq!(reverted.last_event_seq, 0);
+    sink.admit_execution("r", next, 0, "next").expect("resume");
+    let entry = history_entry(next, 1);
+    assert!(sink.try_submit("r", entry.stamp, entry.merge_mode, entry.delta));
+    assert!(sink.try_flush_clean("r", next, 1));
+    sink.drain_timeout(Duration::from_secs(5)).expect("drain");
+    let snap = store.recovery_snapshot("r").expect("snapshot");
+    let watermark = snap.watermark.expect("watermark");
+    assert!(!snap.is_dirty && !watermark.has_write_gap);
+    assert_eq!((watermark.generation, watermark.last_event_seq), (next, 1));
+}

@@ -853,18 +853,23 @@ export function DesktopWorkbenchApp() {
       store.state.selectedSessionId === sessionId && store.state.nodeId === nid;
     const applyInitialPage = async (first: SessionHistoryPageResult, reset = false) => {
       let page = first;
+      const pages: SessionHistoryPageResult[] = [];
       const seen = new Set<string>();
       while (valid() && (!reset || activeTimeline()?.generation === first.generation) &&
         page.sessionId === sessionId && page.generation === first.generation &&
         page.boundarySeq === first.boundarySeq && page.subagentSessionId == null) {
-        store.mergeHistoryPage(nid, page);
         if (page.hasWriteGap) {
+          store.mergeHistoryPage(nid, page, { historicalOnly: true });
           store.setStatusBanner("历史存在写入缺口，部分内容不可用，订阅已暂停");
           return false;
         }
         if (page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) ||
-            page.firstTurnComplete == null || first.lastTurnComplete !== true) break;
-        if (page.firstTurnComplete) return true;
+            page.firstTurnComplete == null || page.lastTurnComplete == null || first.lastTurnComplete !== true) break;
+        pages.push(page);
+        if (page.firstTurnComplete) {
+          if (store.commitInitialHistory(nid, sessionId, pages)) return true;
+          break;
+        }
         const continuation = page.nextContinuation;
         if (!continuation || seen.has(continuation)) break;
         seen.add(continuation);
