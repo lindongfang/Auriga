@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 归属 [Lens-Frontend] 输入 [Lens-Security] 权限 [Lens-Harness] 零覆写 | PV1 通过且高危闭环 | passed | 基线 2ef4e527，六项产物、四项 Lens 与 PV1 通过。R1 无高危，交付复查转向、租约和未知结果。 |
-| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 发送 [Lens-Frontend] 双内核 [Lens-Security] 租约 [Lens-Harness] 零预热 | 同提交独立验收且高危闭环 | pending | 待提交 |
+| 集成交付门禁 | 独立 reviewer | [Lens-Contract] 发送 [Lens-Frontend] 双内核 [Lens-Security] 租约 [Lens-Harness] 零预热 | 同提交独立验收且高危闭环 | passed | b127b07fa4adb77b1020ab68b237995913285a6c，R1 销单，R2 clean-pass，独立验收通过 |
 
 ## Main E2E
 
@@ -54,9 +54,17 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| VPRM-R1-01 | R1 | major | a4712118 | 成功回执操作错配可能误重发，停止未校验 accepted | — | open | VPRM-001、004、005、006。修复前 3 项失败，见 testing/runs/send-vue-prompts/red.log |
+| VPRM-R1-01 | R1 | major | a4712118 | 成功回执操作错配可能误重发，停止未校验 accepted | b127b07f | closed | VPRM-001、004、005、006。修复前 3 项失败，见 testing/runs/send-vue-prompts/red.log |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| VPRM-001 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 权限、满队、追问与停止回执 |
+| VPRM-002 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 引用及歧义路径 |
+| VPRM-003 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 文件大小、跨连接与租约释放 |
+| VPRM-004 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 同键隔离、迟到与错配回执 |
+| VPRM-005 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 双内核双视口输入与停止 |
+| VPRM-006 | tester | b127b07fa4adb77b1020ab68b237995913285a6c | passed | 双内核双视口引用、上传及移除 |
+
+a4712118 独立全量 npm run check:web 通过，静态 17、单测 293、构建检查 2、双内核 174。b127b07f 修正错配回执处理，开发静态检查与 44 项定向单测通过。独立增量复验候选构建、26 项输入单测和 8 项双内核输入用例通过。日志见 testing/runs/send-vue-prompts/。合成桌面桥不覆盖真实宿主、设备、系统输入法、驱动及 macOS、Linux 实机。
