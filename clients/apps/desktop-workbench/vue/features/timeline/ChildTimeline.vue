@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import type { Timeline, Message } from "../../models";
-import { buildTimelineDisplayEntries, type ChatDisplayMode } from "../../../code/density";
+import { modes, useAppearance } from "../../models";
+import { display } from "./display";
 import MessageRow from "./MessageRow.vue";
 import { WINDOW_SIZE } from "./window";
 
 const props = defineProps<{ timeline: Timeline; scope: string }>();
 const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["fileDiff"]>["files"], index: number] }>();
 const index = props.timeline.index;
-const modes = [["expanded", "全展开"], ["all", "标准"], ["compact", "精简"], ["zen", "专注"]] as const;
-const mode = ref<ChatDisplayMode>("all");
+const mode = ref(useAppearance().mode);
 const gates = shallowRef(index.gates);
 const message = ref("");
 const limit = ref(WINDOW_SIZE);
@@ -43,9 +43,7 @@ const pendingOutside = computed(() => {
       entry.elicitationCard === item.elicitationCard) ? [item] : [];
   });
 });
-const entries = computed(() => buildTimelineDisplayEntries(items.value, mode.value, {
-  pendingGates: gates.value, subagentTimelines: props.timeline.history?.subagentTimelines,
-}));
+const entries = computed(() => display(items.value, mode.value, gates.value, props.timeline.history));
 const cell = (item: Message) => ({ key: item.itemKey, item: shallowRef(item) });
 async function copy() {
   const all = index.range(props.scope, 0, index.range(props.scope, 0, 0).total).items;
@@ -70,7 +68,7 @@ async function copy() {
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        <MessageRow :cell="cell(entry.item)" :usage="entry.associatedTurnUsage" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>

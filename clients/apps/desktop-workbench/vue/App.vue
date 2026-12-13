@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { themes, useAppearance } from "./models";
 import ModalFrame from "./ui/ModalFrame.vue";
 import { windowLifecycle } from "./app/runtime/lifecycle";
 import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from "vue";
@@ -14,6 +15,12 @@ import SessionWorkspace from "./shell/SessionWorkspace.vue";
 import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import SessionDirectory from "./shell/SessionDirectory.vue";
+
+const appearance = useAppearance();
+const root = document.documentElement;
+appearance.theme = themes.find(id => id === root.dataset.theme) ?? "daylight";
+watch(() => appearance.theme, theme => { root.dataset.theme = theme; }, { immediate: true });
+watch(() => appearance.width, width => { root.dataset.reading = String(width); }, { immediate: true });
 
 const bridge = desktopBridge();
 const { nodes, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);

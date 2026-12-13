@@ -91,6 +91,10 @@
 
 运行 `npm --prefix clients run test:unit -- vue-lifecycle vue-directory`，构建三入口后执行 `npm --prefix clients run test:e2e -- vue-lifecycle vue-directory`。VWIN-001 至 003 模拟壳层关窗拦截、停机受理及断线和显式重连，确认权限切换、旧订阅隔离和监听释放。真实主窗口、三平台宿主与退出流程单独验证，禁止对日常宿主执行停机演练。
 
+### 窗口外观与密度
+
+`style-vue-timeline` 的 VAPP-001 至 003 使用 [窗口单测](../../clients/tests/unit/vue-appearance.test.ts)、[双内核回归](../../clients/tests/e2e/vue-appearance.spec.ts)及 [设置角色回归](../../clients/tests/e2e/vue-system.spec.ts)。在两个独立窗口核对主题，切换到仅通知节点，检查临时外观选择和命令范围。在宽窗和 390 像素窄窗间切换，检查消息与输入列上限、草稿、阅读锚点和待办定位。子代理打开时继承当前密度，局部切换不改变主会话。模拟桥不覆盖宿主重启、真实驱动与系统 WebView。长期偏好接口暂缓，旧数据保持原样。
+
 ### 消息跟随与恢复
 
 打开运行中的未归档会话，确认历史首屏成功后才订阅。普通会话点击“跟随”，切换会话后原订阅仍接收增量。点击“停止跟随”只停止当前客户端展示更新。归档会话保持快照。重连时先验证节点权限与摘要，再重读已跟随会话。遇到缺口或中断后点击“重新读取”。

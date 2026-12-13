@@ -3,11 +3,11 @@ import { computed, nextTick, ref } from "vue";
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
-import type { Timeline } from "../../models";
+import type { Timeline, Message } from "../../models";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; position?: number; usage?: Message["turnUsage"] | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const emit = defineEmits<{ inspect: [key: string, origin: HTMLElement] }>();
 const source = ref<HTMLElement>();
@@ -34,7 +34,7 @@ const kinds: Record<string, string> = {
 </script>
 
 <template>
-  <article ref="source" tabindex="0" :class="{ mine: item.kind === 'user_prompt' }"
+  <article ref="source" :aria-posinset="position === undefined ? undefined : position + 1" tabindex="0" :class="{ mine: item.kind === 'user_prompt' }"
            @contextmenu.prevent="showMenu" @keydown.shift.f10.self.prevent="showMenu" @keydown.context-menu.self.prevent="showMenu">
     <button v-if="open" ref="menu" class="inspect" @mousedown.prevent @click="inspect" @blur="open = false"
             @keydown.esc.stop.prevent="closeMenu">检查消息数据</button>
@@ -49,11 +49,11 @@ const kinds: Record<string, string> = {
       <pre v-if="item.kind === 'tool_call'">{{ item.text }}</pre>
       <MarkdownText v-else :text="item.text" />
     </details>
-    <details v-else-if="item.planChecklist && readonlyDetail" :open="expanded">
+    <details v-else-if="item.planChecklist" :open="expanded">
       <summary>{{ item.planChecklist.title || "任务" }}</summary>
       <p v-for="task in item.planChecklist.items" :key="task.id">{{ task.text }} · {{ task.status }}</p>
     </details>
-    <details v-else-if="item.delegation && readonlyDetail" :open="expanded">
+    <details v-else-if="item.delegation" :open="expanded">
       <summary>{{ item.delegation.title }} · {{ item.delegation.status }}</summary>
       <div class="body">{{ item.text }}</div>
     </details>
@@ -64,13 +64,14 @@ const kinds: Record<string, string> = {
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
+    <small v-if="usage || item.turnUsage">本轮 {{ (usage ?? item.turnUsage)?.last?.totalTokens ?? "—" }} · 累计 {{ (usage ?? item.turnUsage)?.total?.totalTokens ?? "—" }} tokens</small>
   </article>
 </template>
 
 <style scoped>
 .inspect { position: sticky; top: 0; background: var(--bg-elevated); border: 1px solid var(--divider);
   padding: 8px 12px; border-radius: 8px; color: var(--accent); }
-article { margin: 16px auto 26px; max-width: 760px; overflow-wrap: anywhere; }
+article { margin: 16px auto 26px; max-width: var(--reading-width); overflow-wrap: anywhere; }
 small { display: block; font-weight: 600; margin-bottom: 6px; }
 .body { white-space: pre-wrap; line-height: 1.75; }
 .mine .body { background: var(--accent-soft); padding: 12px 16px; border-radius: 14px 4px 14px 14px; }

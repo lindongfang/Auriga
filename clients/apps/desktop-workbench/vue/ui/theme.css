@@ -2,6 +2,7 @@
 @source "../";
 
 :root {
+  --reading-width: 780px;
   color-scheme: light;
   --white: #fff;
   --gray-50: #f7f8fb;
@@ -77,6 +78,9 @@ button:focus-visible svg { color: var(--focus-ring); }
 }
 [data-platform="tauri-macos"] { --safe-top: 28px; --safe-left: 72px; }
 [data-platform="tauri-windows"] { --safe-right: 138px; }
+[data-reading="720"] { --reading-width: 720px; }
+[data-reading="920"] { --reading-width: 920px; }
+
 [data-theme="obsidian"], [data-theme="slate"] {
   color-scheme: dark;
   --bg-canvas: #13151c;

@@ -24,6 +24,8 @@
 
 ## 预览覆盖
 
+`style-vue-timeline` 在候选接入[窗口外观](../../../clients/apps/desktop-workbench/vue/features/settings/AppearancePanel.vue)与[主子会话密度](../../../clients/apps/desktop-workbench/vue/features/timeline/display.ts)。[VAPP-001 至 003](../../../testing/guides/vue-workbench.md#窗口外观与密度)覆盖窗口内三主题、三种阅读宽度和四档密度。未迁入长期偏好，保留旧入口与原值。
+
 `preview-vue-workbench-shell` 已提供[五区示例](../../../clients/apps/desktop-workbench/vue/shell/WorkbenchShell.vue)、[布局与焦点回归](../../../clients/tests/e2e/vue-workbench.spec.ts)和[窗口绑定测试](../../../clients/tests/unit/vue-window.test.ts)。仅覆盖模拟数据下的主题、布局、草稿隔离及资源释放。下表仍追踪正式入口，真实行为验收前不删除旧实现。
 
 ## 连接、窗口与导航
@@ -101,7 +103,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
 - 2026-12-13 用户决定暂不新增本机偏好接口。现阶段不迁移或改写旧偏好数据，旧值继承与跨重启恢复仍待完成。
-- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。其余页仍需迁移，保留现有字段、权限与数据来源，包括原外观、策略和快捷键页。
+- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。其余页仍需迁移，保留现有字段、权限与数据来源，包括策略和快捷键页。外观暂限当前窗口。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。缺少真实数据时标为不可用，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

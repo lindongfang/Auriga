@@ -4,6 +4,7 @@ import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
 import { restoreHint, windowsPath } from "../../shared/system";
 import type { NodeActions } from "../../actions/nodes";
+import AppearancePanel from "./AppearancePanel.vue";
 import NodesPanel from "./NodesPanel.vue";
 import GatewayPanel from "./GatewayPanel.vue";
 import DriversPanel from "./DriversPanel.vue";
@@ -60,6 +61,7 @@ watch(() => props.actions, () => { path.value = ""; });
         <p v-if="s.busy" role="status">正在处理…</p>
         <GatewayPanel v-if="local && (s.tab === '网关服务' || s.tab === '信任设备')" :key="s.tab"
                       :devices="s.tab === '信任设备'" :actions="actions.gateway" />
+        <AppearancePanel v-else-if="s.tab === '外观'" />
         <DriversPanel v-else-if="s.tab === '智能体驱动' && local" :actions="actions.drivers" />
         <template v-else-if="s.tab === '存储空间' && !basic">
           <div class="nodes">

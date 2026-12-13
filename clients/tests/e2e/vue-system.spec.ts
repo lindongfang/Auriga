@@ -84,7 +84,10 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-current", "true");
     }
+    await button("外观").click();
+    await button("岩灰").click();
     await button("N").click();
+    await expect(button("岩灰")).toHaveAttribute("aria-pressed", "true");
     await expect(nav.getByRole("button")).toHaveText(["外观", "通知", "快捷键", "关于"]);
     expect((await calls()).filter(c => /harness|probe|prewarm/.test(c) || c.startsWith("N/")))
       .toEqual(["L/harness_config_list"]);

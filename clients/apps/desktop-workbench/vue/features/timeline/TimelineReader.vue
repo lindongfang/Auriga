@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import type { Timeline } from "../../models";
+import { display } from "./display";
+import { useAppearance, type Timeline } from "../../models";
 import { bindWindow, WINDOW_SIZE } from "./window";
 import MessageRow from "./MessageRow.vue";
 import GateCard from "./GateCard.vue";
@@ -12,6 +13,27 @@ const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
 const pinned = ref(false);
+const appearance = useAppearance();
+const entries = computed(() => {
+  const state = bound.value?.state;
+  if (!state) return [];
+  const positions = new Map(state.cells.map((cell, i) => [cell.key, i]));
+  return display(state.cells.map(cell => cell.item.value), appearance.mode, state.gates, props.timeline.history)
+    .map(entry => ({
+      key: JSON.stringify([entry.kind, entry.key]),
+      kind: entry.kind,
+      usage: entry.kind === "item" ? entry.associatedTurnUsage : undefined,
+      rows: (entry.kind === "item" ? [entry.item] : entry.items).map(item => {
+        const i = positions.get(item.itemKey)!;
+        return { cell: state.cells[i]!, i };
+      }),
+    }));
+});
+function rowFor(key: string | undefined) {
+  const i = bound.value?.state.cells.findIndex(c => c.key === key);
+  return box.value?.querySelector<HTMLElement>(`article[aria-posinset="${(i ?? -1) + 1}"]`);
+}
+watch(() => [appearance.mode, appearance.width], () => { before(); after(); });
 let anchor: { element: HTMLElement; offset: number; key: string | undefined } | undefined;
 let updating = false;
 let observer: ResizeObserver | undefined;
@@ -21,10 +43,12 @@ function capture() {
   const el = box.value;
   if (!el || updating) return;
   const top = el.getBoundingClientRect().top;
-  const rows = Array.from(el.querySelectorAll<HTMLElement>("article"));
-  const i = rows.findIndex(row => row.getBoundingClientRect().bottom > top);
-  const element = rows[i];
-  anchor = element ? { element, key: bound.value?.state.cells[i]?.key,
+  const rows = Array.from(el.querySelectorAll<HTMLElement>("article[aria-posinset], summary[aria-posinset]"));
+  const element = rows.find(row => {
+    const rect = row.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > top;
+  });
+  anchor = element ? { element, key: bound.value?.state.cells[Number(element.getAttribute("aria-posinset")) - 1]?.key,
     offset: element.getBoundingClientRect().top - top } : undefined;
 }
 function scroll() {
@@ -39,8 +63,10 @@ function restore() {
   const el = box.value;
   if (!el) return;
   if (pinned.value) el.scrollTop = el.scrollHeight;
-  else if (anchor && el.contains(anchor.element)) {
-    el.scrollTop += anchor.element.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  else if (anchor) {
+    const element = el.contains(anchor.element) ? anchor.element : rowFor(anchor.key);
+    const rect = element?.getBoundingClientRect();
+    if (rect?.height) el.scrollTop += rect.top - el.getBoundingClientRect().top - anchor.offset;
   }
   updating = false;
   capture();
@@ -106,9 +132,7 @@ async function locate() {
   if (position === undefined) return;
   jump(position);
   await nextTick();
-  const i = bound.value?.state.cells.findIndex(c => c.key === key);
-  if (i === undefined || i < 0) return;
-  const row = box.value?.querySelectorAll("article")[i];
+  const row = rowFor(key);
   row?.scrollIntoView({ block: "start" });
   row?.querySelector<HTMLElement>(".decision")?.focus({ preventScroll: true });
 }
@@ -141,9 +165,18 @@ onBeforeUnmount(() => {
                 :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">加载更早消息</button>
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
-        <MessageRow v-for="cell in bound.state.cells" :key="cell.key" :cell="cell"
-                    :approvals="approvals" :gates="bound.state.gates"
-                    @inspect="(key, origin) => emit('inspect', key, origin)" />
+        <template v-for="entry in entries" :key="entry.key">
+          <MessageRow v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
+                      :usage="entry.usage" :expanded="appearance.mode === 'expanded'"
+                      :approvals="approvals" :gates="bound.state.gates"
+                      @inspect="(key, origin) => emit('inspect', key, origin)" />
+          <details v-else class="group">
+            <summary :aria-posinset="entry.rows[0]!.i + 1">{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.rows.length + " 步工作流" : "只读探索 · " + entry.rows.length }}</summary>
+            <MessageRow v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
+                        :approvals="approvals" :gates="bound.state.gates"
+                        @inspect="(key, origin) => emit('inspect', key, origin)" />
+          </details>
+        </template>
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>
         <GateCard v-for="item in bound.state.children" :key="item.lastItemEventSeq" class="child-gate"
                   :item="item" :actions="approvals" :gates="bound.state.gates" />
@@ -161,5 +194,6 @@ p, .notice { padding: 8px 4px; color: var(--text-muted); font-size: 13px; }
 .notice { color: var(--warning); }
 button { padding: 6px 12px; color: var(--accent); background: var(--bg-sidebar); border-radius: 8px; font-size: 13px; }
 .latest { align-self: center; }
-.child-gate { max-width: 760px; margin: 12px auto; overflow-wrap: anywhere; }
+summary { cursor: pointer; color: var(--text-muted); font-size: 13px; }
+.group, .child-gate { max-width: var(--reading-width); margin: 12px auto; overflow-wrap: anywhere; }
 </style>

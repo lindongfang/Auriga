@@ -141,7 +141,7 @@ function paste(event: ClipboardEvent) {
 </template>
 
 <style scoped>
-.dock { position: relative; margin: 8px auto 0; width: min(100%, 760px); background: var(--bg-elevated);
+.dock { position: relative; margin: 8px auto 0; width: min(100%, var(--reading-width)); background: var(--bg-elevated);
   border: 1px solid var(--divider); border-radius: 16px; padding: 10px; box-shadow: 0 4px 18px var(--border-subtle); }
 .dock:focus-within { border-color: var(--accent); }
 textarea { display: block; width: 100%; resize: none; padding: 4px 6px; line-height: 1.6; user-select: text; }

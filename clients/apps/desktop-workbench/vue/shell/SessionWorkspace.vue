@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAppearance } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Settings, ArrowLeft, Archive, Files, Bot, ListChecks, Palette, Folder, PanelRight, MessageSquare, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import { ExternalBrowser, type Management } from "../features/sessions";
@@ -33,12 +34,7 @@ const external = props.actions.external.state;
 const reading = computed(() => !!s.selected || !!external.selected);
 const side = computed(() => width.value >= 809 || !reading.value);
 const geometry = computed(() => sizes(width.value, left.value, right.value, side.value, !!page.value));
-const themes = ["daylight", "obsidian", "slate"];
-const theme = ref(document.documentElement.dataset.theme || "daylight");
-function cycleTheme() {
-  theme.value = themes[(themes.indexOf(theme.value) + 1) % themes.length] ?? "daylight";
-  document.documentElement.dataset.theme = theme.value;
-}
+const appearance = useAppearance();
 function resize() { width.value = window.innerWidth; }
 onMounted(() => window.addEventListener("resize", resize));
 onBeforeUnmount(() => window.removeEventListener("resize", resize));
@@ -146,7 +142,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <div class="brand" aria-label="Auriga" />
         <button class="icon" aria-label="会话列表" @click="actions.back"><MessageSquare /></button>
         <button class="icon mt-auto" aria-label="设置" @click="emit('settings', node, $event.currentTarget)"><Settings /></button>
-        <button class="icon" :aria-label="'切换主题 · ' + theme" @click="cycleTheme"><Palette /></button>
+        <button class="icon" :aria-label="'切换主题 · ' + appearance.theme" @click="appearance.cycleTheme"><Palette /></button>
       </template>
       <template #sidebar>
         <aside>
