@@ -11,7 +11,7 @@
 - **数据结构迁移、日志脱敏与质量基线**：[运行与质量基线](operations.md)
 - **历史架构取舍依据**：[架构决策记录](decisions.md)
 - **第三方依赖准入**：[依赖准入与许可证边界](dependencies.md)
-- **后续规划**：[后端模块迁移](../plans/backend-refactor/overview.md)、[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
+- **后续规划**：[后端模块重构](../plans/backend-refactor/overview.md)、[前端重构](../plans/frontend-refactor/overview.md)与[待规划事项](../plans/backlog.md)
 - **领域统一术语**：[领域术语表](glossary.md)
 
 ## 1. 一页摘要与十大核心原则
@@ -53,9 +53,9 @@ Desktop 通过 Client 访问 Node 描述的是运行时通信方向。生产编�
 
 移动 App 和飞书渠道在外部项目通过 Client 或公开协议接入，无需启动 Desktop。平台身份关联、消息格式与卡片交互归渠道应用。现有 `RemoteNotifier` 只能接收授权的加密提醒信封，不能读取正文或审批。飞书交互所需的用户授权及数据披露范围须另行确认。
 
-### 迁移前的运行拓扑
+### 节点与客户端运行拓扑
 
-下图保留当前包名，便于对照[迁移顺序](../plans/backend-refactor/overview.md#三个模块的整合顺序)。
+下图展示各端与节点的通信关系，跨端验证见[整合顺序](../plans/backend-refactor/overview.md#三个模块的整合顺序)。
 
 ```mermaid
 flowchart TB

@@ -89,7 +89,7 @@ Windows 的同目录布局同时用于[桌面查找节点](../../../clients/apps
   4. 等待双轨 SQLite 专用写线程完整 `join`，并清空 `transcript.db` 的 `active_dirty_sessions` 记录；
   5. 释放 `host.lock` 数据目录文件锁。
 
-[启动监督池实例化](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)后的回收归入第 3 步。运行库停止受理启动请求并收敛在途创建，待该池创建的受管进程组全部回收后，再等待监督线程退出。节点停机只关闭自身持有的运行库资源。
+第 3 步只回收本实例负责的资源。[进程级监督池](#启动监督与实例责任)的创建线程与回收线程保持常驻，其他实例可继续使用。多实例隔离见[启动监督验收](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)。
 
 ### 展示写入与排空
 

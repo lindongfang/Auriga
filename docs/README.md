@@ -30,7 +30,7 @@
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
 | 调整存储职责 | [双库存储边界](architecture/backend/overview.md#双库存储边界)与 [ADR-0043](architecture/decisions.md#adr-0043-控制库与展示库独立存储边界) | 调整节点适配器查[存储边界验收](plans/backend-refactor/overview.md#存储边界验收) |
-| 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 与 [扩展投递边界](architecture/decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重) |
+| 推进后端重构 | [模块职责与依赖方向](architecture/backend/overview.md#41-模块职责与依赖方向)、[逐模块重构清单](plans/backend-refactor/overview.md#逐模块重构清单)与[首批交付](plans/backend-refactor/overview.md#首批交付) | 开工前查[在途变更与验证范围](plans/backend-refactor/overview.md#在途变更与验证范围)，驱动改造查[联合方案](plans/backend-refactor/harness-protocol-runtime.md)，插件联调查[接入验证](plans/backend-refactor/overview.md#插件接入验证) |
 | 设计插件或确定接入模块 | [四种接入方式](architecture/backend/overview.md#43-后端扩展边界)与[九类插件的职责分工](architecture/backend/overview.md#九类插件的职责分工) | 取舍见 [ADR-0045](architecture/decisions.md#adr-0045-插件接入与模块职责)。事件授权查[只读扩展规格](../openspec/specs/read-only-extensions/spec.md)，影响输入或驱动时查[缓存判据](architecture/backend/harness.md#插件的缓存影响判定) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
@@ -38,7 +38,7 @@
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
 | 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[驱动运行库的职责边界](architecture/backend/overview.md#驱动运行库的职责边界) | 涉及建连、消息分流或审批通信查[原生协议客户端的职责边界](architecture/backend/overview.md#原生协议客户端的职责边界)，进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
-| 调整安装交付、进程启停或桌面附着 | [交付与运行形态](architecture/backend/platform.md#交付与运行形态)与[运行形态验收](plans/backend-refactor/overview.md#运行形态验收) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
+| 调整安装交付、进程启停或桌面附着 | [交付与运行形态](architecture/backend/platform.md#交付与运行形态)与[运行形态验收](plans/backend-refactor/overview.md#运行形态验收) | 进程和文件操作查[启动监督](architecture/backend/platform.md#启动监督与实例责任)与[受控目录](architecture/backend/platform.md#受控目录和暂存)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
 
 ### 前端开发
 
@@ -100,12 +100,8 @@
 | [待规划事项](plans/backlog.md) | 未排期事项及约束，进入具体变更后更新去向 |
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
-| [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
-| [platform 平台能力调整方案](plans/backend-refactor/platform.md) | 进程启动监督、受控目录、权限、安全清理、平台错误与敏感输出的迁移及验收 |
-| [harness-api 驱动契约调整方案](plans/backend-refactor/harness-api.md) | 基础契约、标准可选能力和驱动自定义能力的划分、兼容迁移与验收 |
-| [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台进程与目录原语、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
-| [control-store 持久化回执调整方案](plans/backend-refactor/control-store.md) | 命令重放、回执最小化、节点身份隔离、旧数据迁移与验收 |
-| [transcript-store 展示历史与执行记录调整方案](plans/backend-refactor/transcript-store.md) | 历史保存粒度、执行记录、回退与删除、分层读取、故障处理及迁移验收 |
+| [后端模块重构计划](plans/backend-refactor/overview.md) | 12 个 Rust 包的改动与验收、实施顺序、在途变更、插件接入、交付形态及跨资源故障验证 |
+| [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台资源复核、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |

@@ -108,7 +108,7 @@
 
 ### 超大回合续读与恢复
 
-历史契约由 Rust 导出为 JSON Schema 和 TypeScript，请求与响应各 48 种。旧样本可解码，缺少恢复证据时不得推断已恢复。参见[展示历史调整方案](../plans/backend-refactor/transcript-store.md#6-分层读取与资源预算)。
+历史契约由 Rust 导出为 JSON Schema 和 TypeScript，请求与响应各 48 种。旧样本可解码，缺少恢复证据时不得推断已恢复。参见[固定历史边界和详情读取](#固定历史边界和详情读取)。
 
 - **分页**　`session_history_page` 默认 10 轮，钳制至 1–50 轮。每页最多 1000 项，解压 1 MiB，含转义和响应封装的 JSON 不超过 256 KiB。轮内仅返回 nextContinuation，续读时将其作为 continuation 传回，不得混用 cursorTurn。只有轮次完整才能使用 nextCursorTurn。firstTurn、lastTurn 和相应的 firstTurnComplete、lastTurnComplete 描述已返回的片段。
 - **恢复**　首次请求携 recoveryAfterSeq、targetSeq、expandedScopes。响应中 generation、persistedWatermarkSeq、hasWriteGap、boundarySeq 分别表示代际、持久水位、写缺口和本次读取的共同边界。requiredScopes 按 subagentSessionId 列出各域的闭区间 requiredFromTurn 至 requiredThroughTurn，空域两者均为 null。子域首读携 recoveryId。位置仅在原连接和快照有效时可用。
