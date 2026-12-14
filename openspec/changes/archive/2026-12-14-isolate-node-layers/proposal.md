@@ -33,4 +33,4 @@
 
 ## Exploration
 
-用户明确实施[整合步骤 3](../../../docs/plans/backend-refactor/overview.md)。依照 ADR-0042、0043 和[术语表](../../../docs/architecture/glossary.md)，应用与领域保留在控制面，双库独立，不新增架构决策。
+用户明确实施[整合步骤 3](../../../../docs/plans/backend-refactor/overview.md)。依照 ADR-0042、0043 和[术语表](../../../../docs/architecture/glossary.md)，应用与领域保留在控制面，双库独立，不新增架构决策。

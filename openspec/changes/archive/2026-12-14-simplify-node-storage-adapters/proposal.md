@@ -39,4 +39,4 @@
 
 ## Exploration
 
-按[存储边界验收](../../../docs/plans/backend-refactor/overview.md#存储边界验收)和 ADR-0043 执行。用户已确认推进与模块职责约束。具体字段范围由当前源码确定，无产品行为或权威归属变更。
+按[存储边界验收](../../../../docs/plans/backend-refactor/overview.md#存储边界验收)和 ADR-0043 执行。用户已确认推进与模块职责约束。具体字段范围由当前源码确定，无产品行为或权威归属变更。

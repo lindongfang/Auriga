@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 规则可执行 [Lens-Security] 迁入边界 | PV1 通过且问题闭环 | passed | 64eef8e6 加变更，PV1 通过，独立 R1 零发现 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 依赖路径和授权 [Lens-Contract] 握手 [Lens-Platform] 特性隔离 | 必需用例通过且问题闭环 | pending | 818a8562 原审查者和 tester 增量复核通过，R1 仅 minor，无需 R2。Linux、macOS 待验 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 依赖路径和授权 [Lens-Contract] 握手 [Lens-Platform] 特性隔离 | 必需用例通过且问题闭环 | passed | 818a8562 原审查者和 tester 增量复核通过，R1 仅 minor，无需 R2。Linux、macOS 待验；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

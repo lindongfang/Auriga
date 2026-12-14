@@ -37,7 +37,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 范围与规格 [Lens-Platform] 启停 | PV1 与契约核验通过 | passed | 4db1fd49 加规划，PV1 通过，R1 零发现。技能原文保留 |
-| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] CSP、窗口和附件隔离 [Lens-Platform] 冷启动、附着与路径 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | pending | 审查 passed，R1 → R2 (clean-pass)，0e64a07b 无新增高危。独立验收仍有未执行项，暂不归档 |
+| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] CSP、窗口和附件隔离 [Lens-Platform] 冷启动、附着与路径 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | passed | 审查 passed，R1 → R2 (clean-pass)，0e64a07b 无新增高危。独立验收仍有未执行项；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 
