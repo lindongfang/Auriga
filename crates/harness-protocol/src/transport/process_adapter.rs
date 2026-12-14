@@ -1,164 +1,140 @@
-//! 进程级常驻受管子进程拉起监督线程。
-//!
-//! 在 Linux 上，`prctl(PR_SET_PDEATHSIG, SIGTERM)` 监视的是调用 `fork` 的创建线程，
-//! 若直接使用可回收线程池（如 `tokio::task::spawn_blocking`）拉起长生命周期 Harness，
-//! 线程池空闲回收该线程后会误杀受管子进程。因此所有长生命周期受管进程统一投递至本模块
-//! 唯一常驻监督线程 `auriga-proc-spawner` 执行拉起。
-
-use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-
-use auriga_platform::PlatformError;
-use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess};
-use tokio::sync::{Semaphore, oneshot};
-
+//! 异步桥只转发版本变化；创建和回收线程不持有运行时句柄。
 use crate::error::DriverError;
+use auriga_platform::process::{
+    LaunchFault, ManagedProcessRegistry, ManagedProcessSpec, SpawnedManagedProcess,
+    spawner::{Admission, wait_for_change},
+};
+#[cfg(test)]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex, OnceLock};
 
-const SPAWNER_POOL_SIZE: usize = 4;
-const SPAWNER_QUEUE_CAPACITY: usize = 64;
-
-struct SpawnCommand {
-    registry: Arc<ManagedProcessRegistry>,
-    spec: ManagedProcessSpec,
-    reply: oneshot::Sender<Result<SpawnedManagedProcess, PlatformError>>,
-    worker_name_reply: Option<oneshot::Sender<String>>,
-    #[cfg(test)]
-    pre_spawn_hook: Option<Box<dyn FnOnce() + Send>>,
-}
-
-struct SpawnerPool {
-    slots: Arc<Semaphore>,
-    queue: Arc<(Mutex<VecDeque<SpawnCommand>>, Condvar)>,
-    _workers: Vec<std::thread::JoinHandle<()>>,
-}
-
-fn spawner_pool() -> Result<&'static SpawnerPool, DriverError> {
-    static SPAWNER: OnceLock<Result<SpawnerPool, String>> = OnceLock::new();
-    let res = SPAWNER.get_or_init(|| {
-        let queue = Arc::new((Mutex::new(VecDeque::<SpawnCommand>::new()), Condvar::new()));
-        let mut workers = Vec::with_capacity(SPAWNER_POOL_SIZE);
-        for idx in 0..SPAWNER_POOL_SIZE {
-            let thread_name = format!("auriga-proc-spawner-{idx}");
-            let queue_ref = Arc::clone(&queue);
-            let name_for_worker = thread_name.clone();
-            let handle = std::thread::Builder::new()
-                .name(thread_name)
-                .spawn(move || {
-                    let (lock, cv) = &*queue_ref;
-                    loop {
-                        let cmd = {
-                            let Ok(mut guard) = lock.lock() else {
-                                break;
-                            };
-                            while guard.is_empty() {
-                                let Ok(next) = cv.wait(guard) else {
-                                    return;
-                                };
-                                guard = next;
-                            }
-                            guard.pop_front()
-                        };
-                        let Some(cmd) = cmd else {
-                            continue;
-                        };
-                        if let Some(worker_tx) = cmd.worker_name_reply {
-                            let _ = worker_tx.send(name_for_worker.clone());
-                        }
-                        #[cfg(test)]
-                        if let Some(hook) = cmd.pre_spawn_hook {
-                            hook();
-                        }
-                        let outcome = cmd.registry.spawn_captured(&cmd.spec);
-                        let _ = cmd.reply.send(outcome);
-                    }
-                })
-                .map_err(|err| format!("无法启动常驻进程监督线程 {idx}：{err}"))?;
-            workers.push(handle);
-        }
-        Ok(SpawnerPool {
-            slots: Arc::new(Semaphore::new(SPAWNER_QUEUE_CAPACITY)),
-            queue,
-            _workers: workers,
-        })
-    });
-    match res {
-        Ok(pool) => Ok(pool),
-        Err(reason) => Err(DriverError::ProcessSpawnFailed {
-            reason: reason.clone(),
-        }),
+struct RuntimeOwner(Arc<Mutex<Option<auriga_platform::process::spawner::Ticket>>>);
+impl Drop for RuntimeOwner {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
     }
 }
+use tokio::sync::oneshot;
+use tokio::sync::watch;
 
-/// 通过极小规模（`4` 条）永不回收常驻监督线程池异步拉起受管进程并返回其控制句柄与标准流管道，
-/// 消除并发 `fork + exec` 队头阻塞且保持池线程常驻不触发 Linux `PR_SET_PDEATHSIG` 误杀。
-///
-/// # Errors
-///
-/// 当监督池不可用、队列状态异常或底层平台进程创建失败时返回 [`DriverError::ProcessSpawnFailed`]。
-pub async fn spawn_managed_process_async(
-    registry: Arc<ManagedProcessRegistry>,
-    spec: ManagedProcessSpec,
-) -> Result<SpawnedManagedProcess, DriverError> {
-    spawn_managed_process_with_worker_name(registry, spec, None).await
+fn subscribe() -> Result<watch::Receiver<u64>, DriverError> {
+    static CHANGES: OnceLock<Result<watch::Receiver<u64>, DriverError>> = OnceLock::new();
+    CHANGES
+        .get_or_init(|| {
+            let (tx, rx) = watch::channel(0);
+            std::thread::Builder::new()
+                .name("auriga-spawn-notify".into())
+                .spawn(move || {
+                    let mut version = 0;
+                    while let Ok(next) = wait_for_change(version) {
+                        version = next;
+                        tx.send_replace(version);
+                    }
+                })
+                .map_err(|_| unavailable())?;
+            Ok(rx)
+        })
+        .clone()
+}
+fn unavailable() -> DriverError {
+    DriverError::Launch(LaunchFault::SupervisorUnavailable)
 }
 
-async fn spawn_managed_process_with_worker_name(
+/// 取消异步等待只撤销本票据，已接收的工作不会重新提交。
+/// # Errors
+/// 返回监督不可用、创建失败或范围收束错误。
+pub(super) async fn spawn_managed_process_async(
     registry: Arc<ManagedProcessRegistry>,
     spec: ManagedProcessSpec,
-    worker_name_reply: Option<oneshot::Sender<String>>,
 ) -> Result<SpawnedManagedProcess, DriverError> {
     spawn_managed_process_with_options(
         registry,
         spec,
-        worker_name_reply,
+        #[cfg(test)]
+        None,
         #[cfg(test)]
         None,
     )
     .await
 }
-
-async fn spawn_managed_process_with_options(
+#[cfg(test)]
+async fn spawn_managed_process_with_worker_name(
     registry: Arc<ManagedProcessRegistry>,
     spec: ManagedProcessSpec,
-    worker_name_reply: Option<oneshot::Sender<String>>,
-    #[cfg(test)] pre_spawn_hook: Option<Box<dyn FnOnce() + Send>>,
+    name: Option<oneshot::Sender<String>>,
 ) -> Result<SpawnedManagedProcess, DriverError> {
-    let pool = spawner_pool()?;
-    let _permit = pool
-        .slots
-        .acquire()
-        .await
-        .map_err(|_| DriverError::ProcessSpawnFailed {
-            reason: "常驻进程监督背压信号量已关闭".to_owned(),
-        })?;
-
-    let (reply_tx, reply_rx) = oneshot::channel();
-    {
-        let (lock, cv) = &*pool.queue;
-        let Ok(mut guard) = lock.lock() else {
-            return Err(DriverError::ProcessSpawnFailed {
-                reason: "常驻进程监督队列互斥锁异常".to_owned(),
-            });
+    spawn_managed_process_with_options(registry, spec, name, None).await
+}
+async fn spawn_managed_process_with_options(
+    registry: Arc<ManagedProcessRegistry>,
+    mut spec: ManagedProcessSpec,
+    #[cfg(test)] name: Option<oneshot::Sender<String>>,
+    #[cfg(test)] hook: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<SpawnedManagedProcess, DriverError> {
+    let mut changes = subscribe()?;
+    #[cfg(test)]
+    let probe = Arc::new(Mutex::new((name, hook)));
+    let ticket = loop {
+        changes.borrow_and_update();
+        #[cfg(test)]
+        let result = {
+            let probe = Arc::clone(&probe);
+            registry.submit_instrumented(
+                spec,
+                Box::new(move || {
+                    let (name, hook) = std::mem::take(&mut *probe.lock().expect("test probe"));
+                    if let Some(name) = name {
+                        let _ =
+                            name.send(std::thread::current().name().unwrap_or_default().to_owned());
+                    }
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }),
+            )
         };
-        guard.push_back(SpawnCommand {
-            registry,
-            spec,
-            reply: reply_tx,
-            worker_name_reply,
-            #[cfg(test)]
-            pre_spawn_hook,
-        });
-        cv.notify_one();
+        #[cfg(not(test))]
+        let result = registry.submit(spec);
+        match result {
+            Ok(ticket) => break ticket,
+            Err((Admission::Busy, request)) => {
+                spec = *request;
+                changes.changed().await.map_err(|_| unavailable())?;
+            }
+            Err((Admission::Unavailable, _)) => return Err(unavailable()),
+            Err((Admission::Closed, _)) => {
+                return Err(DriverError::Launch(LaunchFault::ScopeClosed));
+            }
+            Err((Admission::RecoveryFault, _)) => {
+                return Err(DriverError::Launch(LaunchFault::RecoveryPending));
+            }
+        }
+    };
+    let ticket = Arc::new(Mutex::new(Some(ticket)));
+    let owner = RuntimeOwner(Arc::clone(&ticket));
+    let (finish, done) = oneshot::channel::<()>();
+    let _finish = finish;
+    tokio::spawn(async move {
+        let _ = done.await;
+        drop(owner);
+    });
+    let _cancel = RuntimeOwner(Arc::clone(&ticket));
+    loop {
+        changes.borrow_and_update();
+        let ready = ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .ok_or_else(unavailable)?
+            .take_ready();
+        if let Some(result) = ready {
+            return result.map_err(DriverError::Launch);
+        }
+        changes.changed().await.map_err(|_| unavailable())?;
     }
-
-    let platform_res = reply_rx
-        .await
-        .map_err(|_| DriverError::ProcessSpawnFailed {
-            reason: "常驻进程监督线程未返回结果".to_owned(),
-        })?;
-    platform_res.map_err(|err| DriverError::ProcessSpawnFailed {
-        reason: err.to_string(),
-    })
 }
 
 #[cfg(test)]
@@ -170,6 +146,37 @@ mod tests {
     use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 
     use super::*;
+
+    #[test]
+    fn runtime_exit_cancels_even_when_future_survives() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let scope = ManagedProcessRegistry::new();
+        let (release, gate) = std::sync::mpsc::channel();
+        let (entered, seen) = oneshot::channel();
+        let mut work = Box::pin(spawn_managed_process_with_options(
+            scope.clone(),
+            short_lived_spec(),
+            None,
+            Some(Box::new(move || {
+                let _ = entered.send(());
+                gate.recv_timeout(Duration::from_secs(20)).unwrap();
+            })),
+        ));
+        runtime.block_on(async {
+            tokio::select! {_=&mut work=>panic!("unexpected claim"), _=seen=>{}}
+        });
+        drop(runtime);
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !scope.snapshot().drained() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(work);
+    }
 
     fn short_lived_spec() -> ManagedProcessSpec {
         let mut spec = if cfg!(windows) {

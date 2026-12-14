@@ -30,6 +30,9 @@ fn main() {
         return;
     }
     run_mock_codex_app_server(&args);
+    if env::var_os("AURI_TEST_HOLD_EOF").is_some() {
+        std::thread::sleep(Duration::from_secs(15));
+    }
 }
 
 fn append_log(path: Option<&PathBuf>, line: &str) {

@@ -26,18 +26,19 @@ use auriga_harness_protocol::{
     AcpUpdateEvent, PermissionDecisionOutcome, SessionDeleteParams, SessionListParams,
     SessionLoadParams, SessionNewParams, SessionResumeParams, connect_acp,
 };
+use auriga_platform::fs::controlled::{Directory, Exclusive};
+#[cfg(test)]
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
-
-static NEXT_FALLBACK_PROBE_CWD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 标准 ACP 单次前置能力探测握手超时上限（5 秒）。
 const CAPABILITY_PROBE_TIMEOUT_CAP: Duration = Duration::from_secs(5);
@@ -92,13 +93,13 @@ pub struct AcpBackend {
     pub start_calls: AtomicU64,
     commands: Arc<RwLock<HarnessRegistryConfig>>,
     probe_cache: CapabilityProbeCache<String, AcpDiscovery>,
-    fallback_probe_cwd: OnceLock<PathBuf>,
+    fallback_probe_cwd: OnceLock<Exclusive>,
 }
 
 impl Drop for AcpBackend {
     fn drop(&mut self) {
         if let Some(dir) = self.fallback_probe_cwd.get() {
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = dir.remove_empty();
         }
     }
 }
@@ -162,23 +163,17 @@ impl AcpBackend {
     }
 
     /// 解析或创建受控中立空目录（`<data_dir>/runtime/acp-probe-cwd`，纯内存模式回退隔离临时目录）。
-    fn resolve_or_create_probe_cwd(&self, runtime: &DriverRuntimeConfig) -> PathBuf {
-        let probe_dir = runtime
+    fn resolve_or_create_probe_cwd(
+        &self,
+        runtime: &DriverRuntimeConfig,
+    ) -> Result<Arc<Directory>, DriverError> {
+        let base = runtime
             .staging_base
             .as_deref()
             .or_else(|| runtime.runtime_store.data_dir())
-            .map(absolutize_with_current_dir)
-            .map_or_else(
-                || {
-                    self.fallback_probe_cwd
-                        .get_or_init(allocate_fallback_probe_cwd)
-                        .clone()
-                },
-                |dir| dir.join("runtime").join("acp-probe-cwd"),
-            );
-        let _ = std::fs::create_dir_all(&probe_dir);
-        canonicalize_workspace_path(&probe_dir)
-            .unwrap_or_else(|_| probe_dir.canonicalize().unwrap_or(probe_dir))
+            .map(absolutize_with_current_dir);
+        Directory::neutral(base.as_deref(), "acp-probe-cwd", &self.fallback_probe_cwd)
+            .map_err(crate::failure::directory)
     }
 
     async fn execute_singleflight_capability_probe(
@@ -187,10 +182,13 @@ impl AcpBackend {
         expected_gen: u64,
         runtime: &DriverRuntimeConfig,
     ) -> ProbeOutcome<AcpDiscovery> {
-        let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
+        let probe_cwd = match self.resolve_or_create_probe_cwd(runtime) {
+            Ok(dir) => dir,
+            Err(e) => return ProbeOutcome::Failed(e),
+        };
         let spec = HarnessLaunchSpec {
             harness_id: harness_id.to_owned(),
-            workspace_path: probe_cwd.to_string_lossy().into_owned(),
+            workspace_path: probe_cwd.path().to_string_lossy().into_owned(),
             root_session_id: None,
         };
         let mut cfg = match tokio::select! {
@@ -204,6 +202,7 @@ impl AcpBackend {
                 return ProbeOutcome::Failed(err);
             }
         };
+        cfg.spec.bind_neutral(probe_cwd);
         cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
         let registry = Arc::clone(&runtime.registry);
         let res = run_ephemeral_session_op(
@@ -248,10 +247,10 @@ impl AcpBackend {
             return Err(DriverError::InternalUnavailable);
         }
         let expected_gen = self.current_generation(harness_id);
-        let probe_cwd = self.resolve_or_create_probe_cwd(runtime);
+        let probe_cwd = self.resolve_or_create_probe_cwd(runtime)?;
         let spec = HarnessLaunchSpec {
             harness_id: harness_id.to_owned(),
-            workspace_path: probe_cwd.to_string_lossy().into_owned(),
+            workspace_path: probe_cwd.path().to_string_lossy().into_owned(),
             root_session_id: None,
         };
         let mut cfg = tokio::select! {
@@ -259,6 +258,7 @@ impl AcpBackend {
             () = runtime.shutdown_token.cancelled() => return Err(DriverError::InternalUnavailable),
             res = self.build_short_lived_launch_config(&spec, runtime) => res?,
         };
+        cfg.spec.bind_neutral(probe_cwd);
         cfg.request_timeout = runtime.request_timeout.min(CAPABILITY_PROBE_TIMEOUT_CAP);
         let registry = Arc::clone(&runtime.registry);
         let (caps, version_summary) = run_ephemeral_session_op(
@@ -886,11 +886,6 @@ pub(crate) fn absolutize_with_current_dir(path: &Path) -> PathBuf {
     }
 }
 
-pub(crate) fn allocate_fallback_probe_cwd() -> PathBuf {
-    let seq = NEXT_FALLBACK_PROBE_CWD_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("auriga-acp-probe-cwd-{}-{seq}", std::process::id()))
-}
-
 pub(crate) fn extract_agent_version_summary(conn: &AcpConnection) -> Option<String> {
     let info = conn.negotiated_info();
     info.agent_info.and_then(|agent| {
@@ -1229,7 +1224,11 @@ mod tests {
 
         // 1. 优先 使用显式暂存基目录 <data_dir>/runtime/acp-probe-cwd。
         let rt_blobs = test_runtime_config(Some(data_a.clone()), Some(&data_b));
-        let cwd_from_blobs = backend.resolve_or_create_probe_cwd(&rt_blobs);
+        let cwd_from_blobs = backend
+            .resolve_or_create_probe_cwd(&rt_blobs)
+            .expect("controlled cwd")
+            .path()
+            .to_owned();
         assert!(cwd_from_blobs.exists());
         assert_eq!(
             cwd_from_blobs,
@@ -1239,7 +1238,11 @@ mod tests {
 
         // 2. staging_base 为空时，退回 runtime_store.data_dir() 推导 <data_dir>/runtime/acp-probe-cwd。
         let rt_data_only = test_runtime_config(None, Some(&data_b));
-        let cwd_from_store = backend.resolve_or_create_probe_cwd(&rt_data_only);
+        let cwd_from_store = backend
+            .resolve_or_create_probe_cwd(&rt_data_only)
+            .expect("controlled cwd")
+            .path()
+            .to_owned();
         assert!(cwd_from_store.exists());
         assert_eq!(
             cwd_from_store,
@@ -1249,12 +1252,18 @@ mod tests {
 
         // 3. 均空时使用纯内存隔离临时目录，并在 AcpBackend::drop 时自动清理。
         let rt_in_memory = test_runtime_config(None, None);
-        let fallback_cwd = backend.resolve_or_create_probe_cwd(&rt_in_memory);
+        let fallback_cwd = backend
+            .resolve_or_create_probe_cwd(&rt_in_memory)
+            .expect("controlled cwd")
+            .path()
+            .to_owned();
         let raw_fallback = backend
             .fallback_probe_cwd
             .get()
             .expect("fallback dir initialized")
-            .clone();
+            .directory()
+            .path()
+            .to_owned();
         assert!(fallback_cwd.exists());
         assert!(raw_fallback.exists());
         assert_ne!(

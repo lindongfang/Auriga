@@ -47,7 +47,6 @@ use crate::harness_adapter::descriptor::{HarnessDescriptor, NativeLifecycle};
 use crate::harness_adapter::drivers::{builtin_catalog_descriptors, builtin_plugin_registry};
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
-    sweep_orphan_staged_attachments,
 };
 pub use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{
@@ -483,7 +482,6 @@ impl HostHarnessAdapter {
 
     /// 在宿主持有 `host.lock` 且尚未装配活跃控制面会话前，清扫协议中立暂存附件孤儿残渣并触发所有已注册插件启动清理钩子。
     pub fn notify_host_started(&self, ctx: &HostStartContext<'_>) {
-        sweep_orphan_staged_attachments(ctx.data_dir);
         for plugin in self.snapshot_unique_plugins() {
             plugin.on_host_start(ctx);
         }
@@ -961,6 +959,22 @@ impl HostHarnessAdapter {
         harness_id: &str,
     ) -> Result<Option<String>, ContractErrorCategory> {
         self.probe_single_acp_handshake(harness_id).await
+    }
+
+    /// 仅对指定驱动执行目录刷新所用的同一探测，避免启动其他已安装驱动。
+    /// # Errors
+    /// 驱动未启用或路由不可用时返回配置错误。
+    #[cfg(feature = "test-support")]
+    pub async fn refresh_one_for_acceptance(&self, id: &str) -> Result<(), ContractErrorCategory> {
+        self.ensure_enabled(id)?;
+        let route = self.resolve_harness(id)?;
+        let mut runtime = self.runtime_config(route.descriptor);
+        runtime.shutdown_token = self.effective_shutdown_token();
+        route
+            .backend
+            .refresh_capabilities(&route.id, &runtime)
+            .await;
+        Ok(())
     }
 
     #[cfg(feature = "test-support")]
@@ -2104,7 +2118,18 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         adapter.apply_plugin_host_options(&PluginHostOptions::default());
-        adapter.notify_host_started(&HostStartContext { data_dir: &root });
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root.join("host.lock"),
+            None,
+            auriga_harness_runtime::harness_adapter::drivers::startup_scopes().unwrap(),
+        )
+        .unwrap();
+        adapter.notify_host_started(&HostStartContext {
+            data_dir: &root,
+            lock: &lock,
+        });
+        drop(lock);
+        std::fs::remove_file(root.join("host.lock")).unwrap();
         std::fs::remove_dir(&root).unwrap();
         adapter.cancel_shared_daemon_now();
         adapter.shutdown().await;

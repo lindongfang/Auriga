@@ -421,6 +421,7 @@ pub(crate) fn map_codex_driver_error(err: &ProtocolError) -> DriverFault {
         return DriverFault::InvalidRequest;
     }
     match err {
+        ProtocolError::Launch(f) => crate::failure::launch(*f),
         ProtocolError::CapabilityUnsupported { .. } => DriverFault::CapabilityUnsupported,
         ProtocolError::InvalidPayload { .. } | ProtocolError::LineTooLarge { .. } => {
             DriverFault::InvalidRequest

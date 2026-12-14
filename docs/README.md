@@ -35,7 +35,7 @@
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
 | 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[模块边界](architecture/backend/overview.md) | 涉及进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
-| 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
+| 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
 
 ### 前端开发
 
@@ -98,6 +98,7 @@
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
 | [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
+| [platform 平台能力调整方案](plans/backend-refactor/platform.md) | 进程启动监督、受控目录、权限、安全清理、平台错误与敏感输出的迁移及验收 |
 | [harness-api 驱动契约调整方案](plans/backend-refactor/harness-api.md) | 基础契约、标准可选能力和驱动自定义能力的划分、兼容迁移与验收 |
 | [control-store 持久化回执调整方案](plans/backend-refactor/control-store.md) | 命令重放、回执最小化、节点身份隔离、旧数据迁移与验收 |
 | [transcript-store 展示历史与执行记录调整方案](plans/backend-refactor/transcript-store.md) | 历史保存粒度、执行记录、回退与删除、分层读取、故障处理及迁移验收 |

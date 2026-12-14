@@ -2174,8 +2174,8 @@ fn release_attachment_gate(tmp: &TempTestDir, action: &str, turn: &str) {
 fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
     assert!(
         path.starts_with(
-            host.paths()
-                .data_dir
+            auriga_platform::paths::canonicalize_workspace_path(&host.paths().data_dir)
+                .expect("physical host root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
@@ -2186,7 +2186,7 @@ fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
         Some("png")
     );
     assert!(
-        std::fs::metadata(path)
+        !std::fs::metadata(path)
             .expect("staged metadata")
             .permissions()
             .readonly()
@@ -2404,7 +2404,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     let drop_temp_dir = local_img.parent().expect("drop temp dir").to_path_buf();
     assert!(local_img.is_file());
 
-    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控只读临时目录清理。
+    // 不显式调用 shutdown()，直接 Drop 会话句柄触发停机回收与受控私有临时目录清理。
     drop(opened);
     let clean_deadline = Instant::now() + Duration::from_secs(3);
     while drop_temp_dir.exists() && Instant::now() < clean_deadline {
@@ -2412,7 +2412,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     }
     assert!(
         !drop_temp_dir.exists(),
-        "直接 Drop 会话句柄后受控只读临时目录 {} 必须被自动清理",
+        "直接 Drop 会话句柄后受控私有临时目录 {} 必须被自动清理",
         drop_temp_dir.display()
     );
     host.shutdown().await;
@@ -2659,6 +2659,8 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     let resolved = resolve_codex_native_command(&default_cfg, "codex", &login_env)
         .expect("L6 生命周期探针前提缺失：PATH 中未发现真实 codex 可执行文件");
 
+    let audit = harness_audit::Audit::default();
+    audit.codex();
     let tmp = TempTestDir::new("codex-l6-lifecycle");
     let _log_guard = install_test_logger(&tmp);
     let mut cfg_reg = HarnessRegistryConfig::new();
@@ -2676,6 +2678,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
         auriga_node::test_support::login_env::LoginEnvProvider::ready(login_env.clone()),
     ));
     let host = HeadlessHost::start(host_cfg).expect("start L6 host");
+    audit.attach(host.process_registry());
     let spec = HarnessLaunchSpec {
         harness_id: "codex".to_owned(),
         workspace_path: ws.to_string_lossy().into_owned(),
@@ -2746,6 +2749,7 @@ async fn acp_038_real_codex_app_server_lifecycle_probe() {
     conn.shutdown().await.expect("shutdown direct real conn");
 
     host.shutdown().await;
+    assert!(audit.finish(false), "ACP-107 lifecycle");
 }
 
 #[tokio::test]
@@ -2760,6 +2764,8 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "L6 回合探针前提缺失：codex 尚未完成有效认证登录"
     );
 
+    let audit = harness_audit::Audit::default();
+    audit.codex();
     let tmp = TempTestDir::new("codex-l6-turn");
     let _log_guard = install_test_logger(&tmp);
     let login_env = LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
@@ -2782,6 +2788,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         auriga_node::test_support::login_env::LoginEnvProvider::ready(login_env.clone()),
     ));
     let host = HeadlessHost::start(host_cfg).expect("start L6 turn host");
+    audit.attach(host.process_registry());
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let sid = create_codex_session(&mut client, &ws).await;
     let sentinel = "AURIGA_L6_PROMPT_SENTINEL_991";
@@ -2818,7 +2825,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
     host.shutdown().await;
 
     let adapter = HostHarnessAdapter::with_env_and_timeout(
-        ManagedProcessRegistry::new(),
+        audit.registry(),
         cleanup_reg,
         login_env,
         Duration::from_secs(15),
@@ -2855,6 +2862,7 @@ async fn acp_038_real_codex_app_server_turn_probe() {
         "同步预览应包含用户与助手回合消息"
     );
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), &[sentinel]);
+    assert!(audit.finish(true));
 }
 
 #[tokio::test]
@@ -6106,7 +6114,8 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
     );
     assert!(
         staged_path.starts_with(
-            data_dir_d11
+            auriga_platform::paths::canonicalize_workspace_path(&data_dir_d11)
+                .expect("physical host root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
@@ -6980,3 +6989,6 @@ fn real_turn_error_category(message: Option<&str>) -> &'static str {
         _ => "unclassified",
     }
 }
+
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;
