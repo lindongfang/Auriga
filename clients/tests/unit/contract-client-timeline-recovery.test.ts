@@ -1760,3 +1760,39 @@ it("IMB-QA-03 工作台独立保存主子同轮续读位置，刷新不覆盖", 
   expect(state.mainNextContinuation).toBeNull();
   expect(state.mainNextCursorTurn).toBe(0);
 });
+
+it("IMB-TECH-02 工作台不拼接截断的正文预览，完整替换才移除引用", () => {
+  const store = createWorkbenchStore();
+  store.mergeHistoryPage("node-a", {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
+    items: [{ ...makeHistItem(1, 1, "m", "preview"), details: [
+      { field: "message", revision: "1-1-0", status: "available", rawBytes: 65536 },
+    ] }],
+  });
+  const item = () => store.state.timelinesByKey["node-a::sess-1"]!.mainItems[0]!;
+  store.mergeStreamDelta("node-a", makeDelta(2, 1, "m", "tail"));
+  expect(item().text).toBe("preview");
+  expect(item().details?.[0]).toMatchObject({ revision: "1-2-0", rawBytes: null });
+  store.mergeStreamDelta("node-a", makeDelta(3, 1, "m", "full", { mergeMode: "replace" }));
+  expect(item().text).toBe("full");
+  expect(item().details?.length ?? 0).toBe(0);
+});
+
+it("IMB-QA-04 主首屏换代重置子域，迟到的主子分页不能恢复旧代", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null, items: [],
+    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
+  };
+  const sub = { ...page, subagentSessionId: "child", nextContinuation: "sub" };
+  const timeline = () => store.state.timelinesByKey["node-a::sess-1"]!;
+  store.mergeHistoryPage("node-a", sub);
+  expect(timeline().subagentTimelines.child?.hasLoadedHistory).toBe(true);
+  store.mergeHistoryPage("node-a", { ...page, generation: GEN2 });
+  expect(timeline().subagentTimelines.child).toBeUndefined();
+  store.mergeHistoryPage("node-a", sub, { expectedGeneration: GEN1 });
+  store.mergeHistoryPage("node-a", page, { expectedGeneration: GEN1 });
+  expect(timeline().generation).toBe(GEN2);
+  expect(timeline().subagentTimelines.child).toBeUndefined();
+});

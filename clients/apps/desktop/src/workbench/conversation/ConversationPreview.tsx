@@ -554,6 +554,7 @@ export function ConversationPreview() {
     }
     setLoadingOlder(true);
     try {
+      const expectedGeneration = tl.generation;
       const older = await transport.sendCommand(
         nextReqId(),
         "session_history_page",
@@ -566,7 +567,7 @@ export function ConversationPreview() {
           turnsPerPage: 10,
         },
       );
-      store.mergeHistoryPage(store.state.nodeId, older);
+      store.mergeHistoryPage(store.state.nodeId, older, { expectedGeneration });
       setLastActionNote(`已加载更早历史页（共 ${older.items.length} 条）`);
     } finally {
       setLoadingOlder(false);
@@ -578,6 +579,7 @@ export function ConversationPreview() {
     if (!tl) {
       return;
     }
+    const expectedGeneration = tl.generation;
     const page = await transport.sendCommand(nextReqId(), "session_history_page", {
       sessionId: tl.sessionId,
       generation: tl.generation,
@@ -586,7 +588,7 @@ export function ConversationPreview() {
       cursorTurn: null,
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    store.mergeHistoryPage(store.state.nodeId, page, { expectedGeneration });
   };
 
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
@@ -595,6 +597,7 @@ export function ConversationPreview() {
     if (!tl || !sub || (sub.nextCursorTurn === null && sub.nextContinuation == null)) {
       return;
     }
+    const expectedGeneration = tl.generation;
     const page = await transport.sendCommand(nextReqId(), "session_history_page", {
       sessionId: tl.sessionId,
       generation: tl.generation,
@@ -603,7 +606,7 @@ export function ConversationPreview() {
       ...historyPosition(sub.nextCursorTurn, sub.nextContinuation),
       turnsPerPage: 10,
     });
-    store.mergeHistoryPage(store.state.nodeId, page);
+    store.mergeHistoryPage(store.state.nodeId, page, { expectedGeneration });
   };
 
   const handleDecideApproval = async (

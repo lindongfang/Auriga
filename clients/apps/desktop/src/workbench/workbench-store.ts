@@ -14,6 +14,7 @@ import {
   collectSessionTreePendingGates,
   createEmptySessionTimeline,
   makeSessionKey,
+  projectLiveText,
   resetSessionGeneration,
   type AccessScope,
   type ApprovalCardPayload,
@@ -146,6 +147,7 @@ export interface WorkbenchNodeEntry {
 /** `createStore` 内部使用的可变投影条目类型（与 `ProjectedTimelineItem` 结构兼容）。 */
 interface MutableTimelineItem {
   executionKey: string;
+  details?: ProjectedTimelineItem["details"];
   itemKey: string;
   anchorSeq: number;
   lastItemEventSeq: number;
@@ -1213,31 +1215,45 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
   const mergeHistoryPage = (
     nodeId: string,
     page: SessionHistoryPageResult,
-    options?: { readonly updateCursorTurn?: boolean | undefined },
+    options?: {
+      readonly updateCursorTurn?: boolean | undefined;
+      readonly expectedGeneration?: TimelineGenerationToken | null;
+      readonly initial?: boolean;
+    },
   ) => {
+    const expected = options?.expectedGeneration;
+    if (expected !== undefined) {
+      const target = state.timelinesByKey[makeSessionKey(nodeId, page.sessionId)];
+      if (!target || target.generation !== expected ||
+          (expected !== null && page.generation !== expected)) return;
+    }
     const key = ensureSessionKey(nodeId, page.sessionId);
-    const subId = page.subagentSessionId ?? null;
-    if (subId !== null) {
-      setState(
-        "timelinesByKey",
-        key,
-        produce((draft) => {
-          const next = applyHistoryPage(draft, page, options);
-          draft.generation = next.generation;
-          const subState = next.subagentTimelines[subId];
-          if (subState) {
-            draft.subagentTimelines[subId] = subState;
-          }
-        }),
-      );
-      return;
-    }
-
     const current = state.timelinesByKey[key];
-    if (!current) {
+    if (!current) return;
+    const subId = page.subagentSessionId ?? null;
+    const changed = current.generation != null && page.generation != null &&
+      current.generation !== page.generation;
+    if (changed && (subId !== null || options?.updateCursorTurn === false)) return;
+    const next = applyHistoryPage(current, page, options);
+    if (changed) {
+      setState("timelinesByKey", key, toMutableTimeline(next));
       return;
     }
-    const next = applyHistoryPage(current, page, options);
+    if (subId !== null) {
+      const sub = next.subagentTimelines[subId];
+      if (sub) {
+        setState("timelinesByKey", key, "generation", next.generation);
+        setState("timelinesByKey", key, "subagentTimelines", subId, sub);
+      }
+      return;
+    }
+    if (options?.initial) {
+      for (const id of Object.keys(current.subagentTimelines)) {
+        setState("timelinesByKey", key, "subagentTimelines", id, {
+          hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null,
+        });
+      }
+    }
     setState("timelinesByKey", key, "generation", next.generation);
     setState("timelinesByKey", key, "lastEventSeq", next.lastEventSeq);
     setState("timelinesByKey", key, "hasWriteGap", next.hasWriteGap);
@@ -1253,6 +1269,8 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
 
   const mergeSubagentsList = (nodeId: string, result: SessionSubagentsListResult) => {
     const key = ensureSessionKey(nodeId, result.sessionId);
+    const generation = state.timelinesByKey[key]?.generation;
+    if (generation != null && result.generation != null && generation !== result.generation) return;
     setState(
       "timelinesByKey",
       key,
@@ -1295,11 +1313,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         if (!existingItem || frame.stamp.eventSeq <= existingItem.lastItemEventSeq) {
           return;
         }
-        const incomingText = frame.delta.textDelta ?? "";
-        const nextText =
-          frame.mergeMode === "replace"
-            ? (frame.delta.textDelta !== null ? incomingText : existingItem.text)
-            : `${existingItem.text}${incomingText}`;
+        const live = projectLiveText(existingItem, frame);
 
         setState("timelinesByKey", key, "generation", frame.stamp.generation);
         setState(
@@ -1316,7 +1330,8 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
           produce((itemDraft) => {
             itemDraft.lastItemEventSeq = frame.stamp.eventSeq;
             itemDraft.isComplete = frame.delta.isComplete;
-            itemDraft.text = nextText;
+            itemDraft.text = live.text;
+            itemDraft.details = live.details;
             if (frame.delta.delegation != null) {
               itemDraft.delegation = frame.delta.delegation;
             }

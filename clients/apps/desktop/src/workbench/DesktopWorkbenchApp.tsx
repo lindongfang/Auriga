@@ -870,7 +870,7 @@ export function DesktopWorkbenchApp() {
       ) {
         return;
       }
-      store.mergeHistoryPage(nid, firstPage);
+      store.mergeHistoryPage(nid, firstPage, { initial: true });
       store.mergeSubagentsList(nid, subagents);
       void loadWorkspaceFiles(nid, sessionId);
 
@@ -912,7 +912,7 @@ export function DesktopWorkbenchApp() {
             turnsPerPage: 10,
           });
           if (!isCurrent()) return;
-          store.mergeHistoryPage(nid, refreshed);
+          store.mergeHistoryPage(nid, refreshed, { initial: true, expectedGeneration: newGeneration });
         },
         onRecovered: (recovered) => {
           if (!isCurrent()) return;
@@ -1770,6 +1770,8 @@ export function DesktopWorkbenchApp() {
     }
     setLoadingOlder(true);
     try {
+      const loadSeq = sessionLoadSeq;
+      const expectedGeneration = timeline.generation;
       const page = await t.sendCommand(nextRequestId(), "session_history_page", {
         sessionId: sid,
         generation: timeline.generation,
@@ -1778,8 +1780,9 @@ export function DesktopWorkbenchApp() {
         ...historyPosition(timeline.mainNextCursorTurn, timeline.mainNextContinuation),
         turnsPerPage: 10,
       });
-      if (!mounted) return;
-      store.mergeHistoryPage(nid, page);
+      if (!mounted || sessionLoadSeq !== loadSeq || activeTransport() !== t ||
+          store.state.selectedSessionId !== sid || store.state.nodeId !== nid || page.sessionId !== sid) return;
+      store.mergeHistoryPage(nid, page, { expectedGeneration });
     } catch (err) {
       if (mounted) {
         store.setStatusBanner(err instanceof Error ? err.message : String(err));
@@ -1795,6 +1798,8 @@ export function DesktopWorkbenchApp() {
     const nid = store.state.nodeId;
     const timeline = activeTimeline();
     if (!t || !sid || !nid || !timeline) return;
+    const loadSeq = sessionLoadSeq;
+    const expectedGeneration = timeline.generation;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1803,8 +1808,9 @@ export function DesktopWorkbenchApp() {
       cursorTurn: 0,
       turnsPerPage: 10,
     });
-    if (!mounted) return;
-    store.mergeHistoryPage(nid, page);
+    if (!mounted || sessionLoadSeq !== loadSeq || activeTransport() !== t ||
+        store.state.selectedSessionId !== sid || store.state.nodeId !== nid || page.sessionId !== sid) return;
+    store.mergeHistoryPage(nid, page, { expectedGeneration });
   };
 
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
@@ -1814,6 +1820,8 @@ export function DesktopWorkbenchApp() {
     const timeline = activeTimeline();
     const sub = timeline?.subagentTimelines[subagentSessionId];
     if (!t || !sid || !nid || !timeline || !sub || (sub.nextCursorTurn === null && sub.nextContinuation == null)) return;
+    const loadSeq = sessionLoadSeq;
+    const expectedGeneration = timeline.generation;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
@@ -1822,8 +1830,9 @@ export function DesktopWorkbenchApp() {
       ...historyPosition(sub.nextCursorTurn, sub.nextContinuation),
       turnsPerPage: 10,
     });
-    if (!mounted) return;
-    store.mergeHistoryPage(nid, page);
+    if (!mounted || sessionLoadSeq !== loadSeq || activeTransport() !== t ||
+        store.state.selectedSessionId !== sid || store.state.nodeId !== nid || page.sessionId !== sid) return;
+    store.mergeHistoryPage(nid, page, { expectedGeneration });
   };
 
   const handleDecideApproval = async (
