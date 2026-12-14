@@ -73,7 +73,21 @@ mode: required
 
 ## Verification Results
 
-尚未交接受测版本。开发基线见[设计](design.md)，不替代独立验收。逐例证据保存至 `testing/runs/validate-driver-config-receipts/`。
+### 开发验证
+
+基线 `ae8c0201bb0ab5b3611cfb11bb1778659c79415c` 至规划提交 `4c042774591dbbced0ce923510404b65f9d0c96f` 仅有本批七份产物。以下为 coder 在 Windows x86_64 的开发证据，Rust 1.98.1、Node.js 22.20.0。记录均在 `testing/runs/validate-driver-config-receipts/`。独立结论单列。
+
+- WP1 先在原生产代码上执行 `red-factory.txt`、`red-node-1.txt` 与 `red-bridge.txt`。新旧工厂的创建和恢复各 61 次，均误放行 26 份越界回执。两条节点路径各有 8 份错误报告污染状态，额外发布了会话摘要。5 组初始易失项被持久写入替换后均残留。两种工厂在恢复部分成功后都保留了已替换项，快照和下一次补发错误。节点端口派生调试输出暴露配置，两个样本中有 12 处格式化结果含标记。
+- 用 `git archive` 独立导出 `ae8c0201`，仅复制 `base-final-files.txt` 所列 7 个最终测试文件，单独构建。`base-red-factory.txt` 与 `base-red-node.txt` 分别有 4 和 6 项命中目标失败。后者两项恢复在新增的暂存展示断言即失败。桥接补测合法全集与同键异值后，三个样本共 18 个格式化结果含标记。`base-wire-final.txt` 受管对照 4 项通过。`redaction-check.txt` 核对失败及成功输出未打印合成标记。
+- WP2、WP3 已按实发键值校验，合法部分保留原错，混合错误不采信且不重试。节点端口 `Debug` 仅输出存在性和选项数，业务值不变。会话按已确认的原生持久项清除同键旧值。未修改节点桥接、订阅去重、协议或存储。暂存已展示同值时关闭前修订仍推进，无重复通知。另测可见值改变时的发布。
+- `dev-pv-status.txt` 记录定向命令退出码。PV1 运行库 128、PV2 节点单元 270、节点专项 15 项通过。`pv2-e2e.txt` 含 20 组逐键保留、38 组失败打开、两条持久部分恢复的下一次实参和 3 份桥接样本，配置污染及调试命中均为零。PV3 的 `codex_app_server_interop`、`driver_conformance`、`driver_model_permission_switch` 分别 45、13、37 项通过，合计 9 项按原标记忽略，不计入通过数。与 PV2 的相同用例有重叠。夹具待机不计。
+- WP4 在两版使用同一原生对照。两轨共 8 组、100 帧、12 个进程，启动参数、环境标记、调用次数、目标、输入字节及顺序符合预期。四组恢复各识别五种篡改，进程均回收。ACP 文本块顺序以实际编码为准，Codex 只在全部空闲后换代。PV4 隐私 2 项、两包脱敏 27 和 4 项、工作区外编译及依赖树 6 组、两示例通过。无公开签名或依赖变更。
+- PV5 三项静态检查分别 14、7、18 项通过。`pv5-build.txt` 工作区实际构建通过。`pv5-web.txt` 辅助 14、单元 206、Chromium 与 WebKit 各 57 项通过。`pv5-deny.txt` 与 `pv5-deny-online.txt` 两次在线拉取连接失败。`pv5-deny-offline.txt` 使用本地公告库通过公告、禁用、许可证与来源检查，`deny-remote-head.txt` 经 RustSec 公开接口核对远端和本地均为 `65a1036c9f9dd0462391d097dc7c0933d33e7e65`。
+- `cross-*.txt` 中驱动三包在 `x86_64-unknown-linux-gnu` 和 `aarch64-apple-darwin` 全目标全特性交叉检查通过。另试 Node，Linux 缺少目标 GCC，macOS 缺少目标 C 工具链及 SDK，原生依赖构建失败。当前无 Linux、macOS 原生执行环境，两平台逐例验收均为 not-run，不用交叉编译替代。HAPI-011 真实厂商专项另记 not-run，未使用账号或付费模型，不推断实际缓存命中率。
+
+- `pv5-workspace.txt` 完整 `npm run check:rust` 退出码 0。`workspace-count.txt` 汇总标准测试 89 组累计 1818 项通过、40 项按原标记忽略，含脚本重叠入口。另 28 项自定义测试通过。`guide-*.txt` 复跑[验证指南](../../../testing/guides/driver-conformance.md#配置回执与恢复)，10、15、3 加 17 项通过，四组各 61 次交付误判均为 0。`dev-code-files.txt` 记录本批 16 个改动 Rust 文件的哈希。代码、测试与两份说明同批回退，不影响前两批的独立修复。
+
+### 独立验收
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

@@ -3,6 +3,10 @@
 //! 覆盖：`ACP-042`、`ACP-043`、`SESS-026`（宿主 `HeadlessHost` + `SessionsSummary` 端到端）以及 `ACP-044`（`#[ignore]` L6）。
 #![allow(clippy::too_many_lines)]
 
+#[path = "driver_model_permission_switch/native_receipts.rs"]
+mod native_receipts;
+#[path = "driver_model_permission_switch/receipts.rs"]
+mod receipts;
 mod support;
 
 use std::collections::BTreeMap;
@@ -174,6 +178,29 @@ fn install_test_logger(tmp: &TempTestDir) -> tracing::subscriber::DefaultGuard {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     tracing::subscriber::set_default(subscriber)
+}
+
+// 只检查本例隔离日志。断言失败也不输出路径、正文、标记或配置。
+fn check_receipt_logs(tmp: &TempTestDir, forbidden: &[&str]) {
+    let mut control = false;
+    let mut files = vec![tmp.sub("logs")];
+    while let Some(dir) = files.pop() {
+        for entry in std::fs::read_dir(dir).expect("log directory") {
+            let path = entry.expect("log entry").path();
+            if path.is_dir() {
+                files.push(path);
+                continue;
+            }
+            let data = std::fs::read(path).expect("log file");
+            let raw = String::from_utf8_lossy(&data);
+            control |= raw.contains("receipt log control");
+            assert!(
+                !forbidden.iter().any(|s| raw.contains(s)),
+                "receipt log exposure"
+            );
+        }
+    }
+    assert!(control, "log probe absent");
 }
 
 fn is_turn_terminal(delta: &TimelineDelta) -> bool {

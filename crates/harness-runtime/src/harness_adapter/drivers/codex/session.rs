@@ -31,6 +31,7 @@ use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentCleanup, StagedAttachmentManager,
 };
+use crate::harness_adapter::kernel::config::checked_error;
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
 use crate::harness_adapter::kernel::turn_wait::{
@@ -1474,27 +1475,32 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         &'a self,
         patch: &'a SessionOptionPatch,
     ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
-        if !patch.session_options.is_empty() {
-            return Box::pin(async { Err(SessionConfigApplyError::unsupported()) });
-        }
-        let model = patch.model.clone();
-        let permission_mode = patch.permission_mode.clone();
         Box::pin(async move {
-            if model.is_none() && permission_mode.is_none() {
-                return Err(SessionConfigApplyError::new(DriverFault::InvalidRequest));
+            // 两项都在取得锁后一次写入。校验和取锁失败时没有交付任何配置。
+            let failed = |category| {
+                checked_error(
+                    &SessionOptionPatch::default(),
+                    SessionConfigApplyError::new(category),
+                )
+            };
+            if !patch.session_options.is_empty() {
+                return Err(failed(DriverFault::CapabilityUnsupported));
             }
-            let normalized_model = match model {
+            if patch.is_empty() {
+                return Err(failed(DriverFault::InvalidRequest));
+            }
+            let normalized_model = match &patch.model {
                 Some(raw) => Some(
-                    validate_codex_config_model(&raw)
-                        .ok_or_else(|| SessionConfigApplyError::new(DriverFault::InvalidRequest))?,
+                    validate_codex_config_model(raw)
+                        .ok_or_else(|| failed(DriverFault::InvalidRequest))?,
                 ),
                 None => None,
             };
-            let normalized_mode = match permission_mode {
+            let normalized_mode = match &patch.permission_mode {
                 Some(raw) => {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() || resolve_codex_turn_policy(trimmed).is_none() {
-                        return Err(SessionConfigApplyError::new(DriverFault::InvalidRequest));
+                        return Err(failed(DriverFault::InvalidRequest));
                     }
                     Some(trimmed.to_owned())
                 }
@@ -1503,7 +1509,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             let mut guard = self
                 .runtime_config
                 .lock()
-                .map_err(|_| SessionConfigApplyError::new(DriverFault::InternalUnavailable))?;
+                .map_err(|_| failed(DriverFault::InternalUnavailable))?;
             if let Some(m) = normalized_model {
                 guard.model = Some(m);
             }

@@ -1,4 +1,5 @@
 //! 直接调用注册表和经宿主打开的会话共用同一份绑定观测。
+use crate::harness_adapter::kernel::config::checked_error;
 use auriga_harness_api::{
     BoxFuture, Capability, CapabilityDeclaration, CapabilityObservation, ContentBlock,
     ContentDelta, DriverCapabilityDeclarations, DriverError, HarnessCapabilities,
@@ -8,8 +9,13 @@ use auriga_harness_api::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct BoundSession {
-    binding: super::Lease,
     inner: Arc<dyn HarnessSessionHandle>,
+    // None 沿用旧驱动自己的能力与入口，不能等同于显式声明空集。
+    declared: Option<Declared>,
+}
+
+struct Declared {
+    binding: super::Lease,
     capabilities: HarnessCapabilities,
     delivered: Option<SessionOptionPatch>,
     models: CapabilityObservation,
@@ -17,6 +23,13 @@ pub(super) struct BoundSession {
 }
 
 impl BoundSession {
+    pub(super) fn legacy(inner: Arc<dyn HarnessSessionHandle>) -> Self {
+        Self {
+            inner,
+            declared: None,
+        }
+    }
+
     pub(super) fn new(
         inner: Arc<dyn HarnessSessionHandle>,
         binding: super::Lease,
@@ -40,14 +53,39 @@ impl BoundSession {
             == CapabilityObservation::Supported
             && inner.structured().is_some();
         Self {
-            binding,
             inner,
-            capabilities,
-            delivered,
-            models,
-            structured,
+            declared: Some(Declared {
+                binding,
+                capabilities,
+                delivered,
+                models,
+                structured,
+            }),
         }
     }
+}
+
+impl Declared {
+    fn validate_config(&self, patch: &SessionOptionPatch) -> Result<(), DriverError> {
+        if patch.model.is_some() && self.models != CapabilityObservation::Supported {
+            return Err(DriverError::CapabilityUnsupported);
+        }
+        if patch.permission_mode.as_ref().is_some_and(|mode| {
+            !self
+                .capabilities
+                .permission_modes
+                .iter()
+                .any(|m| &m.id == mode)
+        }) {
+            return Err(DriverError::InvalidRequest);
+        }
+        validate_options(
+            &self.capabilities,
+            &patch.session_options,
+            SessionOptionScope::Session,
+        )
+    }
+
     fn validate_turn(&self, attachments: bool, effort: Option<&str>) -> Result<(), DriverError> {
         let c = &self.capabilities;
         if attachments && !c.supports_image_attachments || effort.is_some() && !c.supports_effort {
@@ -96,14 +134,18 @@ impl StructuredSession for BoundSession {
         output: mpsc::Sender<ContentDelta>,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
         Box::pin(async move {
-            self.validate_turn(
+            let declared = self
+                .declared
+                .as_ref()
+                .ok_or(DriverError::CapabilityUnsupported)?;
+            declared.validate_turn(
                 blocks
                     .iter()
                     .any(|b| matches!(b, ContentBlock::Attachment { .. })),
                 options.effort.as_deref(),
             )?;
             validate_options(
-                &self.capabilities,
+                &declared.capabilities,
                 &options.turn_options,
                 SessionOptionScope::Turn,
             )?;
@@ -117,12 +159,20 @@ impl StructuredSession for BoundSession {
 }
 impl HarnessSessionHandle for BoundSession {
     fn effective_capabilities(&self) -> Option<HarnessCapabilities> {
-        let mut c = self.capabilities.clone();
-        self.binding.restrict(&mut c);
+        let Some(declared) = &self.declared else {
+            return self.inner.effective_capabilities();
+        };
+        let mut c = declared.capabilities.clone();
+        declared.binding.restrict(&mut c);
         Some(c)
     }
     fn prompt(&self, text: &str, ids: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
-        if !ids.is_empty() && !self.capabilities.supports_image_attachments {
+        if !ids.is_empty()
+            && self
+                .declared
+                .as_ref()
+                .is_some_and(|d| !d.capabilities.supports_image_attachments)
+        {
             return Box::pin(async { Err(DriverError::CapabilityUnsupported) });
         }
         self.inner.prompt(text, ids)
@@ -133,8 +183,11 @@ impl HarnessSessionHandle for BoundSession {
         ids: &'a [String],
         effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
+        let Some(declared) = &self.declared else {
+            return self.inner.prompt_with_effort(text, ids, effort);
+        };
         Box::pin(async move {
-            self.validate_turn(!ids.is_empty(), effort)?;
+            declared.validate_turn(!ids.is_empty(), effort)?;
             self.inner.prompt_with_effort(text, ids, effort).await
         })
     }
@@ -144,10 +197,13 @@ impl HarnessSessionHandle for BoundSession {
         ids: &'a [String],
         options: &'a TurnPromptOptions,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
+        let Some(declared) = &self.declared else {
+            return self.inner.prompt_with_options(text, ids, options);
+        };
         Box::pin(async move {
-            self.validate_turn(!ids.is_empty(), options.effort.as_deref())?;
+            declared.validate_turn(!ids.is_empty(), options.effort.as_deref())?;
             validate_options(
-                &self.capabilities,
+                &declared.capabilities,
                 &options.turn_options,
                 SessionOptionScope::Turn,
             )?;
@@ -155,27 +211,39 @@ impl HarnessSessionHandle for BoundSession {
         })
     }
     fn structured(&self) -> Option<&dyn StructuredSession> {
-        self.structured.then_some(self)
+        match &self.declared {
+            Some(d) => d.structured.then_some(self),
+            None => self.inner.structured(),
+        }
     }
     fn connection_health(&self) -> HarnessConnectionHealth {
         self.inner.connection_health()
     }
     fn accepts_retained_model(&self) -> Option<bool> {
-        match self.models {
+        let Some(declared) = &self.declared else {
+            return self.inner.accepts_retained_model();
+        };
+        match declared.models {
             CapabilityObservation::Unsupported => Some(false),
             CapabilityObservation::Supported => Some(true),
             CapabilityObservation::Unknown => None,
         }
     }
     fn delivered_initial_config(&self) -> Option<SessionOptionPatch> {
-        self.delivered.clone()
+        match &self.declared {
+            Some(d) => d.delivered.clone(),
+            None => self.inner.delivered_initial_config(),
+        }
     }
     fn observed_capability(&self, op: Capability) -> auriga_harness_api::CapabilityObservation {
-        if self.binding.denied(op) {
+        let Some(declared) = &self.declared else {
+            return self.inner.observed_capability(op);
+        };
+        if declared.binding.denied(op) {
             return CapabilityObservation::Unsupported;
         }
         if op == Capability::Models {
-            return self.models;
+            return declared.models;
         }
         self.inner.observed_capability(op)
     }
@@ -188,31 +256,43 @@ impl HarnessSessionHandle for BoundSession {
         ids: &'a [String],
         turn: &'a str,
     ) -> BoxFuture<'a, Result<String, DriverError>> {
+        let Some(declared) = &self.declared else {
+            return self.inner.steer(text, ids, turn);
+        };
         Box::pin(async move {
-            if !self.capabilities.supports_steer || self.binding.denied(Capability::Steer) {
+            if !declared.capabilities.supports_steer || declared.binding.denied(Capability::Steer) {
                 return Err(DriverError::CapabilityUnsupported);
             }
-            self.validate_turn(!ids.is_empty(), None)?;
-            self.binding
+            declared.validate_turn(!ids.is_empty(), None)?;
+            declared
+                .binding
                 .record(Capability::Steer, self.inner.steer(text, ids, turn))
                 .await
         })
     }
     fn revert_thread<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), DriverError>> {
-        if !self.capabilities.supports_revert || self.binding.denied(Capability::Revert) {
+        let Some(declared) = &self.declared else {
+            return self.inner.revert_thread(id);
+        };
+        if !declared.capabilities.supports_revert || declared.binding.denied(Capability::Revert) {
             return Box::pin(async { Err(DriverError::CapabilityUnsupported) });
         }
         Box::pin(
-            self.binding
+            declared
+                .binding
                 .record(Capability::Revert, self.inner.revert_thread(id)),
         )
     }
     fn start_review(&self, target: ReviewTarget) -> BoxFuture<'_, Result<String, DriverError>> {
-        if !self.capabilities.supports_review || self.binding.denied(Capability::Review) {
+        let Some(declared) = &self.declared else {
+            return self.inner.start_review(target);
+        };
+        if !declared.capabilities.supports_review || declared.binding.denied(Capability::Review) {
             return Box::pin(async { Err(DriverError::CapabilityUnsupported) });
         }
         Box::pin(
-            self.binding
+            declared
+                .binding
                 .record(Capability::Review, self.inner.start_review(target)),
         )
     }
@@ -221,24 +301,13 @@ impl HarnessSessionHandle for BoundSession {
         patch: &'a SessionOptionPatch,
     ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
         Box::pin(async move {
-            if patch.model.is_some() && self.models != CapabilityObservation::Supported {
-                return Err(SessionConfigApplyError::unsupported());
+            if let Some(declared) = &self.declared {
+                declared.validate_config(patch)?;
             }
-            if patch.permission_mode.as_ref().is_some_and(|mode| {
-                !self
-                    .capabilities
-                    .permission_modes
-                    .iter()
-                    .any(|m| &m.id == mode)
-            }) {
-                return Err(DriverError::InvalidRequest.into());
-            }
-            validate_options(
-                &self.capabilities,
-                &patch.session_options,
-                SessionOptionScope::Session,
-            )?;
-            self.inner.set_session_config(patch).await
+            self.inner
+                .set_session_config(patch)
+                .await
+                .map_err(|error| checked_error(patch, error))
         })
     }
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {

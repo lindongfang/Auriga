@@ -308,6 +308,12 @@ fn run_mock_codex_app_server(args: &[String]) {
         append_log(Some(&meta_path), &format!("PID={}", std::process::id()));
         append_log(Some(&meta_path), &format!("CWD={cwd}"));
         append_log(Some(&meta_path), &format!("ARGS={args_json}"));
+        if env::var_os("AURIGA_TEST_PASSTHROUGH").is_some() {
+            let matches = env::var_os("AURIGA_LOCAL_IPC_ENDPOINT").is_none()
+                && env::var("AURIGA_TEST_OVERRIDE").as_deref() == Ok("hdzoverride")
+                && env::var("AURIGA_TEST_PASSTHROUGH").as_deref() == Ok("hdz透传");
+            append_log(Some(&meta_path), &format!("ENV_MATCH={matches}"));
+        }
     }
 
     let mode = env::var("AURIGA_MOCK_CODEX_MODE").unwrap_or_else(|_| "normal".to_owned());
@@ -344,7 +350,15 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut first_model_gate = env::var_os("AURIGA_MOCK_CODEX_MODEL_LIST_GATE_FILE");
     let stdin = std::io::stdin();
     let stdout: StdoutWriter = Arc::new(Mutex::new(std::io::stdout()));
-    let mut lines = BufReader::new(stdin.lock()).lines();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut raw_line = String::new();
+    let mut capture = wire_path.map(|path| {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open fixture log")
+    });
 
     let mut initialize_done = false;
     let mut initialized_notified = false;
@@ -357,12 +371,14 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut fault_hanging_threads: HashMap<String, String> = HashMap::new();
     let mut routes = routed_server::Routes::default();
 
-    while let Some(Ok(raw_line)) = lines.next() {
-        if wire_path.is_some() {
-            append_log(
-                wire_path.as_ref(),
-                &format!("{}\t{raw_line}", std::process::id()),
-            );
+    loop {
+        raw_line.clear();
+        if reader.read_line(&mut raw_line).unwrap_or(0) == 0 {
+            break;
+        }
+        if let Some(file) = &mut capture {
+            file.write_all(format!("{}\t{raw_line}", std::process::id()).as_bytes())
+                .expect("capture fixture request");
         }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {

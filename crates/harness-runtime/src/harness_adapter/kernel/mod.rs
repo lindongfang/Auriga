@@ -4,6 +4,7 @@
 
 pub mod approvals;
 pub mod attachments;
+pub(super) mod config;
 pub mod lifecycle;
 pub mod probe_cache;
 pub mod subagents;

@@ -48,6 +48,22 @@ cargo test --locked -p auriga-node --test mock_codex_app_server --test codex_app
 
 [报文对照](../../crates/node/tests/codex_app_server_interop/routed/wire.rs)逐连接核对完整请求、输入、工作目录、编号和原始应答。两组提问各验证 `rejected_wire_changes=7`，覆盖额外输入块、额外字段、错误目录、重复请求号、额外答案、等价转义和重复应答。恢复组另改错恢复目标。实收正文仅在临时目录中核对，报告只保留计数和结果。工作区外消费者另用 `node testing/ci/harness-consumers.mjs` 检查两套签名及只读边界。
 
+## 配置回执与恢复
+
+Windows 先在运行测试的 PowerShell 进程中执行 `. ./testing/ci/windows-owner.ps1`，并将 `CARGO_TARGET_DIR` 指向当前工作树的 `target`。定向复现命令如下。
+
+```sh
+cargo test --locked -p auriga-harness-runtime --lib -- dcr_ --nocapture
+cargo test --locked -p auriga-node --lib -- resume_unknown resume_drops_revoked consumed_initial_patch sess_040 sess_065 sess_066
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test codex_app_server_interop -- dcr_ sess_041 acp_043 issue461_codex --test-threads=1 --nocapture
+```
+
+1. [运行库工厂](../../crates/harness-runtime/src/harness_adapter/factory/tests/receipts.rs)分声明与未声明、创建与恢复四组。每组验收 61 次实际交付。合法子集保留原类别，混入任一未发键或异值时整份拒收。另查显式空声明、旧接口转发和过期句柄关闭。
+2. [节点用例](../../crates/node/tests/driver_model_permission_switch/receipts.rs)在命令返回时核对快照、在线状态与修订，再读取独立连接的摘要。相同可见状态可合并通知。分别核对初始值和运行期值的持久性、每个键的保留范围、失效与暂时未知的能力，以及 38 组建连失败后的关闭和下一次恢复。桥接后用两种调试格式检查补丁、错误和结果，再核对业务值。
+3. [原生对照](../../crates/node/tests/driver_model_permission_switch/native_receipts.rs)按进程记录解析前的输入。显式空参数测试程序核对环境透传、覆写和内部通信变量剥离。ACP 三组分步对照各收 4、3、4 帧，两种恢复各收 10 帧。Codex 原子更新组收 9 帧，两组双线程分别收 30 帧，含守护休眠后的新连接。总计 100 帧、12 个进程。逐项核对原始字节、顺序、目标、编号和进程回收。四组恢复各须检出多发请求、错误目标、错误配置值、裁剪空白和额外配置五种变化。
+
+对照前后版本时用相同测试代码和不同的构建目录。另跑本指南开头的公共用例，覆盖默认参数、审批、取消、隔离及大整数保真。日志和失败摘要只保留类别、计数及比较结果。受管子进程可验证请求与生命周期，真实厂商缓存命中率须另取证。
+
 ## 新驱动如何接入
 
 1. 在 [夹具模块](../../crates/node/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/node/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。用 `starts` 和 `reply` 给出回合开始与文本增量的有序期望。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。

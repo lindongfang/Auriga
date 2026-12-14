@@ -345,12 +345,12 @@ fn mock_stdin() -> mpsc::Receiver<String> {
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
         while reader.read_line(&mut buf).unwrap_or(0) > 0 {
-            let trimmed = buf.trim().to_owned();
-            buf.clear();
             if let Some(file) = &mut capture {
-                writeln!(file, "{}\t{trimmed}", std::process::id())
+                file.write_all(format!("{}\t{buf}", std::process::id()).as_bytes())
                     .expect("capture fixture request");
             }
+            let trimmed = buf.trim().to_owned();
+            buf.clear();
             if count_input && let Ok(message) = serde_json::from_str::<Value>(&trimmed) {
                 match message["method"].as_str() {
                     Some("session/cancel") => record_counter_event("wire_cancel"),
@@ -1002,7 +1002,7 @@ fn handle_b03_session_config_rpc(
             &serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "error": { "code": -32601, "message": format!("Method rejected: {method}") }
+                "error": { "code": -32601, "message": format!("Method rejected: {method} DCR_NATIVE_PRIVATE") }
             }),
         );
     } else {

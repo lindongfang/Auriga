@@ -12,6 +12,7 @@ use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, build_text_prompt_block,
 };
+use crate::harness_adapter::kernel::config::checked_error;
 use crate::harness_adapter::kernel::lifecycle::{
     PumpFailure, close_pump_task_with_grace, send_stream_event_or_cancel,
 };
@@ -367,34 +368,29 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
         if !patch.session_options.is_empty() {
             return Box::pin(async { Err(SessionConfigApplyError::unsupported()) });
         }
-        let model = patch.model.clone();
-        let permission_mode = patch.permission_mode.clone();
         Box::pin(async move {
-            if model.is_none() && permission_mode.is_none() {
+            if patch.is_empty() {
                 return Err(SessionConfigApplyError::new(DriverError::InvalidRequest));
             }
-            let normalized_mode = match permission_mode {
-                Some(raw) => {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        return Err(SessionConfigApplyError::new(DriverError::InvalidRequest));
-                    }
-                    Some(trimmed.to_owned())
+            let normalize = |raw: &str| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Err(DriverError::InvalidRequest)
+                } else {
+                    Ok(trimmed.to_owned())
                 }
-                None => None,
             };
-            let normalized_model = match model {
-                Some(raw) => {
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        return Err(SessionConfigApplyError::new(DriverError::InvalidRequest));
-                    }
-                    Some(trimmed.to_owned())
-                }
-                None => None,
+            // 第二步参数也须在首个请求前验证。实发范围只在即将交付该步骤时扩大。
+            let mut sent = SessionOptionPatch {
+                permission_mode: patch
+                    .permission_mode
+                    .as_deref()
+                    .map(normalize)
+                    .transpose()?,
+                ..Default::default()
             };
-            let mut applied_patch = SessionOptionPatch::default();
-            if let Some(mode_id) = normalized_mode {
+            let model = patch.model.as_deref().map(normalize).transpose()?;
+            if let Some(mode_id) = &sent.permission_mode {
                 self.conn
                     .session_set_mode(&SessionSetModeParams {
                         session_id: self.native_session_id.clone(),
@@ -402,10 +398,10 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
                         extra: BTreeMap::new(),
                     })
                     .await
-                    .map_err(|err| SessionConfigApplyError::new(map_driver_error(&err)))?;
-                applied_patch.permission_mode = Some(mode_id);
+                    .map_err(|err| checked_error(&sent, map_driver_error(&err).into()))?;
             }
-            if let Some(model_id) = normalized_model {
+            if let Some(model_id) = model {
+                sent.model = Some(model_id.clone());
                 self.conn
                     .session_set_model(&SessionSetModelParams {
                         session_id: self.native_session_id.clone(),
@@ -414,9 +410,16 @@ impl HarnessSessionHandle for AcpHarnessSessionHandle {
                     })
                     .await
                     .map_err(|err| {
-                        SessionConfigApplyError::with_applied_patch(
-                            map_driver_error(&err),
-                            applied_patch,
+                        let applied = SessionOptionPatch {
+                            permission_mode: sent.permission_mode.clone(),
+                            ..Default::default()
+                        };
+                        checked_error(
+                            &sent,
+                            SessionConfigApplyError::with_applied_patch(
+                                map_driver_error(&err),
+                                applied,
+                            ),
                         )
                     })?;
             }

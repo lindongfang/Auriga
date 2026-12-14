@@ -76,6 +76,9 @@ impl FactoryBackend {
     ) -> Result<(), DriverError> {
         let Some(declarations) = &self.declarations else {
             if self.observations.current_open(spec, id, previous) {
+                opened.handle = Arc::new(super::session::BoundSession::legacy(Arc::clone(
+                    &opened.handle,
+                )));
                 return Ok(());
             }
             let _ = opened.handle.shutdown().await;

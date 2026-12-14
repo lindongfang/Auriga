@@ -46,6 +46,8 @@ pub struct SessionConfigApplyError {
     /// 顶层协议错误分类。
     pub category: DriverError,
     /// 在多步配置过程中失败前已被底层会话实际接受的切片（例如 ACP `set_mode` 成功而 `set_model` 失败）。
+    /// 每个键值须与本次实发内容完全一致。越界时受检入口整份拒收并返回
+    /// `InternalUnavailable` 和空切片。空切片不保证原生操作未执行。
     pub applied_patch: SessionOptionPatch,
 }
 

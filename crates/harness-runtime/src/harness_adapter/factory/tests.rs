@@ -16,6 +16,8 @@ struct Fixture {
     declarations: Option<Declarations>,
     probes: AtomicUsize,
     reports: Mutex<Vec<HarnessInitialSessionConfig>>,
+    session_handle: Mutex<Option<Arc<dyn HarnessSessionHandle>>>,
+    session_caps: Option<HarnessCapabilities>,
     created: AtomicUsize,
     starts: AtomicUsize,
 }
@@ -70,6 +72,9 @@ impl Driver for Fixture {
         (!self.missing).then_some(self)
     }
     fn capabilities(&self) -> HarnessCapabilities {
+        if let Some(caps) = &self.session_caps {
+            return caps.clone();
+        }
         HarnessCapabilities {
             driver_track: DriverTrack::Native,
             supports_fork: true,
@@ -123,7 +128,12 @@ impl Driver for Fixture {
                 initial_config_applied: config.model.as_deref() != Some("defer"),
                 session: OpenedHarnessSession {
                     native_session_id: (!anonymous).then(|| "yes".into()),
-                    handle: Arc::new(Handle),
+                    handle: self
+                        .session_handle
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(Handle)),
                     events: mpsc::channel(1).1,
                     session_capabilities: Some(self.capabilities()),
                     initial_model: None,
@@ -747,4 +757,5 @@ async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() 
     }
 }
 
+mod receipts;
 mod revision;

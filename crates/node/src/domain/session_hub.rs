@@ -593,11 +593,11 @@ pub struct SessionConfigSnapshot {
     pub pending_override_permission_mode: Option<String>,
     /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的扩展会话选项覆写。
     pub pending_override_session_options: BTreeMap<String, String>,
-    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的模型覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的模型覆写。
     pub retained_override_model: Option<String>,
-    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的权限模式覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的权限模式覆写。
     pub retained_override_permission_mode: Option<String>,
-    /// 仅由运行期显式切换、且底层无持久 RPC 时需跨 `resume` 保持的扩展会话选项覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的扩展会话选项覆写。
     pub retained_override_session_options: BTreeMap<String, String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
@@ -1242,19 +1242,16 @@ impl ActorContext {
     }
 
     fn record_applied_config_patch(&mut self, patch: SessionOptionPatch, retain_on_resume: bool) {
+        // 原生已保存的新值取代同一字段的旧易失覆写。未确认的字段仍按原意图恢复。
         if let Some(model_id) = patch.model {
             self.observed_model = Some(model_id.clone());
             self.pending_override_model = None;
-            if retain_on_resume {
-                self.retained_override_model = Some(model_id);
-            }
+            self.retained_override_model = retain_on_resume.then_some(model_id);
         }
         if let Some(mode_id) = patch.permission_mode {
             self.observed_permission_mode = Some(mode_id.clone());
             self.pending_override_permission_mode = None;
-            if retain_on_resume {
-                self.retained_override_permission_mode = Some(mode_id);
-            }
+            self.retained_override_permission_mode = retain_on_resume.then_some(mode_id);
         }
         for (key, value) in patch.session_options {
             self.observed_session_options
@@ -1262,6 +1259,8 @@ impl ActorContext {
             self.pending_override_session_options.remove(&key);
             if retain_on_resume {
                 self.retained_override_session_options.insert(key, value);
+            } else {
+                self.retained_override_session_options.remove(&key);
             }
         }
     }

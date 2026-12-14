@@ -32,7 +32,7 @@ pub enum HarnessNativeLifecycle {
 }
 
 /// 会话初始与运行期选项补丁（涵盖模型、权限模式及作用域受控的扩展会话选项，遵循 Observed/Override 物理隔离）。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct SessionOptionPatch {
     /// 显式选择的初始或目标模型标识（缺省或等于默认项时为 `None`）。
     pub model: Option<String>,
@@ -40,6 +40,17 @@ pub struct SessionOptionPatch {
     pub permission_mode: Option<String>,
     /// 经控制面能力与语法白名单放行的会话级扩展选项集合（`scope == "session"`）。
     pub session_options: BTreeMap<String, String>,
+}
+
+// 配置值及扩展键均可能包含私有内容。嵌套的部分成功错误也沿用这份摘要。
+impl std::fmt::Debug for SessionOptionPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionOptionPatch")
+            .field("has_model", &self.model.is_some())
+            .field("has_permission_mode", &self.permission_mode.is_some())
+            .field("option_count", &self.session_options.len())
+            .finish()
+    }
 }
 
 impl SessionOptionPatch {
