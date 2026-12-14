@@ -45,7 +45,7 @@ WP1 先锁定异常与残留反例。WP2 与 WP3 按包可分开验证，共享�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 receipts_tech、receipts_spec，R2 receipts_pre_r2_tech、receipts_pre_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 实发判定、状态归属、恢复优先级、异常误报及验证可行性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `ae8c0201` 上 R1 -> R2。pre-code DCR-v1 两视角均阻断。DCR-v2 两项结构检查通过，原两位复核通过。全新 R2 两视角核实修复上下游及四标签 P0 均通过，无新增问题。两版七份哈希及结构记录见 `testing/runs/validate-driver-config-receipts/pre-v*-*.txt` |
-| 集成交付门禁 | R1 receipts_tech、receipts_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 受测差异、兼容、发布时序、隔离、敏感输出、实际帧与进程 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | `c639a45a` 技术安全检视通过，规格验收视角有 3 项 minor 待原 R1 增量复核。两位已核对独立报告。Linux 和 macOS 各缺十例原生证据 |
+| 集成交付门禁 | R1 receipts_tech、receipts_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 受测差异、兼容、发布时序、隔离、敏感输出、实际帧与进程 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | `c639a45a` 至 `1574ad19` 原 R1 两位均已核对独立复验及差异，检视通过。原提出者关闭 3 项 minor，无新增问题，无需集成 R2。DCR-IQA-01 仍缺 Linux 和 macOS 各十例原生证据 |
 
 ## Main E2E
 
@@ -70,9 +70,9 @@ mode: required
 | DCR-T01 | R1 receipts_tech | major | pre-code DCR-v1 | 合法非空回执在节点端口派生调试中可能打印配置，原工作包未覆盖 | pre-code DCR-v2 | closed | 原提出者核实端口调试范围、真实桥接后的标记和保真对照，R2 通过 |
 | DCR-S01 | R1 receipts_spec | major | pre-code DCR-v1 | 与 DCR-T01 同因，仅验接口类型及异常空错误会漏掉嵌套值 | pre-code DCR-v2 | closed | 原提出者核实 WP1、WP3、PV2 和 DCR-009 已覆盖两种格式的直接与嵌套错误，R2 通过 |
 | DCR-S02 | R1 receipts_spec | minor | pre-code DCR-v1 | ACP 新建与恢复的空服务器列表要求未区分版本 | pre-code DCR-v2 | closed | 原提出者核实设计表及 DCR-007 限定 v1，v2 省略该字段，R2 通过 |
-| DCR-IS01 | R1 receipts_spec | minor | c639a45a | 旧句柄的可选健康只断言了默认 `None`，漏转发时仍可通过 | 待复核 | open | 旧创建、恢复均检查未知、断连、再未知及另一句柄，待原提出者复核 |
-| DCR-IS02 | R1 receipts_spec | minor | c639a45a | 宿主状态和会话摘要使用独立修订号，原关闭回调仅核对前者 | 待复核 | open | 仅在测试特性启用时读取真实摘要修订，两个主题分别断言，待复核 |
-| DCR-IS03 | R1 receipts_spec | minor | c639a45a | 原 PV2 的过滤器会匹配受管测试，独立执行时没有明确编译夹具 | 待复核 | open | 补齐两个程序的目标名，待全新目录验证与复核 |
+| DCR-IS01 | R1 receipts_spec | minor | c639a45a | 旧句柄的可选健康只断言了默认 `None`，漏转发时仍可通过 | 1574ad19 | closed | 原提出者核实旧创建、恢复均检查未知、断连、再未知及另一句柄，DCR-003 两项通过 |
+| DCR-IS02 | R1 receipts_spec | minor | c639a45a | 宿主状态和会话摘要使用独立修订号，原关闭回调仅核对前者 | 1574ad19 | closed | 原提出者核实测试特性只读订阅，活跃命令及恢复关闭回调分别检查两路修订，异常和拒绝打开均零误推进 |
+| DCR-IS03 | R1 receipts_spec | minor | c639a45a | 原 PV2 的过滤器会匹配受管测试，独立执行时没有明确编译夹具 | 1574ad19 | closed | 原提出者核实 PV2 补齐两个程序目标，开发及独立验收各在新目录实际执行 15 项，22 条计数一致 |
 
 ## Verification Results
 
@@ -91,7 +91,7 @@ mode: required
 
 ### 独立验收
 
-R1 受测 `c639a45afb5f036e115acddc34b2dc415394203a`。以下为 `receipts_tester` 的 Windows 适用部分结论，详见 `tester-R1.md` 及 `tester-*`。两位审查者均核对了该报告。测试者复跑运行库 128、节点 270、专项 3 加 17、公共 13，另查隐私、分层、消费者、示例、结构和固定版本离线供应链。沙箱受限的初跑未计入。核实 16 个变更 Rust 文件及 7 个基线测试文件的哈希后，复用开发构建、全工作区及双内核证据。规格审查提出的三项遗漏单列，待复核。
+R1 受测 `c639a45afb5f036e115acddc34b2dc415394203a`。以下为 `receipts_tester` 的 Windows 适用部分结论，详见 `tester-R1.md` 及 `tester-*`。两位审查者均核对了该报告。测试者复跑运行库 128、节点 270、专项 3 加 17、公共 13，另查隐私、分层、消费者、示例、结构和固定版本离线供应链。沙箱受限的初跑未计入。核实 16 个变更 Rust 文件及 7 个基线测试文件的哈希后，复用开发构建、全工作区及双内核证据。三项遗漏的复核见下。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
@@ -106,4 +106,23 @@ R1 受测 `c639a45afb5f036e115acddc34b2dc415394203a`。以下为 `receipts_teste
 | DCR-009 | receipts_tester | c639a45a | passed | 桥接标记命中从 18 降为 0，100 帧、20 次篡改、12 个进程回收及公共正反例 |
 | DCR-010 | receipts_tester | c639a45a | passed | Windows 六组外部消费者、分层、示例、构建及工程检查。PV2 复现另见 DCR-IS03 |
 
-**DCR-IQA-01** 为独立验收环境阻塞。Linux 与 macOS 的 DCR-001 至 DCR-010 分别全为 not-run。须在相同受测提交上补两平台原生 PV1 至 PV5 和逐例证据。整体独立验收未通过，保留 5.1 未勾选，不归档。
+### R1 增量复验
+
+干净受测提交 `1574ad19ed20de94a129f48c91a827cde99c60bf`。`receipts_tester` 的 `tester-R1-is.md`、`tester-is-*.txt` 及开发 `is-*.txt` 已由 `receipts_tech`、`receipts_spec` 核对。两处测试、`test-support` 只读摘要入口及本计划有变化，13 个 Rust 文件哈希不变。两位复核四项风险标签，技术安全、规格验收检视均通过。下表为独立复验结果。
+
+| Case ID | Windows | Linux | macOS | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| DCR-001 | passed | not-run | not-run | 244 次交付零误判 |
+| DCR-002 | passed | not-run | not-run | 运行库三项和节点创建暂存一项 |
+| DCR-003 | passed | not-run | not-run | 可选健康动态转发、旧绑定隔离 |
+| DCR-004 | passed | not-run | not-run | 各 9 份异常或空回执双通道不变，合法变更各推进一次 |
+| DCR-005 | passed | not-run | not-run | 20 组逐键恢复、重置及失效判断 |
+| DCR-006 | passed | not-run | not-run | 38 组拒绝打开，持久部分在关闭回调内已发布 |
+| DCR-007 | passed | not-run | not-run | ACP v1 两项 31 帧，沿用前次 SESS-041、ACP-043 |
+| DCR-008 | passed | not-run | not-run | Codex 两项 69 帧，沿用前次休眠对照 |
+| DCR-009 | passed | not-run | not-run | 桥接三组，20 次篡改检出，12 个进程回收。沿用前次公共、隐私与脱敏证据 |
+| DCR-010 | passed | not-run | not-run | 全新目录 15 项、运行库 128、节点 270、分层 39、两项结构校验通过 |
+
+外部消费者、示例、完整构建、工作区回归、协议、双内核及固定公告库的离线检查仅在未变范围继承 `c639a45a` 证据。在线公告拉取限制仍在，HAPI-011 另记 not-run。
+
+**DCR-IQA-01** 为独立验收环境阻塞。须在 `1574ad19` 上补 Linux 和 macOS 原生 PV1 至 PV5 和逐例证据。整体独立验收未通过，保留 5.1 未勾选，不归档。第 4 批按[联合方案](../../../docs/plans/backend-refactor/harness-protocol-runtime.md#42-编解码迁移清单)独立推进，保留本批校验及恢复约束。
