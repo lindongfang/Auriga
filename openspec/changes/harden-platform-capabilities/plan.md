@@ -46,7 +46,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份、句柄、回滚、预算 [Lens-Security] 授权及脱敏 [Lens-Harness] 出站与隔离 [Lens-Contract] 帧与错误 [Lens-Governance] 范围和验收真伪 | PV1 通过，两视角有效高危清零，若出现有效高危须 R1 销单再经唯一 R2 冷审 | passed | `4f7f4ada`，R1 -> R2 (clean-pass)。Tech/Sec、Spec/QA 原审查者分别核销三项 major，独立冷审双视角均零新增 blocker/major，PV1 通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | blocked | R08 复核中，重开 P15、P16 的交付检验。R01～R07 在 `75eee6c5` 完成 Windows 范围独立验收及双视角复核。此前用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 三平台实测与超时责任 [Lens-Security] 副本与正本 [Lens-Harness] 实际参数及线缆 [Lens-Contract] 兼容 [Lens-Governance] 反例和执行证据 | 同一干净 SHA 验收通过，按相同两步规则关闭高危 | passed | R08 在 `ebe536a0` 通过 Windows 独立复验及原双视角增量复核。R01～R07 在 `75eee6c5` 完成 Windows 范围独立验收及双视角复核。此前用户确认的 Windows 范围，`76a3cb37` 独立 tester 与 Tech/Sec、Spec/QA 原 R2 双视角均通过。R1 -> R2，局部遗漏同会话复核关闭，未运行项见下表 |
 
 ## 复审增量
 
@@ -97,7 +97,7 @@ mode: required
 | R04-TS1 | 双视角 | major | b6d72130 | 升级缺少消费者直接证据，关联 DQA-R2-05 | c27333c5 | closed | 旧根零启动及新根实际建会话 |
 | DQA-R2-06 | Spec/QA | major | b6d72130 | 部分创建计入成功 | c27333c5 | closed | 部分失败不计入 |
 | R07-TS1 | 双视角 | major | b6d72130 | 关闭未穿过真实协议，关联 DQA-R2-04 | 994ae8c2 | closed | 两轨握手及同伴交互 |
-| R08 | 用户复审 | major | 377e4065 | Windows 未绑定 Job 的挂起进程终止后若确认失败，重复终止可能阻断后续收束 | pending | open | P15、P16、T04-C 两路原句柄确认、真实停机及放锁 |
+| R08 | 用户复审 | major | 377e4065 | Windows 未绑定 Job 的挂起进程终止后若确认失败，重复终止可能阻断后续收束 | ebe536a0 | closed | P15、P16、T04-C 两路原句柄确认、真实停机及放锁 |
 | R01 | 用户复审 | blocker | 7140e56a | 生产宿主缺少两路回收恢复 | c27333c5 | closed | 真实宿主停机及运行中恢复 |
 | R02 | 用户复审 | major | 7140e56a | 平台保留驱动目录业务规则 | 75eee6c5 | closed | 保留 TEST-110 强度 |
 | R03 | 用户复审 | major | 7140e56a | 消费者丢失结构化失败 | c27333c5 | closed | 内部类型及公开脱敏 |
@@ -107,6 +107,14 @@ mode: required
 | R07 | 用户复审 | major | 2f87a953 | 真实连接级关闭证据不足 | 994ae8c2 | closed | 真实关闭与恢复分报 |
 
 ## Verification Results
+
+### R08 集成验收（2026-12-14）
+
+受测提交 `ebe536a0c1f1f244fdba4398e35d73782b3d4ee7`。独立 Windows tester 复测 29 项通过，Tech/Sec、Spec/QA 原审查者均通过。R08 按既有 P15、P16、T04-C 核销。
+
+- 在 Windows 实际创建两个挂起进程，测试在绑定前注入失败，使其保持未绑定且不恢复主线程。首次终止后注入排空查询失败。修复前两个进程共请求终止 15 次，8 秒内未收束。修复后仅请求 2 次，10 次连续复跑通过。故障持续期间真实停机超时仍保留两份登记和目录锁。解除故障后两路各确认 1 件，锁可重新取得。
+- 以原句柄确认退出，覆盖首次查询失败、请求被拒后已退出、仍未退出、复查失败和超时。修复复测时还发现分路在途和回队间可能短暂漏计，已在对应队列锁内同步计数。证据见 `testing/runs/harden-platform-capabilities/r08-red.log`、`r08-green.log` 及 `tester-ebe536a0-*.log`。
+- 本次增量执行平台全特性测试、协议库 46 项、宿主进程回归 6 项、双路批量恢复、DESK-005、治理 14 项、依赖 15 项、工作区 Clippy、平台默认编译、Linux 和 macOS 平台包交叉 Clippy 及规格检查。全仓 Rust 完整测试及计费实机沿用下方原提交记录。原生平台和非属主限制不变。
 
 ### R01～R07 集成验收（2026-12-14）
 
