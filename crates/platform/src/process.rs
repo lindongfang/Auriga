@@ -919,12 +919,18 @@ impl ManagedProcessGroup {
                 if retry && budget.is_zero() {
                     break;
                 }
-                // 发送信号前确认仍有未收割的直接子进程。
-                self.try_wait()?;
+                // 仅剩已退出的组长时无需再发信号，Darwin 可能拒绝向这样的组发信号。
+                if self.try_wait()?.is_some() && self.finish_unix()? {
+                    return Ok(());
+                }
                 // SAFETY: 持有未收割组长，pgid 来自该子进程。
                 if unsafe { libc::kill(-self.pgid, signal) } != 0 {
                     let err = std::io::Error::last_os_error();
                     if err.raw_os_error() != Some(libc::ESRCH) {
+                        // 在观察与发信号之间退出时仍须核对整组，不以信号错误推断排空。
+                        if self.try_wait()?.is_some() && self.finish_unix()? {
+                            return Ok(());
+                        }
                         return Err(PlatformError::io("终止进程组", err));
                     }
                 }
@@ -2982,6 +2988,22 @@ mod tests {
             "EOF 投递等待耗时过长：{:?}",
             start.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminate_confirms_already_exited_unreaped_leader() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while group.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        group.terminate_and_wait(Duration::from_secs(1)).unwrap();
+        assert!(scope.snapshot().drained());
     }
 
     #[cfg(unix)]

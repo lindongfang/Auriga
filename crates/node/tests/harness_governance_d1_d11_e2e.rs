@@ -2168,7 +2168,8 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     );
     assert!(
         staged_b.starts_with(
-            data_dir_b
+            canonicalize_workspace_path(&data_dir_b)
+                .expect("physical host B root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
