@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use auriga_control_plane::domain::trust::NodeKeySigner;
+use crate::domain::trust::NodeKeySigner;
 use auriga_platform::keyvault::PlatformSigningKey;
 use auriga_protocol::{ContractErrorCategory, KeyProtectionLevel};
 

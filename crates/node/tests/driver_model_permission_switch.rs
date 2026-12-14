@@ -11,14 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
-use auriga_control_plane::ports::harness::{
-    HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
-};
 use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, CodexAppServerLaunchConfig,
     CodexServerNotification, ModelListParams, ThreadStartParams, TurnStartParams, connect_acp,
     connect_codex_app_server,
+};
+use auriga_node::test_support::harness::{
+    HarnessLaunchSpec, HarnessPort, SessionConfigApplyError, SessionOptionPatch, TurnPromptOptions,
 };
 use auriga_node::test_support::harness_adapter::drivers::codex::resolve_codex_native_command;
 use auriga_node::test_support::harness_adapter::{
@@ -28,6 +27,7 @@ use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use auriga_protocol::{
@@ -4877,8 +4877,8 @@ impl ModeEvents {
     }
 }
 
-async fn mode_probe_turn(session: &mut auriga_control_plane::ports::harness::OpenedHarnessSession) {
-    use auriga_control_plane::ports::harness::HarnessStreamEvent;
+async fn mode_probe_turn(session: &mut auriga_node::test_support::harness::OpenedHarnessSession) {
+    use auriga_node::test_support::harness::HarnessStreamEvent;
     session.handle.prompt("ping", &[]).await.unwrap();
     tokio::time::timeout(WAIT, async {
         loop {

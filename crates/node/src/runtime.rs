@@ -18,27 +18,27 @@ use super::transport::{
     embedded,
     local::{pump_local_owner_stream, write_contract_frame},
 };
-use crate::internal::host_paths::HostPaths;
-use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
-use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
-use auriga_control_plane::domain::trust::{
+use crate::app::{AppConfig, ControlPlaneApp};
+use crate::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
+use crate::domain::trust::{
     DeviceSignatureVerifier, LocalPeerEvidence, NodeKeySigner, OsUserId,
     P256DeviceSignatureVerifier, TrustGate,
 };
-use auriga_control_plane::ingress::{
+use crate::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
-use auriga_control_plane::ports::blob::BlobLeasePort;
-use auriga_control_plane::ports::browser::ExternalBrowserPort;
-use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
-use auriga_control_plane::ports::harness::HarnessPort;
-use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
-use auriga_control_plane::ports::snapshot::{
+use crate::internal::host_paths::HostPaths;
+use crate::ports::blob::BlobLeasePort;
+use crate::ports::browser::ExternalBrowserPort;
+use crate::ports::control_store::{ControlStore, HostBackupPort};
+use crate::ports::harness::HarnessPort;
+use crate::ports::remote_gateway::RemoteGatewayPort;
+use crate::ports::snapshot::{
     SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink, StorageMaintenancePort,
 };
-use auriga_control_plane::ports::workspace::WorkspaceFsPort;
+use crate::ports::workspace::WorkspaceFsPort;
 #[cfg(feature = "test-support")]
-use auriga_control_plane::{domain::trust::ConnectionGrant, ports::blob::StagedBlobInfo};
+use crate::{domain::trust::ConnectionGrant, ports::blob::StagedBlobInfo};
 use auriga_harness_protocol::engines::acp::external_auth::validate_external_auth_url;
 use auriga_platform::browser::open_external_url;
 use auriga_platform::error::PlatformError;
@@ -1431,7 +1431,7 @@ fn assemble_control_plane_runtime(
     let storage_policy = inputs.storage_policy.clamped();
     let storage_maintenance_port =
         build_storage_maintenance_port(&inputs, transcript_store.clone());
-    let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
+    let worktree_port: Arc<dyn crate::ports::worktree::WorktreePort> =
         Arc::new(HostWorktreeAdapter::new(
             inputs.data_dir.join(DEFAULT_MANAGED_WORKTREES_DIR_NAME),
             Arc::clone(&login_env_provider),
@@ -1967,8 +1967,8 @@ fn map_io_error_to_workspace_path_error(err: &std::io::Error) -> WorkspacePathEr
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use crate::domain::session_hub::WorkspacePathError;
     use crate::internal::host_paths::HostPaths;
-    use auriga_control_plane::domain::session_hub::WorkspacePathError;
     use auriga_platform::ipc::LocalOwnerStream;
     use auriga_platform::lock::DirectoryLock;
 

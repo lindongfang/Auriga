@@ -3,7 +3,7 @@
 //! 规则：
 //! - 每个工作区成员只能直接依赖白名单内的工作区成员；
 //! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-protocol`；
-//! - `auriga-control-plane` 与 `auriga-transcript-store` 互不依赖；
+//! - 控制面通过 `node_layer_rules` 隔离，两库互不依赖且不能依赖 Node；
 //! - `auriga-platform` 与 `auriga-protocol` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
 //! - 除 `auriga-platform` 外，其余工作区成员严禁直接依赖系统调用库 `windows-sys` 或 `libc`。
 
@@ -48,7 +48,6 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-control-store",
         &["auriga-protocol", "auriga-platform"],
     ),
-    ("auriga-control-plane", &["auriga-protocol"]),
     ("auriga-remote-gateway", &["auriga-protocol"]),
     (
         "auriga-node",
@@ -62,7 +61,6 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-control-store",
             "auriga-harness-protocol",
             "auriga-transcript-store",
-            "auriga-control-plane",
             "auriga-remote-gateway",
         ],
     ),
@@ -202,6 +200,9 @@ fn compute_metadata_graphs() -> MetadataGraphs {
                 continue;
             }
             check_desktop_transport(name, dep_name, dep);
+            if name == "auriga-node" && dep_name == "rusqlite" {
+                assert_eq!(dep["kind"], "dev", "SQLite only in tests");
+            }
             if dep_name == name && dep["kind"] == "dev" {
                 assert_eq!(name, "auriga-node");
                 assert_eq!(dep["features"], serde_json::json!(["test-support"]));
@@ -308,9 +309,13 @@ fn every_workspace_member_follows_declared_dependency_direction() {
 #[test]
 fn control_store_is_independent_of_business_and_transcript_storage() {
     let graphs = load_metadata_graphs();
-    for name in ["auriga-control-plane", "auriga-transcript-store"] {
-        assert!(!closure(&graphs.workspace_direct, name).contains("auriga-control-store"));
-        assert!(!closure(&graphs.workspace_direct, "auriga-control-store").contains(name));
+    for (store, other) in [
+        ("auriga-control-store", "auriga-transcript-store"),
+        ("auriga-transcript-store", "auriga-control-store"),
+    ] {
+        let deps = closure(&graphs.workspace_direct, store);
+        assert!(!deps.contains(other));
+        assert!(!deps.contains("auriga-node"));
     }
 }
 
@@ -343,26 +348,11 @@ fn remote_gateway_transitively_depends_only_on_protocol() {
 }
 
 #[test]
-fn control_plane_and_transcript_store_never_depend_on_each_other() {
+fn node_owns_control_layers_without_a_legacy_package() {
     let graphs = load_metadata_graphs();
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-control-plane")
-            .contains("auriga-transcript-store")
-    );
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-control-plane")
-            .contains("auriga-harness-protocol")
-    );
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-transcript-store")
-            .contains("auriga-control-plane")
-    );
-    for upper in ["auriga-node", "auriga-remote-gateway"] {
-        assert!(
-            !closure(&graphs.workspace_direct, "auriga-control-plane").contains(upper),
-            "auriga-control-plane 不得依赖上层 {upper}"
-        );
-    }
+    assert!(!graphs.workspace_direct.contains_key("auriga-control-plane"));
+
+    assert!(graphs.external_direct["auriga-node"].contains("hpke"));
 }
 
 #[test]

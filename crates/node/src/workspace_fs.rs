@@ -10,8 +10,8 @@
 //!   写入内部保留所有者拥有的短期 TTL `ws-*` 只读 `Blob`，接入既有共享下行端点安全读取与周期过期 GC；
 //! - **零敏感信息泄漏**：严禁向 `tracing` 日志、错误文案或 `Debug` 输出写入工作区路径或源码正文。
 
-use auriga_control_plane::ports::blob::BlobLeasePort;
-use auriga_control_plane::ports::workspace::{
+use crate::ports::blob::BlobLeasePort;
+use crate::ports::workspace::{
     HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
     WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
 };
@@ -711,7 +711,7 @@ mod tests {
     fn adapter_debug_redacts_internal_state() {
         let adapter = HostWorkspaceFsAdapter::new(
             ManagedProcessRegistry::new(),
-            Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+            Arc::new(crate::ports::blob::NoopBlobLeasePort),
         );
         let dbg = format!("{adapter:?}");
         assert!(dbg.contains("HostWorkspaceFsAdapter"));

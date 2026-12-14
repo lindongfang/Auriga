@@ -7,17 +7,17 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_control_plane::ports::control_store::{
+use auriga_node::test_support::control_port::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, InMemoryControlStore, PersistentIdempotencyEntry,
     PersistentIdempotencyLookup, SessionRecord, StoreReadiness, WorkspaceRecord,
 };
-use auriga_control_plane::ports::snapshot::{
-    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState,
-};
 use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, ControlStoreInitError, MigrationStep,
     SqliteControlStore,
+};
+use auriga_node::test_support::snapshot::{
+    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState,
 };
 use auriga_node::test_support::snapshot_adapter::HostSnapshotRecoveryAdapter;
 use auriga_protocol::{

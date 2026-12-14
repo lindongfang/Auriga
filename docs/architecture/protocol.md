@@ -4,7 +4,7 @@
 
 ## 1. 连接与握手
 
-本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-control-plane` 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
+本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-node` 内部控制面 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
 配对提交响应的 `pollToken` 仅用于申请端轮询，调试输出隐藏其值。客户端首帧发送 `hello`。版本、客户端类型和可选能力位于 `hello` 对象内。远程设备签名断言 `deviceAssertion` 与该对象同级，本机连接传 `null`。宿主按平台凭据或信任账本授权，客户端自报的 `clientKind` 只用于交叉校验。网关使用信任闸门返回的角色核对握手，`Welcome.grantedScope` 由控制面的 `ConnectionGrant` 提供。
 
@@ -72,7 +72,7 @@
 ### Command 请求与响应
 
 - **幂等**。按 `(clientId, requestId)` 去重并比对参数摘要，同键异参返回 `InvalidRequest`。沿用 `clientId` 的客户端在重启后须避免新命令与旧请求冲突。是否持久化由宿主按命令类型决定，客户端不声明。幂等保留有界，不能假设任意时间后重复请求仍可去重。
-- **有效期**。持久状态变更与驱动外部副作用使用持久幂等记录。只读查询、临时上传槽位释放、`host_list_directories`、`host_create_directory`、`elicitation_open_url`、`harness_config_remove` 和 `harness_reload_env` 等使用运行期去重，重启后失效。内部事务见[控制面](backend/overview.md#25-auriga-control-planecratescontrol-plane)。
+- **有效期**。持久状态变更与驱动外部副作用使用持久幂等记录。只读查询、临时上传槽位释放、`host_list_directories`、`host_create_directory`、`elicitation_open_url`、`harness_config_remove` 和 `harness_reload_env` 等使用运行期去重，重启后失效。内部事务见[控制面](backend/overview.md#25-node-内部控制面)。
 
 | 请求 | 调用边界 |
 |---|---|

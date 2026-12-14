@@ -118,13 +118,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
-    use auriga_control_plane::domain::trust::{
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::trust::{
         DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
         RejectAllDeviceSignatures, TrustGate,
     };
-    use auriga_control_plane::ingress::ConnectionRegistry;
-    use auriga_control_plane::ports::control_store::ControlStore;
+    use crate::ingress::ConnectionRegistry;
+    use crate::ports::control_store::ControlStore;
     use auriga_platform::process::ManagedProcessRegistry;
     use auriga_protocol::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame};
     use tokio_util::sync::CancellationToken;

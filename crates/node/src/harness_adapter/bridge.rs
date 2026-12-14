@@ -1,5 +1,5 @@
 //! 驱动事件在节点边界逐字段转换，保留原生标识、应答回执和已生效的选项。
-use auriga_control_plane::ports::harness as cp;
+use crate::ports::harness as cp;
 use auriga_harness_api as api;
 use auriga_harness_runtime::external as ext;
 use auriga_protocol as wire;

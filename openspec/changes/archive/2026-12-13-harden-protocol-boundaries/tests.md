@@ -38,13 +38,13 @@
 ### PROT-055 未知扩展请求拒绝且无副作用
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-node --test read_only_extensions --locked` 和 `cargo test -p auriga-control-plane -p auriga-control-store --locked`。经真实节点握手协商只读扩展，以本机所有者启用 counter 并授权一种事件。记录策略、成功幂等条目和投递计数，分别发送 PROT-054 的异常请求，覆盖新标识和已有成功请求标识。检查拒绝前后状态并用新标识查询，验证合法撤权、在途撤权与关闭，回归未协商及非所有者访问。
+- 操作步骤：运行 `cargo test -p auriga-node --test read_only_extensions --locked` 和 `cargo test -p auriga-node -p auriga-control-store --locked`。经真实节点握手协商只读扩展，以本机所有者启用 counter 并授权一种事件。记录策略、成功幂等条目和投递计数，分别发送 PROT-054 的异常请求，覆盖新标识和已有成功请求标识。检查拒绝前后状态并用新标识查询，验证合法撤权、在途撤权与关闭，回归未协商及非所有者访问。
 - 预期结果：已协商所有者的未知请求一律返回 InvalidRequest，不能重放成功，策略与原成功记录不变，未新增成功条目、授权或投递。合法操作仍生效，撤权后新事件不再投递，关闭可收尾，原协商与授权限制不放宽。
 
 ### PROT-056 账本授权与网关隔离
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-control-plane -p auriga-remote-gateway --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
+- 操作步骤：运行 `cargo test -p auriga-node -p auriga-remote-gateway --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
 - 预期结果：仅信任域按账本授予 RemoteClient 或 RemoteNotifier，网关沿用认证范围，中继无会话读取权。错配及未知身份不能获准，不能自报提权。协议只保留握手一致性校验，网关传递依赖的其他工作区包仅有 auriga-protocol，签发边界未放宽。
 
 ### PROT-057 临时附件上限与租约默认值

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use auriga_control_plane::ports::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort};
+use auriga_node::test_support::harness::{BoxFuture, HarnessLaunchSpec, HarnessPort};
 use auriga_node::test_support::harness_adapter::descriptor::{
     GenericAcpDescriptor, HarnessDescriptor,
 };

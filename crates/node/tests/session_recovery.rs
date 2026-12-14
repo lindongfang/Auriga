@@ -1,6 +1,6 @@
 //! #515 恢复阶段、实际派发与宿主命令结果。
 mod support;
-use auriga_control_plane::ports::blob::BlobLeasePort;
+use auriga_node::test_support::blob::BlobLeasePort;
 use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_protocol::{

@@ -34,7 +34,7 @@
 ### PROT-005 未知客户端形态与未知权限范围失败关闭
 
 - 用例级别：L3/L5
-- 操作步骤：分别将含 `"clientKind":"future_client"`、`"role":"future_role"` 与 `"grantedScope":"future_scope"` 的 JSON 反序列化为 `ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown`，校验 `ClientKind::Unknown.is_local_only()` 与 `is_known_remote()` 均为 `false`；随后在 `crates/control-plane` 与 `crates/remote-gateway` 测试中验证：① 将 `HelloFrame { client_kind: ClientKind::Unknown, .. }` 分别提交至 `TrustGate::admit_local`（覆盖 `InProcessChannel` 与匹配同用户 `OsPeerCredential` 两种证据）及 `TrustGate::admit_remote`（即使设备已配对且签名校验桩返回 `true`）；② 将 `ClientKind::Unknown` 以及构造返回 `RemotePeerRole::Unknown` 的后端测试桩传入 `RemoteGateway::admit`；③ 核验 `AccessScope::Unknown` 不具备任何读写、管理或中继能力映射。
+- 操作步骤：分别将含 `"clientKind":"future_client"`、`"role":"future_role"` 与 `"grantedScope":"future_scope"` 的 JSON 反序列化为 `ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown`，校验 `ClientKind::Unknown.is_local_only()` 与 `is_known_remote()` 均为 `false`；随后在 `crates/node` 与 `crates/remote-gateway` 测试中验证：① 将 `HelloFrame { client_kind: ClientKind::Unknown, .. }` 分别提交至 `TrustGate::admit_local`（覆盖 `InProcessChannel` 与匹配同用户 `OsPeerCredential` 两种证据）及 `TrustGate::admit_remote`（即使设备已配对且签名校验桩返回 `true`）；② 将 `ClientKind::Unknown` 以及构造返回 `RemotePeerRole::Unknown` 的后端测试桩传入 `RemoteGateway::admit`；③ 核验 `AccessScope::Unknown` 不具备任何读写、管理或中继能力映射。
 - 预期结果：`ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown` 均安全解析为 `Unknown` 变体且永不映射为任何合法本地或远程权限；`TrustGate::admit_local`、`TrustGate::admit_remote` 与 `RemoteGateway::admit` 面对 `Unknown` 客户端形态或 `Unknown` 角色一律执行失败关闭，拒绝授予任何会话读写、管理或监听令牌并返回 `Err(ContractErrorCategory::Unauthorized)`。
 
 ### PROT-025 `UserPromptStatus` 前向与向后兼容、`v1` 样本回归及 TS/JSON Schema 零漂移
@@ -52,7 +52,7 @@
 ### SESS-010 控制面 BlobLeasePort 租约接入、非法附件拦截与断连自动清理
 
 - 用例级别：L3/L5
-- 操作步骤：在 `crates/control-plane` 测试中构建带探针记录的 `FakeBlobLeasePort` 与 `ControlPlaneApp`（同时核查 `auriga-control-plane/Cargo.toml` 不含 `auriga-transcript-store`）：① 为 `LocalOwner` 暂存合法临时 `blob-valid-1`，由另一客户端 `RemoteClient` 暂存归属于 `RemoteClient` 的 `blob-other-1`，另预设已过期 `blob-expired-1`；② 由 `LocalOwner` 分别提交携带 `blob-other-1`（越权）、`blob-expired-1`（过期）、`"../bad"`（格式非法）与未注册 `blob-missing-1` 的 `SessionPrompt`，记录是否调用 `FakeHarnessPort::prompt`；③ `LocalOwner` 提交携带 `blob-valid-1` 的合法 `SessionPrompt` 验证转正并执行；④ 对同一个 `client_id`（`RemoteClient`）建立两条并发连接，暂存 `blob-orphan-1` 后先断开第 1 条连接确认未误清，再断开第 2 条连接使该 `client_id` 活跃连接数归零（同时测试 `BlobLeaseRelease` 幂等释放与同连接内释放），结束后清理任务。
+- 操作步骤：在 `crates/node` 测试中构建带探针记录的 `FakeBlobLeasePort` 与 `ControlPlaneApp`（同时运行 `node_layer_rules` 检查控制面不直连展示库）：① 为 `LocalOwner` 暂存合法临时 `blob-valid-1`，由另一客户端 `RemoteClient` 暂存归属于 `RemoteClient` 的 `blob-other-1`，另预设已过期 `blob-expired-1`；② 由 `LocalOwner` 分别提交携带 `blob-other-1`（越权）、`blob-expired-1`（过期）、`"../bad"`（格式非法）与未注册 `blob-missing-1` 的 `SessionPrompt`，记录是否调用 `FakeHarnessPort::prompt`；③ `LocalOwner` 提交携带 `blob-valid-1` 的合法 `SessionPrompt` 验证转正并执行；④ 对同一个 `client_id`（`RemoteClient`）建立两条并发连接，暂存 `blob-orphan-1` 后先断开第 1 条连接确认未误清，再断开第 2 条连接使该 `client_id` 活跃连接数归零（同时测试 `BlobLeaseRelease` 幂等释放与同连接内释放），结束后清理任务。
 - 预期结果：① 所有携带非法、不存在、过期或越权 `blobId` 的 `SessionPrompt` 均在送入 `SessionActor` 与 `FakeHarnessPort` 前被立即拒绝返回 `CommandOutcome::Err { category: ContractErrorCategory::InvalidRequest, .. }`；② 合法 `blob-valid-1` 经 `BlobLeasePort::claim_for_session` 转正后正常派发提示词执行；③ 当 `RemoteClient` 首条连接断开而尚有同 `client_id` 连接在线时不误删 `blob-orphan-1`，待该 `client_id` 活跃连接数归零时自动触发 `BlobLeasePort::release_owner_leases` 清理未转正 `blob-orphan-1` 而不影响已转正 `blob-valid-1`。
 
 ### SESS-020 排队提示词在取消、前序失败、派发失败与停机时的终态留痕及跨重启还原与硬删除清理

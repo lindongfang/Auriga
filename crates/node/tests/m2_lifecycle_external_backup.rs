@@ -14,21 +14,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
-use auriga_control_plane::domain::trust::{
-    ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
-};
-use auriga_control_plane::ports::control_store::{ControlStore, PairedDeviceRecord};
-use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 use auriga_node::test_support::backup::{
     BACKUP_MAGIC, BackupManifest, RestoreIdentityMode, create_offline_backup,
     restore_backup_with_terminal, verify_backup,
 };
+use auriga_node::test_support::control_port::{ControlStore, PairedDeviceRecord};
 use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, SqliteControlStore,
 };
+use auriga_node::test_support::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
 use auriga_node::test_support::host_paths::HostPaths;
+use auriga_node::test_support::session_hub::SessionResourcePolicy;
+use auriga_node::test_support::{
+    ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
+};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, current_os_user_id};
 use auriga_platform::lock::DirectoryLock;
@@ -1615,7 +1615,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
         .unwrap_err();
     assert_eq!(fail_err.0, ContractErrorCategory::CapabilityUnsupported);
 
-    let ws_id = auriga_control_plane::domain::session_hub::SessionHub::workspace_id_for_canonical(
+    let ws_id = auriga_node::test_support::session_hub::SessionHub::workspace_id_for_canonical(
         &auriga_platform::paths::canonicalize_workspace_path(&ws)
             .expect("canon ws")
             .to_string_lossy(),

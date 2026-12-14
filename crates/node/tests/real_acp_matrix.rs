@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_control_plane::ports::harness::{
-    ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
-    HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
-};
 use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionNewParams, connect_acp,
+};
+use auriga_node::test_support::harness::{
+    ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
+    HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
 };
 use auriga_node::test_support::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_platform::env::LoginEnvSnapshot;

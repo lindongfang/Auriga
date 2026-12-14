@@ -99,7 +99,7 @@
 - 操作步骤：绑定 `LocalOwnerListener` 并关联 `ManagedProcessRegistry`，依次验证：① 通过 `ManagedProcessSpec` 拉起受管子进程及受管孙进程，令二者主动调用 `LocalOwnerStream::connect` 连接同一端点，记录服务端 `accept()` 结果与客户端连接结果；② 对对端操作系统用户核验函数注入与当前进程不同的用户 `uid`/SID 测试其拦截逻辑；③ 由非受管的同用户普通客户端连接同一端点并收发数据，结束后回收全部受管进程组、关闭监听器并清理临时资源。
 - 预期结果：受管子进程及其孙进程的连接均被受理端识别属于受管进程树而立即拒绝（返回 `PlatformError::PeerRejected`，客户端侧建连或首读被关闭）；非同用户对端身份同样被拒绝；非受管的同用户客户端连接正常获准并完成双向收发。
 
-### PLAT-012 自动化供应链合规与 7-Crate 依赖方向门禁校验
+### PLAT-012 自动化供应链合规与 工作区依赖方向门禁校验
 
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check --locked`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
@@ -144,7 +144,7 @@
 ### PLAT-019 新增密码学依赖后的供应链合规与工作区依赖隔离门禁
 
 - 用例级别：L1/L3（Windows/macOS/Linux）
-- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/control-plane/Cargo.toml`、`crates/node/Cargo.toml`、`crates/remote-gateway/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
+- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/node/Cargo.toml`、`crates/remote-gateway/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
 - 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`auriga-remote-gateway` 传递闭包仍严格仅含 `auriga-protocol`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。
 
 ### PLAT-020 三平台网络接口与路由变动监听、确定性停机防 UAF、受限降级与供应链门禁
@@ -180,19 +180,19 @@
 ### PLAT-026 设备认证断言与底层密钥隔离
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-platform keyvault`、`cargo test -p auriga-client`、`cargo test -p auriga-control-plane trst_003`。按 PLAT-017、018 重载两目录两用途的真实测试密钥，检查保护级别、清零守卫与调试输出。客户端用固定时间和含引号、反斜线、控制字符的样本生成断言，解码比对前两段，用对应公钥验签并篡改输入重验。独立运行服务端重放与错误受众用例。
+- 操作步骤：运行 `cargo test -p auriga-platform keyvault`、`cargo test -p auriga-client`、`cargo test -p auriga-node trst_003`。按 PLAT-017、018 重载两目录两用途的真实测试密钥，检查保护级别、清零守卫与调试输出。客户端用固定时间和含引号、反斜线、控制字符的样本生成断言，解码比对前两段，用对应公钥验签并篡改输入重验。独立运行服务端重放与错误受众用例。
 - 预期结果：同目录同用途重启公钥稳定，跨目录、用途隔离。Linux 缺密钥环默认拒绝，显式降级仅允许当前属主的非链接 0600 文件并持续报告降级，私钥受清零保护且不外泄。SPKI 指纹为 64 位小写十六进制，nodeId 为 node_ 加前 32 位，展示去首尾空白后每四字符用短横线分组。三段均为无填充 Base64URL，头为 ES256 和 auriga-device+jwt，载荷依次为 iss、aud、spki、iat、exp、jti、scope 且转义不变，原文验签通过，篡改、重放及错误受众被拒。
 
 ### PLAT-027 工作树执行与清理裁决
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-workspace`、`cargo test -p auriga-control-plane worktree` 与 `cargo test -p auriga-node --test git_worktree_isolation`。按 PLAT-022、023 在 workspace 入口用挂起替身测试超时，用真实临时仓库及非仓库验证探测、分支、创建、冲突、越界与清理，沿节点、控制面、宿主适配器至 Git 核对绑定、失败补偿与共享引用保护。驱动用测试替身。
+- 操作步骤：运行 `cargo test -p auriga-workspace`、`cargo test -p auriga-node worktree` 与 `cargo test -p auriga-node --test git_worktree_isolation`。按 PLAT-022、023 在 workspace 入口用挂起替身测试超时，用真实临时仓库及非仓库验证探测、分支、创建、冲突、越界与清理，沿节点、控制面、宿主适配器至 Git 核对绑定、失败补偿与共享引用保护。驱动用测试替身。
 - 预期结果：非法 Ref 在启动前拒绝，合法操作直调绝对路径 Git，参数分离且 GIT_TERMINAL_PROMPT、GIT_OPTIONAL_LOCKS 均为 0，超时回收整树。非仓库返回空，仓库根与分支正确，隔离路径及展示稳定。基准缺失、占用、越界均安全失败。仅补偿本次新建资源，共享引用未解除或进程未退出不清理，合法移除从主仓库执行 remove 和 prune，保留分支。
 
 ### PLAT-028 外部授权解析、打开复核与取消
 
 - 用例级别：L5
-- 操作步骤：运行 `cargo test -p auriga-harness-protocol`、`cargo test -p auriga-platform browser`、`cargo test -p auriga-node --test elicitation_barrier_e2e d10b_url` 与 `cargo test -p auriga-control-plane url`。对 ACP 解析与宿主打开前校验传入带查询和片段的 HTTPS、回环 HTTP、非回环 HTTP、伪协议、凭据、控制字符、超长及非法主机端口。执行 `cargo test -p auriga-node --test harness_governance_d1_d11_e2e --locked`，以真实受管进程与模拟驱动记录的 argv 和标准输入输出 JSON 帧比对启动、新建、turn/start 及 resume/load 后首轮。分别以四类主体打开、完成或取消待决请求并重试终态，检查无浏览器端口情形及私密哨兵泄漏。
+- 操作步骤：运行 `cargo test -p auriga-harness-protocol`、`cargo test -p auriga-platform browser`、`cargo test -p auriga-node --test elicitation_barrier_e2e d10b_url` 与 `cargo test -p auriga-node url`。对 ACP 解析与宿主打开前校验传入带查询和片段的 HTTPS、回环 HTTP、非回环 HTTP、伪协议、凭据、控制字符、超长及非法主机端口。执行 `cargo test -p auriga-node --test harness_governance_d1_d11_e2e --locked`，以真实受管进程与模拟驱动记录的 argv 和标准输入输出 JSON 帧比对启动、新建、turn/start 及 resume/load 后首轮。分别以四类主体打开、完成或取消待决请求并重试终态，检查无浏览器端口情形及私密哨兵泄漏。
 - 预期结果：启动无额外非入口参数，常规新建与 turn/start 未改项为 null 或省略，resume/load 观测值不回写为覆写，无额外重启、探测或改写提示前缀破坏缓存，回复关联保持一致。两处一致放行合法输入，授权提示与原因码保持原义，展示去查询与片段，危险输入不启动浏览器，平台仍拒绝非回环明文并禁止 Shell。仅 LocalOwner 能打开及裁决，无端口返回 CapabilityUnsupported，其他主体返回 Unauthorized，均保留待决。成功打开标记 browserOpened，完成或取消仅生效一次。完整地址与私密参数不进入日志、错误、数据库、广播或历史。
 
 ### PLAT-029 包依赖与职责回流检查

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
+use crate::ports::control_store::{ControlStore, HostBackupPort};
 use auriga_control_store::validate_staged_sqlite_readonly;
 use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists, rotate_node_key};
 use auriga_platform::lock::DirectoryLock;
@@ -1073,9 +1073,7 @@ fn map_init_error(prefix: &str, err: &ControlStoreInitError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auriga_control_plane::ports::control_store::{
-        PairedDeviceRecord, SessionRecord, WorkspaceRecord,
-    };
+    use crate::ports::control_store::{PairedDeviceRecord, SessionRecord, WorkspaceRecord};
     use auriga_control_store::CURRENT_CONTROL_SCHEMA_VERSION;
     use std::io::Cursor;
 

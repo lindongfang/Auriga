@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::ports::control_store::ControlStore as _;
+use auriga_node::test_support::control_port::ControlStore as _;
 use auriga_node::test_support::device_cli::{
     approve_pending_with_role_and_terminal, approve_pending_with_terminal,
     list_pending_pairing_requests,
@@ -1018,6 +1018,7 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
         },
     };
 
+    assert_first_command_rejected(&host, addr, &spki, rename("must-not-apply")).await;
     let mut ipc = LocalOwnerStream::connect(host.endpoint()).unwrap();
     write_frame(
         &mut ipc,
@@ -1034,7 +1035,7 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
     write_frame(&mut ipc, &subscribe("local")).unwrap();
     let first = check_owner_summary(&mut ipc, 1, "first");
 
-    let connect = async |jti: &str| {
+    let handshake = async |jti: &str| {
         let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
         let now = current_unix_secs();
         ws_send_frame(
@@ -1058,6 +1059,10 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
         )
         .await
         .unwrap();
+        ws
+    };
+    let connect = async |jti: &str| {
+        let mut ws = handshake(jti).await;
         assert!(matches!(ws_recv_server_frame(&mut ws, WAIT).await,
             Some(ServerFrame::Welcome { welcome }) if welcome.granted_scope == AccessScope::RemoteClient));
         ws_send_frame(&mut ws, &subscribe("remote")).await.unwrap();
@@ -1112,6 +1117,13 @@ async fn issue_532_watch_summary_over_owner_ipc_and_wss() {
         Some(Ok(Message::Close(_))) | None
     ));
     check_owner_summary(&mut ipc, 3, "after-revoke");
+    let mut rejected = handshake("watch-client-jti-003").await;
+    assert!(matches!(
+        ws_recv_server_frame(&mut rejected, WAIT).await,
+        Some(ServerFrame::Goodbye {
+            reason: DisconnectReason::Unauthorized | DisconnectReason::DeviceRevoked
+        })
+    ));
     drop(ipc);
     host.shutdown().await;
 }
@@ -2663,4 +2675,42 @@ async fn trst_009_host_e2e_pairing_role_downgrade_cli_and_welcome_scope_lock() {
         );
     }
     assert_dir_zero_secret_occurrences(&paths.log_dir, &secrets);
+}
+
+async fn assert_first_command_rejected(
+    host: &HeadlessHost,
+    addr: std::net::SocketAddr,
+    spki: &str,
+    command: CommandPayload,
+) {
+    let frame = ClientFrame::Command {
+        request_id: "before-hello".into(),
+        command,
+    };
+    let rejected = ServerFrame::Goodbye {
+        reason: DisconnectReason::Unauthorized,
+    };
+    let wait = Duration::from_secs(5);
+    let (tx, mut rx) = host.open_in_process_channel();
+    tx.send(frame.clone()).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(wait, rx.recv()).await.unwrap(),
+        Some(rejected.clone())
+    );
+    assert!(
+        tokio::time::timeout(wait, rx.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut ipc = LocalOwnerStream::connect(host.endpoint()).unwrap();
+    write_frame(&mut ipc, &frame).unwrap();
+    assert_eq!(read_owner_frame(&mut ipc), rejected);
+    let mut ws = connect_remote_wss(addr, spki).await.unwrap();
+    ws_send_frame(&mut ws, &frame).await.unwrap();
+    assert_eq!(ws_recv_server_frame(&mut ws, wait).await, Some(rejected));
+    assert!(matches!(
+        tokio::time::timeout(wait, ws.next()).await.unwrap(),
+        Some(Ok(Message::Close(_))) | None
+    ));
 }

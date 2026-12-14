@@ -148,22 +148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "auriga-control-plane"
-version = "0.1.0"
-dependencies = [
- "auriga-protocol",
- "base64 0.23.1",
- "getrandom 0.4.3",
- "hpke",
- "p256",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-util",
- "zeroize",
-]
-
-[[package]]
 name = "auriga-control-store"
 version = "0.1.0"
 dependencies = [
@@ -253,7 +237,6 @@ name = "auriga-node"
 version = "0.1.0"
 dependencies = [
  "auriga-client",
- "auriga-control-plane",
  "auriga-control-store",
  "auriga-extension",
  "auriga-harness-api",
@@ -268,6 +251,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
+ "getrandom 0.4.3",
  "hpke",
  "http",
  "http-body-util",

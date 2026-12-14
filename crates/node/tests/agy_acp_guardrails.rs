@@ -13,7 +13,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_node::test_support::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
 };
@@ -28,6 +27,7 @@ use auriga_node::test_support::logging::{
 };
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
@@ -1679,7 +1679,7 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_and_updates() {
-    use auriga_control_plane::ports::harness::HarnessPort;
+    use auriga_node::test_support::harness::HarnessPort;
     use auriga_node::test_support::harness_adapter::HostHarnessAdapter;
     use auriga_platform::process::ManagedProcessRegistry;
 

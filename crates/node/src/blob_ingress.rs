@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_control_plane::app::ControlPlaneApp;
-use auriga_control_plane::domain::trust::{LocalPeerEvidence, OsUserId};
+use crate::app::ControlPlaneApp;
+use crate::domain::trust::{LocalPeerEvidence, OsUserId};
 
 use auriga_platform::PlatformError;
 use auriga_platform::ipc::{

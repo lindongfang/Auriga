@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::internal::host_paths::HostPaths;
-use auriga_control_plane::ports::control_store::ControlStore;
-use auriga_control_plane::ports::snapshot::StorageMaintenancePort;
+use crate::ports::control_store::ControlStore;
+use crate::ports::snapshot::StorageMaintenancePort;
 use auriga_control_store::read_archived_session_ids_readonly;
 use auriga_platform::fs::available_disk_space_bytes;
 use auriga_platform::lock::DirectoryLock;

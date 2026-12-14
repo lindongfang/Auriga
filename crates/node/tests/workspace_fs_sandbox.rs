@@ -10,15 +10,15 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_control_plane::ports::blob::{BlobLeasePort, StagedBlobInfo};
-use auriga_control_plane::ports::workspace::{
-    HostCreateDirectoryError, WorkspaceFilesListRequest, WorkspaceFsPort as _,
-    WorkspaceReadFileRequest,
-};
+use auriga_node::test_support::blob::{BlobLeasePort, StagedBlobInfo};
 use auriga_node::test_support::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, init_host_logging};
 use auriga_node::test_support::probe_harness::ProbeHarnessPort;
+use auriga_node::test_support::workspace::{
+    HostCreateDirectoryError, WorkspaceFilesListRequest, WorkspaceFsPort as _,
+    WorkspaceReadFileRequest,
+};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, HostWorkspaceFsAdapter};
 use auriga_platform::ipc::LocalOwnerStream;
 use auriga_platform::process::ManagedProcessRegistry;
@@ -304,16 +304,16 @@ async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
         let local = trust
             .admit_local(
                 &HelloFrame::current(ClientKind::LocalWorkbench),
-                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+                &auriga_node::test_support::LocalPeerEvidence::InProcessChannel,
             )
             .expect("local admin");
         let admin = local.admin_token().expect("admin token");
         trust
             .approve_pairing(
                 admin,
-                auriga_control_plane::domain::trust::PairedDevice {
+                auriga_node::test_support::PairedDevice {
                     device_id: "dev-b07-notifier".to_owned(),
-                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                    kind: auriga_node::test_support::PairedDeviceKind::Notifier {
                         notifier_scope_id: 7,
                     },
                     public_key: vec![9, 8, 7],
@@ -615,7 +615,7 @@ async fn daem_030_sandbox_traversal_junction_binary_size_and_rbac() {
 fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     let tmp = TempTestDir::new("daem031-git-budget");
     let registry = ManagedProcessRegistry::new();
-    let noop_blob = Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort);
+    let noop_blob = Arc::new(auriga_node::test_support::blob::NoopBlobLeasePort);
     let adapter = HostWorkspaceFsAdapter::new(Arc::clone(&registry), noop_blob);
 
     // 1. 真实临时 Git 仓库：Modified(+3/-1)、Added(中文空格)、Deleted、重命名、二进制变更、重型目录、pathPrefix 段边界。
@@ -887,7 +887,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     // (a) 验证环境变量注入与超时强杀。
     let hang_adapter = HostWorkspaceFsAdapter::new(
         Arc::clone(&registry),
-        Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+        Arc::new(auriga_node::test_support::blob::NoopBlobLeasePort),
     )
     .with_git_executable_override(&fake_git_hang)
     .with_git_timeout(Duration::from_millis(120));
@@ -914,7 +914,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     // (b) 验证输出超 4 MiB 时立即强杀关闭管道并安全降级。
     let flood_adapter = HostWorkspaceFsAdapter::new(
         Arc::clone(&registry),
-        Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+        Arc::new(auriga_node::test_support::blob::NoopBlobLeasePort),
     )
     .with_git_executable_override(&fake_git_flood)
     .with_git_timeout(Duration::from_secs(5));
@@ -1442,16 +1442,16 @@ async fn host_list_directories_supports_local_remote_tilde_and_blocks_notifier_a
         let local = trust
             .admit_local(
                 &HelloFrame::current(ClientKind::LocalWorkbench),
-                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+                &auriga_node::test_support::LocalPeerEvidence::InProcessChannel,
             )
             .expect("local admin");
         let admin = local.admin_token().expect("admin token");
         trust
             .approve_pairing(
                 admin,
-                auriga_control_plane::domain::trust::PairedDevice {
+                auriga_node::test_support::PairedDevice {
                     device_id: "dev-356-notifier".to_owned(),
-                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                    kind: auriga_node::test_support::PairedDeviceKind::Notifier {
                         notifier_scope_id: 356,
                     },
                     public_key: vec![9, 8, 7],
@@ -1719,16 +1719,16 @@ async fn host_create_directory_supports_local_remote_tilde_validation_conflict_a
         let local = trust
             .admit_local(
                 &HelloFrame::current(ClientKind::LocalWorkbench),
-                &auriga_control_plane::domain::trust::LocalPeerEvidence::InProcessChannel,
+                &auriga_node::test_support::LocalPeerEvidence::InProcessChannel,
             )
             .expect("local admin");
         let admin = local.admin_token().expect("admin token");
         trust
             .approve_pairing(
                 admin,
-                auriga_control_plane::domain::trust::PairedDevice {
+                auriga_node::test_support::PairedDevice {
                     device_id: "dev-388-notifier".to_owned(),
-                    kind: auriga_control_plane::domain::trust::PairedDeviceKind::Notifier {
+                    kind: auriga_node::test_support::PairedDeviceKind::Notifier {
                         notifier_scope_id: 388,
                     },
                     public_key: vec![3, 8, 8],

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::ports::harness::{
+use crate::ports::harness::{
     BoxFuture, ExternalPreviewResult, ExternalSessionPage, HarnessAvailabilityError,
     HarnessInitialSessionConfig, HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPort,
     OpenedHarnessSession, PermissionModeSource, RecoveryError, SessionCapabilities,
@@ -1122,9 +1122,9 @@ impl HarnessPort for HostHarnessAdapter {
         &self,
         spec: HarnessLaunchSpec,
         id: Option<String>,
-        operation: auriga_control_plane::ports::harness::ColdOperation,
+        operation: crate::ports::harness::ColdOperation,
     ) -> BoxFuture<'_, Result<Option<bool>, ContractErrorCategory>> {
-        use auriga_control_plane::ports::harness::ColdOperation;
+        use crate::ports::harness::ColdOperation;
         use auriga_harness_api::Capability;
         Box::pin(async move {
             if self.effective_shutdown_token().is_cancelled() {
@@ -1476,18 +1476,15 @@ impl HarnessPort for HostHarnessAdapter {
     ) -> BoxFuture<'_, Result<bool, ContractErrorCategory>> {
         Box::pin(async move {
             Ok(self.delete_native_detailed(spec, id).await?
-                == auriga_control_plane::ports::harness::NativeDeletion::Deleted)
+                == crate::ports::harness::NativeDeletion::Deleted)
         })
     }
     fn delete_native_detailed(
         &self,
         spec: HarnessLaunchSpec,
         native_session_id: String,
-    ) -> BoxFuture<
-        '_,
-        Result<auriga_control_plane::ports::harness::NativeDeletion, ContractErrorCategory>,
-    > {
-        use auriga_control_plane::ports::harness::NativeDeletion as Host;
+    ) -> BoxFuture<'_, Result<crate::ports::harness::NativeDeletion, ContractErrorCategory>> {
+        use crate::ports::harness::NativeDeletion as Host;
         use auriga_harness_api::NativeDeletion as Driver;
         Box::pin(async move {
             if self.effective_shutdown_token().is_cancelled() {

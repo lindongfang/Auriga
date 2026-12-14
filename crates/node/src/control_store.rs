@@ -1,6 +1,6 @@
 //! 控制面端口与独立控制库之间的无损转换。所有事务均由库内写线程执行。
-use auriga_control_plane::ports::control_store as port;
-use auriga_control_plane::ports::control_store::{
+use crate::ports::control_store as port;
+use crate::ports::control_store::{
     ApprovalAuditRecord, ControlBackupMetadata, ControlStore, ControlStoreError,
     NodeIdentityRecord, PairedDeviceRecord, PairedDeviceWrite, PersistentIdempotencyEntry,
     PersistentIdempotencyLookup, PushTargetRecord, SessionRecord, StoreReadiness,
@@ -497,6 +497,10 @@ fn db_approval_audit_record(value: port::ApprovalAuditRecord) -> db::ApprovalAud
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    allow(dead_code, reason = "由端口一致性测试或集成夹具使用")
+)]
 fn port_approval_audit_decision(value: db::ApprovalAuditDecision) -> port::ApprovalAuditDecision {
     match value {
         db::ApprovalAuditDecision::Prepared => port::ApprovalAuditDecision::Prepared,
@@ -505,6 +509,10 @@ fn port_approval_audit_decision(value: db::ApprovalAuditDecision) -> port::Appro
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    allow(dead_code, reason = "由端口一致性测试或集成夹具使用")
+)]
 fn port_approval_source_channel(value: db::ApprovalSourceChannel) -> port::ApprovalSourceChannel {
     match value {
         db::ApprovalSourceChannel::InProcess => port::ApprovalSourceChannel::InProcess,
@@ -513,6 +521,10 @@ fn port_approval_source_channel(value: db::ApprovalSourceChannel) -> port::Appro
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    allow(dead_code, reason = "由端口一致性测试或集成夹具使用")
+)]
 fn port_approval_audit_record(value: db::ApprovalAuditRecord) -> port::ApprovalAuditRecord {
     let db::ApprovalAuditRecord {
         session_id,
@@ -551,6 +563,10 @@ fn port_node_identity_record(value: db::NodeIdentityRecord) -> port::NodeIdentit
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    allow(dead_code, reason = "由端口一致性测试或集成夹具使用")
+)]
 fn db_paired_device_record(value: port::PairedDeviceRecord) -> db::PairedDeviceRecord {
     let port::PairedDeviceRecord {
         device_id,
@@ -712,7 +728,7 @@ mod tests {
     #[test]
     fn issue_532_session_catalog_revision_tracks_both_stores()
     -> Result<(), Box<dyn std::error::Error>> {
-        use auriga_control_plane::ports::control_store::InMemoryControlStore;
+        use crate::ports::control_store::InMemoryControlStore;
 
         let dir = TempTestDir::new("catalog");
         let sqlite =
@@ -1570,7 +1586,7 @@ mod tests {
     }
 
     fn verify_cstr_009_dual_track_contract(store: &dyn ControlStore) {
-        let mem = auriga_control_plane::ports::control_store::InMemoryControlStore::new();
+        let mem = crate::ports::control_store::InMemoryControlStore::new();
         for st in [&mem as &dyn ControlStore, store] {
             seed_cstr_009_devices_and_test_upsert_conflicts(st);
             verify_cstr_009_rejections_and_secondary_bindings(st);
@@ -1792,7 +1808,7 @@ mod tests {
     }
 
     fn verify_cstr_010_dual_track_and_reopen(db_path: &Path) {
-        use auriga_control_plane::ports::control_store::InMemoryControlStore;
+        use crate::ports::control_store::InMemoryControlStore;
 
         let mem = InMemoryControlStore::new();
         let store = SqliteControlStore::open(db_path, ControlStoreConfig::default())

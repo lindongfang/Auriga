@@ -41,6 +41,27 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
     if first == "hpke" && !matches!(layer, "domain::trust" | "domain::hpke_digest") {
         return Some("hpke");
     }
+    if first == "hpke" {
+        let public_key = matches!(
+            path,
+            "hpke::Kem"
+                | "hpke::Kem::PublicKey::from_bytes"
+                | "hpke::Deserializable"
+                | "hpke::kem::DhP256HkdfSha256"
+        );
+        let sender = layer == "domain::hpke_digest"
+            && matches!(
+                path,
+                "hpke::OpModeS"
+                    | "hpke::Serializable"
+                    | "hpke::aead::ChaCha20Poly1305"
+                    | "hpke::kdf::HkdfSha256"
+                    | "hpke::single_shot_seal"
+            );
+        if !(public_key || sender) {
+            return Some("hpke-scope");
+        }
+    }
     if !(transport || business) {
         return None;
     }
@@ -337,6 +358,10 @@ fn production_modules_follow_layers() {
             "node/src/lib.rs",
             "",
             &[
+                "ingress",
+                "app",
+                "domain",
+                "ports",
                 "internal::runtime",
                 "internal::adapters",
                 "internal::transport::embedded",
@@ -347,13 +372,16 @@ fn production_modules_follow_layers() {
             "node/src/bin/auri.rs",
             "",
             &[
+                "ingress",
+                "app",
+                "domain",
+                "ports",
                 "internal::runtime",
                 "internal::adapters",
                 "internal::transport::embedded",
                 "internal::transport::local",
             ],
         ),
-        ("control-plane/src/lib.rs", "", BUSINESS),
         (
             "remote-gateway/src/lib.rs",
             "gateway",
@@ -390,7 +418,7 @@ fn dependency_error(package: &str, dep: &Value) -> Option<&'static str> {
         return Some("rename");
     }
     if name == "rusqlite"
-        || (name == "hpke" && package != "auriga-control-plane")
+        || (name == "hpke" && package != "auriga-node")
         || (NETWORK.contains(&name.as_str()) && package != "auriga-remote-gateway")
     {
         return Some("scope");
@@ -418,11 +446,25 @@ fn manifests_keep_development_edges_out_of_production() {
         .expect("cargo metadata");
     assert!(output.status.success());
     let metadata: Value = serde_json::from_slice(&output.stdout).expect("metadata");
-    for package in [
-        "auriga-node",
-        "auriga-control-plane",
-        "auriga-remote-gateway",
-    ] {
+    let mut hpke_owners = Vec::new();
+    for package in metadata["packages"].as_array().expect("packages") {
+        for dep in package["dependencies"].as_array().expect("deps") {
+            if dep["name"] == "hpke" && dep["kind"].is_null() {
+                hpke_owners.push(package["name"].as_str().expect("package name"));
+                assert_eq!(dep["uses_default_features"], false);
+                let mut features: Vec<_> = dep["features"]
+                    .as_array()
+                    .expect("hpke features")
+                    .iter()
+                    .map(|v| v.as_str().expect("feature"))
+                    .collect();
+                features.sort_unstable();
+                assert_eq!(features, ["alloc", "chacha", "getrandom", "nistp"]);
+            }
+        }
+    }
+    assert_eq!(hpke_owners, ["auriga-node"]);
+    for package in ["auriga-node", "auriga-remote-gateway"] {
         let p = metadata["packages"]
             .as_array()
             .expect("packages")
@@ -442,10 +484,7 @@ fn manifests_keep_development_edges_out_of_production() {
             serde_json::json!({"name":"rusqlite","features":[]}),
             Some("scope"),
         ),
-        (
-            serde_json::json!({"name":"hpke","features":[]}),
-            Some("scope"),
-        ),
+        (serde_json::json!({"name":"hpke","features":[]}), None),
         (
             serde_json::json!({"name":"auriga-remote-gateway","features":["test-support"]}),
             Some("feature"),
@@ -506,6 +545,12 @@ fn control_layers_enforce_direction_and_crypto_scope() {
             "implementation",
         ),
         ("runtime", "mod other { use hpke::Kem; }", "hpke"),
+        (
+            "domain::trust",
+            "use hpke::single_shot_seal as seal;",
+            "hpke-scope",
+        ),
+        ("domain::trust", "use hpke::kem as any_kem;", "hpke-scope"),
         ("domain", "use rustls::ServerConfig;", "network"),
         (
             "app",
@@ -584,8 +629,7 @@ fn remote_denies_host_authority_and_file_access() {
 }
 #[test]
 fn trust_minting_is_not_crate_visible() {
-    let file = syn::parse_file(include_str!("../../control-plane/src/domain/trust.rs"))
-        .expect("trust source");
+    let file = syn::parse_file(include_str!("../src/domain/trust.rs")).expect("trust source");
     let mut found = 0;
     for item in file.items {
         let Item::Impl(block) = item else { continue };

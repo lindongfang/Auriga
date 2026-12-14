@@ -8,15 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::domain::trust::{
-    LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
-};
-use auriga_control_plane::ports::browser::ExternalBrowserPort;
+use auriga_node::test_support::browser::ExternalBrowserPort;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
 use auriga_protocol::{
@@ -131,7 +129,7 @@ fn install_test_logger(tmp: &TempTestDir) -> tracing::subscriber::DefaultGuard {
     tracing::subscriber::set_default(subscriber)
 }
 
-fn admit_owner_grant(host: &HeadlessHost) -> auriga_control_plane::domain::trust::ConnectionGrant {
+fn admit_owner_grant(host: &HeadlessHost) -> auriga_node::test_support::ConnectionGrant {
     host.trust_gate()
         .admit_local(
             &HelloFrame::current(ClientKind::LocalWorkbench),

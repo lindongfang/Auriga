@@ -1,7 +1,24 @@
 //! 无头节点的嵌入入口。调用方通过协议通道访问业务能力。
+mod app;
+mod domain;
+mod ingress;
+#[cfg(test)]
+#[path = "tests/m2_tests/mod.rs"]
+mod m2_tests;
+#[cfg(test)]
+#[path = "tests/m4_trust_tests.rs"]
+mod m4_trust_tests;
+mod ports;
+#[cfg(test)]
+use domain::hpke_digest;
+#[cfg(test)]
+#[path = "../tests/support/digest_receiver.rs"]
+mod digest_receiver;
 mod internal;
 #[cfg(feature = "test-support")]
 mod management;
+#[cfg(test)]
+mod tests;
 #[cfg(feature = "test-support")]
 use management::logging;
 #[cfg(not(feature = "test-support"))]
@@ -23,6 +40,14 @@ use internal::{
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::domain::trust::{
+        ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, OsUserId,
+        SessionWriteToken,
+    };
+    pub use crate::domain::trust::{
+        ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
+    };
+    pub use crate::domain::{extensions, hpke_digest, session_hub};
     pub use crate::internal::{
         AdmittedRemotePeer, BLOB_RESPONSE_SECURITY_HEADERS, BlobReadOutcome, DEFAULT_CONFIG_FILE,
         DEFAULT_MANAGED_WORKTREES_DIR_NAME, DesktopConnectionBacking, HeadlessHost,
@@ -42,10 +67,10 @@ pub mod test_support {
         execute_local_admin_rpc_detailed, format_cli_version, format_fingerprint_grouped, logging,
         probe_harness, remote_cli,
     };
-    pub use auriga_control_plane::domain::trust::{
-        ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
+    pub use crate::ports::control_store::ControlStore;
+    pub use crate::ports::{
+        blob, browser, control_store as control_port, harness, snapshot, workspace,
     };
-    pub use auriga_control_plane::ports::control_store::ControlStore;
     pub use auriga_remote_gateway::{
         PAIR_ROUTE_PATH, extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
     };
@@ -119,6 +144,18 @@ impl std::error::Error for NodeError {}
 /// ```
 /// ```compile_fail,E0603
 /// use auriga_node::internal::runtime::HeadlessHost;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::app;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::domain;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::ingress;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::ports;
 /// ```
 pub struct Node {
     host: std::sync::Arc<HeadlessHost>,

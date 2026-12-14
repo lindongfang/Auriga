@@ -9,15 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_control_plane::domain::trust::{ConnectionGrant, LocalPeerEvidence, OsUserId};
-use auriga_control_plane::ports::control_store::{ApprovalAuditDecision, ControlStore};
-use auriga_control_plane::ports::harness::{
-    HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, OpenedHarnessSession,
-};
 use auriga_harness_protocol::{
     CodexAppServerLaunchConfig, CodexServerNotification, DriverError, ThreadDeleteParams,
     ThreadForkParams, ThreadReadParams, ThreadRevertParams, ThreadStartParams, TurnStartParams,
     connect_codex_app_server,
+};
+use auriga_node::test_support::control_port::{ApprovalAuditDecision, ControlStore};
+use auriga_node::test_support::harness::{
+    HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, OpenedHarnessSession,
 };
 use auriga_node::test_support::harness_adapter::drivers::codex::{
     CODEX_NATIVE_SESSION_PREFIX, decode_codex_native_id, encode_codex_native_id,
@@ -34,6 +33,7 @@ use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{
     BlobReadOutcome, HeadlessHost, HeadlessHostConfig, read_blob_range_from_dir,
 };
+use auriga_node::test_support::{ConnectionGrant, LocalPeerEvidence, OsUserId};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::current_os_user_id;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
@@ -559,7 +559,7 @@ async fn verify_acp035_direct_delete_and_resume(
         };
         if matches!(
             ev,
-            auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished { .. }
+            auriga_node::test_support::harness::HarnessStreamEvent::TurnFinished { .. }
         ) {
             saw_resume_end = true;
             break;
@@ -2377,7 +2377,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
         .expect("submit drop temp check");
     let ev_deadline = Instant::now() + WAIT;
     while Instant::now() < ev_deadline {
-        if let Some(auriga_control_plane::ports::harness::HarnessStreamEvent::TurnFinished {
+        if let Some(auriga_node::test_support::harness::HarnessStreamEvent::TurnFinished {
             ..
         }) = tokio::time::timeout(Duration::from_secs(2), opened.events.recv())
             .await
@@ -6287,7 +6287,7 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
         while Instant::now() < dl {
             let rem = dl.saturating_duration_since(Instant::now());
             if let Ok(Some(ev)) = tokio::time::timeout(rem, opened.events.recv()).await
-                && let auriga_control_plane::ports::harness::HarnessStreamEvent::Failed {
+                && let auriga_node::test_support::harness::HarnessStreamEvent::Failed {
                     category,
                     message,
                 } = ev
@@ -6943,12 +6943,12 @@ async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &st
     assert_eq!(
         opened
             .handle
-            .set_session_config(&auriga_control_plane::ports::harness::SessionOptionPatch {
+            .set_session_config(&auriga_node::test_support::harness::SessionOptionPatch {
                 session_options: BTreeMap::from([("undeclared_opt".to_owned(), "v".to_owned())]),
-                ..auriga_control_plane::ports::harness::SessionOptionPatch::default()
+                ..auriga_node::test_support::harness::SessionOptionPatch::default()
             })
             .await,
-        Err(auriga_control_plane::ports::harness::SessionConfigApplyError::unsupported())
+        Err(auriga_node::test_support::harness::SessionConfigApplyError::unsupported())
     );
     assert_eq!(
         opened
@@ -6956,7 +6956,7 @@ async fn assert_codex_direct_handle_rejects_options(host: &HeadlessHost, ws: &st
             .prompt_with_options(
                 "direct",
                 &[],
-                &auriga_control_plane::ports::harness::TurnPromptOptions {
+                &auriga_node::test_support::harness::TurnPromptOptions {
                     effort: None,
                     turn_options: BTreeMap::from([("undeclared_turn".to_owned(), "v".to_owned())]),
                 },

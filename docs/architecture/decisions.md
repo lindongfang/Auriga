@@ -517,9 +517,9 @@
 
 | 长期规格 | 已有保证 | 留给历史归属校验的问题 |
 | --- | --- | --- |
-| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/control-store/src/lib.rs) 当前为 v7。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/control-plane/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
+| [control-store](../../openspec/specs/control-store/spec.md) | [控制库](../../crates/control-store/src/lib.rs) 当前为 v7。自 v4 起，非空原生 ID 按 `(workspace_id, harness_id, native_session_id)` 唯一，归档仍占键。 | [SessionRecord](../../crates/node/src/ports/control_store.rs) 未记录创建时的集成实例、驱动和原生 ID 命名空间。相同三元组可能先后代表两条对话。 |
 | [acp-driver](../../openspec/specs/acp-driver/spec.md) | [宿主](../../crates/node/src/harness_adapter/mod.rs) 按当前目录静态选路，同版主 ID、别名和内置 ACP ID 不得冲突。[最长前缀检查](../../crates/harness-runtime/src/harness_adapter/spi.rs) 拦截明显错轨的 ID，裸 ID 交目标驱动校验。 | 目录和前缀只说明今天谁能接收。Pi、agy 来自内置目录，却走标准 ACP。`source`、移除权限、握手成功或能查到同号会话均无法证明历史归属。 |
-| [session-execution](../../openspec/specs/session-execution/spec.md) | 已登记的本地历史分页不启动进程。外部预览调用驱动但不落库，外部续聊自动登记或复用。手动硬删除清理本地记录并尽力删除原生会话。 | [外部列表、预览与删除](../../crates/control-plane/src/app/mod.rs) 和 [唤醒、派生与回退](../../crates/control-plane/src/domain/session_hub.rs) 各有入口。只在恢复时检查会漏掉预览、热句柄回退及删除。 |
+| [session-execution](../../openspec/specs/session-execution/spec.md) | 已登记的本地历史分页不启动进程。外部预览调用驱动但不落库，外部续聊自动登记或复用。手动硬删除清理本地记录并尽力删除原生会话。 | [外部列表、预览与删除](../../crates/node/src/app/mod.rs) 和 [唤醒、派生与回退](../../crates/node/src/domain/session_hub.rs) 各有入口。只在恢复时检查会漏掉预览、热句柄回退及删除。 |
 
 **不升级也可能遇到的情形** 用户通过自定义入口 `work` 在程序 A 创建对话，随后把这个入口的启动程序改成 B。原连接关闭后再续聊，[宿主按当前配置启动](../../crates/harness-runtime/src/harness_adapter/descriptor.rs)，[ACP 恢复请求](../../crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs) 仍携带 A 返回的编号。两边都用 ACP，前缀检查无法区分。B 即使报告找不到会话，也已收到了旧编号。只有当 B 把它认成另一条有效对话，才进一步产生串话或误删风险。
 
@@ -728,7 +728,7 @@
 
 ## ADR-0042 统一节点服务与入站传输
 
-- **状态**　已采纳为目标架构，尚未迁移。局部调整 ADR-0018 的桌面目录、ADR-0021 的网关包隔离和 ADR-0038 的包划分。现行依赖门禁在替代检查通过前继续有效。
+- **状态**　已采纳。控制面四层已迁入 Node，网关和桌面目录仍待迁移。局部调整 ADR-0018 的桌面目录、ADR-0021 的网关包隔离和 ADR-0038 的包划分。现行依赖门禁在替代检查通过前继续有效。
 - **背景**　桌面界面与原生壳一起交付，移动 App 和飞书只需节点访问能力。当前[网关适配器](../../crates/node/src/remote_gateway_adapter.rs)还需要在装配后绑定控制面弱引用，混合了管理网关和接收入站请求两种调用方向。
 - **决策**　采用 [Desktop、Client、Node 分工](overview.md#三个模块的职责)。桌面壳移入前端应用，保留 Cargo 工作区成员身份。通用节点访问由 Client 提供。将控制面和远程网关并入 Node，由运行时管理监听器，所有控制通道共用准入与业务入口。保留独立协议契约、节点 SDK 和 `auri` 入口。
 - **依赖方向**　Client 与 Node 经协议互通，目标是两个 Rust 包在生产依赖图中互不可达。保留 ADR-0038 的节点 SDK 与 CLI 同包安排，管理命令使用本机通信所需的最小能力。共用的协议定义和平台原语各归下层，宿主数据布局归 Node。

@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_control_plane::ports::snapshot::{
+use crate::ports::snapshot::{
     RevertSnapshotResult, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };

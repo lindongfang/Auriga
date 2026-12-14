@@ -72,7 +72,7 @@ flowchart TB
     LocalIPC["本机 Owner 通道（auriga-platform）<br/>Named Pipe / 短路径 UDS + 对端用户与进程核验<br/>授予 LocalAdmin（核验为桌面工作台时 LocalOwner）"]
     RemoteGW["auriga-remote-gateway：免配证书热插拔纯协议网关<br/>自签 TLS (SPKI 固定) + WSS + 设备 JWS /blobs<br/>仅依赖 auriga-protocol | 定义窄端口 RemoteBackend"]
 
-    subgraph ControlPlane["auriga-control-plane（内部单向目录：ingress → app → domain → ports）"]
+    subgraph ControlPlane["Node 控制面（内部单向目录：ingress → app → domain → ports）"]
       Ingress["ingress：首帧 Hello | 统一帧层 | 连接注册表 | 跨帧索引合并"]
       Domains["domain：trust（唯一签发令牌与授权）| session_hub（SessionActor/定序/审批/空闲卸载）| ops（幂等/审计/备份）"]
       Ports["ports：ControlStore | SnapshotRecoverySource | HarnessPort"]
@@ -117,7 +117,7 @@ flowchart TB
   Ingress -.-> Contract
 ```
 
-- **合包前的 14 个 Rust 包（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-control-plane` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
+- **当前 13 个 Rust 包（`auriga-protocol` / `auriga-platform` / `auriga-client` / `auriga-workspace` / `auriga-harness-api` / `auriga-harness-runtime` / `auriga-control-store` / `auriga-harness-protocol` / `auriga-transcript-store` / `auriga-remote-gateway` / `auriga-extension` / `auriga-node` / `auriga-desktop`）各模块职责与单向依赖图**：见 [后端模块职责](backend/overview.md)。
 - **前端 2-Package（`@auriga/contract-client` / `@auriga/desktop-workbench`）职责与样式防线**：见 [前端模块与样式架构](frontend/overview.md)。
 - **宿主运行形态、`tokio` 任务所有权树与确定性停机顺序**：见 [三平台原语与宿主生命周期](backend/platform.md)。
 - **统一帧层、强类型指令、`Watch`、`CursorStream`、`Blob` 旁路与零中心推送**：见 [客户端协议](protocol.md)。

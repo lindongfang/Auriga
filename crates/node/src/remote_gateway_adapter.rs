@@ -13,12 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::app::ControlPlaneApp;
-use auriga_control_plane::domain::trust::{
-    ConnectionGrant, PairingPollError, PairingSubmitError, TrustGate,
-};
-use auriga_control_plane::ingress::{ConnectionRegistry, open_pre_authenticated_channel};
-use auriga_control_plane::ports::remote_gateway::{
+use crate::app::ControlPlaneApp;
+use crate::domain::trust::{ConnectionGrant, PairingPollError, PairingSubmitError, TrustGate};
+use crate::ingress::{ConnectionRegistry, open_pre_authenticated_channel};
+use crate::ports::remote_gateway::{
     BoxFuture as ControlBoxFuture, RemoteEnableRequest, RemoteGatewayPort,
     RemoteGatewayStatusSnapshot,
 };

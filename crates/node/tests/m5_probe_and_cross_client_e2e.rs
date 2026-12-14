@@ -12,9 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::domain::hpke_digest::{
-    ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
-};
+use auriga_node::test_support::hpke_digest::{self, ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS};
+#[path = "support/digest_receiver.rs"]
+mod digest_receiver;
 use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, init_host_logging};
 use auriga_node::test_support::probe_harness::{
@@ -45,6 +45,7 @@ use auriga_remote_gateway::{
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
+use digest_receiver::open_attention_digest_envelope;
 use futures_util::{SinkExt as _, StreamExt as _};
 use hpke::{Kem as KemTrait, Serializable as _, kem::DhP256HkdfSha256};
 use http::{Method, Request};
