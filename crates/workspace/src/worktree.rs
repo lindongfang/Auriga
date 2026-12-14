@@ -1995,7 +1995,7 @@ fn main(){
             };
             assert_eq!(fs::read(sibling.join("sibling")).unwrap(), b"safe");
             assert!(
-                list_git_worktrees_for_root(&repo, &real)
+                list_git_worktrees(&repo, &real)
                     .unwrap()
                     .iter()
                     .any(|row| row.branch.as_deref() == Some("other"))
@@ -2078,7 +2078,7 @@ std::process::exit(std::process::Command::new(std::env::var_os("REAL_GIT").unwra
             preview.exit_code == 0 && (!preview.stdout.is_empty() || !preview.stderr.is_empty())
         );
         assert!(remove_git_worktree(&root, &target, &real).unwrap());
-        let preserved = list_git_worktrees_for_root(&repo, &real)
+        let preserved = list_git_worktrees(&repo, &real)
             .unwrap()
             .iter()
             .any(|item| item.branch.as_deref() == Some("other"));
