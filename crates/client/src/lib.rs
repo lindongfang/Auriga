@@ -56,6 +56,7 @@ impl<T> Connected<T> {
 mod client;
 mod state;
 pub use client::{Client, Error};
+pub use state::{IdentifierBudget, IdentifierUsage};
 #[cfg(all(test, feature = "local"))]
 mod peer;
 #[cfg(all(test, feature = "local"))]

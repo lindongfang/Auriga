@@ -2126,3 +2126,218 @@ async fn run_recovery_probe() {
     fresh.unsubscribe("watch").await.expect("unsubscribe");
     server.await.expect("server assertions");
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crt_002_wss_frame_limit_ping_and_protocol_failure() {
+    use auriga_client::remote::{ConnectFailure, pump::run_ws_pump_loop};
+    use auriga_protocol::{
+        AccessScope, ClientKind, DeviceAssertion, MAX_CONTROL_FRAME_BYTES, WatchState,
+    };
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_util::sync::CancellationToken;
+    let (acceptor, pin) = test_tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("address").to_string();
+    let watch = || ServerFrame::WatchUpdate {
+        subscription_id: "w".into(),
+        state: WatchState::SessionsSummary(vec![]),
+        revision: 1,
+    };
+    for pump in [true, false] {
+        for malformed in [true, false] {
+            let server = async {
+                let (tcp, _) = listener.accept().await.expect("accept");
+                let tls = acceptor.accept(tcp).await.expect("tls");
+                let mut ws = tokio_tungstenite::accept_async(tls).await.expect("ws");
+                let hello = ws.next().await.expect("first").expect("hello");
+                assert!(matches!(
+                    serde_json::from_str::<ClientFrame>(hello.to_text().expect("text")),
+                    Ok(ClientFrame::Hello { .. })
+                ));
+                let welcome = ServerFrame::Welcome {
+                    welcome: WelcomeFrame {
+                        node_id: "probe".into(),
+                        protocol_version: auriga_protocol::PROTOCOL_VERSION,
+                        product_version: "test".into(),
+                        granted_scope: AccessScope::RemoteClient,
+                        accepted_features: vec![],
+                    },
+                };
+                ws.send(Message::Text(
+                    serde_json::to_string(&welcome).expect("encode").into(),
+                ))
+                .await
+                .expect("welcome");
+                ws.send(Message::Ping(bytes::Bytes::from_static(b"check")))
+                    .await
+                    .expect("ping");
+                assert!(
+                    matches!(ws.next().await,Some(Ok(Message::Pong(data))) if data.as_ref()==b"check")
+                );
+                let mut text = serde_json::to_string(&watch()).expect("encode");
+                text.push_str(&" ".repeat(MAX_CONTROL_FRAME_BYTES - text.len()));
+                ws.send(Message::Text(text.clone().into()))
+                    .await
+                    .expect("boundary");
+                let invalid = if malformed {
+                    "invalid-private-marker".into()
+                } else {
+                    text + " "
+                };
+                // 超限消息头到达就可能触发断开，剩余正文不保证写完。
+                if let Err(err) = ws.send(Message::Text(invalid.into())).await {
+                    assert!(
+                        !malformed && matches!(err, tokio_tungstenite::tungstenite::Error::Io(_))
+                    );
+                }
+            };
+            let consumer = async {
+                let opened = auriga_client::remote::connect(
+                    &addr,
+                    "localhost",
+                    &pin,
+                    "probe",
+                    ClientKind::RemoteSessionClient,
+                    || {
+                        Some(DeviceAssertion {
+                            device_id: "test".into(),
+                            compact_jws: "test".into(),
+                        })
+                    },
+                )
+                .await
+                .expect("connect");
+                let (mut socket, _) = opened.into_parts();
+                let error = if pump {
+                    let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                    let count = std::cell::Cell::new(0);
+                    let failure = run_ws_pump_loop(
+                        |f| {
+                            assert_eq!(f, &watch());
+                            count.set(count.get() + 1);
+                        },
+                        || 0,
+                        socket,
+                        rx,
+                        CancellationToken::new(),
+                        CancellationToken::new(),
+                        Arc::default(),
+                        Arc::default(),
+                        Arc::default(),
+                        Duration::from_secs(30),
+                        Duration::from_secs(2),
+                    )
+                    .await
+                    .expect("disconnect");
+                    assert_eq!(count.get(), 1);
+                    failure
+                } else {
+                    assert_eq!(socket.receive().await.expect("boundary"), watch());
+                    socket.receive().await.expect_err("protocol")
+                };
+                assert!(
+                    matches!(error,ConnectFailure::ProtocolIncompatible(msg) if !msg.contains("private-marker"))
+                );
+            };
+            Box::pin(tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(server, consumer);
+            }))
+            .await
+            .expect("roundtrip");
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crt_002_wss_handshake_deadline_and_cancelled_read() {
+    use auriga_client::remote::ConnectFailure;
+    use auriga_protocol::{AccessScope, ClientKind, DeviceAssertion};
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message;
+    let (acceptor, pin) = test_tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("address").to_string();
+    for version in [
+        None,
+        Some(auriga_protocol::PROTOCOL_VERSION + 1),
+        Some(auriga_protocol::PROTOCOL_VERSION),
+    ] {
+        let peer = async {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let tls = acceptor.accept(tcp).await.expect("tls");
+            let mut ws = tokio_tungstenite::accept_async(tls).await.expect("ws");
+            let hello = ws.next().await.expect("first").expect("hello");
+            assert!(matches!(
+                serde_json::from_str::<ClientFrame>(hello.to_text().expect("text")),
+                Ok(ClientFrame::Hello { .. })
+            ));
+            if let Some(protocol_version) = version {
+                let welcome = ServerFrame::Welcome {
+                    welcome: WelcomeFrame {
+                        node_id: "probe".into(),
+                        protocol_version,
+                        product_version: "test".into(),
+                        granted_scope: AccessScope::RemoteClient,
+                        accepted_features: vec![],
+                    },
+                };
+                ws.send(Message::Text(
+                    serde_json::to_string(&welcome).expect("encode").into(),
+                ))
+                .await
+                .expect("welcome");
+            }
+            assert!(
+                !matches!(ws.next().await, Some(Ok(Message::Text(_)))),
+                "unexpected second frame"
+            );
+        };
+        let client = async {
+            let start = Instant::now();
+            let result = auriga_client::remote::connect(
+                &addr,
+                "localhost",
+                &pin,
+                "probe",
+                ClientKind::RemoteSessionClient,
+                || {
+                    Some(DeviceAssertion {
+                        device_id: "test".into(),
+                        compact_jws: "test".into(),
+                    })
+                },
+            )
+            .await;
+            match version {
+                None => {
+                    assert!(matches!(result, Err(ConnectFailure::Network(_))));
+                    assert!(start.elapsed() >= Duration::from_millis(4900));
+                }
+                Some(auriga_protocol::PROTOCOL_VERSION) => {
+                    let (mut connection, _) = result.expect("connected").into_parts();
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(100), connection.receive())
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(
+                        connection
+                            .send(&ClientFrame::Unsubscribe {
+                                subscription_id: "stale".into()
+                            })
+                            .await,
+                        Err(auriga_client::Error::Closed)
+                    );
+                }
+                Some(_) => assert!(matches!(
+                    result,
+                    Err(ConnectFailure::ProtocolIncompatible(_))
+                )),
+            }
+        };
+        Box::pin(tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(peer, client);
+        }))
+        .await
+        .expect("bounded handshake");
+    }
+}

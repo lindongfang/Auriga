@@ -1,8 +1,8 @@
 //! 已握手连接的读写、心跳和主动探活。调用者管理连接代际及重连。
 use super::{ConnectFailure, map_goodbye_failure};
-use auriga_protocol::{ClientFrame, MAX_CONTROL_FRAME_BYTES, ServerFrame};
+use auriga_protocol::{ClientFrame, ServerFrame};
 use bytes::Bytes;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::StreamExt as _;
 use std::{
     sync::{
         Arc,
@@ -21,20 +21,41 @@ pub enum NodeCommandControl {
     ProbeNow,
 }
 
-fn classify_ws_read_error(err: &tokio_tungstenite::tungstenite::Error) -> ConnectFailure {
-    match err {
-        tokio_tungstenite::tungstenite::Error::Capacity(cap) => {
-            ConnectFailure::ProtocolIncompatible(format!(
-                "protocol_incompatible: 远端消息超过 {MAX_CONTROL_FRAME_BYTES} 字节硬上限 ({cap})"
-            ))
-        }
-        other => ConnectFailure::Network(format!("远程连接读取异常：{other}")),
-    }
-}
-
 /// 驱动当前连接。主动停止返回 None，其余断开由调用方按原因决定是否重连。
 #[allow(clippy::too_many_arguments)]
 pub async fn run_ws_pump_loop(
+    emit: impl Fn(&ServerFrame),
+    now: impl Fn() -> u64,
+    connection: super::RemoteConnection,
+    cmd_rx: mpsc::Receiver<NodeCommandControl>,
+    pool_cancel: CancellationToken,
+    task_cancel: CancellationToken,
+    last_inbound_ms: Arc<AtomicU64>,
+    probe_in_flight: Arc<AtomicBool>,
+    ping_sent_count: Arc<AtomicU64>,
+    ping_interval: Duration,
+    probe_timeout: Duration,
+) -> Option<ConnectFailure> {
+    let Some(ws) = connection.inner else {
+        return Some(ConnectFailure::Network("连接已释放".into()));
+    };
+    drive(
+        emit,
+        now,
+        ws,
+        cmd_rx,
+        pool_cancel,
+        task_cancel,
+        last_inbound_ms,
+        probe_in_flight,
+        ping_sent_count,
+        ping_interval,
+        probe_timeout,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+async fn drive(
     emit: impl Fn(&ServerFrame),
     now: impl Fn() -> u64,
     mut ws: tokio_tungstenite::WebSocketStream<
@@ -70,39 +91,33 @@ pub async fn run_ws_pump_loop(
                     None => return None,
                     Some(NodeCommandControl::ProbeNow) => Message::Ping(Bytes::new()),
                     Some(NodeCommandControl::SendFrame(frame)) => {
-                        let Ok(json) = serde_json::to_string(frame.as_ref()) else {
-                            return Some(ConnectFailure::ProtocolIncompatible("上行帧编码失败".into()));
-                        };
-                        if json.len() > MAX_CONTROL_FRAME_BYTES {
-                            return Some(ConnectFailure::ProtocolIncompatible("上行帧超限".into()));
+                        match super::encode(&frame) {
+                            Ok(message) => message,
+                            Err(failure) => return Some(failure),
                         }
-                        Message::Text(json.into())
                     }
                 },
                 incoming = ws.next() => {
-                    let msg = match incoming {
-                        Some(Ok(Message::Close(_))) | None => return Some(ConnectFailure::Network("远程节点连接已关闭".into())),
-                        Some(Err(err)) => return Some(classify_ws_read_error(&err)),
-                        Some(Ok(Message::Binary(_))) => return Some(ConnectFailure::ProtocolIncompatible("协议拒绝非文本控制帧".into())),
-                        Some(Ok(Message::Frame(_))) => continue,
-                        Some(Ok(msg)) => msg,
+                    let msg = match super::decode(incoming) {
+                        Ok(msg) => msg,
+                        Err(failure) => return Some(failure),
                     };
                     last_inbound_ms.store(now(), Ordering::Release);
                     probe_deadline = None;
                     probe_in_flight.store(false, Ordering::Release);
                     match msg {
-                        Message::Text(txt) => {
-                            let Ok(frame) = serde_json::from_str::<ServerFrame>(txt.as_str()) else {
-                                return Some(ConnectFailure::ProtocolIncompatible("收到无法解析的服务端协议帧".into()));
-                            };
+                        super::Inbound::Frame(frame) => {
+                            if matches!(*frame,ServerFrame::Welcome{..}) {
+                                return Some(ConnectFailure::ProtocolIncompatible("重复握手响应".into()));
+                            }
                             emit(&frame);
-                            if let ServerFrame::Goodbye { reason } = frame {
+                            if let ServerFrame::Goodbye { reason } = *frame {
                                 return Some(map_goodbye_failure(reason));
                             }
                             continue;
                         }
-                        Message::Ping(p) => Message::Pong(p),
-                        _ => continue,
+                        super::Inbound::Ping(p) => Message::Pong(p),
+                        super::Inbound::Pong => continue,
                     }
                 }
             };
@@ -116,13 +131,11 @@ pub async fn run_ws_pump_loop(
                 probe_deadline = Some(deadline);
                 probe_in_flight.store(true, Ordering::Release);
             }
-            match tokio::time::timeout_at(deadline, ws.send(outgoing)).await {
-                Err(_) => return Some(probe_timeout_error()),
-                Ok(Err(_)) => return Some(ConnectFailure::Network("远程连接写入失败".into())),
-                Ok(Ok(())) if ping => {
-                    ping_sent_count.fetch_add(1, Ordering::AcqRel);
-                }
-                Ok(Ok(())) => {}
+            if let Err(failure) = super::write_message(&mut ws, outgoing, deadline).await {
+                return Some(failure);
+            }
+            if ping {
+                ping_sent_count.fetch_add(1, Ordering::AcqRel);
             }
         }
     };
@@ -158,7 +171,7 @@ mod tests {
                 .expect("enqueue");
             let stop = CancellationToken::new();
             let probing = Arc::new(AtomicBool::new(false));
-            let pump = tokio::spawn(run_ws_pump_loop(
+            let pump = tokio::spawn(drive(
                 |_| {},
                 || 0,
                 ws,

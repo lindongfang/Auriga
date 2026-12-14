@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::validate_blob_id;
 use auriga_client::device_auth::format_fingerprint_grouped;
 use auriga_client::remote::{
-    ConnectFailure, Socket,
+    ConnectFailure, RemoteConnection,
     https::{
         RemoteHttpsError, RemoteHttpsResponse, send_https_request, send_https_request_detailed,
     },
@@ -1942,7 +1942,7 @@ impl RemoteNodePool {
         pool: Arc<Self>,
         node_id: String,
         generation: u64,
-        ws: Socket,
+        ws: RemoteConnection,
         cmd_rx: mpsc::Receiver<NodeCommandControl>,
         task_cancel: CancellationToken,
         last_inbound_ms: Arc<AtomicU64>,
@@ -2190,7 +2190,7 @@ fn connect_failure_message(fail: &ConnectFailure) -> String {
 }
 
 struct OpenedWsConnection {
-    ws: Socket,
+    ws: RemoteConnection,
     welcome: auriga_protocol::WelcomeFrame,
     active_cancel: CancellationToken,
     cmd_tx: mpsc::Sender<NodeCommandControl>,

@@ -17,6 +17,10 @@ function cargo(cwd, args, missing) {
   if (run.error) throw run.error
   if (missing) {
     assert.equal(run.status, 101, run.stderr)
+    if (missing === 'private-wire') {
+      assert.match(run.stderr, /error\[E0616\].*inner.*private/)
+      return
+    }
     assert.match(run.stderr, /error\[E0432\]/)
     assert.ok(run.stderr.includes('auriga_client::' + missing), run.stderr)
   } else assert.equal(run.status, 0, run.stderr)
@@ -45,8 +49,10 @@ auriga-client = { path = ${client}, default-features = ${features === null}, fea
 fn main() {
     let _ = Client::connect_in_process;
     let _ = Client::command;
+    let _ = Client::set_identifier_budget;
+    let _ = Client::identifier_usage;
     ${local ? 'let _ = auriga_client::local::handshake; let _ = auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress;' : ''}
-    ${remote ? 'drop(auriga_client::remote::connect("", "", "", "", auriga_client::protocol::ClientKind::RemoteSessionClient, || None)); let _ = auriga_client::remote::https::send_https_request;' : ''}
+    ${remote ? 'use auriga_client::remote::{RemoteConnection,Socket}; let _: fn(Socket)->RemoteConnection = |s| s; let _ = RemoteConnection::send; let _ = RemoteConnection::receive; let _ = RemoteConnection::close; let _ = auriga_client::Connected::<Socket>::into_parts; drop(auriga_client::remote::connect("", "", "", "", auriga_client::protocol::ClientKind::RemoteSessionClient, || None)); let _ = auriga_client::remote::https::send_https_request;' : ''}
     ${name === 'native' ? 'let _ = auriga_client::logging::init_host_logging; let _ = auriga_client::keyvault::build_keyvault_policy;' : ''}
 }
 `)
@@ -58,6 +64,10 @@ fn main() {
     for (const mod of ['host_paths', 'blob_read', ...(!local ? ['local','blob_ingress'] : []), ...(!remote ? ['remote'] : [])]) {
       writeFileSync(main, 'use auriga_client::' + mod + '; fn main() {}\n')
       cargo(cwd, ['check', '--locked'], mod)
+    }
+    if (remote) {
+      writeFileSync(main, 'fn leak(c: auriga_client::remote::RemoteConnection) { let _ = c.inner; } fn main() {}')
+      cargo(cwd, ['check', '--locked'], 'private-wire')
     }
     console.log('client consumer passed', name)
   }

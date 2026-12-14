@@ -44,6 +44,7 @@ npm run check
 - `npm run build:web`：构建 `clients/` 前端产物
 - `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
+- Rust 客户端连接与历史编号配置见[控制通道使用说明](docs/architecture/protocol.md#rust-客户端控制通道)。
 - 独立客户端检查运行 `cargo fetch --locked` 后执行 `node testing/ci/client-consumers.mjs`，覆盖无特性、本机、远程、双传输、默认和原生组合。
 - 独立扩展接口示例运行 `cargo run -p auriga-extension --example subscriber --locked`。节点内置 `counter`（三类状态）和 `completion-counter`（仅回合完成），默认关闭，仅做进程内计数。授权方式见[只读扩展管理](docs/architecture/protocol.md#只读扩展管理)。
 

@@ -2,29 +2,29 @@
 #[cfg(feature = "local")]
 use crate::local::{self, LocalOwnerStream};
 #[cfg(feature = "remote")]
-use crate::remote::{self, Socket};
+use crate::remote::{ConnectFailure, RemoteConnection};
 use crate::{
     Connected,
-    state::{Intent, State, allowed},
+    state::{IdentifierBudget, IdentifierUsage, Intent, State, allowed},
 };
-#[cfg(feature = "remote")]
-use auriga_protocol::MAX_CONTROL_FRAME_BYTES;
 use auriga_protocol::{
     AccessScope, ClientFrame, CommandPayload, DisconnectReason, ServerFrame, SubscriptionTarget,
     TimelineEventStamp, WelcomeFrame,
 };
-#[cfg(feature = "remote")]
-use futures_util::SinkExt as _;
 #[cfg(feature = "local")]
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-#[cfg(feature = "remote")]
-use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Denied,
     Duplicate,
+    /// 新编号超出显式配置的上限，未发送。
+    BudgetExceeded,
+    /// 编码或入队未完成，确定未发送。
+    NotSent,
+    /// 写入中断，命令结果未知。
+    WriteInterrupted,
     Closed,
     Protocol,
     Goodbye(DisconnectReason),
@@ -47,7 +47,7 @@ enum Transport {
     #[cfg(feature = "local")]
     Local(LocalOwnerStream),
     #[cfg(feature = "remote")]
-    Remote(Box<Socket>),
+    Remote(Box<RemoteConnection>),
 }
 /// 每个实例只服务一个已验证的连接。出站后未收到回执的命令执行结果未知。
 pub struct Client {
@@ -64,8 +64,8 @@ impl From<Connected<LocalOwnerStream>> for Client {
     }
 }
 #[cfg(feature = "remote")]
-impl From<Connected<Socket>> for Client {
-    fn from(c: Connected<Socket>) -> Self {
+impl From<Connected<RemoteConnection>> for Client {
+    fn from(c: Connected<RemoteConnection>) -> Self {
         Self::new(Transport::Remote(Box::new(c.transport)), c.welcome)
     }
 }
@@ -128,16 +128,48 @@ impl Client {
     pub fn sent_frames(&self) -> u64 {
         self.sent
     }
+    /// 仅在新连接首次使用前设置限制。默认不限制。
+    /// # Errors
+    /// 已使用过编号的连接拒绝修改预算。
+    pub fn set_identifier_budget(&mut self, budget: IdentifierBudget) -> Result<(), Error> {
+        if self.state.usage.count != 0 {
+            return Err(Error::Duplicate);
+        }
+        self.state.budget = budget;
+        Ok(())
+    }
+
+    /// 包含已完成、取消和退订的编号，不含集合自身的内存开销。
+    #[must_use]
+    pub const fn identifier_usage(&self) -> IdentifierUsage {
+        self.state.usage
+    }
+
     /// 取走传输直至完整写入，取消或异常时禁止复用半帧连接。
     async fn send(&mut self, frame: ClientFrame) -> Result<(), Error> {
+        #[cfg(feature = "remote")]
+        let outgoing = if matches!(self.transport, Some(Transport::Remote(_))) {
+            Some(crate::remote::encode(&frame).map_err(|_| Error::NotSent)?)
+        } else {
+            None
+        };
+        #[cfg(feature = "local")]
+        let local_bytes = if matches!(self.transport, Some(Transport::Local(_))) {
+            Some(auriga_protocol::codec::encode_frame_bytes(&frame).map_err(|_| Error::NotSent)?)
+        } else {
+            None
+        };
+        if matches!(self.transport, Some(Transport::Embedded(..))) {
+            auriga_protocol::codec::encode_frame_bytes(&frame).map_err(|_| Error::NotSent)?;
+        }
         #[cfg_attr(not(any(feature = "remote", feature = "local")), allow(unused_mut))]
         let mut transport = self.transport.take().ok_or(Error::Closed)?;
         match transport {
             Transport::Embedded(ref tx, _) => {
                 tokio::time::timeout(Duration::from_secs(5), tx.send(frame))
                     .await
-                    .map_err(|_| Error::Closed)?
-                    .map_err(|_| Error::Closed)?;
+                    .map_err(|_| Error::NotSent)?
+                    .map_err(|_| Error::NotSent)?;
             }
             #[cfg(feature = "local")]
             Transport::Local(mut stream) => {
@@ -145,22 +177,17 @@ impl Client {
                 let stop = cancel.0.clone();
                 let end = std::time::Instant::now() + Duration::from_secs(5);
                 transport = tokio::task::spawn_blocking(move || {
-                    local::write_until(&mut stream, &frame, end, &stop)
-                        .map_err(|_| Error::Closed)?;
+                    stream
+                        .write_client_until(&local_bytes.ok_or(Error::NotSent)?, end, &stop)
+                        .map_err(|_| Error::WriteInterrupted)?;
                     Ok(Transport::Local(stream))
                 })
                 .await
-                .map_err(|_| Error::Closed)??;
+                .map_err(|_| Error::WriteInterrupted)??;
             }
             #[cfg(feature = "remote")]
             Transport::Remote(ref mut ws) => {
-                let text = serde_json::to_string(&frame).map_err(|_| Error::Protocol)?;
-                if text.len() > MAX_CONTROL_FRAME_BYTES {
-                    return Err(Error::Protocol);
-                }
-                ws.send(Message::Text(text.into()))
-                    .await
-                    .map_err(|_| Error::Closed)?;
+                ws.send_message(outgoing.ok_or(Error::NotSent)?).await?;
             }
         }
         self.transport = Some(transport);
@@ -173,14 +200,17 @@ impl Client {
         if self.welcome().ok_or(Error::Closed)?.granted_scope == AccessScope::RemoteNotifier {
             return Err(Error::Denied);
         }
-        if !self.state.used_requests.insert(id.clone()) {
+        if self.state.used_requests.contains(&id) {
             return Err(Error::Duplicate);
         }
+        let usage = self.state.usage.add(&id, self.state.budget)?;
         self.send(ClientFrame::Command {
             request_id: id.clone(),
             command,
         })
         .await?;
+        self.state.usage = usage;
+        self.state.used_requests.insert(id.clone());
         self.state.requests.insert(id);
         Ok(())
     }
@@ -194,25 +224,32 @@ impl Client {
         if !allowed(self.welcome().ok_or(Error::Closed)?, &target) {
             return Err(Error::Denied);
         }
-        if !self.state.used_subscriptions.insert(id.clone()) {
+        if self.state.used_subscriptions.contains(&id) {
             return Err(Error::Duplicate);
         }
+        let usage = self.state.usage.add(&id, self.state.budget)?;
         self.send(ClientFrame::Subscribe {
             subscription_id: id.clone(),
             target: target.clone(),
         })
         .await?;
+        self.state.usage = usage;
+        self.state.used_subscriptions.insert(id.clone());
         self.state.active.insert(id, Intent::new(target));
         Ok(())
     }
     /// # Errors
     /// 无此订阅或发送失败。
     pub async fn unsubscribe(&mut self, id: &str) -> Result<(), Error> {
-        self.state.active.remove(id).ok_or(Error::Denied)?;
+        if !self.state.active.contains_key(id) {
+            return Err(Error::Denied);
+        }
         self.send(ClientFrame::Unsubscribe {
             subscription_id: id.to_owned(),
         })
-        .await
+        .await?;
+        self.state.active.remove(id);
+        Ok(())
     }
     /// 确认本订阅实际应用到的事件，拒绝旧代及未投递位置。
     pub fn applied(&mut self, id: &str, stamp: TimelineEventStamp) -> bool {
@@ -229,6 +266,12 @@ impl Client {
         }
         let welcome = fresh.welcome().ok_or(Error::Closed)?;
         if self.welcome.node_id == welcome.node_id {
+            let mut projected = fresh.state.usage;
+            for (id, intent) in &self.state.active {
+                if allowed(welcome, &intent.target) {
+                    projected = projected.add(id, fresh.state.budget)?;
+                }
+            }
             drop(self.transport);
             for (id, intent) in self.state.active {
                 if allowed(&fresh.welcome, &intent.target) {
@@ -252,24 +295,27 @@ impl Client {
                     let cancel = CancelOnDrop(std::sync::Arc::default());
                     let stop = cancel.0.clone();
                     let (stream, event) = tokio::task::spawn_blocking(move || {
-                        let event = local::read_server_frame_poll(
-                            &mut stream,
-                            Duration::from_millis(50),
-                            &stop,
-                        );
+                        let event = local::poll(&mut stream, Duration::from_millis(50), &stop);
                         (stream, event)
                     })
                     .await
                     .map_err(|_| Error::Closed)?;
                     transport = Transport::Local(stream);
-                    let Some(event) = event.map_err(|_| Error::Closed)? else {
+                    let Some(event) = event.map_err(|err| match err {
+                        local::ReadFailure::Protocol(_) => Error::Protocol,
+                        local::ReadFailure::Closed(_) => Error::Closed,
+                    })?
+                    else {
                         continue;
                     };
                     event
                 }
                 #[cfg(feature = "remote")]
                 Transport::Remote(ref mut ws) => {
-                    remote::receive(ws).await.map_err(|_| Error::Closed)?
+                    ws.receive().await.map_err(|error| match error {
+                        ConnectFailure::ProtocolIncompatible(_) => Error::Protocol,
+                        _ => Error::Closed,
+                    })?
                 }
             };
             if let ServerFrame::Goodbye { reason } = event {
@@ -288,5 +334,88 @@ impl Client {
                 return Ok(event);
             }
         }
+    }
+}
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use auriga_protocol::{
+        ClientKind, EmptyCommandParams, HelloFrame, PROTOCOL_VERSION, WatchTopic,
+    };
+
+    #[tokio::test]
+    async fn long_connection_counts_cancelled_and_retired_ids() {
+        let (tx, mut frames) = tokio::sync::mpsc::channel(4);
+        let (server, rx) = tokio::sync::mpsc::channel(1);
+        server
+            .send(ServerFrame::Welcome {
+                welcome: WelcomeFrame {
+                    node_id: "n".into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    product_version: "test".into(),
+                    granted_scope: AccessScope::LocalOwner,
+                    accepted_features: vec![],
+                },
+            })
+            .await
+            .expect("welcome");
+        let mut client = Client::connect_in_process((tx, rx), "n")
+            .await
+            .expect("client");
+        assert!(matches!(
+            frames.recv().await,
+            Some(ClientFrame::Hello {
+                hello: HelloFrame {
+                    client_kind: ClientKind::LocalWorkbench,
+                    ..
+                },
+                ..
+            })
+        ));
+        let cmd = || CommandPayload::HostStatus(EmptyCommandParams {});
+        client
+            .set_identifier_budget(IdentifierBudget {
+                max_count: Some(20_000),
+                max_bytes: None,
+            })
+            .expect("limit");
+        for n in 0..10_000 {
+            let id = n.to_string();
+            client.command(id.clone(), cmd()).await.expect("command");
+            assert!(client.cancel_wait(&id));
+            client
+                .subscribe(
+                    id.clone(),
+                    SubscriptionTarget::Watch {
+                        topic: WatchTopic::SessionsSummary,
+                    },
+                )
+                .await
+                .expect("watch");
+            client.unsubscribe(&id).await.expect("unsubscribe");
+            assert!(matches!(
+                frames.recv().await,
+                Some(ClientFrame::Command { .. })
+            ));
+            assert!(matches!(
+                frames.recv().await,
+                Some(ClientFrame::Subscribe { .. })
+            ));
+            assert!(matches!(
+                frames.recv().await,
+                Some(ClientFrame::Unsubscribe { .. })
+            ));
+        }
+        assert_eq!(
+            client.command("0".into(), cmd()).await,
+            Err(Error::Duplicate)
+        );
+        assert_eq!(
+            client.command("new".into(), cmd()).await,
+            Err(Error::BudgetExceeded)
+        );
+        assert_eq!(client.identifier_usage().count, 20_000);
+        assert!(client.state.active.is_empty() && client.state.requests.is_empty());
+        assert!(frames.try_recv().is_err());
     }
 }

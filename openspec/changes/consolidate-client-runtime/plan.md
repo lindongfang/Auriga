@@ -67,3 +67,7 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | CRT-001 至 CRT-007 | 独立 tester | 无 | not-run | 待实施与独立验收 |
+
+Windows 开发自测：超限请求在修复前使本机连接失效（red.log），修复后保留连接且不计入用量。Client native 20 项和编译失败文档测试通过。独立消费者六种组合含裸流访问反例通过。真实宿主本机与回环网关 cltr_007 均通过。桌面 M4 最终 9 项通过，覆盖静默握手、版本不匹配、取消读取以及两条路径 256 KiB 精确边界和超限。受控 WSS 对端与真实网关分开核验。
+
+分步执行规范检查、前端静态检查、190 项单测、双内核 114 项（4 workers）和 npm run check:rust，全部通过。额外构建与宿主测试同时使用 auri.exe 时出现 Windows 文件占用，测试结束后串行 npm run build:rust 通过。新增握手回归单独执行全工作区 Clippy 与 M4。原始记录在 `testing/runs/consolidate-client-runtime/`。macOS、Linux 和标记忽略的真实驱动探针未执行。
