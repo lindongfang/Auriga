@@ -34,7 +34,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 收发与 Schema [Lens-Security] 存储严格 [Lens-Governance] 证据 | PV1 通过且无高危 | passed | ddfb42a8，PV1 两项通过，R1 零高危 |
-| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Contract] 类型与样本 [Lens-Security] 未知字段与枚举 [Lens-Governance] 证据 | 独立验收与审查通过 | pending | 待锁定 |
+| 集成交付门禁 | 独立 tester 和 reviewer | [Lens-Contract] 类型与样本 [Lens-Security] 未知字段与枚举 [Lens-Governance] 证据 | 独立验收与审查通过 | passed | 34bdbaf62a5478aff2db70b45dcc6524d07a1c6e，R1 零高危，独立验收通过 |
 
 ## Main E2E
 
@@ -61,4 +61,5 @@ mode: required
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| 全部 | tester | 待锁定 | not-run | 待验收 |
+| RXT-001 至 RXT-004 | tester | 34bdbaf62a5478aff2db70b45dcc6524d07a1c6e | passed | Windows 独立复验协议 44 项、控制库 10 项，覆盖生成契约、最小字段与固定历史样本 |
+| PV1、PV2 | coder | 34bdbaf62a5478aff2db70b45dcc6524d07a1c6e | passed | 旧代码拒收 revision，新代码通过两包测试和 Clippy。未在本机执行其他平台或外部驱动测试。 |
