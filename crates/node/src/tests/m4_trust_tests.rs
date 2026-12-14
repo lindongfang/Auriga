@@ -2204,6 +2204,11 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
     // 5. 推进时钟越过 TTL 验证所有配对窗口关闭后提交返 WindowClosed (404)，且超过滑窗限流返 RateLimitedOrFull。
     now_ms.fetch_add(40_000, Ordering::AcqRel);
     assert_eq!(
+        app.poll_remote_pairing_request(&first.request_id, &first.poll_token)
+            .err(),
+        Some(PairingPollError::NotFound)
+    );
+    assert_eq!(
         app.submit_remote_pairing_request(&code.pairing_token, "dev-late", "client", &k1.spki_b64)
             .err(),
         Some(PairingSubmitError::WindowClosed)
@@ -2279,6 +2284,33 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             &k1.spki_b64,
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        race_reg
+            .poll_request(&race_sub.request_id, &race_sub.poll_token)
+            .is_ok()
+    );
+    race_reg
+        .issue_window(
+            signer.node_id(),
+            "https://127.0.0.1:9443",
+            signer.identity_fingerprint(),
+            60,
+            1,
+        )
+        .unwrap();
+    race_now_ms.fetch_add(30_000, Ordering::AcqRel);
+    assert!(
+        race_reg
+            .poll_request(&race_sub.request_id, &race_sub.poll_token)
+            .is_ok()
+    );
+    race_now_ms.fetch_add(30_000, Ordering::AcqRel);
+    assert_eq!(
+        race_reg
+            .poll_request(&race_sub.request_id, &race_sub.poll_token)
+            .err(),
+        Some(PairingPollError::NotFound)
+    );
     let snapshot = race_reg
         .get_pending_for_decision(&race_sub.request_id)
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -2287,6 +2319,21 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
         race_reg.finalize_approved_decision(snapshot, RemotePeerRole::Client),
         Ok(PairingRequestStatusWire::Approved)
     );
+    assert_eq!(
+        race_reg
+            .poll_request(&race_sub.request_id, &race_sub.poll_token)
+            .err(),
+        Some(PairingPollError::NotFound)
+    );
+    race_reg
+        .issue_window(
+            signer.node_id(),
+            "https://127.0.0.1:9443",
+            signer.identity_fingerprint(),
+            30,
+            1,
+        )
+        .unwrap();
     let race_poll = race_reg
         .poll_request(&race_sub.request_id, &race_sub.poll_token)
         .unwrap_or_else(|e| panic!("{e:?}"));

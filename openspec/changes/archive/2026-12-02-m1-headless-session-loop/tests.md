@@ -67,8 +67,8 @@
 ### SESS-001 控制面四层单向分层与全工作区依赖门禁
 
 - 用例级别：L1/L3
-- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-node control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test -p auriga-node --test workspace_dependency_rules --locked`，检查 `crates/node/src/` 下 `ingress`、`app`、`domain`、`ports` 四层源码的静态导入扫描结果以及工作区成员传递依赖图（含 `auriga-node`、`auriga-platform`、`auriga-protocol` 与 `auriga-remote-gateway`）。
-- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-node` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`node_layer_rules` 验证控制面仅经端口访问存储与驱动，`auriga-platform` 与 `auriga-protocol` 保持零 `tokio` / `tracing` 传递依赖，且 `auriga-remote-gateway` 传递闭包仍严格只含 `auriga-protocol`。
+- 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-node control_plane_internal_directories_enforce_one_way_layering --locked` 与 `cargo test -p auriga-node --test workspace_dependency_rules --test node_layer_rules --locked`，检查 `crates/node/src/` 下 `ingress`、`app`、`domain`、`ports` 四层源码的静态导入扫描结果以及工作区成员传递依赖图（含 `auriga-node`、`auriga-platform`、`auriga-protocol`）及 `transport::remote` 分层检查（两入口）。
+- 预期结果：两项静态依赖门禁全部通过（退出码 `0`）；确认 `auriga-node` 内部严格保持 `ingress → app → domain → ports` 单向依赖（`app` 不得引用 `ingress`，`domain` 不得引用 `app`/`ingress`，`ports` 零内部向上依赖）；`node_layer_rules` 验证控制面仅经端口访问存储与驱动，`auriga-platform` 与 `auriga-protocol` 保持零 `tokio` / `tracing` 传递依赖，且 `node_layer_rules` 验证远程传输的工作区导入限于 `auriga-protocol`。
 
 ### SESS-002 基于能力令牌的越权指令拦截与订阅拒绝断言
 

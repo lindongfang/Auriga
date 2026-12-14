@@ -11,7 +11,6 @@ members = [
     "crates/control-store",
     "crates/harness-protocol",
     "crates/transcript-store",
-    "crates/remote-gateway",
     "crates/node",
     "crates/desktop",
 ]
@@ -33,7 +32,6 @@ auriga-protocol = { version = "0.1.0", path = "crates/protocol" }
 auriga-platform = { version = "0.1.0", path = "crates/platform" }
 auriga-harness-protocol = { version = "0.1.0", path = "crates/harness-protocol" }
 auriga-transcript-store = { version = "0.1.0", path = "crates/transcript-store" }
-auriga-remote-gateway = { version = "0.1.0", path = "crates/remote-gateway" }
 auriga-node = { version = "0.1.0", path = "crates/node" }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }

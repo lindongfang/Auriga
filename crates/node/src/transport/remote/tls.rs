@@ -7,10 +7,10 @@
 //! - `CustomCertificate` 校验 PEM 证书链非空与私钥匹配，并用 `der` 精确提取叶证书 SPKI 指纹，任何错误均不泄漏私钥原文。
 
 use std::fmt;
-use std::fs::File;
+
 use std::io::BufReader;
 use std::net::IpAddr;
-use std::path::Path;
+
 use std::sync::Arc;
 
 use der::asn1::BitStringRef;
@@ -28,7 +28,7 @@ use rustls::{ServerConfig, SignatureAlgorithm, SignatureScheme};
 use rustls_pki_types::pem::PemObject as _;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, SubjectPublicKeyInfoDer};
 
-use crate::TlsProvisioningMode;
+use super::TlsProvisioningMode;
 
 /// 远程网关向宿主请求使用节点 P-256 身份密钥签名的窄接口（支持不可导出硬件密钥）。
 pub trait TlsIdentitySigner: Send + Sync {
@@ -243,6 +243,7 @@ pub struct ProvisionedTlsMaterials {
     /// 叶证书 SPKI SHA-256 64 位小写十六进制指纹。
     pub spki_fingerprint_hex: String,
     /// 叶证书 SPKI DER 字节流。
+    #[cfg(any(test, feature = "test-support"))]
     pub leaf_spki_der: Vec<u8>,
     /// 仅接受 TLS 1.3 且固定 `ring` 后端的服务端配置。
     pub server_config: Arc<ServerConfig>,
@@ -311,6 +312,7 @@ pub fn build_self_signed_tls_config(
     Ok(ProvisionedTlsMaterials {
         mode: TlsProvisioningMode::SelfSignedSpkiPinned,
         spki_fingerprint_hex,
+        #[cfg(any(test, feature = "test-support"))]
         leaf_spki_der,
         server_config,
     })
@@ -321,16 +323,10 @@ pub fn build_self_signed_tls_config(
 /// # Errors
 ///
 /// 文件不可读、PEM 格式错误、证书链为空或私钥与叶证书公钥不匹配时返回脱敏错误描述。
-pub fn inspect_and_build_custom_tls_config(
-    cert_pem_path: &Path,
-    key_pem_path: &Path,
+pub fn parse_custom_tls_config(
+    cert_file: impl std::io::Read,
+    key_file: impl std::io::Read,
 ) -> Result<ProvisionedTlsMaterials, String> {
-    let cert_file = File::open(cert_pem_path).map_err(|err| {
-        format!(
-            "读取 TLS 证书文件失败（{}）：{err}",
-            cert_pem_path.display()
-        )
-    })?;
     let mut cert_reader = BufReader::new(cert_file);
     let cert_chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_reader_iter(&mut cert_reader)
@@ -342,8 +338,6 @@ pub fn inspect_and_build_custom_tls_config(
         return Err("自定义 TLS PEM 证书链为空，至少需要一张叶证书".to_owned());
     };
 
-    let key_file = File::open(key_pem_path)
-        .map_err(|err| format!("读取 TLS 私钥文件失败（{}）：{err}", key_pem_path.display()))?;
     let mut key_reader = BufReader::new(key_file);
     let private_key: PrivateKeyDer<'static> = PrivateKeyDer::from_pem_reader(&mut key_reader)
         .map_err(|_| {
@@ -365,6 +359,7 @@ pub fn inspect_and_build_custom_tls_config(
     Ok(ProvisionedTlsMaterials {
         mode: TlsProvisioningMode::CustomCertificate,
         spki_fingerprint_hex,
+        #[cfg(any(test, feature = "test-support"))]
         leaf_spki_der,
         server_config,
     })
@@ -669,14 +664,20 @@ mod tests {
         std::fs::write(&key_path, &key1_pem).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(&bad_key_path, &key2_pem).unwrap_or_else(|e| panic!("{e}"));
 
-        let bad_err = inspect_and_build_custom_tls_config(&cert_path, &bad_key_path)
-            .err()
-            .unwrap_or_else(|| unreachable!("不匹配私钥必须被拒绝"));
+        let bad_err = parse_custom_tls_config(
+            std::fs::File::open(&cert_path).unwrap(),
+            std::fs::File::open(&bad_key_path).unwrap(),
+        )
+        .err()
+        .unwrap_or_else(|| unreachable!("不匹配私钥必须被拒绝"));
         assert!(!bad_err.contains("BEGIN PRIVATE KEY"));
         assert!(!bad_err.contains(&key2_pem));
 
-        let custom = inspect_and_build_custom_tls_config(&cert_path, &key_path)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let custom = parse_custom_tls_config(
+            std::fs::File::open(&cert_path).unwrap(),
+            std::fs::File::open(&key_path).unwrap(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(custom.mode, TlsProvisioningMode::CustomCertificate);
         assert_eq!(
             custom.leaf_spki_der,

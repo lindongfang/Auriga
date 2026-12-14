@@ -15,7 +15,9 @@ use auriga_node::test_support::control_port::{
     ControlStore as _, PersistentIdempotencyEntry, PersistentIdempotencyLookup,
 };
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+use auriga_node::test_support::extract_cert_spki_der;
 use auriga_node::test_support::host_paths::HostPaths;
+use auriga_node::test_support::sha256_hex as rg_sha256_hex;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::lock::DirectoryLock;
 use auriga_protocol::{
@@ -23,8 +25,6 @@ use auriga_protocol::{
     SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_remote_gateway::extract_cert_spki_der;
-use auriga_remote_gateway::sha256_hex as rg_sha256_hex;
 use auriga_transcript_store::{
     TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };

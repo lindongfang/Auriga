@@ -7,6 +7,9 @@ use syn::{
 };
 
 const NETWORK: &[&str] = &[
+    "http",
+    "der",
+    "ring",
     "hyper",
     "hyper_util",
     "http_body_util",
@@ -26,8 +29,7 @@ fn name(id: &syn::Ident) -> String {
 fn violation(layer: &str, path: &str) -> Option<&'static str> {
     let layer = layer.strip_prefix("internal::").unwrap_or(layer);
     let root = layer.split("::").next()?;
-    let legacy = root == "gateway";
-    let remote = legacy || layer == "transport::remote" || layer.starts_with("transport::remote::");
+    let remote = layer == "transport::remote" || layer.starts_with("transport::remote::");
     let transport = remote || root == "transport";
     let business = BUSINESS.contains(&root);
     let parts: Vec<_> = path.split("::").collect();
@@ -62,6 +64,12 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
             return Some("hpke-scope");
         }
     }
+    if let Some(rule) = direction(layer, &parts) {
+        return Some(rule);
+    }
+    if let Some(rule) = gateway_scope(layer, remote, first, &parts) {
+        return Some(rule);
+    }
     if !(transport || business) {
         return None;
     }
@@ -86,12 +94,8 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
     }
     if matches!(first, "std" | "tokio")
         && matches!(parts.get(1).copied(), None | Some("fs" | "*" | "self"))
-        && !(layer == "gateway::tls" && path == "std::fs::File")
     {
         return Some("filesystem");
-    }
-    if let Some(rule) = direction(layer, &parts) {
-        return Some(rule);
     }
     if path.contains("::")
         && (transport || business)
@@ -109,6 +113,38 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
     {
         return Some("adapter");
     }
+    None
+}
+
+fn gateway_scope(layer: &str, remote: bool, first: &str, parts: &[&str]) -> Option<&'static str> {
+    if layer == "adapters::gateway_manager"
+        && parts.iter().any(|p| {
+            matches!(
+                *p,
+                "ControlPlaneApp"
+                    | "TrustGate"
+                    | "ConnectionGrant"
+                    | "control_store"
+                    | "snapshot_adapter"
+                    | "auriga_control_store"
+                    | "auriga_transcript_store"
+                    | "app"
+                    | "domain"
+                    | "ingress"
+                    | "bind_runtime"
+                    | "HostRemoteBackend"
+            )
+        })
+    {
+        return Some("manager");
+    }
+    if remote
+        && first.starts_with("auriga_")
+        && first != "auriga_protocol"
+        && first != "auriga_platform"
+    {
+        return Some("implementation");
+    }
     if remote
         && parts.iter().any(|s| {
             matches!(
@@ -117,6 +153,10 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
                     | "TrustGate"
                     | "ConnectionGrant"
                     | "HeadlessHost"
+                    | "RemoteGatewayPort"
+                    | "HostRemoteGatewayController"
+                    | "gateway_manager"
+                    | "RemoteEnableRequest"
                     | "PlatformSigningKey"
             )
         })
@@ -129,10 +169,8 @@ fn violation(layer: &str, path: &str) -> Option<&'static str> {
 fn direction(layer: &str, parts: &[&str]) -> Option<&'static str> {
     let first = parts[0];
     let root = layer.split("::").next()?;
-    let legacy = root == "gateway";
     if BUSINESS.contains(&first)
         && (root == "transport"
-            || legacy
             || BUSINESS.iter().position(|l| *l == first) < BUSINESS.iter().position(|l| *l == root))
     {
         return Some("direction");
@@ -153,8 +191,7 @@ fn direction(layer: &str, parts: &[&str]) -> Option<&'static str> {
         }
         target.extend(iter);
         let to = target.first().copied().unwrap_or("");
-        if !legacy
-            && root == "transport"
+        if root == "transport"
             && (to != "transport" || target.get(1).copied() != layer.split("::").nth(1))
         {
             return Some("transport");
@@ -366,6 +403,9 @@ fn production_modules_follow_layers() {
                 "internal::adapters",
                 "internal::transport::embedded",
                 "internal::transport::local",
+                "internal::transport::remote::tls",
+                "internal::transport::remote::server",
+                "internal::adapters::gateway_manager",
             ][..],
         ),
         (
@@ -380,12 +420,10 @@ fn production_modules_follow_layers() {
                 "internal::adapters",
                 "internal::transport::embedded",
                 "internal::transport::local",
+                "internal::transport::remote::tls",
+                "internal::transport::remote::server",
+                "internal::adapters::gateway_manager",
             ],
-        ),
-        (
-            "remote-gateway/src/lib.rs",
-            "gateway",
-            &["gateway::server", "gateway::tls"],
         ),
     ] {
         let mut audit = Audit {
@@ -419,7 +457,7 @@ fn dependency_error(package: &str, dep: &Value) -> Option<&'static str> {
     }
     if name == "rusqlite"
         || (name == "hpke" && package != "auriga-node")
-        || (NETWORK.contains(&name.as_str()) && package != "auriga-remote-gateway")
+        || (NETWORK.contains(&name.as_str()) && package != "auriga-node")
     {
         return Some("scope");
     }
@@ -464,7 +502,8 @@ fn manifests_keep_development_edges_out_of_production() {
         }
     }
     assert_eq!(hpke_owners, ["auriga-node"]);
-    for package in ["auriga-node", "auriga-remote-gateway"] {
+    {
+        let package = "auriga-node";
         let p = metadata["packages"]
             .as_array()
             .expect("packages")
@@ -486,7 +525,7 @@ fn manifests_keep_development_edges_out_of_production() {
         ),
         (serde_json::json!({"name":"hpke","features":[]}), None),
         (
-            serde_json::json!({"name":"auriga-remote-gateway","features":["test-support"]}),
+            serde_json::json!({"name":"auriga-node","features":["test-support"]}),
             Some("feature"),
         ),
         (
@@ -498,7 +537,7 @@ fn manifests_keep_development_edges_out_of_production() {
     }
     assert_eq!(
         dependency_error(
-            "auriga-remote-gateway",
+            "auriga-node",
             &serde_json::json!({"name":"hyper","features":["client"]})
         ),
         Some("feature")
@@ -614,7 +653,27 @@ fn remote_denies_host_authority_and_file_access() {
         Some("decrypt"),
     );
     check_source(remote, "pub use hyper as h;", Some("export"));
-    check_source("gateway::tls", "use std::fs::File;", None);
+    for item in [
+        "use crate::app::ControlPlaneApp as App;",
+        "struct Bad{app:Weak<ControlPlaneApp>}",
+        "use auriga_control_store::Store;",
+    ] {
+        check_source("internal::adapters::gateway_manager", item, Some("manager"));
+    }
+    check_source(
+        remote,
+        "struct Bad{app:Weak<ControlPlaneApp>}",
+        Some("authority"),
+    );
+    check_source(
+        remote,
+        "use RemoteGatewayPort as Control;",
+        Some("authority"),
+    );
+    for dep in NETWORK {
+        check_source("domain", &format!("use {dep} as x;"), Some("network"));
+        check_source("runtime", &format!("pub use {dep} as x;"), Some("export"));
+    }
     check_source(
         "transport::remote::tls",
         "use std::fs::File;",
@@ -742,12 +801,7 @@ fn forwarded_features_stay_out_of_the_production_graph() {
         String::from_utf8_lossy(&output.stderr)
     );
     let tree = String::from_utf8(output.stdout).expect("UTF-8 cargo tree");
-    for required in [
-        "auriga-node",
-        "auriga-remote-gateway",
-        "hyper",
-        "tokio-tungstenite",
-    ] {
+    for required in ["auriga-node", "rustls", "hyper", "tokio-tungstenite"] {
         assert!(
             tree.contains(&format!("|{required} v")),
             "missing {required}"
@@ -756,13 +810,13 @@ fn forwarded_features_stay_out_of_the_production_graph() {
     let errors = production_feature_errors(&tree);
     assert!(errors.is_empty(), "{errors:?}");
     // 即使由上游 default 转发，实际图也会列出 client。
-    let forwarded = "client,http1,server|hyper v1.0.0\nconnect,handshake|tokio-tungstenite v0.30.0\ntest-support|auriga-remote-gateway v0.1.0 (path with spaces)";
+    let forwarded = "client,http1,server|hyper v1.0.0\nconnect,handshake|tokio-tungstenite v0.30.0\ntest-support|auriga-node v0.1.0 (path with spaces)";
     assert_eq!(
         production_feature_errors(forwarded),
         [
             "hyper/client",
             "tokio-tungstenite/connect",
-            "auriga-remote-gateway/test-support"
+            "auriga-node/test-support"
         ]
     );
 }

@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::transport::remote::RemoteGatewayConfig;
 use super::transport::{
     embedded,
     local::{pump_local_owner_stream, write_contract_frame},
@@ -55,7 +56,6 @@ use auriga_protocol::{
     ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
-use auriga_remote_gateway::RemoteGatewayConfig;
 use auriga_transcript_store::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -550,7 +550,7 @@ impl HeadlessHost {
 
     /// 返回远程纯协议网关热插拔控制器引用。
     #[must_use]
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn remote_gateway(&self) -> &Arc<HostRemoteGatewayController> {
         &self.remote_gateway
     }
@@ -1351,11 +1351,8 @@ fn assemble_host_control_plane(
     harness_adapter: &Arc<HostHarnessAdapter>,
     probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
-    let remote_gateway = Arc::new(HostRemoteGatewayController::new(
-        Arc::clone(&persist.signing_key),
-        inputs.blobs_dir,
-        remote_gateway_config,
-    ));
+    let (remote_gateway, requests) = HostRemoteGatewayController::channel();
+    let blobs_dir = inputs.blobs_dir.to_path_buf();
     let remote_gateway_port: Arc<dyn RemoteGatewayPort> =
         Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
     let assembled = assemble_control_plane_runtime(
@@ -1378,11 +1375,18 @@ fn assemble_host_control_plane(
         ),
         probe_harness,
     );
-    remote_gateway.bind_runtime(
-        Arc::downgrade(&assembled.app),
+    let backend = crate::remote_gateway_adapter::HostRemoteBackend::new(
         Arc::clone(trust),
+        &assembled.app,
         Arc::clone(&assembled.registry),
+        blobs_dir,
         assembled.shutdown_token.child_token(),
+    );
+    remote_gateway.start(
+        requests,
+        Arc::clone(&persist.signing_key),
+        remote_gateway_config,
+        Arc::new(backend),
     );
     harness_adapter.bind_runtime_controls(assembled.shutdown_token.child_token());
     (assembled, remote_gateway)

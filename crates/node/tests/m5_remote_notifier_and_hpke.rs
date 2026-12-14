@@ -22,6 +22,7 @@ use auriga_node::test_support::logging::{
     RotatingLogConfig, RotatingLogWriter, redact_sensitive_text,
 };
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{extract_cert_spki_der, sha256_hex};
 use auriga_protocol::{
     AccessScope, ApprovalDecideParams, AttentionDigestEnvelope, AttentionUrgency, ClientFrame,
     ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
@@ -30,7 +31,6 @@ use auriga_protocol::{
     PushTargetRegisterParams, RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCreateParams,
     SessionPromptParams, SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
 };
-use auriga_remote_gateway::{extract_cert_spki_der, sha256_hex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
@@ -1484,7 +1484,7 @@ mod shared_client {
     async fn check_relay(owner: &mut InProcessProtocolClient, ep: &WsEndpoint<'_>, ws_dir: &Path) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        auriga_remote_gateway::server::FRAME_OBSERVER
+        auriga_node::test_support::FRAME_OBSERVER
             .set(|id| {
                 if id == "cltr-relay" {
                     COUNT.fetch_add(1, Ordering::Relaxed);

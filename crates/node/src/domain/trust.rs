@@ -5,7 +5,7 @@
 //! [`TrustGate`] 是控制面**唯一**的连接准入入口，令牌与连接授权凭证只在核验成功时签发：
 //! - 本机连接：宿主适配层提交 [`LocalPeerEvidence`]（进程内通道或 `auriga-platform` 读取的对端操作系统用户），
 //!   与节点所有者身份比对后按通道证据授予 `LocalOwner` 或 `LocalAdmin`；
-//! - 远程连接：`auriga-remote-gateway` 原样转交 `Hello` 与设备签名断言，由信任账本查出配对登记的角色并核验签名，
+//! - 远程连接：`transport::remote` 原样转交 `Hello` 与设备签名断言，由信任账本查出配对登记的角色并核验签名，
 //!   `Hello` 自报的客户端形态只做交叉校验，不能决定权限范围。
 //!
 //! # 编译期能力边界
@@ -763,10 +763,10 @@ pub fn decode_and_canonicalize_p256_spki_b64(
     if trimmed.is_empty() {
         return Err(ContractErrorCategory::InvalidRequest);
     }
-    let der = STANDARD
+    let public_key_der = STANDARD
         .decode(trimmed)
         .map_err(|_| ContractErrorCategory::InvalidRequest)?;
-    let vk = VerifyingKey::from_public_key_der(&der)
+    let vk = VerifyingKey::from_public_key_der(&public_key_der)
         .map_err(|_| ContractErrorCategory::InvalidRequest)?;
     let canonical = vk
         .to_public_key_der()
@@ -2760,7 +2760,7 @@ impl PendingPairingRegistry {
     ///
     /// # Errors
     ///
-    /// 记录不存在时返回 [`PairingPollError::NotFound`]，令牌不匹配时返回 [`PairingPollError::Unauthorized`]。
+    /// 无有效窗口或记录不存在时返回 [`PairingPollError::NotFound`]，令牌不匹配时返回 [`PairingPollError::Unauthorized`]。
     pub fn poll_request(
         &self,
         request_id: &str,
@@ -2772,6 +2772,12 @@ impl PendingPairingRegistry {
             .lock()
             .map_err(|_| PairingPollError::Internal("配对注册表锁异常".to_owned()))?;
         guard.purge_expired(now_ms);
+        if guard.windows.is_empty() {
+            return Err(PairingPollError::NotFound);
+        }
+        if poll_token.is_empty() {
+            return Err(PairingPollError::Unauthorized);
+        }
 
         if let Some(pending) = guard.pending.iter().find(|p| p.request_id == request_id) {
             if !ct_eq(pending.poll_token.as_bytes(), poll_token.as_bytes()) {

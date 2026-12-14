@@ -245,11 +245,11 @@ dependencies = [
  "auriga-node",
  "auriga-platform",
  "auriga-protocol",
- "auriga-remote-gateway",
  "auriga-transcript-store",
  "auriga-workspace",
  "base64 0.23.1",
  "bytes",
+ "der",
  "futures-util",
  "getrandom 0.4.3",
  "hpke",
@@ -299,31 +299,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
-]
-
-[[package]]
-name = "auriga-remote-gateway"
-version = "0.1.0"
-dependencies = [
- "auriga-protocol",
- "bytes",
- "der",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rcgen",
- "ring",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tokio-util",
- "tungstenite",
 ]
 
 [[package]]

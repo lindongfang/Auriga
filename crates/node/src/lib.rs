@@ -62,6 +62,10 @@ pub mod test_support {
         login_env, read_blob_range_from_dir, remote_gateway_adapter, runtime, snapshot_adapter,
         storage_ops, workspace_fs, worktree_adapter,
     };
+    pub use crate::internal::{
+        FRAME_OBSERVER, PAIR_ROUTE_PATH, RemoteGatewayConfig, RemotePairingPollOutcome,
+        RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
+    };
     pub use crate::management::{
         CLI_NAME, LocalAdminRpcError, device_cli, execute_local_admin_rpc,
         execute_local_admin_rpc_detailed, format_cli_version, format_fingerprint_grouped, logging,
@@ -71,9 +75,7 @@ pub mod test_support {
     pub use crate::ports::{
         blob, browser, control_store as control_port, harness, snapshot, workspace,
     };
-    pub use auriga_remote_gateway::{
-        PAIR_ROUTE_PATH, extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
-    };
+    pub use crate::remote_gateway_adapter::inspect_and_build_custom_tls_config;
     pub use auriga_transcript_store::blob_file_path;
     pub use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 }

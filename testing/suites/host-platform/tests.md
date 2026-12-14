@@ -103,7 +103,7 @@
 
 - 用例级别：L1/L3
 - 操作步骤：在仓库根目录依次执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` 与 `cargo deny check --locked`（覆盖 `advisories`、`licenses`、`bans`、`sources` 全部维度），并核查 `deny.toml`、`commitlint.config.mjs` 与 `.github/workflows/ci.yml` 配置。
-- 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`auriga-remote-gateway` 传递闭包仍严格只含 `auriga-protocol`、`auriga-platform` 与 `auriga-protocol` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check --locked` 退出码为 `0`。
+- 预期结果：`workspace_dependency_rules` 全绿通过，确认 `auriga-platform` 零工作区依赖、`node_layer_rules` 验证远程传输的工作区导入限于 `auriga-protocol`、`auriga-platform` 与 `auriga-protocol` 零 `tokio`/`rusqlite`/`tracing` 传递依赖，且除 `auriga-platform` 外其余工作区成员均未直接依赖 `windows-sys` 或 `libc`；`clippy` 零警告通过；`cargo deny check --locked` 退出码为 `0`。
 
 ### PLAT-013 标准输入管道双向通信与写端关闭投递 EOF
 
@@ -144,14 +144,14 @@
 ### PLAT-019 新增密码学依赖后的供应链合规与工作区依赖隔离门禁
 
 - 用例级别：L1/L3（Windows/macOS/Linux）
-- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/node/Cargo.toml`、`crates/remote-gateway/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
-- 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`auriga-remote-gateway` 传递闭包仍严格仅含 `auriga-protocol`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。
+- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/node/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --test node_layer_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
+- 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`node_layer_rules` 验证远程传输的工作区导入限于 `auriga-protocol`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。
 
 ### PLAT-020 三平台网络接口与路由变动监听、确定性停机防 UAF、受限降级与供应链门禁
 
 - 用例级别：L3/L4（Windows/macOS/Linux）
 - 操作步骤：在普通操作系统用户下执行 `cargo test -p auriga-platform --locked`、供应链合规与依赖隔离门禁校验：① **三平台非特权监听初始化、事件防抖合并与幂等顺序注销**：调用 `NetworkChangeWatcher::start(Duration::from_millis(300), sink)`（Windows 使用 `NotifyIpInterfaceChange` + `NotifyRouteChange2`；Linux 使用 `AF_NETLINK` + `pipe2` + `poll`；macOS 使用 `PF_ROUTE` + `pipe` + `fcntl(O_NONBLOCK/FD_CLOEXEC)`），通过可控测试唤醒桩连续注入高频变动脉冲验证 `300 ms` 防抖合并次数；随后在高频事件并发在途期间连续启停多轮并验证幂等 `shutdown(self)` / `Drop` 严格遵循“先撤销系统注册 / 写自管道等待回调与 `join()` 线程退出 → 再释放上下文”，另测试 Windows 半初始化（首个句柄成功、第二个句柄失败）先 `CancelMibChangeNotify2` 再释放上下文不泄漏；② **受限操作系统失败降级返回**：通过 `start_with_backend_for_test`（模拟禁用 `AF_NETLINK` / 系统注册报错）触发初始化失败，校验返回结构化 `PlatformError` 且无 panic/泄漏；③ **供应链合规与工作区隔离门禁**：检查根 `Cargo.toml`（仅 `windows-sys` 补充 `Win32_NetworkManagement_IpHelper`/`Ndis`/`WinSock` 同版本特性，零新增外部 crate）与 `crates/node/Cargo.toml`（客户端网络栈仅 `optional = true` 挂载于 `desktop-shell`），运行 `cargo test -p auriga-node --test workspace_dependency_rules --locked`、`cargo test -p auriga-node -p auriga-desktop --all-features --test workspace_dependency_rules --locked`、`cargo deny check --locked`、`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`，并对全部 6 个桌面目标运行 `cargo tree --locked --offline --target <triple> --edges normal,no-proc-macro` 对照无头 `auri` 与 `-p auriga-desktop`。
-- 预期结果：① 三平台非特权用户下均安全初始化，Windows/Unix 句柄严格带 `FD_CLOEXEC`/`O_NONBLOCK` 且防抖合并有效；并发启停及半初始化失败零悬空回调、零 UAF 与零句柄泄漏；② 受限底层错误精确返回结构化 `PlatformError` 供降级；③ `workspace_dependency_rules`、`cargo deny check --locked` 与 `clippy` 全绿通过，仅 `auriga-platform` 直接依赖 `windows-sys`/`libc`、`auriga-remote-gateway` 仍仅依赖 `auriga-protocol`、无头 `auri` 零 GUI/远程客户端传递依赖，全部 6 个桌面目标零 `option-ext` 与运行时 `MPL-2.0` 依赖。
+- 预期结果：① 三平台非特权用户下均安全初始化，Windows/Unix 句柄严格带 `FD_CLOEXEC`/`O_NONBLOCK` 且防抖合并有效；并发启停及半初始化失败零悬空回调、零 UAF 与零句柄泄漏；② 受限底层错误精确返回结构化 `PlatformError` 供降级；③ `workspace_dependency_rules`、`cargo deny check --locked` 与 `clippy` 全绿通过，仅 `auriga-platform` 直接依赖 `windows-sys`/`libc`、`node_layer_rules` 验证远程传输的工作区导入限于 `auriga-protocol`、无头 `auri` 零 GUI/远程客户端传递依赖，全部 6 个桌面目标零 `option-ext` 与运行时 `MPL-2.0` 依赖。
 
 ### PLAT-021 三平台 `available_disk_space_bytes` 卷可用空间探测、未建子目录回溯与非法路径报错
 

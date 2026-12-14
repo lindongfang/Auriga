@@ -58,10 +58,13 @@ pub use worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapt
 use auriga_protocol::AccessScope;
 
 #[cfg(feature = "test-support")]
-pub use auriga_remote_gateway::RemoteBackend;
-#[cfg(feature = "test-support")]
-pub use auriga_remote_gateway::{
+pub use transport::remote::{
     AdmittedRemotePeer, RemoteGateway, RemoteGatewayMode, RemotePeerRole, TlsProvisioningMode,
+};
+#[cfg(feature = "test-support")]
+pub use transport::remote::{
+    PAIR_ROUTE_PATH, RemoteBackend, RemoteGatewayConfig, RemotePairingPollOutcome,
+    RemotePairingSubmitOutcome, extract_cert_spki_der, server::FRAME_OBSERVER, sha256_hex,
 };
 
 /// 默认节点配置文件名。
@@ -229,7 +232,7 @@ mod tests {
         let (app, registry) = test_app_and_registry(&tmp, Arc::clone(&trust));
         let backend = HostRemoteBackend::new(
             Arc::clone(&trust),
-            app,
+            &app,
             registry,
             tmp.0.clone(),
             CancellationToken::new(),
@@ -327,7 +330,7 @@ mod tests {
         let (app, registry) = test_app_and_registry(&tmp, Arc::clone(&trust));
         let backend = HostRemoteBackend::new(
             trust,
-            app,
+            &app,
             registry,
             tmp.0.clone(),
             CancellationToken::new(),

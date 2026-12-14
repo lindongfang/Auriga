@@ -27,6 +27,10 @@ use auriga_node::test_support::remote_cli::{
 use auriga_node::test_support::{
     HeadlessHost, HeadlessHostConfig, LocalAdminRpcError, execute_local_admin_rpc_detailed,
 };
+use auriga_node::test_support::{
+    RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
+    extract_cert_spki_der, sha256_hex,
+};
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_protocol::{
@@ -37,10 +41,6 @@ use auriga_protocol::{
     RemoteTlsProvisioningModeWire, ServerFrame, SessionCreateParams, SessionListParams,
     SessionPromptParams, SessionRenameParams, SubscriptionTarget, TimelineItemKind, WatchState,
     WatchTopic, read_frame, write_frame,
-};
-use auriga_remote_gateway::{
-    RemoteGatewayConfig, RemotePairingPollOutcome, RemotePairingSubmitOutcome,
-    extract_cert_spki_der, sha256_hex,
 };
 use auriga_transcript_store::blob_file_path;
 use base64::Engine as _;
@@ -1384,6 +1384,50 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
         Vec::new(),
     )
     .await;
+    assert_eq!(
+        http_remote_call(
+            addr,
+            &spki,
+            Method::GET,
+            &format!("/api/access/v1/blobs/{big_id}"),
+            &[
+                ("Authorization", &format!("Bearer {jws_big_rng}")),
+                ("X-Auriga-Device-Id", "blob-cli"),
+                ("Range", "bytes=0-1023")
+            ],
+            vec![]
+        )
+        .await
+        .0,
+        401
+    );
+    let range_token = sign_device_es256_jws(
+        &client_sign,
+        "blob-cli",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-invalid-range-001",
+        "blob",
+    );
+    assert_eq!(
+        http_remote_call(
+            addr,
+            &spki,
+            Method::GET,
+            &format!("/api/access/v1/blobs/{big_id}"),
+            &[
+                ("Authorization", &format!("Bearer {range_token}")),
+                ("X-Auriga-Device-Id", "blob-cli"),
+                ("Range", "bytes=99999999-")
+            ],
+            vec![]
+        )
+        .await
+        .0,
+        416
+    );
     assert_eq!(st_rng, 206);
     assert_eq!(body_rng.len(), 1024);
     assert_eq!(
@@ -1582,6 +1626,29 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
     };
     assert!(matches!(claim_res, CommandOutcome::Ok { .. }));
 
+    // 100 Continue 由服务端在预检通过后首次读取正文时发送。
+    let interrupted_id = "face0123456789ef0123456789abcdef";
+    let token = sign_device_es256_jws(
+        &client_sign,
+        "blob-cli",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-before-revoke-001",
+        "blob",
+    );
+    let mut interrupted = connect_tls13_pinned(addr, &spki).await.unwrap();
+    let header = format!(
+        "POST /api/access/v1/blobs HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nX-Auriga-Device-Id: blob-cli\r\nX-Auriga-Blob-Id: {interrupted_id}\r\nContent-Type: image/png\r\nExpect: 100-continue\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
+    );
+    interrupted.write_all(header.as_bytes()).await.unwrap();
+    let mut interim = [0; 25];
+    tokio::time::timeout(Duration::from_secs(3), interrupted.read_exact(&mut interim))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
     // 5. 吊销设备后立即读 /blobs 返 401
     let _ = owner
         .send_command(CommandPayload::DeviceRevoke(
@@ -1591,6 +1658,21 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
         ))
         .await
         .expect("revoke");
+    interrupted.write_all(b"\x89PNG\r\n\x1a\n").await.unwrap();
+    let mut response = [0; 12];
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        interrupted.read_exact(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&response, b"HTTP/1.1 401");
+    assert!(
+        !blob_file_path(&host.paths().blobs_dir, interrupted_id)
+            .unwrap()
+            .exists()
+    );
     let jws_after_rev = sign_device_es256_jws(
         &client_sign,
         "blob-cli",
@@ -1713,6 +1795,67 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
     let poll1: RemotePairingPollOutcome = serde_json::from_slice(&poll1_body).expect("poll1");
     assert_eq!(poll1.status, PairingRequestStatusWire::Pending);
 
+    let now = current_unix_secs();
+    let pending_sign = |scope: &str| {
+        sign_device_es256_jws(
+            &dev_sign,
+            "dev-2a",
+            host.node_id(),
+            &spki,
+            now,
+            now + 60,
+            &format!("pending-0000000001-{scope}"),
+            scope,
+        )
+    };
+    let mut pending_ws = connect_remote_wss(addr, &spki).await.unwrap();
+    ws_send_frame(
+        &mut pending_ws,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "dev-2a".into(),
+                compact_jws: pending_sign("ws"),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        ws_recv_server_frame(&mut pending_ws, Duration::from_secs(3)).await,
+        Some(ServerFrame::Goodbye {
+            reason: DisconnectReason::Unauthorized
+        })
+    ));
+    assert_eq!(
+        http_remote_call(
+            addr,
+            &spki,
+            Method::GET,
+            "/api/access/v1/blobs/abcd0123456789ef0123456789abcdef",
+            &[
+                ("X-Auriga-Device-Id", "dev-2a"),
+                ("Authorization", &format!("Bearer {}", pending_sign("blob")))
+            ],
+            vec![]
+        )
+        .await
+        .0,
+        401
+    );
+    assert_eq!(
+        http_remote_call(
+            addr,
+            &spki,
+            Method::POST,
+            "/api/access/v1/pair",
+            &[("Content-Type", "application/json")],
+            vec![b'x'; 8193]
+        )
+        .await
+        .0,
+        413
+    );
     // 3. 通过 CLI 通道查询 pending + 非 TTY/错口令拒批 + 正确 APPROVE 落库
     let data_dir = host.paths().data_dir.clone();
     let req_id_clone = submitted.request_id.clone();
@@ -1864,7 +2007,47 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
     else {
         panic!("expected RemotePairingCode");
     };
+
+    let (status, _, body) = http_remote_call(
+        addr_e,
+        &spki_e,
+        Method::POST,
+        "/api/access/v1/pair",
+        &[("Content-Type", "application/json")],
+        submit_payload(&short_code.pairing_token, "dev-open"),
+    )
+    .await;
+    assert_eq!(status, 202);
+    let live: RemotePairingSubmitOutcome = serde_json::from_slice(&body).unwrap();
+    let poll = async || {
+        http_remote_call(
+            addr_e,
+            &spki_e,
+            Method::GET,
+            &format!("/api/access/v1/pair/{}", live.request_id),
+            &[("X-Auriga-Poll-Token", &live.poll_token)],
+            vec![],
+        )
+        .await
+        .0
+    };
+    let missing = async || {
+        http_remote_call(
+            addr_e,
+            &spki_e,
+            Method::GET,
+            &format!("/api/access/v1/pair/{}", live.request_id),
+            &[],
+            vec![],
+        )
+        .await
+        .0
+    };
+    assert_eq!(missing().await, 401);
+    assert_eq!(poll().await, 200);
     tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(poll().await, 404);
+    assert_eq!(missing().await, 404);
     let (st_expired, _, _) = http_remote_call(
         addr_e,
         &spki_e,
@@ -2717,4 +2900,283 @@ async fn assert_first_command_rejected(
         tokio::time::timeout(wait, ws.next()).await.unwrap(),
         Some(Ok(Message::Close(_))) | None
     ));
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn rngw_004_hot_disable_preserves_owner_ipc_and_live_turn() {
+    let tmp = TempTestDir::new("gateway-ipc");
+    let mut cfg = new_host_config(build_test_paths(&tmp), "gateway-ipc");
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().unwrap()]);
+    let host = HeadlessHost::start(cfg).unwrap();
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (addr, spki, _) = enable_gateway_via_owner(&mut owner, RemoteEnableParams::default()).await;
+    let (key, public, _) = generate_p256_device_material(53);
+    approve_device_via_owner(&mut owner, "watch-client", RemotePeerRole::Client, &public).await;
+
+    let workspace = tmp.sub("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let CommandResponse::SessionCreate(created) = owner
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".into(),
+            title: Some("first".into()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!("expected session creation");
+    };
+    let mut ipc = LocalOwnerStream::connect(host.endpoint()).unwrap();
+    write_frame(
+        &mut ipc,
+        &ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::LocalWorkbench),
+            device_assertion: None,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(read_owner_frame(&mut ipc), ServerFrame::Welcome { welcome }
+        if welcome.granted_scope == AccessScope::LocalOwner)
+    );
+    let handshake = async |jti: &str| {
+        let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
+        let now = current_unix_secs();
+        ws_send_frame(
+            &mut ws,
+            &ClientFrame::Hello {
+                hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+                device_assertion: Some(DeviceAssertion {
+                    device_id: "watch-client".into(),
+                    compact_jws: sign_device_es256_jws(
+                        &key,
+                        "watch-client",
+                        host.node_id(),
+                        &spki,
+                        now,
+                        now + 60,
+                        jti,
+                        "ws",
+                    ),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        ws
+    };
+
+    let mut ws = handshake("gateway-disable-0000001").await;
+    assert!(matches!(
+        ws_recv_server_frame(&mut ws, Duration::from_secs(3)).await,
+        Some(ServerFrame::Welcome { .. })
+    ));
+    for (key, cmd) in [
+        (
+            "forbid-enable",
+            CommandPayload::RemoteEnable(RemoteEnableParams::default()),
+        ),
+        (
+            "forbid-disable",
+            CommandPayload::RemoteDisable(EmptyCommandParams {}),
+        ),
+    ] {
+        ws_send_frame(
+            &mut ws,
+            &ClientFrame::Command {
+                request_id: key.into(),
+                command: cmd,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(ws_recv_server_frame(&mut ws,Duration::from_secs(3)).await,Some(ServerFrame::CommandResult{request_id,outcome:CommandOutcome::Err{category:ContractErrorCategory::Unauthorized,..}}) if request_id==key)
+        );
+    }
+    let CommandResponse::RemoteStatus(status) = owner
+        .send_command(CommandPayload::RemoteStatus(EmptyCommandParams {}))
+        .await
+        .unwrap()
+    else {
+        panic!("status")
+    };
+    assert!(status.enabled && status.active_remote_connections > 0);
+    write_frame(
+        &mut ipc,
+        &ClientFrame::Subscribe {
+            subscription_id: "ipc".into(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: created.session_id.clone(),
+                resume_cursor: None,
+            },
+        },
+    )
+    .unwrap();
+    for i in 0..2 {
+        write_frame(
+            &mut ipc,
+            &ClientFrame::Command {
+                request_id: format!("prompt-{i}"),
+                command: CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: format!("turn {i} [PERM_ASK]"),
+                    attachment_blob_ids: vec![],
+                    effort: None,
+                    turn_options: BTreeMap::new(),
+                }),
+            },
+        )
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut saw_pending = false;
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "turn {i}");
+            let frame = read_owner_frame(&mut ipc);
+            assert!(!matches!(
+                frame,
+                ServerFrame::CommandResult {
+                    outcome: CommandOutcome::Err { .. },
+                    ..
+                }
+            ));
+            let ServerFrame::StreamDelta { frame, .. } = frame else {
+                continue;
+            };
+            if let Some(card) = frame.delta.approval_card
+                && card.status == ApprovalCardStatus::Pending
+            {
+                saw_pending = true;
+                if i == 0 {
+                    let CommandResponse::RemoteDisable(closed) = owner
+                        .send_command(CommandPayload::RemoteDisable(EmptyCommandParams {}))
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("disable")
+                    };
+                    assert!(
+                        !closed.enabled
+                            && closed.listen_addr.is_none()
+                            && closed.tls_mode.is_none()
+                            && closed.tls_spki_fingerprint.is_none()
+                            && closed.active_remote_connections == 0
+                    );
+                    assert!(matches!(
+                        ws_recv_server_frame(&mut ws, Duration::from_secs(3)).await,
+                        Some(ServerFrame::Goodbye { .. })
+                    ));
+                    assert!(connect_remote_wss(addr, &spki).await.is_err());
+                    assert!(std::net::TcpListener::bind(addr).is_ok());
+                }
+                write_frame(
+                    &mut ipc,
+                    &ClientFrame::Command {
+                        request_id: format!("approve-{i}"),
+                        command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                            session_id: created.session_id.clone(),
+                            approval_id: card.approval_id,
+                            decision: PermissionDecisionInput::Selected {
+                                option_id: "allow_once".into(),
+                            },
+                        }),
+                    },
+                )
+                .unwrap();
+            }
+            if frame.delta.kind == TimelineItemKind::AssistantMessage && frame.delta.is_complete {
+                assert!(saw_pending);
+                break;
+            }
+        }
+    }
+    drop(ipc);
+    tokio::time::timeout(Duration::from_secs(10), host.shutdown())
+        .await
+        .expect("host shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rngw_005_default_wss_hello_deadline_and_fragment_limit() {
+    let tmp = TempTestDir::new("gateway-hello");
+    let host =
+        HeadlessHost::start(new_host_config(build_test_paths(&tmp), "gateway-hello")).unwrap();
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (addr, spki, _) = enable_gateway_via_owner(&mut owner, RemoteEnableParams::default()).await;
+    let mut idle = connect_remote_wss(addr, &spki).await.unwrap();
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        ws_recv_server_frame(&mut idle, Duration::from_secs(8)).await,
+        Some(ServerFrame::Goodbye {
+            reason: DisconnectReason::Unauthorized
+        })
+    );
+    assert!(start.elapsed() >= Duration::from_millis(4800));
+    for (kind, version, missing, reason) in [
+        (
+            ClientKind::RemoteSessionClient,
+            false,
+            true,
+            DisconnectReason::Unauthorized,
+        ),
+        (
+            ClientKind::LocalWorkbench,
+            false,
+            false,
+            DisconnectReason::Unauthorized,
+        ),
+        (
+            ClientKind::RemoteSessionClient,
+            true,
+            false,
+            DisconnectReason::ProtocolIncompatible,
+        ),
+    ] {
+        let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
+        let mut hello = HelloFrame::current(kind);
+        if version {
+            hello.protocol_version += 1;
+        }
+        ws_send_frame(
+            &mut ws,
+            &ClientFrame::Hello {
+                hello,
+                device_assertion: (!missing).then(|| DeviceAssertion {
+                    device_id: "unknown".into(),
+                    compact_jws: "invalid".into(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ws_recv_server_frame(&mut ws, Duration::from_secs(2)).await,
+            Some(ServerFrame::Goodbye { reason })
+        );
+    }
+    let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
+    let mut part = build_masked_ws_text_frame(&vec![b' '; 131_073]);
+    part[0] = 0x01;
+    ws.get_mut().write_all(&part).await.unwrap();
+    part[0] = 0x80;
+    ws.get_mut().write_all(&part).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .unwrap()
+    {
+        Some(Ok(Message::Close(_)) | Err(_)) | None => {}
+        Some(Ok(Message::Text(text))) => assert!(matches!(
+            serde_json::from_str::<ServerFrame>(&text),
+            Ok(ServerFrame::Goodbye { .. })
+        )),
+        _ => panic!("expected rejection"),
+    }
+    host.shutdown().await;
 }

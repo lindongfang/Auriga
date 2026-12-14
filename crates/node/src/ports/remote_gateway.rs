@@ -1,6 +1,6 @@
 //! 控制面向外操纵免配证书远程网关热插拔启停的依赖反转窄端口。
 //!
-//! 保持 `Node 控制面` 对 `auriga-remote-gateway` 零编译依赖：
+//! 保持 `Node 控制面` 对 `transport::remote` 零编译依赖：
 //! 真实实现由顶层 `auriga-node` 注入并覆盖 [`RemoteGatewayPort`]。
 
 use std::future::Future;

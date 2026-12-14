@@ -2,7 +2,7 @@
 //!
 //! 规则：
 //! - 每个工作区成员只能直接依赖白名单内的工作区成员；
-//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-protocol`；
+//! - 远程传输仅在 Node 私有模块中，导入方向由 `node_layer_rules` 守护。
 //! - 控制面通过 `node_layer_rules` 隔离，两库互不依赖且不能依赖 Node；
 //! - `auriga-platform` 与 `auriga-protocol` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
 //! - 除 `auriga-platform` 外，其余工作区成员严禁直接依赖系统调用库 `windows-sys` 或 `libc`。
@@ -48,7 +48,6 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-control-store",
         &["auriga-protocol", "auriga-platform"],
     ),
-    ("auriga-remote-gateway", &["auriga-protocol"]),
     (
         "auriga-node",
         &[
@@ -61,7 +60,6 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-control-store",
             "auriga-harness-protocol",
             "auriga-transcript-store",
-            "auriga-remote-gateway",
         ],
     ),
 ];
@@ -337,14 +335,14 @@ fn workspace_operations_only_depend_on_platform() {
 }
 
 #[test]
-fn remote_gateway_transitively_depends_only_on_protocol() {
+fn remote_gateway_is_private_to_node() {
     let graphs = load_metadata_graphs();
-    let reachable = closure(&graphs.workspace_direct, "auriga-remote-gateway");
-    assert_eq!(
-        reachable,
-        BTreeSet::from(["auriga-protocol".to_owned()]),
-        "auriga-remote-gateway 的工作区传递依赖只能是 auriga-protocol"
+    assert!(
+        !graphs
+            .workspace_direct
+            .contains_key("auriga-remote-gateway")
     );
+    assert!(!include_str!("../../../Cargo.lock").contains("name = \"auriga-remote-gateway\""));
 }
 
 #[test]

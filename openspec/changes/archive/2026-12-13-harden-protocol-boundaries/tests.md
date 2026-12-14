@@ -44,7 +44,7 @@
 ### PROT-056 账本授权与网关隔离
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-node -p auriga-remote-gateway --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
+- 操作步骤：运行 `cargo test -p auriga-node --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
 - 预期结果：仅信任域按账本授予 RemoteClient 或 RemoteNotifier，网关沿用认证范围，中继无会话读取权。错配及未知身份不能获准，不能自报提权。协议只保留握手一致性校验，网关传递依赖的其他工作区包仅有 auriga-protocol，签发边界未放宽。
 
 ### PROT-057 临时附件上限与租约默认值

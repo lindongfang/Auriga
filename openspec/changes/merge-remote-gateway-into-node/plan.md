@@ -65,3 +65,5 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | SC1 至 SC3 | 独立 tester | 无 | not-run | 待实施 |
+
+开发自测在 Windows 执行。backend2.log 记录默认库与 auri 构建、Clippy、离线依赖审计、网关 11 项、分层 7 项和工作区 17 项门禁，以及排除桌面后的全特性后端回归（848 通过，22 忽略）。red.log 复现有效令牌闭窗仍可查询，green.log 验证修正。覆盖多窗口、真实 HTTPS 闭窗 404、本机 IPC 在远程关闭后完成两轮、100 Continue 后撤权拒绝提交、排空取消和停机竞态。未执行前端或真实厂商验收。

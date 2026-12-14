@@ -5,6 +5,8 @@ pub mod blob_adapter;
 pub mod control_store;
 #[path = "extensions.rs"]
 pub(super) mod extensions;
+#[path = "gateway_manager.rs"]
+pub(crate) mod gateway_manager;
 #[path = "harness_adapter/mod.rs"]
 pub mod harness_adapter;
 #[path = "keyvault.rs"]

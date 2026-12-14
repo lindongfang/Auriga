@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::management::format_fingerprint_grouped;
+use crate::remote_gateway_adapter::inspect_and_build_custom_tls_config;
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists};
 use auriga_protocol::{
@@ -20,7 +21,6 @@ use auriga_protocol::{
     RemoteGatewayStatusResult, RemotePairingCodeParams, RemotePairingCodeResult,
     RemoteTlsProvisioningModeWire,
 };
-use auriga_remote_gateway::inspect_and_build_custom_tls_config;
 
 use crate::logging::redact_sensitive_text;
 use crate::runtime::{LocalAdminRpcError, execute_local_admin_rpc_detailed};

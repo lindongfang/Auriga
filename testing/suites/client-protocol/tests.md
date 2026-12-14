@@ -80,7 +80,7 @@
 ### PROT-005 未知客户端形态与未知权限范围失败关闭
 
 - 用例级别：L3/L5
-- 操作步骤：分别将含 `"clientKind":"future_client"`、`"role":"future_role"` 与 `"grantedScope":"future_scope"` 的 JSON 反序列化为 `ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown`，校验 `ClientKind::Unknown.is_local_only()` 与 `is_known_remote()` 均为 `false`；随后在 `crates/node` 与 `crates/remote-gateway` 测试中验证：① 将 `HelloFrame { client_kind: ClientKind::Unknown, .. }` 分别提交至 `TrustGate::admit_local`（覆盖 `InProcessChannel` 与匹配同用户 `OsPeerCredential` 两种证据）及 `TrustGate::admit_remote`（即使设备已配对且签名校验桩返回 `true`）；② 将 `ClientKind::Unknown` 以及构造返回 `RemotePeerRole::Unknown` 的后端测试桩传入 `RemoteGateway::admit`；③ 核验 `AccessScope::Unknown` 不具备任何读写、管理或中继能力映射。
+- 操作步骤：分别将含 `"clientKind":"future_client"`、`"role":"future_role"` 与 `"grantedScope":"future_scope"` 的 JSON 反序列化为 `ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown`，校验 `ClientKind::Unknown.is_local_only()` 与 `is_known_remote()` 均为 `false`；随后在 `crates/node` 与 `crates/node/src/transport/remote` 测试中验证：① 将 `HelloFrame { client_kind: ClientKind::Unknown, .. }` 分别提交至 `TrustGate::admit_local`（覆盖 `InProcessChannel` 与匹配同用户 `OsPeerCredential` 两种证据）及 `TrustGate::admit_remote`（即使设备已配对且签名校验桩返回 `true`）；② 将 `ClientKind::Unknown` 以及构造返回 `RemotePeerRole::Unknown` 的后端测试桩传入 `RemoteGateway::admit`；③ 核验 `AccessScope::Unknown` 不具备任何读写、管理或中继能力映射。
 - 预期结果：`ClientKind::Unknown`、`RemotePeerRole::Unknown` 与 `AccessScope::Unknown` 均安全解析为 `Unknown` 变体且永不映射为任何合法本地或远程权限；`TrustGate::admit_local`、`TrustGate::admit_remote` 与 `RemoteGateway::admit` 面对 `Unknown` 客户端形态或 `Unknown` 角色一律执行失败关闭，拒绝授予任何会话读写、管理或监听令牌并返回 `Err(ContractErrorCategory::Unauthorized)`。
 
 ### PROT-006 v1 线上消息样本全量解析回归
@@ -326,8 +326,8 @@
 ### PROT-048 工作区依赖与远程网关隔离
 
 - 用例级别：L1
-- 操作步骤：运行 `cargo metadata --locked --format-version 1 --no-deps`，对照基线成员、依赖声明与锁文件。对 auriga-protocol 和 auriga-remote-gateway 分别执行 `cargo tree --locked -e normal -p <包名>`，再加 `--all-features` 重跑。执行 `npm run check:rust`、`npm run build:rust` 和 `cargo deny check`，核实 workspace_dependency_rules 和 harness_governance_rules 实际执行。
-- 预期结果：七包中仅协议包改名，路径为 crates/protocol，无兼容别名，node、transcript-store 和 remote-gateway 三条直接消费边保持。两种配置下网关仅传递依赖一个其他工作区包 auriga-protocol，后者无工作区依赖，生产直接依赖仅 serde 和 serde_json，schemars 与 ts-rs 仅作开发依赖。构建、护栏及许可证检查全部通过。
+- 操作步骤：运行 `cargo metadata --locked --format-version 1 --no-deps`，对照基线成员、依赖声明与锁文件。对 auriga-protocol 和 auriga-node 分别执行 `cargo tree --locked -e normal -p <包名>`，再加 `--all-features` 重跑。执行 `npm run check:rust`、`npm run build:rust` 和 `cargo deny check`，核实 workspace_dependency_rules 和 harness_governance_rules 实际执行。
+- 预期结果：七包中仅协议包改名，路径为 crates/protocol，无兼容别名，node 与 transcript-store 直接消费边保持。两种配置下远程传输工作区导入仅含 auriga-protocol，后者无工作区依赖，生产直接依赖仅 serde 和 serde_json，schemars 与 ts-rs 仅作开发依赖。构建、护栏及许可证检查全部通过。
 
 ### PROT-049 基线资产比对与默认生成器校验
 
@@ -374,7 +374,7 @@
 ### PROT-056 账本授权与网关隔离
 
 - 用例级别：L6
-- 操作步骤：运行 `cargo test -p auriga-node -p auriga-remote-gateway --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
+- 操作步骤：运行 `cargo test -p auriga-node --locked` 以及 `cargo test -p auriga-node --test workspace_dependency_rules --test m5_remote_notifier_and_hpke --locked`。核对测试账本登记的客户端、中继分别携有效断言和匹配 Hello 握手，再试错配、未知角色或未知形态。对比认证结果和 Welcome，检查签发可见性与工作区依赖闭包。
 - 预期结果：仅信任域按账本授予 RemoteClient 或 RemoteNotifier，网关沿用认证范围，中继无会话读取权。错配及未知身份不能获准，不能自报提权。协议只保留握手一致性校验，网关传递依赖的其他工作区包仅有 auriga-protocol，签发边界未放宽。
 
 ### PROT-057 临时附件上限与租约默认值

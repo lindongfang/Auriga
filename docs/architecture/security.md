@@ -31,7 +31,7 @@
 - **编译期防伪造能力令牌与连接授权**：`ClientReadToken`、`SessionWriteToken`、`LocalOwnerToken`、`LocalAdminToken`、`NotifierWatchToken` 与 `ConnectionGrant` 仅能由 `auriga-node` 内部控制面 的 `domain::trust` 内部签发（`pub(in crate::domain::trust)` 且令牌禁止 `Clone` / `Copy`，由 `compile_fail` 测试与内部目录单向导入门禁守护，见 [ADR-0018](decisions.md)）。
 - **信任账本唯一准入与主动踢出**：`TrustGate` 是唯一准入入口，远程权限范围完全取决于配对登记角色，`Hello.clientKind` 仅作交叉校验（[ADR-0001](decisions.md)）；线上未知枚举值对安全相关分支一律失败关闭（[ADR-0007](decisions.md)）。设备撤销或重新配对推进认证代际，经连接注册表主动下发 `Goodbye` 断开长订阅，并以每请求 `is_grant_current` 复核兜底（[ADR-0011](decisions.md)）。
 - **上行协议资源耗尽防护**：控制通道强制执行单帧字节硬上限（阻断超长帧头诱导 OOM）、未完成握手超时（阻断慢速占坑）与单连接并发订阅/在途命令上限（[ADR-0011](decisions.md)）。
-- **远程网关依赖图物理隔离**：`auriga-remote-gateway` 在 Cargo 依赖图上仅允许依赖 `auriga-protocol`（由 `cargo metadata` 门禁守护），物理无法触碰控制面令牌或数据库句柄。
+- **远程传输隔离**。Node 内部 `transport::remote` 仅导入工作区协议包，通过窄接口转交准入、附件和配对，不能持有完整应用、令牌构造器或数据库。分层检查覆盖两入口和生产特性树。
 - **推送中继隔离与侧信道消除**：`ConnectionGrant::RemoteNotifier` 结构上不含会话读令牌，仅能订阅自身管辖作用域内的 `pushTargetId` 信封；内层摘要不含任何正文，定长填充并使用绑定 `(nodeId, pushTargetId, revision, urgency)` AAD 的 RFC 9180 HPKE 端到端加密；无需提醒时静默抑制不下发网络帧。
 
 ## 4. 桌面 WebView 与敏感数据防泄漏
@@ -48,11 +48,11 @@
 
 ## 节点合包后的隔离目标
 
-[分层检查](../../crates/node/tests/node_layer_rules.rs) 从节点库、命令和独立网关的模块声明追踪源码，检查 Rust 路径、导入与重导出原目标、生产依赖及授权构造器。仅显式 `cfg(test)` 单测模块等排除在生产扫描之外，`test-support` 仍受检查。运行 `cargo test --locked -p auriga-node --test node_layer_rules --test workspace_dependency_rules` 并运行 `cargo test --locked -p auriga-node --features test-support --doc` 检查文档编译反例。
+[分层检查](../../crates/node/tests/node_layer_rules.rs) 从节点库和命令两入口的模块声明追踪源码，检查 Rust 路径、导入与重导出原目标、生产依赖及授权构造器。仅显式 `cfg(test)` 单测模块等排除在生产扫描之外，`test-support` 仍受检查。运行 `cargo test --locked -p auriga-node --test node_layer_rules --test workspace_dependency_rules` 并运行 `cargo test --locked -p auriga-node --features test-support --doc` 检查文档编译反例。
 
-语法树不能证明宏展开后的路径、类型推断、跨模块间接别名、动态回调或包装函数传递的实际能力。继续保留包级编译隔离和接口审查。[摘要解密辅助](../../crates/node/tests/support/digest_receiver.rs)仅在单测和集成测试中编译。生产代码只保留推送公钥校验及摘要加密。第 5 步切换前须把独立网关 tls.rs 的证书文件读取交给适配器。各步同步更新真实模块入口、依赖准入和编译反例，再撤销对应包级检查。
+语法树不能证明宏展开后的路径、类型推断、跨模块间接别名、动态回调或包装函数传递的实际能力。独立组件保留包级编译隔离，合入部分结合接口审查。[摘要解密辅助](../../crates/node/tests/support/digest_receiver.rs)仅在单测和集成测试中编译。生产代码只保留推送公钥校验及摘要加密。证书和私钥由宿主适配器打开，传输仅接收读取器。
 
-[节点合包](decisions.md#adr-0042-统一节点服务与入站传输)将改变编译期依赖检查的粒度。迁移前保留现行包级约束，迁移时按[整合顺序](../plans/backend-refactor/overview.md#三个模块的整合顺序)逐项验证替代检查。以[模块准入表](dependencies.md#节点整合后的模块准入)确定生产依赖的可用位置，测试特性单独核对。
+[节点合包](decisions.md#adr-0042-统一节点服务与入站传输)改变了编译期依赖检查的粒度。按[整合顺序](../plans/backend-refactor/overview.md#三个模块的整合顺序)逐项验证替代检查。以[模块准入表](dependencies.md#节点整合后的模块准入)确定生产依赖的可用位置，测试特性单独核对。
 
 - 远程传输只取得受限的身份签名、控制通道、附件与配对接口。不得取得完整应用、信任闸门、平台密钥、数据库、驱动或任意文件访问能力。
 - 仅 `domain::trust` 签发连接授权与能力令牌，构造器可见性保持 `pub(in crate::domain::trust)` 或更窄。不得通过重导出、别名或回调向传输层暴露内部对象。

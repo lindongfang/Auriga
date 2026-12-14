@@ -23,6 +23,9 @@ use auriga_node::test_support::probe_harness::{
     ProbeHarnessPort,
 };
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
+use auriga_node::test_support::{
+    PAIR_ROUTE_PATH, RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
+};
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_protocol::{
     AccessScope, ApprovalCardStatus, ApprovalDecideParams, AttentionDigestEnvelope,
@@ -38,9 +41,6 @@ use auriga_protocol::{
     SessionPromptParams, SessionSteerParams, StreamResumeCursor, SubscriptionCloseReason,
     SubscriptionTarget, TimelineItemKind, TurnPageDirectionWire, WatchState, WatchTopic,
     WorkspaceFilesListParams, WorkspaceReadFileParams,
-};
-use auriga_remote_gateway::{
-    PAIR_ROUTE_PATH, RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

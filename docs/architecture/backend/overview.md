@@ -2,7 +2,7 @@
 
 第 1 至 3 节记录现行实现，第 4 节定义[分层复用与扩展边界](#4-分层复用与扩展边界)。实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
 
-合包目标见[统一节点服务](#46-统一节点服务)。第 1 至 3 节记录当前 Rust 工作区 **13 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及Node 内部控制面内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
+合包目标见[统一节点服务](#46-统一节点服务)。第 1 至 3 节记录当前 Rust 工作区 **12 个 Crate** 的模块职责、对外契约与单向依赖隔离边界，以及Node 内部控制面内部的单向目录分层结构。总体拓扑见 [总体系统架构](../overview.md)，桌面前端模块见 [前端模块与样式架构](../frontend/overview.md)，工作区现状见 [README](../../../README.md)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
@@ -17,7 +17,7 @@ flowchart BT
 
   Driver["crates/harness-protocol (auriga-harness-protocol)<br/>多协议下行驱动引擎（标准 ACP v1/v2 + 原生方言）"]
   Transcript["crates/transcript-store (auriga-transcript-store)<br/>transcript.db 展示快照与 Blob 存储"]
-  RemoteGW["crates/remote-gateway (auriga-remote-gateway)<br/>免配证书纯协议远程网关"]
+  RemoteGW["Node transport::remote<br/>免配证书纯协议远程网关"]
 
   Host["crates/node (auriga-node)<br/>节点装配 | auri CLI"]
   Host --> Extension["crates/extension (auriga-extension)<br/>可信只读扩展接口及可选运行管理"]
@@ -55,7 +55,7 @@ flowchart BT
 ```
 
 **关键依赖铁律**：
-1. **`auriga-remote-gateway` 传递闭包严格仅含 `auriga-protocol`**：从 Cargo 依赖图根源保证公网/局域网暴露面物理无法触碰能力令牌构造器、平台系统原语或 SQLite 数据库句柄。
+1. **远程传输隔离**。两入口的私有 `transport::remote` 只引用工作区协议包。由 [分层规则](../../../crates/node/tests/node_layer_rules.rs) 核对生产导入、特性树和接口边界。
 2. **控制面只经端口访问两库**：核心控制面库（`control.db`）与高频流式展示快照库（`transcript.db`）物理分置，恢复水位读取仅通过 `auriga-node` 适配注入的窄端口协作，快照慢查询或写入异常绝不拖垮控制面安全裁决。
 3. **`auriga-harness-protocol` 不反向依赖 `auriga-protocol`**：下行 Harness 驱动面向标准 ACP 协议演进，上行客户端契约面向多端交互演进，两者在 `auriga-node` 的 `HarnessPort` 适配层转换，杜绝上下行 DTO 绑死。
 4. **`auriga-platform` 独占系统调用**：除 `auriga-platform` 外，其余工作区模块禁止直接引入操作系统级 FFI 依赖（如 `windows-sys`）或散落平台条件编译原语。
@@ -125,14 +125,14 @@ flowchart BT
      - **`domain::ops`（运维治理）**：执行按 `(clientId, requestId)` 隔离的两级有界命令幂等（持久结果写入 `control.db`，瞬态协调落内存有界 LRU）、不含敏感正文的最小安全审计，以及 `control.db` 一致性备份与跨机身份重置恢复规则（见 [ADR-0016](../decisions.md)）。
   4. **基础设施窄端口层（`src/ports/`）**：定义纯抽象特征——`ports::control_store::ControlStore`（`control.db` 单写线程类型化事务端口）、`ports::snapshot::SnapshotRecoverySource`（启动/唤醒时读取快照水位与脏标记端口）与 `ports::harness::HarnessPort`（下行 Harness 会话驱动端口）；领域与编排代码零直接 SQL 与零进程 I/O，支持纯内存确定性并发测试。
 
-### 2.6 `auriga-remote-gateway`（[crates/remote-gateway](../../../crates/remote-gateway/Cargo.toml)）
+### 2.6 远程传输
 - **核心职责**：宿主内可动态热插拔启停的免配证书纯协议远程接入网关。管理节点自签名 TLS 凭证（输出 SPKI 公钥指纹供客户端固定，同时支持自定义证书），承载公开协议 WSS 接入与携带设备 JWS 认证头的 `/api/access/v1/blobs`（支持 HTTP `Range` 上传与流式下载）；不托管任何前端静态网页资源。
-- **边界红线**：工作区传递闭包**仅依赖 `auriga-protocol`**；由自身定义极窄后端特征 `RemoteBackend`（仅暴露握手认证转交与 `Blob` 受权流接口），具体实现由顶层 `auriga-node` 经内部 `domain::trust::TrustGate` 完成准入，网关不持有信任闸门（见 [安全与威胁模型](../security.md)）。
+- **边界红线**：[远程传输](../../../crates/node/src/transport/remote/mod.rs) 的工作区导入**仅限 `auriga-protocol`**；由自身定义极窄后端特征 `RemoteBackend`（仅暴露握手认证转交与 `Blob` 受权流接口），具体实现由顶层 `auriga-node` 经内部 `domain::trust::TrustGate` 完成准入，网关不持有信任闸门（见 [安全与威胁模型](../security.md)）。
 
 ### 2.7 `auriga-node`（[crates/node](../../../crates/node/Cargo.toml)）
 节点库装配后端适配器并管理其生命周期，管理二进制 `auri` 负责命令入口。
 
-两个入口共用私有的 [internal](../../../crates/node/src/internal.rs)。[runtime](../../../crates/node/src/runtime.rs) 持有监听器、取得对端凭据并调用统一准入。[transport](../../../crates/node/src/transport/mod.rs) 中的 local 处理本机控制帧读写和取消排空，embedded 只接受创建未握手通道的回调，停机期间返回已关闭的通道。[adapters](../../../crates/node/src/adapters.rs) 组织存储、密钥、驱动、扩展和网关等适配器。库仅在 `test-support` 下列举测试导出。控制面已合入，远程网关仍分包，网关管理与入站回调的拆分见[统一节点服务](#46-统一节点服务)。
+两个入口共用私有的 [internal](../../../crates/node/src/internal.rs)。[runtime](../../../crates/node/src/runtime.rs) 持有监听器、取得对端凭据并调用统一准入。[transport](../../../crates/node/src/transport/mod.rs) 中的 local 处理本机控制帧读写和取消排空，embedded 只接受创建未握手通道的回调，停机期间返回已关闭的通道。[adapters](../../../crates/node/src/adapters.rs) 组织存储、密钥、驱动、扩展和网关等适配器。库仅在 `test-support` 下列举测试导出。控制面与远程网关已合入。[管理任务](../../../crates/node/src/gateway_manager.rs) 串行处理有界队列，绑定成功后发布状态，排空后才清除。[入站适配器](../../../crates/node/src/remote_gateway_adapter.rs) 按请求升级弱引用，传输通过窄接口转交。详见[统一节点服务](#46-统一节点服务)。
 
 - **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。宿主将 `ControlStore` 端口适配到本地控制库，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
 - **驱动适配**。宿主负责配置文件、附件授权与读取、运行库装配和 `HarnessPort` 类型转换。
@@ -404,7 +404,7 @@ sequenceDiagram
 
 ## 4. 分层复用与扩展边界
 
-根据 [ADR-0038](../decisions.md#adr-0038-后端分层复用与扩展边界)，控制面合入后 Rust 工作区共 **13 个包**，其中 12 个承担后端及共享能力，另 1 个为桌面原生应用。
+根据 [ADR-0038](../decisions.md#adr-0038-后端分层复用与扩展边界)，控制面与网关合入后 Rust 工作区共 **12 个包**，其中 11 个承担后端及共享能力，另 1 个为桌面原生应用。
 
 ### 4.1 模块职责与依赖方向
 
@@ -423,14 +423,13 @@ sequenceDiagram
 | `control-store` | 独占管理所属节点的 `control.db`，提供[类型化读写与库内事务](#控制库存储边界)、迁移和一致性备份 | `protocol`、`platform` |
 | `transcript-store` | 独占管理所属节点的 `transcript.db` 和 `blobs/`，负责展示历史、执行记录、完整性、附件引用及空间回收 | `protocol`、`platform` |
 | `client` | 连接已有节点的 Rust SDK，提供本机与远程传输、认证和授权范围内的协议操作 | `protocol`、`platform` |
-| `remote-gateway` | 远程监听、加密传输与受权附件转交，工作区传递依赖也仅允许 `protocol` | `protocol` |
 | `extension` | 宿主管理的扩展声明、注册、生命周期、权限申请与已授权事件分发。运行时系统操作由宿主通过受限接口提供 | `protocol` |
-| `node` | 提供 Auriga 节点 SDK 与 `auri`，内含准入、用例、领域和端口，装配并适配各组件 | 上述模块中除 `client` 外的 10 个包 |
+| `node` | 提供 Auriga 节点 SDK 与 `auri`，内含准入、用例、领域和端口，装配并适配各组件 | 上述模块中除 `client` 外的 9 个包 |
 | `desktop` | 桌面原生应用，消费客户端能力，保留现行进程内宿主通道备选 | `client`、`protocol`、`platform`，备选装配可依赖 `node` |
 
 #### 协议定义与连接职责
 
-`protocol` 只定义 Auriga 线上数据模型、帧格式、确定性编解码和格式校验。可以对调用方提供的字节或读写接口处理单帧，不建立连接、不调度请求、不持有协议会话状态。保持零工作区依赖，不引入异步运行时、数据库、网络传输、日志或平台系统调用实现。客户端连接与请求关联归 `client`，远程传输归 `remote-gateway`，服务端统一准入与分发归 Node 的 `ingress`。
+`protocol` 只定义 Auriga 线上数据模型、帧格式、确定性编解码和格式校验。可以对调用方提供的字节或读写接口处理单帧，不建立连接、不调度请求、不持有协议会话状态。保持零工作区依赖，不引入异步运行时、数据库、网络传输、日志或平台系统调用实现。客户端连接与请求关联归 `client`，远程传输归 `transport::remote`，服务端统一准入与分发归 Node 的 `ingress`。
 
 `harness-protocol` 提供可独立使用的下行原生协议客户端。除模型和编解码外，它还负责建连、握手、双向请求关联和协议状态，工作区传递依赖仅限 `platform`。
 
@@ -539,7 +538,7 @@ sequenceDiagram
 |---|---|
 | 节点与目录锁 | `node` 创建节点，通过 `platform` 获取锁，完成停机后才释放锁 |
 | 数据库连接与写线程 | `control-store`、`transcript-store` 各自打开、排空、关闭，不共享写线程 |
-| 客户端通道与服务端监听 | `client` 管理客户端连接，`remote-gateway` 管理远程监听和传输，控制面管理连接授权和订阅 |
+| 客户端通道与服务端监听 | `client` 管理客户端连接，`transport::remote` 管理远程监听和传输，控制面管理连接授权和订阅 |
 | 会话树执行体 | 节点控制面 监督创建、恢复、卸载与退出，等待旧实例关闭并拒绝失效的恢复结果 |
 | 原生实例、连接与进程组 | `harness-runtime` 持有驱动实例，协议实现关闭连接，实例通过 `platform` 回收其受管进程组 |
 | 受管工作树 | 控制面决定创建和清理，`workspace` 执行。清理前排除其他会话引用并等待相关进程退出 |
@@ -603,7 +602,7 @@ Client 面向调用节点的应用，节点 SDK 面向创建和管理节点实�
 
 ### 4.6 统一节点服务
 
-按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，原控制面包已拆入准入、应用、领域及端口，`remote-gateway` 在隔离检查通过后归入远程传输。两项合包完成后，按合包前基线计算，Rust 工作区由 14 个包减至 12 个，包含两个独立存储包和移入前端目录的桌面原生壳。以下为 `crates/node/src/` 的目标职责。
+按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，原控制面包已拆入准入、应用、领域及端口，`transport::remote` 已承担远程传输。两项合包完成后，按合包前基线计算，Rust 工作区由 14 个包减至 12 个，包含两个独立存储包和桌面原生壳，桌面目录迁移单独排期。以下为 `crates/node/src/` 的目标职责。
 
 | 模块 | 状态和操作 | 约束 |
 |---|---|---|

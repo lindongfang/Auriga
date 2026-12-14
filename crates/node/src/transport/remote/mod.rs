@@ -1,6 +1,6 @@
 //! Auriga 免配证书热插拔纯协议远程网关边界（Direct TLS 1.3 + WSS + 设备 JWS 鉴权 `/blobs` + 2A 短期配对窗口）。
 //!
-//! 本 Crate 仅承载面向外部独立原生客户端与外部推送中继的纯协议网络传输壳，
+//! 本模块 仅承载面向外部独立原生客户端与外部推送中继的纯协议网络传输壳，
 //! **不托管任何前端网页静态资源**：
 //! - 默认采用节点身份自动生成自签名 TLS 凭证（配对码内嵌 SPKI SHA-256 指纹供对端执行公钥固定），亦支持自定义证书；
 //! - 由自身定义窄后端端口 [`RemoteBackend`]，由顶层 `host` 绑定控制面信任闸门实现。
@@ -9,13 +9,9 @@
 //!
 //! 远程连接的权限范围**只能**来自宿主信任账本中的配对登记：网关把首帧 [`HelloFrame`] 与设备签名断言
 //! [`DeviceAssertion`] 原样交给后端核验，`Hello` 自报的客户端形态仅用于交叉校验。
-//! 后端返回的会话句柄对网关不透明（关联类型 [`RemoteBackend::Session`]），控制面授权不会穿透到本 Crate。
+//! 后端返回的会话句柄对网关不透明（关联类型 [`RemoteBackend::Session`]），控制面授权不会穿透到本模块。
 //!
-//! # 编译期物理隔离保证
-//!
-//! - **Cargo 依赖图隔离**：本 Crate 在依赖层级上**仅依赖纯契约包 `auriga-protocol`**，
-//!   完全不依赖 `auriga-control-plane`、`auriga-node`、`auriga-platform`、`auriga-harness-protocol` 或 `auriga-transcript-store`
-//!   （由 `crates/node/tests/workspace_dependency_rules.rs` 基于 `cargo metadata` 校验传递闭包），从依赖图根源杜绝触碰本机 Owner 令牌或数据库句柄。
+//! 模块方向由 `node_layer_rules` 检查。
 //! - 对端角色取自信任闸门的认证结果，仅校验握手形态；授权范围由宿主在 Welcome 中下发。
 
 pub mod server;
@@ -34,8 +30,10 @@ pub use auriga_protocol::RemotePeerRole;
 pub use server::{RunningRemoteGateway, start_remote_gateway};
 pub use tls::{
     ProvisionedTlsMaterials, TlsIdentitySigner, build_self_signed_tls_config,
-    extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
+    parse_custom_tls_config,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use tls::{extract_cert_spki_der, sha256_hex};
 
 /// 外部原生客户端大载荷旁路读取路由前缀（设备 JWS 请求头鉴权，支持 HTTP `Range`）。
 pub const BLOB_ROUTE_PREFIX: &str = BLOB_HTTP_PREFIX;
@@ -71,6 +69,7 @@ pub enum TlsProvisioningMode {
 
 /// 免配证书纯协议远程网关的热插拔运行状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(test, feature = "test-support"))]
 pub enum RemoteGatewayMode {
     /// 纯本机模式（默认关闭，不绑定任何外部网络端口）。
     LocalOnlyDisabled,
@@ -163,12 +162,6 @@ impl RemoteHttpError {
         Self::new(413, message)
     }
 
-    /// `416 Range Not Satisfiable`
-    #[must_use]
-    pub fn range_not_satisfiable(message: impl Into<String>) -> Self {
-        Self::new(416, message)
-    }
-
     /// `429 Too Many Requests`
     #[must_use]
     pub fn too_many_requests(message: impl Into<String>) -> Self {
@@ -223,6 +216,7 @@ pub struct RemotePairingSubmitInput {
 /// 经宿主信任闸门准入的远程对端：账本登记的角色与对网关不透明的会话句柄。
 #[derive(Debug)]
 pub struct AdmittedRemotePeer<S> {
+    #[cfg(any(test, feature = "test-support"))]
     role: RemotePeerRole,
     session: S,
 }
@@ -237,11 +231,16 @@ impl<S> AdmittedRemotePeer<S> {
         if role.expected_client_kind().is_none() {
             return Err(ContractErrorCategory::Unauthorized);
         }
-        Ok(Self { role, session })
+        Ok(Self {
+            #[cfg(any(test, feature = "test-support"))]
+            role,
+            session,
+        })
     }
 
     /// 返回账本登记的远程对端角色。
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn role(&self) -> RemotePeerRole {
         self.role
     }
@@ -310,11 +309,13 @@ pub trait RemoteBackend: Send + Sync {
 
 /// 免配证书热插拔纯协议远程网关骨架与状态包装。
 #[derive(Debug)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct RemoteGateway<B: RemoteBackend> {
     backend: B,
     mode: RemoteGatewayMode,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<B: RemoteBackend> RemoteGateway<B> {
     /// 以宿主注入的窄后端实现创建远程网关（初始处于 [`RemoteGatewayMode::LocalOnlyDisabled`]，不绑定端口）。
     #[must_use]

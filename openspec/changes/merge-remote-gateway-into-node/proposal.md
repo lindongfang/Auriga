@@ -24,7 +24,7 @@
 
 ### Modified Capabilities
 
-无。内部重构沿用 remote-gateway、host-daemon 和 device-trust 规格。
+无新增规格。按用户确认修正所有窗口过期后轮询仍可用的差异，返回 404。沿用 remote-gateway、host-daemon 和 device-trust 规格。
 
 ## Impact
 

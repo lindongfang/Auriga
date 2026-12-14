@@ -52,7 +52,7 @@
 | `ConnectionGrant` | [信任模块](../../crates/node/src/domain/trust.rs)核验身份后签发的内部连接授权，关联具体连接的授权信息与可用凭证。 |
 | 能力令牌（`CapabilityToken`） | 这里是内部操作凭证的统称。源码按操作使用 `SessionWriteToken`、`LocalAdminToken` 等具体类型。权限范围枚举本身不能充当令牌。见[连接准入](backend/overview.md#31-建立连接与授权)。 |
 | [通信三原语](protocol.md#3-三类响应式原语与大载荷旁路) | `Command` 发出请求并取得响应，`Watch` 订阅最新状态，`CursorStream` 按顺序接收可续接的增量。 |
-| [热插拔远程协议网关](backend/overview.md#26-auriga-remote-gatewaycratesremote-gateway) | 可在宿主运行期间独立启停的远程传输入口。连接授权由控制面裁决。 |
+| [热插拔远程协议网关](backend/overview.md#26-远程传输) | 可在宿主运行期间独立启停的远程传输入口。连接授权由控制面裁决。 |
 | 待关注事项摘要（`AttentionDigest`） | 供[推送中继](protocol.md#4-零中心依赖推送接口)转发的加密提醒，表达待批或异常终态计数和投递紧急度，不含会话正文。 |
 
 ## 存储与资源

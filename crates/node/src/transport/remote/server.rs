@@ -35,12 +35,13 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
+use super::{
     BLOB_ROUTE_PREFIX, PAIR_ROUTE_PATH, PAIR_ROUTE_PREFIX, ProvisionedTlsMaterials, RemoteBackend,
     RemoteBlobUploadInput, RemoteGatewayConfig, RemoteHttpError, RemotePairingSubmitInput,
     RemoteWsChannel, TlsProvisioningMode, WS_ROUTE_PATH,
 };
 
+type ConnectionTask = super::BoxFuture<'static, ()>;
 type GatewayResponse = Response<Full<Bytes>>;
 
 /// 正在监听运行的远程纯协议网关生命周期句柄（支持热关闭与排空释放端口）。
@@ -105,10 +106,12 @@ impl RunningRemoteGateway {
         self.stop_accepting().await;
         self.conn_cancel.cancel();
         let sup = self.supervisor_task.lock().await.take();
-        if let Some(h) = sup
-            && tokio::time::timeout(drain_timeout, h).await.is_err()
+        if let Some(mut h) = sup
+            && tokio::time::timeout(drain_timeout, &mut h).await.is_err()
         {
-            // 超时情况下任务句柄已移出；内部取消令牌已置位，剩余连接将自行快速退出。
+            // 监督任务直接拥有连接，超时回收 JoinSet 时一并取消剩余任务。
+            h.abort();
+            let _ = h.await;
         }
     }
 
@@ -145,7 +148,7 @@ where
     let active_connections = Arc::new(AtomicU32::new(0));
     let accept_cancel = CancellationToken::new();
     let conn_cancel = CancellationToken::new();
-    let (conn_tx, mut conn_rx) = mpsc::unbounded_channel::<JoinHandle<()>>();
+    let (conn_tx, mut conn_rx) = mpsc::unbounded_channel::<ConnectionTask>();
 
     let supervisor_task = tokio::spawn(async move {
         let mut join_set: JoinSet<()> = JoinSet::new();
@@ -153,9 +156,7 @@ where
             tokio::select! {
                 maybe_handle = conn_rx.recv() => {
                     if let Some(handle) = maybe_handle {
-                        join_set.spawn(async move {
-                            let _ = handle.await;
-                        });
+                        join_set.spawn(handle);
                     } else {
                         break;
                     }
@@ -182,7 +183,7 @@ where
                         continue;
                     };
                     let _ = tcp.set_nodelay(true);
-                    let handle = tokio::spawn(serve_accepted_tls_connection(
+                    let handle = Box::pin(serve_accepted_tls_connection(
                         tcp,
                         acceptor.clone(),
                         Arc::clone(&backend),
@@ -222,12 +223,12 @@ async fn serve_accepted_tls_connection<B>(
     config: RemoteGatewayConfig,
     active_connections: Arc<AtomicU32>,
     c_cancel: CancellationToken,
-    supervisor_tx: mpsc::UnboundedSender<JoinHandle<()>>,
+    supervisor_tx: mpsc::UnboundedSender<ConnectionTask>,
 ) where
     B: RemoteBackend + 'static,
     B::Session: Into<RemoteWsChannel>,
 {
-    let Ok(tls_res) = tokio::time::timeout(config.handshake_timeout, tls_acc.accept(tcp)).await
+    let Ok(tls_res) = tokio::select!(()=c_cancel.cancelled()=>return,res=tokio::time::timeout(config.handshake_timeout,tls_acc.accept(tcp))=>res)
     else {
         return;
     };
@@ -288,7 +289,7 @@ impl Drop for ActiveConnectionGuard {
 
 async fn route_http_request<B>(
     ctx: Arc<GatewayConnContext<B>>,
-    supervisor_tx: mpsc::UnboundedSender<JoinHandle<()>>,
+    supervisor_tx: mpsc::UnboundedSender<ConnectionTask>,
     req: Request<Incoming>,
 ) -> GatewayResponse
 where
@@ -338,7 +339,7 @@ where
 
 fn handle_ws_upgrade<B>(
     ctx: Arc<GatewayConnContext<B>>,
-    supervisor_tx: &mpsc::UnboundedSender<JoinHandle<()>>,
+    supervisor_tx: &mpsc::UnboundedSender<ConnectionTask>,
     req: Request<Incoming>,
 ) -> GatewayResponse
 where
@@ -379,7 +380,7 @@ where
     let upgraded = hyper::upgrade::on(req);
 
     // 将升级后的 WS 会话任务注册到监督 JoinSet（ctx 本身不持有 supervisor_tx，避免停机通道关闭形成引用环）。
-    let ws_handle = tokio::spawn(async move {
+    let ws_handle = Box::pin(async move {
         let upgraded_io = tokio::select! {
             biased;
             () = ctx.conn_cancel.cancelled() => return,
@@ -882,15 +883,12 @@ where
     if request_id.trim().is_empty() || request_id.contains('/') {
         return http_error_response(&RemoteHttpError::not_found("配对请求不存在"));
     }
-    let Some(poll_token) = req
+    let poll_token = req
         .headers()
         .get("x-auriga-poll-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return http_error_response(&RemoteHttpError::unauthorized("缺少轮询令牌请求头"));
-    };
+        .unwrap_or_default();
 
     match ctx
         .backend
@@ -991,12 +989,12 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
-    use super::*;
-    use crate::{
+    use super::super::{
         AdmittedRemotePeer, BoxFuture, RemoteBlobReadOutcome, RemoteBlobStagedOutcome,
         RemotePairingPollOutcome, RemotePairingSubmitOutcome, RemotePeerRole,
         build_self_signed_tls_config, extract_cert_spki_der, sha256_hex,
     };
+    use super::*;
 
     struct TestSigner {
         key_pair: EcdsaKeyPair,
@@ -1026,7 +1024,7 @@ mod tests {
         }
     }
 
-    impl crate::TlsIdentitySigner for TestSigner {
+    impl super::super::TlsIdentitySigner for TestSigner {
         fn spki_der(&self) -> &[u8] {
             &self.spki_der
         }
@@ -1352,7 +1350,7 @@ mod tests {
             handshake_timeout: Duration::from_millis(300),
             ping_interval: Duration::from_millis(100),
             pong_timeout: Duration::from_millis(260),
-            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+            max_blob_upload_bytes: super::super::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(
@@ -1677,7 +1675,7 @@ mod tests {
             handshake_timeout: Duration::from_secs(5),
             ping_interval: Duration::from_secs(30),
             pong_timeout: Duration::from_secs(60),
-            max_blob_upload_bytes: crate::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+            max_blob_upload_bytes: super::super::DEFAULT_MAX_BLOB_UPLOAD_BYTES,
             max_pair_body_bytes: 8 * 1024,
         };
         let gw = start_remote_gateway(

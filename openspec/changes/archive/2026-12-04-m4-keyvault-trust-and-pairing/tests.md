@@ -72,8 +72,8 @@
 ### PLAT-019 新增密码学依赖后的供应链合规与工作区依赖隔离门禁
 
 - 用例级别：L1/L3（Windows/macOS/Linux）
-- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/node/Cargo.toml`、`crates/remote-gateway/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
-- 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`auriga-remote-gateway` 传递闭包仍严格仅含 `auriga-protocol`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。
+- 操作步骤：在仓库根目录执行完整供应链与工作区边界门禁校验：① 检查根 `Cargo.toml`、`Cargo.lock` 与 `crates/platform/Cargo.toml`、`crates/node/Cargo.toml` 的依赖声明（核对 `p256`、`zeroize`、`base64`、`windows-sys` 版本与特征集）；② 执行 `cargo tree --workspace --duplicates --locked`（检查是否引入新增多版本冲突，特别是 `base64` 与 `sha2`/`digest`）；③ 执行 `cargo deny check --locked`（全量校验 `advisories`、`licenses`、`bans`、`sources`）；④ 执行 `cargo test -p auriga-node --test workspace_dependency_rules --test node_layer_rules --locked` 与 `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`。
+- 预期结果：① 未新增 `deny.toml` 既有白名单之外的多版本分叉（`base64` 复用 `0.23.1`，`p256 0.14.0` 复用 `deny.toml` 已豁免的 `sha2 0.11`/`digest 0.11` 代次），所有新增依赖均为 `Apache-2.0 OR MIT` 宽松开源许可；② `cargo deny check --locked` 退出码为 `0`；③ `workspace_dependency_rules` 全绿通过，证实 `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖、`node_layer_rules` 验证远程传输的工作区导入限于 `auriga-protocol`、除 `auriga-platform` 外无其他成员直接依赖 `windows-sys` 或 `libc`；④ `clippy` 零警告通过。
 
 ### PROT-014 设备信任指令、`PairedDevices` 快照、状态诊断扩展往返兼容及 `DeviceAssertion` 脱敏
 
