@@ -272,6 +272,8 @@ pub struct HeadlessHost {
     blob_ingress_endpoint: LocalOwnerEndpoint,
     control_store: Arc<SqliteControlStore>,
     transcript_store: Option<Arc<TranscriptStore>>,
+    #[cfg(feature = "test-support")]
+    test_reader: Arc<HostSnapshotReadAdapter>,
     snapshot_write_adapter: Arc<HostSnapshotWriteAdapter>,
     #[cfg_attr(
         not(feature = "test-support"),
@@ -327,15 +329,24 @@ impl HeadlessHost {
         Self::start_inner(config, Some(verifier))
     }
 
+    fn startup_endpoints(
+        config: &HeadlessHostConfig,
+    ) -> Result<(Handle, LocalOwnerEndpoint, LocalOwnerEndpoint), HostStartError> {
+        let handle = Handle::try_current()
+            .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
+        let data_dir = &config.paths.data_dir;
+        Ok((
+            handle,
+            LocalOwnerEndpoint::for_data_dir(data_dir)?,
+            blob_ingress_endpoint_for_data_dir(data_dir)?,
+        ))
+    }
+
     fn start_inner(
         config: HeadlessHostConfig,
         verifier_override: Option<Box<dyn DeviceSignatureVerifier>>,
     ) -> Result<Self, HostStartError> {
-        let rt_handle = Handle::try_current()
-            .map_err(|err| HostStartError::Runtime(format!("缺少活跃 Tokio 运行时：{err}")))?;
-
-        let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)?;
-        let blob_ingress_endpoint = blob_ingress_endpoint_for_data_dir(&config.paths.data_dir)?;
+        let (rt_handle, endpoint, blob_ingress_endpoint) = Self::startup_endpoints(&config)?;
         let persist = init_host_persistence(&config, &endpoint)?;
 
         let (trust, node_id, identity_fingerprint, key_protection_level, node_key_signer) =
@@ -385,6 +396,8 @@ impl HeadlessHost {
             &assembled.shutdown_token,
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
+        #[cfg(feature = "test-support")]
+        let test_reader = persist.snapshot_read_adapter.clone();
         let listeners = bind_listeners_or_cleanup(
             config.bind_local_ipc,
             &endpoint,
@@ -412,6 +425,8 @@ impl HeadlessHost {
             blob_ingress_endpoint,
             control_store: listeners.control_store,
             transcript_store: listeners.transcript_store,
+            #[cfg(feature = "test-support")]
+            test_reader,
             snapshot_write_adapter: listeners.snapshot_write_adapter,
             blob_lease_adapter: listeners.blob_lease_adapter,
             _recovery: recovery,
@@ -509,6 +524,17 @@ impl HeadlessHost {
         &self.registry
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn set_history_delivery_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut h) = self.test_reader.before_delivery.lock() {
+            *h = hook;
+        }
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn wait_for_snapshot_writer(&self, timeout: Duration) -> bool {
+        self.snapshot_write_adapter.wait_queue_synced(timeout)
+    }
     /// 返回可选 `TranscriptStore` 句柄引用（仅当初始化未损坏降级时存在）。
     #[must_use]
     #[cfg(feature = "test-support")]
@@ -752,9 +778,13 @@ impl HeadlessHost {
         let sink = Arc::clone(&self.snapshot_write_adapter);
         let ts = self.transcript_store.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            sink.drain_and_shutdown();
-            if let Some(store) = ts {
-                let _ = store.shutdown();
+            if sink.drain_timeout(Duration::from_secs(5)).is_err() {
+                warn!("展示队列未完成排空，保留恢复标记");
+            }
+            if let Some(store) = ts
+                && store.shutdown().is_err()
+            {
+                warn!("展示写线程未确认全部提交");
             }
         })
         .await;
@@ -1173,7 +1203,7 @@ fn init_host_persistence(
         .map_err(|err| HostStartError::Runtime(format!("加载持久化节点身份失败：{err}")))?;
 
     let (transcript_store, recovery_adapter, snapshot_read_adapter, snapshot_write_adapter) =
-        open_transcript_adapters(&config.paths);
+        open_transcript_adapters(&config.paths, &control_store);
     let blob_lease_adapter = transcript_store.as_ref().map_or_else(
         || Arc::new(HostBlobLeaseAdapter::unavailable()),
         |ts| Arc::new(HostBlobLeaseAdapter::new(Arc::clone(ts))),
@@ -1940,6 +1970,7 @@ fn current_unix_ms() -> i64 {
 
 fn open_transcript_adapters(
     paths: &HostPaths,
+    control: &Arc<SqliteControlStore>,
 ) -> (
     Option<Arc<TranscriptStore>>,
     Arc<HostSnapshotRecoveryAdapter>,
@@ -1954,7 +1985,10 @@ fn open_transcript_adapters(
     match transcript_res {
         Ok(ts) => {
             let ts_arc = Arc::new(ts);
-            let sink = Arc::new(HostSnapshotWriteAdapter::new(Arc::clone(&ts_arc)));
+            let sink = Arc::new(HostSnapshotWriteAdapter::paired(
+                Arc::clone(&ts_arc),
+                control.clone(),
+            ));
             let rec = Arc::new(HostSnapshotRecoveryAdapter::with_write_barrier(
                 Arc::clone(&ts_arc),
                 Arc::clone(&sink),
@@ -1968,7 +2002,7 @@ fn open_transcript_adapters(
                 None,
                 Arc::new(HostSnapshotRecoveryAdapter::unavailable()),
                 Arc::new(HostSnapshotReadAdapter::unavailable()),
-                Arc::new(HostSnapshotWriteAdapter::unavailable()),
+                Arc::new(HostSnapshotWriteAdapter::degraded(control.clone())),
             )
         }
     }

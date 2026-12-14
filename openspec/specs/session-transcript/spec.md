@@ -8,7 +8,7 @@
 
 ### Requirement: 独立展示快照库初始化、永久保留与版本防降级
 
-展示快照库 MUST 在宿主本地应用数据目录以支持增量空间回收和并发读写隔离的方式独立初始化并按版本号（`user_version`，升级支持至 v4 并从 v1/v2/v3 单事务平滑迁移）管理；库文件默认永久保留用户历史对话时间线与子 Agent 委派索引，不执行按时间或总容量的自动淘汰；本模块 SHALL 原样消费上游签发的统一事件定序戳，绝不自行生成代际或序号；若打开高于当前程序支持版本的数据库，系统 MUST 拒绝启动且不抹除或改写任何已有历史数据。
+展示快照库 MUST 在宿主本地应用数据目录以支持增量空间回收和并发读写隔离的方式独立初始化并按版本号（`user_version`，升级支持至 v7 并从 v1 至 v6 单事务平滑迁移）管理；库文件默认永久保留用户历史对话时间线与子 Agent 委派索引，不执行按时间或总容量的自动淘汰；本模块 SHALL 原样消费上游签发的统一事件定序戳，绝不自行生成代际或序号；若打开高于当前程序支持版本的数据库，系统 MUST 拒绝启动且不抹除或改写任何已有历史数据。
 
 #### Scenario: 增量回收模式建库与高版本库防降级保护
 
@@ -22,12 +22,12 @@
 
 #### Scenario: 增量回收模式建库、v1/v2/v3 无损升级 v4 与高版本库防降级保护
 
-- **WHEN** 首次初始化全新展示快照库、分别打开既有的 v1、v2 或 v3 展示快照库执行只前进迁移（含保留全部既有时间线、子 Agent 侧表、引用关联索引及兼容折叠时间戳列），以及尝试打开版本号高于当前支持版本（`user_version > 4`）的已有快照库时
-- **THEN** 新建库 SHALL 启用增量空间回收与 WAL 模式并初始化完整 v4 表结构与索引；v1、v2 与 v3 已有库 SHALL 在单事务内无损升级至 v4 并完整保留原有历史明细、`session_subagents` 记录与持久大载荷引用关系；高版本库打开 MUST 立即返回版本不兼容错误且原文件保持字节级只读不被抹除或生成辅助日志文件
+- **WHEN** 首次初始化全新展示快照库、分别打开既有的 v1、v2 或 v3 展示快照库执行只前进迁移（含保留全部既有时间线、子 Agent 侧表、引用关联索引及兼容折叠时间戳列），以及尝试打开版本号高于当前支持版本（`user_version > 7`）的已有快照库时
+- **THEN** 新建库 SHALL 启用增量空间回收与 WAL 模式并初始化完整 v7 表结构与索引；v1、v2 与 v3 已有库 SHALL 在单事务内无损升级至 v7 并完整保留原有历史明细、`session_subagents` 记录与持久大载荷引用关系；高版本库打开 MUST 立即返回版本不兼容错误且原文件保持字节级只读不被抹除或生成辅助日志文件
 
 ### Requirement: 有界时间窗批量合并落盘与零阻塞缺口降级
 
-展示快照库 MUST 通过独立专用单写线程与有界写入队列接收时间线增量事件，并在有界刷新窗口内对相同代际与相同锚点序号的连续更新执行合并落盘（追加模式按顺序拼接正文，覆盖模式原位替换且在窗口内出现过覆盖后保持覆盖语义）；当写入队列满或底层落盘发生磁盘/数据库错误时，上游发送调用 MUST 在微秒级非阻塞立即返回，并将对应会话标记为存在写入缺口而不阻塞实时会话执行。
+展示快照库 MUST 通过独立专用单写线程与有界写入队列接收时间线增量事件，并在有界刷新窗口内对同根同作用域相同代际与相同锚点序号的连续更新执行合并落盘（追加模式按顺序拼接正文，覆盖模式原位替换且在窗口内出现过覆盖后保持覆盖语义）；普通增量无论后续提交成败，提交时，上游发送调用 MUST 在微秒级非阻塞立即返回，失败时按获知阶段将对应会话标记为存在写入缺口而不阻塞实时会话执行。
 
 #### Scenario: 时间窗批量合并及 Append 与 Replace 语义保持
 
@@ -41,7 +41,7 @@
 
 ### Requirement: 会话级活跃脏表隔离与崩溃恢复水位读取
 
-展示快照库 MUST 维护仅登记正在活跃写入会话的轻量级脏状态表；当某活跃会话优雅排空落盘或宿主正常停机时，系统 SHALL 排空其缓冲并移除脏表登记；当宿主要因强杀或异常中断未能清理脏表而重启时，恢复读取接口 MUST 仅对残留在脏表中的会话返回脏未关闭状态，而保持未激活冷会话为干净可续接状态；当快照文件缺失或物理损坏不可读时，恢复读取 MUST 降级返回不可用状态而不得阻塞控制面。
+展示快照库 MUST 维护仅登记正在活跃写入会话的轻量级脏状态表；当某活跃会话优雅排空落盘或宿主正常停机且写线程确认全部前序写入和必要缺口标记提交时，系统 SHALL 排空其缓冲并移除脏表登记；当宿主要因强杀或异常中断未能清理脏表而重启时，恢复读取接口 MUST 仅对残留在脏表中的会话返回脏未关闭状态，而保持未激活冷会话为干净可续接状态；当快照文件缺失或物理损坏不可读时，恢复读取 MUST 降级返回不可用状态而不得阻塞控制面。
 
 #### Scenario: 脏表精准隔离崩溃会话与损坏库保守降级
 
@@ -91,21 +91,21 @@
 
 ### Requirement: 单条目落盘硬上限与首尾窗口截断防爆
 
-展示快照库 MUST 为重型过程时间线条目（`ToolCall`、`ReasoningBlock`、`Unknown`）强制实施可配置且具备最小下限保护的单条目落盘字节硬上限；当单次或跨批累积增量导致上述过程条目正文超过硬上限时，系统 SHALL 严格按 UTF-8 字符边界保留头部窗口与尾部窗口并插入截断标识，同时精确累计记录被截断丢弃的字节数；对核心对话与关键状态条目（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）系统 MUST 严禁执行有损内容截断。
+展示快照库 MUST 为重型过程时间线条目（`ToolCall`、`Unknown`）按字段（工具输入与输出独立计算）强制实施可配置且具备最小下限保护的单条目落盘字节硬上限；当单次或跨批累积增量导致上述过程条目正文超过硬上限时，系统 SHALL 严格按 UTF-8 字符边界保留头部窗口与尾部窗口并插入截断标识，同时精确累计记录被截断丢弃的字节数；对公开推理、核心对话与关键状态条目（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）系统 MUST 严禁执行有损内容截断。
 
 #### Scenario: 重型过程条目单批及跨批滑动截断与核心对话免截断
 
-- **WHEN** 针对配置单条目硬上限的展示快照库，分别写入超出上限的 `ToolCall` 多字节 UTF-8 单批正文、针对同一 `ToolCall` 锚点跨多个刷新批次连续追加使累计正文超越上限，以及写入超出该上限长度的 `AssistantMessage` 与 `UserPrompt` 条目并执行只读分页查询时
+- **WHEN** 针对配置各字段独立硬上限的展示快照库，分别写入超出上限的 `ToolCall` 多字节 UTF-8 单批正文、针对同一 `ToolCall` 锚点跨多个刷新批次连续追加使累计正文超越上限，以及写入超出该上限长度的 `AssistantMessage` 与 `UserPrompt` 条目并执行只读分页查询时
 - **THEN** 超限的 `ToolCall` 条目落盘正文长度 MUST 不超过单条目硬上限且全部截断处均处于合法 UTF-8 字符边界，跨批滑动后头部起始窗口保留、尾部保留最新内容且累计 `truncated_bytes` 精确反映全部被裁减字节数；而 `AssistantMessage` 与 `UserPrompt` 条目 MUST 保持零截断完整保留（`truncated_bytes == 0`）
 
 ### Requirement: 下行重型文本 Zstd 透明外置与内联 Base64 媒体去重落盘
 
-展示快照库在落盘前 SHALL 提取下行安全光栅图 Base64 Data URI 载荷，经解码与魔数双重校验后按 SHA-256 寻址去重原字节存入 `blobs/` 并登记会话引用（主动文本或魔数不符不提取）；上行临时暂存入口 MUST 拒绝 `cm-` 与 `tz-` 内部保留前缀。经媒体提取与防爆裁切后仍超阈值的正文 MUST 经透明压缩外置写入 `blobs/`（仅元信息与文件一致时复用）且行内仅留紧凑预览，替换外置对象时释放无引用旧件；只读分页查询 SHALL 在有界上限内流式解压还原原文，异常时保守降级返回行内预览而不阻断整页读取。
+展示快照库在落盘前 SHALL 提取下行安全光栅图 Base64 Data URI 载荷，经解码与魔数双重校验后按 SHA-256 寻址去重原字节存入 `blobs/` 并登记会话引用（主动文本或魔数不符不提取）；上行临时暂存入口 MUST 拒绝 `cm-` 与 `tz-` 内部保留前缀。经媒体提取与防爆裁切后仍超阈值的正文 MUST 经透明压缩外置写入 `blobs/`（仅元信息与文件一致时复用）且行内仅留紧凑预览，替换外置对象时释放无引用旧件；只读分页查询 SHALL 在有界上限内流式解压还原原文，页预算不足时返回预览与分段引用，异常时标明原因并保守降级返回行内预览而不阻断整页读取。
 
 #### Scenario: 内联光栅图去重落盘、主动载荷拒绝提取与下行文本外置透明还原边界
 
 - **WHEN** 在两段对话中分别写入包含相同合法 PNG Base64 Data URI 的工具输出、包含伪造 SVG 或错误魔数 Data URI 的条目、以及超过行内阈值且跨批再次更新的超长纯文本工具输出，并随后模拟部分损坏或超出最大解压限制的场景执行只读分页查询与清理前校验时
-- **THEN** 两段对话中相同的合法 PNG 图像 MUST 解码还原为原始字节并在 `blobs/` 仅保留一份去重物理文件，正文被替换为统一引用占位符且两会话均持有独立引用记录；伪造 SVG 或魔数不符负载 MUST 原样留存且不写盘提取；超长文本外置后 SQLite 行内仅保留紧凑预览且跨批更新后旧外置对象若无引用即被清理；正常只读分页查询 SHALL 透明解压还原出与原文逐字节一致的文本，而缺失、损坏或超解压上限的异常条目 SHALL 保守降级回退行内预览而不导致整页查询失败
+- **THEN** 两段对话中相同的合法 PNG 图像 MUST 解码还原为原始字节并在 `blobs/` 仅保留一份去重物理文件，正文被替换为统一引用占位符且两会话均持有独立引用记录；伪造 SVG 或魔数不符负载 MUST 原样留存且不写盘提取；超长文本外置后 SQLite 行内仅保留紧凑预览且跨批更新后旧外置对象若无引用即被清理；预算充足时正常只读分页查询 SHALL 透明解压还原出与原文逐字节一致的文本，而缺失、损坏或超解压上限的异常条目 SHALL 保守降级回退行内预览而不导致整页查询失败
 
 ### Requirement: 空闲期有界微步物理自愈与大绑定语句非缓存防线
 
@@ -118,7 +118,7 @@
 
 ### Requirement: L1 冷态过程条目无损折叠与幂等空间回收
 
-展示快照库 MUST 提供专用的 L1 冷态过程折叠能力，经专用单写线程按目标范围（已归档根会话集合及超过截止时间戳的已完结子代理会话作用域）执行有界事务改写：仅折叠尚未标记已折叠、且正文外置或超过最小内联门槛的重型过程条目（`ToolCall`、`ReasoningBlock`、`Unknown`），保留元数据、含折叠标识的紧凑首尾预览与原始字节统计，并同事务解除被取代 `tz-*` 压缩外置对象的会话引用（全局引用归零时同步移除元数据行与物理文件并推进增量空间回收）。系统 MUST 绝对豁免全部核心对话条目（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）、`session_subagents` 侧表元数据与全部上行附件或已提取的 `cm-*` 内联光栅图像；若目标根会话仍处于活跃脏状态或存在未刷写数据，系统 MUST 跳过该会话并上报跳过计数；对已折叠条目重复执行折叠操作 MUST 保持严格幂等。
+展示快照库 MUST 提供专用的 L1 冷态过程折叠能力，经专用单写线程按目标范围（已归档根会话集合及超过截止时间戳的已完结子代理会话作用域）执行有界事务改写：仅折叠尚未标记已折叠、且正文外置或超过最小内联门槛的重型过程条目（`ToolCall`、`Unknown`），保留元数据、含折叠标识的紧凑首尾预览与原始字节统计，并同事务解除被取代 `tz-*` 压缩外置对象的会话引用（全局引用归零时同步移除元数据行与物理文件并推进增量空间回收）。系统 MUST 绝对豁免全部推理块及全部核心对话条目（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）、`session_subagents` 侧表元数据与全部上行附件或已提取的 `cm-*` 内联光栅图像；若目标根会话仍处于活跃脏状态或存在未刷写数据，系统 MUST 跳过该会话并上报跳过计数；对已折叠条目重复执行折叠操作 MUST 保持严格幂等。
 
 #### Scenario: 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等
 
@@ -136,12 +136,12 @@
 
 ### Requirement: `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化
 
-`auriga-transcript-store` MUST 将展示快照库模式升级至 Schema v6（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 6`）：支持空库建表与 v1–v5 单事务无损迁移，并对 `user_version > 6` 执行纯只读零字节拒启；表结构保留 `session_turn_anchors` 映射，并在 `transcript_events` 中存储 `file_diff_json`、`usage_json` 与可空列 `created_at_ms INTEGER`（锁定首次非空创建时间、历史旧行保持 `NULL` 并在切代际前缀迁移时保留）。
+`auriga-transcript-store` MUST 将展示快照库模式升级至 Schema v7（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 7`）：支持空库建表与 v1–v6 单事务无损迁移，并对 `user_version > 7` 执行纯只读零字节拒启；表结构保留 `session_turn_anchors` 映射，并在 `transcript_events` 中存储 `file_diff_json`、`usage_json` 与可空列 `created_at_ms INTEGER`（锁定首次非空创建时间、缺失时间的旧行保持 `NULL` 并在切代际前缀迁移时保留）。
 
 #### Scenario: v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取
 
-- **WHEN** 分别在全新库、存量 v1/v2/v3/v4/v5 库与手工预置 `user_version = 7` 的库上打开 `TranscriptStore`，并在新库写入回合锚点及携带 `file_diff`、`turn_usage` 与 `created_at_ms` 的条目后执行只读轮次分页与冷启动恢复时
-- **THEN** v1–v5 库 MUST 在单事务内无缝升级至 `user_version = 6` 且旧历史零丢失（旧行 `created_at_ms == None`）；`user_version = 7` 库 MUST 被拒绝开启且文件字节零变化；`query_turns_page` 与快照恢复 MUST 完整保留并还原 `turn_anchors`、`file_diff`、`turn_usage` 与首次锁定的 `created_at_ms` 字段
+- **WHEN** 分别在全新库、存量 v1/v2/v3/v4/v5/v6 库与手工预置 `user_version = 8` 的库上打开 `TranscriptStore`，并在新库写入回合锚点及携带 `file_diff`、`turn_usage` 与 `created_at_ms` 的条目后执行只读轮次分页与冷启动恢复时
+- **THEN** v1–v6 库 MUST 在单事务内无缝升级至 `user_version = 7` 且旧历史零丢失（缺失时间保持空，已有时间不变）；`user_version = 8` 库 MUST 被拒绝开启且文件字节零变化；`query_turns_page` 与快照恢复 MUST 完整保留并还原 `turn_anchors`、`file_diff`、`turn_usage` 与首次锁定的 `created_at_ms` 字段
 
 ### Requirement: 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪
 
@@ -154,9 +154,45 @@
 
 ### Requirement: 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容
 
-展示快照库（`transcript.db`）MUST 在保持现有 v5 模式（`CURRENT_TRANSCRIPT_SCHEMA_VERSION = 5`）向后兼容的前提下无损持久化 `TimelineItemKind::PlanChecklist` 的 `PlanChecklistPayload` 快照；同一 `(root_session_id, generation, anchor_seq)` 在单批合并窗口内与跨刷新批次收到多次 `DeltaMergeMode::Replace` 更新时，系统 MUST 原位覆写最新计划快照（严禁追加堆叠重复条目）并使 `is_complete` 精确反映最新快照完成状态；对超大任务清单 MUST 按 UTF-8 安全边界与单帧字节预算上限执行截断裁剪；`PlanChecklist` MUST 豁免 L1 冷态过程条目折叠，并在 `revert_session_turns` 换代前缀迁移及只读分页查询中完整还原最新 `plan_checklist` 载荷。
+展示快照库（`transcript.db`）MUST 在保持对 v5 计划数据向后兼容的前提下无损持久化 `TimelineItemKind::PlanChecklist` 的 `PlanChecklistPayload` 快照；同一 `(root_session_id, generation, anchor_seq)` 在单批合并窗口内与跨刷新批次收到多次 `DeltaMergeMode::Replace` 更新时，系统 MUST 原位覆写最新计划快照（严禁追加堆叠重复条目）并使 `is_complete` 精确反映最新快照完成状态；对超大任务清单 MUST 按 UTF-8 安全边界与单帧字节预算上限执行截断裁剪；`PlanChecklist` MUST 豁免 L1 冷态过程条目折叠，并在 `revert_session_turns` 换代前缀迁移及只读分页查询中完整还原最新 `plan_checklist` 载荷。
 
 #### Scenario: `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原
 
-- **WHEN** 向 `TranscriptStore`（v5）分别提交：（1）同一 `anchor_seq` 在单个批合并窗内连续多次、以及排空落盘后跨刷新批次多次以 `DeltaMergeMode::Replace` 提交 `PlanChecklistPayload`（包含从全部 `completed` 且 `is_complete = true` 回退为新增 `pending` 项且 `is_complete = false` 的进度更新）；（2）包含超过最大条目数限制及超长多字节 UTF-8 中文/Emoji 标题与条目的超大 `PlanChecklistPayload`；（3）针对已干净排空的归档会话执行 L1 冷态折叠（`compact_cold_history`）、执行 `revert_session_turns` 裁剪保留该轮次并迁移至新代际，随后通过 `HostSnapshotReadAdapter::query_history_page` 执行只读轮次分页查询时
+- **WHEN** 向 `TranscriptStore`（升级后）分别提交：（1）同一 `anchor_seq` 在单个批合并窗内连续多次、以及排空落盘后跨刷新批次多次以 `DeltaMergeMode::Replace` 提交 `PlanChecklistPayload`（包含从全部 `completed` 且 `is_complete = true` 回退为新增 `pending` 项且 `is_complete = false` 的进度更新）；（2）包含超过最大条目数限制及超长多字节 UTF-8 中文/Emoji 标题与条目的超大 `PlanChecklistPayload`；（3）针对已干净排空的归档会话执行 L1 冷态折叠（`compact_cold_history`）、执行 `revert_session_turns` 裁剪保留该轮次并迁移至新代际，随后通过 `HostSnapshotReadAdapter::query_history_page` 执行只读轮次分页查询时
 - **THEN** 同批与跨批多次 `Replace` 更新在 `transcript_events` 中均 MUST 仅保留单条锚点记录且 `plan_checklist` 精确为最后一次快照（`is_complete` 精确随最新快照更新而不被旧 `true` 锁死）；超大清单经裁剪后条目数、标题与单条目均在预算上限内且合法 UTF-8 编码、整体 JSON 序列化字节严格不超过 `16 KiB` 单帧预算上限；L1 冷态折叠 MUST 完整豁免 `PlanChecklist` 条目不破坏其结构化载荷；`revert_session_turns` 与 `HostSnapshotReadAdapter::query_history_page` MUST 无损迁移并完整还原最新 `PlanChecklistPayload`（全程零外部进程拉起）
+
+### Requirement: 主子写入确认与回退连续性
+
+同根活跃登记、主子事件与排空 MUST 保序且有界，禁止拥塞旁路。两级接收均不代表提交。缺口 MUST 跨成功写入与正常关闭保留，独立恢复时无法证明连续须提示缺失。
+
+#### Scenario: 分级拒收与异步失败
+- **WHEN** 节点拒收、下级拒收、批提交失败或写线程退出
+- **THEN** 首级立即返回拒收，其余在发现时非阻塞报告所有受影响根、代际和未确认范围，实时事件与审批继续
+
+#### Scenario: 排空和异常重启
+- **WHEN** 控制指令无法入队、提交或缺口登记失败、排空超时或异常退出
+- **THEN** 明示未完成范围并保留恢复依据，重启不得将未证实区间或水位前进解释为完整，其他干净根不受影响
+
+#### Scenario: 回退合并缺口和执行隔离
+- **WHEN** 封闭旧执行并排空后保留第 0、1 轮，裁剪第 2、3 轮
+- **THEN** 合并内存和库内缺口，仅第 2 轮缺失可清，仅第 1 轮、两轮均缺或位置未知均继承。新代际缺口、水位与前缀原子提交后才更新内存，立即分页与重启一致，删除或复用索引后旧通知和重复事件不得写入
+
+### Requirement: 结构化历史和只读引用
+
+系统 MUST 仅被动保存已收到的公开可展示内容，区分来源缺失、写入缺口、截断、主动精简和读取失败，保持原生上下文、配置、缓存与生命周期隔离。
+
+#### Scenario: 执行事实及公开块往返
+- **WHEN** 主子回合有重复工具调用、测试或构建结果、文件差异、审批提问、计划、公开文本和摘要
+- **THEN** 分次保留安全结构、状态、时间与观测值，计划各留最新，历史裁决只读，公开推理区分文本、摘要与未知，默认完整且免普通截断与精简，异常超限明示，缺失不补造
+
+#### Scenario: 分段追加与独立读取预算
+- **WHEN** 长消息、推理、工具输入输出与大差异跨批追加或旧对象损坏
+- **THEN** 消息及差异可完整分段还原，工具分别报告裁剪范围和已知丢弃字节，追加避免反复全量重写，损坏保留原引用并报缺口，列表不解压正文
+
+#### Scenario: 共享对象与失效引用
+- **WHEN** 分叉共享、回退、租约过期、彻底删除或物理清理失败
+- **THEN** 每次读取核验授权、节点、归属、类别及有效租约或正式引用，保留转正上行附件至有效引用解除，末引用解除立即拒读并可重启重试清理
+
+#### Scenario: 旧数据与来源可信度
+- **WHEN** 恢复备份或迁移缺少来源、时间或仅余预览的记录
+- **THEN** 保留已有锚点、引用、索引、未完成状态和损失标记，未知不推断，登记可分别表达创建来源、首次纳管起点与继承外部历史，预览不落库

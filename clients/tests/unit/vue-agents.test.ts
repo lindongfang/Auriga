@@ -62,11 +62,11 @@ it.each(["back", "switch", "dispose"])("VAGT-001 后台继续跟随时 %s 同步
   f.dispose();
 });
 
-it("VAGT-001 新事件优先、子游标单独递减且保留缺口", async () => {
+it("VAGT-001 新事件优先、子游标单独递增且保留缺口", async () => {
   const f = await fixture();
   const pending = f.read();
   expect(f.commands().at(-1)?.command.payload).toMatchObject({ sessionId: "s", subagentSessionId: "x",
-    generation: "g", cursorTurn: null, direction: "backward_from_latest" });
+    generation: "g", cursorTurn: null, direction: "forward_from_first" });
   f.model.index.apply({ streamId: "s", stamp: { generation: "g", eventSeq: 13, anchorSeq: 2 }, mergeMode: "replace",
     delta: { itemKey: "key", subagentSessionId: "x", kind: "assistant_message", turnIndex: 1,
       textDelta: "new", isComplete: true } });

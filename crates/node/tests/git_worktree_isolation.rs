@@ -949,6 +949,11 @@ async fn wgit_fork_compensation_and_missing_binding_restart() {
                 .await
                 .is_err()
         );
+        assert_eq!(
+            current.control_store().deletion_pending(&two.session_id),
+            Some(false),
+            "工作树清理失败不得留下重启后会继续执行的硬删除意图"
+        );
         for id in [&one.session_id, &two.session_id] {
             assert!(
                 !fetch_session_summary(&mut client, id)

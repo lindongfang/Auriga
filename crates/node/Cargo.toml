@@ -25,6 +25,11 @@ path = "tests/mock_codex_app_server.rs"
 harness = false
 
 [[test]]
+name = "transcript_browser_bridge"
+path = "tests/transcript_browser_bridge.rs"
+harness = false
+
+[[test]]
 name = "workspace_dependency_rules"
 path = "tests/workspace_dependency_rules.rs"
 
@@ -41,7 +46,8 @@ name = "m5_remote_notifier_and_hpke"
 path = "tests/m5_remote_notifier_and_hpke.rs"
 
 [features]
-test-support = ["auriga-platform/test-support"]
+transcript-performance = ["auriga-transcript-store/performance-probe"]
+test-support = ["auriga-control-store/test-support", "auriga-control-plane/test-support", "auriga-platform/test-support"]
 
 [dependencies]
 auriga-protocol.workspace = true

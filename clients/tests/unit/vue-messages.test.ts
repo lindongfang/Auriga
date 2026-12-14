@@ -8,7 +8,7 @@ const reply = { sessionId: "s", generation: "new", revertedToTurnIndex: 2, files
 function page(generation: string, gap = false, pending = false) {
   const item = { itemKey: "a", kind: "user_prompt", text: "input", turnIndex: 2, isComplete: true,
     stamp: { generation, anchorSeq: 1, eventSeq: 1 } };
-  return { generation, sessionId: "s", nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: gap,
+  return { generation, sessionId: "s", nextCursorTurn: null, persistedWatermarkSeq: 2, boundarySeq: 2, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: gap,
     items: generation !== "g" ? [] : pending ? [item, { ...item, kind: "elicitation_card", itemKey: "q",
       stamp: { generation, anchorSeq: 2, eventSeq: 2 },
       elicitationCard: { elicitationId: "q", status: "pending", questions: [] } }] : [item] };
@@ -21,6 +21,7 @@ async function setup(gap = false, pending = false) {
   f.reply("session_subagents_list", { sessionId: "s", generation: "g", subagents: [] });
   await load;
   const original = f.feed.model.index.read(null, "a").item!;
+  if (!gap && !pending) await f.turn.revision.begin(original, "g");
   const send = () => f.turn.revision.send(original, "g", "edit");
   return { ...f, original, send };
 }
@@ -99,6 +100,8 @@ it("VMSG-003 先收到在线重置，迟到旧读取不覆盖重发", async () =
   f.reply("session_history_page", page("new"));
   f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
   await tick();
+  f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+  await tick();
   expect(f.commands("session_prompt")).toHaveLength(1);
   f.reply("session_prompt", { sessionId: "s", runId: "run" });
   await done;
@@ -133,17 +136,37 @@ for (const test of ["ok", "unset", "changed", "busy", "mismatch", "gap", "fail",
     f.reply("session_history_page", page(test === "mismatch" ? "wrong" : "new", test === "gap"), test === "fail");
     f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
     await tick();
-    const dispatch = ["ok", "unset", "changed", "reject", "unknown"].includes(test);
+    const dispatch = ["ok", "unset", "reject", "unknown"].includes(test);
+    if (dispatch || test === "changed") { f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] }); await tick(); }
     expect(f.commands("session_prompt").map(c => c.command.payload)).toEqual(dispatch ? [{
-      sessionId: "s", text: "edit", attachmentBlobIds: [], ...(["changed", "unset"].includes(test) ? {} : { effort: "deep" }),
+      sessionId: "s", text: "edit", attachmentBlobIds: [], ...(test === "unset" ? {} : { effort: "deep" }),
     }] : []);
     if (dispatch) f.reply("session_prompt", { sessionId: test === "unknown" ? "b" : "s", runId: "run" }, test === "reject");
     await result;
+    if (test === "changed") expect(f.state.notice).toContain("推理强度");
     expect(f.state.text).toBe("draft");
     expect(f.state.references).toEqual(["a.ts:L1-L2"]);
     expect(f.state.attachments).toHaveLength(1);
-    expect(f.state.revisionText).toBe(["ok", "unset", "changed"].includes(test) ? "" : "edit");
+    expect(f.state.revisionText).toBe(["ok", "unset"].includes(test) ? "" : "edit");
     expect(f.state.uncertain).toBe(!dispatch || test === "unknown");
     f.finish();
   });
 }
+
+it("DTL-02 确认回退后历史重读失败仅向原目标空草稿回填", async () => {
+  const f = await setup();
+  const result = f.turn.revision.send(f.original, "g", "  unsent  ");
+  f.reply("session_revert", reply);
+  await tick();
+  f.reply("session_list", { sessions: [{ ...row, generation: "new", capabilities: supports }, second] });
+  await tick();
+  f.sync();
+  f.reply("session_history_page", {}, true);
+  f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+  await result;
+  expect(f.commands("session_revert")).toHaveLength(1);
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  expect(f.state.text).toBe("  unsent  ");
+  expect(f.state.revisionText).toBe("");
+  f.finish();
+});

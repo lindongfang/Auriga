@@ -60,7 +60,7 @@ async function candidate(page: Page) {
             case "session_history_page": {
               failed = fault === "fail";
               const first = payload.cursorTurn === null;
-              data = { sessionId: payload.sessionId, generation: "g", persistedWatermarkSeq: 20,
+              data = { sessionId: payload.sessionId, generation: "g", persistedWatermarkSeq: 20, boundarySeq: 20, firstTurnComplete: true, lastTurnComplete: true,
                 hasWriteGap: fault === "gap", nextCursorTurn: first ? 9 : null,
                 items: Array.from({ length: 10 }, (_, i) => {
                   const n = first ? i + 10 : i;

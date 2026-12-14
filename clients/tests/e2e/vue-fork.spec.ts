@@ -39,7 +39,7 @@ async function setup(page: Page) {
             case "session_list": data = { sessions: rows.filter(r => !r.archived || payload.includeArchived) }; break;
             case "harness_config_list": data = { harnesses: ["first", "other"].map(harnessId => ({ harnessId, enabled: true })) }; break;
             case "session_history_page":
-              data = { sessionId, generation, nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+              data = { sessionId, generation, nextCursorTurn: null, persistedWatermarkSeq: 2, boundarySeq: 2, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false,
                 items: [1, 2].map(n => ({ kind: "assistant_message", itemKey: "k" + n, text: "reply-" + sessionId + n,
                   turnIndex: n, isComplete: n === 1, stamp: { generation, anchorSeq: n, eventSeq: n } })) };
               break;

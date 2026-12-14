@@ -1504,6 +1504,11 @@ async fn verify_acp036_collab_suspend() {
             break;
         };
         if let ServerFrame::StreamDelta { frame: d, .. } = frame {
+            assert_ne!(
+                d.delta.text_delta.as_deref(),
+                Some("stale-old-delta"),
+                "旧执行污染当前展示"
+            );
             if let Some(sub) = &d.delta.delegation {
                 saw_delegation = true;
                 assert_eq!(sub.subagent_session_id, "codex-child-thread-1");
@@ -3605,6 +3610,11 @@ async fn sess_020_021_022_fork_revert_filesystem_unchanged_and_no_rollback_fallb
     let CommandResponse::SessionHistoryPage(history_page) = recovered_client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,

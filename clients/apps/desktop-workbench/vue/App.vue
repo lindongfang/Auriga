@@ -153,7 +153,7 @@ onBeforeUnmount(() => {
   <p v-if="win.listenerFailed && error !== 'host'" role="alert">无法监听窗口关闭确认</p>
   <div v-if="offline" role="alert" class="offline">
     {{ offline.status === "failed" ? "本机会话同步失败。" : "本机宿主已断开。" }}重连可能重新启动宿主。{{ win.connectError }}
-    <button :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
+    <button data-testid="composer-reconnect-btn" :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
   </div>
   <p v-if="operationNotice" role="alert">{{ operationNotice }} <button @click="operationNotice = ''">知道了</button></p>
   <p v-if="preferences.notice" role="alert">{{ preferences.notice }} <button @click="preferences.dismiss">知道了</button></p>

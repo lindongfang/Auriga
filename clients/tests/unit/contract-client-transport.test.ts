@@ -323,6 +323,25 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
     expect(closedReasons).toEqual(["session_deleted"]);
   });
 
+  it("TSREF-010 关联短关闭仅结束对应等待，重复关闭不会再次交付", async () => {
+    const mock = createMockChannel({preAuthorizedWelcome: async () => createWelcome()});
+    const transport = new FrameSessionTransport(mock.channel);
+    await transport.handshake(createHello());
+    const ended: string[] = [];
+    const stale = () => ended.push("unexpected");
+    transport.subscribeWatch("sessions_summary", stale, {onClose: r => ended.push(r)});
+    transport.subscribeStream("s-1", {onFrame: stale, onClose: r => ended.push(r)});
+    for (const frame of mock.sentFrames.filter(f => f.type === "subscribe")) {
+      for (let i = 0; i < 2; i++) {
+        mock.emitFrame({type:"subscription_closed", subscriptionId:frame.subscriptionId, reason:"stream_ended"});
+      }
+      mock.emitFrame({type:"watch_update", subscriptionId:frame.subscriptionId, revision:1,
+        state:{topic:"sessions_summary",snapshot:[]}});
+    }
+    expect(ended).toEqual(["stream_ended","stream_ended"]);
+    expect(transport.connectionState).toBe("ready");
+  });
+
   it("Goodbye 与底层 onDisconnect 均不可逆置为 disconnected 并拒绝全部在途指令", async () => {
     const mock1 = createMockChannel({
       preAuthorizedWelcome: async () => createWelcome(),

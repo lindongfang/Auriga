@@ -76,6 +76,8 @@ export interface SessionTransportPort {
         readonly generation: TimelineGenerationToken;
         readonly lastEventSeq: number;
       };
+      /** 仅报告订阅帧在当前通道的发送进度，协议没有订阅成功回执。 */
+      readonly onSubscribeSend?: ((sent: Promise<void>) => void) | undefined;
       readonly onFrame: (frame: CursorStreamFrame<TDelta>) => void;
       /** 收到宿主时间线换代重置信号时回调（见 ADR-0011）。 */
       readonly onReset?: (newGeneration: TimelineGenerationToken) => void;

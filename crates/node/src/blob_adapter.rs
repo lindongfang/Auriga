@@ -40,6 +40,41 @@ impl HostBlobLeaseAdapter {
 }
 
 impl BlobLeasePort for HostBlobLeaseAdapter {
+    fn read_range(
+        &self,
+        owner: &str,
+        id: &str,
+        range: Option<&str>,
+    ) -> Result<auriga_protocol::sideband::BlobReadOutcome, ContractErrorCategory> {
+        use auriga_protocol::sideband::BlobReadOutcome;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or(ContractErrorCategory::InternalUnavailable)?;
+        if auriga_transcript_store::validate_blob_id(id).is_err() {
+            return Ok(BlobReadOutcome::InvalidId);
+        }
+        let permits = || {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|t| i64::try_from(t.as_millis()).ok())
+                .ok_or(ContractErrorCategory::InternalUnavailable)?;
+            store
+                .permits_sideband(id, owner, now)
+                .map_err(|e| map_transcript_error(&e))
+        };
+        if !permits()? {
+            return Ok(BlobReadOutcome::NotFound);
+        }
+        let result = crate::blob_read::read_verified_range(store.blobs_dir(), id, range)
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if !permits()? {
+            return Ok(BlobReadOutcome::NotFound);
+        }
+        Ok(result)
+    }
+
     fn stage_ephemeral_blob(
         &self,
         blob_id: &str,
@@ -149,6 +184,7 @@ const fn map_transcript_error(err: &TranscriptError) -> ContractErrorCategory {
         TranscriptError::IncompatibleNewerSchema { .. }
         | TranscriptError::CorruptDatabase { .. }
         | TranscriptError::BlobIntegrityFailed
+        | TranscriptError::DrainIncomplete { .. }
         | TranscriptError::StoreClosed
         | TranscriptError::Sqlite { .. }
         | TranscriptError::Io { .. }

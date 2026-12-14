@@ -302,6 +302,22 @@ pub struct ApprovalDecidedResult {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHistoryPageResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_scopes: Option<Vec<crate::HistoryScopeRange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_turn_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_continuation: Option<String>,
     /// 目标根主会话标识。
     pub session_id: String,
     /// 实际命中的快照时间线代际（无快照时为 `None`）。
@@ -660,6 +676,8 @@ pub enum CommandResponse {
     HostCreateDirectory(HostCreateDirectoryResult),
     /// `session_history_page` 只读历史分页响应。
     SessionHistoryPage(SessionHistoryPageResult),
+    /// 逐段读取仍获授权的文本详情。
+    HistoryDetail(crate::HistoryDetailResult),
     /// `session_subagents_list` 只读子 Agent 侧表响应。
     SessionSubagentsList(SessionSubagentsListResult),
     /// `session_list` 会话摘要列表响应。

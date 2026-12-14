@@ -124,11 +124,11 @@ function paste(event: ClipboardEvent) {
     </div>
     <details v-if="s.revisionText && !s.reverting">
       <summary>查看上次编辑的正文</summary>
-      <textarea aria-label="保留的编辑正文" readonly :value="s.revisionText" />
+      <textarea data-testid="unsent-edit" aria-label="保留的编辑正文" readonly :value="s.revisionText" />
       <button :disabled="s.locked" @click="turn.clearRevision">清除这份副本</button>
     </details>
-    <textarea ref="input" rows="2" aria-label="消息正文" placeholder="输入消息，@ 引用工作区文件" :value="s.text"
-              :readonly="s.locked" @input="turn.edit(input!.value); search()" @click="search" @paste="paste"
+    <textarea data-testid="composer-input" ref="input" rows="2" aria-label="消息正文" placeholder="输入消息，@ 引用工作区文件" :value="s.text"
+              :readonly="s.locked && !s.reverting" @input="turn.edit(input!.value); search()" @click="search" @paste="paste"
               @keydown="keydown" @compositionstart="composing = true; query = undefined"
               @compositionend="composing = false" @blur="query = undefined" />
     <div class="tools">

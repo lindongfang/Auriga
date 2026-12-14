@@ -41,7 +41,7 @@ export function approvalActions(api: SessionApi, feed: Feed, records: Records, a
   function eligible(item: Message, gates: Timeline["index"]["gates"]) {
     if (!active() || !api.valid() || feed.disposed || !model.history || model.history.hasWriteGap ||
         !["snapshot", "following"].includes(model.mode) ||
-        model.index.read(item.subagentSessionId, item.itemKey).item !== item ||
+        model.index.read(item.subagentSessionId, item.itemKey, item.anchorSeq).item !== item ||
         !model.index.generation || item.diagnosticNotice) return false;
     const a = item.approvalCard, e = item.elicitationCard;
     const source = a?.subagentSessionId ?? e?.subagentSessionId;

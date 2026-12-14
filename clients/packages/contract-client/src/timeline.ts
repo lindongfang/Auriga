@@ -30,6 +30,8 @@ import type {
 
 /** 投影后的单条结构化时间线条目（纯数据模型）。 */
 export interface ProjectedTimelineItem {
+  readonly display?: TimelineHistoryItem["display"];
+  readonly details?: TimelineHistoryItem["details"];
   readonly itemKey: string;
   readonly anchorSeq: number;
   readonly lastItemEventSeq: number;
@@ -55,6 +57,7 @@ export interface ProjectedTimelineItem {
 export interface SubagentTimelineState {
   readonly subagentSessionId: string;
   readonly items: readonly ProjectedTimelineItem[];
+  readonly nextContinuation?: string | null;
   readonly nextCursorTurn: number | null;
   readonly hasLoadedHistory: boolean;
   readonly hasWriteGap: boolean;
@@ -68,6 +71,7 @@ export interface SessionTimelineState {
   readonly lastEventSeq: number;
   readonly hasWriteGap: boolean;
   readonly mainItems: readonly ProjectedTimelineItem[];
+  readonly mainNextContinuation?: string | null;
   readonly mainNextCursorTurn: number | null;
   readonly subagentIndex: readonly SubagentIndexEntry[];
   readonly subagentTimelines: Readonly<Record<string, SubagentTimelineState>>;
@@ -92,6 +96,7 @@ export function createEmptySessionTimeline(
     hasWriteGap: false,
     mainItems: [],
     mainNextCursorTurn: null,
+    mainNextContinuation: null,
     subagentIndex: [],
     subagentTimelines: {},
   };
@@ -110,6 +115,7 @@ export function resetSessionGeneration(
     hasWriteGap: false,
     mainItems: [],
     mainNextCursorTurn: null,
+    mainNextContinuation: null,
     subagentIndex: [],
     subagentTimelines: {},
   };
@@ -127,6 +133,8 @@ export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTime
 
 function historyItemToProjected(item: TimelineHistoryItem): ProjectedTimelineItem {
   return {
+    display: item.display,
+    details: item.details,
     itemKey: item.itemKey,
     anchorSeq: item.stamp.anchorSeq,
     lastItemEventSeq: item.stamp.eventSeq,
@@ -154,21 +162,20 @@ function mergeSnapshotItems(
   existingItems: readonly ProjectedTimelineItem[],
   incomingItems: readonly TimelineHistoryItem[],
 ): ProjectedTimelineItem[] {
-  const byKey = new Map<string, ProjectedTimelineItem>();
+  const byKey = new Map<number, ProjectedTimelineItem>();
   for (const item of existingItems) {
-    byKey.set(item.itemKey, item);
+    byKey.set(item.anchorSeq, item);
   }
   for (const raw of incomingItems) {
     const candidate = historyItemToProjected(raw);
-    const current = byKey.get(candidate.itemKey);
+    const current = byKey.get(candidate.anchorSeq);
     if (!current || candidate.lastItemEventSeq >= current.lastItemEventSeq) {
-      // 保留首次出现的 anchorSeq，确保锚点稳定不跳跃。
+      // 同一稳定锚点只使用最新快照；业务键可跨执行复用。
       byKey.set(
-        candidate.itemKey,
+        candidate.anchorSeq,
         current
           ? {
               ...candidate,
-              anchorSeq: Math.min(current.anchorSeq, candidate.anchorSeq),
               createdAtMs: current.createdAtMs ?? candidate.createdAtMs,
             }
           : candidate,
@@ -181,13 +188,13 @@ function mergeSnapshotItems(
 /**
  * 将 `session_history_page` 响应归并至会话投影状态。
  *
- * - 主会话分页：允许用 `persistedWatermarkSeq` 推进 `lastEventSeq`（当未显式抑制时），并记录 `mainNextCursorTurn`；
+ * - 主会话分页：单页首尾完整且边界明确时用 `boundarySeq` 推进 `lastEventSeq`（当未显式抑制时），并记录 `mainNextCursorTurn`；
  * - 子会话分页：仅更新 `subagentTimelines[subId]`，**严禁推进主会话 `lastEventSeq`**。
  */
 export function applyHistoryPage(
   state: SessionTimelineState,
   page: SessionHistoryPageResult,
-  options?: { readonly updateCursorTurn?: boolean | undefined },
+  options?: { readonly historicalOnly?: boolean; readonly updateCursorTurn?: boolean | undefined },
 ): SessionTimelineState {
   if (page.sessionId !== state.sessionId) {
     return state;
@@ -216,10 +223,11 @@ export function applyHistoryPage(
     const nextSubState: SubagentTimelineState = {
       subagentSessionId: subId,
       items: mergedSubItems,
+      nextContinuation: updateCursorTurn ? page.nextContinuation ?? null : existingSub.nextContinuation ?? null,
       nextCursorTurn: updateCursorTurn
         ? (page.nextCursorTurn ?? null)
         : existingSub.nextCursorTurn,
-      hasLoadedHistory: true,
+      hasLoadedHistory: updateCursorTurn || existingSub.hasLoadedHistory,
       hasWriteGap: existingSub.hasWriteGap || page.hasWriteGap,
     };
     return {
@@ -234,13 +242,54 @@ export function applyHistoryPage(
   const mergedMain = mergeSnapshotItems(base.mainItems, page.items);
   return {
     ...base,
-    lastEventSeq: Math.max(base.lastEventSeq, page.persistedWatermarkSeq),
+    lastEventSeq: !updateCursorTurn || page.recoveryId || page.hasWriteGap || page.firstTurnComplete !== true || page.lastTurnComplete !== true || page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) || options?.historicalOnly
+      ? base.lastEventSeq : Math.max(base.lastEventSeq, page.boundarySeq),
     hasWriteGap: base.hasWriteGap || page.hasWriteGap,
     mainItems: mergedMain,
+    mainNextContinuation: updateCursorTurn ? page.nextContinuation ?? null : base.mainNextContinuation ?? null,
     mainNextCursorTurn: updateCursorTurn
       ? (page.nextCursorTurn ?? null)
       : base.mainNextCursorTurn,
   };
+}
+
+/** 主会话首屏按时间倒序补齐被截断的轮，验证全部接缝后一次提交边界。 */
+export function applyInitialHistory(
+  state: SessionTimelineState,
+  pages: readonly SessionHistoryPageResult[],
+): SessionTimelineState | null {
+  const first = pages[0];
+  const boundary = first?.boundarySeq;
+  if (!first || boundary == null || !Number.isSafeInteger(boundary) || boundary < 0 ||
+      first.lastTurnComplete !== true || pages.at(-1)?.firstTurnComplete !== true) return null;
+  const seen = new Set<string>();
+  for (const [i, page] of pages.entries()) {
+    if (page.sessionId !== state.sessionId || page.generation !== first.generation ||
+        page.boundarySeq !== boundary || page.subagentSessionId != null || page.recoveryId != null ||
+        page.hasWriteGap || page.firstTurnComplete == null || page.lastTurnComplete == null) return null;
+    const newer = pages[i - 1];
+    if (newer) {
+      const position = newer.nextContinuation;
+      const left = page.items.at(-1);
+      const right = newer.items[0];
+      if (!position || seen.has(position) || newer.firstTurnComplete || page.lastTurnComplete ||
+          !left || !right || left.turnIndex !== right.turnIndex ||
+          page.lastTurn !== left.turnIndex || newer.firstTurn !== right.turnIndex ||
+          left.stamp.anchorSeq >= right.stamp.anchorSeq) return null;
+      seen.add(position);
+    }
+  }
+  let next = state;
+  for (const page of pages) next = applyHistoryPage(next, page, { historicalOnly: true });
+  // 主首屏的边界包含离线期间的子事件。旧子页不能证明已覆盖该边界；
+  // 保留投影，废弃旧页游标，由展开视图按需补读，不在此遍历发请求。
+  const subagentTimelines = { ...next.subagentTimelines };
+  for (const [id, sub] of Object.entries(subagentTimelines)) {
+    subagentTimelines[id] = {
+      ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null,
+    };
+  }
+  return { ...next, subagentTimelines, lastEventSeq: Math.max(next.lastEventSeq, boundary) };
 }
 
 /** 应用 `session_subagents_list` 返回的子 Agent 侧表索引。 */
@@ -279,11 +328,27 @@ export function applySubagentsList(
   };
 }
 
+/** 历史预览缺少中间正文。保留预览并换用新事件修订，完整替换才移除对应正文引用。 */
+export function projectLiveText(current: ProjectedTimelineItem, frame: CursorStreamFrame<TimelineDelta>) {
+  const { delta, mergeMode, stamp } = frame;
+  const replaced = mergeMode === "replace" && delta.textDelta != null;
+  const details = current.details?.flatMap(ref => {
+    const body = ref.field === "message" || ref.field === "reasoning";
+    if (body && replaced) return [];
+    return [{ ...ref, revision: [stamp.anchorSeq, stamp.eventSeq, current.compactedAtMs ?? 0].join("-"),
+      rawBytes: body && delta.textDelta ? null : ref.rawBytes ?? null }];
+  }) ?? null;
+  const preview = details?.some(ref => ref.field === "message" || ref.field === "reasoning");
+  const text = replaced ? delta.textDelta ?? "" : preview || mergeMode === "replace"
+    ? current.text : current.text + (delta.textDelta ?? "");
+  return { text, details };
+}
+
 function mergeDeltaIntoList(
   items: readonly ProjectedTimelineItem[],
   frame: CursorStreamFrame<TimelineDelta>,
 ): ProjectedTimelineItem[] {
-  const idx = items.findIndex((it) => it.itemKey === frame.delta.itemKey);
+  const idx = items.findIndex((it) => it.itemKey === frame.delta.itemKey && it.anchorSeq === frame.stamp.anchorSeq);
   const item = mergeProjectedItem(items[idx], frame);
   if (idx === -1) return [...items, item].sort(compareProjectedItems);
   const next = [...items];
@@ -299,6 +364,7 @@ export function mergeProjectedItem(
   const { delta, stamp, mergeMode } = frame;
   if (!current) {
     const created: ProjectedTimelineItem = {
+      display: delta.display,
       itemKey: delta.itemKey,
       anchorSeq: stamp.anchorSeq,
       lastItemEventSeq: stamp.eventSeq,
@@ -324,20 +390,15 @@ export function mergeProjectedItem(
 
   if (stamp.eventSeq <= current.lastItemEventSeq) return current;
 
-  const incomingText = delta.textDelta ?? "";
-  const nextText =
-    mergeMode === "replace"
-      ? (delta.textDelta !== null ? incomingText : current.text)
-      : `${current.text}${incomingText}`;
-
   const updated: ProjectedTimelineItem = {
+    display: delta.display ?? current.display,
     itemKey: current.itemKey,
     anchorSeq: current.anchorSeq,
     lastItemEventSeq: stamp.eventSeq,
     turnIndex: delta.turnIndex,
     kind: delta.kind,
     isComplete: delta.isComplete,
-    text: nextText,
+    ...projectLiveText(current, frame),
     subagentSessionId: delta.subagentSessionId ?? current.subagentSessionId,
     delegation: delta.delegation != null ? delta.delegation : current.delegation,
     approvalCard:

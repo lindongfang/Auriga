@@ -16,8 +16,11 @@ export function timeline(nodeId: string, sessionId: string) {
     emptyFor: null as string | null,
     get displayGeneration(): string | null { return this.index.generation ?? this.emptyFor; },
     childEpoch: 0,
+    expanded: new Set<string>(),
+    restartEarlier: false,
     reading: false,
     readError: false,
+    notice: "",
     mode: "snapshot" as "snapshot" | "following" | "recovering" | "interrupted" | "gap",
   });
 }

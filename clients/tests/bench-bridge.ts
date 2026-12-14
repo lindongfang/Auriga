@@ -42,7 +42,7 @@ export function install(soak = false) {
         window.bench.histories++;
         if (window.bench.paged) {
           const start = cursorTurn == null ? 10 : 0;
-          return { sessionId, generation: "g", persistedWatermarkSeq: 20, hasWriteGap: false,
+          return { sessionId, generation: "g", persistedWatermarkSeq: 20, boundarySeq: 20, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false,
             nextCursorTurn: start || null, items: Array.from({ length: 10 }, (_, i) => {
               const turn = start + i;
               return { itemKey: "k" + turn, kind: "assistant_message", turnIndex: turn,
@@ -50,7 +50,7 @@ export function install(soak = false) {
                 stamp: { generation: "g", eventSeq: turn + 1, anchorSeq: turn + 1 }, isComplete: true };
             }) };
         }
-        return { sessionId, generation: "g", persistedWatermarkSeq: 10000, hasWriteGap: false, nextCursorTurn: null,
+        return { sessionId, generation: "g", persistedWatermarkSeq: 10000, boundarySeq: 10000, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false, nextCursorTurn: null,
           items: Array.from({ length: 10000 }, (_, i) => ({
             itemKey: "k" + i, kind: "assistant_message", turnIndex: i, text: sessionId + "-row-" + i,
             ...(soak && i === 1 ? approval(sessionId) : {}),

@@ -170,6 +170,8 @@ async fn sess_049_concurrent_recovery_continues_watermark_and_serializes_child_a
         // 同名条目交错更新。子会话有自己的轮次，事件仍按根的水位递增。
         for (scope, text) in [(None, "a"), (Some(CHILD), "b"), (None, "c")] {
             tx.send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: "reply".into(),
                 subagent_session_id: scope.map(str::to_owned),
                 kind: AssistantMessage,

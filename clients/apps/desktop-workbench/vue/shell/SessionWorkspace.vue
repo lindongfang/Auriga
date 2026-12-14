@@ -41,7 +41,7 @@ function cited() {
   closeStage();
   void nextTick(() => detail.value?.querySelector("textarea")?.focus());
 }
-const inspectKey = ref<string>();
+const inspectKey = ref<{ key: string; anchor: number }>();
 const search = ref("");
 const external = props.actions.external.state;
 const reading = computed(() => !!s.selected || !!external.selected);
@@ -65,7 +65,7 @@ function closeStage() {
     else (detail.value ?? exit.value)?.focus();
   });
 }
-function showStage(name: string, target: EventTarget | null, key?: string) {
+function showStage(name: string, target: EventTarget | null, key?: { key: string; anchor: number }) {
   if (!s.timeline || !s.selected || !s.history || s.selected.generation !== s.timeline.displayGeneration) return;
   if (target instanceof HTMLElement) origin = target;
   targetPath.value = undefined;
@@ -318,13 +318,14 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
           <template v-if="s.timeline">
             <div class="meta">
               <span>{{ modes[s.timeline.mode] }} · 子会话 {{ s.history?.subagentIndex.length ?? "—" }}</span>
-              <button v-if="!s.archived && s.history && ['snapshot', 'following'].includes(s.timeline.mode)"
+              <button v-if="!s.archived && s.history && !s.history.hasWriteGap && ['snapshot', 'following'].includes(s.timeline.mode)"
                       :disabled="actions.turn?.state.reverting" @click="actions.toggle">{{ s.timeline.mode === "following" ? "停止跟随" : "跟随" }}</button>
               <button :disabled="actions.turn?.state.reverting" @click="actions.reload">重新读取</button>
             </div>
+            <p v-if="s.timeline.notice" data-testid="workbench-banner" role="alert">{{ s.timeline.notice }}</p>
             <p v-if="s.readError" role="alert">历史读取失败或版本已变化，请重新读取。</p>
-            <p v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
-            <p v-if="s.history?.hasWriteGap" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
+            <p v-else-if="!s.timeline.notice && (s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted')" role="alert">时间线同步中断，内容可能不完整，请重新读取。</p>
+            <p v-if="s.history?.hasWriteGap && !s.timeline.notice" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
             <p v-if="!s.archived" class="recovery">{{ s.selected.supportsNativeResume ?
               "工具声明支持原生恢复" : "恢复能力未知，临时会话回收或退出后可能需新建" }}</p>
             <p v-if="actions.turn && s.selected.isRunning && s.selected.idleSecs != null" class="idle" role="status">
@@ -333,7 +334,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
             </p>
             <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
-                            @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
+                            @inspect="(key, origin, anchor) => showStage('消息数据', origin, { key, anchor })" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
                           :ready="ready && ['snapshot', 'following'].includes(s.timeline.mode)" />
           </template>

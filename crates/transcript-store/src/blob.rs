@@ -1,6 +1,6 @@
 //! `blobs/` 大载荷原子写入、路径防穿越校验、区间只读与安全清理。
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,9 +75,27 @@ pub(crate) fn write_blob_atomic(
             .map_err(|err| TranscriptError::io("创建临时 Blob 文件", err))?;
         file.write_all(data)
             .map_err(|err| TranscriptError::io("写入临时 Blob 内容", err))?;
+        #[cfg(feature = "performance-probe")]
+        crate::performance::written(blob_id, byte_len);
         file.sync_all()
             .map_err(|err| TranscriptError::io("刷盘同步临时 Blob", err))?;
         drop(file);
+        // 数据文件先于 SQL 提交发布，崩溃窗口由独立的空标记覆盖。重启只复核已标记对象。
+        let marker = blobs_dir.join(format!(".publishing-{blob_id}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            Ok(f) => f
+                .sync_all()
+                .map_err(|err| TranscriptError::io("同步发布标记", err))?,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == 0) => {
+            }
+            Err(err) => return Err(TranscriptError::io("创建发布标记", err)),
+        }
         fs::rename(&tmp_path, &target_path)
             .map_err(|err| TranscriptError::io("原子重命名 Blob 文件", err))?;
         Ok(())
@@ -98,8 +116,8 @@ pub(crate) fn read_blob_slice(
     offset: u64,
     max_len: usize,
 ) -> Result<Vec<u8>, TranscriptError> {
-    let target_path = blob_file_path(blobs_dir, blob_id)?;
-    let mut file = match File::open(&target_path) {
+    validate_blob_id(blob_id)?;
+    let mut file = match auriga_platform::fs::open_sharded_file(blobs_dir, &blob_id[..2], blob_id) {
         Ok(f) => f,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(TranscriptError::BlobNotFound);
@@ -118,6 +136,11 @@ pub(crate) fn read_blob_slice(
 /// 删除单个合法 `Blob` 文件（不存在视为幂等已删除）。
 pub(crate) fn remove_blob_file(blobs_dir: &Path, blob_id: &str) -> Result<(), TranscriptError> {
     let target_path = blob_file_path(blobs_dir, blob_id)?;
+    let _guard = match auriga_platform::fs::open_sharded_file(blobs_dir, &blob_id[..2], blob_id) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(TranscriptError::io("复核回收对象", err)),
+    };
     match fs::remove_file(&target_path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),

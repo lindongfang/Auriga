@@ -1,6 +1,6 @@
 # transcript-store 展示历史与执行记录调整方案
 
-**状态**　核心职责和保存边界已确认。方案基于`main` 的 `d379cddb`，尚未实施。依据 [ADR-0041](../../architecture/decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 和[后端模块职责](../../architecture/backend/overview.md)。现行产品行为以[展示快照规格](../../../openspec/specs/session-transcript/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准，实施前通过 OpenSpec 补齐增量规格和验收依据。
+**状态**　核心职责和保存边界已确认。方案基于`main` 的 `d379cddb`，第 8 节记录该基线的差距。实现与受控驱动验证见归档，真实负载与真实外部驱动验证另列。依据 [ADR-0041](../../architecture/decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 和[后端模块职责](../../architecture/backend/overview.md)。现行产品行为以[展示快照规格](../../../openspec/specs/session-transcript/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准，本轮增量规格与独立验收依据见 [归档验收记录](../../../openspec/changes/archive/2026-12-14-refactor-transcript-store/plan.md)及[实机验证计划](../../../openspec/changes/verify-transcript-real-environment/proposal.md)。
 
 **实施重点**　第 5 节的写入顺序、异步失败反馈与回退后的缺口继承，第 6 节的轮内续读与资源预算，以及第 8 节对应验收用例。
 
@@ -105,7 +105,7 @@
 
 ### 轮内续读与客户端恢复
 
-单轮超出页预算时按稳定条目边界拆页。存储层提供有序片段和下一位置，控制面校验授权、作用域及代际。协议与客户端遵循[超大回合续读与恢复](../../architecture/protocol.md#超大回合续读与恢复目标设计)，区分持久化水位、续读位置和实际应用进度。主会话与已展开子 Agent 分别补齐。实施时同步更新展示快照、客户端协议及工作台恢复相关增量规格和测试。
+单轮超出页预算时按稳定条目边界拆页。存储层提供有序片段和下一位置，控制面校验授权、作用域及代际。协议与客户端遵循[超大回合续读与恢复](../../architecture/protocol.md#超大回合续读与恢复)，区分持久化水位、续读位置和实际应用进度。主会话与已展开子 Agent 分别补齐。实施时同步更新展示快照、客户端协议及工作台恢复相关增量规格和测试。
 
 ### 独立资源预算
 

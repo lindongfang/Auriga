@@ -70,6 +70,7 @@ fn make_entry(
         stamp,
         merge_mode,
         delta: TimelineDelta {
+            display: None,
             item_key: format!("item-{}-{}-{}", sid, stamp.anchor_seq().get(), turn_index),
             kind,
             turn_index,
@@ -92,6 +93,7 @@ fn make_entry(
 fn seed_v1_db(db_path: &Path, gen_token: &str) {
     let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
     let delta_json = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v1-item".to_owned(),
         kind: TimelineItemKind::AssistantMessage,
         turn_index: 0,
@@ -166,6 +168,7 @@ fn seed_v1_db(db_path: &Path, gen_token: &str) {
 fn seed_v2_db(db_path: &Path, gen_token: &str) {
     let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
     let sub_delta = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v2-sub".to_owned(),
         kind: TimelineItemKind::ToolCall,
         turn_index: 0,
@@ -260,6 +263,7 @@ fn seed_v2_db(db_path: &Path, gen_token: &str) {
 fn seed_v3_db(db_path: &Path, gen_token: &str) {
     let conn = Connection::open(db_path).unwrap_or_else(|e| panic!("{e}"));
     let delta = serde_json::to_string(&TimelineDelta {
+        display: None,
         item_key: "v3-tool".to_owned(),
         kind: TimelineItemKind::ToolCall,
         turn_index: 0,
@@ -427,8 +431,8 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             .unwrap_or(0);
         assert_eq!(auto_vacuum, 2);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        assert_eq!(user_ver, 6);
-        assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
+        assert_eq!(user_ver, 7);
+        assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 7);
         assert!(table_columns(&ro, "transcript_events").contains("compacted_at_ms"));
         let has_idx: i64 = ro
             .query_row(
@@ -519,7 +523,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
         let ver3: u32 = ro3
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap_or(0);
-        assert_eq!(ver3, 6);
+        assert_eq!(ver3, 7);
         assert!(table_columns(&ro3, "transcript_events").contains("compacted_at_ms"));
         let ref_cnt: i64 = ro3
             .query_row("SELECT COUNT(*) FROM session_blob_refs", [], |r| r.get(0))
@@ -527,8 +531,8 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
         assert_eq!(ref_cnt, 1);
     }
 
-    // 3. user_version > 6 纯只读零字节拒启（覆盖 7 与 99）
-    for newer_ver in [7_u32, 99_u32] {
+    // 3. user_version > 7 纯只读零字节拒启（覆盖 8 与 99）
+    for newer_ver in [8_u32, 99_u32] {
         let newer_dir = root.join(format!("newer_v{newer_ver}"));
         fs::create_dir_all(&newer_dir).unwrap_or_else(|e| panic!("{e}"));
         let newer_db = newer_dir.join("transcript.db");
@@ -557,7 +561,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             open_err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 6
+                supported: 7
             } if found == newer_ver
         ));
 
@@ -568,7 +572,7 @@ fn trns_019_v4_fresh_v1_v2_v3_migrations_and_newer_schema_readonly_protection() 
             stats_err,
             TranscriptError::IncompatibleNewerSchema {
                 found,
-                supported: 6
+                supported: 7
             } if found == newer_ver
         ));
 
@@ -1070,7 +1074,7 @@ fn trns_020_cold_compaction_exempts_l0_skips_dirty_cleans_exclusive_tz_and_is_id
     assert!(rep1.skipped_active_sessions >= 2);
     assert_eq!(rep1.compacted_sessions, 2); // sess-arch-1 与 sess-open-sub
     assert_eq!(rep1.compacted_subagents, 1); // sub-done
-    assert_eq!(rep1.compacted_items, 7); // 3 inline + img tool + tz_only_1 + tz_shared + sub_done_tool
+    assert_eq!(rep1.compacted_items, 6); // 2 inline + img tool + tz_only_1 + tz_shared + sub_done_tool
     assert_eq!(rep1.freed_blob_files, 2); // tz_only_1 + tz_only_sub
     assert!(rep1.freed_blob_bytes > 0);
     assert!(rep1.freed_logical_bytes > 0);
@@ -1123,7 +1127,12 @@ fn trns_020_cold_compaction_exempts_l0_skips_dirty_cleans_exclusive_tz_and_is_id
     assert_eq!(page_arch.items[7].text, "SHORT-TOOL-KEEP-ME");
     assert_eq!(page_arch.items[7].compacted_at_ms, None);
     // 重型过程条目已折叠为含标记的紧凑预览且保留原始字节统计与 first_now_ms
-    for idx in [4_usize, 5, 6, 8, 9, 10] {
+    assert_eq!(page_arch.items[5].compacted_at_ms, None);
+    assert_eq!(
+        page_arch.items[5].text,
+        format!("INLINE-REASON-HEAD-{}", "R".repeat(1600))
+    );
+    for idx in [4_usize, 6, 8, 9, 10] {
         let item = &page_arch.items[idx];
         assert_eq!(item.compacted_at_ms, Some(first_now_ms));
         assert!(item.payload_raw_bytes > 1024);
@@ -1217,15 +1226,15 @@ fn trns_021_readonly_storage_stats_empty_dir_and_exact_page_blob_breakdown() {
     let newer_db = newer_dir.join("transcript.db");
     {
         let c = Connection::open(&newer_db).unwrap_or_else(|e| panic!("{e}"));
-        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 7;")
+        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 8;")
             .unwrap_or_else(|e| panic!("{e}"));
     }
     let before_sha = sha256_file(&newer_db);
     assert!(matches!(
         TranscriptStore::query_storage_stats_readonly(&newer_dir, &[], None, 1024),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 7,
-            supported: 6
+            found: 8,
+            supported: 7
         })
     ));
     assert_eq!(before_sha, sha256_file(&newer_db));

@@ -73,7 +73,7 @@ export async function open(page: Page, review = false, context = false) {
           const data = action === "session_list" ? { sessions: [row] }
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "test", enabled: true }] }
             : action === "session_history_page" ? { sessionId: "s", generation: "g", items,
-              persistedWatermarkSeq: items.length, nextCursorTurn: null, hasWriteGap: false }
+              persistedWatermarkSeq: items.length, boundarySeq: items.length, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId: "s", generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId: "s", files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
             : action === "session_prompt" ? { sessionId: "s", runId: "run" } : { accepted: true };

@@ -84,7 +84,7 @@ async function candidate(page: Page) {
           ];
           const data = action === "session_list" ? { sessions: rows }
             : action === "session_history_page" ? { sessionId, generation: gen, items: sessionId === "a" ? current : [],
-              persistedWatermarkSeq: gen ? seq : 0, nextCursorTurn: null, hasWriteGap: false }
+              persistedWatermarkSeq: gen ? seq : 0, boundarySeq: gen ? seq : 0, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false }
             : { sessionId, generation: gen, subagents: sessionId === "a" && generation === "g" ? [
               { delegationId: "child", title: "Research", status: "running", parentAnchorSeq: 1 }] : [] };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };

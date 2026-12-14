@@ -156,3 +156,73 @@ fn xcs_007_stats_are_conservative_and_restore_fails_closed()
     assert_eq!(before, fs::read(&path)?);
     Ok(())
 }
+
+#[test]
+fn trns_037_control_v7_backup_rollback_and_independent_origins()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("v8");
+    let db = fixture.0.join("control.db");
+    SqliteControlStore::open(&db, ControlStoreConfig::default())?.shutdown()?;
+    Connection::open(&db)?.execute_batch(
+        "
+      DROP TABLE transcript_recovery;
+      DROP TABLE session_provenance;
+      INSERT INTO workspaces VALUES('w','/test','fixture',1);
+      INSERT INTO sessions(session_id,workspace_id,harness_id,created_at_ms,updated_at_ms)
+      VALUES ('s','w','external-name',1,2);
+      PRAGMA user_version=7;",
+    )?;
+    let fail = MigrationStep {
+        target_version: 8,
+        sql: "CREATE TABLE partial(x); SELECT missing FROM nonexistent;",
+    };
+    assert!(matches!(
+        SqliteControlStore::open_with_migrations(&db, ControlStoreConfig::default(), 8, &[fail]),
+        Err(ControlStoreInitError::MigrationFailed {
+            target_version: 8,
+            ..
+        })
+    ));
+    let old = Connection::open(&db)?;
+    assert_eq!(
+        old.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+        7
+    );
+    assert!(!old.table_exists(None, "partial")?);
+    drop(old);
+    let backup = fs::read_dir(fixture.0.join("backups"))?
+        .next()
+        .expect("online backup")?
+        .path();
+    let restored = fixture.0.join("restored.db");
+    fs::copy(backup, &restored)?;
+    SqliteControlStore::open(&restored, ControlStoreConfig::default())?.shutdown()?;
+    let db = Connection::open(&restored)?;
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+        8
+    );
+    let query = "SELECT creation_source,first_managed_at_ms,history_origin FROM sessions LEFT JOIN session_provenance USING(session_id) WHERE session_id='s'";
+    let read = || {
+        db.query_row(query, [], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+    };
+    assert_eq!(read()?, (None, None, None));
+    for (source, start, origin) in [
+        ("internal", None, "includes_external"),
+        ("external", Some(42), "includes_external"),
+        ("internal", Some(7), "internal"),
+    ] {
+        db.execute(
+            "INSERT OR REPLACE INTO session_provenance VALUES('s',?1,?2,?3)",
+            rusqlite::params![source, start, origin],
+        )?;
+        assert_eq!(read()?, (Some(source.into()), start, Some(origin.into())));
+    }
+    Ok(())
+}

@@ -345,20 +345,7 @@ impl ControlPlaneApp {
         _read: &ClientReadToken,
         params: SessionHistoryPageParams,
     ) -> Result<SessionHistoryPageResult, ContractErrorCategory> {
-        if params.session_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if params
-            .subagent_session_id
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if matches!(params.direction, Some(TurnPageDirectionWire::Unknown)) {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if matches!(params.turns_per_page, Some(0)) {
+        if !params.valid_position() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         let direction = params.direction.unwrap_or_else(|| {
@@ -368,7 +355,7 @@ impl ControlPlaneApp {
                 TurnPageDirectionWire::BackwardFromLatest
             }
         });
-        let turns_per_page = params.turns_per_page.unwrap_or(10).clamp(1, 50);
+        let turns_per_page = params.turn_limit();
         let control_store = Arc::clone(&self.control_store);
         let sink = Arc::clone(&self.snapshot_sink);
         let reader = Arc::clone(&self.snapshot_reader);
@@ -652,11 +639,8 @@ impl ControlPlaneApp {
             None
         };
 
-        self.session_hub
-            .delete_active_session(&params.session_id)
-            .await;
-
-        let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
+        // 重启会继续执行已登记的硬删除。持有清理守卫排空工作区，清理成功后才能登记。
+        if should_cleanup_wt {
             let _ = self
                 .session_hub
                 .shutdown_actors_for_workspace(&workspace_path)
@@ -669,7 +653,18 @@ impl ControlPlaneApp {
             {
                 return Err(ContractErrorCategory::InternalUnavailable);
             }
+        }
 
+        let sink = self.snapshot_sink.clone();
+        let root = params.session_id.clone();
+        spawn_blocking(move || sink.begin_change(&root, None))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        self.session_hub
+            .delete_active_session(&params.session_id)
+            .await;
+
+        let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
             // 工作树清理确认后才可尽力删除原生会话。
             let native_res = if let Some(native_id) = native_session_id {
                 let spec = HarnessLaunchSpec {

@@ -166,6 +166,11 @@ async fn verify_history(
                 direction: Some(TurnPageDirectionWire::BackwardFromLatest),
                 cursor_turn: None,
                 turns_per_page: Some(10),
+                continuation: None,
+                expanded_scopes: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                recovery_id: None,
             },
         ))
         .await

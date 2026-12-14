@@ -271,6 +271,9 @@ pub enum HarnessStreamEvent {
     },
     /// 结构化时间线条目增量（按稳定条目键原位合并或新增）。
     Delta {
+        /// 非本地执行产生的会话活动，仅供实时观察。
+        background: bool,
+        display: Option<Box<crate::DisplayFacts>>,
         /// 当前代际内用于原位更新定位的稳定条目键。
         item_key: String,
         /// 可选归属子 Agent 会话标识（根主会话增量填 `None`）。

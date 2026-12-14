@@ -149,6 +149,8 @@ impl HarnessSessionHandle for Handle {
             ))
             .expect("request");
         let event = HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key: "message".into(),
             subagent_session_id: None,
             kind: TimelineItemKind::AssistantMessage,
@@ -236,6 +238,8 @@ fn main() {
         .send(HarnessPermissionDecision::Cancelled)
         .expect("cancel");
     let HarnessStreamEvent::Delta {
+        background: false,
+        display: None,
         item_key,
         subagent_session_id,
         kind,

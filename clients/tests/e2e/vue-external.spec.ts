@@ -52,7 +52,7 @@ async function candidate(page: Page) {
                 { kind: "assistant_message", text: "preview-marker<img src=x onerror=alert(1)>" }] }
             : action === "external_session_prompt" ? unknown ? {} : { sessionId: "new", generation: "g", runId: "r", newlyRegistered: true }
             : action === "session_history_page" ? { sessionId, generation: "g", items: [],
-              persistedWatermarkSeq: 1, hasWriteGap: false, nextCursorTurn: null }
+              persistedWatermarkSeq: 1, boundarySeq: 1, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false, nextCursorTurn: null }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] } : { accepted: true };
           const outcome = payload.harnessId === "other"
             ? { status: "err", category: "capability_unsupported", message: "preview-marker" }

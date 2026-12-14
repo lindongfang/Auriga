@@ -29,23 +29,57 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     return blocked(target);
   }
 
+  let edit: ReturnType<SessionApi["editMessage"]> | undefined;
+  let opened: Message | undefined;
+  let unsubscribe: (() => void) | undefined;
+  function close() {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    edit?.close();
+    edit = undefined;
+    opened = undefined;
+  }
+  function begin(original: Message, generation: string, invalidate?: () => void) {
+    close();
+    const target = visible();
+    const ticket = selection;
+    const index = target?.model.index;
+    if (!target || !index || !index.generation || index.generation !== generation || reason()) throw Error("当前会话无法编辑");
+    opened = original;
+    edit = api.editMessage(original, id, index.generation, () =>
+      ticket === selection && visible() === target && !state.disposed && !target.disposed &&
+      state.row.generation === generation && index === target.model.index &&
+      index.read(null, original.itemKey).item === original, () => state.effort || null);
+    unsubscribe = index.subscribe(change => {
+      if (change.kind !== "reset" && (change.scope !== null || change.key !== original.itemKey)) return;
+      if (index.read(null, original.itemKey).item === original) return;
+      invalidate?.();
+    });
+    return edit.read();
+  }
+
   async function send(original: Message, generation: string, input: string) {
     const target = visible();
-    const text = input.trim();
-    if (!target || !text || !editable(original) || reason() || state.row.generation !== generation ||
+    const text = input;
+    if (!target || !text.trim() || !editable(original) || reason() || state.row.generation !== generation ||
         target.model.index.read(null, original.itemKey).item !== original) return false;
     const ticket = selection;
     const active = () => ticket === selection && !state.disposed && api.valid() && visible() === target && !target.disposed;
-    const effort = state.effort;
+    if (!edit || opened !== original) return false;
+    const { revertId, requestId, payload } = edit.prepare(text);
+    const effort = payload.effort;
+    close();
     state.revisionText = text;
     state.reverting = state.pending = true;
     state.notice = "正在回退对话…";
+    let confirmed = false;
+    let dispatched = false;
     function unknown(message: string) {
       state.notice = message;
       state.uncertain = true;
     }
     try {
-      const ack = await api.revert(id, original.turnIndex, generation);
+      const ack = await api.revert(id, original.turnIndex, generation, revertId);
       if (state.disposed) return true;
       if (ack.result === "rejected") {
         state.notice = "回退被拒绝，未重新发送。";
@@ -59,6 +93,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         unknown("回退已确认，会话已切换，未重新发送。请重新读取历史。");
         return true;
       }
+      confirmed = true;
       const next = ack.generation;
       const compatible = (value: string | null) => !value || value === generation || value === next;
       if (!compatible(state.row.generation) || !compatible(target.model.index.generation)) {
@@ -78,9 +113,19 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         return true;
       }
       target.row = state.row;
+      feeds.set(id, target);
+      target.start();
+      if (!await target.confirmFollow(next) || !active() || state.row.generation !== next || blocked(target)) {
+        if (!state.disposed) unknown("回退已确认，订阅未建立，未重新发送，请核对。");
+        return true;
+      }
+      if (effort != null && !state.row.options?.efforts.includes(effort)) {
+        unknown("回退已确认，当前会话不再支持所选推理强度，未重新发送。请核对草稿和选项。");
+        return true;
+      }
       state.notice = "回退已确认，正在重新发送…";
-      const { result } = await api.submit(id, { text, attachmentBlobIds: [],
-        ...(effort && state.row.options?.efforts.includes(effort) ? { effort } : {}) });
+      dispatched = true;
+      const { result } = await api.submit(id, payload, requestId);
       if (state.disposed) return true;
       if (result === "rejected") state.notice = "回退已完成，重新发送被拒绝。";
       else if (result !== "accepted" || !active() || state.row.generation !== next) {
@@ -93,9 +138,13 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     } catch {
       if (!state.disposed) unknown("操作未能完整核实，请先核对会话历史。");
     } finally {
+      if (confirmed && !dispatched && active() && !state.text && !state.filled) {
+        state.text = text;
+        state.revisionText = "";
+      }
       state.reverting = state.pending = false;
     }
     return true;
   }
-  return { reason, send, leave() { selection++; } };
+  return { reason, begin, send, close, leave() { selection++; close(); } };
 }

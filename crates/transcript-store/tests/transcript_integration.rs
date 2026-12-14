@@ -54,6 +54,7 @@ fn make_entry(
         stamp,
         merge_mode,
         delta: TimelineDelta {
+            display: None,
             item_key: format!("item-{anchor}"),
             kind: TimelineItemKind::AssistantMessage,
             turn_index,
@@ -339,13 +340,20 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
         "healthy",
     ));
 
-    store
-        .flush_session_clean("sess-fail")
-        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.flush_session_clean("sess-fail"),
+        Err(TranscriptError::DrainIncomplete {
+            first_seq: 1,
+            last_seq: 1
+        })
+    ));
     store
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
-    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
 
     let reopened = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
         .unwrap_or_else(|e| panic!("{e}"));
@@ -359,6 +367,7 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
         .recovery_snapshot("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(r_sat.watermark.is_some_and(|w| w.has_write_gap));
+    assert!(r_fail.is_dirty);
     assert!(r_fail.watermark.is_some_and(|w| w.has_write_gap));
     assert_eq!(
         r_ok.watermark.map(|w| w.has_write_gap),
@@ -1013,6 +1022,7 @@ fn legacy_v1_schema_backfills_missing_columns_and_persists_approval_card() {
         stamp: stamp1,
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "approval:appr-1".to_owned(),
             kind: TimelineItemKind::ApprovalCard,
             turn_index: 0,
@@ -1104,6 +1114,7 @@ fn trns_008_v2_schema_migration_and_downgrade_protection() {
     {
         let c = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
         let old_delta = serde_json::to_string(&TimelineDelta {
+            display: None,
             item_key: "msg-v1".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -1547,6 +1558,7 @@ fn make_scoped_entry(
             DeltaMergeMode::Append
         },
         delta: TimelineDelta {
+            display: None,
             item_key: format!("k-{anchor}"),
             kind,
             turn_index,
@@ -1667,4 +1679,92 @@ fn trns_010_next_turn_index_prevents_resume_turn_collision() {
 
     reopened.shutdown().unwrap_or_else(|e| panic!("{e}"));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn trns_036_authorized_object_reuse_and_gc_retry() -> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_dir("trns040");
+    let db = root.join("transcript.db");
+    let dir = root.join("blobs");
+    let open = || TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default());
+    let store = open()?;
+    let id = "deadbeef0123456789abcdef";
+    let ws = "ws-abcdef1234567890";
+    let path = auriga_transcript_store::blob_file_path(&dir, id)?;
+    for reserved in [
+        "tz-abcdef1234567890",
+        "df-abcdef1234567890",
+        "cm-abcdef1234567890",
+    ] {
+        assert!(matches!(
+            store.put_blob(reserved, Some("a"), "text/plain", b"bad", None),
+            Err(TranscriptError::InvalidBlobId)
+        ));
+    }
+    store.put_blob(id, Some("a"), "text/plain", b"hello", None)?;
+    assert!(matches!(
+        store.put_blob(id, Some("b"), "text/plain", b"changed", None),
+        Err(TranscriptError::BlobConflict { .. })
+    ));
+    assert_eq!(fs::read(&path)?, b"hello");
+    store.put_blob(id, Some("b"), "text/plain", b"hello", None)?;
+    store.delete_session_hard("a")?;
+    assert!(store.permits_sideband(id, "client", 100)?);
+    store.delete_session_hard("b")?;
+    assert!(!store.permits_sideband(id, "client", 100)?);
+    store.stage_ephemeral_blob(
+        ws,
+        "__auriga_workspace_readonly__",
+        "text/plain",
+        b"work",
+        i64::MAX,
+    )?;
+    assert!(store.permits_sideband(ws, "client", 100)?);
+    assert!(!store.permits_sideband(ws, "client", i64::MAX)?);
+    store.release_ephemeral(ws, "__auriga_workspace_readonly__")?;
+    assert!(!store.permits_sideband(ws, "client", 100)?);
+    store.stage_ephemeral_blob(id, "owner", "text/plain", b"private", i64::MAX)?;
+    assert!(store.permits_sideband(id, "owner", 100)?);
+    assert!(!store.permits_sideband(id, "other", 100)?);
+    store.release_ephemeral(id, "owner")?;
+    store.shutdown()?;
+    drop(store);
+    Connection::open(&db)?.execute("INSERT OR IGNORE INTO pending_blob_gc VALUES(?1)", [id])?;
+    fs::write(&path, b"left after committed revoke")?;
+    let store = open()?;
+    assert!(!path.exists());
+    assert!(!store.permits_sideband(id, "owner", 100)?);
+    store.shutdown()?;
+    drop(store);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn trns_036_crash_publication_reconciles_without_deleting_reused_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = unique_temp_dir("publication");
+    let dir = tmp.join("blobs");
+    let db = tmp.join("t.db");
+    let live = "aaaabbbbccccdddd1111";
+    let orphan = "aaaabbbbccccdddd2222";
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    store.put_blob(live, Some("s"), "text/plain", b"live", None)?;
+    store.shutdown()?;
+    drop(store);
+    let path = auriga_transcript_store::blob_file_path(&dir, orphan)?;
+    fs::write(&path, b"uncommitted")?;
+    for id in [live, orphan] {
+        fs::write(dir.join(format!(".publishing-{id}")), [])?;
+    }
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    assert!(!path.exists());
+    assert_eq!(store.read_blob_range(live, 0, 4)?, b"live");
+    for id in [live, orphan] {
+        assert!(!dir.join(format!(".publishing-{id}")).exists());
+    }
+    store.shutdown()?;
+    drop(store);
+    fs::remove_dir_all(tmp)?;
+    Ok(())
 }

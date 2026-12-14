@@ -917,10 +917,10 @@ impl Default for InMemoryControlStore {
 }
 
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `7` 的纯内存控制面存储（与 `control.db` v7 契约对齐）。
+    /// 构造默认结构版本为 `8` 的纯内存控制面存储（与 `control.db` v8 契约对齐）。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(7)
+        Self::with_schema_version(8)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。

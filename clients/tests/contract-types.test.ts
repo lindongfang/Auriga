@@ -75,6 +75,8 @@ import {
   type SessionDeletedResult,
   type SessionForkedResult,
   type SessionHistoryPageResult,
+  type HistoryDetailParams,
+  type HistoryDetailResult,
   type SessionListResult,
   type SessionOptionChoiceWire,
   type SessionOptionDescriptorWire,
@@ -144,6 +146,30 @@ export async function verifyStrongCommandAndWatchTypes(
       blobId: "deadbeef0123456789abcdef",
     },
   );
+  const detail: HistoryDetailParams = {
+    sessionId: "sess-01", generation: created.generation, itemKey: "item-1",
+    field: "reasoning", revision: "rev-1", offset: 0,
+  };
+  const part: HistoryDetailResult = await port.sendCommand("req-detail", "history_detail", detail);
+  const next: number | null | undefined = part.nextOffset;
+  void next;
+  // @ts-expect-error TSREF-001 详情必须包含不可变修订。
+  await port.sendCommand("no-rev", "history_detail", {sessionId:"s", generation: created.generation, itemKey:"i",field:"message",offset:0});
+  // @ts-expect-error TSREF-001 禁止附件寻址。
+  await port.sendCommand("bad-field", "history_detail", {...detail,field:"attachment"});
+  // @ts-expect-error TSREF-001 偏移是字节数。
+  await port.sendCommand("bad-offset", "history_detail", {...detail,offset:"0"});
+  // @ts-expect-error TSREF-001 未知动作。
+  await port.sendCommand("unknown", "unknown_action", detail);
+  // @ts-expect-error TSREF-001 响应类型须配对。
+  const wrongDetail: SessionHistoryPageResult = part;
+  void wrongDetail;
+  const recovery = await port.sendCommand("req-recovery","session_history_page", {
+    sessionId: "sess-01", generation: created.generation, recoveryAfterSeq: 1, targetSeq: 5, expandedScopes: ["child"],
+  });
+  await port.sendCommand("req-next","session_history_page", {
+    sessionId: "sess-01", recoveryId: recovery.recoveryId ?? null, continuation: recovery.nextContinuation ?? null,
+  });
   const histPageMinimal: SessionHistoryPageResult = await port.sendCommand(
     "req-hist-min",
     "session_history_page",

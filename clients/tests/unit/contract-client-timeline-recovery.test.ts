@@ -4,6 +4,7 @@ import {
   MultiNodeSessionStore,
   PROTOCOL_VERSION,
   applyHistoryPage,
+  applyInitialHistory,
   applyStreamDelta,
   applySubagentsList,
   buildRenderBlocks,
@@ -22,6 +23,7 @@ import {
   type PlanChecklistPayload,
   type RawFrameChannel,
   type ServerFrame,
+  type SessionTransportPort,
   type SessionHistoryPageParams,
   type SessionHistoryPageResult,
   type TimelineDelta,
@@ -116,10 +118,15 @@ function makeHistItem(
 }
 
 describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线投影", () => {
-  it("跨多轮 StreamLagged 恢复：先退订旧流、按 minPageEventSeq<=localAppliedSeq+1 翻页、刷新已展开子会话、hasWriteGap 有界收敛", async () => {
+  it("跨多轮 StreamLagged 恢复：先退订旧流、按共同边界与必要轮范围翻页、刷新已展开子会话、hasWriteGap 有界收敛", async () => {
     const sent: ClientFrame[] = [];
     const frameListeners = new Set<(f: ServerFrame) => void>();
     const historyCalls: SessionHistoryPageParams[] = [];
+    let gapScope: string | null | false = false;
+    const fixed = {
+      recoveryId: "snapshot", boundarySeq: 15, firstTurnComplete: true, lastTurnComplete: true,
+      requiredScopes: [{requiredFromTurn:1,requiredThroughTurn:2},{subagentSessionId:"subagent-1",requiredFromTurn:0,requiredThroughTurn:0}],
+    };
 
     const channel: RawFrameChannel = {
       preAuthorizedWelcome: async () => welcome("node-a"),
@@ -138,7 +145,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
                   response: {
                     action: "session_history_page",
                     data: {
-                      sessionId: p.sessionId,
+                      ...fixed, firstTurn:0, lastTurn:0,sessionId: p.sessionId,
                       generation: GEN1,
                       subagentSessionId: "subagent-1",
                       items: [
@@ -149,7 +156,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
                       ],
                       nextCursorTurn: null,
                       persistedWatermarkSeq: 99,
-                      hasWriteGap: false,
+                      hasWriteGap: gapScope === "subagent-1",
                     },
                   },
                 },
@@ -158,9 +165,9 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
             }
             // 主会话两页倒序分页：第 1 页返回最新轮（11..15，全局水位 15 已 >= 12），第 2 页返回 6..10
             const pageData: SessionHistoryPageResult =
-              p.cursorTurn === null || p.cursorTurn === undefined
+              !p.continuation
                 ? {
-                    sessionId: p.sessionId,
+                    ...fixed,firstTurn:2,lastTurn:2,nextContinuation:"before",sessionId: p.sessionId,
                     generation: GEN1,
                     subagentSessionId: null,
                     items: [
@@ -169,10 +176,10 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
                     ],
                     nextCursorTurn: 1,
                     persistedWatermarkSeq: 15,
-                    hasWriteGap: false,
+                    hasWriteGap: gapScope === null,
                   }
                 : {
-                    sessionId: p.sessionId,
+                    ...fixed,firstTurn:1,lastTurn:1,sessionId: p.sessionId,
                     generation: GEN1,
                     subagentSessionId: null,
                     items: [
@@ -311,56 +318,25 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
     expect(managed.getAppliedSeq()).toBe(0);
     managed.stop();
 
-    // 验证 hasWriteGap: true 时有界收敛不死循环
-    const gapChannel: RawFrameChannel = {
-      preAuthorizedWelcome: async () => welcome("node-gap"),
-      async send(frame) {
-        if (frame.type === "command" && frame.command.action === "session_history_page") {
-          queueMicrotask(() => {
-            for (const l of gapListeners) {
-              l({
-                type: "command_result",
-                requestId: frame.requestId,
-                outcome: {
-                  status: "ok",
-                  response: {
-                    action: "session_history_page",
-                    data: {
-                      sessionId: "sess-1",
-                      generation: GEN1,
-                      subagentSessionId: null,
-                      items: [],
-                      nextCursorTurn: 99,
-                      persistedWatermarkSeq: 10,
-                      hasWriteGap: true,
-                    },
-                  },
-                },
-              });
-            }
-          });
-        }
-      },
-      onFrame(h) {
-        gapListeners.add(h);
-        return () => gapListeners.delete(h);
-      },
-    };
-    const gapListeners = new Set<(f: ServerFrame) => void>();
-    const gapTransport = new FrameSessionTransport(gapChannel);
-    await gapTransport.handshake(hello());
-    let gapCalls = 0;
-    const gapRes = await recoverLaggedStream({
-      transport: gapTransport,
-      sessionId: "sess-1",
-      notice: { generation: GEN1, watermarkEventSeq: 20 },
-      localAppliedSeq: 2,
-      createRequestId: () => `gap-${++gapCalls}`,
-    });
-    expect(gapCalls).toBe(1);
-    expect(gapRes.outcome).toBe("recovered");
-    if (gapRes.outcome === "recovered") {
-      expect(gapRes.hasWriteGap).toBe(true);
+    for (const [scope, high] of [[false, false], ["subagent-1", false], [null, false], [false, true]] as const) {
+      gapScope = scope;
+      const notices: string[] = [];
+      const stream = createStreamWithRecovery({
+        transport, sessionId: "sess-1", initialCursor: {generation: GEN1,lastEventSeq: 5},
+        createRequestId: () => "more-" + ++reqCounter,
+        getExpandedSubagentIds: () => ["subagent-1"],
+        onDelta: () => {}, onReset: () => {}, onRecovered: () => { notices.push("commit"); },
+        onGap: () => { notices.push("gap"); },
+      });
+      const before = sent.filter(f => f.type === "subscribe");
+      emit({ type: "stream_lagged", subscriptionId: before.at(-1)!.subscriptionId,
+        notice: { generation: GEN1, watermarkEventSeq: high ? 16 : 12 } });
+      await new Promise(r => setTimeout(r, 0));
+      const success = scope === false && !high;
+      expect(notices).toEqual([success ? "commit" : "gap"]);
+      expect(stream.getAppliedSeq()).toBe(success ? 15 : 5);
+      expect(sent.filter(f => f.type === "subscribe")).toHaveLength(before.length + Number(success));
+      stream.stop();
     }
     expect(historyCalls.length).toBeGreaterThanOrEqual(3);
   });
@@ -1571,4 +1547,159 @@ describe("WKBN-021: 全字段结构化投影、显式 null 保护与主子会话
     });
     expect(collectSessionTreePendingGates(state).pendingElicitations).toHaveLength(0);
   });
+});
+
+it("TSREF-003/004 主子各一万项中断后按位置继续，应用前不推进", async () => {
+  const perScope = 10_000;
+  const requests = new Set<string>();
+  const transport = {
+    async sendCommand(_id: string, action: string, params: SessionHistoryPageParams) {
+      if (action === "session_subagents_list") return { generation: GEN1, sessionId: "sess-1" };
+      const child = params.subagentSessionId ?? null;
+      const index = Number(params.continuation?.split("-").at(-1) ?? "0");
+      const key = String(child) + "-" + index;
+      expect(requests.has(key)).toBe(false);
+      requests.add(key);
+      const start = child ? perScope + index * 1000 : (9 - index) * 1000;
+      return {
+        sessionId: "sess-1", generation: GEN1, subagentSessionId: child, recoveryId: "group",
+        requiredScopes: [null, "child"].map(subagentSessionId =>
+          ({ subagentSessionId, requiredFromTurn: 1, requiredThroughTurn: 1 })),
+        firstTurn: 1, lastTurn: 1, firstTurnComplete: child ? index === 0 : index === 9,
+        lastTurnComplete: child ? index === 9 : index === 0,
+        nextContinuation: index < 9 ? String(child) + "-" + (index + 1) : null,
+        hasWriteGap: false, persistedWatermarkSeq: 20_000, boundarySeq: 20_000,
+        items: Array.from({ length: 1000 }, (_, i) => {
+          const seq = start + i + 1;
+          return makeHistItem(seq, seq, "reused-key", "item", { subagentSessionId: child });
+        }),
+      } satisfies SessionHistoryPageResult;
+    },
+  } as unknown as SessionTransportPort;
+  let result = await recoverLaggedStream({
+    transport, sessionId: "sess-1", localAppliedSeq: 0, expandedSubagentIds: ["child"],
+    createRequestId: () => String(requests.size), maxPages: 3,
+    notice: { generation: GEN1, watermarkEventSeq: 20_000 },
+  });
+  let pauses = 0;
+  while (result.outcome === "paused") {
+    expect(requests.size).toBe(++pauses * 3);
+    result = await result.resume();
+  }
+  expect(pauses).toBe(6);
+  if (result.outcome !== "recovered") throw new Error(result.outcome);
+  expect(result.pagesChronological).toHaveLength(10);
+  expect(result.subagentPages).toHaveLength(10);
+  let state = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+  for (const page of [...result.pagesChronological, ...result.subagentPages]) {
+    state = applyHistoryPage(state, page, { updateCursorTurn: false });
+    expect(state.lastEventSeq).toBe(0);
+  }
+  const anchors = [...state.mainItems, ...state.subagentTimelines.child!.items].map(it => it.anchorSeq);
+  expect(anchors).toEqual(Array.from({ length: perScope * 2 }, (_, i) => i + 1));
+  expect(result.resumeEventSeq).toBe(20_000);
+  for (const [index,anchor] of [9001,1,10001,20000].entries()){
+    const frame=makeDelta(20001+index,anchor,"reused-key","new",{mergeMode:"replace",subagentSessionId:anchor>10000?"child":null});
+    state=applyStreamDelta(state,frame);
+    state=applyStreamDelta(state,frame);
+  }
+  for (const page of [...result.pagesChronological,...result.subagentPages]) {
+    state=applyHistoryPage(state,page,{updateCursorTurn:false});
+  }
+  expect([...state.mainItems,...state.subagentTimelines.child!.items].filter(it=>it.text==="new").map(it=>it.anchorSeq)).toEqual([1,9001,10001,20000]);
+});
+
+it("DQA-01 旧代重启错误通过无代际查询重新发现宿主当前代", async () => {
+  const sent: ClientFrame[] = [];
+  const listeners = new Set<(f: ServerFrame) => void>();
+  const emit = (f: ServerFrame) => listeners.forEach(l => l(f));
+  const transport = new FrameSessionTransport({
+    preAuthorizedWelcome: async () => welcome(),
+    onFrame(h) { listeners.add(h); return () => listeners.delete(h); },
+    async send(frame) {
+      sent.push(frame);
+      if (frame.type !== "command" || frame.command.action !== "session_history_page") return;
+      const p = frame.command.payload;
+      queueMicrotask(() => emit({type: "command_result", requestId: frame.requestId,
+        outcome: p.generation === GEN1
+          ? { status:"err", category:"internal_unavailable", message:"history_restart_required" }
+          : { status:"ok", response:{action:"session_history_page",data:{
+              sessionId:"sess-1",generation: GEN2, boundarySeq:2,firstTurnComplete:true,lastTurnComplete:true,
+              items:[],nextCursorTurn:null,persistedWatermarkSeq:2,hasWriteGap:false,
+          }}},
+      }));
+    },
+  });
+  await transport.handshake(hello());
+  const outcomes: string[] = [];
+  const stream = createStreamWithRecovery({
+    transport, sessionId:"sess-1", initialCursor:{generation:GEN1,lastEventSeq:8},
+    createRequestId: () => String(sent.length), onDelta:()=>{},
+    onReset: g => { outcomes.push(g); }, onRecovered:()=>{outcomes.push("stale");},
+    onError: e => { outcomes.push(e.message); },
+  });
+  emit({type:"stream_lagged",subscriptionId:sent.find(f=>f.type==="subscribe")!.subscriptionId,
+    notice:{generation:GEN1,watermarkEventSeq:12}});
+  await new Promise(r=>setTimeout(r,0));
+  expect(outcomes).toEqual([GEN2]);
+  expect(stream.getAppliedSeq()).toBe(0);
+  expect(sent.filter(f=>f.type==="subscribe").at(-1)?.target).toMatchObject({resumeCursor:{generation:GEN2,lastEventSeq:0}});
+  stream.stop();
+});
+it("DQA-03 缺固定边界或未证实完整的页面不能推进", () => {
+  for (const fields of [{boundarySeq:20,firstTurnComplete:true},{boundarySeq:20,firstTurnComplete:true,lastTurnComplete:false},{boundarySeq:20},{firstTurnComplete:true},{}]) {
+    expect(applyHistoryPage(createEmptySessionTimeline("node-a","sess-1",GEN1),{
+      sessionId:"sess-1", generation:GEN1, items:[], nextCursorTurn:null,
+      persistedWatermarkSeq:20,hasWriteGap:false,...fields,
+    }).lastEventSeq).toBe(0);
+  }
+});
+it("DQA-03 首屏拆分轮只有完整接缝链允许一次推进", () => {
+  const base = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+  const pages = [3, 2, 1].map(seq => ({
+    sessionId: "sess-1", generation: GEN1, items: [makeHistItem(seq, seq, "m", String(seq))],
+    firstTurn: 1, lastTurn: 1, firstTurnComplete: seq === 1, lastTurnComplete: seq === 3,
+    nextContinuation: seq > 1 ? "pos-" + seq : null, nextCursorTurn: null,
+    persistedWatermarkSeq: 21, boundarySeq: 20, hasWriteGap: false,
+  }));
+  expect(applyInitialHistory(base, pages.slice(0, 2))).toBeNull();
+  expect(applyInitialHistory(base, pages.slice(1))).toBeNull();
+  expect(applyInitialHistory(base, [{ ...pages[0]!, lastTurnComplete: null }, ...pages.slice(1)])).toBeNull();
+  expect(applyInitialHistory(base, [pages[0]!, { ...pages[1]!, lastTurnComplete: true }, pages[2]!])).toBeNull();
+  expect(applyInitialHistory(base, pages)?.lastEventSeq).toBe(20);
+  expect(applyInitialHistory(base, pages)?.mainItems.map(item => item.text)).toEqual(["1", "2", "3"]);
+  expect(base.lastEventSeq).toBe(0);
+});
+it("DQA-02 主子预览追加保留续读入口并淘汰旧修订", () => {
+  for (const subagentSessionId of [null,"child"]) {
+    let state=applyHistoryPage(createEmptySessionTimeline("node-a","sess-1",GEN1),{
+      sessionId:"sess-1",generation:GEN1,subagentSessionId,nextCursorTurn:null,persistedWatermarkSeq:1,hasWriteGap:false,
+      items:[{...makeHistItem(1,1,"m","preview",{subagentSessionId}),details:[
+        {field:"message",revision:"1-1-0",status:"available",rawBytes:65536},
+      ]}],
+    });
+    const current=()=>subagentSessionId ? state.subagentTimelines.child!.items[0]! : state.mainItems[0]!;
+    state=applyStreamDelta(state,makeDelta(2,1,"m","tail",{subagentSessionId}));
+    expect(current().text).toBe("preview");
+    expect(current().details?.[0]).toMatchObject({revision:"1-2-0",status:"available"});
+    state=applyStreamDelta(state,makeDelta(3,1,"m","full",{subagentSessionId,mergeMode:"replace"}));
+    expect(current().text).toBe("full");
+    expect(current().details?.length ?? 0).toBe(0);
+  }
+});
+
+it("TSREF-008 同代主首屏推进时旧子页需要补读，不能复用旧续页位置", () => {
+  const base = createEmptySessionTimeline("node-a", "sess-1", GEN1);
+  const first = { sessionId: "sess-1", generation: GEN1, items: [], nextCursorTurn: null,
+    boundarySeq: 20, persistedWatermarkSeq: 20, hasWriteGap: false, firstTurnComplete: true, lastTurnComplete: true };
+  const before = applyHistoryPage(base, {
+    ...first, subagentSessionId: "child", nextCursorTurn: 10, nextContinuation: "old",
+    items: [makeHistItem(1, 1, "m", "preview", {subagentSessionId: "child"})],
+  });
+  expect(before.subagentTimelines.child?.hasLoadedHistory).toBe(true);
+  const after = applyInitialHistory(before, [first])!;
+  expect(after.subagentTimelines.child).toMatchObject({
+    hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null, items: [{text:"preview"}],
+  });
+  expect(before.subagentTimelines.child?.hasLoadedHistory).toBe(true);
 });

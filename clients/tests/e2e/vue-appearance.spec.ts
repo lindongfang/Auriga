@@ -105,3 +105,30 @@ test("VAPP-003 折叠、锚点、定位和子代理继承", async ({ page }) => 
   await button("标准").click();
   await expect(reader.getByText("thought")).toHaveCount(0);
 });
+
+test("VAPP-003 同轮用量替换仅显示一次，专注模式隐藏脚注", async ({ page }) => {
+  function usage(outputTokens: number) {
+    const last = { inputTokens: 100, cachedInputTokens: 20, cacheWriteInputTokens: 0,
+      outputTokens, reasoningOutputTokens: 5, totalTokens: 100 + outputTokens };
+    return { kind: "turn_usage", turnUsage: { last, total: last, modelContextWindow: 200000 } };
+  }
+  const { button, errors } = await openAgentSession(page, "daylight", false, [], {
+    root: [{ kind: "assistant_message", text: "reply" }, usage(30)], agents: [], children: {},
+  });
+  const reader = page.getByLabel("消息时间线");
+  const note = reader.getByLabel("本轮用量");
+  await expect(reader.locator("article")).toHaveCount(1);
+  await expect(note).toContainText("输出 30");
+  await page.evaluate(row => (window as Window & {
+    cardUpdate(index: number, row: object): void
+  }).cardUpdate(1, row), usage(40));
+  await expect(note).toContainText("输出 40");
+  await expect(reader.locator("article")).toHaveCount(1);
+  await page.keyboard.press("Control+,");
+  await button("外观").click();
+  await button("专注").click();
+  await page.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
+  await expect(reader.getByText("reply")).toBeVisible();
+  expect(errors).toEqual([]);
+});

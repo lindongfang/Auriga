@@ -51,7 +51,7 @@ export async function setup(page: Page, extraRemote = false) {
           const data = action === "session_list" ? { sessions: [source] }
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "first", enabled: true }] }
             : action === "session_history_page" ? { sessionId: "a", generation: "g", nextCursorTurn: null,
-              persistedWatermarkSeq: 0, hasWriteGap: false, items: [] }
+              persistedWatermarkSeq: 0, boundarySeq: 0, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false, items: [] }
             : action === "session_subagents_list" ? { sessionId: "a", generation: "g", subagents: [] }
             : { sessionId: "new", generation: "new", workspacePath: "/returned" };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
