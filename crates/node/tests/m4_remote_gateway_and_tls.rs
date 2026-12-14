@@ -3300,16 +3300,31 @@ async fn verify_fragment_limit(
         assert!(payload.len() < size);
         payload.resize(size, b' ');
         assert!(serde_json::from_slice::<ClientFrame>(&payload).is_ok());
-        let mut ws = connect_remote_wss(addr, spki).await.unwrap();
+        // 在真实 TLS 和回环网关之间限制写入容量，覆盖密文尚未排空的情况。
+        let mut tcp = TcpStream::connect(addr).await.unwrap();
+        let (client, mut relay) = tokio::io::duplex(4096);
+        let pump =
+            tokio::spawn(async move { tokio::io::copy_bidirectional(&mut relay, &mut tcp).await });
+        let tls = build_tls13_pinned_connector(spki)
+            .connect(ServerName::try_from("localhost").unwrap(), client)
+            .await
+            .unwrap();
+        let (mut ws, _) = tokio_tungstenite::client_async("wss://localhost/api/access/v1/ws", tls)
+            .await
+            .unwrap();
         let (first, last) = payload.split_at(limit / 2);
         for (opcode, data) in [(0x01, first), (0x80, last)] {
             let mut part = build_masked_ws_text_frame(data);
             part[0] = opcode;
             ws.get_mut().write_all(&part).await.unwrap();
         }
-        let response = tokio::time::timeout(Duration::from_secs(2), ws.next())
-            .await
-            .expect("fragment reply deadline");
+        // 直接写入 TLS 绕过了 WebSocket 的自动刷新。发送和接收共用原回复期限。
+        let response = tokio::time::timeout(Duration::from_secs(2), async {
+            ws.get_mut().flush().await.expect("flush fragmented Hello");
+            ws.next().await
+        })
+        .await
+        .expect("fragment reply deadline");
         if size == limit {
             let Some(Ok(Message::Text(text))) = response else {
                 panic!("expected welcome at limit")
@@ -3330,5 +3345,8 @@ async fn verify_fragment_limit(
                 _ => panic!("expected oversize rejection"),
             }
         }
+        drop(ws);
+        pump.abort();
+        let _ = pump.await;
     }
 }
