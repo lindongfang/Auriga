@@ -57,6 +57,11 @@ function select(item: Agent, origin?: EventTarget | null) {
   selected.value = { id: item.delegationId, scope: item.subagentSessionId };
   void nextTick(() => title.value?.focus());
 }
+watch(() => props.timeline.childEpoch, () => {
+  if (!busy.value) return;
+  cancel();
+  failed.value = true;
+}, { flush: "sync" });
 watch(scope, (id, _, cleanup) => {
   if (id) cleanup(props.actions.review.expand(id));
   cancel();
@@ -100,7 +105,7 @@ function step(e: KeyboardEvent) {
       <p v-if="history?.hasWriteGap" role="alert">子代理历史存在写入缺口</p>
       <p v-if="failed" role="alert">子代理历史读取失败</p>
       <p v-if="busy" role="status">正在读取子代理历史…</p>
-      <button data-testid="subagent-modal-load-more" v-else-if="failed || history?.nextCursorTurn != null || history?.nextContinuation" @click="load">{{ failed ? "重试" : "加载更多消息" }}</button>
+      <button data-testid="subagent-modal-load-more" :disabled="timeline.mode === 'recovering'" v-else-if="failed || history?.nextCursorTurn != null || history?.nextContinuation" @click="load">{{ failed ? "重试" : "加载更多消息" }}</button>
       <ChildTimeline :read-detail="actions.review.detail" :read-tool="actions.review.toolOutput" :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
                      @file="(event, files, i) => emit('file', event, files, i)" />
     </template>

@@ -24,7 +24,9 @@ export async function childPage(api: SessionApi, model: Timeline, scope: string,
         !index.complete(ticket, page)) return false;
     model.history = index.snapshot();
     return true;
-  } catch {
+  } catch (error) {
+    if (valid() && prior?.nextContinuation && api.expiredHistoryPosition(error) &&
+        index.expireContinuation(scope, prior.nextContinuation)) model.history = index.snapshot();
     return false;
   } finally {
     signal.removeEventListener("abort", ticket.cancel);

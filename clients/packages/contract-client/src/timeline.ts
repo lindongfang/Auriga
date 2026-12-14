@@ -227,7 +227,7 @@ export function applyHistoryPage(
       nextCursorTurn: updateCursorTurn
         ? (page.nextCursorTurn ?? null)
         : existingSub.nextCursorTurn,
-      hasLoadedHistory: true,
+      hasLoadedHistory: updateCursorTurn || existingSub.hasLoadedHistory,
       hasWriteGap: existingSub.hasWriteGap || page.hasWriteGap,
     };
     return {

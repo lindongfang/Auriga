@@ -136,17 +136,18 @@ for (const test of ["ok", "unset", "changed", "busy", "mismatch", "gap", "fail",
     f.reply("session_history_page", page(test === "mismatch" ? "wrong" : "new", test === "gap"), test === "fail");
     f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
     await tick();
-    const dispatch = ["ok", "unset", "changed", "reject", "unknown"].includes(test);
-    if (dispatch) { f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] }); await tick(); }
+    const dispatch = ["ok", "unset", "reject", "unknown"].includes(test);
+    if (dispatch || test === "changed") { f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] }); await tick(); }
     expect(f.commands("session_prompt").map(c => c.command.payload)).toEqual(dispatch ? [{
-      sessionId: "s", text: "edit", attachmentBlobIds: [], ...(["changed", "unset"].includes(test) ? {} : { effort: "deep" }),
+      sessionId: "s", text: "edit", attachmentBlobIds: [], ...(test === "unset" ? {} : { effort: "deep" }),
     }] : []);
     if (dispatch) f.reply("session_prompt", { sessionId: test === "unknown" ? "b" : "s", runId: "run" }, test === "reject");
     await result;
+    if (test === "changed") expect(f.state.notice).toContain("推理强度");
     expect(f.state.text).toBe("draft");
     expect(f.state.references).toEqual(["a.ts:L1-L2"]);
     expect(f.state.attachments).toHaveLength(1);
-    expect(f.state.revisionText).toBe(["ok", "unset", "changed"].includes(test) ? "" : "edit");
+    expect(f.state.revisionText).toBe(["ok", "unset"].includes(test) ? "" : "edit");
     expect(f.state.uncertain).toBe(!dispatch || test === "unknown");
     f.finish();
   });

@@ -77,6 +77,34 @@ for (const width of [1280, 390]) {
       await bounds(page);
     });
 
+    for (const reopen of [false, true]) test("VQA-01 首读被恢复打断后可重试或重开 " + reopen, async ({page}) => {
+      await select(page, "sess-alpha");
+      await page.evaluate(() => window.__aurigaMockHost!.holdFirstChild());
+      const open = page.getByTestId("subagent-toggle-sub-sec-1");
+      if (!await open.isVisible()) await open.locator("..").locator("summary").click();
+      await open.click();
+      await expect(page.getByText("正在读取子代理历史…")).toBeVisible();
+      await page.evaluate(() => window.__aurigaMockHost!.lagAlpha());
+      const status = () => page.evaluate(() => window.__aurigaMockHost!.alphaStatus());
+      for (const scope of ["main", "child"]) {
+        await expect.poll(status).toMatchObject({ paused: scope });
+        await page.evaluate(() => window.__aurigaMockHost!.resumeAlpha());
+      }
+      await expect.poll(status).toMatchObject({ subscribed: true });
+      const child = page.getByTestId("subagent-modal-timeline-sub-sec-1");
+      await expect(child).toContainText("recovered-210");
+      if (reopen) {
+        await page.getByRole("button", { name: "关闭协作区" }).click();
+        await expandChild(page);
+      } else {
+        await page.getByTestId("subagent-modal-load-more").click();
+      }
+      await expect(child).toContainText("初始消息");
+      await page.evaluate(() => window.__aurigaMockHost!.releaseFirstChild());
+      await expect(child).not.toContainText("已失效的首读");
+      await expect(child).toContainText("recovered-210");
+    });
+
     test("TSREF-004 切换至新代后拒收上次迟到的第4页",async ({page})=>{
       await select(page,"sess-alpha");
       await expandChild(page);

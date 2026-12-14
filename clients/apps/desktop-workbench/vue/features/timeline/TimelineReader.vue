@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
     <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
       <div ref="content">
         <button v-if="bound.state.start" @click="jump(bound.state.start - WINDOW_SIZE)">上一组消息</button>
-        <button v-else-if="timeline.history && (timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation)"
+        <button v-else-if="timeline.history && (timeline.restartEarlier || timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation)"
                 :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">加载更早消息</button>
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>

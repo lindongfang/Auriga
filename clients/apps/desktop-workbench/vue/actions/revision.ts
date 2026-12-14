@@ -119,10 +119,13 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         if (!state.disposed) unknown("回退已确认，订阅未建立，未重新发送，请核对。");
         return true;
       }
+      if (effort != null && !state.row.options?.efforts.includes(effort)) {
+        unknown("回退已确认，当前会话不再支持所选推理强度，未重新发送。请核对草稿和选项。");
+        return true;
+      }
       state.notice = "回退已确认，正在重新发送…";
       dispatched = true;
-      const { result } = await api.submit(id, { text, attachmentBlobIds: [],
-        ...(effort && state.row.options?.efforts.includes(effort) ? { effort } : {}) }, requestId);
+      const { result } = await api.submit(id, payload, requestId);
       if (state.disposed) return true;
       if (result === "rejected") state.notice = "回退已完成，重新发送被拒绝。";
       else if (result !== "accepted" || !active() || state.row.generation !== next) {

@@ -12,6 +12,11 @@ import type {
   HistoryDetailParams, PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
 } from "@auriga/contract-client";
 
+function expiredHistoryPosition(error: unknown) {
+  return error instanceof ContractCommandError && error.action === "session_history_page" &&
+    error.category === "internal_unavailable" && error.publicMessage === "history_restart_required";
+}
+
 function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
   if (!c) return;
   return {
@@ -244,6 +249,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     remove(sessionId: string, cleanupWorktree = false) {
       return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree });
     },
+    expiredHistoryPosition,
     history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null, continuation?: string | null) {
       return manager.sendCommand(nodeId, id(), "session_history_page", {
         sessionId, generation, subagentSessionId, direction: subagentSessionId == null ? "backward_from_latest" : "forward_from_first",

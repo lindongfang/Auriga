@@ -34,6 +34,7 @@ export function transcriptFrames(browser=false) {
     {sessionId:beta,generation:"gen-beta-1",title:"Beta",isRunning:false}] as Snapshot[];
   const streams=new Map<string,string>();
   let watch="", counter=0, reconnect=0, seq=0, paused="", gap=false;
+  let holdChild=false, releaseChild:(()=>void)|undefined;
   let fault="", reverted=false, release:(()=>void)|undefined, resume:(()=>void)|undefined;
   let receive:(frame:ServerFrame)=>void=()=>{};
   let disconnect:(reason:string)=>void=()=>{};
@@ -88,6 +89,12 @@ export function transcriptFrames(browser=false) {
       .map((status,i)=>({field:["message","tool_output","tool_input","reasoning","diff_text"][i],revision:"1",status}))}]};
     const items=(active?.items??[]).filter(i=>(i.subagentSessionId??null)===scope)
       .map(i=>({...i,stamp:{...i.stamp,generation}}));
+    if(scope && !active && holdChild) {
+      holdChild=false;
+      await new Promise<void>(resolve=>{releaseChild=resolve;});
+      return {...base,items:[{stamp,itemKey:"child",subagentSessionId:scope,text:"已失效的首读",
+        kind:"assistant_message",isComplete:true,turnIndex:1}]};
+    }
     if(scope && !active) return {...base,items:[{stamp,itemKey:"child",subagentSessionId:scope,text:"初始消息",
       kind:"assistant_message",isComplete:true,turnIndex:1}]};
     const delegation={stamp,itemKey:"agent",kind:"subagent_delegation",turnIndex:1,isComplete:true,delegation:agent,text:""};
@@ -184,6 +191,8 @@ export function transcriptFrames(browser=false) {
       return seq;
     },
     lagBetaHistory(value:boolean){gap=value;lag(beta,19);},betaSubscribed:()=>streams.has(beta),
+    holdFirstChild(){holdChild=true;},
+    releaseFirstChild(){releaseChild?.();},
     lagAlpha(){lag(alpha,210);},alphaStatus:()=>({paused,requests,subscribed:streams.has(alpha)}),resumeAlpha(){resume?.();},
     triggerHostDisconnect(reason:string){
       watch="";

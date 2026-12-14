@@ -309,6 +309,22 @@ export class TimelineIndex {
     return true;
   }
 
+  /** 只废弃过期位置，已应用消息和实时游标保持不动。 */
+  expireContinuation(scope: Scope, position: string) {
+    this.assertWritable();
+    const state = this.snapshot();
+    if (scope === null) {
+      if (state.mainNextContinuation !== position) return false;
+      this.replace({ ...state, mainNextCursorTurn: null, mainNextContinuation: null });
+    } else {
+      const sub = state.subagentTimelines[scope];
+      if (sub?.nextContinuation !== position) return false;
+      this.replace({ ...state, subagentTimelines: { ...state.subagentTimelines,
+        [scope]: { ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null } } });
+    }
+    return true;
+  }
+
   reset(generation: TimelineGenerationToken) {
     this.assertWritable();
     this.requests = new WeakMap();

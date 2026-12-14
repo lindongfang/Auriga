@@ -110,11 +110,18 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           const children = result.subagentPages;
           for (const scope of scopes) {
             const child = children.filter(page => page.subagentSessionId === scope);
-            if (!child.length) return interrupt(true);
+            const range = child[0]?.requiredScopes?.find(r => r.subagentSessionId === scope);
+            if (!range) return interrupt(true);
+            if (range.requiredFromTurn === null && range.requiredThroughTurn === null) continue;
             const versions = new Map(child.flatMap(page => page.items.map(item =>
               [item.stamp.anchorSeq + ":" + item.itemKey, item.stamp.eventSeq] as const)));
-            if ([...index.gates.pendingApprovals, ...index.gates.pendingElicitations].some(gate =>
-              gate.subagentSessionId === scope && (versions.get(gate.anchorSeq + ":" + gate.itemKey) ?? -1) < gate.lastItemEventSeq)) return interrupt(true);
+            for (const gate of [...index.gates.pendingApprovals, ...index.gates.pendingElicitations]) {
+              if (gate.subagentSessionId !== scope) continue;
+              const item = index.read(scope, gate.itemKey, gate.anchorSeq).item;
+              if (!item || range.requiredFromTurn == null || range.requiredThroughTurn == null) return interrupt(true);
+              if (item.turnIndex < range.requiredFromTurn || item.turnIndex > range.requiredThroughTurn) continue;
+              if ((versions.get(gate.anchorSeq + ":" + gate.itemKey) ?? -1) < gate.lastItemEventSeq) return interrupt(true);
+            }
           }
           if (!index.recover(result)) return interrupt(true);
           model.history = index.snapshot();
@@ -147,6 +154,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     model.expanded.clear();
     model.index = freshIndex(nodeId, id);
     model.history = null;
+    model.restartEarlier = false;
     model.notice = "";
     model.readError = false;
     model.reading = true;
@@ -202,7 +210,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
 
   async function earlier() {
     const prior = model.history;
-    if (disposed || model.reading || model.mode === "recovering" || !prior || (prior.mainNextCursorTurn === null && !prior.mainNextContinuation)) return;
+    if (disposed || model.reading || model.mode === "recovering" || !prior || (!model.restartEarlier && prior.mainNextCursorTurn === null && !prior.mainNextContinuation)) return;
     const ticket = ++pageVersion;
     const index = model.index;
     model.reading = true;
@@ -210,11 +218,20 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     try {
       const page = await api.history(id, prior.generation, prior.mainNextCursorTurn, null, prior.mainNextContinuation);
       if (ticket !== pageVersion) return;
-      if (!matches(page, id, prior.generation) || (prior.mainNextContinuation ? prior.mainNextContinuation === page.nextContinuation : page.nextCursorTurn === prior.mainNextCursorTurn) ||
+      if (!matches(page, id, prior.generation) ||
+          (prior.mainNextContinuation ? prior.mainNextContinuation === page.nextContinuation :
+            prior.mainNextCursorTurn != null && page.nextCursorTurn === prior.mainNextCursorTurn) ||
           !index.complete(index.begin({ kind: "history", scope: null, historicalOnly: true }), page)) throw new Error("历史不一致");
       model.history = index.snapshot();
-    } catch {
-      if (ticket === pageVersion) model.readError = true;
+      model.restartEarlier = false;
+    } catch (error) {
+      if (ticket !== pageVersion) return;
+      model.readError = true;
+      if (prior.mainNextContinuation && api.expiredHistoryPosition(error) &&
+          index.expireContinuation(null, prior.mainNextContinuation)) {
+        model.history = index.snapshot();
+        model.restartEarlier = true;
+      }
     } finally {
       if (ticket === pageVersion) model.reading = false;
     }

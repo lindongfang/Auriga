@@ -70,12 +70,12 @@ async function fixture() {
   const streams = () => f.frames.filter(x => x.id === "R").map(x => x.frame)
     .filter(x => x.type === "subscribe" && x.target.kind === "cursor_stream");
   const send = (type: string, data: object, i = -1) => f.deliver({ type, subscriptionId: streams().at(i)!.subscriptionId, ...data });
-  const first = async (n = 5, auto = true) => {
+  const first = async (n = 5, auto = true, start = 1) => {
     const item = { ...row, generation: "g", isRunning: auto };
     f.push([item, second]);
     const loading = f.actions.read(item);
     expect(streams()).toHaveLength(0);
-    f.reply("session_history_page", page(1, n, "g", 1));
+    f.reply("session_history_page", page(start, n, "g", start));
     f.reply("session_subagents_list", side);
     await loading;
     return item;
@@ -389,3 +389,101 @@ it("VTLM-006 一万行局部刷新和即时插入", () => {
   release();
   window.dispose();
 });
+
+for (const reopen of [false, true]) for (const tail of [false, true]) {
+  it("VQA-01 慢流打断已展开的子首读 " + [reopen, tail], async () => {
+    const f = await fixture();
+    await f.first(5, true, 4);
+    const model = f.s.timeline!;
+    const leave = f.actions.review.expand("x");
+    const read = () => f.actions.review.child("x", new AbortController().signal);
+    const initial = read();
+    const entry = (n: number) => ({ ...page(n, n).items[0], subagentSessionId: "x" });
+    f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 10 } });
+    const turn = tail ? 9 : null;
+    const group = { recoveryId: "group", boundarySeq: 10, requiredScopes: [
+      { requiredFromTurn: 6, requiredThroughTurn: 10 }, { subagentSessionId: "x", requiredFromTurn: turn, requiredThroughTurn: turn },
+    ] };
+    f.reply("session_history_page", { ...page(6, 10), ...group, firstTurn: 6, lastTurn: 10,
+      items: page(6, 10).items.filter(item => !turn || item.turnIndex !== 9) });
+    await tick();
+    const child = { ...page(1, 10), subagentSessionId: "x" };
+    f.reply("session_history_page", { ...child, ...group, firstTurn: turn, lastTurn: turn, items: tail ? [entry(9)] : [] });
+    await tick();
+    f.reply("session_subagents_list", side);
+    await tick();
+    f.reply("session_history_page", { ...child, items: [entry(2)] }, false, 1);
+    expect(await initial).toBe(false);
+    expect(model.mode).toBe("following");
+    expect(model.history?.subagentTimelines.x?.hasLoadedHistory).toBe(false);
+    if (reopen) { leave(); f.actions.review.expand("x"); }
+    const next = read();
+    expect(f.commands().at(-1)?.command.payload).toMatchObject({ subagentSessionId: "x", cursorTurn: null });
+    f.reply("session_history_page", { ...child, items: [entry(1)] });
+    expect(await next).toBe(true);
+    expect(model.index.range("x", 0, 5).items.map(i => i.text)).toEqual(tail ? ["1", "9"] : ["1"]);
+    expect(model.history?.subagentTimelines.x?.hasLoadedHistory).toBe(true);
+    expect(model.history?.lastEventSeq).toBe(10);
+    f.dispose();
+  });
+}
+
+for (const turn of [null, 2, 1]) it("VQA-02 子域未决门禁按必要范围核验 " + turn, async () => {
+  const f = await fixture();
+  await f.first(5, true, 4);
+  const model = f.s.timeline!;
+  const read = f.actions.review.child("x", new AbortController().signal);
+  const item = (n: number) => ({ ...page(n, n).items[0], turnIndex: 1, subagentSessionId: "x" });
+  f.reply("session_history_page", { ...page(1, 5), subagentSessionId: "x", items: [
+    { ...item(2), kind: "approval_card", approvalCard: { approvalId: "a", status: "pending", options: [] } },
+    { ...item(3), kind: "elicitation_card", elicitationCard: { elicitationId: "q", status: "pending", questions: [] } },
+  ] });
+  expect(await read).toBe(true);
+  f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 10 } });
+  const group = { recoveryId: "scope", boundarySeq: 10, requiredScopes: [
+    { requiredFromTurn: 6, requiredThroughTurn: 10 }, { subagentSessionId: "x", requiredFromTurn: turn, requiredThroughTurn: turn },
+  ] };
+  f.reply("session_history_page", { ...page(6, 10), ...group, firstTurn: 6, lastTurn: 10,
+      items: page(6, 10).items.filter(item => !turn || item.turnIndex !== 9) });
+  await tick();
+  f.reply("session_history_page", { ...page(1, 10), ...group, subagentSessionId: "x", firstTurn: turn, lastTurn: turn,
+    items: turn ? [{ ...item(9), turnIndex: turn }] : [] });
+  await tick();
+  f.reply("session_subagents_list", side);
+  await tick();
+  expect(model.mode).toBe(turn === 1 ? "gap" : "following");
+  expect(f.streams()).toHaveLength(turn === 1 ? 1 : 2);
+  expect(model.index.gates.pendingApprovals).toHaveLength(1);
+  expect(model.index.gates.pendingElicitations).toHaveLength(1);
+  f.dispose();
+});
+
+for (const scope of [null, "x"]) for (const expired of [true, false]) {
+  it("VTECH-03 仅过期重置历史位置 " + [scope, expired], async () => {
+    const f = await fixture();
+    const row = await f.first(5, true, 4);
+    const read = () => scope ? f.actions.review.child(scope, new AbortController().signal) : f.actions.read(row, true);
+    const first = read();
+    const base = { ...page(1, 5), subagentSessionId: scope };
+    const part = (n: number) => ({ ...page(n, n).items[0], itemKey: "earlier-" + n, subagentSessionId: scope, turnIndex: 0 });
+    f.reply("session_history_page", { ...base, firstTurn: 0, lastTurn: 0, items: [part(scope ? 1 : 2)],
+      firstTurnComplete: !!scope, lastTurnComplete: !scope, nextContinuation: "p" });
+    await first;
+    const pending = read();
+    const command = () => f.commands().at(-1)!;
+    expect(command().command.payload).toMatchObject({ continuation: "p" });
+    f.deliver({ type: "command_result", requestId: command().requestId, outcome: { status: "err",
+      category: "internal_unavailable", message: expired ? "history_restart_required" : "history_wait_timeout" } });
+    await pending;
+    const retry = read();
+    expect(command().command.payload).toMatchObject(expired ? { cursorTurn: null } : { continuation: "p" });
+    f.reply("session_history_page", { ...base, firstTurn: 0, lastTurn: 0,
+      items: expired ? [part(1), part(2)] : [part(scope ? 2 : 1)] });
+    await retry;
+    expect(f.s.timeline?.index.range(scope, 0, 10).items.filter(i => i.turnIndex === 0)).toHaveLength(2);
+    expect(f.s.timeline?.index.range(null, 0, 10).items.map(i => i.text)).toEqual(scope ? ["4", "5"] : ["1", "2", "4", "5"]);
+    expect(f.s.timeline?.readError).toBe(false);
+    expect(f.s.timeline?.index.snapshot().lastEventSeq).toBe(5);
+    f.dispose();
+  });
+}

@@ -101,9 +101,9 @@ export function bindMessageEdit(item: ProjectedTimelineItem, options: EditOption
     const revertId = options.requestId();
     const requestId = options.requestId();
     const effort = options.effort();
-    const payload: SessionPromptParams = {
+    const payload = {
       sessionId, text: nextText, attachmentBlobIds: [], ...(effort == null ? {} : { effort }),
-    };
+    } satisfies SessionPromptParams;
     const frame = { type: "command", requestId, command: { action: "session_prompt", payload } };
     if (nextText.length > MAX_CONTROL_FRAME_BYTES ||
         new TextEncoder().encode(JSON.stringify(frame)).length > MAX_CONTROL_FRAME_BYTES) {

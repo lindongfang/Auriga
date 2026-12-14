@@ -17,6 +17,7 @@ export function timeline(nodeId: string, sessionId: string) {
     get displayGeneration(): string | null { return this.index.generation ?? this.emptyFor; },
     childEpoch: 0,
     expanded: new Set<string>(),
+    restartEarlier: false,
     reading: false,
     readError: false,
     notice: "",
