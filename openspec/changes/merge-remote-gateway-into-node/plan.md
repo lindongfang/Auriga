@@ -37,7 +37,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 范围与规格 [Lens-Platform] 启停 | PV1 与契约核验通过 | passed | abd01ebb 加规划，PV1 通过，独立 R1 无阻断。RNGW-006 需用有效申请核验闭窗轮询，原实现按申请单独过期，单列结果 |
-| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] 准入、附件与依赖 [Lens-Platform] 启停与排空 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | pending | c4e496e7 Windows 独立验收 283 项通过，R1 要求补强分片断言 |
+| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] 准入、附件与依赖 [Lens-Platform] 启停与排空 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | pending | 360be1ec Windows 独立验收通过，R1 → R2 (clean-pass)，Linux 与 macOS 待验 |
 
 ## Main E2E
 
@@ -59,12 +59,16 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| RNGW-R1-001 | reviewer | blocker | c4e496e7 | 无效 JSON 也能触发分片拒绝 | 本轮补测 | open | 待 R1 核验与 R2 |
+| RNGW-R1-001 | reviewer | blocker | c4e496e7 | 无效 JSON 也能触发分片拒绝 | 360be1ec | closed | 原 R1 销单，独立 tester 复跑合法分片边界，R2 零发现 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SC1 至 SC3 | 独立 tester | 无 | not-run | 待实施 |
+| RNGW-001 至 RNGW-007 | 独立 tester | c4e496e7 | passed | Windows 全特性定向 283 项通过（tester.log），R1 另要求补强分片断言 |
+| RNGW-001 至 RNGW-007 | 独立 tester | 360be1ec | passed | Windows 网关 11 项增量复验通过（tester-retest.log），产品无改动，其余沿用首轮。分片总量 256 KiB 可用，超 1 字节被拒。待审、批准与撤权后附件响应依次为 401、200、401。上传中撤权后文件和租约均无残留 |
+| RNGW-001 至 RNGW-007 | 独立 tester | 360be1ec | not-run | Linux、macOS 无可用执行环境，2.1 待跨平台验收 |
+
+受测提交 360be1ecca61580e3ab293747c12702a4dfca86d。默认特性 Node 全包回归通过（default.log，525 项通过，21 项忽略）。补测后后端 Clippy 和全特性网关回归通过（r1.log）。
 
 开发自测在 Windows 执行。backend2.log 记录默认库与 auri 构建、Clippy、离线依赖审计、网关 11 项、分层 7 项和工作区 17 项门禁，以及排除桌面后的全特性后端回归（848 通过，22 忽略）。red.log 复现有效令牌闭窗仍可查询，green.log 验证修正。覆盖多窗口、真实 HTTPS 闭窗 404、本机 IPC 在远程关闭后完成两轮、100 Continue 后撤权拒绝提交、排空取消和停机竞态。未执行前端或真实厂商验收。
