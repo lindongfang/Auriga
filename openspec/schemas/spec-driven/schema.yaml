@@ -64,16 +64,17 @@ artifacts:
     description: Independent pre-code test cases and repeatable acceptance entries
     template: tests.md
     instruction: |
-      基于已确认的 `proposal.md`、`specs/`、`design.md` 与真实代码树编写可重复执行的验收用例文档（`tests.md`）。
+      仅在变更未冻结且进入实施准备时生成 `tests.md`。若 `.openspec.yaml` 标记 `x-deferred: true`，跳过此产物。
+      由独立 `tester` 基于已确认的提案、适用规格、设计与真实代码树编写 `tests.md`。`skip_specs: true` 时按提案的成功判据设计用例。
 
       章节与格式规范：
-      - **共用执行条件与真实边界**：说明隔离数据目录、端口、受管进程清理及真实 Harness 与替身边界。
+      - **共用执行条件与真实边界**：标明必验项、运行前提和适用范围，按需说明数据、端口、进程隔离与清理，以及真实依赖和替身边界。
       - **需求关联**（标准四列 Markdown 表格，确保 100% 覆盖）：
         - 常规变更：`| 当前增量路径 | Requirement | Scenario | 用例 |`（增量行填 `specs/<capability>/spec.md`，跨能力长期回归行填 `openspec/specs/<capability>/spec.md`）。
         - `skip_specs: true` 变更：`| 来源文档 | 章节 | 成功判据 | 用例 |`，逐行覆盖 `proposal.md` `## Success Criteria` 中的全部 `SCn`（如 `| proposal.md | Success Criteria | SC1 | <用例ID> |`）。
       - **Cases**：每个用例使用稳定唯一的 `### <CASE-ID> <标题>`，正文仅必填 `- 用例级别：`（按需取 L1–L6 或 LX）、`- 操作步骤：` 与 `- 预期结果：` 三项。
 
-      编写完成后运行 `node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 校验结构与覆盖率。
+      自查编号、需求映射和可执行性后交主执行者规划工作包。完整结构校验在适用产物齐备后执行。
     requires:
       - specs
       - design
@@ -83,16 +84,19 @@ artifacts:
     description: Execution arrangement - work packages, isolation, merge order, verification
     template: plan.md
     instruction: |
+      仅在变更未冻结且进入实施准备时生成 `plan.md`。若 `.openspec.yaml` 标记 `x-deferred: true`，跳过此产物。
       创建实施计划与门禁跟踪文档（`plan.md`），以 `# Plan` 起始，包含以下必备二级章节（保持精确英文标题）：
 
-      - **Execution Model**：执行分工、基线状态与隔离边界。
+      - **Execution Model**：角色分工、基线状态与隔离边界。主执行者统一记录独立结论，维护计划与任务进度。
       - **Parallel Assessment**：识别可并行与需串行的工作包。
       - **Work Packages**：7 列表格（`ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify`），填写仓库真实相对路径。
       - **Merge Order**：合入顺序与写范围重叠时的集成重验项。
-      - **Project Verify**：工程级检查命令、目录与关联 `tests.md` 用例 ID 的通过条件。
-      - **Code Review**：6 列表格（`Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes`），承载编码前门禁与集成交付门禁状态；`Review Focus` 须显式绑定适用 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance | Lens-Harness]` 靶点标签，存在有效 `blocker`/`major` 问题时须经 R2 冷启动收敛审并在 `Reviewed Snapshot / Notes` 登记 `R1 -> R2` 收敛轨迹后方可标 `passed`。
+      - **Project Verify**：工程级检查命令、目录、关联的 `tests.md` 用例 ID、必验范围、运行前提和通过条件。
+      - **Code Review**：6 列表格（`Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes`），按顺序记录编码前和集成交付两道门禁（`pending`、`passed` 或 `blocked`）。`Review Focus` 须显式绑定适用 `[Lens-Platform | Lens-Contract | Lens-Security | Lens-Frontend | Lens-Governance | Lens-Harness]` 靶点标签，存在有效 `blocker`/`major` 问题时须经 R2 冷启动收敛审并在 `Reviewed Snapshot / Notes` 登记 `R1 -> R2` 收敛轨迹后方可标 `passed`。
       - **Main E2E**：唯一一个 `yaml` 代码块——需要端到端验收时仅写 `mode: required`；不适用时写 `mode: not-applicable`，并附合法 `reason`（`pure-refactor | docs-only | no-user-surface | isolated-internal-module`）、非空 `basis` 与非空 `alternative_checks` 列表。
-      - **Risks**、**Handoff**、**Findings**、**Verification Results**：记录风险、交接信息、问题闭环表（`Severity` 取 `blocker | major | minor`，`Status` 取 `open | closed | closed (invalid) | closed (by-design)`）与受测集成 `commit SHA` 的精简验证摘要。
+      - **Risks**、**Handoff**：记录风险、受审版本、工作范围、复现入口和交接信息。
+      - **Findings**：使用稳定问题 ID。编码前的 `Commit SHA` 以纯文本 `pre-code` 开头并注明快照，集成时填实际提交号。按模板记录严重性、状态及独立复核依据。
+      - **Verification Results**：逐例记录受测提交、执行者、结果与证据。集成交付须独立验收和审查均通过，必验项失败或未执行时不得放行。
     requires:
       - specs
       - design
@@ -103,13 +107,14 @@ artifacts:
     description: Implementation checklist with trackable tasks
     template: tasks.md
     instruction: |
+      仅在变更未冻结且进入实施准备时生成 `tasks.md`。若 `.openspec.yaml` 标记 `x-deferred: true`，跳过此产物。
       创建可追踪任务清单（`tasks.md`），以 `# Tasks` 起始：
 
       - 在编号二级标题（如 `## 1. ...`）下使用标准任务复选框：`- [ ] X.Y WPn <任务描述与同行完成判据>`。
       - 每条真实复选框必须按完整词元引用至少一个 `plan.md` 中的工作包 ID（如 `WP1`），且 `plan.md` 每个工作包至少被一条复选框引用。
       - 每个开发任务组须包含自身对应的单元测试与实现文档同步，不把测试与文档全部堆到末尾。
       - 底部保留 `## Workflow follow-up` 二级章节，仅使用普通无序列表（严禁出现 `- [ ]` 或 `- [x]`）列出归档收尾步骤。
-      - 生成后运行 `node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 校验双向绑定完整性。
+      - 单列集成交付任务，在受测提交中保持未勾选。由主执行者在适用产物齐备后运行 `node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec`，通过后交独立 `reviewer` 做编码前审查。
     requires:
       - specs
       - design
@@ -120,4 +125,5 @@ apply:
   requires: [ tests, plan, tasks ]
   tracks: tasks.md
   instruction: |
-    严格遵循 `openspec/config.yaml` 的 `operations.apply` 门禁规程：开工前确认未设置 `x-deferred: true`、结构校验通过且 `plan.md` `## Code Review` 已将编码前门禁标为 `passed`，并在独立于起草 `tests.md` 的会话中实施开发；按两阶段勾选规则完成开发任务并提交干净的受测集成 `commit SHA` 后停手交接给独立 `tester` 与 `reviewer` 并行门禁。
+    按 `openspec/config.yaml` 的 `operations.apply` 执行。确认实施已获授权、变更未冻结、结构校验通过且当前方案的编码前门禁为 `passed`。起草 `tests.md` 的会话不承担业务编码。
+    集成交付任务仍未勾选时，`coder` 交出干净的受测提交并停手。主执行者立即安排独立 `tester` 和 `reviewer` 在同一提交上独立验收与审查，优先并行。每轮都记录实际结果。两者均通过且问题闭环后，主执行者才可记录通过并勾选集成任务。

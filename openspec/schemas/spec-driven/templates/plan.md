@@ -4,9 +4,9 @@
 
 ## Execution Model
 
-- 执行：主执行者统筹，`coder` 实现并完成子包自测闭环，集成后由独立 `tester` 验收、独立 `reviewer` 检视。
-- 隔离：`tester`/`reviewer` 不继承 `coder` 开发对话；仅在真正并行写入时隔离工作区与 `CARGO_TARGET_DIR`。
-- 门禁：只设两道独立门禁——① 编码前（`node testing/suites/verify-suite.mjs --change <name>` 与 `npm run check:spec` 通过后按绑定 `[Lens-*]` 靶点审阅方案与用例并完成受控两步收敛）；② 集成交付（本地分支固定单一 Git `commit SHA` 后并行验收与靶向收敛检视）。
+- 主执行者统筹并统一维护 `plan.md` 和 `tasks.md`，可兼任 `coder`。独立 `tester` 设计用例并验收，独立 `reviewer` 审查。主执行者按原结论记录，不能代签。
+- 验收与审查由不同执行者承担，不继承开发对话。按实际并行写入冲突隔离工作区与构建目录。
+- 适用产物齐备且结构校验通过后启动编码前审查。开发完成后在同一干净提交上验收与审查，优先并行。按 `openspec/config.yaml` 处理阻塞和复核。
 
 ## Parallel Assessment
 
@@ -28,16 +28,16 @@
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
-| <!-- PV1 --> | <!-- 引用 tests.md 用例 ID、命令与目录 --> | <!-- 真实通过条件 --> |
+| <!-- PV1 --> | <!-- 引用 tests.md 用例 ID、命令与目录 --> | <!-- 必验范围、运行前提、可观察的通过条件 --> |
 
 ## Code Review
 
-<!-- 两道独立门禁：① 编码前靶向审阅方案与用例；② 集成 commit SHA 交付检视。机械结构交由 node testing/suites/verify-suite.mjs --change <name> 与 npm run check:spec 校验。存在有效 blocker/major 问题时须经唯一一次 R2 冷启动收敛审达成闭环后，方可将对应行 Status 更新为 passed（编码前门禁标 passed 后才能启动 coder 编码）。 -->
+<!-- 由主执行者据实填写 pending、blocked 或 passed。单一领域由一名 reviewer 审查，跨域复杂变更分别记录技术与安全、规格与验收两个视角。首轮有有效 blocker 或 major 时，修复并核实后须独立复审一次，在末列记录 R1 -> R2。 -->
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| <!-- 编码前门禁 --> | <!-- 独立 reviewer（复杂变更拆 Tech/Sec 与 Spec/QA 双视角） --> | <!-- 必含 [Lens-Platform] / [Lens-Contract] / [Lens-Security] / [Lens-Frontend] / [Lens-Governance] / [Lens-Harness] 及高危核查点 --> | <!-- verify-suite.mjs --change <name> 与 npm run check:spec 通过且达成收敛放行判据 --> | <!-- pending / passed / blocked --> | <!-- R1 / R2 (clean-pass) 收敛轨迹与规划快照依据（反引号文本） --> |
-| <!-- 集成交付门禁 --> | <!-- 独立 reviewer（复杂变更拆双视角） --> | <!-- 必含适用 [Lens-*] 标签，聚焦集成 commit diff、验收代码真实性、资源清理与证据 --> | <!-- 全部有效高危问题达成两步收敛闭环 --> | <!-- pending / passed / blocked --> | <!-- 受测集成 commit SHA 与 R1 / R2 收敛结论 --> |
+| 编码前门禁 | <!-- 独立 reviewer --> | <!-- 适用 [Lens-*] 标签与审查重点 --> | 两项结构校验通过，独立审查通过，编码前问题已关闭 | pending | <!-- 规划快照、轮次及审查依据 --> |
+| 集成交付门禁 | <!-- 独立 reviewer --> | <!-- 适用 [Lens-*] 标签、提交差异、验收证据 --> | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | <!-- 受测提交 SHA、tester 与 reviewer 各自的结论和审查轮次 --> |
 
 ## Main E2E
 
@@ -55,18 +55,20 @@ mode: required
 
 ## Handoff
 
-<!-- 交接本地工作分支受测 Git commit SHA（git status 干净）、规则与产物路径、读写范围与检查入口；不传开发对话。 -->
+<!-- 写明确认的要求、产物路径、范围、受审版本及复现入口。验收前核对工作区干净和提交号一致。只移交必要信息，不传开发对话。 -->
 
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
-<!-- 问题由独立提出者针对修复核验关闭，coder 不得代关。Severity 取 blocker | major | minor；Status 取 open | closed | closed (invalid) | closed (by-design)；Source 标明轮次与视角（如 R1 reviewer / R2 clean-pass reviewer）。 -->
+<!-- 编码前的 Commit SHA 以纯文本 pre-code 开头，空格后注明快照。集成时填写真实提交号。Source 标明提出者、轮次及视角。
+Severity 取 blocker | major | minor。Status 取 open | closed | closed (invalid) | closed (by-design)。
+优先由原提出者复核，记录修复版本、复核人和依据。原会话无法恢复时另记接替原因、独立接替者及重新核实的证据。 -->
 
 ## Verification Results
 
-<!-- 仅维护当前有效集成版本的精简结果摘要；详细原始日志保存在本地被忽略的 testing/runs/<change>/ 下（请用反引号文本路径提及，严禁写 Markdown 超链接指向被忽略目录）。门禁通过后仅回填本节、更新 Code Review 状态、勾选集成门禁任务及归档的纯文档提交直接继承受测 commit SHA 结论。 -->
+<!-- 主执行者汇总独立验收与检视。详细日志保存在本地 testing/runs/<change>/。必验项失败、未执行或覆盖不全均不得通过。仅记录、状态或归档变动按 openspec/config.yaml 核对差异后继承结论。 -->
 
 - 受测版本：<!-- 本地工作分支 Git commit SHA（受跟踪文件工作区干净） -->
 - 执行者与环境：<!-- tester / reviewer、OS 及关键工具版本 -->

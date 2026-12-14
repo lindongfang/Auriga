@@ -18,6 +18,6 @@
 
 ## 自动化检查
 
-在仓库根目录运行 `npm run check:spec`，其中的 [verify-suite.mjs](suites/verify-suite.mjs) 会校验文档链接、套件结构和需求覆盖关系。检查通过仅说明这些静态检查通过，具体场景仍需按用例执行。
+在仓库根目录按[快速开始](../README.md#快速开始)安装开发依赖后，运行 `npm run check:spec`。该命令包含 [OpenSpec 配置回归测试](suites/openspec-config.test.mjs)和[套件校验](suites/verify-suite.mjs)，检查配置、文档链接、套件结构和需求覆盖关系。具体产品场景仍需按用例执行。
 
 [Windows CI 辅助脚本](ci/windows-owner.ps1) 由[持续集成工作流](../.github/workflows/ci.yml)加载，用于设置测试进程创建对象时的默认所有者。
