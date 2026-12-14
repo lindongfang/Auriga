@@ -37,7 +37,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 范围与规格 [Lens-Platform] 启停 | PV1 与契约核验通过 | passed | 4db1fd49 加规划，PV1 通过，R1 零发现。技能原文保留 |
-| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] CSP、窗口和附件隔离 [Lens-Platform] 冷启动、附着与路径 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | pending | 待实施 |
+| 集成交付门禁 | 独立 reviewer 与 tester | [Lens-Security] CSP、窗口和附件隔离 [Lens-Platform] 冷启动、附着与路径 [Lens-Contract] 协议保持 | 用例通过且问题闭环 | pending | 审查 passed，R1 → R2 (clean-pass)，0e64a07b 无新增高危。独立验收仍有未执行项，暂不归档 |
 
 ## Main E2E
 
@@ -59,12 +59,21 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| RDS-R1-001 | R1 | blocker | 2d4ecae7 | 桌面壳移出 crates 后生产凭据检查漏扫 | 0e64a07b | closed | red.log 复现。R1 复审确认，独立 tester 重测 6 项通过，见 independent-guardrails.log |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SC1 至 SC3 | 独立 tester | 无 | not-run | 待实施 |
+| RDS-001、002 | 独立 tester | 2d4ecae7 | passed | Windows 核对唯一性、锁文件和双目录 m3，各 6 项通过。两处 Web 构建复核开发日志 |
+| RDS-003 | 独立 tester | 2d4ecae7 | partial | 布局和 Vite 监听 2 项通过，复核正反探针。Tauri 开发自动重建 not-run |
+| RDS-004、005 | 独立 tester | 2d4ecae7 | passed | DESK-004、005，独立构建、依赖树、动态导入、17 项依赖规则及进程内模式通过 |
+| RDS-006 | 独立 tester | 2d4ecae7 | partial | DESK-002、008 通过。使用现有发布二进制独立跑 DESK-003 各 5 次，冷就绪中位数 1167 ms，热握手 21.7 ms。真实窗口取消关闭与退出续接全流程 not-run |
+| RDS-007 | 独立 tester | 2d4ecae7 | partial | 多节点 9 项通过，复核双内核各 57 项日志。未独立重跑浏览器或逐代清点连接与订阅 |
+| RDS-R1-001 | 独立 tester | 0e64a07b | passed | 仅改门禁测试和设计记录，增量重测全部 6 项通过 |
+| RDS-001 至 007 | 独立 tester | 0e64a07b | not-run | macOS 和 Linux 缺少运行环境 |
+
+受测提交为 2d4ecae7ad716d2be966919bc2f9e1992beb2f4e，增量修复为 0e64a07bc816c73f7716946d7a5e78efbd32347b。Windows 独立测试沿用既有缓存，全特性 26 项通过，3 项默认忽略。另跑 DESK-003，DESK-009 两个真实驱动未执行。日志见 independent-all.log、independent-layout.log、independent-binaries.log。仅回填门禁记录，任务 2.1 保持未勾选。
 
 ### Windows x64 开发自测
 
