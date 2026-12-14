@@ -38,14 +38,14 @@ use auriga_protocol::{
     RemoteEnableParams, RemoteGatewayStatusResult, RemotePairingCodeParams,
     RemotePairingCodeResult, RemotePeerRole, SessionArchiveParams, SessionArchivedResult,
     SessionCancelParams, SessionConfigUpdateParams, SessionCreateParams, SessionCreatedResult,
-    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
-    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
-    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
-    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult, StreamResumeCursor,
-    TimelineGeneration, TurnPageDirectionWire, WatchState, WatchTopic, WorkspaceFilesListParams,
-    WorkspaceFilesListResult, WorkspaceReadFileParams, WorkspaceReadFileResult,
+    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionListParams,
+    SessionListResult, SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams,
+    SessionRevertParams, SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult,
+    SessionSteerParams, SessionSteeredResult, SessionSubagentsListParams,
+    SessionSubagentsListResult, SessionSummary, StorageCompactColdParams, StorageCompactColdResult,
+    StorageStatsResult, StreamResumeCursor, TimelineGeneration, WatchState, WatchTopic,
+    WorkspaceFilesListParams, WorkspaceFilesListResult, WorkspaceReadFileParams,
+    WorkspaceReadFileResult,
 };
 use base64::engine::general_purpose::STANDARD;
 use tokio::sync::{Mutex, broadcast, watch};

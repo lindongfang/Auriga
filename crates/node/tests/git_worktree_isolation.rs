@@ -784,3 +784,183 @@ async fn issue359_host_session_create_surfaces_granular_error_messages() {
     drop(client);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn wgit_fork_compensation_and_missing_binding_restart() {
+    use auriga_node::test_support::login_env::LoginEnvProvider;
+    use auriga_platform::env::LoginEnvSnapshot;
+    use auriga_workspace::worktree::compute_managed_worktree_path;
+    let tmp = TempTestDir::new("wgit-fork");
+    let repo = tmp.sub("repo");
+    init_real_git_repo(&repo);
+    let data = tmp.sub("data");
+    let logs = tmp.sub("logs");
+    let root = data.join("worktrees");
+    let bin = tmp.sub("proxy");
+    fs::create_dir_all(&bin).unwrap();
+    let proxy = bin.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    let source = bin.join("proxy.rs");
+    fs::write(&source, include_str!("support/wgit_proxy.rs")).unwrap();
+    assert!(
+        std::process::Command::new("rustc")
+            .arg(source)
+            .arg("-o")
+            .arg(&proxy)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(
+        bin.join("real"),
+        resolve_git_executable(&BTreeMap::new())
+            .unwrap()
+            .to_string_lossy()
+            .as_bytes(),
+    )
+    .unwrap();
+    let new_host = || {
+        let mut cfg =
+            HeadlessHostConfig::for_paths(HostPaths::from_data_dir(&data, &logs).unwrap()).unwrap();
+        cfg.keyvault_prefer_hardware = false;
+        cfg.bind_local_ipc = false;
+        cfg.harness_registry =
+            dual_mock_registry([("AURIGA_MOCK_FORK_FAILURE".into(), "1".into())].into());
+        cfg.login_env_provider = Some(std::sync::Arc::new(LoginEnvProvider::ready(
+            LoginEnvSnapshot::from_filtered_map(
+                [("PATH".into(), bin.to_string_lossy().into_owned())].into(),
+            ),
+        )));
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws)).unwrap()
+    };
+    let host = new_host();
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let create = |name: &str| {
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo.to_string_lossy().into_owned(),
+            harness_id: "codex".into(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            new_branch: Some(name.into()),
+            session_options: BTreeMap::new(),
+        })
+    };
+    let mut other = InProcessProtocolClient::connect_local_owner(&host).await;
+    let (first, second) = tokio::join!(
+        client.send_command(create("primary")),
+        other.send_command(create("secondary"))
+    );
+    let CommandResponse::SessionCreate(one) = first.unwrap() else {
+        panic!()
+    };
+    let CommandResponse::SessionCreate(two) = second.unwrap() else {
+        panic!()
+    };
+    assert!(bin.join("add-primary").is_file() && bin.join("add-secondary").is_file());
+    assert!(!bin.join("overlap").exists());
+    let first = resolve_session_workspace_dir(&host, &one.session_id);
+    let second = resolve_session_workspace_dir(&host, &two.session_id);
+    eprintln!("WGIT-AT-08 expected negative case: incomplete registration");
+    let (category, message) = client.send_command(create("incomplete")).await.unwrap_err();
+    assert_eq!(category, ContractErrorCategory::InternalUnavailable);
+    assert_eq!(message, "工作树创建结果未确认，未自动清理目标目录");
+    assert!(bin.join("incomplete-checked").is_file());
+    assert!(!bin.join("duplicate-add").exists());
+    let incomplete = compute_managed_worktree_path(&root, &repo, "incomplete")
+        .unwrap()
+        .0;
+    assert!(incomplete.join(".git").is_file());
+    assert!(!bin.join(incomplete.file_name().unwrap()).exists());
+    fs::write(first.join("sentinel"), "one").unwrap();
+    fs::write(second.join("sentinel"), "two").unwrap();
+    assert!(
+        client
+            .subscribe_cursor("wgit", &one.session_id, None)
+            .await
+            .is_none()
+    );
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: one.session_id.clone(),
+            text: "bind".into(),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .unwrap();
+    wait_turn_done(&mut client, "wgit").await;
+    for name in ["ok", "blocked", "lost"] {
+        let path = compute_managed_worktree_path(&root, &repo, name).unwrap().0;
+        if name == "lost" {
+            fs::write(bin.join("lose"), path.to_string_lossy().as_bytes()).unwrap();
+        }
+        let (_, message) = client
+            .send_command(CommandPayload::SessionFork(SessionForkParams {
+                session_id: one.session_id.clone(),
+                use_worktree: Some(true),
+                base_branch: Some("main".into()),
+                new_branch: Some(name.into()),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(message.contains("补偿未完成"), name != "ok");
+        assert!(
+            !message.contains("diagnostic-sentinel") && !message.contains(repo.to_str().unwrap())
+        );
+        assert_eq!(bin.join(path.file_name().unwrap()).exists(), name != "lost");
+        assert_eq!(path.exists(), name != "ok");
+        assert_eq!(
+            run_git_checked(&repo, &["worktree", "list", "--porcelain"])
+                .contains(&format!("branch refs/heads/{name}")),
+            name != "ok"
+        );
+    }
+    assert_eq!(fs::read(first.join("sentinel")).unwrap(), b"one");
+    assert_eq!(fs::read(second.join("sentinel")).unwrap(), b"two");
+    assert!(run_git_checked(&repo, &["status", "--porcelain"]).is_empty());
+    fs::remove_dir_all(first).unwrap();
+    fs::remove_dir_all(second).unwrap();
+    let mut current = host;
+    for pass in 0..2 {
+        if pass == 1 {
+            current = new_host();
+            client = InProcessProtocolClient::connect_local_owner(&current).await;
+        }
+        assert!(
+            client
+                .send_command(CommandPayload::SessionArchive(SessionArchiveParams {
+                    session_id: one.session_id.clone(),
+                    archived: true,
+                    cleanup_worktree: true
+                }))
+                .await
+                .is_err()
+        );
+        assert!(
+            client
+                .send_command(CommandPayload::SessionDeleteHard(SessionDeleteHardParams {
+                    session_id: two.session_id.clone(),
+                    cleanup_worktree: true
+                }))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            current.control_store().deletion_pending(&two.session_id),
+            Some(false),
+            "工作树清理失败不得留下重启后会继续执行的硬删除意图"
+        );
+        for id in [&one.session_id, &two.session_id] {
+            assert!(
+                !fetch_session_summary(&mut client, id)
+                    .await
+                    .worktree_cleaned
+            );
+        }
+        current.shutdown().await;
+    }
+}

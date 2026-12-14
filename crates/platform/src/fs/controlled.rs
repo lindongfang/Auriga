@@ -13,6 +13,12 @@ mod os;
 #[path = "unix.rs"]
 mod os;
 type Identity = (u64, u64);
+#[path = "cleanup.rs"]
+mod cleanup;
+#[path = "identity.rs"]
+mod identity;
+pub use cleanup::TreeCleanup;
+pub use identity::DirectoryIdentity;
 
 pub use crate::operation::{Effect, Kind, Stage};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,10 +124,9 @@ fn fail_at(stage: Stage) -> Result<(), Fault> {
 
 pub struct Directory {
     path: PathBuf,
-    handle: File,
+    pin: DirectoryIdentity,
     #[cfg(windows)]
     _ancestors: Vec<File>,
-    id: Identity,
     parent: Option<Arc<Self>>,
     private: bool,
 }
@@ -184,18 +189,7 @@ impl Directory {
         #[cfg(windows)]
         let path = crate::paths::normalize_windows_canonical_path(&path);
         #[cfg(windows)]
-        let ancestors = {
-            let mut files = Vec::new();
-            if let Some(parent) = path.parent() {
-                for segment in parent.ancestors() {
-                    if files.len() >= 32 {
-                        return Err(Fault::new(Kind::Budget));
-                    }
-                    files.push(os::open(segment, true, false)?);
-                }
-            }
-            files
-        };
+        let ancestors = os::pin_ancestors(&path, || Ok(()))?;
         #[cfg(windows)]
         let handle = os::open(&path, true, false)?;
         #[cfg(windows)]
@@ -206,10 +200,8 @@ impl Directory {
         let handle = os::root(&path)?;
         #[cfg(unix)]
         os::trust_root(&handle, temporary)?;
-        let id = os::identity(&handle)?;
         Ok(Arc::new(Self {
-            handle,
-            id,
+            pin: DirectoryIdentity::bind(handle)?,
             path,
             #[cfg(windows)]
             _ancestors: ancestors,
@@ -228,14 +220,12 @@ impl Directory {
             parent.check()?;
         }
         #[cfg(unix)]
-        if os::identity(&os::root(&self.path)?)? != self.id {
+        if os::identity(&os::root(&self.path)?)? != self.pin.id {
             return Err(Fault::new(Kind::Identity));
         }
-        if os::identity(&self.handle)? != self.id {
-            return Err(Fault::new(Kind::Identity));
-        }
+        self.pin.check()?;
         if self.private {
-            os::verify(&self.handle, true)?;
+            os::verify(&self.pin.handle, true)?;
         }
         Ok(())
     }
@@ -272,10 +262,8 @@ impl Directory {
         remove: bool,
     ) -> Result<Arc<Self>, Fault> {
         let handle = self.open(name, true, remove)?;
-        let id = os::identity(&handle)?;
         let result = Arc::new(Self {
-            handle,
-            id,
+            pin: DirectoryIdentity::bind(handle)?,
             #[cfg(windows)]
             _ancestors: Vec::new(),
             path: self.path.join(name),
@@ -298,10 +286,10 @@ impl Directory {
         match self.exclusive(name) {
             Ok(created) => {
                 // 共享目录复用时不保留独占删除权。先核验重开后的身份。
-                let id = created.dir.id;
+                let id = created.dir.pin.id;
                 drop(created);
                 let dir = self.child(name, true, false)?;
-                if dir.id != id {
+                if dir.pin.id != id {
                     return Err(Fault::new(Kind::Identity));
                 }
                 Ok(dir)
@@ -322,7 +310,7 @@ impl Directory {
             ..e
         })?;
         let mut owned = Exclusive { dir };
-        if let Err(e) = os::verify(&owned.dir.handle, true) {
+        if let Err(e) = os::verify(&owned.dir.pin.handle, true) {
             let rollback = owned.remove_empty().err().map(|e| e.kind);
             return Err(Fault {
                 effect: Effect::Created,
@@ -382,7 +370,17 @@ impl Exclusive {
             .and_then(|n| n.to_str())
             .ok_or_else(|| Fault::new(Kind::Range))?;
         budget.check()?;
-        os::unlink(parent, name, &d.handle, true, budget)
+        os::unlink(parent, name, &d.pin.handle, true, budget)
+    }
+    fn remove_pinned(&self, budget: &mut Budget) -> Result<(), Fault> {
+        loop {
+            budget.check()?;
+            self.dir.check()?;
+            match self.remove_with_budget(budget) {
+                Err(e) if e.disposition() == Disposition::RetryWithIdentity => budget.retry()?,
+                other => return other,
+            }
+        }
     }
     /// # Errors
     /// 独占创建、写入、刷新或交付检查失败，保留回滚错误。
@@ -536,6 +534,9 @@ impl OwnedFile {
 pub struct Budget {
     deadline: Instant,
     retries: u8,
+    attempts: u8,
+    #[cfg(all(windows, feature = "test-support"))]
+    release_on_retry: Option<File>,
     wait: Duration,
     remaining: usize,
 }
@@ -550,6 +551,9 @@ impl Budget {
         Self {
             deadline: deadline.min(Instant::now() + Duration::from_secs(2)),
             retries: 8,
+            attempts: 0,
+            #[cfg(all(windows, feature = "test-support"))]
+            release_on_retry: None,
             wait: Duration::from_millis(200),
             remaining: 10000,
         }
@@ -571,6 +575,18 @@ impl Budget {
             .ok_or_else(|| Fault::new(Kind::Budget))?;
         Ok(())
     }
+    /// 禁止文件系统重试，首次清理仍受原遍历预算约束。
+    pub fn disable_retries(&mut self) {
+        self.retries = 0;
+    }
+    #[must_use]
+    pub fn retries_performed(&self) -> usize {
+        usize::from(self.attempts)
+    }
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn release_on_retry(&mut self, file: Option<File>) {
+        self.release_on_retry = file;
+    }
     fn retry(&mut self) -> Result<(), Fault> {
         self.check()?;
         let delay = self
@@ -581,6 +597,9 @@ impl Budget {
             return Err(Fault::new(Kind::Budget));
         }
         self.retries -= 1;
+        self.attempts += 1;
+        #[cfg(all(windows, feature = "test-support"))]
+        drop(self.release_on_retry.take());
         self.wait -= delay;
         std::thread::sleep(delay);
         self.check()
@@ -747,7 +766,7 @@ impl Directory {
                     let remove = matches!(selection, Selection::RemoveTree);
                     drop(observed);
                     let child = self.child(name, false, remove)?;
-                    if child.id != expected {
+                    if child.pin.id != expected {
                         return Err(Fault::new(Kind::Identity));
                     }
                     child.walk(budget, select, depth + 1, report)?;
@@ -756,7 +775,7 @@ impl Directory {
                     }
                     budget.check()?;
                     Exclusive { dir: child }
-                        .remove_with_budget(budget)
+                        .remove_pinned(budget)
                         .map(|()| true)
                 }
                 Selection::RemoveFile if ty.is_file() => {

@@ -90,6 +90,7 @@ zeroize.workspace = true
 [dev-dependencies]
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 auriga-client.workspace = true
+auriga-workspace = { workspace = true, features = ["test-support"] }
 auriga-harness-protocol = {workspace=true,features=["test-support"]}
 auriga-node = {path=".",features=["test-support"]}
 auriga-harness-runtime = {workspace=true,features=["test-support"]}

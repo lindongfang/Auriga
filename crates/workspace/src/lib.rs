@@ -3,3 +3,6 @@
 pub mod files;
 pub mod worktree;
 pub use auriga_platform::process::ManagedProcessRegistry;
+
+mod git;
+pub use git::{GitCommandKind, GitHost, GitOperation};

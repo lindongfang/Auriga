@@ -98,7 +98,7 @@ async fn create_workspace_session(
 
 #[derive(Clone, Copy)]
 enum FakeGitMode<'a> {
-    HangAndDump(&'a Path),
+    DumpThenHang(&'a Path),
     Flood,
 }
 
@@ -111,7 +111,7 @@ fn compile_fake_git_binary(dir: &Path, name: &str, mode: FakeGitMode<'_>) -> Pat
     };
     let bin = dir.join(exe_name);
     let body = match mode {
-        FakeGitMode::HangAndDump(dump_path) => {
+        FakeGitMode::DumpThenHang(dump_path) => {
             let escaped = dump_path.to_string_lossy().escape_default().to_string();
             format!(
                 r#"
@@ -124,7 +124,10 @@ fn main() {{
         std::env::var("GIT_TERMINAL_PROMPT").unwrap_or_default(),
         std::env::var("LC_ALL").unwrap_or_default(),
     );
-    let _ = std::fs::write("{escaped}", info);
+    if !std::path::Path::new("{escaped}").exists() {{
+        std::fs::write("{escaped}", info).unwrap();
+        std::process::exit(1);
+    }}
     std::thread::sleep(Duration::from_secs(30));
 }}
 "#
@@ -141,14 +144,21 @@ fn main() {
         println!();
         return;
     }
-    let mut out = std::io::stdout();
+    assert!(args.iter().any(|a|a=="status"));
+    let mut out = std::io::stdout().lock();
     let line = b"?? flooded_file_entry.txt\0";
-    for _ in 0..250_000 {
-        if out.write_all(line).is_err() {
-            break;
-        }
-    }
-    let _ = out.flush();
+    const LIMIT:usize=4*1024*1024;
+    let mut bytes=line.repeat((LIMIT-4)/line.len());
+    bytes.extend_from_slice(b"?? ");
+    bytes.resize(LIMIT-1,b'z');
+    bytes.push(0);
+    out.write_all(&bytes).unwrap();
+    out.flush().unwrap();
+    let marker=std::env::current_exe().unwrap().with_extension("limit");
+    std::fs::write(marker,b"ready").unwrap();
+    out.write_all(b"x").unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(15));
 }
 "#
         .to_owned(),
@@ -664,6 +674,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
             path_prefix: None,
         })
         .expect("list_all");
+    assert_eq!(list_all.changes_available, Some(true));
     assert!(!list_all.truncated);
 
     let find = |p: &str| list_all.files.iter().find(|e| e.path == p).cloned();
@@ -825,6 +836,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         })
         .expect("plain_changed");
     assert!(plain_changed.files.is_empty());
+    assert_eq!(plain_changed.changes_available, Some(false));
     assert!(!plain_changed.truncated);
 
     // 5. 超预算大仓库（2,600 背景文件 + 变更文件）：优先 100% 保留变更文件并置 truncated: true，帧体积 < 256 KiB。
@@ -879,37 +891,44 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     let fake_git_hang = compile_fake_git_binary(
         &fake_git_dir,
         "fake_git_hang",
-        FakeGitMode::HangAndDump(&dump_file),
+        FakeGitMode::DumpThenHang(&dump_file),
     );
     let fake_git_flood =
         compile_fake_git_binary(&fake_git_dir, "fake_git_flood", FakeGitMode::Flood);
 
-    // (a) 验证环境变量注入与超时强杀。
+    // 首次单独核对环境。短截止可能在进程进入 main 前触发，不能依赖该次启动写入哨兵。
     let hang_adapter = HostWorkspaceFsAdapter::new(
         Arc::clone(&registry),
         Arc::new(auriga_node::test_support::blob::NoopBlobLeasePort),
     )
-    .with_git_executable_override(&fake_git_hang)
-    .with_git_timeout(Duration::from_millis(120));
-    let t0 = Instant::now();
-    let hang_res = hang_adapter
-        .list_files(&WorkspaceFilesListRequest {
-            session_id: "s-hang".to_owned(),
-            canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
-            changed_only: false,
-            path_prefix: None,
-        })
-        .expect("超时必须安全降级而非错误崩溃");
-    assert!(
-        t0.elapsed() < Duration::from_secs(4),
-        "超时回收必须在有界时间内返回：{:?}",
-        t0.elapsed()
-    );
-    assert!(hang_res.files.iter().any(|e| e.path == "src/lib.rs"));
+    .with_git_executable_override(&fake_git_hang);
+    let request = WorkspaceFilesListRequest {
+        session_id: "s-hang".to_owned(),
+        canonical_workspace_path: repo_canon.to_string_lossy().into_owned(),
+        changed_only: false,
+        path_prefix: None,
+    };
+    let probe = hang_adapter.list_files(&request).expect("非零退出应降级");
+    assert_eq!(probe.changes_available, Some(false));
     let dumped = fs::read_to_string(&dump_file).expect("read env dump");
     assert!(dumped.contains("GIT_OPTIONAL_LOCKS=0"));
     assert!(dumped.contains("GIT_TERMINAL_PROMPT=0"));
     assert!(dumped.contains("LC_ALL=C"));
+
+    // 第二次使用同一程序挂起，检查截止确实生效且没有提前返回。
+    let deadline = Duration::from_millis(120);
+    let hang_adapter = hang_adapter.with_git_timeout(deadline);
+    let t0 = Instant::now();
+    let hang_res = hang_adapter
+        .list_files(&request)
+        .expect("超时必须安全降级而非错误崩溃");
+    assert!(
+        (deadline..Duration::from_secs(4)).contains(&t0.elapsed()),
+        "超时回收必须在有界时间内返回：{:?}",
+        t0.elapsed()
+    );
+    assert_eq!(hang_res.changes_available, Some(false));
+    assert!(hang_res.files.iter().any(|e| e.path == "src/lib.rs"));
 
     // (b) 验证输出超 4 MiB 时立即强杀关闭管道并安全降级。
     let flood_adapter = HostWorkspaceFsAdapter::new(
@@ -928,6 +947,11 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
         })
         .expect("超大输出必须安全降级");
     assert!(t1.elapsed() < Duration::from_secs(4));
+    assert_eq!(
+        fs::read(fake_git_flood.with_extension("limit")).unwrap(),
+        b"ready"
+    );
+    assert_eq!(flood_res.changes_available, Some(false));
     assert!(flood_res.files.iter().any(|e| e.path == "src/lib.rs"));
 }
 
@@ -2135,4 +2159,400 @@ fn count_ws_blobs(blobs_dir: &Path) -> usize {
         }
     }
     total
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wgit_owner_rejects_git_and_descendants_and_shutdown_drains() {
+    use auriga_node::test_support::login_env::LoginEnvProvider;
+    use auriga_platform::env::LoginEnvSnapshot;
+    let temp = TempTestDir::new("wgit-owner");
+    let paths = build_isolated_paths(&temp);
+    let bin = temp.sub("bin with spaces");
+    fs::create_dir_all(&bin).unwrap();
+    let repo = temp.sub("repo");
+    init_local_git_repo(&repo);
+    fs::write(repo.join("ordinary"), "safe").unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "base"]);
+    let exe = bin.join(format!("git{}", std::env::consts::EXE_SUFFIX));
+    let src = bin.join("fixture.rs");
+    fs::write(&src,r#"
+ use std::{fs,io::{Read,Write},process::Command,time::Duration};
+ fn verify(){
+ let endpoint=fs::read_to_string("endpoint").unwrap();
+ #[cfg(windows)]
+ let mut stream=(0..100).find_map(|_|{let client=fs::OpenOptions::new().read(true).write(true).open(&endpoint);if client.is_err(){std::thread::sleep(Duration::from_millis(5))}client.ok()}).unwrap();
+ #[cfg(unix)]
+ let mut stream=std::os::unix::net::UnixStream::connect(endpoint).unwrap();
+ let _=stream.write_all(&fs::read("hello").unwrap());
+ assert!(!matches!(stream.read(&mut [0;4]),Ok(1..)));
+ }
+ fn main(){
+ let args:Vec<_>=std::env::args().skip(1).collect();
+ let cwd=std::env::current_dir().unwrap();
+ let exe=std::env::current_exe().unwrap();
+ std::env::set_current_dir(exe.parent().unwrap()).unwrap();
+ if args[0]=="holder" {
+    fs::write("holder",std::process::id().to_string()).unwrap();
+    assert_eq!(std::io::stdin().read(&mut [0]).unwrap(),0);
+    fs::write("leader-exited","yes").unwrap();
+    std::thread::sleep(Duration::from_secs(20));return
+ }
+ if args[0]=="child"{verify();return}
+ assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
+ assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
+ assert_eq!(std::io::stdin().read(&mut [0]).unwrap(),0);
+ if args[0]=="rev-parse"||args[0]=="-c"{
+ verify();
+ assert!(Command::new(&exe).arg("child").status().unwrap().success());
+ fs::write(if args[0]=="-c"{"files"}else{"tree"},"denied").unwrap();
+ }
+ if args[0]=="-c" && args.iter().any(|s|s=="status") && std::path::Path::new("frame-mode").exists(){
+    if fs::read_to_string("frame-mode").unwrap()=="error"{std::process::exit(2);}
+    for i in 0..20 {print!(" M 多字节\"{i}{}\0","文".repeat(40));}
+    return
+ }
+ if args[0]=="worktree" && args[1]=="add" {
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).create(true).open("adds").unwrap().write_all(b"x").unwrap();
+    while !std::path::Path::new("commit").exists() {std::thread::sleep(Duration::from_millis(5));}
+ }
+ if args[0]=="-c" && args.iter().any(|v|v=="rev-parse") && std::path::Path::new("pause").exists(){
+    let label=fs::read_to_string("pause").unwrap();
+    fs::write(&label,std::process::id().to_string()).unwrap();
+    while !std::path::Path::new("continue").exists() {std::thread::sleep(Duration::from_millis(5));}
+ }
+ if std::path::Path::new("block").exists(){
+ let _holder=Command::new(&exe).arg("holder").stdin(std::process::Stdio::piped()).spawn().unwrap();
+ while !std::path::Path::new("holder").exists(){std::thread::sleep(Duration::from_millis(5));}
+ fs::write("running",std::process::id().to_string()).unwrap();
+ while !std::path::Path::new("exit-leader").exists(){std::thread::sleep(Duration::from_millis(2));}
+ // exit 不执行析构，只有组长退出才关闭 holder 的 stdin 写端。
+ std::process::exit(0)
+ }
+ let git=fs::read_to_string("real").unwrap();
+ std::process::exit(Command::new(git).current_dir(cwd).args(args).status().unwrap().code().unwrap())
+ }
+ "#).unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let real =
+        auriga_workspace::worktree::resolve_git_executable(&std::collections::BTreeMap::new())
+            .unwrap();
+    fs::write(bin.join("real"), real.to_string_lossy().as_bytes()).unwrap();
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().unwrap()]);
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let env = LoginEnvSnapshot::from_filtered_map(
+        [("PATH".into(), bin.to_string_lossy().into_owned())].into(),
+    );
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(env)));
+    let host =
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws)).unwrap();
+    fs::write(bin.join("endpoint"), host.endpoint().as_display_path()).unwrap();
+    let hello = ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    };
+    fs::write(bin.join("hello"), encode_frame_bytes(&hello).unwrap()).unwrap();
+    let mut stream = LocalOwnerStream::connect(host.endpoint()).unwrap();
+    write_frame(&mut stream, &hello).unwrap();
+    assert!(matches!(
+        read_frame::<_, ServerFrame>(&mut stream).unwrap(),
+        ServerFrame::Welcome { .. }
+    ));
+    let send = |stream: &mut LocalOwnerStream, id: &str, command| {
+        write_frame(
+            stream,
+            &ClientFrame::Command {
+                request_id: id.into(),
+                command,
+            },
+        )
+        .unwrap();
+    };
+    let response =
+        |stream: &mut LocalOwnerStream| match read_frame::<_, ServerFrame>(stream).unwrap() {
+            ServerFrame::CommandResult {
+                outcome: CommandOutcome::Ok { response },
+                ..
+            } => response,
+            other => panic!("unexpected {other:?}"),
+        };
+    let connect = || {
+        let mut other = LocalOwnerStream::connect(host.endpoint()).unwrap();
+        write_frame(&mut other, &hello).unwrap();
+        assert!(matches!(
+            read_frame::<_, ServerFrame>(&mut other).unwrap(),
+            ServerFrame::Welcome { .. }
+        ));
+        other
+    };
+    let wait_marker = |name: &'static str| {
+        let path = bin.join(name);
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(text) = fs::read_to_string(&path)
+                        && !text.is_empty()
+                    {
+                        break text;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let mut writer = connect();
+    send(
+        &mut writer,
+        "create",
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: repo.to_string_lossy().into_owned(),
+            harness_id: "codex".into(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: Some(true),
+            base_branch: None,
+            new_branch: Some("wgit".into()),
+            session_options: std::collections::BTreeMap::new(),
+        }),
+    );
+    assert_eq!(wait_marker("adds").await, "x");
+    drop(writer);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    fs::write(bin.join("commit"), "ok").unwrap();
+    let created = tokio::time::timeout(Duration::from_secs(8), async {
+        for i in 0..100 {
+            send(
+                &mut stream,
+                &format!("poll-{i}"),
+                CommandPayload::SessionList(SessionListParams {
+                    include_archived: true,
+                }),
+            );
+            let CommandResponse::SessionList(mut result) = response(&mut stream) else {
+                panic!()
+            };
+            if let Some(summary) = result.sessions.pop() {
+                assert!(result.sessions.is_empty());
+                return summary;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        panic!("write did not complete")
+    })
+    .await
+    .unwrap();
+    assert_eq!(fs::read(bin.join("adds")).unwrap(), b"x");
+    let list = CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+        session_id: created.session_id.clone(),
+        changed_only: false,
+        path_prefix: None,
+    });
+    send(&mut stream, "list", list.clone());
+    let CommandResponse::WorkspaceFilesList(files) = response(&mut stream) else {
+        panic!()
+    };
+    assert_eq!(files.changes_available, Some(true));
+    assert!(files.files.iter().any(|f| f.path == "ordinary"));
+    assert!(bin.join("files").exists() && bin.join("tree").exists());
+    wgit_frame_matrix(&mut stream, &bin, &created.session_id);
+    let mut cancelled = connect();
+    fs::write(bin.join("pause"), "first").unwrap();
+    send(&mut cancelled, "cancelled", list.clone());
+    let first = wait_marker("first").await.parse::<u32>().unwrap();
+    fs::write(bin.join("pause"), "second").unwrap();
+    send(&mut stream, "survives", list.clone());
+    let second = wait_marker("second").await.parse::<u32>().unwrap();
+    assert!(host.process_registry().is_pid_managed(first));
+    drop(cancelled);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while host.process_registry().is_pid_managed(first) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!support::live_os_process_ids().unwrap().contains(&first));
+    assert!(host.process_registry().is_pid_managed(second));
+    fs::write(bin.join("continue"), "ok").unwrap();
+    assert!(
+        matches!(response(&mut stream),CommandResponse::WorkspaceFilesList(files) if files.changes_available==Some(true))
+    );
+    let queued = host.workspace_git_host().enter().unwrap();
+    fs::write(bin.join("block"), "").unwrap();
+    send(&mut stream, "pending", list);
+    let pid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(pid) = fs::read_to_string(bin.join("running"))
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(host.process_registry().is_pid_managed(pid));
+    let reader = tokio::task::spawn_blocking(move || {
+        while let Ok(frame) = read_frame::<_, ServerFrame>(&mut stream) {
+            if matches!(frame, ServerFrame::Goodbye { .. }) {
+                break;
+            }
+        }
+    });
+    let start = Instant::now();
+    let holder = wait_marker("holder").await.parse::<u32>().unwrap();
+    assert!(host.process_registry().is_pid_managed(holder));
+    fs::write(bin.join("exit-leader"), "go").unwrap();
+    assert_eq!(wait_marker("leader-exited").await, "yes");
+    assert!(host.process_registry().is_pid_managed(holder));
+    let shutdown = async {
+        tokio::join!(host.shutdown(), async {
+            while host.workspace_git_host().enter().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            fs::remove_file(bin.join("files")).unwrap();
+            let files = auriga_workspace::files::WorkspaceFiles::for_operation(queued)
+                .with_environment([("PATH".into(), bin.to_string_lossy().into_owned())].into());
+            assert!(
+                !files
+                    .list_files(&repo.to_string_lossy(), None, true, 1)
+                    .unwrap()
+                    .changes_available
+            );
+            assert!(!bin.join("files").exists());
+        });
+    };
+    tokio::time::timeout(Duration::from_secs(6), shutdown)
+        .await
+        .unwrap();
+    reader.await.unwrap();
+    assert!(!support::live_os_process_ids().unwrap().contains(&holder));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(!support::live_os_process_ids().unwrap().contains(&pid));
+    assert!(!host.process_registry().is_pid_managed(pid));
+    drop(host);
+    let mut cfg = HeadlessHostConfig::for_paths(paths).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    cfg.probe_harness = Some(Arc::new(ProbeHarnessPort::new()));
+    let host =
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws)).unwrap();
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    client
+        .send_command(CommandPayload::SessionArchive(
+            auriga_protocol::SessionArchiveParams {
+                session_id: created.session_id,
+                archived: true,
+                cleanup_worktree: true,
+            },
+        ))
+        .await
+        .unwrap();
+    host.shutdown().await;
+}
+
+fn wgit_frame_matrix(stream: &mut LocalOwnerStream, bin: &Path, sid: &str) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let marker = bin.join("frame-mode");
+    for (changed_only, available) in [(true, true), (false, true), (true, false), (false, false)] {
+        fs::write(&marker, if available { "ok" } else { "error" }).unwrap();
+        let mut id = format!("frame-{changed_only}-{available}");
+        for truncated in [false, true] {
+            if truncated && !available && changed_only {
+                break;
+            }
+            write_frame(
+                stream,
+                &ClientFrame::Command {
+                    request_id: id.clone(),
+                    command: CommandPayload::WorkspaceFilesList(WorkspaceFilesListParams {
+                        session_id: sid.into(),
+                        changed_only,
+                        path_prefix: None,
+                    }),
+                },
+            )
+            .unwrap();
+            let frame = read_frame::<_, ServerFrame>(stream).unwrap();
+            let bytes = encode_frame_bytes(&frame).unwrap();
+            assert!(bytes.len() < MAX_CONTROL_FRAME_BYTES);
+            let ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::WorkspaceFilesList(mut list),
+                    },
+            } = frame
+            else {
+                panic!("expected list frame")
+            };
+            assert!(request_id == id, "响应请求标识不匹配");
+            assert_eq!(list.changes_available, Some(available));
+            assert_eq!(list.truncated, truncated);
+            if available && !changed_only && truncated {
+                assert_eq!(
+                    list.files
+                        .iter()
+                        .filter(|f| f.change_kind.is_some())
+                        .count(),
+                    20
+                );
+            }
+            if available {
+                assert!(list.files.iter().any(|f| f.path.contains("多字节\"")));
+            } else if changed_only {
+                assert!(list.files.is_empty());
+            }
+            if std::env::var_os("AURIGA_TEST_WGIT_CLIENT").is_some() {
+                let mut child = Command::new("node")
+                    .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients"))
+                    .args([
+                        "tests/workspace-git-frame.mjs",
+                        &changed_only.to_string(),
+                        &available.to_string(),
+                        &truncated.to_string(),
+                    ])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&bytes).unwrap();
+                assert!(child.wait().unwrap().success());
+                eprintln!(
+                    "WGIT-005 client changedOnly={changed_only} available={available} truncated={truncated}"
+                );
+            }
+            if !truncated && (available || !changed_only) {
+                // 让未裁剪的完整帧恰好达到硬上限。旧字段集仍有少量余量。
+                id.push_str(&"a".repeat(MAX_CONTROL_FRAME_BYTES - bytes.len()));
+                list.changes_available = None;
+                let legacy = ServerFrame::CommandResult {
+                    request_id: id.clone(),
+                    outcome: CommandOutcome::Ok {
+                        response: CommandResponse::WorkspaceFilesList(list),
+                    },
+                };
+                let legacy_len = encode_frame_bytes(&legacy).unwrap().len();
+                assert!(
+                    (MAX_CONTROL_FRAME_BYTES - 27..MAX_CONTROL_FRAME_BYTES).contains(&legacy_len)
+                );
+            }
+        }
+    }
+    fs::remove_file(marker).unwrap();
 }

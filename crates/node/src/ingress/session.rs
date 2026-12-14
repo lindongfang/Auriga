@@ -688,9 +688,14 @@ async fn handle_command_frame(
     let in_flight_cloned = Arc::clone(in_flight);
     let done_tx = cmd_done_tx.clone();
     tokio::spawn(async move {
-        let outcome = app_cloned
-            .execute_idempotent_command(&grant_cloned, &request_id, command)
-            .await;
+        let query = matches!(
+            command,
+            CommandPayload::WorkspaceFilesList(_) | CommandPayload::WorkspaceReadFile(_)
+        );
+        let outcome = tokio::select! {
+          result=app_cloned.execute_idempotent_command(&grant_cloned,&request_id,command)=>result,
+          ()=done_tx.closed(),if query=>{in_flight_cloned.fetch_sub(1,Ordering::AcqRel);return}
+        };
         in_flight_cloned.fetch_sub(1, Ordering::AcqRel);
         let _ = done_tx.send((request_id, outcome)).await;
     });

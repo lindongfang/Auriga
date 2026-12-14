@@ -150,6 +150,10 @@
 - CI 维护各版本典型线上消息样本，每次修改协议都校验新代码仍能解析旧消息。
 - 面向外部移动端与中继客户端，仓库单一真源 `auriga-protocol` 同步导出并逐字门禁校验 Draft 2020-12 标准 JSON Schema：[auriga-protocol.v1.schema.json](../../schemas/protocol/v1/auriga-protocol.v1.schema.json) 与生成说明 [README](../../schemas/protocol/v1/README.md)（见 [ADR-0025](decisions.md)）。
 
+### 工作区文件列表可用性
+
+`workspace_files_list` 的 `changesAvailable` 为可选布尔值。成功获取完整 Git 状态时为 true，非仓库、状态读取失败或输出损坏时为 false，旧消息缺省时为未知。该字段显式传入 null 或其他非布尔值时拒绝解码，其他允许 null 的字段保持原约定。仅 true 且未截断的空变更集表示查询范围内无变化。行数统计单独失败时保留变更类型。不可用时仍可读取授权范围内的普通文件，仅变更列表为空。完整响应连同请求标识和外层信封严格小于 256 KiB，优先保留变更条目。协议编码器提供含帧头的线长测量，控制面按业务优先级增量裁剪后再次核验完整帧。
+
 ## Rust 客户端控制通道
 
 仅开启 `auriga-client` 的 `remote` 特性即可使用 [remote::access](../../crates/client/src/remote/access.rs)，无需本机平台密钥库。用 `parse_pairing_code` 读取地址和公钥指纹，调用 `ParsedPairingCode::submit` 提交客户端申请。每次 `poll_pairing` 只查询一次，调用方保管轮询令牌，沿用同一节点地址和指纹，决定何时再次查询。令牌不得交给前端或写入日志。

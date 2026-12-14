@@ -4,16 +4,19 @@ use super::{
     ElicitationRespondedResult, EmptyCommandAck, HarnessLaunchSpec, PromptError,
     SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams,
     SessionCreateError, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
-    SessionDeletedResult, SessionForkParams, SessionForkedResult, SessionHistoryPageParams,
-    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPromptAcceptedResult,
+    SessionDeletedResult, SessionListParams, SessionListResult, SessionPromptAcceptedResult,
     SessionPromptParams, SessionRenameParams, SessionRevertParams, SessionRevertedResult,
     SessionReviewParams, SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
     SessionSubagentsListParams, SessionSubagentsListResult, SessionWriteToken, StreamResumeCursor,
-    TurnPageDirectionWire, TurnPromptOptions, current_unix_ms, normalize_session_title,
-    spawn_blocking,
+    TurnPromptOptions, current_unix_ms, normalize_session_title, spawn_blocking,
 };
 #[cfg(any(test, feature = "test-support"))]
 use auriga_protocol::{ElicitationOpenUrlParams, ElicitationOpenUrlResult};
+#[cfg(any(test, feature = "test-support"))]
+use auriga_protocol::{
+    SessionForkParams, SessionForkedResult, SessionHistoryPageParams, SessionHistoryPageResult,
+    TurnPageDirectionWire,
+};
 
 impl ControlPlaneApp {
     /// 创建主会话并初始化唯一 `SessionActor`（需持 [`SessionWriteToken`]），返回细粒度脱敏错误。
@@ -187,6 +190,7 @@ impl ControlPlaneApp {
     /// # Errors
     ///
     /// 源会话忙碌、未绑定原生会话、不支持分支派生或落库失败时返回对应错误。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn session_fork(
         &self,
         _write: &SessionWriteToken,
@@ -324,6 +328,7 @@ impl ControlPlaneApp {
     /// # Errors
     ///
     /// 会话 ID、子作用域或分页方向非法时返回 [`ContractErrorCategory::InvalidRequest`]；底层库故障返回 [`ContractErrorCategory::InternalUnavailable`]。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn session_history_page(
         &self,
         _read: &ClientReadToken,
@@ -495,12 +500,14 @@ impl ControlPlaneApp {
                 if other_sessions_in_ws > 0 {
                     return Err(ContractErrorCategory::InvalidRequest);
                 }
-                let _cleaning_guard = self.session_hub.begin_cleaning_workspace(&ws_path)?;
+                let _cleaning_guard = self.session_hub.claim_cleanup(&ws_path, Some(&sid)).await?;
                 let _ = self
                     .session_hub
                     .shutdown_actors_for_workspace(&ws_path)
                     .await;
-                let _ = self.config.worktree_port.remove_worktree(&ws_path).await?;
+                if !self.config.worktree_port.remove_worktree(&ws_path).await? {
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
 
                 let store_cleaned = Arc::clone(&self.control_store);
                 let sid_cleaned = sid.clone();
@@ -612,10 +619,30 @@ impl ControlPlaneApp {
         }
 
         let _cleaning_guard = if should_cleanup_wt {
-            Some(self.session_hub.begin_cleaning_workspace(&workspace_path)?)
+            Some(
+                self.session_hub
+                    .claim_cleanup(&workspace_path, Some(&params.session_id))
+                    .await?,
+            )
         } else {
             None
         };
+
+        // 重启会继续执行已登记的硬删除。持有清理守卫排空工作区，清理成功后才能登记。
+        if should_cleanup_wt {
+            let _ = self
+                .session_hub
+                .shutdown_actors_for_workspace(&workspace_path)
+                .await;
+            if !self
+                .config
+                .worktree_port
+                .remove_worktree(&workspace_path)
+                .await?
+            {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+        }
 
         let sink = self.snapshot_sink.clone();
         let root = params.session_id.clone();
@@ -627,8 +654,7 @@ impl ControlPlaneApp {
             .await;
 
         let (native_delete_attempted, native_delete_succeeded) = if should_cleanup_wt {
-            // 当需移除受管 Worktree 时，先在目录尚存阶段尽力完成原生会话删除（避免 cwd 不存在），
-            // 再紧接着排空全部同路径 Actor 与受管进程句柄后执行目录移除。
+            // 工作树清理确认后才可尽力删除原生会话。
             let native_res = if let Some(native_id) = native_session_id {
                 let spec = HarnessLaunchSpec {
                     harness_id,
@@ -649,16 +675,6 @@ impl ControlPlaneApp {
             } else {
                 (false, false)
             };
-
-            let _ = self
-                .session_hub
-                .shutdown_actors_for_workspace(&workspace_path)
-                .await;
-            let _ = self
-                .config
-                .worktree_port
-                .remove_worktree(&workspace_path)
-                .await?;
 
             let sink = Arc::clone(&self.snapshot_sink);
             let sid_snap = params.session_id.clone();

@@ -7751,6 +7751,7 @@ mod worktree_control_plane_tests {
 
     #[derive(Default)]
     struct MockWtHarness {
+        fork_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
         order_log: Mutex<Vec<String>>,
         fail_fork_thread: AtomicBool,
         handle_drops: Arc<AtomicUsize>,
@@ -7830,6 +7831,13 @@ mod worktree_control_plane_tests {
             _spec: HarnessLaunchSpec,
             _source_native_session_id: String,
         ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
+            if let Some((entered, release)) = self.fork_gate.lock().unwrap().take() {
+                return Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Err(ContractErrorCategory::InternalUnavailable)
+                });
+            }
             if self.fail_fork_thread.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
             }
@@ -8203,7 +8211,101 @@ mod worktree_control_plane_tests {
             }
         ));
         assert_eq!(wt_port.removed_paths().len(), 1);
+        wt_port.fail_remove.store(true, Ordering::SeqCst);
+        let failed = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "fork-cleanup-blocked",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                    use_worktree: Some(true),
+                    base_branch: Some("main".into()),
+                    new_branch: Some("feat/blocked".into()),
+                }),
+            )
+            .await;
+        assert_eq!(wt_port.removed_paths().len(), 2);
+        assert!(
+            matches!(failed,CommandOutcome::Err{category:ContractErrorCategory::InternalUnavailable,message} if message.contains("补偿未完成"))
+        );
+        wt_port.fail_remove.store(false, Ordering::SeqCst);
         harness.fail_fork_thread.store(false, Ordering::SeqCst);
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *harness.fork_gate.lock().unwrap() = Some((entered.clone(), release.clone()));
+        let shared_path = "D:/repo-b04/__wt_1/__wt_4";
+        let (failed, ()) = tokio::join!(
+            app.execute_idempotent_command(
+                &owner_grant,
+                "fork-shared",
+                CommandPayload::SessionFork(SessionForkParams {
+                    session_id: created.session_id.clone(),
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: Some("feat/shared".into())
+                })
+            ),
+            async {
+                tokio::time::timeout(Duration::from_secs(3), entered.notified())
+                    .await
+                    .unwrap();
+                assert!(
+                    app.session_hub()
+                        .begin_cleaning_workspace(shared_path)
+                        .is_err()
+                );
+                app.session_hub()
+                    .find_or_register_external_session(shared_path, "codex", "other-owner", None)
+                    .await
+                    .unwrap();
+                release.notify_one();
+            }
+        );
+        assert!(matches!(failed,CommandOutcome::Err{message,..} if message.contains("补偿未完成")));
+        assert_eq!(wt_port.removed_paths().len(), 2);
+
+        let (release_write, wait_write) = std::sync::mpsc::channel();
+        *store.create_gate.lock().unwrap() = Some(wait_write);
+        let timeout = app
+            .execute_idempotent_command(
+                &owner_grant,
+                "late-write",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: "D:/repo-b04".into(),
+                    harness_id: "codex".into(),
+                    title: Some("late".into()),
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: Some(true),
+                    base_branch: None,
+                    new_branch: Some("feat/late".into()),
+                    session_options: std::collections::BTreeMap::new(),
+                }),
+            )
+            .await;
+        assert!(
+            matches!(timeout,CommandOutcome::Err{message,..} if message.contains("补偿未完成"))
+        );
+        assert!(
+            app.session_hub()
+                .begin_cleaning_workspace("D:/repo-b04/__wt_5")
+                .is_err()
+        );
+        release_write.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !store
+                .list_sessions(true)
+                .unwrap()
+                .iter()
+                .any(|s| s.title.as_deref() == Some("late"))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(wt_port.removed_paths().len(), 2);
 
         // 普通 fork（不开启新 worktree）共享源会话隔离工作区。
         let CommandOutcome::Ok {
@@ -8241,7 +8343,7 @@ mod worktree_control_plane_tests {
                 ..
             }
         ));
-        assert_eq!(wt_port.removed_paths().len(), 1);
+        assert_eq!(wt_port.removed_paths().len(), 2);
 
         // 先删除兄弟会话（cleanup_worktree: false），随后 verify cleanupWorktree: false 归档保留目录。
         assert!(matches!(
@@ -8269,7 +8371,7 @@ mod worktree_control_plane_tests {
             .await,
             CommandOutcome::Ok { .. }
         ));
-        assert_eq!(wt_port.removed_paths().len(), 1);
+        assert_eq!(wt_port.removed_paths().len(), 2);
 
         // archived: false + cleanup_worktree: true 非法组合拒收。
         assert!(matches!(
@@ -8290,7 +8392,12 @@ mod worktree_control_plane_tests {
         ));
 
         // 4. 在清理窗口中通过 gate 暂停 remove_worktree，验证外部只读列表与并发恢复被 WorkspaceCleaningGuard 阻断，
-        //    同时校验 delete_native_session -> remove_worktree 严格时序。
+        //    同时校验清理失败不能推进原生删除。
+        let before_native = harness
+            .events()
+            .iter()
+            .filter(|e| e.as_str() == "delete_native_session")
+            .count();
         let gate = Arc::new(Notify::new());
         *wt_port.remove_gate.lock().unwrap() = Some(Arc::clone(&gate));
         let app_clone = Arc::clone(&app);
@@ -8347,6 +8454,14 @@ mod worktree_control_plane_tests {
         ));
         assert!(store.get_session(&created.session_id).unwrap().is_some());
 
+        assert_eq!(
+            harness
+                .events()
+                .iter()
+                .filter(|e| e.as_str() == "delete_native_session")
+                .count(),
+            before_native
+        );
         // 解除故障重试硬删除成功，核实执行时序与 SessionSummary 彻底移除。
         *wt_port.remove_gate.lock().unwrap() = None;
         wt_port.fail_remove.store(false, Ordering::SeqCst);
@@ -8372,7 +8487,7 @@ mod worktree_control_plane_tests {
             .iter()
             .rposition(|e| e == "remove_worktree:D:/repo-b04/__wt_1")
             .expect("remove_worktree logged for __wt_1");
-        assert!(pos_native < pos_remove);
+        assert!(pos_remove < pos_native);
 
         // 核对 SessionList 正常映射非 Worktree 与 Worktree 归档摘要。
         let CommandOutcome::Ok {
@@ -10323,6 +10438,7 @@ mod b07_workspace_fs_tests {
                 .map_err(|_| ContractErrorCategory::InternalUnavailable)?
                 .push(req.clone());
             Ok(WorkspaceFilesListResult {
+                changes_available: None,
                 session_id: req.session_id.clone(),
                 files: vec![WorkspaceFileEntryWire {
                     path: "src/lib.rs".to_owned(),

@@ -555,6 +555,16 @@ export class FrameSessionTransport implements SessionTransportPort {
             return;
           }
           const { response } = frame.outcome;
+          if (
+            response.action === "workspace_files_list" &&
+            (!response.data || (Object.prototype.hasOwnProperty.call(response.data, "changesAvailable") &&
+              typeof response.data.changesAvailable !== "boolean"))
+          ) {
+            pending.reject(new ContractCommandError(
+              "protocol_incompatible", frame.requestId, pending.action, "文件变更清单可用性格式无效",
+            ));
+            return;
+          }
           if (response.action === "read_only_extension") {
             const subscriptions = normalizeExtensionKinds(response.data?.subscriptions);
             const grants = normalizeExtensionKinds(response.data?.grants);

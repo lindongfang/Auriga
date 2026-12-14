@@ -76,6 +76,8 @@ pub enum WorktreePortError {
     Timeout,
     /// 底层 `git` 执行失败或文件系统不可用。
     ExecutionFailed,
+    /// 已尝试创建，但无法确认最终状态。
+    CreationUnconfirmed,
 }
 
 impl WorktreePortError {
@@ -91,9 +93,10 @@ impl WorktreePortError {
             | Self::InvalidBranchName
             | Self::InvalidPath
             | Self::InvalidRequest => ContractErrorCategory::InvalidRequest,
-            Self::GitNotFound | Self::Timeout | Self::ExecutionFailed => {
-                ContractErrorCategory::InternalUnavailable
-            }
+            Self::GitNotFound
+            | Self::Timeout
+            | Self::CreationUnconfirmed
+            | Self::ExecutionFailed => ContractErrorCategory::InternalUnavailable,
         }
     }
 
@@ -123,6 +126,7 @@ impl WorktreePortError {
             Self::InvalidRequest => "Git Worktree 创建失败：参数无效或当前仓库状态不满足创建条件",
             Self::GitNotFound => "Git Worktree 创建失败：宿主机未找到可用的 git 可执行文件",
             Self::Timeout => "Git Worktree 创建失败：git 命令执行超时",
+            Self::CreationUnconfirmed => "工作树创建结果未确认，未自动清理目标目录",
             Self::ExecutionFailed => "Git Worktree 创建失败：底层 git 执行或文件系统不可用",
         }
     }

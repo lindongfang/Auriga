@@ -156,6 +156,7 @@ impl WorkspacePathError {
 /// `session_create` 失败时的细粒度领域语义错误（全链路脱敏，不含原始路径或凭据）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionCreateError {
+    IncompleteCleanup,
     /// 目标 Harness 驱动标识为空白。
     EmptyHarnessId,
     /// 请求使用 Git Worktree 但当前宿主未启用该能力。
@@ -212,6 +213,7 @@ impl SessionCreateError {
             Self::WorkspacePath(err) => err.category(),
             Self::HarnessUnavailable(err) => err.category(),
             Self::InitialConfig(err) => err.category(),
+            Self::IncompleteCleanup => ContractErrorCategory::InternalUnavailable,
             Self::Worktree(err) => err.category(),
             Self::StoreUnavailable | Self::StoreTimeout | Self::InternalStateUnavailable => {
                 ContractErrorCategory::InternalUnavailable
@@ -235,6 +237,7 @@ impl SessionCreateError {
             Self::WorkspaceCleaning => "目标工作区正在执行清理回收，请稍后重试",
             Self::HarnessUnavailable(err) => err.public_message(),
             Self::InitialConfig(err) => err.public_message(),
+            Self::IncompleteCleanup => "会话创建失败，工作树补偿未完成",
             Self::Worktree(err) => err.public_message(),
             Self::StoreConflict => "会话或工作区记录冲突，请重试",
             Self::StoreInvalidInput => "会话或工作区存储参数无效",
@@ -2591,12 +2594,20 @@ impl SessionHub {
             (canonical_ws, probed_branch, false, None, None)
         };
 
+        let binding = self.begin_binding(&bound_ws_path).map_err(|_| {
+            if is_worktree {
+                SessionCreateError::IncompleteCleanup
+            } else {
+                SessionCreateError::WorkspaceCleaning
+            }
+        })?;
         let reservation = match self.reserve_creation(&session_id, &bound_ws_path) {
             Ok(ticket) => ticket,
             Err(err) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
+                drop(binding);
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| SessionCreateError::IncompleteCleanup)?;
                 return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
@@ -2626,15 +2637,16 @@ impl SessionHub {
 
         let store = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(move || {
+            let _binding = binding;
             store.register_workspace(ws_record)?;
             store.create_session(sess_record)
         });
         let stored = match tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge).await {
             Ok(Ok(Ok(rec))) => rec,
             Ok(Ok(Err(err))) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| SessionCreateError::IncompleteCleanup)?;
                 return Err(match err {
                     ControlStoreError::AlreadyExists(_) => SessionCreateError::StoreConflict,
                     ControlStoreError::NotFound(_) | ControlStoreError::InvalidInput(_) => {
@@ -2644,14 +2656,14 @@ impl SessionHub {
                 });
             }
             Ok(Err(_)) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(SessionCreateError::IncompleteCleanup);
                 }
                 return Err(SessionCreateError::StoreUnavailable);
             }
             Err(_) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(SessionCreateError::IncompleteCleanup);
                 }
                 return Err(SessionCreateError::StoreTimeout);
             }
@@ -2692,9 +2704,9 @@ impl SessionHub {
             Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| SessionCreateError::IncompleteCleanup)?;
                 return Err(SessionCreateError::ActorInitFailed(err));
             }
         };
@@ -2721,9 +2733,7 @@ impl SessionHub {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         let canonical_ws = self.canonicalize_workspace(workspace_path)?;
-        if self.is_cleaning_workspace(&canonical_ws)? {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
+        let binding = self.begin_binding(&canonical_ws)?;
         let workspace_id = format!("ws_{:016x}", fnv1a_64(canonical_ws.as_bytes()));
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
         let candidate_session_id = format!("sess_{}_{seq}", self.allocator.host_boot_id);
@@ -2735,6 +2745,7 @@ impl SessionHub {
         let store = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(
             move || -> Result<(SessionRecord, bool), crate::ports::control_store::ControlStoreError> {
+                let _binding=binding;
                 if let Some(existing) =
                     store.find_session_by_native_id(&workspace_id, &harness_owned, &native_owned)?
                 {
@@ -2989,6 +3000,44 @@ impl SessionHub {
             .await
     }
 
+    pub(crate) async fn claim_cleanup(
+        &self,
+        path: &str,
+        owner: Option<&str>,
+    ) -> Result<supervision::WorkspaceCleaningGuard, ContractErrorCategory> {
+        let guard = self.begin_cleaning_workspace(path)?;
+        let store = Arc::clone(&self.control_store);
+        let id = Self::workspace_id_for_canonical(path);
+        let sessions = tokio::task::spawn_blocking(move || store.list_sessions(true))
+            .await
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .map_err(|err| ContractErrorCategory::from(&err))?;
+        let mut found = owner.is_none();
+        for session in sessions.into_iter().filter(|s| s.workspace_id == id) {
+            if Some(session.session_id.as_str()) != owner
+                || !session.is_worktree
+                || session.worktree_cleaned
+            {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            found = true;
+        }
+        if !found {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Ok(guard)
+    }
+
+    async fn compensate_creation(&self, created: Option<&str>) -> Result<(), ()> {
+        let Some(path) = created else { return Ok(()) };
+        let _guard = self.claim_cleanup(path, None).await.map_err(|_| ())?;
+        self.shutdown_actors_for_workspace(path).await;
+        if matches!(self.worktree_port.remove_worktree(path).await, Ok(true)) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
     /// 从既有原生会话派生独立分支新会话，并支持按需挂载独立受管 Git Worktree。
     ///
     /// # Errors
@@ -2996,6 +3045,7 @@ impl SessionHub {
     /// 参数非法、源会话忙碌、未绑定原生会话、Worktree 未启用、分支冲突或派生/落库失败时返回对应错误
     /// （创建 Worktree 后若后续步骤失败会自动补偿移除新建工作树）。
     #[allow(clippy::too_many_lines)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn fork_session_with_worktree(
         &self,
         source_session_id: &str,
@@ -3003,27 +3053,39 @@ impl SessionHub {
         base_branch: Option<String>,
         new_branch: Option<String>,
     ) -> Result<SessionForkedResult, ContractErrorCategory> {
+        self.fork_detailed(source_session_id, use_worktree, base_branch, new_branch)
+            .await
+            .map_err(ForkFailure::category)
+    }
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn fork_detailed(
+        &self,
+        source_session_id: &str,
+        use_worktree: Option<bool>,
+        base_branch: Option<String>,
+        new_branch: Option<String>,
+    ) -> Result<SessionForkedResult, ForkFailure> {
         if source_session_id.trim().is_empty() || self.is_deleting_session(source_session_id)? {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
         let wants_worktree = use_worktree == Some(true);
         if (wants_worktree || base_branch.is_some() || new_branch.is_some())
             && !self.worktree_port.is_enabled()
         {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
+            return Err(ContractErrorCategory::CapabilityUnsupported.into());
         }
         if let Some(ref base) = base_branch
             && base.trim().is_empty()
         {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
         if let Some(ref nb) = new_branch
             && nb.trim().is_empty()
         {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
         if !wants_worktree && (base_branch.is_some() || new_branch.is_some()) {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
 
         let handle = self.get_or_recover_actor(source_session_id).await?;
@@ -3054,10 +3116,10 @@ impl SessionHub {
         .map_err(|err| ContractErrorCategory::from(&err))?;
 
         let Some((src_record, workspace_path)) = loaded else {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         };
         if self.is_cleaning_workspace(&workspace_path)? {
-            return Err(ContractErrorCategory::InvalidRequest);
+            return Err(ContractErrorCategory::InvalidRequest.into());
         }
 
         let seq = self.next_session_seq.fetch_add(1, Ordering::Relaxed);
@@ -3082,12 +3144,13 @@ impl SessionHub {
             };
             let prepared = self
                 .worktree_port
-                .prepare_worktree(WorktreeCreateRequest {
+                .prepare_worktree_detailed(WorktreeCreateRequest {
                     source_workspace_path: workspace_path,
                     base_branch,
                     new_branch: target_branch,
                 })
-                .await?;
+                .await
+                .map_err(ForkFailure::Worktree)?;
             let wt_path = prepared.canonical_worktree_path.clone();
             let ws_id = Self::workspace_id_for_canonical(&wt_path);
             (
@@ -3109,13 +3172,21 @@ impl SessionHub {
             )
         };
 
+        let binding = self.begin_binding(&target_ws_path).map_err(|err| {
+            if is_worktree {
+                ForkFailure::IncompleteCleanup
+            } else {
+                err.into()
+            }
+        })?;
         let reservation = match self.reserve_creation(&forked_session_id, &target_ws_path) {
             Ok(ticket) => ticket,
             Err(err) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(err);
+                drop(binding);
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| ForkFailure::IncompleteCleanup)?;
+                return Err(err.into());
             }
         };
         let new_native_id = match self
@@ -3133,9 +3204,10 @@ impl SessionHub {
         {
             Ok(native_id) => native_id,
             Err(err) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
+                drop(binding);
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| ForkFailure::IncompleteCleanup)?;
                 if err == ContractErrorCategory::CapabilityUnsupported {
                     let (reply, done) = oneshot::channel();
                     if handle
@@ -3147,7 +3219,7 @@ impl SessionHub {
                         let _ = done.await;
                     }
                 }
-                return Err(err);
+                return Err(err.into());
             }
         };
 
@@ -3180,6 +3252,7 @@ impl SessionHub {
         };
         let store_create = Arc::clone(&self.control_store);
         let bridge = tokio::task::spawn_blocking(move || {
+            let _binding = binding;
             if let Some(ws_rec) = ws_record_opt {
                 store_create.register_workspace(ws_rec)?;
             }
@@ -3188,16 +3261,16 @@ impl SessionHub {
         let stored = match tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge).await {
             Ok(Ok(Ok(rec))) => rec,
             Ok(Ok(Err(err))) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(ContractErrorCategory::from(&err));
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| ForkFailure::IncompleteCleanup)?;
+                return Err(ContractErrorCategory::from(&err).into());
             }
             Ok(Err(_)) | Err(_) => {
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
+                if created_wt_cleanup_path.is_some() {
+                    return Err(ForkFailure::IncompleteCleanup);
                 }
-                return Err(ContractErrorCategory::InternalUnavailable);
+                return Err(ContractErrorCategory::InternalUnavailable.into());
             }
         };
 
@@ -3208,10 +3281,10 @@ impl SessionHub {
             Ok(generation) => generation,
             Err(err) => {
                 self.rollback_new_session(&forked_session_id).await;
-                if let Some(ref wt_path) = created_wt_cleanup_path {
-                    let _ = self.worktree_port.remove_worktree(wt_path).await;
-                }
-                return Err(err);
+                self.compensate_creation(created_wt_cleanup_path.as_deref())
+                    .await
+                    .map_err(|()| ForkFailure::IncompleteCleanup)?;
+                return Err(err.into());
             }
         };
         self.watch_tx.sessions_changed();
@@ -3855,5 +3928,25 @@ impl SessionHub {
     }
     pub(crate) fn extensions(&self) -> Option<Arc<crate::domain::extensions::Broadcast>> {
         self.extensions.get().cloned()
+    }
+}
+
+pub(crate) enum ForkFailure {
+    Worktree(WorktreePortError),
+    Command(ContractErrorCategory),
+    IncompleteCleanup,
+}
+impl From<ContractErrorCategory> for ForkFailure {
+    fn from(value: ContractErrorCategory) -> Self {
+        Self::Command(value)
+    }
+}
+impl ForkFailure {
+    pub(crate) fn category(self) -> ContractErrorCategory {
+        match self {
+            Self::Worktree(error) => error.category(),
+            Self::Command(c) => c,
+            Self::IncompleteCleanup => ContractErrorCategory::InternalUnavailable,
+        }
     }
 }

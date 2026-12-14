@@ -587,6 +587,7 @@ impl TwoTierIdempotencyService {
     }
 
     /// 按 `(client_id, request_id)` 与命令规范化指纹执行两级有界幂等与并发在途防重合并。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn execute<F, Fut>(
         &self,
         client_id: &str,

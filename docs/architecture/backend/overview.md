@@ -26,7 +26,7 @@ flowchart BT
   Desktop --> Contract
   Desktop -.->|"仅 in-process"| Host
 
-  Workspace["crates/workspace (auriga-workspace)<br/>工作树与受限文件访问"]
+  Workspace["crates/workspace (auriga-workspace)<br/>目录与受限文件访问、Git 查询与受管工作树"]
   Workspace --> Platform
   Client["auriga-client<br/>本机与远程传输、独立 Rust 协议调用"]
   Client --> Contract
@@ -150,9 +150,21 @@ flowchart BT
 
 ### 2.8 `auriga-workspace`（[crates/workspace](../../../crates/workspace/Cargo.toml)）
 
-[工作树操作](../../../crates/workspace/src/worktree.rs)负责仓库探测、分支校验、受管创建、重试及边界内清理。[文件操作](../../../crates/workspace/src/files.rs)在调用方给定的根内执行相对路径检查、文件遍历、Git 变更统计与有界读取，另提供目录浏览和单级创建。两者仅依赖平台包，进程组、系统错误分类与物理路径规范化集中于平台层。
+**核心职责**　在所属节点执行调用方已授权的目录、文件和 Git 操作。根据操作类型校验路径和目标，限制遍历、读取及外部命令的资源消耗，向调用方返回操作结果与失败原因。
 
-控制面按连接授权和会话绑定决定访问范围、创建补偿与清理时机。宿主传入登录环境中的 Git 搜索路径和受管进程登记表，将结果转换为客户端类型并执行序列化预算和只读附件登记。文件库不接收会话令牌或数据库连接。
+- **宿主目录**　为选择工作区提供直接子目录浏览、仓库识别和在已有父目录下创建单级目录的能力。目录操作单独授权，读取某个会话的文件不授予浏览宿主其他目录的权限。
+- **工作区文件**　以调用方给定的工作区根目录为边界，[校验相对路径与物理归属](../../../crates/workspace/src/files.rs)，遍历文件、识别文本与二进制内容并有界读取。文件大小、扫描范围及截断状态由文件操作层处理。
+- **Git 查询**　探测仓库根目录、当前分支和本地分支，查询工作区内的文件变更、增删行数及 `HEAD` 版本内容。Git 命令参数、输出解析和操作级超时与输出上限由本模块负责。
+- **受管工作树**　[校验分支名称与冲突](../../../crates/workspace/src/worktree.rs)，计算隔离目录布局和展示路径，按指令创建、列举或移除工作树。执行清理时复核受管路径边界，对临时文件占用进行有界短重试，清理相关 Git 元数据与残留目录。
+
+**职责边界**　工作区内仅依赖 `auriga-platform`。不接收会话令牌或数据库连接，不管理 AI 驱动及原生会话，不主动同步其他节点的工作区数据。
+
+- `control-plane` 根据连接授权和会话绑定确定访问范围，决定是否创建、保留、补偿清理或删除工作树。清理前由控制面核对共享引用、阻止并发接管并等待相关执行资源释放，见[会话执行规格](../../../openspec/specs/session-execution/spec.md#L185)。
+- `control-store` 保存工作区登记、会话绑定和工作树元数据。`transcript-store` 保存执行历史中已报告的文件差异。查询当前工作区不改写历史。
+- `node` 装配 Git 搜索路径和执行环境，通过[文件适配器](../../../crates/node/src/workspace_fs.rs)与[工作树适配器](../../../crates/node/src/worktree_adapter.rs)转换端口数据和错误，负责客户端响应大小限制与临时只读文件登记。
+- `platform` 提供物理路径规范化、文件句柄、系统错误分类、进程启动和进程组回收等通用能力。Git 仓库语义与受管目录布局留在 `workspace`。
+
+文件查询与工作树操作共用[执行入口](../../../crates/workspace/src/git.rs)和宿主进程登记表。清理前核对物理目录、仓库哈希、双向指针与完整登记。仅在同次操作确认原对象已解绑且指针消失时清残。只读检查使用 `prune --dry-run`，不修改旁树登记。缺证、目录已消失或补偿失败均向控制面报告未完成，只有已完成绑定可以幂等跳过。
 
 ### 2.9 `auriga-control-store`（[crates/control-store](../../../crates/control-store/Cargo.toml)）
 
@@ -421,7 +433,7 @@ sequenceDiagram
 | `harness-api` | 独立驱动的基础契约、标准可选能力和受控自定义能力声明 | 无 |
 | `harness-protocol` | 原生协议连接、分帧、请求关联与无损解析，可独立用作协议客户端 | `platform` |
 | `harness-runtime` | [驱动注册与选路、有效能力计算、实例与资源管理、统一调用及事件转换](#驱动运行库的职责边界) | `harness-api`、`harness-protocol`、`platform` |
-| `workspace` | 受限文件访问、仓库探测、工作树创建和清理 | `platform` |
+| `workspace` | 宿主目录操作、受限文件访问、Git 查询与受管工作树管理 | `platform` |
 | `control-store` | 独占管理所属节点的 `control.db`，提供[类型化读写与库内事务](#控制库存储边界)、迁移和一致性备份 | `protocol`、`platform` |
 | `transcript-store` | 独占管理所属节点的 `transcript.db` 和 `blobs/`，负责展示历史、执行记录、完整性、附件引用及空间回收 | `protocol`、`platform` |
 | `client` | 连接已有节点的 Rust SDK，提供本机与远程传输、认证和授权范围内的协议操作 | `protocol`、`platform` |
@@ -439,7 +451,7 @@ sequenceDiagram
 
 - **嵌入节点**。节点 SDK 位于 `crates/node`，与 CLI 共用 `auriga-node` 包。库管理节点实例、目录锁、组件装配、启动失败回收和有序停机。二进制负责参数、进程信号、全局日志初始化和退出码。无头构建保持零图形依赖。嵌入调用仍遵守统一准入和同一数据目录单实例约束。
 - **装配与裁决**。`node` 适配器只绑定端口、转换类型和错误、传递资源。业务重试、授权、会话状态迁移与清理许可归 节点控制面。沿用 `ingress → app → domain → ports`，工作区与扩展规则在包内组织。只有 `domain::trust` 能签发授权。审批规则即使分文件，也只能由同一棵会话树的唯一 `SessionActor` 串行裁决。替换等价适配器后，授权结果、审批结果和业务顺序应保持一致。
-- **工作空间**。`platform` 提供物理路径规范化、文件句柄、锁和安全进程启动。`workspace` 负责仓库探测、工作树创建与移除。工作空间库还负责目录范围检查、枚举和读取。控制面决定谁可访问、会话绑定和清理时机。平台能力按需引入。
+- **工作空间**。控制面裁决访问范围与工作树生命周期，宿主适配端口，[工作空间模块](#28-auriga-workspacecratesworkspace)执行本节点操作并复核物理边界。新增操作沿用这一分工。
 - **连接节点**。`client` 分为底层传输与上层协议。独立 Rust 应用可使用完整 SDK，中继仅获准订阅受限摘要。桌面沿用[现行通信分工](../frontend/overview.md)，可只消费传输接口。每条新连接都要独立握手一次，核验节点身份并获取本连接授权。仅同一条已握手通道可在层间传递该结果，撤权即失效。重连按[客户端协议](../protocol.md)重新订阅 Watch 获取完整快照，时间线仅用同一节点、同一流的有效已应用游标续接。网络重连、请求匹配、订阅恢复和去重各由一处负责。进程内节点装配限显式可选构建，普通客户端不得引入 `node`。
 
 #### 驱动接入与状态归属
