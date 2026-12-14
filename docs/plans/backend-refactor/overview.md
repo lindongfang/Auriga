@@ -46,6 +46,8 @@
 - **数据与事务**　在隔离测试目录分别验证旧库可读、独立迁移、写线程排空和事务回滚。核对控制库独占打开、备份恢复不包含展示库与大载荷。对照适配前后的记录、错误类别和重试语义。
 - **部分失败**　模拟控制操作已生效、展示写入失败，验证展示缺口可见、原命令未重复执行。验证展示队列拥塞不阻塞会话定序。发现记录失真时回退适配改动，保留原存储包和数据格式。
 
+[platform 平台能力调整方案](platform.md)列出启动监督、受控文件操作、错误与脱敏的迁移边界及三平台验收场景。
+
 ## 迁移起点
 
 以 `main` 的 `3da8cf62`（PR #570）为规划基线，[工作区](../../../Cargo.toml) 为七包。阶段 1 已完成[公共协议包更名](../../../openspec/changes/archive/2026-12-13-rename-contract-to-protocol/plan.md)和[历史库、下行协议库更名](../../../openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/plan.md)。阶段 2 已完成[工作树和受限文件访问提取](../../../openspec/changes/archive/2026-12-13-extract-workspace-operations/plan.md)。阶段 3 已完成[控制存储提取](../../../openspec/changes/archive/2026-12-13-extract-control-store/plan.md)。阶段 4 已完成[驱动开发接口](../../../openspec/changes/archive/2026-12-13-extract-harness-api/plan.md)、[配置异常保护](../../../openspec/changes/archive/2026-12-13-protect-harness-config-startup/plan.md)和[驱动运行库](../../../openspec/changes/archive/2026-12-13-extract-harness-runtime/plan.md)。阶段 5 已完成[控制面内部拆分](../../../openspec/changes/archive/2026-12-13-split-control-plane-use-cases/plan.md)。阶段 6 已提前完成[客户端传输和协议调用](../../../openspec/changes/archive/2026-12-13-extract-client-transport/plan.md)。阶段 7 已完成[节点 SDK 与桌面拆分](../../../openspec/changes/archive/2026-12-13-separate-node-and-desktop/plan.md)。阶段 8 已完成[可信只读扩展广播与独立确认](../../../openspec/changes/archive/2026-12-13-add-read-only-extensions/plan.md)。桌面仅列原生包提取及兼容性验收，保留现有入口与通信分工，UI 扩展另行规划。

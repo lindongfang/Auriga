@@ -161,7 +161,7 @@ impl std::error::Error for NodeError {}
 /// ```
 pub struct Node {
     host: std::sync::Arc<HeadlessHost>,
-    stop: tokio::sync::oneshot::Sender<()>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
     owner: tokio::task::JoinHandle<()>,
 }
 impl Node {
@@ -180,7 +180,11 @@ impl Node {
                 })
                 .await;
         });
-        Ok(Self { host, stop, owner })
+        Ok(Self {
+            host,
+            stop: Some(stop),
+            owner,
+        })
     }
     #[must_use]
     pub fn node_id(&self) -> &str {
@@ -201,11 +205,27 @@ impl Node {
     ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
         self.host.open_in_process_channel()
     }
+    /// 在同一实例上可以反复等待。等待者退出不取消已交给宿主的停机。
+    /// # Errors
+    /// 期限内未确认完成时返回本实例的资源计数，目录锁仍归宿主管理。
+    pub async fn shutdown_with_timeout(
+        &mut self,
+        limit: std::time::Duration,
+    ) -> Result<(), Box<auriga_platform::process::spawner::Snapshot>> {
+        self.request_stop();
+        self.host.shutdown_with_timeout(limit).await
+    }
+    fn request_stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+
     /// 停止接入，排空会话和驱动后释放目录锁。
     /// 收到 `auri stop` 也会启动同一清理流程。取消等待不会取消清理，
     /// 调用方应保持 Tokio 运行时存活直到清理完成。
-    pub async fn shutdown(self) {
-        let _ = self.stop.send(());
+    pub async fn shutdown(mut self) {
+        self.request_stop();
         if let Err(err) = self.owner.await
             && err.is_panic()
         {

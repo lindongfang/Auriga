@@ -63,6 +63,10 @@ WP2 核对旧入口 ConversationCanvas.tsx 定位逻辑是否受复用键影响�
 
 - #577 1e0a75bb 对照后无净变更。六份文档在 0603e4e4 已含相同内容，保留 Node 路径、职责补充及 ADR-0042、0043，避免重复插入展示库章节。
 
+- #581 e20b27c2 平台和驱动按现有分层适配。Node 沿用平台脱敏封装。独立远程 Client 不引入平台依赖，配对封装同样改为私有字段。保留本分支远程池和附着退避。
+
+WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检查、驱动治理和进程恢复。进程恢复最初选中旧模拟驱动，先以 cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run 重建，再跑 6 项通过。外部实机与其他平台另验。
+
 ## Handoff
 
 保持 2.1 未勾选，干净本地提交交独立测试与审查，提供逐提交源与例外清单，不推送。

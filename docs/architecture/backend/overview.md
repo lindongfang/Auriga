@@ -86,7 +86,7 @@ flowchart BT
 | 审批与提问 | 解析原生选项并保留原文，关联请求、取消和答复提交结果。无有效路由、重复请求或格式错误按协议安全结束，绝不代用户同意。 | 运行库转换为 `harness-api` 交互事件，关联选项与原始决策。控制面复核答复者权限、请求有效性和选择范围，作出业务裁决。 |
 | 错误与授权链接 | 校验协议输入，隔离敏感原文，输出结构化错误与稳定原因码。 | 运行库适配脱敏诊断，面向用户的文案和展示截断规则由上层维护。 |
 
-**当前实现与迁移目标**　[启动监督池](../../../crates/harness-protocol/src/transport/spawner.rs)仍在协议包内。目标由平台提供可关闭的池类型，运行库实例持有并向协议层注入启动能力。预算与回收见[常驻进程启动监督](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)。[Codex 分流器](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs)和[运行库适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs)目前分别登记子线程。迁移时应验证跨树冲突不会产生委派事件，合法委派后的首个审批仍能正确送达。运行库中剩余的原生字段解析与帧长度计算、协议层中剩余的展示逻辑也需按上表归位。
+**当前实现与迁移目标**　[启动监督池](../../../crates/platform/src/process/spawner.rs)已迁入平台，协议层通过[适配器](../../../crates/harness-protocol/src/transport/process_adapter.rs)接入。预算与回收见[常驻进程启动监督](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)。[Codex 分流器](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs)和[运行库适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs)目前分别登记子线程。迁移时应验证跨树冲突不会产生委派事件，合法委派后的首个审批仍能正确送达。运行库中剩余的原生字段解析与帧长度计算、协议层中剩余的展示逻辑也需按上表归位。
 
 外部授权链接被拒绝时，[ACP 协议层](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)只提供结构化错误和稳定原因码。[运行时审批适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/approvals.rs)根据错误枚举生成脱敏中文提示，按主子会话归属投递诊断事件。提示转换不接收原始链接。
 
@@ -144,7 +144,7 @@ flowchart BT
 
 #### 运行时附件
 
-- **Codex 大图暂存与回收**：`localImage` 只读副本保存在受 `host.lock` 独占保护的 `<data_dir>/runtime/staged-attachments/codex/`。会话关闭时取消待执行的回合清理，等待已经开始的文件操作，再处理本会话目录。宿主持锁启动时同时清扫新版受控目录和旧版 `runtime/codex-attachments/` 的孤儿，保留符号链接目标、其他实例及 `blobs/` 正本。回合宽限和异常回收见 [下行驱动规格](../../../openspec/specs/acp-driver/spec.md)。
+- **Codex 大图暂存与回收**：`localImage` 每次由正本独立复制，驱动可以改写本次副本，其他回合和正本不受影响。副本保存在受 `host.lock` 独占保护的 `<data_dir>/runtime/staged-attachments/codex/`。会话关闭时取消待执行的回合清理，等待已经开始的文件操作，再处理本会话目录。宿主持锁启动时同时清扫新版受控目录和旧版 `runtime/codex-attachments/` 的孤儿，保留符号链接目标、其他实例及 `blobs/` 正本。回合宽限和异常回收见 [下行驱动规格](../../../openspec/specs/acp-driver/spec.md)。
 
 ### 2.8 `auriga-workspace`（[crates/workspace](../../../crates/workspace/Cargo.toml)）
 

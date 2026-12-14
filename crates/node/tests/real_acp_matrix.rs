@@ -13,6 +13,9 @@ use auriga_node::test_support::harness::{
     ExternalPreviewEntry, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
     HarnessStreamEvent, OpenedHarnessSession, SessionOptionPatch,
 };
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;
+use auriga_node::test_support::harness_adapter::drivers::codex::decode_codex_native_id;
 use auriga_node::test_support::harness_adapter::{HarnessRegistryConfig, HostHarnessAdapter};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
@@ -22,6 +25,7 @@ use auriga_protocol::{
 };
 use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig};
 use base64::Engine as _;
+use harness_audit::Audit;
 use support::{TempTestDir, live_os_process_ids};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(45);
@@ -250,6 +254,14 @@ impl Reply {
 }
 
 async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
+    observe_turn(session, kind, None).await
+}
+
+async fn observe_turn(
+    session: &mut OpenedHarnessSession,
+    kind: Turn,
+    sibling: Option<(&tokio::sync::Notify, &Audit)>,
+) -> Check {
     let (text, blobs) = match kind {
         Turn::First => ("Without using tools, reply with only OK.", vec![]),
         Turn::Continue => ("Without using tools, reply with only READY.", vec![]),
@@ -281,6 +293,16 @@ async fn turn(session: &mut OpenedHarnessSession, kind: Turn) -> Check {
                 } => {
                     reply.update(item_key, merge_mode, text_delta.as_deref())?;
                     if kind == Turn::Cancel && !cancel_sent && !reply.last_text().is_empty() {
+                        if let Some((signal, audit)) = sibling {
+                            signal.notify_one();
+                            tokio::time::timeout(Duration::from_secs(10), async {
+                                while audit.shared_step() != Some(2) {
+                                    tokio::time::sleep(Duration::from_millis(5)).await;
+                                }
+                            })
+                            .await
+                            .map_err(|_| "no sibling turn on wire")?;
+                        }
                         session
                             .handle
                             .cancel()
@@ -341,10 +363,11 @@ async fn exercise(session: &mut OpenedHarnessSession, resumed: bool) -> Check {
     }
     if let Ok(mode) = std::env::var("AURIGA_MATRIX_MODE") {
         if resumed {
-            println!(
-                "restored_mode_matches_request={}",
-                session.initial_permission_mode.as_ref() == Some(&mode)
-            );
+            let matches = session.initial_permission_mode.as_ref() == Some(&mode);
+            println!("restored_mode_matches_request={matches}");
+            if enabled("AURIGA_MATRIX_AUDIT") && !matches {
+                return Err("restored mode mismatch");
+            }
         } else {
             if !caps
                 .permission_modes
@@ -428,7 +451,7 @@ fn first_reply(item: &ExternalPreviewEntry) -> bool {
             .is_some_and(|line| line.trim().eq_ignore_ascii_case("OK"))
 }
 
-async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
+async fn lifecycle(audit: &Audit, adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Check {
     let mut session = adapter.start_session(spec.clone()).await.map_err(|err| {
         println!("new error={err:?}");
         "session/new failed"
@@ -441,6 +464,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         close(session, adapter.process_registry()).await?;
         return Err("missing native session id");
     };
+    audit.bind_session(&id);
     let result = exercise(&mut session, false).await;
     let caps = session.session_capabilities.take();
     close(session, adapter.process_registry()).await?;
@@ -484,6 +508,7 @@ async fn lifecycle(adapter: &HostHarnessAdapter, spec: HarnessLaunchSpec) -> Che
         }
         Ok(())
     });
+    audit.expect_restore();
     let restored = adapter.resume_session(spec, id.clone()).await;
     let resume = match restored {
         Ok(mut restored) => {
@@ -536,7 +561,12 @@ async fn real_acp_new_fields() -> Check {
     .await
 }
 
-async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnvSnapshot) -> Check {
+async fn probe(
+    audit: &Audit,
+    tmp: &TempTestDir,
+    adapter: &HostHarnessAdapter,
+    login: &LoginEnvSnapshot,
+) -> Check {
     let (path, args) = entry()?;
     let program = path.to_string_lossy().into_owned();
     let id = std::env::var("AURIGA_MATRIX_ID").unwrap_or_else(|_| "matrix-acp".to_owned());
@@ -574,6 +604,7 @@ async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnv
     std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
     direct_probe(adapter.process_registry(), login, &path, &args, &ws, false).await?;
     lifecycle(
+        audit,
         adapter,
         HarnessLaunchSpec {
             harness_id: id,
@@ -585,8 +616,196 @@ async fn probe(tmp: &TempTestDir, adapter: &HostHarnessAdapter, login: &LoginEnv
 }
 
 #[tokio::test]
+#[ignore = "ACP-107 真实独立节点缓存，无提示"]
+async fn real_capability_cache_matrix() -> Check {
+    let id = std::env::var("AURIGA_MATRIX_ID").map_err(|_| "missing driver")?;
+    let tmp = TempTestDir::new("cache-matrix");
+    let build = |name: &str| -> Check<HostHarnessAdapter> {
+        let config = HarnessRegistryConfig::from_env().map_err(|_| "catalog")?;
+        HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            config,
+            test_login(&tmp),
+            RPC_TIMEOUT,
+        )
+        .map_err(|_| "adapter")?
+        .with_data_dir(&tmp.sub(name))
+        .map_err(|_| "data")
+    };
+    let a = build("one")?;
+    let b = build("two")?;
+    let audit = Audit::default();
+    audit.attach(a.process_registry());
+    audit.attach(b.process_registry());
+    match id.as_str() {
+        "codex" => audit.codex(),
+        "pi" => audit.begin(entry()?.1.into_iter().map(Into::into).collect(), false),
+        _ => return Err("unsupported driver"),
+    }
+    audit.bind_environment(test_login(&tmp));
+    let result = async {
+        for (index, node) in [&a, &b].into_iter().enumerate() {
+            node.set_acp_capability_probe_failure_cooldown(Duration::ZERO);
+            let refresh = || node.refresh_one_for_acceptance(&id);
+            tokio::try_join!(refresh(), refresh(), refresh(), refresh()).map_err(|_| "refresh")?;
+            refresh().await.map_err(|_| "cache hit")?;
+            let caps = node.capabilities(&id).await;
+            if (id == "pi" && !caps.supports_native_resume)
+                || (id == "codex" && caps.models.is_empty())
+            {
+                return Err("missing negotiated capabilities");
+            }
+            if !audit.cache_checkpoint(index + 1) {
+                return Err("cache mismatch");
+            }
+        }
+        a.refresh_one_for_acceptance(&id)
+            .await
+            .map_err(|_| "first cache lost")?;
+        audit
+            .cache_checkpoint(2)
+            .then_some(())
+            .ok_or("cross-node invalidation")
+    }
+    .await;
+    a.shutdown().await;
+    b.shutdown().await;
+    result
+}
+
+#[tokio::test]
+#[ignore = "ACP-107 授权实机共享守护，包含计费推理"]
+async fn real_codex_shared_cancel() -> Check {
+    if !enabled("AURIGA_MATRIX_TURNS") || !enabled("AURIGA_MATRIX_TEST_LOGIN") {
+        return Err("explicit real turns and login required");
+    }
+    let tmp = TempTestDir::new("codex-siblings");
+    let registry = ManagedProcessRegistry::new();
+    let adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&registry),
+        HarnessRegistryConfig::new(),
+        test_login(&tmp),
+        RPC_TIMEOUT,
+    )
+    .map_err(|_| "driver catalog")?
+    .with_data_dir(&tmp.sub("data"))
+    .expect("valid config");
+    let spec = |name: &str| -> Check<HarnessLaunchSpec> {
+        let path = tmp.sub(name);
+        std::fs::create_dir_all(&path).map_err(|_| "workspace")?;
+        Ok(HarnessLaunchSpec {
+            harness_id: "codex".into(),
+            workspace_path: path.to_string_lossy().into_owned(),
+            root_session_id: Some(name.into()),
+        })
+    };
+    let audit = Audit::default();
+    audit.attach(&registry);
+    audit.codex();
+    audit.bind_environment(test_login(&tmp));
+    let outcome = async {
+        let mut a = adapter
+            .start_session(spec("matrix-a")?)
+            .await
+            .map_err(|_| "start A")?;
+        let mut b = adapter
+            .start_session(spec("matrix-b")?)
+            .await
+            .map_err(|_| "start B")?;
+        let a_id = decode_codex_native_id(a.native_session_id.as_deref().ok_or("missing A")?);
+        let b_id = decode_codex_native_id(b.native_session_id.as_deref().ok_or("missing B")?);
+        audit.bind_siblings(a_id, b_id);
+        let before = managed(&registry)?;
+        let signal = tokio::sync::Notify::new();
+        let cancel = observe_turn(&mut a, Turn::Cancel, Some((&signal, &audit)));
+        let sibling = async {
+            signal.notified().await;
+            turn(&mut b, Turn::First).await?;
+            if audit.shared_step() != Some(3) {
+                return Err("sibling completed before interrupt");
+            }
+            Ok(())
+        };
+        tokio::try_join!(cancel, sibling)?;
+        a.handle.shutdown().await.map_err(|_| "close A")?;
+        drop(a);
+        turn(&mut b, Turn::Continue).await?;
+        let after = managed(&registry)?;
+        if !before.iter().any(|pid| after.contains(pid)) {
+            return Err("no shared process survived");
+        }
+        b.handle.shutdown().await.map_err(|_| "close B")?;
+        Ok(after)
+    }
+    .await;
+    adapter.shutdown().await;
+    let wire = audit.finish(true);
+    println!("wire={wire}");
+    exited(&registry, outcome)?;
+    wire.then_some(()).ok_or("shared timeline mismatch")
+}
+
+async fn native_turns(audit: &Audit, tmp: &TempTestDir, adapter: &HostHarnessAdapter) -> Check {
+    let ws = tmp.sub("workspace");
+    std::fs::create_dir_all(&ws).map_err(|_| "cannot isolate workspace")?;
+    let spec = HarnessLaunchSpec {
+        harness_id: "codex".into(),
+        workspace_path: ws.to_string_lossy().into_owned(),
+        root_session_id: Some(ROOT.to_owned()),
+    };
+    let mut first = adapter
+        .start_session(spec.clone())
+        .await
+        .map_err(|_| "native start")?;
+    let id = first.native_session_id.clone().filter(|id| !id.is_empty());
+    if let Some(id) = &id {
+        audit.bind_session(decode_codex_native_id(id));
+    }
+    let result = async {
+        turn(&mut first, Turn::First).await?;
+        turn(&mut first, Turn::Continue).await
+    }
+    .await;
+    let shut = first.handle.shutdown().await;
+    drop(first);
+    result?;
+    shut.map_err(|_| "native close")?;
+    let id = id.ok_or("missing native id")?;
+    audit.expect_restore();
+    let mut restored = adapter
+        .resume_session(spec, id.clone())
+        .await
+        .map_err(|_| "native resume")?;
+    let result = if restored.native_session_id.as_ref() == Some(&id) {
+        println!("restore same_id=true");
+        turn(&mut restored, Turn::Continue).await
+    } else {
+        Err("native id changed")
+    };
+    restored
+        .handle
+        .shutdown()
+        .await
+        .map_err(|_| "native restored close")?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "ACP-107 原生实机多轮，需授权登录和计费回合"]
+async fn real_codex_resume_matrix() -> Check {
+    if !enabled("AURIGA_MATRIX_TURNS") || !enabled("AURIGA_MATRIX_TEST_LOGIN") {
+        return Err("explicit real turns and login required");
+    }
+    run_matrix(true).await
+}
+
+#[tokio::test]
 #[ignore = "ACPMAT-001/002 需要独立实机环境和显式入口，见实机指南"]
 async fn real_acp_matrix() -> Check {
+    run_matrix(false).await
+}
+
+async fn run_matrix(native: bool) -> Check {
     let tmp = TempTestDir::new("acp-matrix");
     let login = test_login(&tmp);
     let blobs = tmp.sub("blobs");
@@ -617,8 +836,36 @@ async fn real_acp_matrix() -> Check {
     .expect("valid config")
     .with_blobs_dir(blobs)
     .with_transcript_store(Arc::new(store));
-    let result = probe(&tmp, &adapter, &login).await;
+    let audit = Audit::default();
+    let enabled_audit = native || enabled("AURIGA_MATRIX_AUDIT");
+    if enabled_audit {
+        audit.attach(&registry);
+        let args = if native {
+            None
+        } else {
+            Some(entry()?.1.into_iter().map(Into::into).collect())
+        };
+        let mode = if native {
+            None
+        } else {
+            std::env::var("AURIGA_MATRIX_MODE").ok()
+        };
+        audit.begin_lifecycle(args, mode);
+        audit.bind_environment(login.clone());
+    }
+    let result = if native {
+        native_turns(&audit, &tmp, &adapter).await
+    } else {
+        probe(&audit, &tmp, &adapter, &login).await
+    };
     adapter.shutdown().await;
+    if enabled_audit {
+        let passed = audit.finish(true);
+        println!("wire={passed}");
+        if result.is_ok() && !passed {
+            return Err("real lifecycle wire mismatch");
+        }
+    }
     if live_os_process_ids()
         .map_err(|_| "process enumeration failed")?
         .iter()

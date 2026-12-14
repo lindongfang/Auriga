@@ -1310,7 +1310,10 @@ async fn daem_027_headless_tls13_dual_notifier_hpke_desktop_race_and_log_scan() 
     drop(setup.ws_primary_relay);
     drop(setup.ws_secondary_relay);
     drop(owner);
-    host.shutdown().await;
+    let host = std::sync::Arc::new(host);
+    host.shutdown_with_timeout(Duration::from_secs(15))
+        .await
+        .expect("DAEM-027 drain");
 
     let token_refs: Vec<&str> = setup
         .secret_audit_tokens

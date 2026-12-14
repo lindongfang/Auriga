@@ -47,6 +47,9 @@ fn main() {
     }
     if args.iter().any(|a| a == "acp") || env::var_os("AURIGA_HOST_TEST_MOCK_ACP").is_some() {
         run_mock_acp_stdio(false);
+        if env::var_os("AURI_TEST_HOLD_EOF").is_some() {
+            std::thread::sleep(Duration::from_secs(15));
+        }
         return;
     }
     println!("mock_acp_harness: standby (requires role arg or AURIGA_HOST_TEST_MOCK_ACP=1)");

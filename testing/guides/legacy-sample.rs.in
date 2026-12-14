@@ -1,0 +1,53 @@
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_sample() {
+    use auriga_harness_runtime::harness_adapter::kernel::attachments::StagedAttachmentManager;
+    let root = PathBuf::from(std::env::var_os("AURI_SAMPLE").unwrap());
+    let data = root.join("data");
+    let mut cfg = HeadlessHostConfig::for_paths(
+        HostPaths::from_data_dir(data.clone(), root.join("logs")).unwrap(),
+    )
+    .unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| match k {
+        "AURIGA_CODEX_APP_SERVER_CMD" => Some(find_mock_codex_exe().to_string_lossy().into_owned()),
+        "AURIGA_AGY_ACP_CMD" => Some(find_mock_acp_exe().to_string_lossy().into_owned()),
+        _ => None,
+    })
+    .unwrap();
+    cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
+        ("AURIGA_HOST_TEST_MOCK_CODEX", "1".to_owned()),
+        ("AURIGA_HOST_TEST_MOCK_ACP", "1".to_owned()),
+        ("AURIGA_MOCK_CODEX_MODE", "normal".to_owned()),
+        (
+            "AURIGA_MOCK_CODEX_LOG",
+            root.join("wire").to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_META_LOG",
+            root.join("meta").to_string_lossy().into_owned(),
+        ),
+    ]))));
+    let host = HeadlessHost::start(cfg).unwrap();
+    let adapter = host.harness_adapter();
+    let _ = adapter.probe_single_acp_handshake_for_doctor("agy").await;
+    adapter.snapshot_runtime_configs().await.unwrap();
+    let src = root.join("source");
+    fs::write(&src, vec![42u8; 1024 * 1024]).unwrap();
+    let mgr = StagedAttachmentManager::for_data_dir(&data, "codex");
+    let staged = mgr
+        .stage_readonly_file(&mut fs::File::open(src).unwrap(), "legacy", "png")
+        .unwrap();
+    assert!(staged.exists());
+    std::mem::forget(mgr);
+    host.shutdown().await;
+    drop(host);
+    let _lock =
+        auriga_platform::lock::DirectoryLock::try_acquire(&data.join("host.lock"), None).unwrap();
+    for name in [
+        "acp-probe-cwd",
+        "codex-empty-cwd",
+        "staged-attachments/codex",
+    ] {
+        assert!(data.join("runtime").join(name).exists(), "{name}");
+    }
+}

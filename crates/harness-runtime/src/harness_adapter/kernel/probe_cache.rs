@@ -309,6 +309,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_follower_is_local_and_caches_are_scoped_by_instance_and_driver() {
+        let a = CapabilityProbeCache::with_default_cooldown(non_degrading_merge);
+        let b = CapabilityProbeCache::with_default_cooldown(non_degrading_merge);
+        let live = CancellationToken::new();
+        let stop = CancellationToken::new();
+        let value = |name| SampleValue {
+            items: vec![name],
+            note: None,
+        };
+        let key = "same".to_owned();
+        let gate = Notify::new();
+        let leader = a.refresh(key.clone(), &live, |_| async {
+            gate.notified().await;
+            ProbeOutcome::Ready(value("leader"))
+        });
+        tokio::pin!(leader);
+        tokio::select! {biased; () = &mut leader => panic!("early return"), () = std::future::ready(()) => {}}
+        let follower = a.refresh(key.clone(), &stop, |_| async { panic!("duplicate probe") });
+        tokio::pin!(follower);
+        tokio::select! {biased; () = &mut follower => panic!("not waiting"), () = std::future::ready(()) => {}}
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), follower)
+            .await
+            .unwrap();
+        assert!(a.get(&key).is_none());
+        assert!(!a.has_failure_recorded(&key));
+        b.refresh(key.clone(), &live, |_| async {
+            ProbeOutcome::Ready(value("other instance"))
+        })
+        .await;
+        a.refresh("other".to_owned(), &live, |_| async {
+            ProbeOutcome::Ready(value("other driver"))
+        })
+        .await;
+        gate.notify_one();
+        leader.await;
+        a.refresh(key.clone(), &live, |_| async { panic!("lost warm value") })
+            .await;
+        assert_eq!(a.get(&key), Some(value("leader")));
+        a.bump_generation(key.clone());
+        assert!(a.get(&key).is_none());
+        assert_eq!(b.get(&key), Some(value("other instance")));
+        assert_eq!(a.get(&"other".to_owned()), Some(value("other driver")));
+    }
+
+    #[tokio::test]
     async fn singleflight_deduplicates_concurrent_refresh_and_skips_when_probed() {
         let cache: Arc<CapabilityProbeCache<String, SampleValue>> = Arc::new(
             CapabilityProbeCache::with_default_cooldown(non_degrading_merge),

@@ -391,8 +391,14 @@ mod codex_tests {
 
     use crate::harness_adapter::kernel::attachments::{
         StagedAttachmentCleanup, staged_attachments_dir_for_harness,
-        sweep_orphan_staged_attachments,
+        sweep_orphan_staged_attachments_for_harness,
     };
+
+    fn physical_staging_dir(root: &std::path::Path) -> std::path::PathBuf {
+        let physical = auriga_platform::paths::canonicalize_workspace_path(root)
+            .expect("physical staging root");
+        staged_attachments_dir_for_harness(&physical, "codex")
+    }
 
     fn open_test_guard_store(
         tag: &str,
@@ -486,14 +492,15 @@ mod codex_tests {
         assert_eq!(parsed[3]["type"], "localImage");
         let p2 = PathBuf::from(parsed[2]["path"].as_str().expect("path 2"));
         let p3 = PathBuf::from(parsed[3]["path"].as_str().expect("path 3"));
-        assert!(p2.starts_with(staged_attachments_dir_for_harness(&root, "codex")));
-        assert!(p3.starts_with(staged_attachments_dir_for_harness(&root, "codex")));
+        let staging = physical_staging_dir(&root);
+        assert!(p2.starts_with(&staging));
+        assert!(p3.starts_with(&staging));
         assert_ne!(p2, p3);
         assert!(p2.is_file());
         assert!(p3.is_file());
         assert_eq!(p2.extension().and_then(|e| e.to_str()), Some("png"));
         assert!(
-            std::fs::metadata(&p2)
+            !std::fs::metadata(&p2)
                 .expect("meta")
                 .permissions()
                 .readonly()
@@ -579,6 +586,16 @@ mod codex_tests {
         assert!(!dir_path.exists());
     }
 
+    fn sweep_locked(root: &std::path::Path) {
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root.join("host.lock"),
+            None,
+            auriga_harness_runtime::harness_adapter::drivers::startup_scopes().unwrap(),
+        )
+        .unwrap();
+        sweep_orphan_staged_attachments_for_harness(&lock, "codex");
+        sweep_legacy_orphan_codex_attachments(&lock);
+    }
     #[tokio::test]
     async fn d11_runtime_codex_attachments_delayed_cleanup_and_orphan_sweep_isolation() {
         let nanos = std::time::SystemTime::now()
@@ -622,9 +639,9 @@ mod codex_tests {
         .expect("build inputs");
         assert_eq!(built.staged_local_images.len(), 1);
         let staged_file = built.staged_local_images[0].clone();
-        assert!(staged_file.starts_with(staged_attachments_dir_for_harness(&root_a, "codex")));
+        assert!(staged_file.starts_with(physical_staging_dir(&root_a)));
         assert!(
-            std::fs::metadata(&staged_file)
+            !std::fs::metadata(&staged_file)
                 .expect("meta")
                 .permissions()
                 .readonly()
@@ -644,7 +661,7 @@ mod codex_tests {
 
         // 2. 启动扫孤儿清空实例 A 的新版 staged-attachments/ 与旧版 codex-attachments/，绝不误删实例 B 或 A 的 blobs 正本。
         let att_a = staged_attachments_dir_for_harness(&root_a, "codex");
-        let orphan_sub = att_a.join("s-dead-1");
+        let orphan_sub = att_a.join("s-321-1-456");
         std::fs::create_dir_all(&orphan_sub).expect("orphan_sub");
         let orphan_file = orphan_sub.join("1-dead.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -653,7 +670,7 @@ mod codex_tests {
         std::fs::set_permissions(&orphan_file, perms).expect("set ro");
 
         let legacy_att_a = legacy_codex_attachments_runtime_dir_for_data_dir(&root_a);
-        let legacy_orphan_sub = legacy_att_a.join("s-legacy-dead-1");
+        let legacy_orphan_sub = legacy_att_a.join("s-321-2-456");
         std::fs::create_dir_all(&legacy_orphan_sub).expect("legacy_orphan_sub");
         let legacy_orphan_file = legacy_orphan_sub.join("1-legacy.png");
         std::fs::write(&legacy_orphan_file, b"legacy-orphan").expect("write legacy orphan");
@@ -675,8 +692,7 @@ mod codex_tests {
         let legacy_live_b_file = legacy_live_b_sub.join("1-legacy-live.png");
         std::fs::write(&legacy_live_b_file, b"legacy-live-b").expect("write legacy live_b");
 
-        sweep_orphan_staged_attachments(&root_a);
-        sweep_legacy_orphan_codex_attachments(&root_a);
+        sweep_locked(&root_a);
         assert!(!orphan_file.exists());
         assert!(!orphan_sub.exists());
         assert!(!legacy_orphan_file.exists());

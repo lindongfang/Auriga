@@ -1,7 +1,7 @@
 use std::fmt;
 /// 敏感字符串或凭据载体脱敏包装类型：`Debug` 与 `Display` 一律只输出 `[REDACTED]`。
 #[derive(Clone, Eq, PartialEq)]
-pub struct Redacted<T>(pub T);
+pub struct Redacted<T>(T);
 
 impl<T> Redacted<T> {
     /// 构造脱敏包装器。

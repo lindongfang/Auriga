@@ -1,4 +1,4 @@
-//! 协议中立的只读附件归属守卫、通用字节预算、文件路径安全校验、受控只读暂存治理与 `file://` URI 编码。
+//! 协议中立的只读附件归属守卫、通用字节预算、文件路径安全校验、受控私有读写暂存治理与 `file://` URI 编码。
 //!
 //! 严格保持协议中立：不包含任何特定厂商驱动的帧预算、输入结构或旧版专属残留路径。
 
@@ -19,13 +19,12 @@ use tokio_util::sync::CancellationToken;
 /// 宿主机 `<data_dir>/runtime/` 下受 `host.lock` 独占保护的协议中立暂存附件目录名。
 pub const STAGED_ATTACHMENTS_RUNTIME_SUBDIR: &str = "staged-attachments";
 
-/// 回合终结后延迟清理暂存只读附件副本的默认等待时长（30 秒）。
+/// 回合终结后延迟清理暂存附件副本的默认等待时长（30 秒）。
 pub const DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY: Duration = Duration::from_secs(30);
 
-const CLEANUP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
-const CLEANUP_ATTEMPTS: usize = 3;
-
-static NEXT_STAGED_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+use auriga_platform::fs::controlled::{
+    Budget, Directory, Exclusive, Fault, Kind, OwnedFile, Selection,
+};
 
 fn sanitize_runtime_harness_segment(harness_id: &str) -> String {
     let cleaned: String = harness_id
@@ -55,34 +54,6 @@ fn is_safe_filename_token(value: &str, allow_dash_underscore: bool) -> bool {
         })
 }
 
-fn is_symlink_path(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
-fn ensure_real_dir(path: &Path) -> Result<(), DriverError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err(DriverError::InternalUnavailable);
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(path) {
-            Ok(()) => Ok(()),
-            Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let meta = std::fs::symlink_metadata(path)
-                    .map_err(|_| DriverError::InternalUnavailable)?;
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(DriverError::InternalUnavailable);
-                }
-                Ok(())
-            }
-            Err(_) => Err(DriverError::InternalUnavailable),
-        },
-        Err(_) => Err(DriverError::InternalUnavailable),
-    }
-}
-
 /// 解析指定 `data_dir` 独占的暂存附件运行态总根目录（`<data_dir>/runtime/staged-attachments`）。
 #[must_use]
 pub fn staged_attachments_root_for_data_dir(data_dir: &Path) -> PathBuf {
@@ -98,102 +69,106 @@ pub fn staged_attachments_dir_for_harness(data_dir: &Path, harness_id: &str) -> 
         .join(sanitize_runtime_harness_segment(harness_id))
 }
 
-/// 在宿主机持有 `host.lock` 启动时安全清空当前实例 `<data_dir>/runtime/staged-attachments/` 下的全部崩溃孤儿残渣。
-///
-/// 绝不跟随符号链接，绝不触碰 `blobs/` 正本或其他 `--data-dir` 并发实例目录。
-pub fn sweep_orphan_staged_attachments(data_dir: &Path) {
-    if is_symlink_path(&data_dir.join("runtime")) {
-        return;
-    }
-    sweep_orphan_directory_contents(&staged_attachments_root_for_data_dir(data_dir));
-}
-
-/// 在宿主机持有 `host.lock` 启动时按 `harness_id` 安全清空指定子目录下的崩溃孤儿残渣。
-pub fn sweep_orphan_staged_attachments_for_harness(data_dir: &Path, harness_id: &str) {
-    if is_symlink_path(&data_dir.join("runtime"))
-        || is_symlink_path(&staged_attachments_root_for_data_dir(data_dir))
-    {
-        return;
-    }
-    sweep_orphan_directory_contents(&staged_attachments_dir_for_harness(data_dir, harness_id));
-}
-
-/// 安全清空指定孤儿目录内容（不跟随符号链接、自动解除子项只读权限，并保留 `root` 目录自身）。
-pub(crate) fn sweep_orphan_directory_contents(root: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(root) else {
+fn sweep(lock: &auriga_platform::lock::DirectoryLock, subdir: &str, driver: Option<&str>) {
+    let Some(data_dir) = lock.lock_path().parent() else {
         return;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            clear_readonly_file(&path);
-            clear_readonly_recursive(&path);
-            let _ = std::fs::remove_dir_all(&path);
+    let root = (|| {
+        let root = Directory::root(data_dir)?
+            .existing("runtime")?
+            .existing(subdir)?;
+        if let Some(name) = driver {
+            root.existing(name)?.history(lock)
         } else {
-            clear_readonly_file(&path);
-            let _ = std::fs::remove_file(&path);
+            root.history(lock)
         }
-    }
-}
-
-fn clear_readonly_file(path: &Path) {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
+    })();
+    let root = match root {
+        Ok(dir) => dir,
+        Err(fault) if fault.kind == Kind::Missing => return,
+        Err(fault) => {
+            tracing::warn!(?fault, "staged_sweep_refused");
             return;
         }
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-}
-
-fn clear_readonly_recursive(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
+    let report = root.sweep(&mut Budget::default(), |depth, name, is_dir| {
+        let session_level = 0;
+        if depth == session_level
+            && is_dir
+            && let Some(suffix) = name.strip_prefix("s-")
+            && matches!(suffix.split('-').count(), 1 | 3)
+            && suffix.split('-').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|c| c.is_ascii_digit())
+                    && part.parse::<u128>().is_ok()
+            })
+        {
+            return Selection::RemoveTree;
         }
-        if meta.is_dir() {
-            clear_readonly_file(&path);
-            clear_readonly_recursive(&path);
+        if depth == session_level + 1
+            && !is_dir
+            && let Some((seq, tail)) = name.split_once('-')
+            && seq.parse::<u64>().is_ok()
+            && let Some((blob, ext)) = tail.rsplit_once('.')
+            && is_safe_filename_token(blob, true)
+            && matches!(ext, "png" | "jpg" | "webp" | "gif")
+        {
+            return Selection::RemoveFile;
         }
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(&path, perms);
-        }
+        Selection::Keep
+    });
+    if report.failed > 0 || report.skipped > 0 {
+        tracing::warn!(?report, "staged_sweep_partial");
     }
 }
 
-/// 协议中立的会话级文件型附件暂存管理器（统一管理只读流式暂存、按回合延迟解只读清理与会话卸载兜底回收）。
-#[derive(Debug)]
+/// 只在宿主持有本实例目录锁时调用。
+pub fn sweep_orphan_staged_attachments_for_harness(
+    lock: &auriga_platform::lock::DirectoryLock,
+    harness_id: &str,
+) {
+    sweep(
+        lock,
+        STAGED_ATTACHMENTS_RUNTIME_SUBDIR,
+        Some(&sanitize_runtime_harness_segment(harness_id)),
+    );
+}
+pub(crate) fn sweep_orphan_directory_contents(
+    lock: &auriga_platform::lock::DirectoryLock,
+    subdir: &str,
+) {
+    sweep(lock, subdir, None);
+}
+
+struct SessionFiles {
+    _lease: Option<auriga_platform::process::spawner::ResourceLease>,
+    dir: Exclusive,
+    files: std::collections::HashMap<PathBuf, OwnedFile>,
+}
+impl std::fmt::Debug for SessionFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionFiles")
+            .field("count", &self.files.len())
+            .finish_non_exhaustive()
+    }
+}
+fn stage_fault(fault: Fault) -> DriverError {
+    DriverError::Staging(crate::failure::operation(fault))
+}
+/// 管理本会话独占的暂存副本，保留授权直到文件操作完成。
+impl std::fmt::Debug for StagedAttachmentManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedAttachmentManager")
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
 pub struct StagedAttachmentManager {
+    registry: Option<Arc<auriga_platform::process::ManagedProcessRegistry>>,
     data_dir: Option<PathBuf>,
     harness_segment: String,
     closed: AtomicBool,
-    dir: Mutex<Option<PathBuf>>,
+    dir: Mutex<Option<SessionFiles>>,
     next_file_seq: AtomicU64,
 }
 
@@ -203,6 +178,7 @@ impl StagedAttachmentManager {
     pub fn for_data_dir(data_dir: &Path, harness_id: &str) -> Self {
         Self {
             data_dir: Some(data_dir.to_path_buf()),
+            registry: None,
             harness_segment: sanitize_runtime_harness_segment(harness_id),
             closed: AtomicBool::new(false),
             dir: Mutex::new(None),
@@ -215,6 +191,7 @@ impl StagedAttachmentManager {
     pub fn for_staging_base(staging_base: Option<&Path>, harness_id: &str) -> Self {
         Self {
             data_dir: staging_base.map(Path::to_owned),
+            registry: None,
             harness_segment: sanitize_runtime_harness_segment(harness_id),
             closed: AtomicBool::new(false),
             dir: Mutex::new(None),
@@ -222,67 +199,80 @@ impl StagedAttachmentManager {
         }
     }
 
-    fn ensure_dir(&self, current: &mut Option<PathBuf>) -> Result<PathBuf, DriverError> {
-        if let Some(existing) = current.as_ref() {
-            return Ok(existing.clone());
-        }
-        let pid = std::process::id();
-        let seq = NEXT_STAGED_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = if let Some(data_dir) = &self.data_dir {
-            if !data_dir.exists() {
-                std::fs::create_dir_all(data_dir).map_err(|_| DriverError::InternalUnavailable)?;
-            }
-            let runtime_dir = data_dir.join("runtime");
-            ensure_real_dir(&runtime_dir)?;
-            let root_dir = runtime_dir.join(STAGED_ATTACHMENTS_RUNTIME_SUBDIR);
-            ensure_real_dir(&root_dir)?;
-            let harness_root = root_dir.join(&self.harness_segment);
-            ensure_real_dir(&harness_root)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(&harness_root, std::fs::Permissions::from_mode(0o700));
-            }
-            let session_dir = harness_root.join(format!("s-{pid}-{seq}-{nanos}"));
-            ensure_real_dir(&session_dir)?;
-            session_dir
-        } else {
-            let fallback_dir = std::env::temp_dir().join(format!(
-                "auriga-staged-attachments-{}-{pid}-{seq}-{nanos}",
-                self.harness_segment
-            ));
-            ensure_real_dir(&fallback_dir)?;
-            fallback_dir
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
-        *current = Some(dir.clone());
-        Ok(dir)
+    pub(crate) fn in_scope(
+        mut self,
+        registry: Arc<auriga_platform::process::ManagedProcessRegistry>,
+    ) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
-    /// 流式复制附件到受控临时目录，写完立即关闭写句柄并置只读，防止重复附加覆盖冲突与 OOM。
-    ///
+    fn open_session(&self, stop: &CancellationToken) -> Result<SessionFiles, DriverError> {
+        let lease = self
+            .registry
+            .as_ref()
+            .map(|scope| {
+                scope
+                    .reserve_resource()
+                    .ok_or(DriverError::InternalUnavailable)
+            })
+            .transpose()?;
+        let active = || {
+            if stop.is_cancelled() || self.closed.load(Ordering::Acquire) {
+                Err(DriverError::InternalUnavailable)
+            } else {
+                Ok(())
+            }
+        };
+        active()?;
+        let dir = if let Some(data) = &self.data_dir {
+            let root = Directory::runtime(data).map_err(stage_fault)?;
+            active()?;
+            let directory = root
+                .private(STAGED_ATTACHMENTS_RUNTIME_SUBDIR)
+                .map_err(stage_fault)?;
+            active()?;
+            let driver = directory
+                .private(&self.harness_segment)
+                .map_err(stage_fault)?;
+            active()?;
+            driver.random("s").map_err(stage_fault)?
+        } else {
+            Directory::temporary("auriga-staged-attachments").map_err(stage_fault)?
+        };
+        if active().is_err() {
+            if let Err(fault) = dir.remove_empty() {
+                tracing::warn!(?fault, "late_stage_dir");
+            }
+            return Err(DriverError::InternalUnavailable);
+        }
+        Ok(SessionFiles {
+            dir,
+            files: std::collections::HashMap::new(),
+            _lease: lease,
+        })
+    }
+    /// 每次交付均从正本复制到新的私有可写文件。
     /// # Errors
-    ///
-    /// 当 `blob_id` / `ext` 含非安全字符时返回 [`DriverError::InvalidRequest`]；
-    /// 当目录校验或文件写入失败时返回 [`DriverError::InternalUnavailable`]。
-    pub fn stage_readonly_file(
+    /// 非法文件名、会话关闭或受控复制失败时拒绝交付。
+    pub fn stage_file(
         &self,
         src_file: &mut std::fs::File,
         blob_id: &str,
         ext: &str,
     ) -> Result<PathBuf, DriverError> {
+        self.stage_until(src_file, blob_id, ext, &CancellationToken::new())
+    }
+    pub(crate) fn stage_until(
+        &self,
+        src_file: &mut std::fs::File,
+        blob_id: &str,
+        ext: &str,
+        stop: &CancellationToken,
+    ) -> Result<PathBuf, DriverError> {
         if !is_safe_filename_token(blob_id, true) || !is_safe_filename_token(ext, false) {
             return Err(DriverError::InvalidRequest);
         }
-        // Keep the staged file creation and write on the opening side of the close boundary.
         let mut current = self
             .dir
             .lock()
@@ -290,90 +280,99 @@ impl StagedAttachmentManager {
         if self.closed.load(Ordering::Acquire) {
             return Err(DriverError::InternalUnavailable);
         }
-        let dir = self.ensure_dir(&mut current)?;
-        let file_seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
-        let dst_path = dir.join(format!("{file_seq}-{blob_id}.{ext}"));
-
+        if stop.is_cancelled() {
+            return Err(DriverError::InternalUnavailable);
+        }
+        if current.is_none() {
+            *current = Some(self.open_session(stop)?);
+        }
+        let session = current.as_mut().ok_or(DriverError::InternalUnavailable)?;
         src_file
             .seek(SeekFrom::Start(0))
             .map_err(|_| DriverError::InternalUnavailable)?;
-        {
-            let mut dst = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&dst_path)
-                .map_err(|_| DriverError::InternalUnavailable)?;
-            if std::io::copy(src_file, &mut dst).is_err()
-                || std::io::Write::flush(&mut dst).is_err()
-            {
-                drop(dst);
-                clear_readonly_file(&dst_path);
-                let _ = std::fs::remove_file(&dst_path);
+        let seq = self.next_file_seq.fetch_add(1, Ordering::Relaxed);
+        let owned = session
+            .dir
+            .copy_until(&format!("{seq}-{blob_id}.{ext}"), src_file, || {
+                stop.is_cancelled() || self.closed.load(Ordering::Acquire)
+            })
+            .map_err(stage_fault)?;
+        let path = owned.path();
+        session.files.insert(path.clone(), owned);
+        if self.closed.load(Ordering::Acquire) {
+            return Err(DriverError::InternalUnavailable);
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn verify_delivery(&self, paths: &[PathBuf]) -> Result<(), DriverError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let current = self
+            .dir
+            .lock()
+            .map_err(|_| DriverError::InternalUnavailable)?;
+        let session = current.as_ref().ok_or(DriverError::InternalUnavailable)?;
+        for path in paths {
+            if self.closed.load(Ordering::Acquire) {
                 return Err(DriverError::InternalUnavailable);
             }
+            session
+                .files
+                .get(path)
+                .ok_or(DriverError::InternalUnavailable)?
+                .verify()
+                .map_err(stage_fault)?;
         }
-        let Ok(meta) = std::fs::metadata(&dst_path) else {
-            clear_readonly_file(&dst_path);
-            let _ = std::fs::remove_file(&dst_path);
-            return Err(DriverError::InternalUnavailable);
-        };
-        let mut perms = meta.permissions();
-        perms.set_readonly(true);
-        if std::fs::set_permissions(&dst_path, perms).is_err() {
-            clear_readonly_file(&dst_path);
-            let _ = std::fs::remove_file(&dst_path);
-            return Err(DriverError::InternalUnavailable);
-        }
-        Ok(dst_path)
+        Ok(())
     }
 
-    /// 解只读并安全删除属于当前会话子目录的指定暂存文件（绝不触碰 `blobs` 正本）。
-    ///
-    /// 短暂占用有界重试，残留由会话关闭时回收。
     pub fn remove_staged_files(&self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        // Inline rollback from the staging worker uses this same lease as scheduled deletion.
-        // Keep it until the file operations finish so directory teardown waits for both paths.
-        let Ok(guard) = self.dir.lock() else {
-            return;
-        };
-        let Some(session_dir) = guard.as_ref() else {
+        let mut current = self
+            .dir
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(session) = current.as_mut() else {
             return;
         };
-        let mut remaining: Vec<_> = paths
-            .iter()
-            .filter(|path| path.parent() == Some(session_dir.as_path()))
-            .collect();
-        retry_cleanup(|| {
-            if !std::fs::symlink_metadata(session_dir).is_ok_and(|meta| meta.is_dir()) {
-                return true;
+        let mut budget = Budget::default();
+        for path in paths {
+            if let Some(owned) = session.files.get(path) {
+                match owned.remove(&mut budget) {
+                    Ok(_) => {
+                        session.files.remove(path);
+                    }
+                    Err(fault) => {
+                        tracing::warn!(?fault, "staged_remove_incomplete");
+                        if matches!(fault.kind, Kind::Budget | Kind::Identity) {
+                            break;
+                        }
+                    }
+                }
             }
-            remaining.retain(|path| !remove_staged_file(path));
-            remaining.is_empty()
-        });
+        }
     }
 
-    /// 清除所有只读暂存文件并删除会话独占临时子目录（绝不删除公共 `staged-attachments` 父目录）。
     pub fn cleanup(&self) {
         self.closed.store(true, Ordering::Release);
-        let dir = {
-            let Ok(mut guard) = self.dir.lock() else {
-                return;
-            };
-            guard.take()
-        };
-        if let Some(path) = dir {
-            retry_cleanup(|| match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_dir() => {
-                    clear_readonly_file(&path);
-                    clear_readonly_recursive(&path);
-                    removed_or_missing(std::fs::remove_dir_all(&path))
+        let mut current = self
+            .dir
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = current.take() {
+            let mut budget = Budget::default();
+            for owned in session.files.into_values() {
+                if let Err(fault) = owned.remove(&mut budget) {
+                    tracing::warn!(?fault, "staged_cleanup_incomplete");
+                    if matches!(fault.kind, Kind::Budget | Kind::Identity) {
+                        return;
+                    }
                 }
-                Ok(_) => true,
-                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-            });
+            }
+            if let Err(fault) = session.dir.remove_with_budget(&budget) {
+                tracing::warn!(?fault, "staged_directory_retained");
+            }
         }
     }
 }
@@ -381,39 +380,6 @@ impl StagedAttachmentManager {
 impl Drop for StagedAttachmentManager {
     fn drop(&mut self) {
         self.cleanup();
-    }
-}
-
-fn remove_staged_file(path: &Path) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => {
-            clear_readonly_file(path);
-            removed_or_missing(std::fs::remove_file(path))
-        }
-        Ok(_) => true,
-        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-fn removed_or_missing(result: std::io::Result<()>) -> bool {
-    match result {
-        Ok(()) => true,
-        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-fn retry_cleanup(mut attempt: impl FnMut() -> bool) {
-    for _ in 1..CLEANUP_ATTEMPTS {
-        if attempt() {
-            return;
-        }
-        std::thread::sleep(CLEANUP_RETRY_INTERVAL);
-    }
-    if !attempt() {
-        tracing::debug!(
-            attempts = CLEANUP_ATTEMPTS,
-            "staged_attachment_cleanup_deferred"
-        );
     }
 }
 
@@ -695,6 +661,7 @@ mod tests {
 
     impl StagedTestRoot {
         fn new() -> Self {
+            static NEXT_STAGED_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
             let pid = std::process::id();
             let seq = NEXT_STAGED_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now()
@@ -777,7 +744,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn staged_attachment_manager_stages_readonly_and_cleans_delayed() {
+    async fn staged_attachment_manager_stages_writable_and_cleans_delayed() {
         assert_eq!(
             DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
             Duration::from_secs(30)
@@ -798,21 +765,21 @@ mod tests {
             "../evil/path\\name",
         ));
         assert_eq!(
-            mgr_evil
-                .stage_readonly_file(&mut src_file, "../escape", "png")
-                .err(),
+            mgr_evil.stage_file(&mut src_file, "../escape", "png").err(),
             Some(DriverError::InvalidRequest)
         );
         assert_eq!(
             mgr_evil
-                .stage_readonly_file(&mut src_file, "00aa000000000001", "png/exe")
+                .stage_file(&mut src_file, "00aa000000000001", "png/exe")
                 .err(),
             Some(DriverError::InvalidRequest)
         );
         let staged_evil = mgr_evil
-            .stage_readonly_file(&mut src_file, "00aa000000000001", "png")
+            .stage_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage sanitized");
-        assert!(staged_evil.starts_with(staged_attachments_root_for_data_dir(&root_a)));
+        let physical_root = auriga_platform::paths::canonicalize_workspace_path(&root_a)
+            .expect("physical staging root");
+        assert!(staged_evil.starts_with(staged_attachments_root_for_data_dir(&physical_root)));
         mgr_evil.cleanup();
         assert!(!staged_evil.exists());
 
@@ -823,15 +790,18 @@ mod tests {
         );
         let mgr_a = cleanup.manager();
         let p1 = mgr_a
-            .stage_readonly_file(&mut src_file, "00aa000000000001", "png")
+            .stage_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage p1");
         let p2 = mgr_a
-            .stage_readonly_file(&mut src_file, "00aa000000000001", "png")
+            .stage_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage p2");
         assert_ne!(p1, p2);
-        assert!(p1.starts_with(staged_attachments_dir_for_harness(&root_a, "mock-driver")));
+        assert!(p1.starts_with(staged_attachments_dir_for_harness(
+            &physical_root,
+            "mock-driver"
+        )));
         assert!(
-            std::fs::metadata(&p1)
+            !std::fs::metadata(&p1)
                 .expect("meta p1")
                 .permissions()
                 .readonly()
@@ -842,6 +812,11 @@ mod tests {
         cleanup.schedule_turn(vec![p1.clone(), p1.clone(), authentic_blob.clone()]);
         assert_eq!(
             std::fs::read(&p1).expect("read before cleanup"),
+            b"authentic-payload"
+        );
+        std::fs::write(&p1, b"modified").expect("private writable copy");
+        assert_eq!(
+            std::fs::read(&p2).expect("other delivery"),
             b"authentic-payload"
         );
         wait_until_removed(&p1).await;
@@ -864,17 +839,19 @@ mod tests {
 
     #[tokio::test]
     async fn staged_attachment_shutdown_drains_workers_and_rejects_late_staging() {
+        let scope = auriga_platform::process::ManagedProcessRegistry::new();
         let temp = StagedTestRoot::new();
         let source = temp.path().join("source.png");
         std::fs::write(&source, b"source").expect("source");
         let mut input = std::fs::File::open(&source).expect("read source");
         let cleanup = Arc::new(StagedAttachmentCleanup::new(
-            StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+            StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver")
+                .in_scope(Arc::clone(&scope)),
             DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
         ));
         let staged = cleanup
             .manager()
-            .stage_readonly_file(&mut input, "blob", "png")
+            .stage_file(&mut input, "blob", "png")
             .expect("stage");
         cleanup.schedule_turn(vec![staged.clone()]);
 
@@ -889,6 +866,8 @@ mod tests {
             .expect("join in-flight worker");
         });
         in_flight.await.expect("worker in flight");
+        scope.close_scope();
+        assert_eq!(scope.snapshot().resources, 1);
 
         let closing = Arc::clone(&cleanup);
         let closed = tokio::spawn(async move { closing.shutdown().await });
@@ -907,9 +886,7 @@ mod tests {
             "closed tasks reject additions"
         );
         assert_eq!(
-            cleanup
-                .manager()
-                .stage_readonly_file(&mut input, "late", "png"),
+            cleanup.manager().stage_file(&mut input, "late", "png"),
             Err(DriverError::InternalUnavailable),
         );
         release.send(()).expect("release worker");
@@ -917,20 +894,25 @@ mod tests {
             .await
             .expect("the grace timer must not block shutdown")
             .expect("join shutdown");
+        assert!(scope.snapshot().drained());
         assert!(!staged.parent().expect("session directory").exists());
         assert_eq!(std::fs::read(source).expect("source survives"), b"source");
     }
 
     #[test]
-    fn staged_attachment_retry_stops_on_success_or_at_the_limit() {
-        for success_at in [2, usize::MAX] {
-            let mut attempts = 0;
-            retry_cleanup(|| {
-                attempts += 1;
-                attempts == success_at
-            });
-            assert_eq!(attempts, success_at.min(CLEANUP_ATTEMPTS));
-        }
+    fn expired_cleanup_does_not_touch_the_file() {
+        let owner = Directory::temporary("auri-budget").expect("temp");
+        let f = owner.copy("copy.png", &mut &b"test"[..]).expect("copy");
+        assert_eq!(
+            f.remove(&mut Budget::until(std::time::Instant::now()))
+                .expect_err("expired")
+                .kind,
+            Kind::Budget
+        );
+        f.verify().expect("unchanged");
+        assert!(f.remove(&mut Budget::default()).expect("release"));
+        drop(f);
+        owner.remove_empty().expect("remove directory");
     }
 
     #[cfg(windows)]
@@ -948,7 +930,7 @@ mod tests {
         ));
         let staged = cleanup
             .manager()
-            .stage_readonly_file(&mut input, "blob", "png")
+            .stage_file(&mut input, "blob", "png")
             .expect("stage");
         let held = std::fs::OpenOptions::new()
             .read(true)
@@ -961,11 +943,7 @@ mod tests {
         let rollback =
             tokio::task::spawn_blocking(move || rollback.manager().remove_staged_files(&[path]));
         tokio::time::timeout(Duration::from_secs(2), async {
-            while std::fs::metadata(&staged)
-                .expect("held file")
-                .permissions()
-                .readonly()
-            {
+            while cleanup.manager().dir.try_lock().is_ok() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -1000,12 +978,12 @@ mod tests {
             std::fs::write(&source, b"source").expect("source");
             let mut input = std::fs::File::open(source).expect("read source");
             let cleanup = StagedAttachmentCleanup::new(
-                StagedAttachmentManager::for_data_dir(temp.path(), "mock-driver"),
+                StagedAttachmentManager::for_data_dir(temp.path(), "codex"),
                 DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
             );
             let staged = cleanup
                 .manager()
-                .stage_readonly_file(&mut input, "blob", "png")
+                .stage_file(&mut input, "blob", "png")
                 .expect("stage");
             let lock = std::fs::OpenOptions::new()
                 .read(true)
@@ -1020,7 +998,7 @@ mod tests {
             };
             if release_during_cleanup {
                 tokio::join!(remove, async {
-                    tokio::time::sleep(CLEANUP_RETRY_INTERVAL).await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
                     drop(lock);
                 });
                 assert!(!staged.exists());
@@ -1031,7 +1009,13 @@ mod tests {
                     "the file remains in the controlled directory while held"
                 );
                 drop(lock);
-                sweep_orphan_staged_attachments(temp.path());
+                let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+                    &temp.path().join("host.lock"),
+                    None,
+                    vec![staged_attachments_dir_for_harness(Path::new(""), "codex")],
+                )
+                .unwrap();
+                sweep_orphan_staged_attachments_for_harness(&lock, "codex");
                 assert!(!staged.exists(), "startup sweep recovers the released file");
             }
         }
@@ -1049,8 +1033,7 @@ mod tests {
         let authentic_blob = blobs_a.join("00aa000000000001");
         std::fs::write(&authentic_blob, b"authentic-payload").expect("write blob");
 
-        let orphan_dir =
-            staged_attachments_dir_for_harness(&root_a, "mock-driver").join("s-dead-1");
+        let orphan_dir = staged_attachments_dir_for_harness(&root_a, "codex").join("s-321-1-456");
         std::fs::create_dir_all(&orphan_dir).expect("mkdir orphan");
         let orphan_file = orphan_dir.join("1-dead.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -1062,19 +1045,31 @@ mod tests {
         std::fs::create_dir_all(&outside_dir).expect("outside_dir");
         let outside_file = outside_dir.join("keep.txt");
         std::fs::write(&outside_file, b"keep-intact").expect("write outside");
-        let decoy = staged_attachments_dir_for_harness(&root_a, "mock-driver").join("decoy-link");
+        let decoy = staged_attachments_dir_for_harness(&root_a, "codex").join("decoy-link");
         #[cfg(unix)]
         let symlink_created = std::os::unix::fs::symlink(&outside_dir, &decoy).is_ok();
         #[cfg(windows)]
         let symlink_created = std::os::windows::fs::symlink_dir(&outside_dir, &decoy).is_ok();
 
-        let live_b = staged_attachments_dir_for_harness(&root_b, "mock-driver")
+        let live_b = staged_attachments_dir_for_harness(&root_b, "codex")
             .join("s-live-1")
             .join("1-live.png");
         std::fs::create_dir_all(live_b.parent().expect("parent")).expect("mkdir live_b");
         std::fs::write(&live_b, b"live-b").expect("write live_b");
 
-        sweep_orphan_staged_attachments(&root_a);
+        let unknown = staged_attachments_dir_for_harness(&root_a, "codex").join("s-unrelated");
+        std::fs::create_dir_all(&unknown).unwrap();
+        let unrelated = unknown.join("1-dead.png");
+        std::fs::write(&unrelated, b"keep").unwrap();
+        let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
+            &root_a.join("host.lock"),
+            None,
+            vec![staged_attachments_dir_for_harness(Path::new(""), "codex")],
+        )
+        .unwrap();
+        sweep_orphan_staged_attachments_for_harness(&lock, "codex");
+        drop(lock);
+        assert!(unrelated.exists());
         assert!(!orphan_file.exists());
         assert!(!orphan_dir.exists());
         if symlink_created {

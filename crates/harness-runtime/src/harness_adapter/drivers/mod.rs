@@ -38,6 +38,7 @@ pub fn builtin_plugin_registry(
 }
 
 struct BuiltinCatalog {
+    scopes: Vec<PathBuf>,
     plugin_ids: Vec<String>,
     descriptors: Vec<Arc<dyn HarnessDescriptor>>,
 }
@@ -53,6 +54,11 @@ impl BuiltinCatalog {
             descriptors.push(Arc::new(StaticDescriptorRef(descriptor)));
         }
         Self {
+            scopes: registry
+                .unique_plugins()
+                .iter()
+                .flat_map(|p| p.staging_cleanup_scopes())
+                .collect(),
             plugin_ids: registry.plugin_ids(),
             descriptors,
         }
@@ -77,6 +83,25 @@ fn builtin_catalog() -> Result<&'static BuiltinCatalog, RegistrationError> {
 /// 内置目录校验失败时返回注册错误。
 pub fn builtin_plugin_ids() -> Result<Vec<String>, RegistrationError> {
     Ok(builtin_catalog()?.plugin_ids.clone())
+}
+
+/// 锁定内置插件的当前与历史暂存范围。
+/// # Errors
+/// 插件清单冲突时拒绝宿主装配。
+pub fn startup_scopes() -> Result<Vec<PathBuf>, RegistrationError> {
+    Ok(builtin_catalog()?.scopes.clone())
+}
+
+#[test]
+fn registered_history_scopes_match_manifest() {
+    let mut actual = startup_scopes().unwrap();
+    let mut expected: Vec<_> = include_str!("../../../../history-scopes.txt")
+        .lines()
+        .map(PathBuf::from)
+        .collect();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
 }
 
 struct StaticDescriptorRef(&'static dyn HarnessDescriptor);
