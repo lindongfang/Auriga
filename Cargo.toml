@@ -12,7 +12,7 @@ members = [
     "crates/harness-protocol",
     "crates/transcript-store",
     "crates/node",
-    "crates/desktop",
+    "clients/apps/desktop/src-tauri",
 ]
 
 [workspace.package]

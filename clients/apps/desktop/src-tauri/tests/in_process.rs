@@ -1,6 +1,6 @@
 //! 显式备选通道与普通节点共用准入。
 #![cfg(feature = "in-process")]
-#[path = "../../node/tests/support/mod.rs"]
+#[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 use auriga_client::Client;
 use auriga_desktop::open_in_process_channel;

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Auriga Workbench Composer Styles (desktop-workbench/src/styles/composer.css)
+   Auriga Workbench Composer Styles (desktop/src/styles/composer.css)
    F-05 悬浮弹性输入坞、`@` 文件引用浮层、附件租约芯片与排队/转向控制样式。
    严格约束：零硬编码十六进制色值，零 `backdrop-filter` / `-webkit-backdrop-filter`，
    全部 Flex/Grid 容器声明 `min-width: 0`，禁止反向导入 `components/` 或 `workbench/`。

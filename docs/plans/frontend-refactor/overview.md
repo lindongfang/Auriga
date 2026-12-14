@@ -1,6 +1,6 @@
 # 前端重构方案
 
-从[现有 SolidJS 入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
+从[现有 SolidJS 入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
 
 ## 重构目标与复用边界
 
@@ -15,19 +15,19 @@
 
 ## Desktop 工程迁移
 
-按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)单独迁移工程，可与后端解耦并行，也可延后至 Vue 双入口收口时执行。以下旧路径用于迁移前定位，迁移后按同一相对结构在新应用根目录复核。
+按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)已单独归并桌面工程。继续使用 SolidJS 工作台，Vue 集成另行推进。
 
-1. 将 `clients/apps/desktop-workbench/` 整体迁至 `clients/apps/desktop/`，将 `crates/desktop/` 移至其 `src-tauri/`。保留包名、二进制名称、应用标识和数据目录。
+1. 工作台位于 `clients/apps/desktop/`，原生壳位于其 `src-tauri/`。保留包名、二进制名称、应用标识和数据目录。
 2. 同步更新 Cargo 与 npm 工作区、锁文件、Tauri 构建与资源路径、测试、打包脚本和持续集成配置。验证窗口权限、内容安全策略和附件来源校验不变。
    - 将 `clients/apps/desktop/src-tauri/**` 排除在 ESLint、TypeScript 的前端源码扫描和 Vite 的开发监听范围外。验证修改 Rust 文件或生成构建产物不会触发前端重复刷新，Tauri 自身的构建和监听仍然有效。
-   - 检查[桌面集成测试](../../../crates/desktop/tests/m3_desktop_shell.rs)、构建脚本和打包配置中的 `CARGO_MANIFEST_DIR`、`../../` 与逐级父目录定位。原生包到仓库根由两级变为四级，优先统一定位工作区根。分别从仓库根和应用目录验证资源、测试夹具及二进制路径。
+   - 检查[桌面集成测试](../../../clients/apps/desktop/src-tauri/tests/m3_desktop_shell.rs)、构建脚本和打包配置中的 `CARGO_MANIFEST_DIR`、`../../` 与逐级父目录定位。原生包到仓库根由两级变为四级，优先统一定位工作区根。分别从仓库根和应用目录验证资源、测试夹具及二进制路径。
 3. 在 Windows、macOS、Linux 验证普通桌面不链接 Node、无头节点不引入图形库，显式进程内模式仍能构建。冷启动拉起、热启动附着，退出再打开后确认后台任务连续。用 Chromium 和 WebKit 复核工作台只建立一套连接与订阅。
 
 若目录迁移失败，成组回退路径和构建配置，保留用户数据与原入口。后续步骤见[三个模块的整合顺序](../backend-refactor/overview.md#三个模块的整合顺序)。
 
 ## 双入口期间的约束
 
-在 `clients/apps/desktop-workbench/` 内隔离建设，以下为迁移期间的路径约定。最终目录以[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)为准。
+在 `clients/apps/desktop/` 内隔离建设，以下为迁移期间的路径约定。最终目录以[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)为准。
 
 | 用途 | 过渡期 | 正式切换后 |
 |---|---|---|
@@ -74,7 +74,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 ## 偏好迁移验收
 
-切换正式入口前，核对[旧入口](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
+切换正式入口前，核对[旧入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
 
 | 已有数据 | 迁移检查 |
 |---|---|
@@ -82,7 +82,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 | [侧栏视图](../../../clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
 | [各节点最近工作目录](../../../clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
 
-[旧入口建会话后](../../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
+[旧入口建会话后](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
 
 覆盖首次迁移、重复启动、旧值损坏、读取迟到和保存失败。验证已确认的新值不会被旧数据再次覆盖，未保存的修改不显示为成功。检查恢复过程没有触发偏好回写、会话配置更新或远程偏好请求。
 

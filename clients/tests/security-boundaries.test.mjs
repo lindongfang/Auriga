@@ -192,29 +192,29 @@ test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽�
     );
   }
 
-  assert.equal(isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/mock-transport.ts"), true);
+  assert.equal(isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/mock-transport.ts"), true);
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/composer/ComposerPreview.tsx"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/composer/ComposerPreview.tsx"),
     true,
   );
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/SettingsCenterPreview.tsx"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/settings/SettingsCenterPreview.tsx"),
     true,
   );
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/sidebar/SidebarPreviewApp.tsx"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/sidebar/SidebarPreviewApp.tsx"),
     true,
   );
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/ExternalPreviewList.tsx"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/components/ExternalPreviewList.tsx"),
     false,
   );
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/components/external-preview-model.ts"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/components/external-preview-model.ts"),
     false,
   );
   assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop-workbench/src/workbench/settings/HarnessesTab.tsx"),
+    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/settings/HarnessesTab.tsx"),
     false,
   );
 });

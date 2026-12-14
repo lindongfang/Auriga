@@ -25,7 +25,7 @@
 ### 客户端解耦验收
 
 1. **路径和原语**　拆分 [HostPaths](../../../crates/node/src/host_paths.rs)，将数据库、锁和大载荷布局归 Node。用同一隔离目录核对桌面与 CLI 仍能发现正确端点。核对指纹格式、日志初始化及 `keyvault` 重导出，平台只提供系统原语，各入口保留自身展示与日志配置。
-2. **附件传输**　追踪 [Node 重导出](../../../crates/node/src/internal.rs)、[节点读取实现](../../../crates/node/src/blob_read.rs)和 [桌面只读实现](../../../crates/desktop/src/blob_read.rs)的真实编译路径。移除失效副本，分别保留客户端请求和服务端处理。梳理 `blob_ingress` 的端点、限额、超时及测试辅助，验证本机上传、分段读取、超时和断开清理。
+2. **附件传输**　追踪 [Node 重导出](../../../crates/node/src/internal.rs)、[节点读取实现](../../../crates/node/src/blob_read.rs)和 [桌面只读实现](../../../clients/apps/desktop/src-tauri/src/blob_read.rs)的真实编译路径。移除失效副本，分别保留客户端请求和服务端处理。梳理 `blob_ingress` 的端点、限额、超时及测试辅助，验证本机上传、分段读取、超时和断开清理。
 3. **依赖图**　检查 Cargo 普通依赖的传递闭包，Node 与 Client 互不可达，Client 不含两个存储包。同步调整工作区依赖门禁。覆盖同包的 `auri` 管理入口，不能仅将引用从库源码移到二进制源码。单独核对测试依赖和特性合并。
 4. **最小构建**　用[工作区外消费者](../../../testing/ci/client-consumers.mjs)关闭默认特性，分别编译纯本机、纯远程和两者组合。检查纯远程不带宿主数据库布局与本机附着，纯本机不引入客户端 TLS 和 WebSocket 栈。验证桌面远程连接、附件及重连迁移后再移除旧传输依赖。无头节点独立构建，区分网关所需的服务端 TLS 与客户端依赖。
 
@@ -103,7 +103,7 @@
 - 提取运行库前，将 `auriga-harness-driver` 更名为 `auriga-harness-protocol`，同步更新目录、依赖声明、导入、规格和静态检查，验证工作区传递依赖仍仅含 `auriga-platform`。
 - 拆解[当前附件实现](../../../crates/harness-runtime/src/harness_adapter/kernel/attachments.rs)。独立消费者提供本地图片和临时目录，验证无需宿主库、会话登记或固定目录布局。节点内另测跨根会话拒绝、临时引用拒绝、预算超限、延迟清理与异常重启清扫，不得删除正本。
 - 提取节点 SDK 时，将 `crates/host`、`auriga-host` 和 `auriga_host` 分别改为 `crates/node`、`auriga-node` 和 `auriga_node`。同步更新工作区、导入、测试、构建脚本和文档引用，验证 `auri` 命令名及行为保持不变。
-- [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md)与[桌面构建入口](../../../crates/desktop/Cargo.toml)要求分别检查普通桌面、显式进程内备选和无图形依赖的无头节点。
+- [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md)与[桌面构建入口](../../../clients/apps/desktop/src-tauri/Cargo.toml)要求分别检查普通桌面、显式进程内备选和无图形依赖的无头节点。
 - 首批扩展优先验证异步只读事件。飞书提醒可评估复用受限通知中继。双向交互、额外事件披露、安装与执行第三方代码须另行确定身份、授权和隔离方案。
 
 ## 接口隔离与配置验收

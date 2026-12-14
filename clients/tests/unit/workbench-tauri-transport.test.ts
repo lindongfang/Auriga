@@ -15,13 +15,13 @@ import {
   type RemoteServerFrameEvent,
   type RemoteNodeSnapshot,
   type LocalHostBootstrapSummary,
-} from "../../apps/desktop-workbench/src/workbench/platform-port.js";
+} from "../../apps/desktop/src/workbench/platform-port.js";
 import {
   bootstrapStateToWelcome,
   createTauriFrameTransport,
   createTauriRemoteNodeChannel,
-} from "../../apps/desktop-workbench/src/workbench/tauri-transport.js";
-import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+} from "../../apps/desktop/src/workbench/tauri-transport.js";
+import { createWorkbenchStore } from "../../apps/desktop/src/workbench/workbench-store.js";
 
 function createTestBridge(options: {
   readonly connected: boolean;

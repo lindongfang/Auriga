@@ -7,6 +7,7 @@
   "references": [
     { "path": "../../packages/contract-client" }
   ],
+  "exclude": ["src-tauri"],
   "include": [
     "src/main.ts",
     "src/styles/**/*.ts",

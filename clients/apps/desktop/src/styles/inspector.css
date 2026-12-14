@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Auriga Workbench Inspector Styles (desktop-workbench/src/styles/inspector.css)
+   Auriga Workbench Inspector Styles (desktop/src/styles/inspector.css)
    F-06 右侧「文件 / 子 Agent」面板、双栏只读源码/Split Diff 审阅窗与双栏子 Agent 协同弹窗。
    分层约束：Rank 1 样式层，严禁反向导入 `components/` 或 `workbench/`；
    全部颜色消费 `tokens.css` 三主题语义变量，严禁硬编码十六进制色值与大面积 `backdrop-filter: blur()`。

@@ -3,11 +3,11 @@ import {
   PROTOCOL_VERSION,
   type TimelineItemKind,
 } from "@auriga/contract-client";
-import { MAX_INLINE_BLOB_BYTES } from "../../apps/desktop-workbench/src/components/timeline/helpers.js";
+import { MAX_INLINE_BLOB_BYTES } from "../../apps/desktop/src/components/timeline/helpers.js";
 import {
   createMockWorkbenchTransport,
   parseMockBootOptionsFromSearch,
-} from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
+} from "../../apps/desktop/src/workbench/mock-transport.js";
 
 function makeHello() {
   return {

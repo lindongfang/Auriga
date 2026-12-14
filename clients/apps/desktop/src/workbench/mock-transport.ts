@@ -1233,7 +1233,7 @@ export function createMockWorkbenchTransport(
         },
         {
           kind: "tool_call",
-          text: "$ rg -n \"scroll-region\" clients/apps/desktop-workbench/src\n12: class=\"ext-preview-viewport scroll-region\"\n44: class=\"conv-scroll-viewport scroll-region\"\n68: class=\"ext-preview-code-output scroll-region\"\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\nline-11\nline-12\nline-13\nline-14\nline-15",
+          text: "$ rg -n \"scroll-region\" clients/apps/desktop/src\n12: class=\"ext-preview-viewport scroll-region\"\n44: class=\"conv-scroll-viewport scroll-region\"\n68: class=\"ext-preview-code-output scroll-region\"\nline-4\nline-5\nline-6\nline-7\nline-8\nline-9\nline-10\nline-11\nline-12\nline-13\nline-14\nline-15",
           isComplete: true,
           subagentSessionId: null,
         },
@@ -1378,7 +1378,7 @@ export function createMockWorkbenchTransport(
       kind: "reasoning_block",
       mergeMode: "replace",
       isComplete: true,
-      text: "思考步骤：先只读检索 crates/desktop/src/desktop 与 clients/ 目录结构。",
+      text: "思考步骤：先只读检索 clients/apps/desktop/src-tauri/src/desktop 与 clients/ 目录结构。",
       subagentSessionId: null,
     },
     {
@@ -1388,7 +1388,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[read_file] crates/desktop/src/desktop/attached_pipe.rs (ok)",
+      text: "[read_file] clients/apps/desktop/src-tauri/src/desktop/attached_pipe.rs (ok)",
       subagentSessionId: null,
     },
     {
@@ -1408,7 +1408,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[list_files] clients/apps/desktop-workbench/src/",
+      text: "[list_files] clients/apps/desktop/src/",
       subagentSessionId: null,
     },
   ];
@@ -1811,7 +1811,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[read_file] clients/apps/desktop-workbench/src/app.tsx (0.12s)",
+      text: "[read_file] clients/apps/desktop/src/app.tsx (0.12s)",
       subagentSessionId: null,
     },
     {
@@ -1831,7 +1831,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[list_files] clients/apps/desktop-workbench/src/components/timeline/ (0.05s)",
+      text: "[list_files] clients/apps/desktop/src/components/timeline/ (0.05s)",
       subagentSessionId: null,
     },
     {
@@ -2275,7 +2275,7 @@ export function createMockWorkbenchTransport(
       kind: "tool_call",
       mergeMode: "replace",
       isComplete: true,
-      text: "[grep] allowScriptHref clients/apps/desktop-workbench/src (0.09s)\nsrc/components/timeline/helpers.ts:102",
+      text: "[grep] allowScriptHref clients/apps/desktop/src (0.09s)\nsrc/components/timeline/helpers.ts:102",
       subagentSessionId: "sub-showcase-running",
     },
     {

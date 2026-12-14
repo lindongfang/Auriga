@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Auriga Workbench Timeline Styles (desktop-workbench/src/styles/timeline.css)
+   Auriga Workbench Timeline Styles (desktop/src/styles/timeline.css)
    F-04 主/子共用对话时间线、4 档过程展示密度与提问/审批/变更卡片套件独占样式。
    - 100% 消费 `tokens.css` 三主题语义令牌（零硬编码色值、零 backdrop-filter）；
    - 严守 `min-width: 0; min-height: 0` WebKit 溢出防御与 `196px` 工具输出封顶；

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildPlatformBlobUrl } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
-import { createDesktopHello } from "../../apps/desktop-workbench/src/workbench/shell.js";
+import { buildPlatformBlobUrl } from "../../apps/desktop/src/workbench/platform-port.js";
+import { createDesktopHello } from "../../apps/desktop/src/workbench/shell.js";
 
 describe("desktop-workbench smoke helpers", () => {
   it("constructs platform-specific auriga-blob URLs", () => {

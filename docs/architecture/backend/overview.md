@@ -21,7 +21,7 @@ flowchart BT
 
   Host["crates/node (auriga-node)<br/>节点装配 | auri CLI"]
   Host --> Extension["crates/extension (auriga-extension)<br/>可信只读扩展接口及可选运行管理"]
-  Desktop["crates/desktop (auriga-desktop)"] --> Client
+  Desktop["clients/apps/desktop/src-tauri (auriga-desktop)"] --> Client
   Desktop --> Platform
   Desktop --> Contract
   Desktop -.->|"仅 in-process"| Host
@@ -184,7 +184,7 @@ flowchart BT
 
 本机通道和远程固定公钥的 TLS 1.3 WebSocket 每次连接各握手一次。桌面接管已握手传输，保留 TypeScript 请求匹配和订阅管理。独立应用使用 `Client`，调用方提供签名、重连与分页补齐，只确认已应用的时间线位置。断线后未回执命令结果未知，不自动重发。客户端不接入宿主数据库。
 
-[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。[宿主存储布局](../../../crates/node/src/host_paths.rs)由 Node 管理。桌面通过[应用根目录](../../../crates/desktop/src/paths.rs)准备日志与用户配置，仅在附着时短暂试锁、在主窗口校验后只读访问附件。
+[设备认证](../../../crates/client/src/device_auth.rs)按设备契约组织紧凑 JWS 并提供公开指纹分组，私钥保管、字节签名、SPKI 指纹和节点标识派生留在平台。[宿主存储布局](../../../crates/node/src/host_paths.rs)由 Node 管理。桌面通过[应用根目录](../../../clients/apps/desktop/src-tauri/src/paths.rs)准备日志与用户配置，仅在附着时短暂试锁、在主窗口校验后只读访问附件。
 
 ### 2.12 驱动运行库（`auriga-harness-runtime`）
 
@@ -586,7 +586,7 @@ sequenceDiagram
 
 **编译依赖**　同包管理命令使用本机平台流和协议，Node 仅在测试和示例中引用 Client。两包生产依赖互不可达。Node 管理数据库、锁和大载荷路径，平台提供系统目录、密钥存取与本机通信原语。客户端仅解析附着所需的端点，不掌握宿主数据库布局。协议层只共享消息和纯契约定义。
 
-**应用入口**　[节点命令](../../../crates/node/src/logging.rs)与[桌面入口](../../../crates/desktop/src/logging.rs)各自解析过滤器、安装日志订阅器并释放写入句柄。[平台文件轮转](../../../crates/platform/src/rotation.rs)只执行显式传入的路径、大小和保留参数。节点与桌面各自取得密钥策略来源，通过平台操作密钥。SDK 不安装订阅器，也不读取应用的密钥配置。旧调用方需移除 `auriga_client::logging` 和 `auriga_client::keyvault` 引用，在应用中配置日志和密钥保管，远程调用按[客户端协议](../protocol.md)提供签名回调。
+**应用入口**　[节点命令](../../../crates/node/src/logging.rs)与[桌面入口](../../../clients/apps/desktop/src-tauri/src/logging.rs)各自解析过滤器、安装日志订阅器并释放写入句柄。[平台文件轮转](../../../crates/platform/src/rotation.rs)只执行显式传入的路径、大小和保留参数。节点与桌面各自取得密钥策略来源，通过平台操作密钥。SDK 不安装订阅器，也不读取应用的密钥配置。旧调用方需移除 `auriga_client::logging` 和 `auriga_client::keyvault` 引用，在应用中配置日志和密钥保管，远程调用按[客户端协议](../protocol.md)提供签名回调。
 
 **传输组合**　Client 核心提供请求匹配和事件处理，默认启用 `local` 和 `remote`。设置 `default-features = false` 后，`local` 提供本机通信、上传与平台密钥工具，`remote` 提供 TLS、WSS 与 HTTPS，纯远程应用只需提供签名回调。[节点访问操作](../../../crates/client/src/remote/access.rs)负责配对、断言构造和远程附件读写。桌面保管密钥、管理配对会话，并按当前节点和连接代际处理结果。兼容特性 `native` 仅启用两种传输。远程连接的读写和心跳由 [Client](../../../crates/client/src/remote/pump.rs) 执行，桌面负责节点选择、回调和重连调度。
 
@@ -602,7 +602,7 @@ Client 面向调用节点的应用，节点 SDK 面向创建和管理节点实�
 
 ### 4.6 统一节点服务
 
-按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，原控制面包已拆入准入、应用、领域及端口，`transport::remote` 已承担远程传输。两项合包完成后，按合包前基线计算，Rust 工作区由 14 个包减至 12 个，包含两个独立存储包和桌面原生壳，桌面目录迁移单独排期。以下为 `crates/node/src/` 的目标职责。
+按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，原控制面包已拆入准入、应用、领域及端口，`transport::remote` 已承担远程传输。两项合包完成后，按合包前基线计算，Rust 工作区由 14 个包减至 12 个，包含两个独立存储包和桌面原生壳，桌面原生壳位于工作台的 src-tauri 目录。以下为 `crates/node/src/` 的目标职责。
 
 | 模块 | 状态和操作 | 约束 |
 |---|---|---|

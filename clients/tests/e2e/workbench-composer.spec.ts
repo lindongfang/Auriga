@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { ComposerPreviewMetrics } from "../../apps/desktop-workbench/src/workbench/composer/ComposerPreview.js";
+import type { ComposerPreviewMetrics } from "../../apps/desktop/src/workbench/composer/ComposerPreview.js";
 
 function attachErrorGuards(page: Page) {
   const consoleErrors: string[] = [];

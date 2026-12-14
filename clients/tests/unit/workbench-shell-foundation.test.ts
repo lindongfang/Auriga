@@ -7,7 +7,7 @@ import {
   ICON_DEFINITIONS,
   ICON_NAMES,
   resolveDriverIconName,
-} from "../../apps/desktop-workbench/src/components/ui/icon-paths.js";
+} from "../../apps/desktop/src/components/ui/icon-paths.js";
 import {
   DEFAULT_THEME_SCHEME,
   THEME_METADATA,
@@ -16,7 +16,7 @@ import {
   formatShortcutHint,
   isDarkThemeScheme,
   normalizeThemeScheme,
-} from "../../apps/desktop-workbench/src/styles/theme.js";
+} from "../../apps/desktop/src/styles/theme.js";
 import {
   ESCAPE_PASS_THROUGH,
   LEFT_SIDEBAR_DEFAULT_WIDTH,
@@ -33,11 +33,11 @@ import {
   isRestrictedNotifierScope,
   reconcilePaneVisibilityOnResize,
   resolveInitialPaneVisibility,
-} from "../../apps/desktop-workbench/src/workbench/shell.js";
+} from "../../apps/desktop/src/workbench/shell.js";
 
 const APP_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
-  "../../apps/desktop-workbench",
+  "../../apps/desktop",
 );
 
 describe("F-01 三主题设计与平台提示", () => {
@@ -457,7 +457,7 @@ describe("F-01 受控单色 SVG 图标库与源码/样式静态红线扫描", ()
       }
     }
 
-    // desktop-workbench/tsconfig.json（无 JSX 纯 Node 入口）不得误收 .tsx 或 barrel
+    // desktop/tsconfig.json（无 JSX 纯 Node 入口）不得误收 .tsx 或 barrel
     const pkgTsConfig = JSON.parse(readFileSync(join(APP_ROOT, "tsconfig.json"), "utf8")) as {
       include?: string[];
     };

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Auriga Workbench Shell Layout Styles (desktop-workbench/src/styles/shell.css)
+   Auriga Workbench Shell Layout Styles (desktop/src/styles/shell.css)
    承载平台中立无边框顶栏、可拖拽三栏弹性插槽壳层、窄视口抽屉遮罩与标准模态层容器。
    性能红线：遮罩统一采用实色半透明 `var(--modal-mask)`，严禁大面积 `backdrop-filter: blur()`。
    ========================================================================== */

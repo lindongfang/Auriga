@@ -12,7 +12,7 @@ import {
   deriveTurnIdleWarningView,
   resolveConversationStatusMeta,
   summarizeWorkspaceTopology,
-} from "../../apps/desktop-workbench/src/workbench/conversation/conversation-model.js";
+} from "../../apps/desktop/src/workbench/conversation/conversation-model.js";
 
 function makeItem(
   overrides: Partial<ProjectedTimelineItem> & {

@@ -7,6 +7,7 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "apps/desktop/src-tauri/**",
       "**/node_modules/**",
       "playwright-report/**",
       "test-results/**",
@@ -23,7 +24,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["apps/desktop-workbench/src/**/*.{ts,tsx}"],
+    files: ["apps/desktop/src/**/*.{ts,tsx}"],
     ...solid,
     languageOptions: {
       ...solid.languageOptions,

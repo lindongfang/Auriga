@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { ContractCommandError } from "@auriga/contract-client";
-import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
-import { recoveryNotice, promptFailure } from "../../apps/desktop-workbench/src/workbench/session-recovery.js";
+import { createWorkbenchStore } from "../../apps/desktop/src/workbench/workbench-store.js";
+import { recoveryNotice, promptFailure } from "../../apps/desktop/src/workbench/session-recovery.js";
 
 it("WKBN-051 only reports a positive declaration", () => {
   expect(recoveryNotice(true)).toContain("支持原生恢复");

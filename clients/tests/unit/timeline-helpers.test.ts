@@ -20,7 +20,7 @@ import {
   resolveSubagentStatusPresentation,
   resolveToolCardDefaultBodyOpen,
   summarizeSubagentLatestText,
-} from "../../apps/desktop-workbench/src/components/timeline/helpers.js";
+} from "../../apps/desktop/src/components/timeline/helpers.js";
 
 describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输出摘要与 Range 解析)", () => {
   it("将危险协议链接（javascript: / data: / vbscript: / file:）一律降级为纯文本，仅放行 http(s)://", () => {
@@ -521,7 +521,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
 
   it("formatMessageTimestamp 按本地时间格式化 MM-DD HH:mm 且空值/非法值返回 null", async () => {
     const { formatMessageTimestamp } = await import(
-      "../../apps/desktop-workbench/src/components/timeline/helpers.js"
+      "../../apps/desktop/src/components/timeline/helpers.js"
     );
     const localSample = new Date(2026, 11, 9, 8, 5, 30, 0).getTime();
     expect(formatMessageTimestamp(localSample)).toBe("12-09 08:05");
@@ -538,7 +538,7 @@ describe("WP3 timeline pure helpers (安全链接降级、消息解析、大输�
       layoutApprovalOptions,
       resolvePermissionOptionSortRank,
     } = await import(
-      "../../apps/desktop-workbench/src/components/timeline/helpers.js"
+      "../../apps/desktop/src/components/timeline/helpers.js"
     );
 
     expect(

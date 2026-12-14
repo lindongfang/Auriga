@@ -11,8 +11,8 @@ import {
   listSourceFiles,
   stripJsComments,
 } from "../support/source-scan.mjs";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
-import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
+import { createMockWorkbenchTransport } from "../../apps/desktop/src/workbench/mock-transport.js";
+import { MAX_EPHEMERAL_BLOB_BYTES } from "../../apps/desktop/src/workbench/platform-port.js";
 import {
   buildOutboundPromptPayload,
   canonicalHarnessLabel,
@@ -39,16 +39,16 @@ import {
   stripAtQueryOnSelect,
   validateAttachmentFile,
   type WorkspaceFileCandidate,
-} from "../../apps/desktop-workbench/src/workbench/composer/composer-model.js";
+} from "../../apps/desktop/src/workbench/composer/composer-model.js";
 import {
   FALLBACK_EMPTY_HARNESS_CAPABILITIES,
   formatHarnessDisplayName,
   selectFirstEnabledHarnessId,
-} from "../../apps/desktop-workbench/src/components/harness-presentation.js";
+} from "../../apps/desktop/src/components/harness-presentation.js";
 
 const APP_ROOT = join(
   dirname(fileURLToPath(import.meta.url)),
-  "../../apps/desktop-workbench",
+  "../../apps/desktop",
 );
 
 function stripCssComments(css: string): string {
@@ -330,7 +330,7 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
     expect(exactRepo.extractedChips.map((c) => c.path)).toEqual(["packages/b/index.ts:L3"]);
     expect(exactRepo.cleanedText).toBe("修复 @packages/b/index.ts:L3");
 
-    expect(middleTruncateWorkspacePath("clients/apps/desktop-workbench/src/app.ts", 28)).toContain(
+    expect(middleTruncateWorkspacePath("clients/apps/desktop/src/app.ts", 28)).toContain(
       "...",
     );
 
@@ -782,7 +782,7 @@ describe("WKBN-037: @工作区引用、16 MiB 校验、载荷构造与动作按�
       ]),
     ).toBe("claude-acp");
 
-    // 3. 递归扫描 clients/apps/desktop-workbench/src/ 全部生产源文件，仅豁免品牌图标表、官方只读 metadata 字典与注释/测试夹具
+    // 3. 递归扫描 clients/apps/desktop/src/ 全部生产源文件，仅豁免品牌图标表、官方只读 metadata 字典与注释/测试夹具
     const srcRoot = join(APP_ROOT, "src");
     const prodFiles = listSourceFiles(srcRoot);
     expect(prodFiles.length).toBeGreaterThan(25);

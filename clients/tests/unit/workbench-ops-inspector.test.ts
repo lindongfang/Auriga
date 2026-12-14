@@ -9,8 +9,8 @@ import {
 import {
   formatTimelineItemRawJson,
   summarizeTimelineItemInspector,
-} from "../../apps/desktop-workbench/src/components/timeline/inspector-helpers.js";
-import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
+} from "../../apps/desktop/src/components/timeline/inspector-helpers.js";
+import * as opsHelpers from "../../apps/desktop/src/workbench/ops-helpers.js";
 import {
   NODE_RECENT_WORKSPACES_STORAGE_KEY,
   buildTerminalRestoreCommand,
@@ -21,17 +21,17 @@ import {
   validateBackupOutputPath,
   validateDoctorRedaction,
   type StoragePort,
-} from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
+} from "../../apps/desktop/src/workbench/ops-helpers.js";
 import {
   buildDirectoryBreadcrumbs,
   filterDirectoryEntries,
   normalizeCreateDirectoryErrorMessage,
   normalizeDirectoryErrorMessage,
   validateNewDirectoryName,
-} from "../../apps/desktop-workbench/src/workbench/modals/directory-browser-model.js";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
-import { createDesktopBridgePort } from "../../apps/desktop-workbench/src/workbench/platform-port.js";
-import { createTauriRemoteNodeChannel } from "../../apps/desktop-workbench/src/workbench/tauri-transport.js";
+} from "../../apps/desktop/src/workbench/modals/directory-browser-model.js";
+import { createMockWorkbenchTransport } from "../../apps/desktop/src/workbench/mock-transport.js";
+import { createDesktopBridgePort } from "../../apps/desktop/src/workbench/platform-port.js";
+import { createTauriRemoteNodeChannel } from "../../apps/desktop/src/workbench/tauri-transport.js";
 import { ContractCommandError, FrameSessionTransport } from "@auriga/contract-client";
 
 function makeHello() {

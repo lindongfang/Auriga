@@ -4,8 +4,8 @@ import {
   formatExternalPreviewDriverLabel,
   resolveExternalPreviewActionState,
   resolveExternalPreviewItemMeta,
-} from "../../apps/desktop-workbench/src/components/external-preview-model.js";
-import { parseMarkdownDocument } from "../../apps/desktop-workbench/src/components/markdown/parser.js";
+} from "../../apps/desktop/src/components/external-preview-model.js";
+import { parseMarkdownDocument } from "../../apps/desktop/src/components/markdown/parser.js";
 
 describe("ExternalPreview pure model & markdown safety", () => {
   it("将全部 TimelineItemKind 映射为规范中文角色与事件标签且零裸露英文枚举", () => {

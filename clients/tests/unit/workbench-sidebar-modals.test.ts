@@ -13,7 +13,7 @@ import type {
   SessionSummary,
   TimelineGenerationToken,
 } from "@auriga/contract-client";
-import { createWorkbenchStore, type WorkbenchNodeEntry } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+import { createWorkbenchStore, type WorkbenchNodeEntry } from "../../apps/desktop/src/workbench/workbench-store.js";
 import {
   SIDEBAR_VIEW_MODE_STORAGE_KEY,
   applyExternalQueryError,
@@ -34,8 +34,8 @@ import {
   savePersistedSidebarViewMode,
   shouldRenderSidebarNodeGroup,
   splitPathSegments,
-} from "../../apps/desktop-workbench/src/workbench/sidebar/sidebar-model.js";
-import * as sessionModalsModel from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
+} from "../../apps/desktop/src/workbench/sidebar/sidebar-model.js";
+import * as sessionModalsModel from "../../apps/desktop/src/workbench/modals/session-modals-model.js";
 import {
   buildDefaultForkTitle,
   collectKnownWorkspacesForNode,
@@ -52,7 +52,7 @@ import {
   resolveWorkspacePathOnNodeSwitch,
   suggestForkBranchName,
   validateForkBranchName,
-} from "../../apps/desktop-workbench/src/workbench/modals/session-modals-model.js";
+} from "../../apps/desktop/src/workbench/modals/session-modals-model.js";
 
 const GEN = "gen-unit-1" as TimelineGenerationToken;
 
@@ -1094,7 +1094,7 @@ describe("F-03 四类生命周期弹窗纯模型与 CSS 静态边界守卫", () 
   });
 
   test("WKBN-028: sidebar.css 零硬编码 #hex 色值、零 backdrop-filter 且 sidebar/modals 零原生 <select> 与 innerHTML", () => {
-    const appRoot = resolve(import.meta.dirname, "../../apps/desktop-workbench/src");
+    const appRoot = resolve(import.meta.dirname, "../../apps/desktop/src");
     const sidebarCss = readFileSync(join(appRoot, "styles", "sidebar.css"), "utf8");
     const strippedCss = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, "");
 

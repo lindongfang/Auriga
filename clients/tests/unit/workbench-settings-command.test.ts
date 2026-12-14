@@ -3,9 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import type { HarnessCapabilities, PairedDeviceSummary } from "@auriga/contract-client";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
-import * as opsHelpers from "../../apps/desktop-workbench/src/workbench/ops-helpers.js";
-import * as settingsHelpers from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
+import { createMockWorkbenchTransport } from "../../apps/desktop/src/workbench/mock-transport.js";
+import * as opsHelpers from "../../apps/desktop/src/workbench/ops-helpers.js";
+import * as settingsHelpers from "../../apps/desktop/src/workbench/settings/settings-helpers.js";
 import {
   DEFAULT_READING_WIDTH_PX,
   READING_WIDTH_OPTIONS,
@@ -35,7 +35,7 @@ import {
   validateHarnessDefaultPermissionMode,
   validatePairingGrantRole,
   validatePhysicalAbsoluteBackupPath,
-} from "../../apps/desktop-workbench/src/workbench/settings/settings-helpers.js";
+} from "../../apps/desktop/src/workbench/settings/settings-helpers.js";
 import {
   buildCommandCenterItems,
   filterCommandCenterItems,
@@ -45,7 +45,7 @@ import {
   stepCommandSelection,
   type CommandCenterSessionEntry,
   type CommandCenterWorkspaceFile,
-} from "../../apps/desktop-workbench/src/workbench/modals/command-center-model.js";
+} from "../../apps/desktop/src/workbench/modals/command-center-model.js";
 
 function encodeBase64Url(json: unknown): string {
   return Buffer.from(JSON.stringify(json), "utf8").toString("base64url");
@@ -184,7 +184,7 @@ describe("F-07 WP1: 设置中心纯逻辑校验器与权限裁剪 (WKBN-031)", (
   test("StartupModeDialog、CircuitBreakerBanner 与 prewarm-controller 物理删除且业务源码零残留，样式收敛", () => {
     const appRoot = join(
       dirname(fileURLToPath(import.meta.url)),
-      "../../apps/desktop-workbench",
+      "../../apps/desktop",
     );
     expect(
       existsSync(join(appRoot, "src/workbench/StartupModeDialog.tsx")),

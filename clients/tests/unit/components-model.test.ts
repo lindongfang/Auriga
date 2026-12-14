@@ -4,7 +4,7 @@ import {
   formatPermissionOption,
   resolvePermissionOptionHint,
   resolvePermissionOptionTone,
-} from "../../apps/desktop-workbench/src/components/timeline/helpers.js";
+} from "../../apps/desktop/src/components/timeline/helpers.js";
 
 describe("WP3 approval & component pure models", () => {
   it("原样映射 PermissionOptionWire 选项并在标签缺失时回退 optionId", () => {

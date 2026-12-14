@@ -40,7 +40,7 @@ test.describe("Issue #360: 零 innerHTML 的 GFM Markdown 表格解析与双内�
       "",
       "| 节点ID | 仓库相对路径与超长诊断标识 | 协议版本 | 吞吐率 | 状态标签 | 备注摘要 |",
       "| --- | --- | --- | --- | --- | --- |",
-      "| node-alpha-01 | clients/apps/desktop-workbench/src/components/markdown/MarkdownContent.tsx | v2026.12 | 4820 msg/s | healthy | 超宽表格在窄视口应仅触发容器内部横向滚动而不撑破外层卡片 |",
+      "| node-alpha-01 | clients/apps/desktop/src/components/markdown/MarkdownContent.tsx | v2026.12 | 4820 msg/s | healthy | 超宽表格在窄视口应仅触发容器内部横向滚动而不撑破外层卡片 |",
       "",
       "| 待闭合列1 | 待闭合列2 |",
       "| --- | -",

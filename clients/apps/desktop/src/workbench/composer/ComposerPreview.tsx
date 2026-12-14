@@ -132,7 +132,7 @@ const ENABLED_HARNESSES: readonly EnabledHarnessOption[] = [
 const EXTRA_WORKSPACE_FIXTURES: readonly WorkspaceFileCandidate[] = [
   { path: "packages/a/index.ts", changeKind: "modified", additions: 8, deletions: 2 },
   { path: "packages/b/index.ts", changeKind: "added", additions: 14, deletions: 0 },
-  { path: "clients/apps/desktop-workbench/src/app.ts", changeKind: null },
+  { path: "clients/apps/desktop/src/app.ts", changeKind: null },
   { path: "assets/logo.png", changeKind: "added", isBinary: true },
   { path: "docs/obsolete-draft.md", changeKind: "deleted", additions: 0, deletions: 12 },
 ];

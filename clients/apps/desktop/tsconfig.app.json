@@ -9,5 +9,6 @@
     "jsxImportSource": "solid-js",
     "types": ["vite/client"]
   },
+  "exclude": ["src-tauri"],
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

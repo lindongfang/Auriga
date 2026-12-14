@@ -1,6 +1,6 @@
 /* ==========================================================================
    Auriga Workbench Sidebar & Lifecycle Modals Styles
-   (desktop-workbench/src/styles/sidebar.css)
+   (desktop/src/styles/sidebar.css)
    F-03 独占样式边界：严禁反向导入 `components/` 或 `workbench/`；
    严禁使用硬编码十六进制色值与大面积 `backdrop-filter: blur()`。
    ========================================================================== */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createWorkbenchStore } from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+import { createWorkbenchStore } from "../../apps/desktop/src/workbench/workbench-store.js";
 import {
   describeDeviceRevokeConfirm,
   describePairingApproveConfirm,
@@ -10,11 +10,11 @@ import {
   parsePairingCodeClientSide,
   summarizePairedDevicesRoles,
   validatePairingIssueParams,
-} from "../../apps/desktop-workbench/src/workbench/pairing-helpers.js";
+} from "../../apps/desktop/src/workbench/pairing-helpers.js";
 import {
   buildPlatformBlobUrl,
   createDesktopBridgePort,
-} from "../../apps/desktop-workbench/src/workbench/platform-port.js";
+} from "../../apps/desktop/src/workbench/platform-port.js";
 
 function makePairCode(payload: Record<string, unknown>): string {
   const json = JSON.stringify(payload);

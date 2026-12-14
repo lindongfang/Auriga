@@ -568,7 +568,7 @@
 
 普通硬删除可能先删控制记录，清理 Worktree 时则可能先调用原生删除。两条路径都要在清理前确定删除范围。只删本地时，沿用会话停用、关闭订阅、排空写入与清理流程，原生删除调用次数为零。允许原生删除时，固定已核对的目标，并阻止同一原生对象被重新接管，直到删除或替代归档结束。
 
-[现有删除结果](../../crates/protocol/src/responses.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop-workbench/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
+[现有删除结果](../../crates/protocol/src/responses.rs) 可以表达只删本地。成功时返回 `deleted: true`、`nativeDeleteAttempted: false`、`nativeDeleteSucceeded: false`。本地清理失败不得报告成功。当前[工作台](../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx) 在命令成功后移除本地条目，未展示原生删除结果。建议提示「已从此节点的 Auriga 删除，未尝试删除原生会话」。原生记录可能再次出现在外部会话列表中。
 
 ### 对存储、配置和公开协议的影响
 
@@ -728,7 +728,7 @@
 
 ## ADR-0042 统一节点服务与入站传输
 
-- **状态**　已采纳。控制面四层已迁入 Node，网关和桌面目录仍待迁移。局部调整 ADR-0018 的桌面目录、ADR-0021 的网关包隔离和 ADR-0038 的包划分。现行依赖门禁在替代检查通过前继续有效。
+- **状态**　已采纳。控制面四层与远程网关已迁入 Node，原生壳已归入桌面应用。局部调整 ADR-0018 的桌面目录、ADR-0021 的网关包隔离和 ADR-0038 的包划分。现行依赖门禁在替代检查通过前继续有效。
 - **背景**　桌面界面与原生壳一起交付，移动 App 和飞书只需节点访问能力。当前[网关适配器](../../crates/node/src/remote_gateway_adapter.rs)还需要在装配后绑定控制面弱引用，混合了管理网关和接收入站请求两种调用方向。
 - **决策**　采用 [Desktop、Client、Node 分工](overview.md#三个模块的职责)。桌面壳移入前端应用，保留 Cargo 工作区成员身份。通用节点访问由 Client 提供。将控制面和远程网关并入 Node，由运行时管理监听器，所有控制通道共用准入与业务入口。保留独立协议契约、节点 SDK 和 `auri` 入口。
 - **依赖方向**　Client 与 Node 经协议互通，目标是两个 Rust 包在生产依赖图中互不可达。保留 ADR-0038 的节点 SDK 与 CLI 同包安排，管理命令使用本机通信所需的最小能力。共用的协议定义和平台原语各归下层，宿主数据布局归 Node。

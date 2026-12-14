@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createWorkbenchBlobTextLoader,
   parseContentRangeTotalBytes,
-} from "../../apps/desktop-workbench/src/workbench/blob-text-loader.js";
+} from "../../apps/desktop/src/workbench/blob-text-loader.js";
 
 describe("createWorkbenchBlobTextLoader", () => {
   it("parses Content-Range total bytes cleanly", () => {

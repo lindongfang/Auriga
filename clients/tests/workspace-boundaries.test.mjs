@@ -12,7 +12,7 @@ import {
   DEFAULT_DESKTOP_PLATFORM,
   DESKTOP_BLOB_SCHEME,
   createDesktopHello,
-} from "../apps/desktop-workbench/dist/main.js";
+} from "../apps/desktop/dist/main.js";
 
 test("aligns desktop blob scheme, safe integer cap, and Hello handshake with contract constants", () => {
   assert.equal(DESKTOP_BLOB_SCHEME, BLOB_URI_SCHEME);

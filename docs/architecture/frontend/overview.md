@@ -21,7 +21,7 @@
 
 [协议客户端](../../../clients/packages/contract-client/src/index.ts)继续提供 Rust 生成的类型、握手、连接恢复、多节点协调和时间线投影，保持零 DOM、零 Vue、零 Tauri 依赖。桌面工作台以 Vue 3 为唯一目标视图运行时，生产窗口只装配一套应用、协议客户端与生命周期管理。预览可以替换传输端口，生产入口不能通过运行时开关加载其他视图框架或模拟实现。
 
-Desktop 的目标根目录为 `clients/apps/desktop/`。现有 [工作台](../../../clients/apps/desktop-workbench/) 迁入该目录，现有 [Tauri 壳](../../../crates/desktop/) 迁入其 `src-tauri/`，保持独立 Rust 包。下列两包指前端工作区的工作台和协议客户端，原生壳仍由 Cargo 构建。
+[Desktop 工作台](../../../clients/apps/desktop/) 与 [Tauri 壳](../../../clients/apps/desktop/src-tauri/) 共用应用根目录。原生壳保持独立 Rust 包，使用相邻的 `dist/web` 构建产物。下列两包指前端工作区的工作台和协议客户端，原生壳仍由 Cargo 构建。
 
 工作台负责视图、用户操作和窗口内状态。原生壳负责窗口权限、系统通知、文件选择、桌面偏好落盘、附件代理和本机节点拉起。通用连接逻辑按[客户端访问边界](../backend/overview.md#客户端访问边界)复用。界面可汇总多节点信息，远程业务数据只驻留内存。
 

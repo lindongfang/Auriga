@@ -1,6 +1,6 @@
 # SolidJS 到 Vue 工作台功能迁移对照表
 
-本表跟踪[重构方案](overview.md)的迁移范围，不改变产品规则。功能链接指向[桌面长期规格](../../../openspec/specs/desktop-workbench/spec.md)中对应需求及其场景。编号来自[场景与用例映射](../../../testing/suites/desktop-workbench/tests.md#需求关联)，纯数字省略 `WKBN-` 前缀。测试链接是查找旧行为的起点，不能证明整行已覆盖。现有实现名相对[桌面源码](../../../clients/apps/desktop-workbench/src/)或[协议内核](../../../clients/packages/contract-client/src/)，目标功能路径省略 `features/`。
+本表跟踪[重构方案](overview.md)的迁移范围，不改变产品规则。功能链接指向[桌面长期规格](../../../openspec/specs/desktop-workbench/spec.md)中对应需求及其场景。编号来自[场景与用例映射](../../../testing/suites/desktop-workbench/tests.md#需求关联)，纯数字省略 `WKBN-` 前缀。测试链接是查找旧行为的起点，不能证明整行已覆盖。现有实现名相对[桌面源码](../../../clients/apps/desktop/src/)或[协议内核](../../../clients/packages/contract-client/src/)，目标功能路径省略 `features/`。
 
 - **保留**指保留有效行为和经审查可复用的框架无关逻辑，验证新接线与原行为一致。所有旧框架实现最终均须退出。**重写**改变实现，保留原行为。**调整**涉及交互或规则变化。**废弃**只移除已明确取代的能力。
 - **待验证**表示尚无 Vue 验收证据。**待确认**表示先解决[产品差异](differences.md)。**待同步规格**表示方向已确认，仍需同步 OpenSpec 和测试。表中路径为目标分工，不代表模块已存在。

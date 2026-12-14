@@ -28,11 +28,11 @@ import {
   makeExternalPreviewKey,
   matchesSidebarFilter,
   type BlobLeaseReleaseReason,
-} from "../../apps/desktop-workbench/src/workbench/workbench-store.js";
+} from "../../apps/desktop/src/workbench/workbench-store.js";
 import {
   createMockWorkbenchTransport,
   parseMockScopeFromSearch,
-} from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
+} from "../../apps/desktop/src/workbench/mock-transport.js";
 
 const GEN1 = "gen-test-1" as TimelineGenerationToken;
 

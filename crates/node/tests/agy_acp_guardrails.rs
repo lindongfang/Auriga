@@ -174,10 +174,7 @@ fn assert_zero_credential_touch_in_production_src() {
         &root.join("clients/packages/contract-client/src"),
         &mut src_files,
     );
-    collect_source_files_under(
-        &root.join("clients/apps/desktop-workbench/src"),
-        &mut src_files,
-    );
+    collect_source_files_under(&root.join("clients/apps/desktop/src"), &mut src_files);
 
     let forbidden = [".config/antigravity", "antigravity-cli"];
     for file in src_files {

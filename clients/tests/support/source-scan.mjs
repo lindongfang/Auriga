@@ -159,7 +159,7 @@ export function extractModuleSpecifiers(source) {
 }
 
 /**
- * 判定 `desktop-workbench/src` 下的相对路径所属内部架构层：
+ * 判定 `desktop/src` 下的相对路径所属内部架构层：
  * 1 (`styles`) -> 2 (`components`) -> 3 (`workbench` 或入口)。
  */
 export function classifyWorkbenchLayer(relFromSrc) {

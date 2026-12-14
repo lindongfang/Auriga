@@ -22,13 +22,13 @@ import {
   parseLineRefSpec,
   parseUnifiedDiffToSplitModel,
   toSourceCodeLines,
-} from "../../apps/desktop-workbench/src/components/code/diff-engine.js";
+} from "../../apps/desktop/src/components/code/diff-engine.js";
 import {
   buildRenderedCodeSegments,
   countSearchHitsInLines,
   getFileLanguageLabel,
   inferHighlightLanguage,
-} from "../../apps/desktop-workbench/src/components/code/highlight-segments.js";
+} from "../../apps/desktop/src/components/code/highlight-segments.js";
 
 describe("code/diff-engine — 行级 LCS、词级差异、上下文折叠与快照解析", () => {
   test("CRLF 与孤立 CR 换行归一化及双协议枚举归一", () => {

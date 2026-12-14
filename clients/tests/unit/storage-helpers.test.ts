@@ -13,8 +13,8 @@ import {
   formatTranscriptPagesSummary,
   isRedactedNativePath,
   summarizeSoftWarnings,
-} from "../../apps/desktop-workbench/src/workbench/storage-helpers.js";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
+} from "../../apps/desktop/src/workbench/storage-helpers.js";
+import { createMockWorkbenchTransport } from "../../apps/desktop/src/workbench/mock-transport.js";
 
 function makeStats(overrides: Partial<StorageStatsResult> = {}): StorageStatsResult {
   return {

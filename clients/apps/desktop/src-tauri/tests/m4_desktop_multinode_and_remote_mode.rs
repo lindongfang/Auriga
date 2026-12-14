@@ -2,7 +2,7 @@
 
 #![allow(clippy::too_many_lines, clippy::similar_names)]
 
-#[path = "../../node/tests/support/mod.rs"]
+#[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;

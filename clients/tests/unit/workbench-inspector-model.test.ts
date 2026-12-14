@@ -30,7 +30,7 @@ import {
   mergeAskDraftText,
   resolveFileRefTarget,
   type BlobTextLoader,
-} from "../../apps/desktop-workbench/src/workbench/inspector/inspector-model.js";
+} from "../../apps/desktop/src/workbench/inspector/inspector-model.js";
 
 const GEN = "gen-test-1" as TimelineGenerationToken;
 

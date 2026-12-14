@@ -251,7 +251,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^tok_ipv6_secret_1234$''']
-paths = ['''^crates/desktop/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
+paths = ['''^clients/apps/desktop/src-tauri/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-021 auri doctor 脱敏与零泄漏回归测试使用的占位字符串，2026-12-05 核对，来源 322c0bde；非运行凭据"
@@ -298,7 +298,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^pt_0123456789abcdef0123456789abcdef$''']
-paths = ['''^clients/apps/desktop-workbench/src/workbench/mock-transport\.ts$''']
+paths = ['''^clients/apps/desktop/src/workbench/mock-transport\.ts$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-029 m5_probe_and_cross_client_e2e.rs 日志脱敏扫描使用的假提示词占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"

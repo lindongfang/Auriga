@@ -9,6 +9,7 @@ export default defineConfig({
       "@auriga/contract-client": resolve(__dirname, "../../packages/contract-client/src/index.ts"),
     },
   },
+  server: { watch: { ignored: ["**/src-tauri/**"] } },
   build: {
     outDir: "dist/web",
     emptyOutDir: true,

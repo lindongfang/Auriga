@@ -12,12 +12,12 @@ import {
   buildReviewTargetSummary,
   formatReviewTargetLabel,
   resolveSessionReviewGate,
-} from "../../apps/desktop-workbench/src/workbench/modals/session-review-model.js";
+} from "../../apps/desktop/src/workbench/modals/session-review-model.js";
 import {
   buildCommandCenterItems,
   filterCommandCenterItems,
-} from "../../apps/desktop-workbench/src/workbench/modals/command-center-model.js";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
+} from "../../apps/desktop/src/workbench/modals/command-center-model.js";
+import { createMockWorkbenchTransport } from "../../apps/desktop/src/workbench/mock-transport.js";
 
 const GEN1 = "gen-rev-test-1" as TimelineGenerationToken;
 

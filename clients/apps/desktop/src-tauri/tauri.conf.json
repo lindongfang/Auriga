@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "identifier": "dev.auriga.workbench",
   "build": {
-    "frontendDist": "../../clients/apps/desktop-workbench/dist/web"
+    "frontendDist": "../dist/web"
   },
   "app": {
     "windows": [],

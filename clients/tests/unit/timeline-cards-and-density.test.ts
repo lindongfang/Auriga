@@ -9,11 +9,11 @@ import type {
 import {
   resolveApprovalPayloadView,
   resolveApprovalSelectedLabel,
-} from "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js";
+} from "../../apps/desktop/src/components/timeline/ApprovalCard.js";
 import {
   buildTimelineDisplayEntries,
   isEmptyTurnEndSentinel,
-} from "../../apps/desktop-workbench/src/components/timeline/density.js";
+} from "../../apps/desktop/src/components/timeline/density.js";
 import {
   buildElicitationSubmitDecision,
   confirmCurrentElicitationQuestion,
@@ -23,11 +23,11 @@ import {
   resolveElicitationFooterPlan,
   toggleElicitationOption,
   updateElicitationCustomNote,
-} from "../../apps/desktop-workbench/src/components/timeline/elicitation-model.js";
+} from "../../apps/desktop/src/components/timeline/elicitation-model.js";
 import {
   countDiffPreviewLines,
   summarizeFileDiffTotals,
-} from "../../apps/desktop-workbench/src/components/timeline/TurnFileChangesCard.js";
+} from "../../apps/desktop/src/components/timeline/TurnFileChangesCard.js";
 
 function makeBaseItem(
   overrides: Partial<ProjectedTimelineItem> & { itemKey: string; kind: ProjectedTimelineItem["kind"] },
@@ -674,7 +674,7 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
 
   it("Issue #427 (D10a): resolveApprovalSelectedLabel 缺失 label 时按 kind 补中文默认文案", async () => {
     const { resolveApprovalSelectedLabel } = await import(
-      "../../apps/desktop-workbench/src/components/timeline/ApprovalCard.js"
+      "../../apps/desktop/src/components/timeline/ApprovalCard.js"
     );
     expect(
       resolveApprovalSelectedLabel({
@@ -699,10 +699,10 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
 
   it("Issue #420 (D10b): 密度模式永不隐藏 diagnostic_notice 与待决 url 授权卡，且外部预览映射完整", async () => {
     const { isUrlAuthElicitation } = await import(
-      "../../apps/desktop-workbench/src/components/timeline/elicitation-model.js"
+      "../../apps/desktop/src/components/timeline/elicitation-model.js"
     );
     const { resolveExternalPreviewItemMeta } = await import(
-      "../../apps/desktop-workbench/src/components/external-preview-model.js"
+      "../../apps/desktop/src/components/external-preview-model.js"
     );
 
     const urlCard: ElicitationCardPayload = {
@@ -758,7 +758,7 @@ describe("WP2 4 档展示密度、多题 Elicitation 状态机与卡片纯模型
 
   it("Issue #420 (D10b): mock-transport 严格执行 url 模式 LocalOwnerOnly 权鉴且拒绝时零消费待决卡片", async () => {
     const { createMockWorkbenchTransport } = await import(
-      "../../apps/desktop-workbench/src/workbench/mock-transport.js"
+      "../../apps/desktop/src/workbench/mock-transport.js"
     );
     const hello = {
       protocolVersion: 1 as const,
