@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeFenceLanguage,
   tokenizeCodeLine,
-} from "../../apps/desktop-workbench/src/components/markdown/highlight.js";
+} from "../../apps/desktop-workbench/markdown/highlight.js";
 import {
   parseMarkdownDocument,
   parseSafeInlineNodes,
-} from "../../apps/desktop-workbench/src/components/markdown/parser.js";
+} from "../../apps/desktop-workbench/markdown/parser.js";
 
 describe("WP1 零 innerHTML Markdown 解析与 4 语言族词法着色", () => {
   it("支持 CRLF 归一化与标题/列表/引用/行内格式解析", () => {
@@ -286,17 +286,40 @@ describe("WP1 零 innerHTML Markdown 解析与 4 语言族词法着色", () => {
     ]);
   });
 
-  it("timeline.css 表格样式遵循零硬编码 #hex、零 backdrop-filter 与三层语义 Token 约束", () => {
+  it("MarkdownText 表格样式遵循零硬编码 #hex、零 backdrop-filter 与三层语义 Token 约束", () => {
     const timelineCssPath = join(
       dirname(fileURLToPath(import.meta.url)),
-      "../../apps/desktop-workbench/src/styles/timeline.css",
+      "../../apps/desktop-workbench/vue/ui/MarkdownText.vue",
     );
     const stripped = readFileSync(timelineCssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     expect(stripped).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(stripped).not.toMatch(/backdrop-filter\s*:/i);
-    expect(stripped).toContain(".md-table-scroll");
-    expect(stripped).toContain("--border-subtle");
-    expect(stripped).toContain("--bg-surface");
-    expect(stripped).toContain("--bg-surface-hover");
+    expect(stripped).toContain(".table-wrap");
+    expect(stripped).toContain("--divider");
+    expect(stripped).toContain("--text-muted");
+    expect(stripped).toContain("overflow: auto");
+  });
+
+  it("外部回放摘要只保留允许的链接，代码与列表保持结构", () => {
+    const blocks = parseMarkdownDocument(
+      [
+        "## 外部回放摘要",
+        "",
+        "- 查看 [安全文档](https://example.com/docs)",
+        "- 拦截 [危险脚本](javascript:alert(1)) 与 data:text/html,xss",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+      ].join("\n"),
+    );
+
+    expect(blocks[0]?.kind).toBe("heading");
+    expect(blocks[1]?.kind).toBe("list");
+    expect(blocks[2]?.kind).toBe("code");
+    if (blocks[1]?.kind === "list") {
+      expect(blocks[1].items[0]?.some((n) => n.kind === "link")).toBe(true);
+      expect(blocks[1].items[1]?.some((n) => n.kind === "link")).toBe(false);
+    }
   });
 });

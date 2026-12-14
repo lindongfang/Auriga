@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038, DAEM-039, DAEM-040, DAEM-101, DAEM-102
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-protect-harness-config-startup/tests.md, openspec/changes/archive/2026-12-14-harden-platform-capabilities/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038, DAEM-039, DAEM-040, DAEM-041, DAEM-101, DAEM-102
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-protect-harness-config-startup/tests.md, openspec/changes/archive/2026-12-14-fix-codex-approval-identity/tests.md, openspec/changes/archive/2026-12-14-harden-platform-capabilities/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -46,6 +46,7 @@
 | openspec/specs/host-daemon/spec.md | 宿主机受控单层目录创建、跨平台名称校验与安全错误映射 | 宿主受控单层目录创建、非法名与重名/只读拦截、四角色鉴权、联动建会话与日志零泄漏 | DAEM-037 |
 | openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 配置读取失败后修复重试 | DAEM-039 |
 | openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 保存成功后新实例启动失败 | DAEM-040 |
+| openspec/specs/host-daemon/spec.md | Codex 既有会话跨宿主重启的审批隔离 | 重启后再次审批并拒绝过期决定 | DAEM-041 |
 | openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 停机与提交及迟到结果竞争 | DAEM-101 |
 | openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 运行中及停机期间的实例回收恢复 | DAEM-101、DAEM-102 |
 | openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 共享启动池的独立宿主 | DAEM-102、DAEM-038 |
@@ -285,6 +286,12 @@
 - 用例级别：L5
 - 操作步骤：运行 `cargo test -p auriga-node --test harness_governance_d1_d11_e2e --test driver_conformance --test standard_acp_interop --locked`。以配置 A 开启受控长回合，记录进程和实收参数。本机所有者通过 `harness_config_update` 提交可通过校验且触发换代的 B，核对成功回执、列表和文件。仅在首次按 B 创建新实例时让对端启动握手失败，核对失败归属，再放行 A 完成回合。停机重开同一目录，解除对端故障后核对列表与新进程实收参数。另按长期用例 ACP-081 执行双轨启动、恢复、取消和静态护栏回归。
 - 预期结果：B 已提交并被新启动采用，失败单独返回，不静默改用 A，不重放更新。旧进程按 A 完成原回合，失败后与重启后文件和列表仍为 B，新进程使用 B。默认 Codex 仅收 `app-server --stdio`，agy 仅收 `acp`，无额外参数或环境覆写。常规新建与 `turn/start` 未改项省略或为 `null`，`thread/resume`、`session/resume` 和 `session/load` 观测值不回填，不附加设置请求或无关探测，不重建无关进程或破坏缓存。取消不株连共享会话。
+
+### DAEM-041 同一 Codex 会话跨宿主进程审批与旧裁决隔离
+
+- 用例级别：L6
+- 操作步骤：运行 `cargo test --locked -p auriga-node --test codex_app_server_interop codex_approval_restart`。首进程完成审批，记录卡片终态与审计。新进程恢复原会话和原生线程，再触发审批。以有权客户端和合法选项先提交旧卡编号，再裁决新卡，最后重复裁决新卡，每次使用不同请求编号。核对驱动收到的响应、历史和审计。另运行同一测试目标的 `issue_426_codex_resume_observation_blind_approval_and_delayed_temp_cleanup_e2e` 检查实际标准输入输出报文。Windows 按实机指南运行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCodex -Model $TestModel -Interaction RestartApproval`，停机前依次拒绝、取消，重启后仅允许一次完整匹配的固定数字输出命令，核对本次线程的原生工具结果。
+- 预期结果：新旧卡编号不同。旧编号被拒绝，新卡仍待决，无新增审计或原生响应。新卡合法裁决只生效一次，按所选原生决定原样响应，重复裁决被拒绝。每张卡仅有一条对应审计，旧记录和历史终态不变。真实桌面三张卡编号各异，三条审计与原生拒绝、取消和单次允许结果逐一对应。启动参数仅含核准入口，常规建会话和 `turn/start` 未改配置为 `null` 或省略，`thread/resume` 恢复的观测值不回写，不注入额外提示或重建线程。
 
 ### DAEM-101 按实例停机与目录锁
 
