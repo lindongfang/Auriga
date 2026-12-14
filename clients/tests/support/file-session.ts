@@ -21,6 +21,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
       Object.assign(files.find(f => f.path === "binary")!, { isBinary: true });
     }
     const calls: string[] = [];
+    const ids: string[] = [];
     let release: (() => void) | undefined;
     let copied = "";
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => { copied = text; } } });
@@ -54,7 +55,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
       },
       fileProbe(releaseSlow: boolean) {
         if (releaseSlow) release?.();
-        return { calls, copied, targets };
+        return { calls, copied, targets, ids };
       },
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
@@ -79,6 +80,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
           if (f.type !== "command") return;
           const { action, payload } = f.command;
           calls.push(action);
+          ids.push(f.requestId);
           const { sessionId, path } = payload;
           const node = args.nodeId ?? "L";
           targets.push([node, action, sessionId, path].join("/"));
@@ -118,7 +120,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
   await button("Atlas").click();
   await expect(button(commands ? "停止跟随" : "跟随")).toBeVisible();
   const probe = (release = false) => page.evaluate(r => (window as Window & {
-    fileProbe(release: boolean): { calls: string[]; copied: string; targets: string[] }
+    fileProbe(release: boolean): { calls: string[]; copied: string; targets: string[]; ids: string[] }
   }).fileProbe(r), release);
   const stage = page.locator(".stage");
   const open = async (tab = "文件") => {

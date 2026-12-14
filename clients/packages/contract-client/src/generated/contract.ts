@@ -96,7 +96,7 @@ export type AttentionUrgency = "alert" | "silent" | "unknown";
 /**
  * 跨端公开错误分类基线（不泄漏内部路径、密钥或敏感正文）。
  */
-export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "harness_auth_required" | "harness_tos_restricted" | "harness_quota_exhausted" | "unknown";
+export type ContractErrorCategory = "protocol_incompatible" | "unauthorized" | "invalid_request" | "capability_unsupported" | "internal_unavailable" | "receipt_unavailable" | "harness_auth_required" | "harness_tos_restricted" | "harness_quota_exhausted" | "unknown";
 
 /**
  * 协议中立的 Harness 下行驱动运行轨道分类。
@@ -2224,7 +2224,7 @@ status: PairingRequestStatusWire,
 /**
  * 当批准生效时返回已落库的信任设备摘要。
  */
-approvedDevice?: PairedDeviceSummary | null, };
+approvedDevice?: DeviceApprovedResult | null, };
 
 /**
  * `push_target_register` 成功响应载荷。
@@ -2401,11 +2401,16 @@ sessionId: string,
 /**
  * 会话初始时间线代际令牌。
  */
-generation: TimelineGenerationToken,
+generation: TimelineGenerationToken, };
+
 /**
- * 该会话所绑定驱动的实时能力声明（向后兼容旧版样本）。
+ * 会话属性变更的确认，当前属性由订阅或查询提供。
  */
-capabilities: HarnessCapabilities, };
+export type SessionMutationAck = {
+/**
+ * 本次变更的目标会话。
+ */
+sessionId: string, };
 
 /**
  * `session_prompt` 成功响应载荷。
@@ -3017,7 +3022,7 @@ byteLen: number, };
 /**
  * 强类型指令成功结果联合（与 [`crate::CommandPayload`] 一一对应）。
  */
-export type CommandResponse = { "action": "read_only_extension", "data": ExtensionStatus } | { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_rename", "data": SessionSummary } | { "action": "session_config_update", "data": SessionSummary } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "elicitation_respond", "data": ElicitationRespondedResult } | { "action": "elicitation_open_url", "data": ElicitationOpenUrlResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "workspace_files_list", "data": WorkspaceFilesListResult } | { "action": "workspace_read_file", "data": WorkspaceReadFileResult } | { "action": "host_list_directories", "data": HostListDirectoriesResult } | { "action": "host_create_directory", "data": HostCreateDirectoryResult } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "history_detail", "data": HistoryDetailResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": PairedDeviceSummary } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "push_target_register", "data": PushTargetRegisteredResult } | { "action": "push_target_unregister", "data": PushTargetUnregisteredResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_config_remove", "data": HarnessConfigRemoveResult } | { "action": "harness_reload_env", "data": HarnessReloadEnvResult } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult } | { "action": "session_steer", "data": SessionSteeredResult } | { "action": "session_fork", "data": SessionForkedResult } | { "action": "session_revert", "data": SessionRevertedResult } | { "action": "session_review", "data": SessionReviewStartedResult };
+export type CommandResponse = { "action": "read_only_extension", "data": ExtensionStatus } | { "action": "host_status", "data": HostStatusSnapshot } | { "action": "host_shutdown", "data": EmptyCommandAck } | { "action": "host_doctor", "data": HostDoctorSummary } | { "action": "session_create", "data": SessionCreatedResult } | { "action": "session_rename", "data": SessionMutationAck } | { "action": "session_config_update", "data": SessionMutationAck } | { "action": "session_prompt", "data": SessionPromptAcceptedResult } | { "action": "session_cancel", "data": EmptyCommandAck } | { "action": "approval_decide", "data": ApprovalDecidedResult } | { "action": "elicitation_respond", "data": ElicitationRespondedResult } | { "action": "elicitation_open_url", "data": ElicitationOpenUrlResult } | { "action": "blob_lease_release", "data": EmptyCommandAck } | { "action": "workspace_files_list", "data": WorkspaceFilesListResult } | { "action": "workspace_read_file", "data": WorkspaceReadFileResult } | { "action": "host_list_directories", "data": HostListDirectoriesResult } | { "action": "host_create_directory", "data": HostCreateDirectoryResult } | { "action": "session_history_page", "data": SessionHistoryPageResult } | { "action": "history_detail", "data": HistoryDetailResult } | { "action": "session_subagents_list", "data": SessionSubagentsListResult } | { "action": "session_list", "data": SessionListResult } | { "action": "session_archive", "data": SessionArchivedResult } | { "action": "session_delete_hard", "data": SessionDeletedResult } | { "action": "external_sessions_list", "data": ExternalSessionsListResult } | { "action": "external_session_preview", "data": ExternalSessionPreviewResult } | { "action": "external_session_prompt", "data": ExternalSessionPromptResult } | { "action": "host_backup_create", "data": HostBackupCreatedResult } | { "action": "device_list", "data": DeviceListResult } | { "action": "device_approve", "data": DeviceApprovedResult } | { "action": "device_revoke", "data": DeviceRevokeResult } | { "action": "remote_status", "data": RemoteGatewayStatusResult } | { "action": "remote_enable", "data": RemoteGatewayStatusResult } | { "action": "remote_disable", "data": RemoteGatewayStatusResult } | { "action": "remote_pairing_code", "data": RemotePairingCodeResult } | { "action": "pairing_requests_list", "data": PairingRequestsListResult } | { "action": "pairing_request_decide", "data": PairingRequestDecidedResult } | { "action": "push_target_register", "data": PushTargetRegisteredResult } | { "action": "push_target_unregister", "data": PushTargetUnregisteredResult } | { "action": "harness_config_list", "data": HarnessConfigListResult } | { "action": "harness_config_update", "data": HarnessRuntimeConfigItem } | { "action": "harness_config_remove", "data": HarnessConfigRemoveResult } | { "action": "harness_reload_env", "data": HarnessReloadEnvResult } | { "action": "storage_stats", "data": StorageStatsResult } | { "action": "storage_compact_cold", "data": StorageCompactColdResult } | { "action": "session_steer", "data": SessionSteeredResult } | { "action": "session_fork", "data": SessionForkedResult } | { "action": "session_revert", "data": SessionRevertedResult } | { "action": "session_review", "data": SessionReviewStartedResult };
 
 /**
  * 指令执行结果信封（成功返回强类型响应，失败返回公开错误分类与脱敏说明）。
@@ -3102,6 +3107,23 @@ pushBindingNotifierId?: string | null,
  * 脱敏状态：仅对 `Notifier` 角色统计当前委托给该中继的有效客户端推送目标数。
  */
 boundPushTargetCount?: number | null, };
+
+/**
+ * 配对批准时实际授予的角色及认证代际。
+ */
+export type DeviceApprovedResult = {
+/**
+ * 已批准的设备标识。
+ */
+deviceId: string,
+/**
+ * 实际授予角色。
+ */
+role: RemotePeerRole,
+/**
+ * 本次批准产生的认证代际。
+ */
+authGeneration: number, };
 
 /**
  * `WatchUpdate` 帧下发的强类型状态快照联合。

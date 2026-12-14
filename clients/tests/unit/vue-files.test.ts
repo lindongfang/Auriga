@@ -108,3 +108,28 @@ it("VFIL-003 不安全路径不允许引用", () => {
     expect(relativeFile(path)).toBe(false);
   }
 });
+
+it.each([true, false])("IID-001 重建工作台后读取最新文件，UUID=%s", async uuid => {
+  if (!uuid) vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  const receipts = new Map<string, { path: string; content: string }>();
+  for (const [path, content] of [["a.ts", "v1"], ["a.ts", "v2"], ["b.ts", "B"]] as const) {
+    vi.resetModules();
+    const fresh = await import("../support/session-bridge");
+    const f = await fresh.setup();
+    try {
+      const api = f.directory.sessions("L", f.node().epoch)!;
+      const pending = api.readFile("s", path, new AbortController().signal);
+      const frame = f.commands().at(-1)!;
+      expect(frame.command).toEqual({ action: "workspace_read_file", payload: { sessionId: "s", path, includeBase: true } });
+      const prior = receipts.get(frame.requestId);
+      if (!prior) receipts.set(frame.requestId, { path, content });
+      f.reply("workspace_read_file", { sessionId: "s", path, content: prior?.content ?? content, byteLen: content.length },
+        !!prior && prior.path !== path);
+      expect((await pending).content).toBe(content);
+      expect(prior).toBeUndefined();
+    } finally {
+      f.dispose();
+    }
+  }
+  expect(receipts.size).toBe(3);
+});

@@ -1316,6 +1316,21 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     .expect("session_config_update") else {
         panic!("expected SessionConfigUpdate");
     };
+    assert_eq!(cfg_updated.session_id, created.session_id);
+    let CommandResponse::SessionList(rows) = ws_send_command(
+        &mut ws,
+        "read-updated-config",
+        CommandPayload::SessionList(auriga_protocol::SessionListParams::default()),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected list")
+    };
+    let cfg_updated = rows
+        .sessions
+        .iter()
+        .find(|row| row.session_id == created.session_id)
+        .unwrap();
     assert_eq!(cfg_updated.model.as_deref(), Some("gpt-5.4-codex"));
     assert_eq!(
         cfg_updated.permission_mode.as_deref(),

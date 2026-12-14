@@ -179,3 +179,45 @@ it("VSMS-001 空配置和取消时没有写入", async () => {
   expect(f.commands().map(c => c.command.action)).toEqual(["session_list", "harness_config_list", "harness_config_list"]);
   f.dispose();
 });
+
+it("PROT-061 迟到的改名回执不覆盖较新订阅", async () => {
+  const f = await setup();
+  try {
+    void f.actions.read(row);
+    await f.actions.edit("rename");
+    const pending = f.actions.submit(values);
+    const latest = { ...row, title: "更新后的标题" };
+    f.push([latest]);
+    f.reply("session_rename", { sessionId: row.sessionId });
+    await tick();
+    f.reply("session_list", { sessions: [latest] });
+    await pending;
+    expect(f.node().sessions[0]?.title).toBe(latest.title);
+    expect(f.commands().filter(c => c.command.action === "session_rename")).toHaveLength(1);
+  } finally { f.dispose(); }
+});
+
+it("PROT-062 创建结果未知时核实列表，新连接不会复用旧请求", async () => {
+  const ids = new Set(["wb-1"]);
+  for (const title of ["Name", "Name", "Other"]) {
+    const f = await setup();
+    try {
+      expect(f.commands().some(c => c.command.action === "session_create")).toBe(false);
+      const opening = f.actions.edit("create");
+      f.reply("harness_config_list", { harnesses: [{ enabled: true, harnessId: "custom" }] });
+      await opening;
+      const pending = f.actions.submit({ ...values, title });
+      const request = f.commands().at(-1)!;
+      expect(request.command.action).toBe("session_create");
+      f.deliver({ type: "command_result", requestId: request.requestId,
+        outcome: { status: "err", category: "receipt_unavailable", message: "请核实操作结果" } });
+      await pending;
+      expect(f.s.warning).toContain("核对");
+      expect(f.commands().filter(c => c.command.action === "session_create")).toHaveLength(1);
+      for (const frame of f.commands()) {
+        expect(ids.has(frame.requestId)).toBe(false);
+        ids.add(frame.requestId);
+      }
+    } finally { f.dispose(); }
+  }
+});

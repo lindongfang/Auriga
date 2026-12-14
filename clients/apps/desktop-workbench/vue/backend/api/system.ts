@@ -1,3 +1,4 @@
+import { nextRequestId } from "../request-id";
 import type { MultiNodeSessionManager } from "@auriga/contract-client";
 import { ContractCommandError } from "@auriga/contract-client";
 import { gatewayApi } from "./gateway";
@@ -22,7 +23,7 @@ export function systemApi(manager: MultiNodeSessionManager, nodeId: string, vali
   local: boolean, version: string) {
   function id(admin = false) {
     if (!valid() || (admin && !local)) throw new Error("操作不可用");
-    return crypto.randomUUID();
+    return nextRequestId();
   }
   let writing = false;
   let stopping = false;

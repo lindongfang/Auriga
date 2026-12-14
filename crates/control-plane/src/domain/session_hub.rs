@@ -2701,7 +2701,6 @@ impl SessionHub {
         Ok(SessionCreatedResult {
             session_id,
             generation,
-            capabilities,
         })
     }
 

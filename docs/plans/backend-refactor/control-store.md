@@ -1,6 +1,6 @@
 # control-store 持久化回执调整方案
 
-**状态**　设计草案，基于本地 `main` 的 `af14d233`。落实 [ADR-0040](../../architecture/decisions.md#adr-0040-节点业务数据留在所属节点) 和[控制库存储边界](../../architecture/backend/overview.md#控制库存储边界)。本文不改变现行[会话执行](../../../openspec/specs/session-execution/spec.md)、[控制库存储](../../../openspec/specs/control-store/spec.md)和[客户端协议](../../architecture/protocol.md)约定。涉及公开响应、恢复或删除语义的提案须在实施前通过 OpenSpec 明确。
+**状态**　原设计草案基于本地 main 的 af14d233，下文的现状与建议记录改造前的背景。实施与验证见[回执变更归档](../../../openspec/changes/archive/2026-12-13-control-store-receipts/plan.md)。当前行为以[会话执行](../../../openspec/specs/session-execution/spec.md)、[控制库存储](../../../openspec/specs/control-store/spec.md)和[客户端协议](../../architecture/protocol.md)为准。
 
 ## 1. 先保护重放语义
 

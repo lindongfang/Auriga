@@ -158,6 +158,38 @@ fn xcs_007_stats_are_conservative_and_restore_fails_closed()
 }
 
 #[test]
+fn sess_074_rollback_preserves_committed_keys() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("rollback");
+    let path = fixture.0.join("control.db");
+    let open = || SqliteControlStore::open(&path, ControlStoreConfig::default());
+    let entry = |request_id: &str, created_at_ms| PersistentIdempotencyEntry {
+        client_id: "client".into(),
+        request_id: request_id.into(),
+        fingerprint: "fp".into(),
+        receipt: Receipt::SessionRename {
+            session_id: "s".into(),
+        },
+        created_at_ms,
+    };
+    let store = open()?;
+    store.record_persistent_idempotency(entry("old", 1), 512, 0)?;
+    store.shutdown()?;
+    Connection::open(&path)?.execute_batch("CREATE TRIGGER fault AFTER INSERT ON command_idempotency BEGIN SELECT RAISE(ABORT, 'fault'); END;")?;
+    let store = open()?;
+    assert!(
+        store
+            .record_persistent_idempotency(entry("new", 100), 512, 50)
+            .is_err()
+    );
+    assert!(!store.has_persistent_key("client", "new", 100, 200)?);
+    assert!(store.has_persistent_key("client", "old", 100, 200)?);
+    assert_eq!(store.purge_receipts(50)?, 1);
+    assert!(!store.has_persistent_key("client", "old", 100, 200)?);
+    store.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn trns_037_control_v7_backup_rollback_and_independent_origins()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new("v8");
@@ -165,6 +197,8 @@ fn trns_037_control_v7_backup_rollback_and_independent_origins()
     SqliteControlStore::open(&db, ControlStoreConfig::default())?.shutdown()?;
     Connection::open(&db)?.execute_batch(
         "
+      DROP TABLE command_idempotency;
+      CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,outcome_json TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));
       DROP TABLE transcript_recovery;
       DROP TABLE session_provenance;
       INSERT INTO workspaces VALUES('w','/test','fixture',1);
@@ -177,7 +211,12 @@ fn trns_037_control_v7_backup_rollback_and_independent_origins()
         sql: "CREATE TABLE partial(x); SELECT missing FROM nonexistent;",
     };
     assert!(matches!(
-        SqliteControlStore::open_with_migrations(&db, ControlStoreConfig::default(), 8, &[fail]),
+        SqliteControlStore::open_with_migrations(
+            &db,
+            ControlStoreConfig::default(),
+            CURRENT_CONTROL_SCHEMA_VERSION,
+            &[fail]
+        ),
         Err(ControlStoreInitError::MigrationFailed {
             target_version: 8,
             ..
@@ -200,7 +239,7 @@ fn trns_037_control_v7_backup_rollback_and_independent_origins()
     let db = Connection::open(&restored)?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-        8
+        CURRENT_CONTROL_SCHEMA_VERSION
     );
     let query = "SELECT creation_source,first_managed_at_ms,history_origin FROM sessions LEFT JOIN session_provenance USING(session_id) WHERE session_id='s'";
     let read = || {
@@ -223,6 +262,61 @@ fn trns_037_control_v7_backup_rollback_and_independent_origins()
             rusqlite::params![source, start, origin],
         )?;
         assert_eq!(read()?, (Some(source.into()), start, Some(origin.into())));
+    }
+    Ok(())
+}
+
+#[test]
+fn v8_variants_preserve_receipts_and_transcript_state() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("v8-variants");
+    for typed in [false, true] {
+        let path = fixture.0.join(format!("v8-{typed}.db"));
+        let open = || SqliteControlStore::open(&path, ControlStoreConfig::default());
+        let store = open()?;
+        store.record_persistent_idempotency(
+            PersistentIdempotencyEntry {
+                client_id: "local:owner".into(),
+                request_id: "r".into(),
+                fingerprint: "fp".into(),
+                receipt: Receipt::SessionRename {
+                    session_id: "s".into(),
+                },
+                created_at_ms: 100,
+            },
+            512,
+            0,
+        )?;
+        store.shutdown()?;
+        let db = Connection::open(&path)?;
+        if typed {
+            db.execute_batch("DROP TABLE session_provenance; DROP TABLE transcript_recovery;")?;
+        } else {
+            db.execute_batch(r#"DROP TABLE command_idempotency;
+                CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,outcome_json TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));
+                INSERT INTO command_idempotency VALUES('local:owner','r','fp','{"status":"ok","response":{"action":"session_rename","data":{"sessionId":"s"}}}',100);
+                INSERT INTO transcript_recovery(session_id,generation,pair_id,watermark) VALUES('s','gen','pair',42);"#)?;
+        }
+        db.pragma_update(None, "user_version", 8)?;
+        drop(db);
+        let store = open()?;
+        assert!(store.has_persistent_key("local:owner", "r", 101, 100)?);
+        store.shutdown()?;
+        let db = Connection::open(&path)?;
+        assert!(db.table_exists(None, "session_provenance")?);
+        assert!(db.table_exists(None, "transcript_recovery")?);
+        if !typed {
+            assert_eq!(
+                db.query_row("SELECT watermark FROM transcript_recovery", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))?,
+                42
+            );
+        }
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?,
+            9
+        );
     }
     Ok(())
 }

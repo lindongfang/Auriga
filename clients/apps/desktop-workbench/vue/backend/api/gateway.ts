@@ -71,8 +71,7 @@ export function gatewayApi(manager: MultiNodeSessionManager, node: string, reque
         { requestId: p.id, approve, ...(approve ? { grantedRole: grant } : {}) });
       ensure(r.requestId === p.id && r.status === (approve ? "approved" : "rejected"));
       const d = r.approvedDevice;
-      ensure(approve ? d && d.deviceId === p.device && d.role === grant && d.revoked === false &&
-        (d.publicKeyFingerprint == null || d.publicKeyFingerprint === p.fingerprint) : !d);
+      ensure(approve ? d && d.deviceId === p.device && d.role === grant && count(d.authGeneration) && d.authGeneration > 0 : !d);
     }),
     async devices() {
       return devices((await manager.sendCommand(node, request(), "device_list", {})).devices);

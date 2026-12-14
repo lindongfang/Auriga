@@ -409,7 +409,6 @@ fn strongly_typed_commands_cover_all_8_actions_and_reject_unknown_or_invalid() {
         CommandResponse::SessionCreate(SessionCreatedResult {
             session_id: "s1".to_owned(),
             generation: g1(),
-            capabilities: HarnessCapabilities::default(),
         }),
         CommandResponse::SessionPrompt(SessionPromptAcceptedResult {
             session_id: "s1".to_owned(),

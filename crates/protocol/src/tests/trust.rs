@@ -44,15 +44,10 @@ fn assert_prot_014_roundtrip() {
             }],
             tampered_record_count: 2,
         }),
-        CommandResponse::DeviceApprove(PairedDeviceSummary {
+        CommandResponse::DeviceApprove(DeviceApprovedResult {
             device_id: "dev-phone-1".to_owned(),
             role: RemotePeerRole::Client,
-            revoked: false,
             auth_generation: 2,
-            public_key_fingerprint: Some("cd".repeat(32)),
-            push_target_configured: None,
-            push_binding_notifier_id: None,
-            bound_push_target_count: None,
         }),
         CommandResponse::DeviceRevoke(DeviceRevokeResult {
             device_id: "dev-phone-1".to_owned(),
@@ -294,15 +289,10 @@ fn assert_prot_016_responses() {
             CommandResponse::PairingRequestDecide(PairingRequestDecidedResult {
                 request_id: "preq_01".to_owned(),
                 status: PairingRequestStatusWire::Approved,
-                approved_device: Some(PairedDeviceSummary {
+                approved_device: Some(DeviceApprovedResult {
                     device_id: "dev-phone-2".to_owned(),
                     role: RemotePeerRole::Client,
-                    revoked: false,
                     auth_generation: 1,
-                    public_key_fingerprint: Some("cd".repeat(32)),
-                    push_target_configured: None,
-                    push_binding_notifier_id: None,
-                    bound_push_target_count: None,
                 }),
             }),
         ),

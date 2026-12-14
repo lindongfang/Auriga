@@ -390,7 +390,18 @@ fn grant(id: &str) -> auriga_control_store::extensions::Mutation {
             request_id: id.into(),
             fingerprint: "test".into(),
             created_at_ms: 1,
-            outcome_json: "{}".into(),
+            receipt: auriga_control_store::Receipt::ReadOnlyExtension {
+                extension_id: id.into(),
+                revision: Some(1),
+                version: "1".into(),
+                subscriptions: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                enabled: true,
+                grants: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                pending: 0,
+                failures: 0,
+                received: 0,
+                enqueue_errors: 0,
+            },
         },
         max_per_client: 512,
         prune_before_ms: 0,
@@ -575,11 +586,13 @@ fn roext_011_upgrade_v6_keeps_control_state() {
     rusqlite::Connection::open(&path).unwrap().execute_batch(
 "DROP TABLE transcript_recovery; DROP TABLE session_provenance;
 DROP TABLE extension_delivery; DROP TABLE extension_grants; DROP TABLE extension_policy; DROP TABLE extension_publication;
+DROP TABLE command_idempotency;
+CREATE TABLE command_idempotency(client_id TEXT, request_id TEXT, fingerprint TEXT, outcome_json TEXT, created_at_ms INTEGER, PRIMARY KEY(client_id,request_id));
 INSERT INTO workspaces VALUES('ws','/fixture','fixture',1);
 PRAGMA user_version=6;"
 ).unwrap();
     let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
-    assert_eq!(store.readiness().unwrap().schema_version, 8);
+    assert_eq!(store.readiness().unwrap().schema_version, 9);
     assert!(!store.extension_policy("counter".into()).unwrap().enabled);
     assert_eq!(store.list_workspaces().unwrap().len(), 1);
     store.shutdown().unwrap();

@@ -245,6 +245,7 @@ fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
     push_decl::<StorageStatsResult>(cfg, out);
     push_decl::<StorageCompactColdResult>(cfg, out);
     push_decl::<SessionCreatedResult>(cfg, out);
+    push_decl::<SessionMutationAck>(cfg, out);
     push_decl::<SessionPromptAcceptedResult>(cfg, out);
     push_decl::<SessionSteeredResult>(cfg, out);
     push_decl::<SessionForkedResult>(cfg, out);
@@ -277,6 +278,7 @@ fn push_ts_rpc_and_frame_decls(cfg: &Config, out: &mut String) {
     push_decl::<StreamResumeCursor>(cfg, out);
     push_decl::<SubscriptionTarget>(cfg, out);
     push_decl::<PairedDeviceSummary>(cfg, out);
+    push_decl::<DeviceApprovedResult>(cfg, out);
     push_decl::<WatchState>(cfg, out);
     push_decl::<CursorStreamFrame<TimelineDelta>>(cfg, out);
     push_decl::<ClientFrame>(cfg, out);
