@@ -1,0 +1,76 @@
+# Plan
+
+## Execution Model
+
+独立 tester 编制验收，独立 Tech/Sec 和 Spec/QA 双视角审查，coder 按来源串行移植。工作树 codex/desktop-client-node-boundaries，起点 0603e4e4。固定源 11e02c3b，不移动 main。
+
+## Parallel Assessment
+
+多个提交交叠协议、Node 装配和工作区配置。按父版本顺序单线程改动，同一快照的独立检视与测试并行。Web 构建与预览验收串行。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1、SC2 | none | coder | docs、crates、Cargo.toml、Cargo.lock、clients/apps/desktop/src-tauri、testing、openspec/changes/archive | #577、#581 文档、平台与驱动 | PV1、PV2 |
+| WP2 | SC1、SC3、SC4 | WP1 | coder | crates、clients、schemas/protocol/v1、Cargo.toml、Cargo.lock、package.json、docs、testing、openspec/changes/archive、openspec/changes/verify-transcript-real-environment | #582、#578 历史、回执、协议、旧入口最小兼容和 TSREF-004 投影回归 | PV1、PV3、PV4 |
+| WP3 | SC1、SC2、SC4 | WP2 | coder | .github/workflows/ci.yml、clients、schemas/protocol/v1、crates、Cargo.toml、Cargo.lock、docs、testing、openspec/changes/harden-workspace-git、openspec/changes/integrate-main-backend | #584、#583 CI 与工作区、兼容测试及移植清单 | PV1 至 PV5 |
+| WP4 | SC1 至 SC4 | WP3 | tester、reviewer、主执行者 | openspec/changes/integrate-main-backend/plan.md、tasks.md | 独立验收与审查 | PV1 至 PV5 |
+
+各包以设计表限定的源差异和必要适配为限，不引入 Vue 目录、专属测试和依赖。长期规格与长期套件按归档流程同步，不提前覆盖长期行为或冒用原验收。
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 历史依据和平台原语 | 驱动与进程回收 |
+| 2 | WP2 | 历史先于回执 | 协议样本、恢复和独立构建 |
+| 3 | WP3 | 叠加 CI 与工作区变更 | 对照六个源提交，核验冲突和排除项 |
+| 4 | WP4 | 固定受测提交 | 独立复验与审查 |
+
+## Project Verify
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | 根目录 node testing/suites/verify-suite.mjs --change integrate-main-backend、npm run check:spec、git diff --check | 结构、增量、用例和来源清单一致 |
+| PV2 | cargo test --locked -p auriga-platform -p auriga-harness-runtime -p auriga-harness-protocol、cargo test --locked -p auriga-node --test harness_governance_rules --test harness_governance_d1_d11_e2e | 进程回收与线缆断言，真实驱动另记 |
+| PV3 | cargo test --locked -p auriga-control-store -p auriga-transcript-store -p auriga-protocol、cargo test --locked -p auriga-node --test storage_integration --test node_layer_rules --test workspace_dependency_rules | 双库、协议、分层、负例及主线专项用例 |
+| PV4 | npm run build:web、cargo test --locked -p auriga-client、cargo test --locked -p auriga-desktop --all-features、npm run check:web | 另跑 cargo build --locked -p auriga-client --no-default-features，再分别附加 --features local 和 --features remote，双内核命中非零，原生壳和共享契约回归 |
+| PV5 | cargo test --locked -p auriga-workspace、npm run check、npm run build:rust、git diff --check 0603e4e4 HEAD | 三平台、临时 Git 仓库、全量编译测试、CI 分级与路径检查 |
+
+从根目录执行。WP1 主验 IMB-004 至 012，WP2 主验 IMB-013 至 026，WP3 主验 IMB-001 至 003、027 和 028，WP4 独立验收全部用例。按 tests.md 补充专项命令、可重复负例和超时断言。涉及安全、协议或状态机的修复先在隔离夹具复现失败，保留失败及修复证据，不用跳过、空测试或静态检查代替运行结果。
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | Tech/Sec 与 Spec/QA | [Lens-Platform] 监督与 Git 归属 [Lens-Security] 权威与隔离 [Lens-Contract] 线格式与两库 [Lens-Harness] 零覆写 [Lens-Frontend] 旧入口兼容 [Lens-Governance] 来源与验收 | PV1 及两视角审查收敛 | passed | 0603e4e4 加本变更。PV1 通过，IMB-QA-01 已关闭，Tech/Sec 与 Spec/QA 均 R1 → R2 (clean-pass) |
+| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | 未实施 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+临时宿主目录和隔离 Git 仓库，用 auri、独立 Client 和现有 auri-desktop 验证本机与远程链路、重启与恢复。使用回环地址和测试设备。结束核对进程、监听、锁及临时资源释放。外部真实驱动、模拟驱动和原生窗口分别取证。
+
+## Risks
+
+WP2 核对旧入口 ConversationCanvas.tsx 定位逻辑是否受复用键影响，区分投影与视图证据。不修改真实数据。记录未执行项及平台差异，日志仅存 `testing/runs/integrate-main-backend/`。遇到必须依赖排除项、改写权威或不可兼容行为时停手确认。
+
+## Handoff
+
+保持 2.1 未勾选，干净本地提交交独立测试与审查，提供逐提交源与例外清单，不推送。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| IMB-QA-01 | Spec/QA R1 | major | 0603e4e4 | #582 跨执行复用键用例依赖排除项 | 规划修订 | closed | WP2、IMB-018、设计改用既有投影接口，双视角 R1 复核销单，执行证据待实施 |
+
+## Verification Results
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| SC1 至 SC4 | 独立 tester | 无 | not-run | 待实施 |
