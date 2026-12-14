@@ -16,13 +16,14 @@ use std::time::{Duration, SystemTime};
 
 pub mod extensions;
 mod records;
+pub mod recovery;
 use auriga_protocol::ContractErrorCategory;
 pub use records::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 8;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -106,7 +107,27 @@ ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
 ALTER TABLE sessions ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0;
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7`）。
+/// 可空登记仅表达已知来源。旧会话没有此行时三项均未知。
+const MIGRATION_V7_TO_V8_SQL: &str = "
+CREATE TABLE session_provenance (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    creation_source TEXT CHECK(creation_source IN ('internal','external')),
+    first_managed_at_ms INTEGER,
+    history_origin TEXT CHECK(history_origin IN ('internal','includes_external'))
+);
+CREATE TABLE transcript_recovery (
+    session_id TEXT PRIMARY KEY,
+    generation TEXT NOT NULL,
+    pair_id TEXT NOT NULL,
+    close_receipt TEXT,
+    watermark INTEGER NOT NULL,
+    pending_action TEXT CHECK(pending_action IN ('active','revert','delete')),
+    run_id TEXT,
+    revert_from_turn INTEGER
+);
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7 -> v8`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -131,6 +152,10 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 7,
         sql: extensions::SCHEMA,
+    },
+    MigrationStep {
+        target_version: 8,
+        sql: MIGRATION_V7_TO_V8_SQL,
     },
 ];
 
@@ -221,6 +246,7 @@ impl fmt::Display for ControlStoreInitError {
 impl std::error::Error for ControlStoreInitError {}
 
 enum ControlDbRequest {
+    Transcript(recovery::Request),
     Extension(extensions::Request),
     Readiness {
         reply: mpsc::SyncSender<Result<StoreReadiness, ControlStoreError>>,
@@ -370,7 +396,7 @@ pub struct SqliteControlStore {
 }
 
 impl SqliteControlStore {
-    /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v8`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -1202,7 +1228,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v7_schema(&mut conn)?;
+        init_v8_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -1217,7 +1243,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v8_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -1310,6 +1336,8 @@ fn init_v7_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     )
     .map_err(|err| map_open_error(&err))?;
     tx.execute_batch(extensions::SCHEMA)
+        .map_err(|e| map_open_error(&e))?;
+    tx.execute_batch(MIGRATION_V7_TO_V8_SQL)
         .map_err(|e| map_open_error(&e))?;
     tx.pragma_update(None, "user_version", CURRENT_CONTROL_SCHEMA_VERSION)
         .map_err(|e| map_open_error(&e))?;
@@ -1451,6 +1479,10 @@ fn map_open_error(err: &rusqlite::Error) -> ControlStoreInitError {
 
 fn handle_db_request(conn: &mut Connection, req: ControlDbRequest) -> bool {
     match req {
+        ControlDbRequest::Transcript(request) => {
+            request.run(conn);
+            false
+        }
         ControlDbRequest::Extension(request) => {
             request.run(conn);
             false
@@ -2506,6 +2538,11 @@ fn exec_delete_session_hard(
     session_id: &str,
 ) -> Result<bool, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    tx.execute(
+        "DELETE FROM transcript_recovery WHERE session_id=?1",
+        [session_id],
+    )
+    .map_err(|e| map_unavailable(&e))?;
     let affected = tx
         .execute(
             "DELETE FROM sessions WHERE session_id = ?1",

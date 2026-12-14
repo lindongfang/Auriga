@@ -12,7 +12,7 @@ import type {
   TimelineGenerationToken,
 } from "./generated/contract.js";
 import type { SessionTransportPort } from "./index.js";
-import type { ContractSubscriptionError } from "./transport.js";
+import { ContractCommandError, type ContractSubscriptionError } from "./transport.js";
 
 /** `recoverLaggedStream` 输入参数。 */
 export interface RecoverLaggedStreamParams {
@@ -23,11 +23,14 @@ export interface RecoverLaggedStreamParams {
   readonly expandedSubagentIds?: readonly string[] | undefined;
   readonly turnsPerPage?: number | undefined;
   readonly maxPages?: number | undefined;
+  readonly cancelled?: () => boolean;
   readonly createRequestId: () => string;
 }
 
 /** `recoverLaggedStream` 恢复执行结果。 */
 export type RecoverLaggedStreamResult =
+  | { readonly outcome: "paused"; readonly resume: () => Promise<RecoverLaggedStreamResult> }
+  | { readonly outcome: "gap"; readonly hasWriteGap: true }
   | {
       readonly outcome: "recovered";
       readonly generation: TimelineGenerationToken;
@@ -44,122 +47,116 @@ export type RecoverLaggedStreamResult =
 
 const DEFAULT_RECOVERY_MAX_PAGES = 64;
 
-/**
- * 在收到 `StreamLagged` 并退订旧流后执行确定性补齐：
- * 1. 按 `backward_from_latest` 从最新轮次循环翻页，直到同时满足全局水位已覆盖与
- *    `minPageEventSeq <= localAppliedSeq + 1`（或无更多页 / `hasWriteGap` / 达最大页数上限）；
- * 2. 若恢复期间检测到快照代际已切换，立即转为 `reset` 语义；
- * 3. 若当前存在已展开的子会话面板，刷新 `session_subagents_list` 与各子历史分页，弥补主分页过滤盲区。
- */
+/** 单次补齐只使用一个固定边界。达到预算时保留暂存页和下一位置。 */
 export async function recoverLaggedStream(
   params: RecoverLaggedStreamParams,
 ): Promise<RecoverLaggedStreamResult> {
-  const maxPages = params.maxPages ?? DEFAULT_RECOVERY_MAX_PAGES;
-  const turnsPerPage = params.turnsPerPage ?? 10;
-  const collectedReversed: SessionHistoryPageResult[] = [];
-
-  let cursorTurn: number | null = null;
-  let latestPersistedSeq = 0;
-  let minCollectedEventSeq: number | null = null;
-  let hasWriteGap = false;
-
-  for (let pageIdx = 0; pageIdx < maxPages; pageIdx += 1) {
-    const page: SessionHistoryPageResult = await params.transport.sendCommand(
-      params.createRequestId(),
-      "session_history_page",
-      {
-        sessionId: params.sessionId,
-        generation: params.notice.generation,
-        subagentSessionId: null,
-        direction: "backward_from_latest",
-        cursorTurn,
-        turnsPerPage,
-      },
-    );
-
-    if (page.generation != null && page.generation !== params.notice.generation) {
-      return {
-        outcome: "reset",
-        newGeneration: page.generation,
-      };
-    }
-
-    if (pageIdx === 0) {
-      latestPersistedSeq = page.persistedWatermarkSeq;
-    } else {
-      latestPersistedSeq = Math.max(latestPersistedSeq, page.persistedWatermarkSeq);
-    }
-
-    if (page.hasWriteGap) {
-      hasWriteGap = true;
-    }
-
-    for (const item of page.items) {
-      if (minCollectedEventSeq === null || item.stamp.eventSeq < minCollectedEventSeq) {
-        minCollectedEventSeq = item.stamp.eventSeq;
+  const { sessionId, notice, localAppliedSeq, createRequestId, transport } = params;
+  const expanded = [...new Set(params.expandedSubagentIds ?? [])];
+  const scopes = [null, ...expanded];
+  const pages: SessionHistoryPageResult[] = [];
+  const children: SessionHistoryPageResult[] = [];
+  let scopeIndex = 0;
+  let recoveryId: string | undefined;
+  let boundary: number | undefined;
+  let continuation: string | undefined;
+  let required: SessionHistoryPageResult["requiredScopes"];
+  const seen = new Set<string>();
+  const gap = (): RecoverLaggedStreamResult => ({ outcome: "gap", hasWriteGap: true });
+  const resume = async (): Promise<RecoverLaggedStreamResult> => {
+    const budget = Math.max(1, params.maxPages ?? DEFAULT_RECOVERY_MAX_PAGES);
+    for (let count = 0; count < budget && scopeIndex < scopes.length; count++) {
+      if (params.cancelled?.()) return gap();
+      const subagentSessionId = scopes[scopeIndex] ?? null;
+      const page: SessionHistoryPageResult = await transport.sendCommand(
+        createRequestId(), "session_history_page", {
+          sessionId, generation: notice.generation, subagentSessionId,
+          direction: subagentSessionId === null ? "backward_from_latest" : "forward_from_first",
+          turnsPerPage: params.turnsPerPage ?? 10,
+          ...(recoveryId === undefined
+            ? { recoveryAfterSeq: localAppliedSeq, targetSeq: notice.watermarkEventSeq, expandedScopes: expanded }
+            : { recoveryId }),
+          ...(continuation === undefined ? {} : { continuation }),
+        },
+      );
+      if (page.sessionId !== sessionId || (page.subagentSessionId ?? null) !== subagentSessionId) return gap();
+      if (page.generation != null && page.generation !== notice.generation) {
+        return { outcome: "reset", newGeneration: page.generation };
       }
+      if (!page.generation || page.hasWriteGap || !page.recoveryId ||
+          page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) ||
+          page.persistedWatermarkSeq < page.boundarySeq || page.boundarySeq < Math.max(localAppliedSeq, notice.watermarkEventSeq)) return gap();
+      boundary ??= page.boundarySeq;
+      recoveryId ??= page.recoveryId;
+      required ??= page.requiredScopes;
+      if (page.boundarySeq !== boundary || page.recoveryId !== recoveryId ||
+          !required || required.length !== scopes.length) return gap();
+      const range = required.find(r => (r.subagentSessionId ?? null) === subagentSessionId);
+      if (!range || !page.requiredScopes?.every((r, i) =>
+            r.requiredFromTurn === required?.[i]?.requiredFromTurn &&
+            r.requiredThroughTurn === required?.[i]?.requiredThroughTurn &&
+            r.subagentSessionId === required?.[i]?.subagentSessionId) ||
+          page.firstTurnComplete == null || page.lastTurnComplete == null) return gap();
+      const main = subagentSessionId === null;
+      const empty = range.requiredFromTurn === null && range.requiredThroughTurn === null;
+      if ((range.requiredFromTurn === null) !== (range.requiredThroughTurn === null) ||
+          empty !== (page.items.length === 0) ||
+          page.items.some((item, i) => item.stamp.generation !== notice.generation ||
+              item.turnIndex < (range.requiredFromTurn ?? 0) ||
+              item.turnIndex > (range.requiredThroughTurn ?? 0) ||
+              (page.items[i - 1]?.turnIndex ?? 0) > item.turnIndex ||
+              (page.items[i - 1]?.turnIndex === item.turnIndex &&
+                (page.items[i - 1]?.stamp.anchorSeq ?? 0) >= item.stamp.anchorSeq) ||
+              item.stamp.eventSeq > (page.boundarySeq ?? 0) ||
+              (item.subagentSessionId ?? null) !== subagentSessionId)) return gap();
+      if (!empty && (page.firstTurn == null || page.lastTurn == null ||
+          page.firstTurn !== page.items[0]?.turnIndex ||
+          page.lastTurn !== page.items.at(-1)?.turnIndex)) return gap();
+      const target = main ? pages : children;
+      const previous = target.at(-1);
+      if (!continuation) {
+        if (!empty && (main
+          ? !page.lastTurnComplete || page.lastTurn !== range.requiredThroughTurn
+          : !page.firstTurnComplete || page.firstTurn !== range.requiredFromTurn)) return gap();
+      } else if (previous) {
+        if (main && (!previous.firstTurnComplete || !page.lastTurnComplete) &&
+            previous.firstTurn !== page.lastTurn) return gap();
+        if (!main && (!previous.lastTurnComplete || !page.firstTurnComplete) &&
+            previous.lastTurn !== page.firstTurn) return gap();
+      }
+      if (continuation && previous) {
+        const left = main ? page : previous;
+        const right = main ? previous : page;
+        if (left.lastTurnComplete !== right.firstTurnComplete ||
+            (left.lastTurn ?? 0) > (right.firstTurn ?? 0) ||
+            (left.lastTurn === right.firstTurn &&
+             (left.lastTurnComplete || (left.items[0]?.stamp.anchorSeq ?? 0) >=
+               (right.items[0]?.stamp.anchorSeq ?? 0) || (left.items.at(-1)?.stamp.anchorSeq ?? 0) >=
+               (right.items.at(-1)?.stamp.anchorSeq ?? 0)))) return gap();
+      }
+      target.push(page);
+      continuation = page.nextContinuation ?? undefined;
+      if (continuation) {
+        if (empty || seen.has(continuation)) return gap();
+        seen.add(continuation);
+        continue;
+      }
+      if (page.nextCursorTurn != null || (!empty && (main
+          ? !page.firstTurnComplete || page.firstTurn !== range.requiredFromTurn
+          : !page.lastTurnComplete || page.lastTurn !== range.requiredThroughTurn))) return gap();
+      scopeIndex++;
     }
-
-    collectedReversed.push(page);
-
-    const nextCursor = page.nextCursorTurn ?? null;
-    const globalSatisfied = latestPersistedSeq >= params.notice.watermarkEventSeq;
-    const localOverlapReached =
-      minCollectedEventSeq !== null && minCollectedEventSeq <= params.localAppliedSeq + 1;
-
-    if (hasWriteGap || nextCursor === null || (globalSatisfied && localOverlapReached)) {
-      break;
-    }
-    cursorTurn = nextCursor;
-  }
-
-  const pagesChronological = [...collectedReversed].reverse();
-
-  let subagentIndexResult: SessionSubagentsListResult | null = null;
-  const subagentPages: SessionHistoryPageResult[] = [];
-  const expandedIds = params.expandedSubagentIds ?? [];
-  if (expandedIds.length > 0) {
-    subagentIndexResult = await params.transport.sendCommand(
-      params.createRequestId(),
-      "session_subagents_list",
-      {
-        sessionId: params.sessionId,
-        generation: params.notice.generation,
-        parentSessionId: null,
-      },
-    );
-    const refreshedPages = await Promise.all(
-      expandedIds.map((subId) =>
-        params.transport.sendCommand(
-          params.createRequestId(),
-          "session_history_page",
-          {
-            sessionId: params.sessionId,
-            generation: params.notice.generation,
-            subagentSessionId: subId,
-            direction: "forward_from_first",
-            cursorTurn: 0,
-            turnsPerPage,
-          },
-        ),
-      ),
-    );
-    for (const subPage of refreshedPages) {
-      subagentPages.push(subPage);
-    }
-  }
-
-  return {
-    outcome: "recovered",
-    generation: params.notice.generation,
-    resumeEventSeq: Math.max(params.localAppliedSeq, latestPersistedSeq),
-    pagesChronological,
-    subagentIndexResult,
-    subagentPages,
-    hasWriteGap,
+    if (scopeIndex < scopes.length) return { outcome: "paused", resume };
+    if (params.cancelled?.() || boundary === undefined) return gap();
+    const subagentIndexResult = expanded.length ? await transport.sendCommand(
+      createRequestId(), "session_subagents_list", { sessionId, generation: notice.generation, parentSessionId: null },
+    ) : null;
+    if (subagentIndexResult && (subagentIndexResult.generation !== notice.generation || subagentIndexResult.sessionId !== sessionId)) return gap();
+    return { outcome: "recovered", generation: notice.generation, resumeEventSeq: boundary,
+      pagesChronological: pages.reverse(), subagentIndexResult, subagentPages: children, hasWriteGap: false };
   };
+  return resume();
 }
-
 /** 带自动恢复能力的 `CursorStream` 订阅控制配置。 */
 export interface StreamWithRecoveryOptions {
   readonly transport: SessionTransportPort;
@@ -175,7 +172,10 @@ export interface StreamWithRecoveryOptions {
   readonly createRequestId: () => string;
   readonly onDelta: (frame: CursorStreamFrame<TimelineDelta>) => void;
   readonly onReset: (newGeneration: TimelineGenerationToken) => void | Promise<void>;
-  readonly onRecovered: (result: Extract<RecoverLaggedStreamResult, { readonly outcome: "recovered" }>) => void;
+  readonly onRecovered: (result: Extract<RecoverLaggedStreamResult, { readonly outcome: "recovered" }>) => void | Promise<void>;
+  readonly onGap?: () => void;
+  readonly onRecoveryProgress?: () => Promise<void>;
+  readonly maxPages?: number;
   readonly onError?: ((err: Error | ContractSubscriptionError) => void) | undefined;
   readonly onClose?: ((reason: SubscriptionCloseReason) => void) | undefined;
 }
@@ -183,6 +183,8 @@ export interface StreamWithRecoveryOptions {
 /** 可控制生命周期的恢复订阅句柄。 */
 export interface ManagedStreamSubscription {
   stop(): void;
+  /** 初次订阅帧的发送结果。流已关闭、重置或滞后时失效。 */
+  initialSend(): Promise<void> | undefined;
   getCurrentGeneration(): TimelineGenerationToken | null;
   getAppliedSeq(): number;
 }
@@ -202,6 +204,9 @@ export function createStreamWithRecovery(
   let appliedSeq = options.initialCursor?.lastEventSeq ?? 0;
   let unsubCurrent: (() => void) | null = null;
   let recovering = false;
+  let revision = 0;
+  let initial: Promise<void> | undefined;
+  let initialValid = true;
 
   const startSubscribe = (
     cursor: { readonly generation: TimelineGenerationToken; readonly lastEventSeq: number } | null,
@@ -212,6 +217,7 @@ export function createStreamWithRecovery(
     unsubCurrent?.();
     unsubCurrent = options.transport.subscribeStream<TimelineDelta>(options.sessionId, {
       ...(cursor ? { resumeCursor: cursor } : {}),
+      onSubscribeSend: sent => { if (!revision) initial = sent; },
       onFrame: (frame) => {
         if (stopped || recovering) {
           return;
@@ -225,13 +231,15 @@ export function createStreamWithRecovery(
         if (frame.stamp.eventSeq <= appliedSeq) {
           return;
         }
-        appliedSeq = frame.stamp.eventSeq;
         options.onDelta(frame);
+        appliedSeq = frame.stamp.eventSeq;
       },
       onReset: (newGeneration) => {
         if (stopped) {
           return;
         }
+        revision++;
+        recovering = false;
         currentGeneration = newGeneration;
         appliedSeq = 0;
         void Promise.resolve(options.onReset(newGeneration)).catch((err: unknown) => {
@@ -249,50 +257,77 @@ export function createStreamWithRecovery(
         oldUnsub?.();
 
         const snapshotAppliedSeq = appliedSeq;
-        void recoverLaggedStream({
-          transport: options.transport,
-          sessionId: options.sessionId,
-          notice,
-          localAppliedSeq: snapshotAppliedSeq,
-          expandedSubagentIds: options.getExpandedSubagentIds?.(),
-          createRequestId: options.createRequestId,
-        })
-          .then((result) => {
-            recovering = false;
-            if (stopped) {
+        if (stopped) return;
+        const epoch = ++revision;
+        const cancelled = () => stopped || epoch !== revision;
+        const recover = async () => {
+          let result = await recoverLaggedStream({
+            transport: options.transport,
+            sessionId: options.sessionId,
+            notice,
+            localAppliedSeq: snapshotAppliedSeq,
+            expandedSubagentIds: options.getExpandedSubagentIds?.(),
+            createRequestId: options.createRequestId,
+            maxPages: options.maxPages,
+            cancelled,
+          });
+          while (result.outcome === "paused" && !cancelled()) {
+            await options.onRecoveryProgress?.();
+            result = await result.resume();
+          }
+          return result;
+        };
+        void recover()
+          .catch(async (err: unknown): Promise<RecoverLaggedStreamResult> => {
+            if (err instanceof ContractCommandError && err.action === "session_history_page" &&
+                err.category === "internal_unavailable" && err.publicMessage === "history_wait_timeout") {
+              throw new Error("等待历史提交超时，订阅未恢复，请重新加载");
+            }
+            if (cancelled() || !(err instanceof Error) ||
+                !err.message.includes("history_restart_required")) throw err;
+            // 旧组可能因换代、过期或 WAL 压力释放。先摆脱旧代约束，再决定重建或重读。
+            const latest = await options.transport.sendCommand(options.createRequestId(), "session_history_page", {
+              sessionId: options.sessionId, generation: null, subagentSessionId: null,
+              direction: "backward_from_latest", turnsPerPage: 1,
+            });
+            if (cancelled() || latest.sessionId !== options.sessionId || !latest.generation ||
+                latest.subagentSessionId != null) throw err;
+            if (latest.generation !== notice.generation) return { outcome: "reset", newGeneration: latest.generation };
+            return recover();
+          })
+          .then(async (result) => {
+            if (cancelled() || result.outcome === "paused") return;
+            if (result.outcome === "gap") {
+              recovering = false;
+              options.onGap?.();
               return;
             }
             if (result.outcome === "reset") {
               currentGeneration = result.newGeneration;
               appliedSeq = 0;
-              void Promise.resolve(options.onReset(result.newGeneration)).catch((err: unknown) => {
-                if (!stopped) {
-                  options.onError?.(err instanceof Error ? err : new Error(String(err)));
-                }
-              });
-              startSubscribe({
-                generation: result.newGeneration,
-                lastEventSeq: 0,
-              });
-              return;
+              await options.onReset(result.newGeneration);
+            } else {
+              await options.onRecovered(result);
+              if (cancelled()) return;
+              currentGeneration = result.generation;
+              appliedSeq = result.resumeEventSeq;
             }
-            currentGeneration = result.generation;
-            appliedSeq = result.resumeEventSeq;
-            options.onRecovered(result);
-            startSubscribe({
-              generation: result.generation,
-              lastEventSeq: result.resumeEventSeq,
-            });
+            if (cancelled()) return;
+            recovering = false;
+            startSubscribe({ generation: currentGeneration, lastEventSeq: appliedSeq });
           })
           .catch((err: unknown) => {
+            if (cancelled()) return;
             recovering = false;
-            if (!stopped) {
-              options.onError?.(err instanceof Error ? err : new Error(String(err)));
-            }
+            options.onError?.(err instanceof Error ? err : new Error(String(err)));
           });
       },
-      onError: options.onError,
+      onError: error => {
+        initialValid = false;
+        options.onError?.(error);
+      },
       onClose: (reason) => {
+        initialValid = false;
         if (!recovering && !stopped) {
           options.onClose?.(reason);
         }
@@ -303,6 +338,7 @@ export function createStreamWithRecovery(
   startSubscribe(options.initialCursor ?? null);
 
   return {
+    initialSend: () => initialValid && !stopped && revision === 0 ? initial : undefined,
     stop() {
       if (stopped) {
         return;

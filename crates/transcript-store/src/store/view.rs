@@ -1,0 +1,268 @@
+//! 固定边界的只读事务。位置属于上层连接，数据库仅接受复合键。
+use super::{
+    Connection, OpenFlags, StoredTimelineItem, TranscriptError as Error, TranscriptStore,
+    decode_turn_row, decompress_tz_blob_bounded, map_turn_raw_row, params, segments,
+};
+use auriga_protocol::{
+    HISTORY_DETAIL_BYTES as SIZE, HistoryDetailParams, HistoryField, HistoryScopeRange,
+    HistoryStatus, TimelineGeneration, TimelineItemKind,
+};
+use rusqlite::OptionalExtension;
+use std::path::PathBuf;
+
+pub struct ReadView {
+    db: Connection,
+    dir: PathBuf,
+    pub root: String,
+    pub generation: TimelineGeneration,
+    pub boundary: u64,
+    pub gap: bool,
+}
+fn failed(e: rusqlite::Error) -> Error {
+    Error::sqlite("读取固定历史边界", e)
+}
+fn stale() -> Error {
+    Error::InvalidArgument {
+        context: "历史位置已失效",
+    }
+}
+
+impl TranscriptStore {
+    /// # Errors
+    /// 展示库不可用或代际改变。
+    pub fn history_view(&self, root: &str) -> Result<Option<ReadView>, Error> {
+        let db = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(failed)?;
+        db.execute_batch("BEGIN").map_err(failed)?;
+        let point=db.query_row("SELECT generation,last_event_seq,has_write_gap FROM transcript_sessions WHERE root_session_id=?1",[root],
+      |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?))).optional().map_err(failed)?;
+        let Some((token, boundary, gap)) = point else {
+            return Ok(None);
+        };
+        let generation = TimelineGeneration::decode_token(&token).ok_or_else(stale)?;
+        Ok(Some(ReadView {
+            db,
+            dir: self.blobs_dir.clone(),
+            root: root.to_owned(),
+            generation,
+            boundary: u64::try_from(boundary).map_err(|_| stale())?,
+            gap: gap
+                || self
+                    .write_failure(root)
+                    .is_some_and(|g| g.generation == token),
+        }))
+    }
+    #[must_use]
+    pub fn history_pressure(&self) -> bool {
+        std::fs::metadata(self.db_path.with_extension("db-wal"))
+            .is_ok_and(|m| m.len() > 128 * 1024 * 1024)
+    }
+}
+
+const COLUMNS:&str="SELECT te.anchor_seq, te.event_seq, te.turn_index, te.item_kind, te.merge_mode, te.is_complete,
+ te.payload_json, te.approval_card_json, te.subagent_session_id, te.delegation_json,
+ te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes, te.extracted_blobs_json,
+ b.raw_byte_len, te.compacted_at_ms, te.file_diff_json, te.usage_json, te.created_at_ms
+ FROM transcript_events te LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
+ WHERE te.root_session_id = ?1 AND te.generation = ?2 AND te.subagent_session_id = ?3";
+
+pub type Position = (u32, i64);
+impl ReadView {
+    /// 完成后立即释放 WAL 读锁，仅保留用于交付复验的绑定信息。
+    pub fn release(&self) {
+        let _ = self.db.execute_batch("ROLLBACK");
+    }
+    #[must_use]
+    pub fn released(&self) -> bool {
+        self.db.is_autocommit()
+    }
+
+    /// # Errors
+    /// 无法验证当前范围。
+    pub fn required(&self, scope: Option<&str>, after: u64) -> Result<HistoryScopeRange, Error> {
+        let (start,end)=self.db.query_row("SELECT MIN(CASE WHEN event_seq>?4 THEN turn_index END),MAX(turn_index) FROM transcript_events WHERE root_session_id=?1 AND generation=?2 AND subagent_session_id=?3",
+    params![self.root,self.generation.encode_token(),scope.unwrap_or_default(),i64::try_from(after).map_err(|_|stale())?],|r|Ok((r.get::<_,Option<u32>>(0)?,r.get::<_,Option<u32>>(1)?))).map_err(failed)?;
+        Ok(HistoryScopeRange {
+            subagent_session_id: scope.map(str::to_owned),
+            required_from_turn: start,
+            required_through_turn: start.and(end),
+        })
+    }
+    /// # Errors
+    /// 键损坏或数据库读失败。回调返回 false 表示保留该行为下一页首行。
+    pub fn scan(
+        &self,
+        scope: Option<&str>,
+        forward: bool,
+        start: Position,
+        range: (u32, u32),
+        mut visit: impl FnMut(StoredTimelineItem) -> bool,
+    ) -> Result<Option<Position>, Error> {
+        let order = if forward {
+            ">=(?4,?5) AND turn_index BETWEEN ?6 AND ?7 ORDER BY turn_index,anchor_seq"
+        } else {
+            "<=(?4,?5) AND turn_index BETWEEN ?6 AND ?7 ORDER BY turn_index DESC,anchor_seq DESC"
+        };
+        let mut stmt = self
+            .db
+            .prepare(&format!(
+                "{COLUMNS} AND (turn_index,anchor_seq){order} LIMIT 1001"
+            ))
+            .map_err(failed)?;
+        let mut rows = stmt
+            .query(params![
+                self.root,
+                self.generation.encode_token(),
+                scope.unwrap_or_default(),
+                start.0,
+                start.1,
+                range.0,
+                range.1
+            ])
+            .map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let raw = map_turn_raw_row(row).map_err(failed)?;
+            let pos = (raw.turn_idx, raw.anchor_i64);
+            let item = decode_turn_row(&self.db, raw, &self.dir, 0, &self.root, self.generation)?;
+            if !visit(item) {
+                return Ok(Some(pos));
+            }
+        }
+        Ok(None)
+    }
+    /// # Errors
+    /// 位置、修订或当前引用不匹配。
+    pub fn detail(
+        &self,
+        p: &HistoryDetailParams,
+    ) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {
+        let mut parts = p.revision.split('-');
+        let anchor = parts
+            .next()
+            .and_then(|v| v.parse::<i64>().ok())
+            .ok_or_else(stale)?;
+        let sql = format!("{COLUMNS} AND te.anchor_seq=?4");
+        let raw = self
+            .db
+            .query_row(
+                &sql,
+                params![
+                    self.root,
+                    self.generation.encode_token(),
+                    p.subagent_session_id.as_deref().unwrap_or_default(),
+                    anchor
+                ],
+                map_turn_raw_row,
+            )
+            .map_err(failed)?;
+        let item = decode_turn_row(&self.db, raw, &self.dir, 0, &self.root, self.generation)?;
+        if p.session_id != self.root
+            || p.generation != self.generation
+            || p.item_key != item.item_key
+            || p.revision != item.revision()
+        {
+            return Err(stale());
+        }
+        let ref_data = item.display.as_deref();
+        let text = match p.field {
+            HistoryField::ToolInput => ref_data
+                .and_then(|d| d.input.as_deref())
+                .ok_or_else(stale)?,
+            HistoryField::ToolOutput => ref_data
+                .and_then(|d| d.output.as_deref())
+                .ok_or_else(stale)?,
+            HistoryField::DiffText => {
+                let diff = item.file_diff.as_ref().ok_or_else(stale)?;
+                for file in &diff.files {
+                    if let Some(id) = file.diff_blob_id.as_deref() {
+                        segments::verified_source(&self.db, &self.root, id, "diff", file.byte_len)?;
+                    }
+                }
+                return self.piece(anchor, "diff_text", p.offset, diff.total_raw_bytes);
+            }
+            HistoryField::Message | HistoryField::Reasoning => {
+                if (p.field == HistoryField::Reasoning)
+                    != (item.kind == TimelineItemKind::ReasoningBlock)
+                {
+                    return Err(stale());
+                }
+                if let Some(id) = item.payload_blob_id.as_deref() {
+                    if segments::is_segment(id) {
+                        return self.piece(anchor, "text", p.offset, item.payload_raw_bytes);
+                    }
+                    let digest = segments::verified_source(
+                        &self.db,
+                        &self.root,
+                        id,
+                        "offload_text",
+                        item.payload_raw_bytes,
+                    )?;
+                    let s =
+                        decompress_tz_blob_bounded(&self.dir, id, SIZE * 2).map_err(|_| stale())?;
+                    if super::sha256_hex(s.as_bytes()) != digest {
+                        return Err(stale());
+                    }
+                    return slice(s.as_bytes(), p.offset);
+                }
+                &item.text
+            }
+        };
+        let (bytes, next, _) = slice(text.as_bytes(), p.offset)?;
+        let status = match p.field {
+            HistoryField::ToolInput => ref_data.and_then(|d| d.input_loss.as_ref()),
+            HistoryField::ToolOutput => ref_data.and_then(|d| d.output_loss.as_ref()),
+            _ => None,
+        }
+        .map_or(HistoryStatus::Complete, |loss| loss.status);
+        Ok((bytes, next, status))
+    }
+    fn piece(
+        &self,
+        anchor: i64,
+        field: &str,
+        offset: u64,
+        total: u64,
+    ) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {
+        let (start,len,id)=self.db.query_row("SELECT byte_offset,s.byte_len,s.blob_id FROM history_segments s JOIN session_blob_refs r USING(root_session_id,blob_id) JOIN blobs b USING(blob_id)
+    WHERE s.root_session_id=?1 AND generation=?2 AND anchor_seq=?3 AND field=?4 AND byte_offset<=?5 AND b.storage_kind='offload_text' AND b.compression='zstd' AND b.is_ephemeral=0 ORDER BY byte_offset DESC LIMIT 1",
+    params![self.root,self.generation.encode_token(),anchor,field,i64::try_from(offset).map_err(|_|stale())?],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).map_err(failed)?;
+        let start = u64::try_from(start).map_err(|_| stale())?;
+        let piece =
+            segments::read_piece(&self.dir, &id, usize::try_from(len).map_err(|_| stale())?)?;
+        let (bytes, _, _) = slice(
+            piece.as_bytes(),
+            offset.checked_sub(start).ok_or_else(stale)?,
+        )?;
+        let end = offset + bytes.len() as u64;
+        if end > total {
+            return Err(stale());
+        }
+        Ok((bytes, (end < total).then_some(end), HistoryStatus::Complete))
+    }
+}
+fn slice(bytes: &[u8], offset: u64) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {
+    let begin = usize::try_from(offset).map_err(|_| stale())?;
+    if begin >= bytes.len() {
+        return Err(stale());
+    }
+    let end = begin.saturating_add(SIZE).min(bytes.len());
+    Ok((
+        bytes[begin..end].to_vec(),
+        (end < bytes.len()).then_some(end as u64),
+        HistoryStatus::Complete,
+    ))
+}
+impl StoredTimelineItem {
+    #[must_use]
+    pub fn revision(&self) -> String {
+        format!(
+            "{}-{}-{}",
+            self.anchor_seq,
+            self.event_seq,
+            self.compacted_at_ms.unwrap_or_default()
+        )
+    }
+}

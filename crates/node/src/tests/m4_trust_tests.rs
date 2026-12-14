@@ -3950,6 +3950,8 @@ async fn trst_008_notifier_scope_isolation_silence_and_hpke_digest() {
     for idx in 0..20 {
         h_tx1
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: "msg-1".to_owned(),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,

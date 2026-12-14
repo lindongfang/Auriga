@@ -28,16 +28,72 @@ impl ControlPlaneApp {
                 return err_outcome(ContractErrorCategory::InvalidRequest, "未知扩展操作或事件");
             }
         }
+        let is_history = matches!(
+            command,
+            CommandPayload::SessionHistoryPage(_)
+                | CommandPayload::HistoryDetail(_)
+                | CommandPayload::SessionSubagentsList(_)
+        );
+        if is_history && grant.read_token().is_none() {
+            return unauthorized_outcome("无历史读取权限");
+        }
         let client_id = grant.client_id();
         let command_for_exec = command.clone();
-        self.idempotency
+        let result = self
+            .idempotency
             .execute(client_id, request_id, &command, move || async move {
                 self.dispatch_authorized_command(request_id, grant, command_for_exec)
                     .await
             })
-            .await
+            .await;
+        let result = if is_history && let CommandOutcome::Ok { response } = result {
+            self.validate_history(grant, command, response).await
+        } else {
+            result
+        };
+        if is_history && !self.trust.is_grant_current(grant) {
+            return unauthorized_outcome("连接授权已失效");
+        }
+        result
     }
 
+    async fn validate_history(
+        &self,
+        grant: &ConnectionGrant,
+        command: CommandPayload,
+        mut response: CommandResponse,
+    ) -> CommandOutcome {
+        use crate::ports::snapshot::HistoryError;
+        let Some(token) = grant.read_token() else {
+            return unauthorized_outcome("无历史读取权限");
+        };
+        let owner = token.history_owner();
+        let reader = self.snapshot_reader.clone();
+        let control = self.control_store.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            let root = match &command {
+                CommandPayload::SessionHistoryPage(p) => &p.session_id,
+                CommandPayload::SessionSubagentsList(p) => &p.session_id,
+                CommandPayload::HistoryDetail(p) => &p.session_id,
+                _ => return Err(HistoryError::Invalid),
+            };
+            control
+                .get_session(root)
+                .map_err(|_| HistoryError::Restart)?
+                .ok_or(HistoryError::Restart)?;
+            reader.validate_delivery(owner, &command, &mut response)?;
+            Ok(response)
+        })
+        .await
+        .unwrap_or(Err(HistoryError::Restart));
+        match checked {
+            Ok(response) => CommandOutcome::Ok { response },
+            Err(e) => {
+                let (category, public) = e.public();
+                err_outcome(category, public)
+            }
+        }
+    }
     async fn manage_extension(
         &self,
         grant: &ConnectionGrant,
@@ -96,6 +152,7 @@ impl ControlPlaneApp {
             | CommandPayload::HostShutdown(_)
             | CommandPayload::HostBackupCreate(_)
             | CommandPayload::HarnessConfigList(_)
+            | CommandPayload::HistoryDetail(_)
             | CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
@@ -391,7 +448,8 @@ impl ControlPlaneApp {
                     "查询 Harness 运行配置失败",
                 )
             }
-            CommandPayload::SessionHistoryPage(_)
+            CommandPayload::HistoryDetail(_)
+            | CommandPayload::SessionHistoryPage(_)
             | CommandPayload::SessionSubagentsList(_)
             | CommandPayload::SessionList(_)
             | CommandPayload::ExternalSessionsList(_)
@@ -407,6 +465,66 @@ impl ControlPlaneApp {
         }
     }
 
+    async fn dispatch_history(
+        &self,
+        read: &crate::domain::trust::ClientReadToken,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        use crate::ports::snapshot::HistoryError;
+        let initial_recovery =
+            matches!(&command, CommandPayload::SessionHistoryPage(p) if p.target_seq.is_some());
+        let attempt = || async {
+            let command = command.clone();
+            let owner = read.history_owner();
+            let control = self.control_store.clone();
+            let reader = self.snapshot_reader.clone();
+            let sink = self.snapshot_sink.clone();
+            tokio::task::spawn_blocking(move || {
+                let root = match &command {
+                    CommandPayload::HistoryDetail(p) => &p.session_id,
+                    CommandPayload::SessionHistoryPage(p) => &p.session_id,
+                    _ => return Err(HistoryError::Invalid),
+                };
+                let exists = || {
+                    control
+                        .get_session(root)
+                        .map_err(|_| HistoryError::Restart)?
+                        .ok_or(HistoryError::Invalid)
+                };
+                exists()?;
+                let response = match &command {
+                    CommandPayload::HistoryDetail(p) => {
+                        CommandResponse::HistoryDetail(reader.detail(owner, p)?)
+                    }
+                    CommandPayload::SessionHistoryPage(p) => {
+                        if !initial_recovery && p.continuation.is_none() && p.recovery_id.is_none()
+                        {
+                            let _ = sink.flush_pending_keep_dirty(root);
+                        }
+                        CommandResponse::SessionHistoryPage(reader.bound_page(owner, p)?)
+                    }
+                    _ => return Err(HistoryError::Invalid),
+                };
+                exists()?;
+                Ok(response)
+            })
+            .await
+            .unwrap_or(Err(HistoryError::Restart))
+        };
+        let result = if initial_recovery {
+            wait_history(attempt).await
+        } else {
+            attempt().await
+        };
+        match result {
+            Ok(response) => CommandOutcome::Ok { response },
+            Err(e) => {
+                let (category, reason) = e.public();
+                err_outcome(category, reason)
+            }
+        }
+    }
+
     async fn dispatch_read_command(
         &self,
         grant: &ConnectionGrant,
@@ -414,7 +532,9 @@ impl ControlPlaneApp {
     ) -> CommandOutcome {
         let Some(read) = grant.read_token() else {
             let msg = match command {
-                CommandPayload::SessionHistoryPage(_) => "当前连接范围无会话历史只读权限",
+                CommandPayload::HistoryDetail(_) | CommandPayload::SessionHistoryPage(_) => {
+                    "当前连接范围无会话历史只读权限"
+                }
                 CommandPayload::SessionSubagentsList(_) => "当前连接范围无子 Agent 侧表只读权限",
                 CommandPayload::SessionList(_) => "当前连接范围无会话列表只读权限",
                 CommandPayload::ExternalSessionsList(_) => "当前连接范围无外部原生会话列表只读权限",
@@ -428,11 +548,18 @@ impl ControlPlaneApp {
             return unauthorized_outcome(msg);
         };
         match command {
-            CommandPayload::SessionHistoryPage(params) => map_outcome(
-                self.session_history_page(read, params).await,
-                CommandResponse::SessionHistoryPage,
-                "查询会话历史分页失败",
+            CommandPayload::HistoryDetail(params) if !params.valid_position() => err_outcome(
+                ContractErrorCategory::InvalidRequest,
+                auriga_protocol::HISTORY_POSITION_INVALID,
             ),
+            CommandPayload::SessionHistoryPage(params) if !params.valid_position() => err_outcome(
+                ContractErrorCategory::InvalidRequest,
+                auriga_protocol::HISTORY_POSITION_INVALID,
+            ),
+            command
+            @ (CommandPayload::HistoryDetail(_) | CommandPayload::SessionHistoryPage(_)) => {
+                self.dispatch_history(read, command).await
+            }
             CommandPayload::SessionSubagentsList(params) => map_outcome(
                 self.session_subagents_list(read, params).await,
                 CommandResponse::SessionSubagentsList,
@@ -539,4 +666,36 @@ impl ControlPlaneApp {
             _ => unreachable!("仅设备与 Harness 管理指令应进入管理分发路由"),
         }
     }
+}
+
+/// 只给首次恢复读等待自动批提交，普通分页不重试。每次尝试都丢弃尚未达标的读视图。
+async fn wait_history<F, Fut>(
+    mut attempt: F,
+) -> Result<CommandResponse, crate::ports::snapshot::HistoryError>
+where
+    F: FnMut() -> Fut,
+    Fut:
+        std::future::Future<Output = Result<CommandResponse, crate::ports::snapshot::HistoryError>>,
+{
+    use crate::ports::snapshot::HistoryError;
+    use std::time::Duration;
+    let wait = async {
+        let mut delay = 20;
+        loop {
+            match attempt().await {
+                Err(HistoryError::Pending) => {
+                    #[cfg(feature = "test-support")]
+                    if let Some(observe) = crate::ports::snapshot::PENDING_OBSERVER.get() {
+                        observe();
+                    }
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    delay = (delay * 2).min(320);
+                }
+                result => return result,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), wait)
+        .await
+        .unwrap_or(Err(HistoryError::Pending))
 }

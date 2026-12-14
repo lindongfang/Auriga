@@ -1980,6 +1980,8 @@ pub enum CodexServerNotification {
     },
     /// 推理正文增量（`item/reasoning/textDelta`）。
     ReasoningTextDelta {
+        /// 公开块索引。旧帧缺省时保持未知。
+        block_index: Option<u32>,
         /// 归属线程 ID。
         thread_id: String,
         /// 回合 ID。
@@ -1991,6 +1993,8 @@ pub enum CodexServerNotification {
     },
     /// 推理摘要增量（`item/reasoning/summaryTextDelta`）。
     ReasoningSummaryTextDelta {
+        /// 公开块索引。旧帧缺省时保持未知。
+        block_index: Option<u32>,
         /// 归属线程 ID。
         thread_id: String,
         /// 回合 ID。
@@ -2258,12 +2262,14 @@ impl fmt::Debug for CodexServerNotification {
                 delta,
             } => fmt_redacted_delta(f, "PlanDelta", thread_id, turn_id, item_id, delta),
             Self::ReasoningTextDelta {
+                block_index: _,
                 thread_id,
                 turn_id,
                 item_id,
                 delta,
             } => fmt_redacted_delta(f, "ReasoningTextDelta", thread_id, turn_id, item_id, delta),
             Self::ReasoningSummaryTextDelta {
+                block_index: _,
                 thread_id,
                 turn_id,
                 item_id,
@@ -2324,6 +2330,8 @@ struct ItemNotificationWire {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ItemDeltaWire {
+    content_index: Option<u32>,
+    summary_index: Option<u32>,
     thread_id: String,
     turn_id: String,
     item_id: String,
@@ -2498,6 +2506,7 @@ impl CodexServerNotification {
             "item/reasoning/textDelta" => {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ReasoningTextDelta {
+                    block_index: w.content_index,
                     thread_id: w.thread_id,
                     turn_id: w.turn_id,
                     item_id: w.item_id,
@@ -2507,6 +2516,7 @@ impl CodexServerNotification {
             "item/reasoning/summaryTextDelta" => {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ReasoningSummaryTextDelta {
+                    block_index: w.summary_index,
                     thread_id: w.thread_id,
                     turn_id: w.turn_id,
                     item_id: w.item_id,

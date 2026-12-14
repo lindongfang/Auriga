@@ -1388,6 +1388,17 @@ impl ActorContext {
         self.watch_tx.sessions_changed();
     }
 
+    async fn prepare_revert(&self, before_turn_index: u32) -> Result<(), ContractErrorCategory> {
+        let root = self.session_id.clone();
+        let generation = self.sequencer.generation();
+        let sink = self.snapshot_sink.clone();
+        tokio::task::spawn_blocking(move || {
+            sink.begin_change(&root, Some((generation, before_turn_index)))
+        })
+        .await
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+        Ok(())
+    }
     async fn handle_revert(
         &mut self,
         before_turn_index: u32,
@@ -1410,7 +1421,8 @@ impl ActorContext {
             return Err(ContractErrorCategory::InvalidRequest);
         };
 
-        if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
+        self.prepare_revert(before_turn_index).await?;
+        let result = if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             self.touch_activity();
             handle
                 .revert_thread(&before_native_turn_id)
@@ -1419,7 +1431,7 @@ impl ActorContext {
                     if *e == ContractErrorCategory::CapabilityUnsupported {
                         self.refresh_denial(|c| &mut c.supports_revert);
                     }
-                })?;
+                })
         } else {
             let spec = HarnessLaunchSpec {
                 harness_id: self.harness_id.clone(),
@@ -1428,9 +1440,21 @@ impl ActorContext {
             };
             self.harness_port
                 .revert_thread(spec, native_id, before_native_turn_id)
-                .await?;
+                .await
+        };
+        if let Err(category) = result {
+            if !matches!(
+                category,
+                ContractErrorCategory::InternalUnavailable | ContractErrorCategory::Unknown
+            ) {
+                let sink = self.snapshot_sink.clone();
+                let root = self.session_id.clone();
+                tokio::task::spawn_blocking(move || sink.abort_revert(&root))
+                    .await
+                    .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
+            }
+            return Err(category);
         }
-
         // 先排空前序异步落盘并上抛真实写错，防写失败后伪造新代际；随后在单事务内裁剪并清理脏标记。
         let sink_flush = Arc::clone(&self.snapshot_sink);
         let sid_flush = self.session_id.clone();
@@ -1515,12 +1539,9 @@ impl ActorContext {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         let handle = self.ensure_harness_ready().await?;
-        if !self.is_dirty {
-            self.snapshot_sink.mark_session_active(&self.session_id);
-            self.is_dirty = true;
-        }
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
+        self.admit_execution(&run_id).await?;
         self.active_run_id = Some(run_id.clone());
         self.touch_activity();
         self.sync_live_state_and_bump_watch();
@@ -1549,6 +1570,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&user_item_key),
             TimelineDelta {
+                display: None,
                 item_key: user_item_key.clone(),
                 kind: TimelineItemKind::UserPrompt,
                 turn_index,
@@ -1740,8 +1762,11 @@ impl ActorContext {
         }
         self.harness_events = None;
         if self.is_dirty {
-            self.snapshot_sink.flush_session_clean(&self.session_id);
-            self.is_dirty = false;
+            self.is_dirty = !self.snapshot_sink.try_flush_clean(
+                &self.session_id,
+                self.sequencer.generation(),
+                self.sequencer.current_watermark().last_event_seq(),
+            );
         }
         self.sync_live_state_and_bump_watch();
         self.subscribers.clear();
@@ -1925,6 +1950,7 @@ async fn run_session_actor(
     cancel: CancellationToken,
     exit_tx: watch::Sender<bool>,
 ) {
+    let mut write_failures = ctx.snapshot_sink.subscribe_errors();
     loop {
         let has_events = ctx.harness_events.is_some();
         let reclaim_ready = matches!(ctx.reclaim_state, ReclaimState::Ready);
@@ -1944,6 +1970,13 @@ async fn run_session_actor(
                 if !dispatch_actor_command(&mut ctx, cmd).await {
                     break;
                 }
+            }
+            result = async {
+                if let Some(errors)=write_failures.as_mut(){errors.changed().await}
+                else{std::future::pending().await}
+            }=>{
+               if result.is_err(){write_failures=None;}
+               if ctx.snapshot_sink.has_write_gap(&ctx.session_id,ctx.sequencer.generation()){ctx.watch_tx.sessions_changed();}
             }
             ev = async {
                 match ctx.harness_events.as_mut() {

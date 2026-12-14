@@ -433,6 +433,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
         stamp: TimelineEventStamp::try_new_anchor(gen1, seq1).unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
         delta: TimelineDelta {
+            display: None,
             item_key: "k1".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -473,6 +474,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
         stamp: TimelineEventStamp::try_new_anchor(gen1, seq1).unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
         delta: TimelineDelta {
+            display: None,
             item_key: "k2".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -498,7 +500,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
     assert_eq!(dirty_state.dirty, SessionDirtyState::DirtyUnclosed);
     assert!(dirty_state.watermark.is_some_and(|w| w.has_write_gap()));
 
-    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+    assert_unconfirmed_first_delta(&store);
 
     // 即便既有适配器已持有存储实例，当磁盘文件被损坏后，查询仍须无阻塞安全降级。
     fs::write(&t_db, b"corrupted-after-open").unwrap_or_else(|e| panic!("{e}"));
@@ -1101,4 +1103,14 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+fn assert_unconfirmed_first_delta(store: &TranscriptStore) {
+    assert!(matches!(
+        store.shutdown(),
+        Err(auriga_transcript_store::TranscriptError::DrainIncomplete {
+            first_seq: 1,
+            last_seq: 1
+        })
+    ));
 }

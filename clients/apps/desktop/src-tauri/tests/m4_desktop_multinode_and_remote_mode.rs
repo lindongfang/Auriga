@@ -830,34 +830,49 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
 
     let remote_ingress =
         blob_ingress_endpoint_for_data_dir(&remote_paths.data_dir).expect("remote ing");
+    // TRNS-040：本机工作台暂存的租约不授予另一台访问设备。
     upload_ephemeral_blob_via_ingress(
         &remote_ingress,
-        "remote-png-0000001",
+        "remote-local-00001",
         "image/png",
         &png_bytes,
         600,
         Duration::from_secs(5),
     )
-    .expect("stage remote png");
+    .expect("stage different owner's png");
+    let denied = handle_multinode_blob_request(
+        Some(local_slot.as_ref()),
+        &pool,
+        true,
+        MAIN_ORIGIN,
+        "GET",
+        &[MAIN_ORIGIN],
+        &format!("/nodes/{remote_id}/remote-local-00001"),
+        None,
+    )
+    .await
+    .expect("owner mismatch");
+    assert_eq!(denied.status, 404);
     let svg_secret_marker = "REMOTE_SVG_NEVER_CACHE_TO_DISK_MARKER";
-    upload_ephemeral_blob_via_ingress(
-        &remote_ingress,
-        "remote-svg-0000001",
-        "image/svg+xml",
-        format!("<svg><text>{svg_secret_marker}</text></svg>").as_bytes(),
-        600,
-        Duration::from_secs(5),
-    )
-    .expect("stage remote svg");
-    upload_ephemeral_blob_via_ingress(
-        &remote_ingress,
-        "remote-htm-0000001",
-        "text/html",
-        b"<!DOCTYPE html><script>alert(1)</script>",
-        600,
-        Duration::from_secs(5),
-    )
-    .expect("stage remote html");
+    for (id, mime, body) in [
+        ("remote-png-0000001", "image/png", png_bytes.clone()),
+        (
+            "remote-svg-0000001",
+            "image/svg+xml",
+            format!("<svg><text>{svg_secret_marker}</text></svg>").into_bytes(),
+        ),
+        (
+            "remote-htm-0000001",
+            "text/html",
+            b"<!DOCTYPE html><script>alert(1)</script>".to_vec(),
+        ),
+    ] {
+        let lease = pool
+            .stage_remote_blob_async(&remote_id, id, mime, bytes::Bytes::from(body))
+            .await
+            .expect("stage over signed channel");
+        assert!(lease.owner_client_id.contains(&desktop_dev_id));
+    }
 
     assert!(
         auriga_node::test_support::blob_file_path(&remote_paths.blobs_dir, "remote-png-0000001")

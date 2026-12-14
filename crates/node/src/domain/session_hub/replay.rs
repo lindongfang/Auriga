@@ -104,9 +104,19 @@ impl ActorContext {
     pub(super) fn emit_with_notification(
         &mut self,
         item_key: Option<&str>,
+        delta: TimelineDelta,
+        merge_mode: DeltaMergeMode,
+        notification: Option<auriga_protocol::ExtensionKind>,
+    ) {
+        self.emit_projection(item_key, delta, merge_mode, notification, true);
+    }
+    pub(super) fn emit_projection(
+        &mut self,
+        item_key: Option<&str>,
         mut delta: TimelineDelta,
         merge_mode: DeltaMergeMode,
         notification: Option<auriga_protocol::ExtensionKind>,
+        persist: bool,
     ) {
         let stamp = match item_key {
             Some(key) if !key.is_empty() => self.sequencer.upsert_keyed_item(key),
@@ -128,8 +138,19 @@ impl ActorContext {
         };
         delta.created_at_ms = Some(created_at_ms);
 
-        self.snapshot_sink
-            .append_delta(&self.session_id, stamp, merge_mode, delta.clone());
+        // 结构化工具正文仅投递至展示库，不能放大实时帧或留在回放环。
+        let display = delta.display.take();
+        if persist {
+            let mut stored = delta.clone();
+            stored.display = display;
+            self.snapshot_sink.submit_execution(
+                &self.session_id,
+                self.active_run_id.as_deref(),
+                stamp,
+                merge_mode,
+                stored,
+            );
+        }
 
         let frame = CursorStreamFrame {
             stream_id: self.session_id.clone(),

@@ -405,3 +405,50 @@ async fn sess_068_idle_reclaim_uses_current_handshake() {
         assert_eq!(&read_mock_counters(&tmp.sub("counts"))[3..], expected);
     }
 }
+
+#[tokio::test]
+async fn trns_031_healthy_and_mismatched_recovery_points() {
+    for damage in [false, true] {
+        let tmp = TempTestDir::new("paired-receipts");
+        let root = seed(&tmp).await;
+        let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).unwrap();
+        {
+            let db = rusqlite::Connection::open(paths.control_db).unwrap();
+            let receipt:String=db.query_row("SELECT close_receipt FROM transcript_recovery WHERE session_id=?1 AND pending_action IS NULL",[&root],|r|r.get(0)).unwrap();
+            assert!(!receipt.is_empty());
+            if damage {
+                assert_eq!(
+                    db.execute(
+                        "UPDATE transcript_recovery SET close_receipt='stale' WHERE session_id=?1",
+                        [&root]
+                    )
+                    .unwrap(),
+                    1
+                );
+            }
+        }
+        let host = start(&tmp, &[]);
+        let snap = host
+            .transcript_store()
+            .unwrap()
+            .recovery_snapshot(&root)
+            .unwrap();
+        assert_eq!(snap.watermark.unwrap().has_write_gap, damage);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn trns_029_registration_blocked_does_not_block_live_turn() {
+    let tmp = TempTestDir::new("registration-barrier");
+    let host = start(&tmp, &[]);
+    let mut client = Client::connect_local_owner(&host).await;
+    let sid = create(&tmp, &mut client).await;
+    let store = host.transcript_store().unwrap();
+    store.set_block_writer_for_test(true);
+    let result = tokio::time::timeout(Duration::from_secs(4), turn(&mut client, &sid, 0)).await;
+    store.set_block_writer_for_test(false);
+    result.expect("实时输出不得等待展示存储");
+    drop(client);
+    host.shutdown().await;
+}

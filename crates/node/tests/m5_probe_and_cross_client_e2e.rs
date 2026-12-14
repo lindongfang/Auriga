@@ -3,6 +3,8 @@
 //! 覆盖范围：`DAEM-028`、`DAEM-029`。
 
 mod support;
+#[path = "m5_probe_and_cross_client_e2e/transcript_recovery.rs"]
+mod transcript_recovery;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -264,6 +266,7 @@ async fn http_get_blob_with_auth(
     path: &str,
     device_id: &str,
     bearer_jws: &str,
+    range: Option<&str>,
 ) -> (u16, Vec<u8>) {
     let tls = connect_tls13_pinned(addr, expected_spki_hex)
         .await
@@ -279,7 +282,13 @@ async fn http_get_blob_with_auth(
         .uri(path)
         .header(http::header::HOST, "localhost")
         .header(http::header::AUTHORIZATION, format!("Bearer {bearer_jws}"))
-        .header("x-auriga-device-id", device_id)
+        .header("x-auriga-device-id", device_id);
+    let req = if let Some(range) = range {
+        req.header(http::header::RANGE, range)
+    } else {
+        req
+    };
+    let req = req
         .body(Full::new(Bytes::new()))
         .expect("build http get blob");
     let resp = sender.send_request(req).await.expect("send http get blob");
@@ -931,6 +940,11 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         &mut ws,
         "daem028-fail-hist",
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: created.session_id.clone(),
             generation: None,
             cursor_turn: None,
@@ -1020,13 +1034,15 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         },
     )
     .await;
+    let mut target = 0;
     let mut saw_lagged = false;
     let mut saw_closed_lagged = false;
     for _ in 0..8 {
         match ws_recv_server_frame(&mut ws, Duration::from_secs(2)).await {
             Some(ServerFrame::StreamLagged { notice, .. }) => {
                 saw_lagged = true;
-                assert!(notice.watermark_event_seq > early_seq);
+                target = notice.watermark_event_seq;
+                assert!(target > early_seq);
             }
             Some(ServerFrame::SubscriptionClosed {
                 reason: SubscriptionCloseReason::Lagged,
@@ -1046,28 +1062,14 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         "携过期游标必须触发 StreamLagged 与 SubscriptionClosed(Lagged)"
     );
 
-    let CommandResponse::SessionHistoryPage(page) = ws_send_command(
+    let boundary = recover_probe_history(
         &mut ws,
-        "daem028-hist-page",
-        CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
-            session_id: created.session_id.clone(),
-            generation: None,
-            cursor_turn: None,
-            turns_per_page: Some(20),
-            subagent_session_id: None,
-            direction: Some(TurnPageDirectionWire::BackwardFromLatest),
-        }),
+        &created.session_id,
+        created.generation,
+        early_seq,
+        target,
     )
-    .await
-    .expect("session history page catchup") else {
-        panic!("expected SessionHistoryPage");
-    };
-    assert!(
-        page.items
-            .iter()
-            .any(|it| it.text.contains("lag-frame-559")),
-        "快照补齐必须包含最新 lag 增量"
-    );
+    .await;
     ws_send_frame(
         &mut ws,
         &ClientFrame::Subscribe {
@@ -1076,7 +1078,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
                 stream_id: created.session_id.clone(),
                 resume_cursor: Some(StreamResumeCursor {
                     generation: created.generation,
-                    last_event_seq: page.persisted_watermark_seq,
+                    last_event_seq: boundary,
                 }),
             },
         },
@@ -1101,7 +1103,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         !buf_post_lag
             .iter()
             .any(|f| matches!(f, ServerFrame::StreamLagged { .. })),
-        "按 persistedWatermarkSeq 重续不得再次触发 StreamLagged"
+        "按主子共同边界重续不得再次触发 StreamLagged"
     );
     let (post_kinds, _, _) =
         wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf_post_lag).await;
@@ -1289,6 +1291,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         &format!("/api/access/v1/blobs/{large_blob_id}"),
         "probe-mobile-1",
         &blob_jws,
+        None,
     )
     .await;
     assert_eq!(blob_status, 200);
@@ -1436,6 +1439,11 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
         &mut ws,
         "daem028-plan-hist",
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: created.session_id.clone(),
             generation: None,
             cursor_turn: None,
@@ -2185,6 +2193,11 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
         &mut ws_client,
         "daem029-lag-hist",
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: created.session_id.clone(),
             generation: None,
             cursor_turn: None,
@@ -2324,4 +2337,97 @@ async fn daem_028_unix_sigterm_graceful_cleanup() {
         "Unix SIGTERM 停机后隔离临时目录必须彻底清除：{}",
         auto_root.display()
     );
+}
+
+// TSREF-007：真实签名 WSS 客户端必须应用必要的主子页，不能拿首页水位直接重订。
+async fn recover_probe_history(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    root: &str,
+    generation: auriga_protocol::TimelineGeneration,
+    applied: u64,
+    target: u64,
+) -> u64 {
+    let CommandResponse::SessionSubagentsList(index) = ws_send_command(
+        ws,
+        "tsref007-list",
+        CommandPayload::SessionSubagentsList(auriga_protocol::SessionSubagentsListParams {
+            session_id: root.into(),
+            generation: Some(generation),
+            parent_session_id: None,
+        }),
+    )
+    .await
+    .expect("list") else {
+        panic!("index")
+    };
+    let child = index
+        .subagents
+        .first()
+        .expect("delegation")
+        .subagent_session_id
+        .clone();
+    let mut req = SessionHistoryPageParams {
+        continuation: None,
+        recovery_id: None,
+        recovery_after_seq: Some(applied),
+        target_seq: Some(target),
+        expanded_scopes: Some(vec![child.clone()]),
+        session_id: root.into(),
+        generation: Some(generation),
+        cursor_turn: None,
+        turns_per_page: Some(1),
+        subagent_session_id: None,
+        direction: None,
+    };
+    let mut boundary = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut frames = std::collections::HashSet::new();
+    let mut count = 0;
+    for scope in [None, Some(child)] {
+        req.subagent_session_id.clone_from(&scope);
+        let mut found = false;
+        loop {
+            count += 1;
+            assert!(count < 64, "pagination did not converge");
+            let CommandResponse::SessionHistoryPage(page) = ws_send_command(
+                ws,
+                &format!("tsref007-page-{count}"),
+                CommandPayload::SessionHistoryPage(req.clone()),
+            )
+            .await
+            .expect("page") else {
+                panic!("page")
+            };
+            assert!(!page.has_write_gap);
+            assert_eq!(page.generation, Some(generation));
+            assert_eq!(page.subagent_session_id, scope);
+            let seq = page.boundary_seq.expect("fixed boundary");
+            assert!(seq >= target);
+            assert_eq!(*boundary.get_or_insert(seq), seq);
+            assert_eq!(page.required_scopes.expect("scopes").len(), 2);
+            let id = page.recovery_id.expect("id");
+            assert_eq!(req.recovery_id.get_or_insert_with(|| id.clone()), &id);
+            for item in page.items {
+                assert_eq!(item.subagent_session_id, scope);
+                assert!(seen.insert(item.stamp.anchor_seq()));
+                found = true;
+                if item.text.starts_with("lag-frame-") {
+                    frames.insert(item.text);
+                }
+            }
+            req.recovery_after_seq = None;
+            req.target_seq = None;
+            req.expanded_scopes = None;
+            req.continuation = page.next_continuation;
+            if req.continuation.is_none() {
+                assert!(page.next_cursor_turn.is_none());
+                break;
+            }
+        }
+        assert!(found, "missing scope");
+    }
+    for i in 0..560 {
+        assert!(frames.contains(&format!("lag-frame-{i:03}")));
+    }
+    boundary.expect("boundary")
 }

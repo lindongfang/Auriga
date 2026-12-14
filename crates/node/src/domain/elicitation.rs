@@ -238,6 +238,7 @@ pub fn build_elicitation_timeline_delta(
         url_auth,
     };
     let delta = TimelineDelta {
+        display: None,
         item_key: item_key.clone(),
         kind: TimelineItemKind::ElicitationCard,
         turn_index,

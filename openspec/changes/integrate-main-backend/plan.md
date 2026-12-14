@@ -67,6 +67,8 @@ WP2 核对旧入口 ConversationCanvas.tsx 定位逻辑是否受复用键影响�
 
 WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检查、驱动治理和进程恢复。进程恢复最初选中旧模拟驱动，先以 cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run 重建，再跑 6 项通过。外部实机与其他平台另验。
 
+- #582 45d15eef 迁入 Node 分层、双库、共享契约和宿主桥接。排除 Vue、TimelineIndex、#579 的审批专属测试及相关 UI 夹具。TSREF-004 原先两条合为 historyxxx，修复后两条独立。Windows PV3 与桌面合计 194 项通过，单测 199、双内核 114 项通过。旧网关夹具裸文件返回 404，改用登记附件后网关 11 项及 TSREF-007 双宿主签名恢复通过。旧视图待办定位仅用 itemKey，视图歧义留待 Vue 验收，不作为共享投影证据。
+
 ## Handoff
 
 保持 2.1 未勾选，干净本地提交交独立测试与审查，提供逐提交源与例外清单，不推送。

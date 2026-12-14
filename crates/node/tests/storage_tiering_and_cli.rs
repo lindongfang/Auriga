@@ -79,6 +79,7 @@ fn write_heavy_tool_call(
                 .expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: item_key.to_owned(),
                 kind: TimelineItemKind::ToolCall,
                 turn_index,
@@ -626,6 +627,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 .expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "l0-user".to_owned(),
                 kind: TimelineItemKind::UserPrompt,
                 turn_index: 0,
@@ -650,6 +652,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 .expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "l0-assistant".to_owned(),
                 kind: TimelineItemKind::AssistantMessage,
                 turn_index: 0,
@@ -681,6 +684,7 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
                 .expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "del-sub".to_owned(),
                 kind: TimelineItemKind::SubagentDelegation,
                 turn_index: 0,
@@ -1259,6 +1263,11 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
     let page_after_compact = match owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: arch_sid.clone(),
                 generation: Some(gen_val),
                 subagent_session_id: None,

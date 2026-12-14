@@ -11,63 +11,33 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
-use auriga_transcript_store::blob_file_path;
+use auriga_platform::fs::open_sharded_file;
+use auriga_transcript_store::validate_blob_id;
 
 /// 单次下行响应硬上限（`2 MiB`）。
 pub const MAX_BLOB_RESPONSE_BYTES: u64 = auriga_protocol::sideband::MAX_BLOB_RESPONSE_BYTES as u64;
 
-/// 共享 `Blob` 区间读取结果（与传输协议解耦）。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BlobReadOutcome {
-    /// 读取成功（`200 OK` 或 `206 Partial Content`）。
-    Found {
-        /// `200` 或 `206`。
-        status: u16,
-        /// 经魔数探测与安全降级后的 MIME 类型。
-        content_type: String,
-        /// 仅 `206` 时携带的 `bytes <start>-<end>/<total>`。
-        content_range: Option<String>,
-        /// 响应正文字节。
-        body: Vec<u8>,
-    },
-    /// 非法 `blob_id`（路径穿越或格式错误）。
-    InvalidId,
-    /// `Blob` 文件不存在。
-    NotFound,
-    /// `Range` 请求无法满足（含总长度与探测类型用于回送 `416`）。
-    RangeNotSatisfiable {
-        /// 文件总字节数。
-        len: u64,
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-    /// 未带 `Range` 且文件体积超过 [`MAX_BLOB_RESPONSE_BYTES`]。
-    PayloadTooLarge {
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-}
+pub use auriga_protocol::sideband::BlobReadOutcome;
 
 /// 从 `blobs_dir` 读取指定 `blob_id` 的完整内容或单字节区间。
 ///
 /// # Errors
 ///
 /// 底层文件元数据查询或读取遇到非 `NotFound` I/O 异常时返回 [`io::Error`]。
-pub fn read_blob_range_from_dir(
+pub(crate) fn read_verified_range(
     blobs_dir: &Path,
     raw_blob_id: &str,
     range: Option<&str>,
 ) -> io::Result<BlobReadOutcome> {
-    let Ok(target_path) = blob_file_path(blobs_dir, raw_blob_id) else {
+    if validate_blob_id(raw_blob_id).is_err() {
         return Ok(BlobReadOutcome::InvalidId);
-    };
+    }
     // 严禁经外部下行端点（auriga-blob:// 与远程 /blobs）读取内部 Zstd 压缩正文外置帧。
     if raw_blob_id.starts_with("tz-") {
         return Ok(BlobReadOutcome::NotFound);
     }
 
-    let mut file = match open_readonly_share_delete(&target_path) {
+    let mut file = match open_sharded_file(blobs_dir, &raw_blob_id[..2], raw_blob_id) {
         Ok(f) => f,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(BlobReadOutcome::NotFound);
@@ -194,4 +164,19 @@ pub fn parse_byte_range(raw: &str, len: u64) -> Option<(u64, u64)> {
         start,
         end.min(start.saturating_add(MAX_BLOB_RESPONSE_BYTES - 1)),
     ))
+}
+
+#[cfg(feature = "test-support")]
+pub use read_test_fixture_range as read_blob_range_from_dir;
+
+/// 仅供既有 MIME 和 Range 夹具使用。
+/// # Errors
+/// 读取失败时返回 I/O 错误。
+#[cfg(feature = "test-support")]
+pub fn read_test_fixture_range(
+    dir: &Path,
+    id: &str,
+    range: Option<&str>,
+) -> io::Result<BlobReadOutcome> {
+    read_verified_range(dir, id, range)
 }

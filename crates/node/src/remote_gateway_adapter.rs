@@ -20,7 +20,7 @@ use auriga_protocol::{ContractErrorCategory, DeviceAssertion, HelloFrame};
 use p256::ecdsa::Signature as P256Signature;
 use tokio_util::sync::CancellationToken;
 
-use crate::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
+use crate::blob_read::BlobReadOutcome;
 
 /// 远程上行临时 `Blob` 默认租约 TTL（10 分钟）。
 const DEFAULT_REMOTE_EPHEMERAL_BLOB_TTL_MS: i64 = 10 * 60 * 1000;
@@ -157,16 +157,13 @@ impl RemoteBackend for HostRemoteBackend {
                     "当前远程设备角色无权读取会话附件",
                 ));
             }
-            let blobs_dir = self.blobs_dir.clone();
-            let blob_id_owned = blob_id.to_owned();
-            let range_owned = range_header.map(str::to_owned);
-            let outcome = tokio::task::spawn_blocking(move || {
-                read_blob_range_from_dir(&blobs_dir, &blob_id_owned, range_owned.as_deref())
-            })
-            .await
-            .map_err(|_| RemoteHttpError::internal("附件读取线程异常"))?
-            .map_err(|_| RemoteHttpError::internal("附件底层读取失败"))?;
-
+            let outcome = self
+                .app
+                .upgrade()
+                .ok_or_else(|| map_auth_category(ContractErrorCategory::InternalUnavailable))?
+                .read_blob_range(&grant, blob_id.to_owned(), range_header.map(str::to_owned))
+                .await
+                .map_err(map_auth_category)?;
             match outcome {
                 BlobReadOutcome::Found {
                     status,

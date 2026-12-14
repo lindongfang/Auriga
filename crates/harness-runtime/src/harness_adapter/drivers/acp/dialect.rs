@@ -93,6 +93,8 @@ pub(crate) fn translate_subagent_delegated(
             str::to_owned,
         );
         return HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key,
             subagent_session_id: scope_sub.map(str::to_owned),
             kind: TimelineItemKind::ToolCall,
@@ -282,6 +284,36 @@ pub(crate) fn translate_acp_plan_update(
     None
 }
 
+fn tool_display(value: &Value, tool_id: Option<&str>) -> auriga_harness_api::DisplayFacts {
+    let label = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(redact_sensitive_text)
+    };
+    // 工具私有结构可能含环境、令牌和临时授权。只接收可展示的文本字段。
+    let text = |key: &str, field: &str| {
+        let source = value.get(key)?;
+        source
+            .as_str()
+            .or_else(|| source.get(field)?.as_str())
+            .map(redact_sensitive_text)
+    };
+    auriga_harness_api::DisplayFacts {
+        call_id: tool_id.map(str::to_owned),
+        category: label("kind"),
+        status: label("status"),
+        target: label("title"),
+        exit_code: value
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok()),
+        input: text("rawInput", "input"),
+        output: text("rawOutput", "output"),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn translate_acp_update(
     val: &Value,
     update_kind: Option<&str>,
@@ -341,11 +373,27 @@ pub(crate) fn translate_acp_update(
         DeltaMergeMode::Append
     };
 
-    if text.is_none() && !is_complete {
+    let display = match kind {
+        TimelineItemKind::ReasoningBlock => Some(Box::new(auriga_harness_api::DisplayFacts {
+            reasoning_source: Some(
+                if matches!(update_kind, Some("agent_thought" | "agent_thought_chunk")) {
+                    auriga_harness_api::ReasoningSource::Text
+                } else {
+                    auriga_harness_api::ReasoningSource::Unknown
+                },
+            ),
+            ..Default::default()
+        })),
+        TimelineItemKind::ToolCall => Some(Box::new(tool_display(val, tool_id))),
+        _ => None,
+    };
+    if text.is_none() && !is_complete && display.is_none() {
         return None;
     }
 
     Some(HarnessStreamEvent::Delta {
+        background: false,
+        display,
         item_key,
         subagent_session_id: scope_sub.map(str::to_owned),
         kind,
@@ -669,6 +717,21 @@ pub(crate) mod tests {
             after_session_established: true,
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn trns_034_raw_tool_fields_do_not_forward_private_objects() {
+        let facts = super::tool_display(
+            &serde_json::json!({
+                "rawInput":{"input":"foo","env":"private"},
+                "rawOutput":{"output":"bar","token":"private"},
+                "exitCode":12
+            }),
+            Some("id"),
+        );
+        assert_eq!(facts.input.as_deref(), Some("foo"));
+        assert_eq!(facts.output.as_deref(), Some("bar"));
+        assert_eq!(facts.exit_code, Some(12));
     }
 
     #[test]

@@ -1152,16 +1152,47 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
     // 写入 SVG 与超大 (>2 MiB) 落盘文件供 /blobs 测试读取
     let svg_id = "abcd0123456789ef0123456789abcdef";
     let big_id = "beef0123456789ef0123456789abcdef";
-    let svg_path = blob_file_path(&host.paths().blobs_dir, svg_id).expect("svg path");
-    fs::create_dir_all(svg_path.parent().expect("parent")).expect("mkdir");
-    fs::write(
-        &svg_path,
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+    let store = host.transcript_store().expect("transcript");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#;
+    store
+        .put_blob(svg_id, Some("remote-fixture"), "image/svg+xml", svg, None)
+        .expect("registered svg");
+    store
+        .put_blob(
+            big_id,
+            Some("remote-fixture"),
+            "application/octet-stream",
+            &vec![0x42_u8; 2_200_000],
+            None,
+        )
+        .expect("registered big");
+    let orphan = "cccc0123456789ef0123456789abcdef";
+    let orphan_path = blob_file_path(&host.paths().blobs_dir, orphan).expect("raw path");
+    fs::create_dir_all(orphan_path.parent().expect("parent")).expect("mkdir");
+    fs::write(&orphan_path, svg).expect("simulate residual file");
+    let auth = sign_device_es256_jws(
+        &client_sign,
+        "blob-cli",
+        host.node_id(),
+        &spki,
+        now_s,
+        now_s + 60,
+        "jti-blob-orphan-0001",
+        "blob",
+    );
+    let (status, _, _) = http_remote_call(
+        addr,
+        &spki,
+        Method::GET,
+        &format!("/api/access/v1/blobs/{orphan}"),
+        &[
+            ("Authorization", &format!("Bearer {auth}")),
+            ("X-Auriga-Device-Id", "blob-cli"),
+        ],
+        Vec::new(),
     )
-    .expect("write svg");
-    let big_path = blob_file_path(&host.paths().blobs_dir, big_id).expect("big path");
-    fs::create_dir_all(big_path.parent().expect("parent")).expect("mkdir");
-    fs::write(&big_path, vec![0x42_u8; 2_200_000]).expect("write big");
+    .await;
+    assert_eq!(status, 404, "物理文件自身不授权读取");
 
     // 1. 无鉴权 -> 401；ws 域 -> 401；Notifier -> 403
     let (st_unauth, _, _) = http_remote_call(
@@ -1264,12 +1295,18 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
 
     // 2b. df- 只读 Diff Blob：合法 RemoteClient + Range 返回 206 + UTF-8 纯文本，无证 401，RemoteNotifier 403
     let df_id = "df-deadbeef0123456789abcdef01234567";
-    let df_path = blob_file_path(&host.paths().blobs_dir, df_id).expect("df path");
-    fs::create_dir_all(df_path.parent().expect("df parent")).expect("mkdir df");
+
     let df_payload =
         b"--- a/src/lib.rs\n+++ b/src/lib.rs\n+pub fn verified_diff() -> bool { true }\n"
             .repeat(40);
-    fs::write(&df_path, &df_payload).expect("write df blob");
+    store
+        .put_session_readonly_blob(
+            df_id,
+            "remote-fixture",
+            "text/plain; charset=utf-8",
+            &df_payload,
+        )
+        .expect("registered diff");
 
     let (st_df_unauth, _, _) = http_remote_call(
         addr,
@@ -1966,9 +2003,16 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
     );
 
     let id = "abcd0123456789ef0123456789abcdef";
-    let path = blob_file_path(&host.paths().blobs_dir, id).unwrap();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, b"paired").unwrap();
+    host.transcript_store()
+        .expect("store")
+        .put_blob(
+            id,
+            Some("paired-session"),
+            "application/octet-stream",
+            b"paired",
+            None,
+        )
+        .expect("registered attachment");
     let blob_call = async |jti: &str| {
         let token = sign_device_es256_jws(
             &dev_sign,

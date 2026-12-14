@@ -250,6 +250,11 @@ async fn sess_020_host_real_store_cancel_shutdown_recovery_and_hard_delete() {
     let CommandResponse::SessionHistoryPage(page) = owner2
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,

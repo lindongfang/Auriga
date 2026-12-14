@@ -181,6 +181,11 @@ pub const fn command_operation_meta(command: &CommandPayload) -> CommandOperatio
             durability: CommandDurability::Persistent,
             auth: CommandAuthRequirement::RemoteClientOnly,
         },
+        CommandPayload::HistoryDetail(_) => CommandOperationMeta {
+            action: "history_detail",
+            durability: CommandDurability::Ephemeral,
+            auth: CommandAuthRequirement::SessionRead,
+        },
         CommandPayload::SessionHistoryPage(_) => CommandOperationMeta {
             action: "session_history_page",
             durability: CommandDurability::Ephemeral,
@@ -664,8 +669,17 @@ impl TwoTierIdempotencyService {
 
         // 同一扩展命令族的状态与变更共用请求标识，必须同时检查两个窗口。
         let extension = matches!(command, CommandPayload::ReadOnlyExtension(_));
+        let history = matches!(
+            command,
+            CommandPayload::HistoryDetail(_)
+                | CommandPayload::SessionHistoryPage(_)
+                | CommandPayload::SessionSubagentsList(_)
+        );
         if (extension || matches!(durability, CommandDurability::Ephemeral))
             && let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint)
+            && !(history
+                && !matches!(command,CommandPayload::SessionHistoryPage(p) if p.generation.is_none() && p.continuation.is_none() && p.recovery_id.is_none())
+                && matches!(&hit,CommandOutcome::Err{category:ContractErrorCategory::InternalUnavailable,message} if message==auriga_protocol::HISTORY_RESTART_REQUIRED))
         {
             return hit;
         }
@@ -705,7 +719,16 @@ impl TwoTierIdempotencyService {
         // 4. 确定性结果落入对应分级窗口。
         match durability {
             CommandDurability::Ephemeral => {
-                self.record_ephemeral(client_id, request_id, fingerprint, outcome.clone());
+                self.record_ephemeral(
+                    client_id,
+                    request_id,
+                    fingerprint,
+                    if history {
+                        unavailable_outcome(auriga_protocol::HISTORY_RESTART_REQUIRED)
+                    } else {
+                        outcome.clone()
+                    },
+                );
                 outcome
             }
             CommandDurability::Persistent => match self

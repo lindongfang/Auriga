@@ -240,6 +240,11 @@ async fn sess_011_subagent_tree_unforged_delegation_and_scoped_snapshot_queries(
     let alpha_page = match owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: Some(gen_val),
                 subagent_session_id: Some("sub-alpha".to_owned()),
@@ -463,6 +468,11 @@ async fn sess_013_mid_turn_lagged_flush_keeps_dirty_and_cold_snapshot_zero_spawn
     let root_page = match owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: Some(gen1),
                 subagent_session_id: None,
@@ -480,6 +490,11 @@ async fn sess_013_mid_turn_lagged_flush_keeps_dirty_and_cold_snapshot_zero_spawn
     let sub_page = match owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: Some(gen1),
                 subagent_session_id: Some("sub-alpha".to_owned()),
@@ -619,6 +634,11 @@ async fn sess_013_mid_turn_lagged_flush_keeps_dirty_and_cold_snapshot_zero_spawn
     let cold_page = match cold_owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,
@@ -898,6 +918,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
                     stamp: TimelineEventStamp::try_new_anchor(gen1, nz).expect("stamp"),
                     merge_mode: DeltaMergeMode::Append,
                     delta: TimelineDelta {
+                        display: None,
                         item_key: format!("k-{seq}"),
                         kind,
                         turn_index: turn,
@@ -924,6 +945,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
             stamp: TimelineEventStamp::try_new_anchor(gen1, nz_del).expect("stamp del"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "del-pv6".to_owned(),
                 kind: TimelineItemKind::SubagentDelegation,
                 turn_index: 54,
@@ -955,6 +977,7 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
             stamp: TimelineEventStamp::try_new_anchor(gen1, nz_sub).expect("stamp sub"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "k-sub-pv6".to_owned(),
                 kind: TimelineItemKind::AssistantMessage,
                 turn_index: 0,
@@ -984,6 +1007,11 @@ async fn sess_013_cold_snapshot_first_screen_under_200ms() {
     let page = match cold_owner
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,

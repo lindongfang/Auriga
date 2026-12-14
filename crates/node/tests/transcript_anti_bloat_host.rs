@@ -241,6 +241,7 @@ fn seed_transcript_media_and_tz(
             stamp: TimelineEventStamp::try_new_anchor(gen_val, NonZeroU64::MIN).expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "media".to_owned(),
                 kind: TimelineItemKind::ToolCall,
                 turn_index: 0,
@@ -266,6 +267,7 @@ fn seed_transcript_media_and_tz(
                 .expect("stamp"),
             merge_mode: DeltaMergeMode::Append,
             delta: TimelineDelta {
+                display: None,
                 item_key: "tz".to_owned(),
                 kind: TimelineItemKind::ToolCall,
                 turn_index: 0,
@@ -559,6 +561,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                 .expect("stamp"),
                 merge_mode: DeltaMergeMode::Append,
                 delta: TimelineDelta {
+                    display: None,
                     item_key: format!("seed-{idx}"),
                     kind: TimelineItemKind::AssistantMessage,
                     turn_index: u32::try_from(idx - 1).unwrap_or(0),
@@ -591,6 +594,7 @@ fn seed_host_freelist_pages(store: &TranscriptStore, gen_val: TimelineGeneration
                 .expect("stamp"),
                 merge_mode: DeltaMergeMode::Replace,
                 delta: TimelineDelta {
+                    display: None,
                     item_key: format!("seed-{idx}"),
                     kind: TimelineItemKind::AssistantMessage,
                     turn_index: u32::try_from(idx - 1).unwrap_or(0),
@@ -794,3 +798,525 @@ fn trns_018_control_store_large_bindings_regression() {
     }
     reopened.shutdown().expect("shutdown reopened");
 }
+
+#[tokio::test]
+async fn trns_030_two_queues_and_async_feedback() {
+    use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
+    use auriga_transcript_store::store::FailureStage;
+    use std::sync::Arc;
+    let tmp = support::TempTestDir::new("two-queues");
+    let store = Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig {
+                queue_capacity: 4,
+                flush_window: std::time::Duration::from_millis(25),
+                ..Default::default()
+            },
+        )
+        .expect("store"),
+    );
+    let sink = HostSnapshotWriteAdapter::new(store.clone());
+    let g = TimelineGeneration::new(31, 1);
+    let submit = |root: &str, seq: u64| {
+        let seq = NonZeroU64::new(seq).expect("seq");
+        let stamp = if seq.get() == 1 {
+            TimelineEventStamp::try_new_anchor(g, seq)
+        } else {
+            TimelineEventStamp::try_in_place_update(g, seq, NonZeroU64::MIN)
+        }
+        .expect("stamp");
+        sink.try_submit(
+            root,
+            stamp,
+            DeltaMergeMode::Append,
+            TimelineDelta {
+                display: None,
+                item_key: "media".to_owned(),
+                kind: TimelineItemKind::ToolCall,
+                turn_index: 0,
+                is_complete: true,
+                text_delta: Some("x".into()),
+                subagent_session_id: None,
+                delegation: None,
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: None,
+                created_at_ms: None,
+            },
+        )
+    };
+    let mut errors = sink.subscribe_errors().expect("feedback");
+    store.set_block_writer_for_test(true);
+    sink.mark_session_active("a");
+    sink.mark_session_active("a");
+    let first = (1..3000).find(|i| !submit("a", *i));
+    let feedback = store.write_failure("a");
+    store.set_block_writer_for_test(false);
+    assert_eq!(first, Some(2049));
+    assert_eq!(
+        feedback.expect("first queue").stage,
+        FailureStage::AdapterRejected
+    );
+    assert!(sink.wait_queue_synced(std::time::Duration::from_secs(8)));
+    assert!(store.write_failure("a").expect("second queue").seq.0 < 2049);
+    errors.borrow_and_update();
+    store.inject_fail_next_write_for_test();
+    assert!(submit("b", 1));
+    assert!(submit("c", 1));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while store.write_failure("b").is_none() || store.write_failure("c").is_none() {
+            errors.changed().await.expect("feedback");
+        }
+    })
+    .await
+    .expect("before drain");
+    for root in ["b", "c"] {
+        let err = store.write_failure(root).expect("failure");
+        assert_eq!(err.stage, FailureStage::Transaction);
+        assert_eq!(err.seq, (1, 1));
+    }
+    assert!(store.write_failure("d").is_none());
+    assert!(
+        sink.drain_timeout(std::time::Duration::from_secs(3))
+            .is_err()
+    );
+    assert!(store.shutdown().is_err());
+}
+
+#[tokio::test]
+async fn trns_031_timeout_revokes_late_clean() {
+    use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
+    let tmp = support::TempTestDir::new("late-clean");
+    let store = std::sync::Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("store"),
+    );
+    let sink = HostSnapshotWriteAdapter::new(store.clone());
+    store.mark_session_active("pending").expect("dirty");
+    store.set_block_writer_for_test(true);
+    sink.mark_session_active("pending");
+    let mut feedback = sink.subscribe_errors().expect("watch");
+    assert!(sink.try_flush_clean("pending", TimelineGeneration::new(22, 2), 7));
+    let result = sink.drain_timeout(std::time::Duration::from_millis(50));
+    store.set_block_writer_for_test(false);
+    assert!(result.is_err());
+    assert!(store.closes_revoked());
+    tokio::time::timeout(Duration::from_secs(3), feedback.changed())
+        .await
+        .expect("failure timeout")
+        .expect("feedback");
+    assert_eq!(
+        store.write_failure("pending").expect("failed close").seq,
+        (7, 7)
+    );
+    drop(sink);
+    assert!(store.shutdown().is_err());
+    assert!(
+        store
+            .recovery_snapshot("pending")
+            .expect("recovery")
+            .is_dirty
+    );
+}
+
+fn history_entry(g: TimelineGeneration, seq: u64) -> TranscriptDeltaEntry {
+    TranscriptDeltaEntry {
+        root_session_id: "r".into(),
+        stamp: TimelineEventStamp::try_new_anchor(g, NonZeroU64::new(seq).expect("seq"))
+            .expect("stamp"),
+        merge_mode: DeltaMergeMode::Append,
+        delta: TimelineDelta {
+            display: None,
+            item_key: seq.to_string(),
+            kind: TimelineItemKind::ToolCall,
+            turn_index: 0,
+            is_complete: true,
+            text_delta: Some("x".into()),
+            subagent_session_id: (seq > 10000).then(|| "x".into()),
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            diagnostic_notice: None,
+            created_at_ms: None,
+        },
+    }
+}
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "同一快照跨主子分页与并发写入的完整时序"
+)]
+fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
+    use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::{HistoryError, SnapshotReadSource};
+    use auriga_protocol::SessionHistoryPageParams;
+    use std::sync::Arc;
+    let tmp = support::TempTestDir::new("fixed-view");
+    let store = Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig {
+                queue_capacity: 20480,
+                max_batch_size: 256,
+                ..Default::default()
+            },
+        )
+        .expect("store"),
+    );
+    let reader = HostSnapshotReadAdapter::new(store.clone());
+    let owner = Arc::new(());
+    let g = TimelineGeneration::new(42, 3);
+    for seq in 1..=20000 {
+        assert_eq!(
+            store.append_delta(history_entry(g, seq)).expect("submit"),
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+    }
+    store.flush_session_clean("r").expect("flush");
+    let mut request = SessionHistoryPageParams {
+        session_id: "r".into(),
+        generation: Some(g),
+        subagent_session_id: None,
+        direction: None,
+        cursor_turn: None,
+        turns_per_page: None,
+        recovery_after_seq: Some(0),
+        target_seq: Some(20000),
+        expanded_scopes: Some(vec!["x".into()]),
+        continuation: None,
+        recovery_id: None,
+    };
+    let mut keys = std::collections::HashSet::new();
+    for scope in [None, Some("x")] {
+        request.subagent_session_id = scope.map(str::to_owned);
+        for n in 0..10 {
+            let page = reader
+                .bound_page(Arc::downgrade(&owner), &request)
+                .expect("page");
+            assert_eq!(page.boundary_seq, Some(20000));
+            assert_eq!(page.items.len(), 1000);
+            assert!(page.next_cursor_turn.is_none());
+            assert_eq!(page.next_continuation.is_some(), n < 9);
+            let first = if scope.is_some() {
+                10001 + 1000 * n
+            } else {
+                9001 - 1000 * n
+            };
+            for (i, v) in page.items.iter().enumerate() {
+                assert_eq!(v.item_key, (first + i).to_string());
+                assert_eq!(v.text, "x");
+                assert!(keys.insert(v.item_key.clone()));
+            }
+            request.continuation = page.next_continuation;
+            request.recovery_id = page.recovery_id;
+            request.recovery_after_seq = None;
+            request.target_seq = None;
+            request.expanded_scopes = None;
+            if n == 0 {
+                let wrong = Arc::new(());
+                assert!(matches!(
+                    reader.bound_page(Arc::downgrade(&wrong), &request),
+                    Err(HistoryError::Denied)
+                ));
+                let base = 20001 + 3 * u64::from(scope.is_some());
+                for (idx, anchor) in if scope.is_some() {
+                    [10001, 20000]
+                } else {
+                    [9001, 1]
+                }
+                .into_iter()
+                .enumerate()
+                {
+                    let mut replaced = history_entry(g, anchor);
+                    replaced.stamp = TimelineEventStamp::try_in_place_update(
+                        g,
+                        NonZeroU64::new(base + idx as u64).expect("seq"),
+                        NonZeroU64::new(anchor).expect("anchor"),
+                    )
+                    .expect("stamp");
+                    replaced.merge_mode = DeltaMergeMode::Replace;
+                    replaced.delta.text_delta = Some("concurrent".into());
+                    store.append_delta(replaced).expect("replace");
+                }
+                let entry = history_entry(g, base + 2);
+                store.append_delta(entry).expect("append");
+                store.flush_session_clean("r").expect("commit");
+            }
+        }
+    }
+    assert_eq!(keys.len(), 20000);
+    for scope in [None, Some("x")] {
+        let current = store
+            .query_turns_page_scoped("r", g, scope, TurnPageDirection::ForwardFromFirst, None, 1)
+            .expect("fresh");
+        assert_eq!(
+            current
+                .items
+                .iter()
+                .filter(|i| i.text == "concurrent")
+                .count(),
+            2
+        );
+    }
+    store.shutdown().expect("stop");
+}
+
+#[test]
+fn tsref_001_detail_cross_node_stale_and_sliced() {
+    for scope in [None, Some("child")] {
+        long_details(scope);
+    }
+}
+#[allow(clippy::too_many_lines)]
+fn long_details(scope: Option<&str>) {
+    use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::SnapshotReadSource;
+    use auriga_protocol::{HistoryDetailParams, HistoryField, SessionHistoryPageParams};
+    let tmp = support::TempTestDir::new("verified-detail");
+    let store = std::sync::Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("store"),
+    );
+    let other = std::sync::Arc::new(
+        TranscriptStore::open(
+            tmp.sub("o.db"),
+            tmp.sub("objects"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("other"),
+    );
+    let reader = HostSnapshotReadAdapter::new(store.clone());
+    let owner = std::sync::Arc::new(());
+    let read = || std::sync::Arc::downgrade(&owner);
+    let g = TimelineGeneration::new(42, 3);
+    let mut initial = history_entry(g, 1);
+    initial.delta.kind = TimelineItemKind::ReasoningBlock;
+    initial.delta.subagent_session_id = scope.map(str::to_owned);
+    let body = "🙂中
+"
+    .repeat(40_000);
+    initial.delta.text_delta = Some(body.clone());
+    store.append_delta(initial.clone()).expect("append");
+    store.flush_session_clean("r").expect("commit");
+    let page = reader
+        .bound_page(
+            read(),
+            &SessionHistoryPageParams {
+                session_id: "r".into(),
+                generation: Some(g),
+                subagent_session_id: scope.map(str::to_owned),
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
+                continuation: None,
+                recovery_id: None,
+            },
+        )
+        .expect("page");
+    let field = &page.items[0].details.as_ref().expect("reference")[0];
+    let mut request = HistoryDetailParams {
+        session_id: "r".into(),
+        generation: g,
+        subagent_session_id: scope.map(str::to_owned),
+        item_key: "1".into(),
+        field: HistoryField::Reasoning,
+        revision: field.revision.clone(),
+        offset: 0,
+    };
+    assert!(
+        HostSnapshotReadAdapter::new(other)
+            .detail(read(), &request)
+            .is_err()
+    );
+    let mut body = body;
+    initial.stamp = TimelineEventStamp::try_in_place_update(
+        g,
+        NonZeroU64::new(2).expect("seq"),
+        NonZeroU64::MIN,
+    )
+    .expect("stamp");
+    initial.delta.text_delta = Some("追加".into());
+    body.push_str("追加");
+    store.append_delta(initial.clone()).expect("append");
+    store.flush_session_clean("r").expect("flush");
+    assert!(reader.detail(read(), &request).is_err());
+    request.revision = "1-2-0".into();
+    let mut bytes = vec![];
+    loop {
+        let response = reader.detail(read(), &request).expect("detail");
+        let part = STANDARD.decode(response.data_base64).expect("bytes");
+        assert!(part.len() <= 65536);
+        bytes.extend_from_slice(&part);
+        let Some(offset) = response.next_offset else {
+            break;
+        };
+        assert_eq!(offset, bytes.len() as u64);
+        request.offset = offset;
+    }
+    assert_eq!(bytes, body.as_bytes());
+    initial.stamp = TimelineEventStamp::try_in_place_update(
+        g,
+        NonZeroU64::new(3).expect("seq"),
+        NonZeroU64::MIN,
+    )
+    .expect("stamp");
+    initial.merge_mode = DeltaMergeMode::Replace;
+    initial.delta.text_delta = Some("new".into());
+    store.append_delta(initial).expect("replace");
+    store.flush_session_clean("r").expect("commit");
+    assert!(reader.detail(read(), &request).is_err());
+}
+
+#[test]
+fn trns_033_sealed_and_duplicate_execution() {
+    use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
+    let tmp = support::TempTestDir::new("sealed-run");
+    let store = std::sync::Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("store"),
+    );
+    let sink = HostSnapshotWriteAdapter::new(store.clone());
+    let g = TimelineGeneration::new(31, 1);
+    let submit = |run: &str, seq: u64| {
+        let entry = history_entry(g, seq);
+        sink.submit_execution("r", Some(run), entry.stamp, entry.merge_mode, entry.delta)
+    };
+    sink.admit_execution("r", g, 0, "a").expect("admission");
+    assert!(submit("a", 1));
+    assert!(!submit("a", 1));
+    sink.begin_change("r", Some((g, 1))).expect("seal");
+    assert!(!submit("a", 2));
+    sink.abort_revert("r").expect("abort");
+    sink.admit_execution("r", g, 1, "b").expect("admission");
+    assert!(!submit("a", 2));
+    assert!(submit("b", 2));
+    sink.begin_change("r", None).expect("delete");
+    assert!(!submit("b", 3));
+    sink.delete_session_hard("r").expect("delete");
+    assert!(
+        store
+            .recovery_snapshot("r")
+            .expect("snapshot")
+            .watermark
+            .is_none()
+    );
+}
+
+#[cfg(feature = "transcript-performance")]
+#[path = "transcript_anti_bloat_host/profile.rs"]
+mod profile;
+
+#[cfg(feature = "transcript-performance")]
+#[test]
+#[ignore = "TRNS-038 独占进程 Release 压测。可选已脱敏文本，禁止指向真实库"]
+fn trns_038_profile() {
+    profile::run();
+}
+
+#[test]
+fn tsref_002_active_views_reject_mismatches_and_release_completed_slots() {
+    use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::{HistoryError, SnapshotReadSource};
+    use auriga_protocol::{SessionHistoryPageParams, TurnPageDirectionWire};
+    let tmp = TempTestDir::new("view-slots");
+    let store = Arc::new(
+        TranscriptStore::open(
+            tmp.sub("t.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("store"),
+    );
+    let g = TimelineGeneration::new(44, 1);
+    store.append_delta(history_entry(g, 1)).expect("append");
+    store.flush_session_clean("r").expect("commit");
+    let reader = HostSnapshotReadAdapter::new(store.clone());
+    let owners: Vec<_> = (0..17).map(|_| Arc::new(())).collect();
+    let start = |i: usize| {
+        let mut req = SessionHistoryPageParams {
+            session_id: "r".into(),
+            generation: Some(g),
+            subagent_session_id: None,
+            direction: None,
+            cursor_turn: None,
+            turns_per_page: None,
+            recovery_after_seq: Some(0),
+            target_seq: Some(1),
+            expanded_scopes: Some(vec!["empty".into()]),
+            continuation: None,
+            recovery_id: None,
+        };
+        let head = reader
+            .bound_page(Arc::downgrade(&owners[i]), &req)
+            .expect("first");
+        req.recovery_id = head.recovery_id;
+        req.recovery_after_seq = None;
+        req.target_seq = None;
+        req.expanded_scopes = None;
+        req.subagent_session_id = Some("empty".into());
+        req
+    };
+    let fetch = |i: usize, req: &SessionHistoryPageParams| {
+        reader.bound_page(Arc::downgrade(&owners[i]), req)
+    };
+    let a = start(0);
+    let b = start(0);
+    let mut wrong = a.clone();
+    wrong.session_id = "other-root".into();
+    assert!(matches!(fetch(0, &wrong), Err(HistoryError::Invalid)));
+    wrong = a.clone();
+    wrong.direction = Some(TurnPageDirectionWire::BackwardFromLatest);
+    assert!(matches!(fetch(0, &wrong), Err(HistoryError::Invalid)));
+    assert!(matches!(fetch(1, &a), Err(HistoryError::Denied)));
+    assert!(fetch(0, &b).expect("child").items.is_empty());
+    let c = start(0);
+    assert!(fetch(0, &a).is_ok(), "已结束组不得驱逐更早的活跃组");
+    assert!(fetch(0, &c).is_ok());
+    let a = start(0);
+    let b = start(0);
+    let c = start(0);
+    assert!(matches!(fetch(0, &a), Err(HistoryError::Restart)));
+    assert!(fetch(0, &b).is_ok());
+    assert!(fetch(0, &c).is_ok());
+    let requests: Vec<_> = (0..17).map(start).collect();
+    assert!(matches!(fetch(0, &requests[0]), Err(HistoryError::Restart)));
+    for (i, request) in requests.iter().enumerate().skip(1) {
+        assert!(fetch(i, request).is_ok());
+    }
+    store.shutdown().expect("shutdown");
+}
+
+#[path = "transcript_anti_bloat_host/recovery.rs"]
+mod recovery;
+
+#[path = "transcript_anti_bloat_host/barriers.rs"]
+mod barriers;

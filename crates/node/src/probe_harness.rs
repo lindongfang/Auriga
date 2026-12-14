@@ -78,6 +78,8 @@ const PROBE_FIXTURE_NATIVE_DEFAULT_MODEL: &str = "gpt-5.3-codex";
 
 /// 进程内确定性模拟协议探针驱动。
 pub struct ProbeHarnessPort {
+    #[cfg(feature = "test-support")]
+    prompts: Arc<AtomicU64>,
     session_counter: AtomicU64,
     env_revision: AtomicU64,
     configs: Mutex<Vec<HarnessRuntimeConfigItem>>,
@@ -90,10 +92,17 @@ impl Default for ProbeHarnessPort {
 }
 
 impl ProbeHarnessPort {
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn prompts(&self) -> u64 {
+        self.prompts.load(Ordering::SeqCst)
+    }
     /// 构造默认探针驱动实例。
     #[must_use]
     pub fn new() -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            prompts: Arc::default(),
             session_counter: AtomicU64::new(0),
             env_revision: AtomicU64::new(1),
             configs: Mutex::new(Self::build_runtime_configs()),
@@ -274,6 +283,8 @@ impl HarnessPort for ProbeHarnessPort {
                 capabilities: caps.clone(),
                 model: Mutex::new(initial_model.clone()),
                 permission_mode: Mutex::new(initial_permission_mode.clone()),
+                #[cfg(feature = "test-support")]
+                prompts: self.prompts.clone(),
                 turn_counter: AtomicU64::new(0),
                 active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -322,6 +333,8 @@ impl HarnessPort for ProbeHarnessPort {
                 capabilities: caps.clone(),
                 model: Mutex::new(initial_model.clone()),
                 permission_mode: Mutex::new(initial_permission_mode.clone()),
+                #[cfg(feature = "test-support")]
+                prompts: self.prompts.clone(),
                 turn_counter: AtomicU64::new(0),
                 active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -359,6 +372,8 @@ impl HarnessPort for ProbeHarnessPort {
                 capabilities: caps.clone(),
                 model: Mutex::new(initial_model.clone()),
                 permission_mode: Mutex::new(initial_permission_mode.clone()),
+                #[cfg(feature = "test-support")]
+                prompts: self.prompts.clone(),
                 turn_counter: AtomicU64::new(0),
                 active_turn: Mutex::new(None),
                 shutdown: Arc::new(AtomicBool::new(false)),
@@ -745,6 +760,8 @@ struct ProbeHarnessSession {
     capabilities: HarnessCapabilities,
     model: Mutex<Option<String>>,
     permission_mode: Mutex<Option<String>>,
+    #[cfg(feature = "test-support")]
+    prompts: Arc<AtomicU64>,
     turn_counter: AtomicU64,
     active_turn: Mutex<Option<Arc<ActiveTurnState>>>,
     shutdown: Arc<AtomicBool>,
@@ -803,6 +820,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:sub-msg"),
                 subagent_session_id: Some(sub_id.clone()),
                 kind: TimelineItemKind::AssistantMessage,
@@ -821,6 +840,8 @@ impl ProbeHarnessSession {
             .await;
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:root-summary"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -856,6 +877,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:sub-reason"),
                 subagent_session_id: Some(sub_id.clone()),
                 kind: TimelineItemKind::ReasoningBlock,
@@ -950,6 +973,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:reason"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ReasoningBlock,
@@ -964,6 +989,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:tool"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ToolCall,
@@ -978,6 +1005,8 @@ impl ProbeHarnessSession {
         }
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1004,6 +1033,8 @@ impl ProbeHarnessSession {
             }
             if tx
                 .send(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: format!("t{turn}:lag:{idx:03}"),
                     subagent_session_id: None,
                     kind: TimelineItemKind::AssistantMessage,
@@ -1058,6 +1089,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:plan-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1100,6 +1133,8 @@ impl ProbeHarnessSession {
 
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:plan-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1207,6 +1242,8 @@ impl ProbeHarnessSession {
                     .map_or_else(String::new, |note| format!("; note={note}"));
                 let _ = tx
                     .send(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: format!("t{turn}:elicit-msg"),
                         subagent_session_id: None,
                         kind: TimelineItemKind::AssistantMessage,
@@ -1245,6 +1282,8 @@ impl ProbeHarnessSession {
     ) {
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:steer-wait"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::ReasoningBlock,
@@ -1287,6 +1326,8 @@ impl ProbeHarnessSession {
         };
         let _ = tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: format!("t{turn}:steer-msg"),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,
@@ -1301,6 +1342,8 @@ impl ProbeHarnessSession {
 
 impl ProbeHarnessSession {
     fn spawn_prompt_turn(&self, text: &str, attachment_blob_ids: &[String], effort: Option<&str>) {
+        #[cfg(feature = "test-support")]
+        self.prompts.fetch_add(1, Ordering::SeqCst);
         let turn = self.turn_counter.fetch_add(1, Ordering::Relaxed) + 1;
         let native_turn_id = format!("probe-turn-{turn}");
         let turn_state = Arc::new(ActiveTurnState::new(native_turn_id.clone()));
@@ -1318,11 +1361,32 @@ impl ProbeHarnessSession {
                 .send(HarnessStreamEvent::TurnStarted { native_turn_id })
                 .await;
             if prompt_owned.contains(PROBE_TRIGGER_SUBAGENT_APPROVAL) {
+                #[cfg(feature = "test-support")]
+                if prompt_owned.contains("interleave-barrier") {
+                    for text in ["A", "B"] {
+                        for scope in [None, Some("left"), Some("right")] {
+                            let _ = tx
+                                .send(HarnessStreamEvent::Delta {
+                                    background: false,
+                                    display: None,
+                                    item_key: "barrier".into(),
+                                    subagent_session_id: scope.map(str::to_owned),
+                                    kind: TimelineItemKind::AssistantMessage,
+                                    is_complete: text == "B",
+                                    merge_mode: DeltaMergeMode::Append,
+                                    text_delta: Some(text.into()),
+                                })
+                                .await;
+                        }
+                    }
+                }
                 Self::run_subagent_approval_turn(tx, turn_state, shutdown, turn, attachment_count)
                     .await;
             } else if prompt_owned.contains(PROBE_TRIGGER_FAIL) {
                 let _ = tx
                     .send(HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
                         item_key: format!("t{turn}:pre-fail"),
                         subagent_session_id: None,
                         kind: TimelineItemKind::ReasoningBlock,
@@ -1479,6 +1543,8 @@ impl HarnessSessionHandle for ProbeHarnessSession {
                 .await;
             let _ = tx
                 .send(HarnessStreamEvent::Delta {
+                    background: false,
+                    display: None,
                     item_key: format!("t{turn}:review-msg"),
                     subagent_session_id: None,
                     kind: TimelineItemKind::AssistantMessage,

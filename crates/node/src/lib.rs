@@ -48,6 +48,7 @@ pub mod test_support {
         ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
     };
     pub use crate::domain::{extensions, hpke_digest, session_hub};
+    pub use crate::ingress::session::CANDIDATE_OBSERVER;
     pub use crate::internal::{
         AdmittedRemotePeer, BLOB_RESPONSE_SECURITY_HEADERS, BlobReadOutcome, DEFAULT_CONFIG_FILE,
         DEFAULT_MANAGED_WORKTREES_DIR_NAME, DesktopConnectionBacking, HeadlessHost,

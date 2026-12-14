@@ -140,7 +140,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
 
     let store = TranscriptStore::open(&v4_db, &v4_blobs, TranscriptStoreConfig::default())
         .unwrap_or_else(|e| panic!("v4 -> v5 迁移失败：{e}"));
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 7);
     assert!(matches!(
         store.stage_ephemeral_blob(
             "df-0123456789abcdef0123456789abcdef",
@@ -212,6 +212,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
         stamp: stamp_diff,
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t1:diff:item-1".to_owned(),
             kind: TimelineItemKind::FileDiff,
             turn_index: 1,
@@ -234,6 +235,7 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
         stamp: stamp_usage,
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t1:usage".to_owned(),
             kind: TimelineItemKind::TurnUsage,
             turn_index: 1,
@@ -280,45 +282,47 @@ fn trns_022_v5_schema_migration_diff_usage_roundtrip_and_df_blob_cas() {
     let stats = store
         .storage_stats(&[], None, 1024)
         .unwrap_or_else(|e| panic!("{e}"));
+    let segment_bytes:u32=Connection::open_with_flags(&v4_db,OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|db|db.query_row("SELECT b.byte_len FROM blobs b JOIN history_segments s USING(blob_id) WHERE s.field='diff_text' AND b.compression='zstd' AND b.storage_kind='offload_text'",[],|r|r.get(0))).unwrap_or_else(|e|panic!("{e}"));
+    assert!(segment_bytes > 0);
     assert_eq!(
         stats.blobs_offloaded_text_bytes,
-        u64::try_from(diff_raw.len()).unwrap_or(0)
+        u64::try_from(diff_raw.len()).unwrap_or(0) + u64::from(segment_bytes)
     );
     assert_eq!(stats.blobs_ephemeral_bytes, 0);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
-    // 3. v7 高版本纯只读零字节拒启
+    // 3. v8 高版本纯只读零字节拒启
     let v7_dir = root.join("v7_dir");
     fs::create_dir_all(&v7_dir).unwrap_or_else(|e| panic!("{e}"));
-    let v7_db = v7_dir.join("transcript.db");
+    let v8_db = v7_dir.join("transcript.db");
     {
-        let c = Connection::open(&v7_db).unwrap_or_else(|e| panic!("{e}"));
+        let c = Connection::open(&v8_db).unwrap_or_else(|e| panic!("{e}"));
         c.execute_batch(
-            "CREATE TABLE future_tbl (id INTEGER PRIMARY KEY); PRAGMA user_version = 7;",
+            "CREATE TABLE future_tbl (id INTEGER PRIMARY KEY); PRAGMA user_version = 8;",
         )
         .unwrap_or_else(|e| panic!("{e}"));
     }
-    let sha_before = sha256_file(&v7_db);
+    let sha_before = sha256_file(&v8_db);
     assert!(matches!(
         TranscriptStore::open(
-            &v7_db,
+            &v8_db,
             v7_dir.join("blobs"),
             TranscriptStoreConfig::default()
         ),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 7,
-            supported: 6
+            found: 8,
+            supported: 7
         })
     ));
-    assert_eq!(sha_before, sha256_file(&v7_db));
+    assert_eq!(sha_before, sha256_file(&v8_db));
 
-    // 只读核验 v4 迁移库 version 已为 6 且含 session_turn_anchors 表
+    // 只读核验 v4 迁移库 version 已为 7 且含 session_turn_anchors 表
     let ro = Connection::open_with_flags(&v4_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("{e}"));
     let ver: u32 = ro
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .unwrap_or(0);
-    assert_eq!(ver, 6);
+    assert_eq!(ver, 7);
 }
 
 #[test]
@@ -396,6 +400,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t0:diff".to_owned(),
             kind: TimelineItemKind::FileDiff,
             turn_index: 0,
@@ -434,6 +439,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t1:diff".to_owned(),
             kind: TimelineItemKind::FileDiff,
             turn_index: 1,
@@ -495,6 +501,7 @@ fn trns_023_revert_session_turns_pruning_attachment_preservation_and_flush_error
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t1:msg-fail".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 1,
@@ -583,6 +590,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
     {
         let conn = Connection::open(&db_path).unwrap_or_else(|e| panic!("{e}"));
         let legacy_payload = serde_json::to_string(&TimelineDelta {
+            display: None,
             item_key: "legacy-user-0".to_owned(),
             kind: TimelineItemKind::UserPrompt,
             turn_index: 0,
@@ -709,6 +717,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
         delta: TimelineDelta {
+            display: None,
             item_key: "asst-0".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -740,6 +749,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
         delta: TimelineDelta {
+            display: None,
             item_key: "asst-0".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -767,6 +777,7 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "user-1".to_owned(),
             kind: TimelineItemKind::UserPrompt,
             turn_index: 1,
@@ -810,4 +821,126 @@ fn v5_to_v6_migration_and_created_at_ms_immutability_across_updates_and_revert()
 
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
     let _ = fs::remove_dir_all(&root);
+}
+
+fn range_entry(g: TimelineGeneration, turn: u32, seq: u64) -> TranscriptDeltaEntry {
+    TranscriptDeltaEntry {
+        root_session_id: "root".into(),
+        stamp: TimelineEventStamp::try_new_anchor(g, NonZeroU64::new(seq).expect("seq"))
+            .expect("stamp"),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: TimelineDelta {
+            display: None,
+            item_key: format!("item-{seq}"),
+            kind: TimelineItemKind::AssistantMessage,
+            turn_index: turn,
+            is_complete: true,
+            text_delta: Some("ok".into()),
+            subagent_session_id: None,
+            delegation: None,
+            approval_card: None,
+            file_diff: None,
+            turn_usage: None,
+            prompt_status: None,
+            plan_checklist: None,
+            elicitation_card: None,
+            diagnostic_notice: None,
+            created_at_ms: None,
+        },
+    }
+}
+
+#[test]
+fn trns_032_four_ranges_and_child_root_turns_after_restart()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_protocol::{SubagentDelegationPayload, SubagentStatus};
+    use auriga_transcript_store::store::FailureStage;
+    for (turns, expected) in [
+        (vec![2], false),
+        (vec![1], true),
+        (vec![1, 2], true),
+        (vec![], true),
+    ] {
+        let dir = unique_temp_dir("auriga-trns032");
+        let db = dir.join("t.db");
+        let open =
+            || TranscriptStore::open(&db, dir.join("blobs"), TranscriptStoreConfig::default());
+        let store = open()?;
+        let g = TimelineGeneration::new(10, 1);
+        let next = TimelineGeneration::new(10, 2);
+        for turn in 0..4 {
+            store.append_delta(range_entry(g, turn, u64::from(turn) + 1))?;
+            store.record_turn_anchor("root", g, turn, &format!("turn-{turn}"))?;
+        }
+        for (parent, child, seq, name) in [(1, 3, 5, "keep"), (2, 0, 7, "cut")] {
+            let mut del = range_entry(g, parent, seq);
+            del.delta.kind = TimelineItemKind::SubagentDelegation;
+            del.delta.delegation = Some(SubagentDelegationPayload {
+                delegation_id: format!("del-{seq}"),
+                subagent_session_id: name.into(),
+                parent_session_id: "root".into(),
+                parent_tool_call_id: None,
+                title: "child".into(),
+                status: SubagentStatus::Completed,
+            });
+            store.append_delta(del)?;
+            let mut sub = range_entry(g, child, seq + 1);
+            sub.delta.subagent_session_id = Some(name.into());
+            store.append_delta(sub)?;
+        }
+        store.flush_session_clean("root")?;
+        if turns.is_empty() {
+            store.note_unknown_gap("root", g.encode_token(), FailureStage::Recovery);
+        }
+        for (i, turn) in turns.into_iter().enumerate() {
+            store
+                .reserve_delta(range_entry(g, turn, 9 + i as u64))
+                .reject();
+            if i == 0 {
+                store.flush_session_clean("root")?;
+            }
+        }
+        let report = store.revert_session_turns("root", next, 2)?;
+        assert_eq!(report.last_event_seq, 6);
+        assert_eq!(report.preserved_anchors.len(), 2);
+        let check = |s: &TranscriptStore| -> Result<(), TranscriptError> {
+            let wm = s.recovery_snapshot("root")?.watermark.expect("watermark");
+            assert_eq!(
+                (wm.generation, wm.next_turn_index, wm.has_write_gap),
+                (next, 2, expected)
+            );
+            let page = s.query_turns_page_scoped(
+                "root",
+                next,
+                Some("keep"),
+                TurnPageDirection::ForwardFromFirst,
+                None,
+                10,
+            )?;
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].turn_index, 3);
+            assert!(
+                s.query_turns_page_scoped(
+                    "root",
+                    next,
+                    Some("cut"),
+                    TurnPageDirection::ForwardFromFirst,
+                    None,
+                    10
+                )?
+                .items
+                .is_empty()
+            );
+            Ok(())
+        };
+        check(&store)?;
+        store.shutdown()?;
+        drop(store);
+        let again = open()?;
+        check(&again)?;
+        again.shutdown()?;
+        drop(again);
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
 }

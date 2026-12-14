@@ -196,6 +196,7 @@ const LOCAL_OWNER_AUTH_GENERATION: u64 = 0;
 /// 构造函数严格限定为 `pub(in crate::domain::trust)`，同 Crate 的 `ingress` 等其他模块同样无法自行伪造。
 #[derive(Debug, Eq, PartialEq)]
 pub struct ClientReadToken {
+    history_owner: Arc<()>,
     auth_generation: u64,
 }
 
@@ -207,8 +208,14 @@ impl ClientReadToken {
     }
 
     #[must_use]
-    pub(in crate::domain::trust) const fn mint(auth_generation: u64) -> Self {
-        Self { auth_generation }
+    pub(crate) fn history_owner(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.history_owner)
+    }
+    pub(in crate::domain::trust) fn mint(auth_generation: u64) -> Self {
+        Self {
+            auth_generation,
+            history_owner: Arc::new(()),
+        }
     }
 }
 
@@ -2339,7 +2346,7 @@ impl TrustGate {
 /// 控制面内部单元测试专用的读写令牌核验入口（不进入非测试构建）。
 #[cfg(test)]
 #[must_use]
-pub(crate) const fn mint_verified_tokens_for_test(
+pub(crate) fn mint_verified_tokens_for_test(
     auth_generation: u64,
 ) -> (ClientReadToken, SessionWriteToken) {
     (

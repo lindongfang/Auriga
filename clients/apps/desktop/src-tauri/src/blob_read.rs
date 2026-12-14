@@ -11,108 +11,83 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
+use auriga_platform::ipc::LocalOwnerStream;
 use auriga_protocol::sideband::is_valid_blob_id;
 
 /// 单次下行响应硬上限（`2 MiB`）。
 pub const MAX_BLOB_RESPONSE_BYTES: u64 = auriga_protocol::sideband::MAX_BLOB_RESPONSE_BYTES as u64;
 
-/// 共享 `Blob` 区间读取结果（与传输协议解耦）。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BlobReadOutcome {
-    /// 读取成功（`200 OK` 或 `206 Partial Content`）。
-    Found {
-        /// `200` 或 `206`。
-        status: u16,
-        /// 经魔数探测与安全降级后的 MIME 类型。
-        content_type: String,
-        /// 仅 `206` 时携带的 `bytes <start>-<end>/<total>`。
-        content_range: Option<String>,
-        /// 响应正文字节。
-        body: Vec<u8>,
-    },
-    /// 非法 `blob_id`（路径穿越或格式错误）。
-    InvalidId,
-    /// `Blob` 文件不存在。
-    NotFound,
-    /// `Range` 请求无法满足（含总长度与探测类型用于回送 `416`）。
-    RangeNotSatisfiable {
-        /// 文件总字节数。
-        len: u64,
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-    /// 未带 `Range` 且文件体积超过 [`MAX_BLOB_RESPONSE_BYTES`]。
-    PayloadTooLarge {
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-}
+pub use auriga_protocol::sideband::BlobReadOutcome;
 
-/// 从 `blobs_dir` 读取指定 `blob_id` 的完整内容或单字节区间。
-///
+/// 通过已核验进程身份的本机旁路向宿主逐段申请。客户端不打开宿主对象文件。
 /// # Errors
-///
-/// 底层文件元数据查询或读取遇到非 `NotFound` I/O 异常时返回 [`io::Error`]。
+/// 连接、限长编解码或读取失败时返回 I/O 错误。
 pub fn read_blob_range_from_dir(
     blobs_dir: &Path,
     raw_blob_id: &str,
     range: Option<&str>,
 ) -> io::Result<BlobReadOutcome> {
+    use crate::blob_ingress::{
+        DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES, blob_ingress_endpoint_for_data_dir,
+        read_exact_with_timeout,
+    };
+    use auriga_protocol::{
+        ClientKind, HelloFrame,
+        sideband::{BlobRangeHeader, BlobRangeQuery},
+    };
+    use std::io::Write;
+    use std::sync::atomic::AtomicBool;
     if !is_valid_blob_id(raw_blob_id) {
         return Ok(BlobReadOutcome::InvalidId);
     }
-    // 严禁经外部下行端点（auriga-blob:// 与远程 /blobs）读取内部 Zstd 压缩正文外置帧。
     if raw_blob_id.starts_with("tz-") {
         return Ok(BlobReadOutcome::NotFound);
     }
-
-    let target_path = blobs_dir.join(&raw_blob_id[..2]).join(raw_blob_id);
-    let mut file = match open_readonly_share_delete(&target_path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(BlobReadOutcome::NotFound);
-        }
-        Err(err) => return Err(err),
+    let data_dir = blobs_dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let ep =
+        blob_ingress_endpoint_for_data_dir(data_dir).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let request = BlobRangeQuery {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        blob_id: raw_blob_id.to_owned(),
+        range: range.map(str::to_owned),
     };
-
-    let len = file.metadata()?.len();
-    let content_type = sniff_safe_content_type(&mut file)?;
-
-    let (status, offset, count, content_range) = match range {
-        Some(raw_range) => {
-            let Some((start, end)) = parse_byte_range(raw_range, len) else {
-                return Ok(BlobReadOutcome::RangeNotSatisfiable {
-                    len,
-                    content_type: content_type.to_owned(),
-                });
-            };
-            (
-                206,
-                start,
-                end - start + 1,
-                Some(format!("bytes {start}-{end}/{len}")),
-            )
-        }
-        None if len <= MAX_BLOB_RESPONSE_BYTES => (200, 0, len, None),
-        None => {
-            return Ok(BlobReadOutcome::PayloadTooLarge {
-                content_type: content_type.to_owned(),
-            });
-        }
+    let bytes = serde_json::to_vec(&request)?;
+    if bytes.len() > MAX_INGRESS_METADATA_BYTES {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut stream =
+        LocalOwnerStream::connect(&ep).map_err(|_| io::ErrorKind::ConnectionRefused)?;
+    stream.write_all(
+        &u32::try_from(bytes.len())
+            .map_err(io::Error::other)?
+            .to_be_bytes(),
+    )?;
+    stream.write_all(&bytes)?;
+    stream.flush()?;
+    let stop = AtomicBool::new(false);
+    let mut read = |buf: &mut [u8]| {
+        read_exact_with_timeout(&mut stream, buf, DEFAULT_INGRESS_IO_TIMEOUT, &stop)
     };
-
-    let count_usize = usize::try_from(count).map_err(io::Error::other)?;
-    file.seek(SeekFrom::Start(offset))?;
-    let mut body = vec![0_u8; count_usize];
-    file.read_exact(&mut body)?;
-
-    Ok(BlobReadOutcome::Found {
-        status,
-        content_type: content_type.to_owned(),
-        content_range,
-        body,
-    })
+    let mut hdr = [0; 4];
+    read(&mut hdr)?;
+    let len = usize::try_from(u32::from_be_bytes(hdr)).map_err(io::Error::other)?;
+    if !(1..=MAX_INGRESS_METADATA_BYTES).contains(&len) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut raw = vec![0; len];
+    read(&mut raw)?;
+    let BlobRangeHeader {
+        mut outcome,
+        byte_len,
+    } = serde_json::from_slice(&raw)?;
+    if byte_len as u64 > MAX_BLOB_RESPONSE_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let BlobReadOutcome::Found { body, .. } = &mut outcome {
+        body.resize(byte_len, 0);
+        read(body)?;
+    }
+    Ok(outcome)
 }
 
 /// 基于文件开头魔数安全白名单判定响应 `Content-Type`（绝不信任文件名或盲目放行 SVG/HTML/XML）。
@@ -200,8 +175,8 @@ pub fn parse_byte_range(raw: &str, len: u64) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use auriga_node::test_support::blob_read as server;
-    #[test]
-    fn local_and_remote_reads_agree_on_ranges_and_active_content() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_and_remote_reads_agree_on_ranges_and_active_content() {
         assert_eq!(
             super::MAX_BLOB_RESPONSE_BYTES,
             server::MAX_BLOB_RESPONSE_BYTES
@@ -221,20 +196,21 @@ mod tests {
                 );
             }
         }
-        compare_file_reads();
+        compare_file_reads().await;
         compare_content_types();
     }
 
-    fn compare_file_reads() {
+    async fn compare_file_reads() {
         use super::BlobReadOutcome as D;
+        use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, host_paths::HostPaths};
         use server::BlobReadOutcome as N;
         use std::fs;
-        let root = std::env::temp_dir().join(format!(
+        let temp = std::env::temp_dir().join(format!(
             "auriga-read-{:x}",
             auriga_platform::random::generate_host_boot_id().expect("id")
         ));
-        let id = "entry-blob-00001";
-        let path = root.join("en").join(id);
+        let paths = HostPaths::from_data_dir(temp.join("data"), temp.join("logs")).expect("paths");
+        let root = paths.blobs_dir.clone();
         assert!(matches!(
             super::read_blob_range_from_dir(&root, "../bad", None),
             Ok(D::InvalidId)
@@ -244,23 +220,40 @@ mod tests {
             Ok(N::InvalidId)
         ));
         assert!(!root.exists());
-        fs::create_dir(&root).expect("root");
-        fs::create_dir(root.join("en")).expect("shard");
-        let read = |range| {
+        let mut config = HeadlessHostConfig::for_paths(paths).expect("config");
+        config.keyvault_prefer_hardware = false;
+        let exe = std::env::current_exe().expect("exe");
+        config.trusted_desktop_executables = Some(vec![
+            auriga_platform::paths::canonicalize_workspace_path(&exe).unwrap_or(exe),
+        ]);
+        let host = HeadlessHost::start(config).expect("host");
+        let register = |id: &str, bytes: &[u8]| {
+            host.transcript_store()
+                .expect("store")
+                .put_blob(
+                    id,
+                    Some("range-test"),
+                    "application/octet-stream",
+                    bytes,
+                    None,
+                )
+                .expect("register");
+        };
+        let read = |id: &str, range| {
             (
                 super::read_blob_range_from_dir(&root, id, range).expect("desktop"),
                 server::read_blob_range_from_dir(&root, id, range).expect("node"),
             )
         };
-        fs::write(&path, b"").expect("empty");
+        register("entry-blob-00001", b"");
         assert!(matches!(
-            read(Some("bytes=0-")),
+            read("entry-blob-00001", Some("bytes=0-")),
             (
                 D::RangeNotSatisfiable { len: 0, .. },
                 N::RangeNotSatisfiable { len: 0, .. }
             )
         ));
-        fs::write(&path, b"abcdefgh").expect("fixture");
+        register("entry-blob-00002", b"abcdefgh");
         for (range, expected) in [("bytes=-3", b"fgh".as_slice()), ("bytes=7-", b"h")] {
             let (
                 D::Found {
@@ -275,7 +268,7 @@ mod tests {
                     content_range: nr,
                     ..
                 },
-            ) = read(Some(range))
+            ) = read("entry-blob-00002", Some(range))
             else {
                 panic!("expected partial")
             };
@@ -285,7 +278,7 @@ mod tests {
         }
         for bad in ["bytes=9-2", "bytes=0-1,3-5", "bytes=8-"] {
             assert!(matches!(
-                read(Some(bad)),
+                read("entry-blob-00002", Some(bad)),
                 (
                     D::RangeNotSatisfiable { len: 8, .. },
                     N::RangeNotSatisfiable { len: 8, .. }
@@ -293,9 +286,11 @@ mod tests {
             ));
         }
         let large = vec![b'a'; 2_097_153];
-        fs::write(&path, &large).expect("oversize");
+        let id = "entry-blob-00003";
+        register(id, &large);
+        let path = auriga_node::test_support::blob_file_path(&root, id).expect("path");
         assert!(matches!(
-            read(None),
+            read(id, None),
             (D::PayloadTooLarge { .. }, N::PayloadTooLarge { .. })
         ));
         let (
@@ -311,7 +306,7 @@ mod tests {
                 content_range: nr,
                 ..
             },
-        ) = read(Some("bytes=0-9999999"))
+        ) = read(id, Some("bytes=0-9999999"))
         else {
             panic!("limit")
         };
@@ -319,7 +314,9 @@ mod tests {
         assert_eq!(dr, nr);
         assert!(d == large[..2_097_152] && n == d);
         assert_eq!(fs::read(&path).expect("unchanged"), large);
-        fs::remove_dir_all(root).expect("fixture cleanup");
+        host.shutdown().await;
+        drop(host);
+        fs::remove_dir_all(temp).expect("fixture cleanup");
     }
 
     fn compare_content_types() {

@@ -573,12 +573,13 @@ fn roext_011_upgrade_v6_keeps_control_state() {
     let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
     store.shutdown().unwrap();
     rusqlite::Connection::open(&path).unwrap().execute_batch(
-"DROP TABLE extension_delivery; DROP TABLE extension_grants; DROP TABLE extension_policy; DROP TABLE extension_publication;
+"DROP TABLE transcript_recovery; DROP TABLE session_provenance;
+DROP TABLE extension_delivery; DROP TABLE extension_grants; DROP TABLE extension_policy; DROP TABLE extension_publication;
 INSERT INTO workspaces VALUES('ws','/fixture','fixture',1);
 PRAGMA user_version=6;"
 ).unwrap();
     let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
-    assert_eq!(store.readiness().unwrap().schema_version, 7);
+    assert_eq!(store.readiness().unwrap().schema_version, 8);
     assert!(!store.extension_policy("counter".into()).unwrap().enabled);
     assert_eq!(store.list_workspaces().unwrap().len(), 1);
     store.shutdown().unwrap();
