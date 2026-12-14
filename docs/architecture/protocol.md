@@ -72,7 +72,7 @@
 ### Command 请求与响应
 
 - **幂等**。按 `(clientId, requestId)` 去重并比对参数摘要，同键异参返回 `InvalidRequest`。持久命令与瞬态命令共用请求键，任一窗口内的有效键都会阻止异参执行。沿用 `clientId` 的客户端在重启后须避免新命令与旧请求冲突。桌面为每个新操作或查询生成独立的安全随机请求号，只有明确重传同节点同主体的原请求才复用原号。是否持久化由宿主按命令类型决定，客户端不声明。幂等保留有界，不能假设任意时间后重复请求仍可去重。
-- **有效期**。持久状态变更与驱动外部副作用使用持久幂等记录。只读查询、临时上传槽位释放、`host_list_directories`、`host_create_directory`、`elicitation_open_url`、`harness_config_remove` 和 `harness_reload_env` 等使用运行期去重，重启后失效。内部事务见[控制面](backend/overview.md#25-auriga-control-planecratescontrol-plane)。
+- **有效期**。持久状态变更与驱动外部副作用使用持久幂等记录。只读查询、临时上传槽位释放、`host_list_directories`、`host_create_directory`、`elicitation_open_url`、`harness_config_remove` 和 `harness_reload_env` 等使用运行期去重，重启后失效。内部事务见 [Node 内部控制面](backend/overview.md#25-node-内部控制面)。
 
 | 请求 | 调用边界 |
 |---|---|

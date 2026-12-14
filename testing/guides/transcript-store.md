@@ -19,7 +19,7 @@ host_page_us 计时范围为重新打开有效库至宿主序列化首屏。需�
 
 ## TSREF-005 至 TSREF-007
 
-本机受控链路使用仓库夹具。运行前确认未设置指向真实账号或真实数据目录的测试覆盖项。
+本机受控链路使用仓库夹具。运行前确认未设置指向真实账号或真实数据目录的测试覆盖项。桌面和浏览器检查按[快速开始](../../README.md#快速开始)准备前端产物、守护命令及双内核浏览器。
 
 ```powershell
 cargo test --locked -p auriga-node --test mock_codex_app_server --test mock_acp_harness
@@ -30,7 +30,7 @@ npm run check:web
 
 真实线缆需另按[实机指南](harness-verification.md)在明确获准的临时账号、原生数据根及消费额度内运行。默认不运行 ignored 实机探针。逐帧核对实际入口、默认建会话、常规回合、卸载后恢复及下一轮的原生参数，按驱动能力记录不支持的分支。只留差异项名称和调用次数。不得保留环境变量值、提示词正文、密钥或未脱敏管道内容。
 
-双节点单独采用不同隔离数据根、身份和监听端口，主机运行受控驱动，访问端使用已配对受限客户端。各创建同名会话，验证本地与远程订阅、主子分页、断网退订后重连、回退换代、重启缺口和撤权拒读。按活动变更 tests.md 的 TSREF-007 核对 SQL 计数、对象目录、未登记外部预览和驱动调用计数。保留无敏感数据的实测结果。单宿主夹具、模拟传输或跨节点拒读负测均不能替代这一项。
+双节点单独采用不同隔离数据根、身份和监听端口，主机运行受控驱动，访问端使用已配对受限客户端。各创建同名会话，验证本地与远程订阅、主子分页、断网退订后重连、回退换代、重启缺口和撤权拒读。按[归档用例 TSREF-007](../../openspec/changes/archive/2026-12-14-refactor-transcript-store/tests.md#tsref-007-双节点真实宿主恢复闭环) 核对 SQL 计数、对象目录、未登记外部预览和驱动调用计数。保留无敏感数据的实测结果。单宿主夹具、模拟传输或跨节点拒读负测均不能替代这一项。
 
 本机可同时启动两个隔离的真实宿主。先构建协议客户端，再显式运行依赖 Node.js 的受控测试。它不调用个人账号或真实模型。测试通过展示库故障接口注入一次未知缺口，再关闭并重启远端宿主，核实持久化与签名重连后的可见性。强杀窗口另见恢复测试。
 
@@ -39,44 +39,32 @@ npm --prefix clients run build
 cargo test --locked -p auriga-node --all-features --test m5_probe_and_cross_client_e2e tsref_007 -- --ignored --nocapture
 ```
 
-## TSREF-008
+## TSREF-009 与 TSREF-010 节点回归
+
+以下命令分别验证跨存储边界的用户输入详情长度、订阅关闭帧与合帧超限隔离。离线运行前先准备 Cargo 缓存。
+
+```powershell
+cargo test --locked -p auriga-node --test m5_probe_and_cross_client_e2e tsref_009
+cargo test --locked --offline -p auriga-node --lib tsref_010
+```
+
+## Vue 工作台专项复验（当前缺少入口）
+
+当前工作区缺少下列场景使用的 Vue 单元测试、浏览器用例和 `playwright.host.config.ts`。以下保留[历史验收记录](../evidence/transcript-store.md)对应的复验条件。节点回归和常规 `npm run check:web` 均不能证明这些专项场景通过，复验时应单列未覆盖项。
+
+### TSREF-008
 
 使用受控内存宿主和真实客户端帧传输。预先安装客户端依赖及匹配的 Playwright 浏览器。独占本机 4175 端口，从仓库根执行，避免复用另一工作树的预览产物。
 
-```powershell
-$env:CI = '1'
-npm --prefix clients run check:static
-npm --prefix clients run test:unit -- transcript-detail.test.ts
-npm --prefix clients run build
-npm --prefix clients run test:e2e -- transcript-detail.spec.ts transcript-recovery.spec.ts --workers=2 --retries=0
-```
-
 两端使用独立生成的 2 MiB 夹具，先断开再重建连接，子会话先展开。浏览器测试直接读取打开中的检查器，逐段滚动遍历窗口，与宿主之外生成的预期字节比对。迟到交付计数、暂停时的非零位置、完整状态和回看请求均须命中断言。该用例不访问真实账号或调用模型。
 
-## TSREF-009
+### TSREF-009
 
 复用上节内存宿主及前置环境。新用例检查所有连接的命令记录，覆盖重新编辑前的读取、确认前失效和整帧大小边界。双内核复测含完整短消息和 Vue 消息卡。VMSG-003 同时验证回退回执、断线、预置草稿及发送结果未知。DTL-02 同时检查回退成功后首次加载失败、订阅失败、未发稿隔离和第 0 轮空历史。
 
-```powershell
-$env:CI = '1'
-npm --prefix clients run check:static
-cargo test --locked -p auriga-node --all-features --test m5_probe_and_cross_client_e2e tsref_009
-npm --prefix clients run test:unit -- transcript-edit.test.ts vue-messages.test.ts
-npm --prefix clients run build
-npm --prefix clients run test:e2e -- transcript-edit.spec.ts vue-messages.spec.ts --workers=2 --retries=0
-```
+### TSREF-008 至 TSREF-010 真实宿主与浏览器
 
-## TSREF-008 至 TSREF-010 真实宿主与浏览器
-
-使用独立功能工作树，预先安装锁定依赖、Chromium 与 WebKit，准备 Cargo 离线缓存，空出本机回环地址 4186。工作树根执行以下命令。该专用 Playwright 配置独立于常规内存宿主套件。
-
-```powershell
-$env:CI = '1'
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target/verify'
-npm --prefix clients run build
-cargo test --locked --offline -p auriga-control-plane tsref_010
-npm --prefix clients run test:e2e -- --config=playwright.host.config.ts --workers=2 --retries=0
-```
+使用独立功能工作树，预先安装锁定依赖、Chromium 与 WebKit，准备 Cargo 离线缓存，空出本机回环地址 4186。该专用 Playwright 配置独立于常规内存宿主套件。
 
 - 配置自动离线编译两个测试程序并核对绝对路径。每例在临时目录隔离用户环境、工作区、控制库和展示库，标准输入输出传帧。Playwright 仅绑定本机测试页面的桌面壳调用和事件。真实 HeadlessHost 本机 Owner 完成 Hello、命令和订阅，帧经过协议编解码器。驱动仅为仓库 mock_codex_app_server 子进程，不启动真实模型。完成时检查子进程退出并清理临时目录。
 - TSREF-008 用两套独立正文，离线补最后 1 字节，重连后主子各 2 MiB。宿主的头尾预览最多 1024 字节，原前端夹具的 4 KiB 预览不用于宿主断言。真实存储按 UTF-8 边界分段，跨 64 KiB 位置的字符完整保留。旧成功由桥暂存真实响应，旧失败由桥延迟转发旧请求后由真实宿主拒绝。当前读取失败与 TSREF-009 畸形响应明确由测试端注入。原前端夹具继续验证任意切字节和同名节点等故障组合。

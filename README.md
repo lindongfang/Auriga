@@ -23,26 +23,32 @@
 
 Node.js 版本以 [.nvmrc](.nvmrc) 为准，Rust 工具链以 [rust-toolchain.toml](rust-toolchain.toml) 为准。
 
-安装仓库开发与前端工作区依赖：
+在仓库根目录安装开发依赖和前端工作区依赖。
 
 ```sh
 npm ci
 npm ci --prefix clients
 ```
 
-运行全仓规范校验、前端检查与 Rust 门禁：
+首次运行 `npm run check:web` 或 `npm run check` 前，安装与客户端依赖匹配的 Playwright 浏览器。Linux 需要同时安装系统依赖时，参照 [CI](.github/workflows/ci.yml) 在 `install` 后加 `--with-deps`。
+
+```sh
+npx --prefix clients playwright install chromium webkit
+```
+
+准备完成后，可一次运行全仓规范校验、前端检查与 Rust 门禁。
 
 ```sh
 npm run check
 ```
 
-常用分项脚本：
+开发时按改动范围选用分项检查。只验证后端包时可直接运行 Cargo，例如 `cargo test --locked -p auriga-harness-api --test privacy`。
 
-- `npm run check:spec`：OpenSpec 规格、文档相对链接与测试套件结构校验
-- `npm run check:web`：`clients/` 前端类型检查、单元测试、安全扫描与构建
-- `npm run check:rust`：Rust 工作区格式、Clippy、单元测试、架构依赖边界与契约漂移检查
-- `npm run build:web`：构建 `clients/` 前端产物
-- `npm run build:rust`：先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）
+- `npm run check:spec` 校验 OpenSpec 规格、文档相对路径与测试套件结构。
+- `npm run check:web` 执行前端类型检查、静态检查、单元测试和构建，再运行 Chromium 与 WebKit 双内核端到端测试。
+- `npm run check:rust` 先构建前端产物，再检查 Rust 工作区格式、Clippy、单元与集成测试、文档测试、架构依赖边界及契约漂移。
+- `npm run build:web` 构建 `clients/` 前端产物。
+- `npm run build:rust` 先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）。
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
 - Rust 客户端连接与历史编号配置见[控制通道使用说明](docs/architecture/protocol.md#rust-客户端控制通道)。
 - 独立客户端检查运行 `cargo fetch --locked` 后执行 `node testing/ci/client-consumers.mjs`，覆盖无特性、本机、远程、双传输、默认和原生组合。
