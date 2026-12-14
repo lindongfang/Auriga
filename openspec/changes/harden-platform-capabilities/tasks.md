@@ -22,7 +22,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [x] 2.1 WP5 独立 tester 与独立 reviewer 针对同一干净提交完成验收、检视及问题闭环，必需用例通过后回填 plan.md 并在纯文档提交勾选。
+- [ ] 2.1 WP5 独立 tester 与独立 reviewer 针对同一干净提交完成验收、检视及问题闭环，必需用例通过后回填 plan.md 并在纯文档提交勾选。
 
 ## Workflow follow-up
 

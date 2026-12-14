@@ -297,3 +297,48 @@ async fn partial_start_is_not_created() {
     until(|| scope.snapshot().drained()).await;
     assert_eq!(counts.read(), [1, 0, 0]);
 }
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unassigned_exit_is_confirmed_without_terminating_twice() {
+    use auriga_platform::lock::DirectoryLock;
+    let tmp = support::TempTestDir::new("unassigned");
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).unwrap();
+    let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).unwrap();
+    cfg.keyvault_prefer_hardware = false;
+    let host = Arc::new(HeadlessHost::start(cfg).unwrap());
+    let scope = host.process_registry();
+    let counts = Counts::default();
+    counts.attach(scope);
+    scope.inject_partial_start(true);
+    scope.inject_drain_failure(true);
+    let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+    spec.args.push("--list".into());
+    assert!(
+        matches!(scope.spawn(&spec), Err(auriga_platform::PlatformError::Io{source,..}) if source.raw_os_error()==Some(5))
+    );
+    assert!(matches!(
+        launch(scope, false).await,
+        Err(DriverError::Launch(LaunchFault::SpawnFailed {
+            code: Some(5)
+        }))
+    ));
+    until(|| scope.drain_failures() >= 2 && scope.snapshot().retired.remaining == 1).await;
+    let state = host
+        .shutdown_with_timeout(Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    assert_eq!(state.registered, 2);
+    assert_eq!(state.pending.remaining, 1);
+    assert_eq!(state.retired.remaining, 1);
+    assert!(DirectoryLock::try_acquire(&paths.lock_file, None).is_err());
+    scope.inject_drain_failure(false);
+    let result = host.shutdown_with_timeout(Duration::from_secs(8)).await;
+    assert_eq!(scope.direct_terminations(), 2, "每个挂起进程只终止一次");
+    result.unwrap();
+    let done = scope.snapshot();
+    assert!(done.drained());
+    assert_eq!((done.pending.confirmed, done.retired.confirmed), (1, 1));
+    assert_eq!(counts.read(), [1, 0, 0]);
+    drop(DirectoryLock::try_acquire(&paths.lock_file, None).unwrap());
+}

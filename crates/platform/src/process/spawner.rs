@@ -220,7 +220,7 @@ impl Pool {
                     reason: "受管创建异常".into(),
                 })
             });
-            #[cfg(feature = "test-support")]
+            #[cfg(all(not(windows), feature = "test-support"))]
             let outcome = outcome.map(|mut process| {
                 if scope.partial.load(Ordering::SeqCst) {
                     process.startup_error = Some(PlatformError::io(
@@ -528,28 +528,38 @@ impl ManagedProcessRegistry {
     pub fn snapshot(&self) -> Snapshot {
         let mut out = Snapshot {
             creating: self.synchronous.load(Ordering::SeqCst),
-            resources: self.resources.load(Ordering::SeqCst),
             ..Snapshot::default()
         };
         if self.closed.load(Ordering::Acquire) {
             out.recovery_stopping = self.recovering.load(Ordering::SeqCst);
             out.blocked = Some(Admission::Closed);
         }
-        for group in self
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
         {
-            out.pending.remaining += 1;
-            if group.state == ReapState::Unconfirmed {
-                out.unknown += 1;
-            } else {
-                out.failed += 1;
+            let pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            out.resources = self.resources.load(Ordering::SeqCst);
+            out.pending = self
+                .progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[0];
+            out.pending.remaining = pending.len() + out.pending.active;
+            for group in pending.iter() {
+                if group.state == ReapState::Unconfirmed {
+                    out.unknown += 1;
+                } else {
+                    out.failed += 1;
+                }
             }
         }
         if let Some(Ok(pool)) = POOL.get() {
             let s = pool.lock();
+            out.retired = self
+                .progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[1];
+            out.retired.remaining = out.retired.active;
             out.blocked = s.admission(self);
             for e in s
                 .entries
@@ -584,14 +594,6 @@ impl ManagedProcessRegistry {
         {
             out.registered = inner.pgids.len();
         }
-        let [mut pending, mut retired] = *self
-            .progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.remaining = out.pending.remaining + pending.active;
-        retired.remaining = out.retired.remaining + retired.active;
-        out.pending = pending;
-        out.retired = retired;
         out
     }
     pub fn retry_retired(&self, limit: usize) {

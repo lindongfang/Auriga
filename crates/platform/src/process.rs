@@ -247,6 +247,8 @@ pub struct ManagedProcessRegistry {
     slow: AtomicU64,
     #[cfg(feature = "test-support")]
     partial: std::sync::atomic::AtomicBool,
+    #[cfg(all(windows, feature = "test-support"))]
+    direct_terminations: AtomicU64,
     #[cfg(feature = "test-support")]
     drain_failure: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
@@ -430,8 +432,11 @@ impl ManagedProcessRegistry {
                 (pending.remove(i), left)
             };
             let _ = group.terminate_bounded(left, true);
+            let mut pending = queue();
             self.end_retry(0, group.state);
-            drop(group);
+            if group.state != ReapState::Confirmed {
+                pending.push(group);
+            }
             self.resources.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -514,6 +519,12 @@ impl ManagedProcessRegistry {
             ));
         }
         Ok(())
+    }
+    #[cfg(feature = "test-support")]
+    #[cfg(windows)]
+    #[must_use]
+    pub fn direct_terminations(&self) -> u64 {
+        self.direct_terminations.load(Ordering::SeqCst)
     }
     #[cfg(feature = "test-support")]
     pub fn inject_partial_start(&self, on: bool) {
@@ -794,34 +805,19 @@ impl ManagedProcessGroup {
             // 确保后续不仅主进程退出，全部子孙进程对象也均进入 signaled 状态。
             let pre_handles = collect_windows_job_sync_handles(&self.job);
 
-            // SAFETY: `self.job` 为本句柄独占或共享持有的有效 Job Object 句柄，退出码 `1`。
-            let ok = if self.unassigned {
-                self.process.as_ref().map_or(0, |process| {
-                    // SAFETY: 未绑定的挂起进程只可通过原句柄终止。
-                    unsafe {
-                        windows_sys::Win32::System::Threading::TerminateProcess(process.raw(), 1)
-                    }
-                })
+            if self.unassigned {
+                self.confirm_unassigned_exit(deadline)?;
             } else {
                 // SAFETY: 句柄由登记表和当前组共同持有。
-                unsafe { TerminateJobObject(self.job.raw(), 1) }
-            };
-            if ok == 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(PlatformError::io("终止 Windows 受管作业对象", err));
-            }
-
-            if let Some(proc_handle) = self.process.as_ref() {
-                let rem_ms = u32::try_from(
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .min(u128::from(u32::MAX)),
-                )
-                .unwrap_or(u32::MAX);
-                // SAFETY: `proc_handle` 为受管主进程句柄，等待其进入 signaled 状态。
-                let wait_res = unsafe { WaitForSingleObject(proc_handle.raw(), rem_ms) };
-                if wait_res != WAIT_OBJECT_0 {
+                if unsafe { TerminateJobObject(self.job.raw(), 1) } == 0 {
+                    return Err(PlatformError::io(
+                        "终止 Windows 受管作业对象",
+                        std::io::Error::last_os_error(),
+                    ));
+                }
+                if let Some(process) = self.process.as_ref()
+                    && !process_exited(process, deadline.saturating_duration_since(Instant::now()))?
+                {
                     return Err(PlatformError::ProcessTerminationTimeout {
                         reason: "Windows 主受管进程在超时时间内未退出".to_owned(),
                     });
@@ -862,6 +858,35 @@ impl ManagedProcessGroup {
         #[cfg(unix)]
         self.terminate_unix(timeout, retry)
     }
+    #[cfg(windows)]
+    fn confirm_unassigned_exit(&mut self, deadline: Instant) -> Result<(), PlatformError> {
+        let Some(process) = self.process.as_ref() else {
+            self.state = ReapState::Unconfirmed;
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: "缺少未绑定进程的原始句柄".into(),
+            });
+        };
+        confirm_direct_exit(
+            deadline,
+            |timeout| process_exited(process, timeout),
+            || {
+                #[cfg(feature = "test-support")]
+                self.registry
+                    .direct_terminations
+                    .fetch_add(1, Ordering::SeqCst);
+                // SAFETY: 只终止创建时保留的未绑定挂起进程，句柄在整个确认期间有效。
+                if unsafe {
+                    windows_sys::Win32::System::Threading::TerminateProcess(process.raw(), 1)
+                } == 0
+                {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
     #[cfg(unix)]
     fn terminate_unix(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
         {
@@ -971,6 +996,47 @@ impl Drop for ManagedProcessGroup {
 }
 
 // ================================ Windows 实现 ================================
+
+#[cfg(windows)]
+fn process_exited(process: &OwnedWindowsHandle, timeout: Duration) -> Result<bool, PlatformError> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // DWORD::MAX 表示无限等待，有限期限必须避开该值。
+    let millis = u32::try_from(timeout.as_millis())
+        .unwrap_or(u32::MAX)
+        .min(u32::MAX - 1);
+    // SAFETY: 等待期间持有创建时的进程对象句柄。
+    match unsafe { WaitForSingleObject(process.raw(), millis) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(PlatformError::io(
+            "等待受管主进程退出",
+            std::io::Error::last_os_error(),
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn confirm_direct_exit(
+    deadline: Instant,
+    mut exited: impl FnMut(Duration) -> Result<bool, PlatformError>,
+    terminate: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), PlatformError> {
+    if exited(Duration::ZERO)? {
+        return Ok(());
+    }
+    // 两次调用之间可能已退出。终止请求的返回码本身不能证明进程状态。
+    let requested = terminate();
+    if exited(deadline.saturating_duration_since(Instant::now()))? {
+        return Ok(());
+    }
+    match requested {
+        Err(err) => Err(PlatformError::io("终止未绑定的挂起进程", err)),
+        Ok(()) => Err(PlatformError::ProcessTerminationTimeout {
+            reason: "未绑定的挂起进程尚未确认退出".into(),
+        }),
+    }
+}
 
 #[cfg(windows)]
 #[derive(Debug)]
@@ -1488,12 +1554,31 @@ const fn windows_managed_process_creation_flags() -> u32 {
 }
 
 #[cfg(windows)]
+fn assign_suspended(
+    registry: &ManagedProcessRegistry,
+    job: &OwnedWindowsHandle,
+    process: &OwnedWindowsHandle,
+) -> std::io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    #[cfg(not(feature = "test-support"))]
+    let _ = registry;
+    #[cfg(feature = "test-support")]
+    if registry.partial.load(Ordering::SeqCst) {
+        return Err(std::io::Error::from_raw_os_error(5));
+    }
+    // SAFETY: 作业和挂起进程的句柄在调用期间有效。
+    if unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn spawn_platform_process(
     registry: &Arc<ManagedProcessRegistry>,
     spec: &ManagedProcessSpec,
 ) -> Result<SpawnedManagedProcess, PlatformError> {
     use windows_sys::Win32::Foundation::TRUE;
-    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
@@ -1564,9 +1649,8 @@ fn spawn_platform_process(
         }
     })?;
     let thread_handle = OwnedWindowsHandle::from_raw(pi.hThread);
-    // SAFETY: 挂起进程尚未执行用户代码，先登记资源再尝试恢复。
-    let assigned = unsafe { AssignProcessToJobObject(job.raw(), proc_handle.raw()) } != 0;
-    let assignment_error = (!assigned).then(std::io::Error::last_os_error);
+    let assignment_error = assign_suspended(registry, &job, &proc_handle).err();
+    let assigned = assignment_error.is_none();
     let token = registry.allocate_token();
     let job_arc = Arc::new(job);
     registry.register_job(token, Arc::clone(&job_arc));
@@ -2976,6 +3060,31 @@ mod tests {
 
         drop(cmd);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unassigned_exit_requires_handle_evidence() {
+        let denied = || Err(std::io::Error::from_raw_os_error(5));
+        let deadline = Instant::now();
+        confirm_direct_exit(deadline, |_| Ok(true), || panic!("已退出不得再终止")).unwrap();
+        let mut race = [false, true].into_iter();
+        confirm_direct_exit(deadline, |_| Ok(race.next().unwrap()), denied).unwrap();
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|Ok(false),denied),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(5))
+        );
+        assert!(matches!(
+            confirm_direct_exit(deadline, |_| Ok(false), || Ok(())),
+            Err(PlatformError::ProcessTerminationTimeout { .. })
+        ));
+        let failed = || PlatformError::io("wait", std::io::Error::from_raw_os_error(6));
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|Err(failed()),||panic!("查询失败")),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(6))
+        );
+        let mut waits = [Ok(false), Err(failed())].into_iter();
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|waits.next().unwrap(),denied),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(6))
+        );
     }
 
     #[cfg(windows)]
