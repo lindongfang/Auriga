@@ -1016,6 +1016,17 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
                 .expect("page");
             assert_eq!(page.boundary_seq, Some(20000));
             assert_eq!(page.items.len(), 1000);
+            // NSA-004 同一轮拆成十页。主域从后往前取，子域从前往后取。
+            let forward = scope.is_some();
+            assert_eq!((page.first_turn, page.last_turn), (Some(0), Some(0)));
+            assert_eq!(
+                page.first_turn_complete,
+                Some(if forward { n == 0 } else { n == 9 })
+            );
+            assert_eq!(
+                page.last_turn_complete,
+                Some(if forward { n == 9 } else { n == 0 })
+            );
             assert!(page.next_cursor_turn.is_none());
             assert_eq!(page.next_continuation.is_some(), n < 9);
             let first = if scope.is_some() {
@@ -1079,6 +1090,20 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
             2
         );
     }
+    request.subagent_session_id = None;
+    request.recovery_id = None;
+    request.continuation = None;
+    let first = reader
+        .bound_page(Arc::downgrade(&owner), &request)
+        .expect("split");
+    request.continuation = Some(first.next_continuation.expect("continuation"));
+    store
+        .revert_session_turns("r", TimelineGeneration::new(42, 4), 1)
+        .expect("new generation");
+    assert!(matches!(
+        reader.bound_page(Arc::downgrade(&owner), &request),
+        Err(HistoryError::Restart)
+    ));
     store.shutdown().expect("stop");
 }
 

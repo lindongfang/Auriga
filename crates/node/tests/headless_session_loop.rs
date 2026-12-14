@@ -714,11 +714,36 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
     assert_dir_zero_secret_occurrences(&log_dir, &forbidden);
 }
 
+fn counted_host(tmp: &TempTestDir, counters: &Path) -> HeadlessHost {
+    start_test_host(
+        &tmp.sub("data"),
+        &tmp.sub("logs"),
+        BTreeMap::from([(
+            "AURIGA_MOCK_COUNTERS_FILE".into(),
+            counters.to_string_lossy().into_owned(),
+        )]),
+    )
+}
+
+fn assert_dispatches(path: &Path, prompts: usize, cancels: usize) {
+    let events = support::read_mock_counters(path);
+    let count = |tag| events.iter().filter(|event| event.as_str() == tag).count();
+    assert_eq!(count("session_new"), 1);
+    assert_eq!(count("session_prompt"), prompts);
+    assert_eq!(count("slow_cancel_received"), cancels);
+}
+
+enum StorageEvent {
+    End,
+    Started,
+    Cancelled,
+}
+
 async fn await_storage_event(
     client: &mut InProcessProtocolClient,
     sid: &str,
     after: u64,
-    end: bool,
+    expected: StorageEvent,
 ) -> u64 {
     tokio::time::timeout(Duration::from_secs(8), async {
         let mut seq = after;
@@ -729,9 +754,18 @@ async fn await_storage_event(
                 let next = frame.stamp.event_seq().get();
                 assert!(next > seq);
                 seq = next;
-                if (end && frame.delta.item_key.ends_with(":turn_end"))
-                    || (!end && frame.delta.text_delta.as_deref() == Some("started-work "))
-                {
+                let text = frame.delta.text_delta.as_deref();
+                if frame.delta.item_key.ends_with(":turn_end") {
+                    assert!(frame.delta.is_complete);
+                    match expected {
+                        StorageEvent::Started => panic!("turn ended before start"),
+                        StorageEvent::Cancelled => assert_eq!(text, Some("")),
+                        StorageEvent::End => {}
+                    }
+                    return seq;
+                }
+                if text == Some("started-work ") {
+                    assert!(matches!(expected, StorageEvent::Started));
                     return seq;
                 }
             }
@@ -759,7 +793,8 @@ async fn nsa_006_snapshot_failure_preserves_create_receipt() {
     let tmp = TempTestDir::new("nsa006");
     let ws = tmp.sub("ws");
     fs::create_dir_all(&ws).expect("workspace");
-    let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
+    let counters = tmp.sub("driver-counts");
+    let host = counted_host(&tmp, &counters);
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let create = || {
         CommandPayload::SessionCreate(SessionCreateParams {
@@ -800,7 +835,7 @@ async fn nsa_006_snapshot_failure_preserves_create_receipt() {
     );
     store.inject_fail_next_write_for_test();
     storage_prompt(&mut client, &sid, "first").await;
-    let seq = await_storage_event(&mut client, &sid, 0, true).await;
+    let seq = await_storage_event(&mut client, &sid, 0, StorageEvent::End).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if store
@@ -819,6 +854,7 @@ async fn nsa_006_snapshot_failure_preserves_create_receipt() {
     let before = control
         .session_catalog_revision()
         .expect("catalog revision");
+    assert_dispatches(&counters, 1, 0);
     let mut other = InProcessProtocolClient::connect_local_owner(&host).await;
     let CommandResponse::SessionCreate(replayed) = other
         .send_command_with_id("nsa-create", create())
@@ -830,11 +866,35 @@ async fn nsa_006_snapshot_failure_preserves_create_receipt() {
     assert_eq!(replayed.session_id, sid);
     assert_eq!(control.list_sessions(true).expect("sessions").len(), 1);
     assert_eq!(control.session_catalog_revision(), Some(before));
+    assert_dispatches(&counters, 1, 0);
     storage_prompt(&mut client, &sid, "second").await;
-    await_storage_event(&mut client, &sid, seq, true).await;
+    await_storage_event(&mut client, &sid, seq, StorageEvent::End).await;
     drop(other);
     drop(client);
     host.shutdown().await;
+    assert_dispatches(&counters, 2, 0);
+    // 排除只命中原宿主内存缓存的假阳性。
+    let restarted = counted_host(&tmp, &counters);
+    let mut fresh = InProcessProtocolClient::connect_local_owner(&restarted).await;
+    let CommandResponse::SessionCreate(saved) = fresh
+        .send_command_with_id("nsa-create", create())
+        .await
+        .expect("durable receipt")
+    else {
+        panic!("receipt")
+    };
+    assert_eq!(saved.session_id, sid);
+    assert_eq!(
+        restarted
+            .control_store()
+            .list_sessions(true)
+            .expect("catalog")
+            .len(),
+        1
+    );
+    drop(fresh);
+    restarted.shutdown().await;
+    assert_dispatches(&counters, 2, 0);
 }
 
 #[tokio::test]
@@ -855,7 +915,8 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         let ws = tmp.sub("ws");
         fs::create_dir_all(&ws).expect("ws");
 
-        let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+        let counters = tmp.sub("driver-counts");
+        let host = counted_host(&tmp, &counters);
         let ts = host.transcript_store().expect("transcript_store").clone();
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
@@ -935,7 +996,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
         });
         assert!(saturated, "writer queue must reject before cancel");
         storage_prompt(&mut client, &sid, "[SLOW_CANCEL] busy writer").await;
-        let started = await_storage_event(&mut client, &sid, last_seq, false).await;
+        let started = await_storage_event(&mut client, &sid, last_seq, StorageEvent::Started).await;
         // 受控驱动自然结束需 10 秒，取消必须先完成。
         tokio::time::timeout(Duration::from_secs(5), async {
             client
@@ -944,7 +1005,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
                 }))
                 .await
                 .expect("cancel before releasing writer");
-            await_storage_event(&mut client, &sid, started, true).await;
+            await_storage_event(&mut client, &sid, started, StorageEvent::Cancelled).await;
         })
         .await
         .expect("cancel must precede natural completion");
@@ -968,6 +1029,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
 
         drop(client);
         host.shutdown().await;
+        assert_dispatches(&counters, 2, 1);
 
         let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
         let ts_check = auriga_transcript_store::TranscriptStore::open(

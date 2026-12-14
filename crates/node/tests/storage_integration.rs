@@ -460,6 +460,23 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
         s.shutdown().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    // NSA-005：先提交同一宿主的展示库标记，再触发控制库迁移失败。
+    let other = root.join("fail/transcript.db");
+    let open_display = || {
+        TranscriptStore::open(
+            &other,
+            root.join("fail/blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("display")
+    };
+    let display = open_display();
+    display
+        .mark_session_active("committed")
+        .expect("display marker");
+    display.shutdown().expect("close display");
+    drop(display);
+
     let fail_ver = CURRENT_CONTROL_SCHEMA_VERSION + 1;
     let failing_steps = [MigrationStep {
         target_version: fail_ver,
@@ -503,6 +520,58 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
     );
     assert_eq!(partial_exists, 0, "失败迁移的部分建表副作用必须回滚清除");
     assert_eq!(safe_ws_count, 1);
+    let display = open_display();
+    assert!(
+        display
+            .recovery_snapshot("committed")
+            .expect("marker")
+            .is_dirty
+    );
+    display.shutdown().expect("close display");
+}
+
+#[test]
+fn nsa_005_failed_transcript_migration_keeps_control_commit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_dir("nsa005");
+    fs::create_dir_all(&root)?;
+    let control = root.join("control.db");
+    let transcript = root.join("transcript.db");
+    let marker = sample_workspace("ws-safe", "D:/safe", "Safe", 77);
+    {
+        let db = SqliteControlStore::open(&control, ControlStoreConfig::default())?;
+        db.register_workspace(marker.clone())?;
+        db.shutdown()?;
+    }
+    // 在创建 v7 后段表时触发真实 DDL 冲突，先前建表也必须回滚。
+    Connection::open(&transcript)?.execute_batch("CREATE TABLE pending_blob_gc(conflict);")?;
+    let result = TranscriptStore::open(
+        &transcript,
+        root.join("blobs"),
+        TranscriptStoreConfig::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(auriga_transcript_store::TranscriptError::Sqlite {
+            context: "迁移展示库至 v7",
+            ..
+        })
+    ));
+    {
+        let check = Connection::open_with_flags(&transcript, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert!(check.table_exists(None, "pending_blob_gc")?);
+        assert!(!check.table_exists(None, "gap_ranges")?);
+        assert_eq!(
+            check.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?,
+            0
+        );
+    }
+    let db = SqliteControlStore::open(&control, ControlStoreConfig::default())?;
+    assert_eq!(db.get_workspace("ws-safe")?, Some(marker));
+    db.shutdown()?;
+    drop(db);
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]

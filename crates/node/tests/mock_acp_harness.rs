@@ -2624,11 +2624,18 @@ fn handle_slow_cancel_prompt(
     while Instant::now() < deadline {
         match line_rx.recv_timeout(Duration::from_millis(20)) {
             Ok(line) => {
-                if let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && v["method"].as_str() == Some("session/cancel")
-                {
-                    cancelled = true;
-                    break;
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    match v["method"].as_str() {
+                        Some("session/cancel") => {
+                            record_counter_event("slow_cancel_received");
+                            cancelled = true;
+                            break;
+                        }
+                        // 此处直接读取管道，重复请求不会经过外层派发计数。
+                        Some("session/prompt") => record_counter_event("session_prompt"),
+                        Some("session/new") => record_counter_event("session_new"),
+                        _ => {}
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
