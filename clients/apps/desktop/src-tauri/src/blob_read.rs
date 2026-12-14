@@ -35,7 +35,6 @@ pub fn read_blob_range_from_dir(
         ClientKind, HelloFrame,
         sideband::{BlobRangeHeader, BlobRangeQuery},
     };
-    use std::io::Write;
     use std::sync::atomic::AtomicBool;
     if !is_valid_blob_id(raw_blob_id) {
         return Ok(BlobReadOutcome::InvalidId);
@@ -57,14 +56,11 @@ pub fn read_blob_range_from_dir(
     }
     let mut stream =
         LocalOwnerStream::connect(&ep).map_err(|_| io::ErrorKind::ConnectionRefused)?;
-    stream.write_all(
-        &u32::try_from(bytes.len())
-            .map_err(io::Error::other)?
-            .to_be_bytes(),
-    )?;
-    stream.write_all(&bytes)?;
-    stream.flush()?;
     let stop = AtomicBool::new(false);
+    let end = std::time::Instant::now() + DEFAULT_INGRESS_IO_TIMEOUT;
+    let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    stream.write_client_until(&len.to_be_bytes(), end, &stop)?;
+    stream.write_client_until(&bytes, end, &stop)?;
     let mut read = |buf: &mut [u8]| {
         read_exact_with_timeout(&mut stream, buf, DEFAULT_INGRESS_IO_TIMEOUT, &stop)
     };

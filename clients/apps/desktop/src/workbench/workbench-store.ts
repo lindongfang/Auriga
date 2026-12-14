@@ -145,6 +145,7 @@ export interface WorkbenchNodeEntry {
 
 /** `createStore` 内部使用的可变投影条目类型（与 `ProjectedTimelineItem` 结构兼容）。 */
 interface MutableTimelineItem {
+  executionKey: string;
   itemKey: string;
   anchorSeq: number;
   lastItemEventSeq: number;
@@ -175,6 +176,7 @@ interface MutableSessionTimeline {
   hasWriteGap: boolean;
   mainItems: MutableTimelineItem[];
   mainNextCursorTurn: number | null;
+  mainNextContinuation: string | null;
   subagentIndex: SubagentIndexEntry[];
   subagentTimelines: Record<string, SubagentTimelineState>;
 }
@@ -419,6 +421,14 @@ export function canKeepActiveThreadPinned(
   return true;
 }
 
+function mutableItem(item: ProjectedTimelineItem): MutableTimelineItem {
+  return { ...item, executionKey: item.anchorSeq + ":" + item.itemKey };
+}
+
+export function historyPosition(cursorTurn: number | null, continuation?: string | null) {
+  return continuation != null ? { continuation, cursorTurn: null } : { cursorTurn };
+}
+
 function toMutableTimeline(src: SessionTimelineState): MutableSessionTimeline {
   return {
     nodeId: src.nodeId,
@@ -426,8 +436,9 @@ function toMutableTimeline(src: SessionTimelineState): MutableSessionTimeline {
     generation: src.generation,
     lastEventSeq: src.lastEventSeq,
     hasWriteGap: src.hasWriteGap,
-    mainItems: src.mainItems.map((it) => ({ ...it })),
+    mainItems: src.mainItems.map(mutableItem),
     mainNextCursorTurn: src.mainNextCursorTurn,
+    mainNextContinuation: src.mainNextContinuation ?? null,
     subagentIndex: [...src.subagentIndex],
     subagentTimelines: { ...src.subagentTimelines },
   };
@@ -1231,11 +1242,12 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     setState("timelinesByKey", key, "lastEventSeq", next.lastEventSeq);
     setState("timelinesByKey", key, "hasWriteGap", next.hasWriteGap);
     setState("timelinesByKey", key, "mainNextCursorTurn", next.mainNextCursorTurn);
+    setState("timelinesByKey", key, "mainNextContinuation", next.mainNextContinuation ?? null);
     setState(
       "timelinesByKey",
       key,
       "mainItems",
-      reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
+      reconcile(next.mainItems.map(mutableItem), { key: "executionKey" }),
     );
   };
 
@@ -1276,7 +1288,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
     const subId = frame.delta.subagentSessionId ?? null;
     if (subId === null) {
       const existingIdx = current.mainItems.findIndex(
-        (item) => item.itemKey === frame.delta.itemKey,
+        (item) => item.itemKey === frame.delta.itemKey && item.anchorSeq === frame.stamp.anchorSeq,
       );
       if (existingIdx !== -1) {
         const existingItem = current.mainItems[existingIdx];
@@ -1349,7 +1361,7 @@ export function createWorkbenchStore(options?: WorkbenchStoreOptions) {
         "timelinesByKey",
         key,
         "mainItems",
-        reconcile(next.mainItems.map((it) => ({ ...it })), { key: "itemKey" }),
+        reconcile(next.mainItems.map(mutableItem), { key: "executionKey" }),
       );
       if (shouldClearIdleWarning && next.lastEventSeq > prevLastEventSeq) {
         clearSessionIdleWarning(nodeId, frame.streamId);

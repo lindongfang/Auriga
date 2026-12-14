@@ -159,6 +159,7 @@ import {
   canReadSessions,
   canWriteSessions,
   createWorkbenchStore,
+  historyPosition,
   type PendingAttachmentChip,
 } from "./workbench-store.js";
 
@@ -1764,7 +1765,7 @@ export function DesktopWorkbenchApp() {
     const sid = store.state.selectedSessionId;
     const nid = store.state.nodeId;
     const timeline = activeTimeline();
-    if (!t || !sid || !nid || !timeline || timeline.mainNextCursorTurn === null || loadingOlder()) {
+    if (!t || !sid || !nid || !timeline || (timeline.mainNextCursorTurn === null && timeline.mainNextContinuation == null) || loadingOlder()) {
       return;
     }
     setLoadingOlder(true);
@@ -1774,7 +1775,7 @@ export function DesktopWorkbenchApp() {
         generation: timeline.generation,
         subagentSessionId: null,
         direction: "backward_from_latest",
-        cursorTurn: timeline.mainNextCursorTurn,
+        ...historyPosition(timeline.mainNextCursorTurn, timeline.mainNextContinuation),
         turnsPerPage: 10,
       });
       if (!mounted) return;
@@ -1812,13 +1813,13 @@ export function DesktopWorkbenchApp() {
     const nid = store.state.nodeId;
     const timeline = activeTimeline();
     const sub = timeline?.subagentTimelines[subagentSessionId];
-    if (!t || !sid || !nid || !timeline || !sub || sub.nextCursorTurn === null) return;
+    if (!t || !sid || !nid || !timeline || !sub || (sub.nextCursorTurn === null && sub.nextContinuation == null)) return;
     const page = await t.sendCommand(nextRequestId(), "session_history_page", {
       sessionId: sid,
       generation: timeline.generation,
       subagentSessionId,
       direction: "forward_from_first",
-      cursorTurn: sub.nextCursorTurn,
+      ...historyPosition(sub.nextCursorTurn, sub.nextContinuation),
       turnsPerPage: 10,
     });
     if (!mounted) return;

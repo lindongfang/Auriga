@@ -37,7 +37,7 @@ import {
   createDesktopBridgePort,
   detectBrowserDefaultPlatform,
 } from "../platform-port.js";
-import { createWorkbenchStore } from "../workbench-store.js";
+import { createWorkbenchStore, historyPosition } from "../workbench-store.js";
 import { ConversationCanvas } from "./ConversationCanvas.js";
 
 function makeStreamDeltaFrame(
@@ -549,7 +549,7 @@ export function ConversationPreview() {
 
   const handleLoadOlder = async () => {
     const tl = activeTimeline();
-    if (!tl || tl.mainNextCursorTurn === null || loadingOlder()) {
+    if (!tl || (tl.mainNextCursorTurn === null && tl.mainNextContinuation == null) || loadingOlder()) {
       return;
     }
     setLoadingOlder(true);
@@ -562,7 +562,7 @@ export function ConversationPreview() {
           generation: tl.generation,
           subagentSessionId: null,
           direction: "backward_from_latest",
-          cursorTurn: tl.mainNextCursorTurn,
+          ...historyPosition(tl.mainNextCursorTurn, tl.mainNextContinuation),
           turnsPerPage: 10,
         },
       );
@@ -592,7 +592,7 @@ export function ConversationPreview() {
   const handleLoadMoreSubagent = async (subagentSessionId: string) => {
     const tl = activeTimeline();
     const sub = tl?.subagentTimelines[subagentSessionId];
-    if (!tl || !sub || sub.nextCursorTurn === null) {
+    if (!tl || !sub || (sub.nextCursorTurn === null && sub.nextContinuation == null)) {
       return;
     }
     const page = await transport.sendCommand(nextReqId(), "session_history_page", {
@@ -600,7 +600,7 @@ export function ConversationPreview() {
       generation: tl.generation,
       subagentSessionId,
       direction: "backward_from_latest",
-      cursorTurn: sub.nextCursorTurn,
+      ...historyPosition(sub.nextCursorTurn, sub.nextContinuation),
       turnsPerPage: 10,
     });
     store.mergeHistoryPage(store.state.nodeId, page);

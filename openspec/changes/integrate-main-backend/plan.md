@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | Tech/Sec 与 Spec/QA | [Lens-Platform] 监督与 Git 归属 [Lens-Security] 权威与隔离 [Lens-Contract] 线格式与两库 [Lens-Harness] 零覆写 [Lens-Frontend] 旧入口兼容 [Lens-Governance] 来源与验收 | PV1 及两视角审查收敛 | passed | 0603e4e4 加本变更。PV1 通过，IMB-QA-01 已关闭，Tech/Sec 与 Spec/QA 均 R1 → R2 (clean-pass) |
-| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | 未实施 |
+| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | R1 三项 major 已修复待复核 |
 
 ## Main E2E
 
@@ -83,10 +83,13 @@ WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检�
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IMB-QA-01 | Spec/QA R1 | major | 0603e4e4 | #582 跨执行复用键用例依赖排除项 | 规划修订 | closed | WP2、IMB-018、设计改用既有投影接口，双视角 R1 复核销单，执行证据待实施 |
+| IMB-QA-01 | Spec/QA R1 | major | 0603e4e4 | #582 跨执行复用键用例依赖排除项 | 规划修订 | closed | WP2、IMB-018、设计改用既有投影接口，双视角 R1 复核销单，执行证据已验证 |
+| IMB-TECH-01 | Tech/Sec R1 | major | 2cb77a21 | 附件停读阻塞退出 | 本次修复 | open | redtech.log 超时，greenTech.log 中断与超时均通过 |
+| IMB-QA-02 | Spec/QA R1 | major | 2cb77a21 | 工作台同名执行误写 | 本次修复 | open | redqa.log 错写，greenQA.log 双锚点通过 |
+| IMB-QA-03 | Spec/QA R1 | major | 2cb77a21 | 同轮续读位置丢失 | 本次修复 | open | redqa.log 未保存，greenQA.log 主子独立续读通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SC1 至 SC4 | 独立 tester | 无 | not-run | 待实施 |
+| SC1 至 SC4 | 独立 tester | 2cb77a21 | partial | Windows 独立执行 247 项通过，完整 11、部分 16、未执行 1。开发全仓 npm run check 通过，见 testing/runs/integrate-main-backend/all4.log。修复后另做增量复验 |

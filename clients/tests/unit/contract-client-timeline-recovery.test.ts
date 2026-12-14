@@ -1,3 +1,4 @@
+import { createWorkbenchStore, historyPosition } from "../../apps/desktop/src/workbench/workbench-store.js";
 import { describe, expect, it } from "vitest";
 import {
   FrameSessionTransport,
@@ -1721,4 +1722,41 @@ it("TSREF-004 keeps separate anchors when executions reuse an item key", () => {
     [1, "historyx", 3],
     [2, "historyxx", 5],
   ]);
+});
+
+it("IMB-QA-02 工作台按执行锚点更新同名条目", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    items: [makeHistItem(1, 1, "shared", "history"), makeHistItem(2, 2, "shared", "history")],
+    nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+  };
+  store.mergeHistoryPage("node-a", page);
+  for (const [seq, anchor] of [[3, 1], [4, 2], [5, 2]] as const) {
+    store.mergeStreamDelta("node-a", makeDelta(seq, anchor, "shared", "x"));
+  }
+  store.mergeHistoryPage("node-a", page);
+  const items = store.state.timelinesByKey["node-a::sess-1"]!.mainItems;
+  expect(items.map(i => [i.anchorSeq, i.text, i.lastItemEventSeq])).toEqual([
+    [1, "historyx", 3], [2, "historyxx", 5],
+  ]);
+});
+
+it("IMB-QA-03 工作台独立保存主子同轮续读位置，刷新不覆盖", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    items: [], nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+  };
+  store.mergeHistoryPage("node-a", { ...page, nextContinuation: "main" });
+  store.mergeHistoryPage("node-a", { ...page, subagentSessionId: "child", nextContinuation: "sub" });
+  store.mergeHistoryPage("node-a", page, { updateCursorTurn: false });
+  const state = store.state.timelinesByKey["node-a::sess-1"]!;
+  expect(state.mainNextContinuation).toBe("main");
+  expect(historyPosition(0, state.mainNextContinuation)).toEqual({ continuation: "main", cursorTurn: null });
+  expect(historyPosition(0, null)).toEqual({ cursorTurn: 0 });
+  expect(state.subagentTimelines.child?.nextContinuation).toBe("sub");
+  store.mergeHistoryPage("node-a", { ...page, nextCursorTurn: 0 });
+  expect(state.mainNextContinuation).toBeNull();
+  expect(state.mainNextCursorTurn).toBe(0);
 });

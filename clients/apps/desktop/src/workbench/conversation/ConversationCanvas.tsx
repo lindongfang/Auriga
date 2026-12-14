@@ -369,7 +369,7 @@ export function ConversationCanvas(props: ConversationCanvasProps) {
     props.onRegisterScrollToBottom?.(handleScrollToBottom);
   });
 
-  const mainNextCursor = () => props.timeline?.mainNextCursorTurn ?? null;
+  const mainNextCursor = () => props.timeline?.mainNextContinuation ?? props.timeline?.mainNextCursorTurn ?? null;
   const allowUnarchive = () =>
     Boolean(props.nodeConnected && (props.canUnarchive ?? props.canInteract));
   const allowQuickStarter = () =>

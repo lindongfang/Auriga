@@ -6,7 +6,7 @@
 //! - 彻底忽略客户端元数据中的任何自报 `ownerClientId`，租约归属恒由权威 `grant.client_id()` 确定；
 //! - 对长度头（`<= 4096 B`）、附件大小（`<= 16 MiB`）与读写超（`5 s`）实施内存分配前硬守卫。
 
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -254,11 +254,12 @@ fn handle_blob_ingress_connection(
                 _ => 0,
             };
             let response = BlobRangeHeader { outcome, byte_len };
-            if auriga_protocol::write_frame(&mut stream, &response).is_ok()
-                && let BlobReadOutcome::Found { body, .. } = response.outcome
-            {
-                let _ = stream.write_all(&body).and_then(|()| stream.flush());
-            }
+            let _ = write_range_response(
+                &mut stream,
+                &response,
+                stop_flag,
+                DEFAULT_INGRESS_IO_TIMEOUT,
+            );
             return;
         }
         None => return,
@@ -301,6 +302,21 @@ fn handle_blob_ingress_connection(
         },
     };
     reply(&mut stream, stop_flag, &resp);
+}
+
+fn write_range_response(
+    stream: &mut LocalOwnerStream,
+    response: &auriga_protocol::sideband::BlobRangeHeader,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> io::Result<()> {
+    let end = std::time::Instant::now() + timeout;
+    let header = auriga_protocol::encode_frame_bytes(response).map_err(io::Error::other)?;
+    stream.write_until(&header, end, stop)?;
+    if let auriga_protocol::sideband::BlobReadOutcome::Found { body, .. } = &response.outcome {
+        stream.write_until(body, end, stop)?;
+    }
+    Ok(())
 }
 
 fn write_ingress_response(
@@ -392,4 +408,59 @@ async fn committed_upload_survives_failed_reply_until_expiry() {
     drop(client);
     host.shutdown().await;
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn blob_range_stalled_reader_obeys_deadline_and_shutdown() -> Result<(), Box<dyn std::error::Error>>
+{
+    use auriga_protocol::sideband::{BlobRangeHeader, BlobReadOutcome, MAX_BLOB_RESPONSE_BYTES};
+    for cancel in [false, true] {
+        let endpoint =
+            LocalOwnerEndpoint::from_tag(&format!("br-{}-{cancel}", std::process::id()))?;
+        let mut listener =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new())?;
+        let client = std::thread::spawn(move || LocalOwnerStream::connect(&endpoint));
+        let (mut server, _) = listener.accept()?;
+        let reader = client.join().map_err(|_| "client panicked")??;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let response = BlobRangeHeader {
+                outcome: BlobReadOutcome::Found {
+                    status: 200,
+                    content_type: "application/octet-stream".into(),
+                    content_range: None,
+                    body: vec![1; MAX_BLOB_RESPONSE_BYTES],
+                },
+                byte_len: MAX_BLOB_RESPONSE_BYTES,
+            };
+            let timeout = if cancel {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(200)
+            };
+            let result = write_range_response(&mut server, &response, &flag, timeout);
+            let _ = tx.send(result.err().map(|e| e.kind()));
+        });
+        if cancel {
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(80)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            stop.store(true, Ordering::Release);
+        }
+        let result = rx.recv_timeout(Duration::from_secs(3));
+        drop(reader);
+        writer.join().map_err(|_| "writer panicked")?;
+        assert_eq!(
+            result?,
+            Some(if cancel {
+                io::ErrorKind::Interrupted
+            } else {
+                io::ErrorKind::TimedOut
+            })
+        );
+    }
+    Ok(())
 }
