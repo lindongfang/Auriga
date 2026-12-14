@@ -101,7 +101,10 @@ test.describe("Issue #360: 零 innerHTML 的 GFM Markdown 表格解析与双内�
 
     // 3. 标准视口与 390x600 窄视口双内核零溢出验证
     await page.setViewportSize({ width: 390, height: 600 });
-    await page.waitForTimeout(80);
+    await expect(page.getByTestId("workbench-shell")).toHaveAttribute(
+      "data-viewport-mode",
+      "narrow",
+    );
 
     const overflowMetrics = await page.evaluate(() => {
       const doc = document.documentElement;
