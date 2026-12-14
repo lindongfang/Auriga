@@ -53,7 +53,8 @@ pub trait WireEnvelopeCodec {
 }
 
 /// 泛化 RPC 请求关联键（整数零堆分配，同时兼容字符串 ID 协议方言）。
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// `Display` 与 `Debug` 仅说明类型。关联和回写使用枚举中的原值。
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum RpcCorrelationId {
     /// 无符号 64 位整数关联键（零堆分配）。
     U64(u64),
@@ -81,13 +82,19 @@ impl From<String> for RpcCorrelationId {
     }
 }
 
+impl fmt::Debug for RpcCorrelationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::U64(_) => "U64",
+            Self::I64(_) => "I64",
+            Self::Str(_) => "Str",
+        })
+    }
+}
+
 impl fmt::Display for RpcCorrelationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::U64(v) => write!(f, "{v}"),
-            Self::I64(v) => write!(f, "{v}"),
-            Self::Str(v) => f.write_str(v),
-        }
+        fmt::Debug::fmt(self, f)
     }
 }
 

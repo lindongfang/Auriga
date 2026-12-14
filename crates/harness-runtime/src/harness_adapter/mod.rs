@@ -2,12 +2,15 @@ pub mod descriptor;
 pub mod drivers;
 mod factory;
 pub mod kernel;
+#[cfg(test)]
+mod redact;
 pub mod registry;
 pub mod spi;
 pub mod topology;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,8 +22,9 @@ use drivers::builtin_catalog_descriptors;
 pub use kernel::attachments::BlobPromptBudget;
 pub use registry::{DriverPluginRegistry, RegistrationError};
 use spi::{DriverTrack, HarnessDriverPlugin};
+
 /// 单个已知 Harness 的可执行路径、固定入口前缀、驱动参数及可选覆写环境变量配置。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct HarnessCommandSpec {
     /// Harness 可执行文件路径（直接以 `Command::new` / `CreateProcessW` 拉起，禁止 Shell 字符串拼接）。
     pub program: PathBuf,
@@ -32,6 +36,17 @@ pub struct HarnessCommandSpec {
     pub display_program: Option<PathBuf>,
     /// 测试或诊断覆写环境变量（严禁打印至日志）。
     pub env_overrides: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for HarnessCommandSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessCommandSpec")
+            .field("prefix_count", &self.fixed_prefix_args.len())
+            .field("arg_count", &self.args.len())
+            .field("env_count", &self.env_overrides.len())
+            .field("has_display_program", &self.display_program.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HarnessCommandSpec {
@@ -52,9 +67,17 @@ impl HarnessCommandSpec {
 }
 
 /// 宿主可配置 Harness 统一命令注册表（按 `harness_id` 单表索引，清退双轨命令表）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct HarnessRegistryConfig {
     entries: BTreeMap<String, HarnessCommandSpec>,
+}
+
+impl fmt::Debug for HarnessRegistryConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HarnessRegistryConfig")
+            .field("entry_count", &self.entries.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HarnessRegistryConfig {

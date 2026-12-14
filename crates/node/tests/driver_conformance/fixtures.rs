@@ -35,7 +35,16 @@ impl Fixture for Acp {
         },
     ];
     const ARGS: &'static [&'static str] = &[];
-    const AUXILIARY: &'static [&'static str] = &["initialize"];
+    fn handshake() -> Vec<Request> {
+        vec![(
+            "initialize",
+            json!({
+                "protocolVersion":2,
+                "info":{"name":"auriga-harness-driver","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"elicitation":{"form":{},"url":{}}}
+            }),
+        )]
+    }
     const RESTORED_MODE: &'static str = "plan";
     const APPROVAL: Option<Approval> = Some(Approval {
         prompt: "[PERM_ASK]",
@@ -73,10 +82,21 @@ impl Fixture for Acp {
         if matches!(scenario, Scenario::FalseClaim(_)) {
             env.insert("AURIGA_MOCK_FAIL_RESUME_AND_LOAD".into(), "1".into());
         }
-        (
-            mock_harness_registry(env),
-            LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
-        )
+        let mut commands = mock_harness_registry(env);
+        let mut login = BTreeMap::new();
+        if matches!(scenario, Scenario::Input { custom: true, .. }) {
+            let mut spec = commands.get(Self::ID).expect("ACP command").clone();
+            spec.fixed_prefix_args = vec!["hdzprefix".into()];
+            spec.args = vec!["".into(), " hdzargument 中文 ".into()];
+            spec.display_program = Some(tmp.sub("hdzdisplay"));
+            spec.env_overrides
+                .insert("AURIGA_TEST_OVERRIDE".into(), "hdzoverride".into());
+            commands.register(Self::ID, spec);
+            login.insert("AURIGA_TEST_OVERRIDE".into(), "hdzoriginal".into());
+            login.insert("AURIGA_TEST_PASSTHROUGH".into(), "hdz透传".into());
+            login.insert("AURIGA_LOCAL_IPC_ENDPOINT".into(), "hdzinternal".into());
+        }
+        (commands, LoginEnvSnapshot::from_filtered_map(login))
     }
 
     fn prepare(workspace: &Path, profile: &Profile) {
@@ -108,10 +128,18 @@ impl Fixture for Acp {
                 if entry["event"] != "spawn" {
                     return None;
                 }
-                assert_eq!(entry["argCount"], 0, "ACP extra arguments");
+                let args: Vec<String> =
+                    serde_json::from_value(entry["args"].clone()).expect("argv");
+                assert!(entry["argCount"] == args.len(), "argument count changed");
+                if !args.is_empty() {
+                    assert!(
+                        entry["environmentMatches"] == true,
+                        "child environment changed"
+                    );
+                }
                 Some((
                     serde_json::from_value(entry["pid"].clone()).expect("PID"),
-                    vec![],
+                    args,
                 ))
             })
             .collect()
@@ -153,12 +181,26 @@ impl Fixture for Codex {
         restore: &["thread/resume"],
     }];
     const ARGS: &'static [&'static str] = &["app-server", "--stdio"];
-    const AUXILIARY: &'static [&'static str] = &[
-        "initialize",
-        "initialized",
-        "model/list",
-        "thread/unsubscribe",
-    ];
+    fn handshake() -> Vec<Request> {
+        vec![
+            (
+                "initialize",
+                json!({
+                    "clientInfo":{"name":"auriga","title":"Auriga","version":env!("CARGO_PKG_VERSION")},
+                    "capabilities":{"experimentalApi":false}
+                }),
+            ),
+            ("initialized", Value::Null),
+        ]
+    }
+
+    fn after_open() -> Option<Request> {
+        Some(("model/list", json!({})))
+    }
+
+    fn release(native: &str) -> Option<Request> {
+        Some(("thread/unsubscribe", json!({"threadId":thread(native)})))
+    }
     const RESTORED_MODE: &'static str = "read-only";
     const APPROVAL: Option<Approval> = Some(Approval {
         prompt: "approval",
@@ -196,7 +238,7 @@ impl Fixture for Codex {
             ("AURIGA_HOST_TEST_MOCK_CODEX".into(), "1".into()),
             ("AURIGA_MOCK_CODEX_MODE".into(), mode.into()),
             (
-                "AURIGA_MOCK_CODEX_LOG".into(),
+                "AURIGA_MOCK_CODEX_STDIN_LOG".into(),
                 tmp.sub("wire").to_string_lossy().into_owned(),
             ),
             (

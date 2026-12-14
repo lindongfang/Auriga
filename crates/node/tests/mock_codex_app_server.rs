@@ -316,6 +316,7 @@ fn run_mock_codex_app_server(args: &[String]) {
     let unsubscribe_mode =
         env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
     let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
+    let wire_path = env::var_os("AURIGA_MOCK_CODEX_STDIN_LOG").map(PathBuf::from);
     // 仅测试副本旁的标记注入启动故障。旧进程不受影响。
     if let Ok(exe) = env::current_exe() {
         let marker = exe.with_extension("reject-start");
@@ -353,6 +354,12 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut fault_hanging_threads: HashMap<String, String> = HashMap::new();
 
     while let Some(Ok(raw_line)) = lines.next() {
+        if wire_path.is_some() {
+            append_log(
+                wire_path.as_ref(),
+                &format!("{}\t{raw_line}", std::process::id()),
+            );
+        }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;

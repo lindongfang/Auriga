@@ -1273,6 +1273,28 @@ fn map_rpc_error(code: i64, method: &'static str, raw_message: &str) -> DriverEr
 mod tests {
     use super::*;
 
+    #[test]
+    fn redact_mapped_rpc_errors() {
+        use crate::DriverErrorHint;
+        for (code, hint) in [
+            (-32601, DriverErrorHint::None),
+            (401, DriverErrorHint::AuthInvalid),
+            (402, DriverErrorHint::QuotaExceeded),
+            (403, DriverErrorHint::PolicyRestricted),
+            (429, DriverErrorHint::RateLimited),
+            (-1, DriverErrorHint::None),
+        ] {
+            let suffix = if code == -32601 { "quota" } else { "ordinary" };
+            let raw = format!("hdzmessage\n\t{} {suffix}", "x".repeat(5000));
+            let error = map_rpc_error(code, "session/prompt", &raw);
+            assert_eq!(
+                matches!(error, DriverError::CapabilityUnsupported { .. }),
+                code == -32601
+            );
+            crate::redact::check_error(&error, hint);
+        }
+    }
+
     #[tokio::test]
     async fn pending_permission_registry_syncs_watch_and_recovers_on_panic_drop() {
         let registry = Arc::new(PendingPermissionRegistry::default());

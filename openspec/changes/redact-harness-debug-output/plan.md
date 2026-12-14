@@ -16,6 +16,7 @@
 | `cargo test --locked -p auriga-control-store -p auriga-transcript-store -p auriga-workspace -p auriga-extension --all-features --lib --tests -- --test-threads=2` | 99 通过，工作树真实期限 1 项默认忽略。当前无须改动这四个包 |
 | [HDBG-009](tests.md#hdbg-009-宿主配置缓存与诊断回归) 五组宿主回归 | Codex 互操作 4、驱动切换 7、提问 2、驱动治理 2、标准 ACP 互操作 1，共 16 通过。独占 `target` 中另已编译一致性夹具与两种受管程序 |
 | 驱动三个包 `cargo check --locked --offline --all-targets` 分别指定 `--target x86_64-unknown-linux-gnu` 与 `--target aarch64-apple-darwin` | 两目标静态编译检查通过，原生执行 not-run。既有用例没有直接覆盖全部敏感字段、未过滤的辅助帧及握手计数，WP1 在未改生产代码上补齐 |
+| 并行复核 | `node testing/ci/client-consumers.mjs` 六组合通过。`cargo test --locked --offline -p auriga-platform --all-features --lib process::spawner::tests::plat_104_all_handoffs_failed_then_scoped_retry -- --ignored --exact --test-threads=1` 独占回收测试 1 通过。在 WP3 后以单独目标目录 `cargo build --locked --offline -j 3 --release -p auriga-node --bin auri` 成功，SHA-256 `46C881DF6897273C8DA62021D8DDEDC15F30689E3E609B6616BA328A9D433654`。生产依赖仅含 10 个内部包，无 Client 或桌面图形依赖。只作为第 8 批前置对照，尚未验收安装和附着 |
 
 ## Parallel Assessment
 
@@ -84,8 +85,26 @@ R2 另发现上游 `harness-api/src/model.rs` 与 `protocol/src/commands.rs` 的
 
 ## Verification Results
 
-尚未生成受测提交。阶段 0 结果仅用于对照，独立验收尚未启动。
+开发对照以 `bd324c762e250600efc0a985a7d2630fc758fb39` 的生产代码为准。Windows 执行 `cargo test --locked --offline -p auriga-harness-protocol -p auriga-harness-runtime --lib --no-fail-fast -- redact` 返回 101。协议 11 过、15 失败（14 处敏感字段和 1 处授权主机），运行库 2 过、启动命令与注册表 2 失败。提示、回合及内联审查独立字节对照通过。标准输出与错误未命中合成标记，证据 `testing/runs/redact-harness-debug-output/red.txt`。开发对照不替代独立验收。
+
+同版本执行 PV2 的 `driver_conformance` 与 PV1 的 ACP-006，分别 10 项和 1 项通过。按进程和原始输入核对，ACP 恢复三组共 16 帧，虚报 6，审批 6，取消 7。Codex 恢复 10 帧，审批 9，取消 11。每个 ACP 进程握手 1 次，Codex 各连接握手及确认各 1 次，创建和恢复后各 1 次模型列表，释放时按线程取消订阅。未格式化、先格式化两组默认 ACP 与声明式 ACP 各 3 帧，Codex 各 6 帧。声明式样本验证前缀及两参数、环境覆写和透传、内部通信线索剥离。记录见 `testing/runs/redact-harness-debug-output/red-wire.txt`、`red-acp006.txt`。
+
+### 修复后开发验证
+
+Windows，日志位于 `testing/runs/redact-harness-debug-output/`。生产差异限两包的格式化实现及说明。`RpcCorrelationId` 的 `Display` 与 `Debug` 同样只显示变体，原生关联与回复仍用原值。未改公开字段、序列化、启动逻辑、环境、锁文件或业务路由。回退单元包括本批两包差异、受管程序与断言、工作区外编译脚本和指南，保留失败证据，禁止重新交付原泄漏路径。
+
+| 范围 | 主执行者结果及复现日志 |
+| --- | --- |
+| PV1 | `pv1-final.txt` 两包 `redact` 分别 26、4 通过，`pv1-acp006.txt`、`pv1-acp031.txt` 各 1 通过。原始扩展与大整数保留。最后收紧旧测试的失败提示后，`driver-libs-final.txt` 两包完整单测 63、116 通过，含授权链接、取消订阅及计划通知。格式和两包全目标 Clippy 通过 |
+| PV2 | `pv2-wire.txt` 10 通过，`pv2-mux.txt` CMUX-004 实际执行 1 通过。逐帧、逐进程与修复前同一组断言一致，未增加额外请求。以上正反向测试日志未检出合成敏感标记 |
+| PV3 | `pv3-host.txt` 五个宿主目标分别 4、7、2、2、1 通过，核对并发探测、配置、恢复、授权、静默和隔离 |
+| PV4 | `pv4-*` 隐私 2、监督 6（另 1 个子进程入口忽略）、静态规则 14+7+18、公共协议 45 通过。两个示例退出 0，`node testing/ci/harness-consumers.mjs` 三个独立消费者双配置共 6 组通过 |
+| PV5 | `pv5-spec.txt` 单变更 10 例及全局结构校验通过。`pv5-build.txt`、`pv5-rust.txt` 实际构建、格式、工作区 Clippy、测试与文档测试通过。Rust 标准测试输出累计 1751 次通过、40 次忽略（含重复运行），另有自定义入口 14+6+7 通过。全量检查后只调整旧测试失败提示，已按 PV1 复验。`pv5-web.txt` 前端单测 26 文件 206 通过，Chromium、WebKit 各 57 通过 |
+| 平台 | `driver-cross.txt` 三个驱动包对 Linux x86_64 和 macOS arm64 目标静态检查通过。无对应原生执行环境，两个平台的 HDBG-001 至 HDBG-010 原生验收均为 not-run。真实厂商专项 not-run |
+| 供应链 | `cargo deny --all-features --locked --offline check` 的公告、禁用项、许可证及来源检查通过，数据为 `9af89d8dc6de67777f9d58b78106c8add835ea2b`。`pv5-deny.txt` 与 `pv5-deny-retry.txt` 记录官方仓库连接超时及重置，公开接口所见 `65a1036c9f9dd0462391d097dc7c0933d33e7e65` 更新，旧缓存不作为在线检查通过依据 |
+
+### 独立验收
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| HDBG-001 至 HDBG-010 | tester | 待交接 | not-run | 待开发、自测和提交 |
+| HDBG-001 至 HDBG-010 | tester | 待交接 | not-run | 待干净受测提交上的独立验收 |

@@ -324,6 +324,12 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
                 );
             }
             "session/prompt" => {
+                if env::var_os("AURIGA_TEST_ACP_CHECK_BLOCKS").is_some()
+                    && !trimmed.contains("TRIGGER_CRASH_WITH_SECRET")
+                {
+                    let expected = r#""prompt":[{"type":"text","text":" hdz输入\n "},{"type":"hdzblock", "seq":900719925474099312345}],"hdzextension":{ "hdzkey" : true }"#;
+                    assert!(trimmed.contains(expected), "structured input bytes changed");
+                }
                 mock_handle_prompt(mode, &msg, &active_session, id.as_ref(), reader, stdout);
             }
             "session/list" => {
@@ -1618,10 +1624,13 @@ fn test_acp_005_unsupported_and_timeouts() {
 fn test_acp_006_raw_extensions_bignum_and_redaction() {
     let rt = build_rt();
     let registry = ManagedProcessRegistry::new();
+    let mut spec = mock_spec("v2_full", None);
+    spec.env_overrides
+        .insert("AURIGA_TEST_ACP_CHECK_BLOCKS".into(), "1".into());
     let (conn, mut update_rx) = rt
         .block_on(connect_acp(
             Arc::clone(&registry),
-            AcpLaunchConfig::new(mock_spec("v2_full", None)),
+            AcpLaunchConfig::new(spec),
         ))
         .unwrap_or_else(|e| panic!("连接失败：{e}"));
 
@@ -1665,8 +1674,11 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
     let _ = rt
         .block_on(conn.session_prompt(&SessionPromptParams {
             session_id: created.session_id,
-            prompt: vec![raw(r#"{"type":"text","text":"ok"}"#)],
-            extra: BTreeMap::new(),
+            prompt: vec![
+                raw(r#"{"type":"text","text":" hdz输入\n "}"#),
+                raw(r#"{"type":"hdzblock", "seq":900719925474099312345}"#),
+            ],
+            extra: [("hdzextension".into(), raw(r#"{ "hdzkey" : true }"#))].into(),
         }))
         .unwrap_or_else(|e| panic!("{e}"));
     let upd1 = rt

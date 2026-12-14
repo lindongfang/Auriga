@@ -10,6 +10,9 @@ pub mod engines;
 pub mod error;
 pub mod transport;
 
+#[cfg(test)]
+mod redact;
+
 pub use elicitation::{
     DriverElicitationAnswer, DriverElicitationDecision, DriverElicitationOption,
     DriverElicitationQuestion, InvalidElicitationParams, UnknownReverseRequestNotice,

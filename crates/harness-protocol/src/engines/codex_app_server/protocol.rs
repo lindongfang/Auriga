@@ -186,6 +186,14 @@ macro_rules! impl_codex_extensible_struct {
             pub extra: BTreeMap<String, Box<RawValue>>,
         }
 
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("extra_count", &self.extra.len())
+                    .finish_non_exhaustive()
+            }
+        }
+
         impl Clone for $name {
             fn clone(&self) -> Self {
                 Self {
@@ -277,7 +285,7 @@ macro_rules! impl_codex_extensible_struct {
 }
 
 /// JSON-RPC 请求标识（兼容整数与字符串）。
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CodexRequestId {
     /// 非负整数标识。
@@ -286,6 +294,16 @@ pub enum CodexRequestId {
     NegativeNumber(i64),
     /// 字符串标识。
     String(String),
+}
+
+impl fmt::Debug for CodexRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Number(_) => "Number",
+            Self::NegativeNumber(_) => "NegativeNumber",
+            Self::String(_) => "String",
+        })
+    }
 }
 
 impl From<&CodexRequestId> for RpcCorrelationId {
@@ -299,7 +317,7 @@ impl From<&CodexRequestId> for RpcCorrelationId {
 }
 
 /// 客户端标识元数据（`initialize.params.clientInfo`）。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexClientInfo {
     /// 客户端名称。
@@ -311,8 +329,14 @@ pub struct CodexClientInfo {
     pub version: String,
 }
 
+impl fmt::Debug for CodexClientInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexClientInfo").finish_non_exhaustive()
+    }
+}
+
 /// 客户端初始化能力声明（`initialize.params.capabilities`）。
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexInitializeCapabilities {
     /// 是否开启实验 API。
@@ -322,9 +346,23 @@ pub struct CodexInitializeCapabilities {
     pub opt_out_notification_methods: Option<Vec<String>>,
 }
 
+impl fmt::Debug for CodexInitializeCapabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexInitializeCapabilities")
+            .field("experimental_api", &self.experimental_api)
+            .field(
+                "opt_out_count",
+                &self
+                    .opt_out_notification_methods
+                    .as_ref()
+                    .map_or(0, Vec::len),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl_codex_extensible_struct! {
     /// `initialize` 请求参数。
-    #[derive(Debug)]
     pub struct CodexInitializeParams {
         required {
             client_info: CodexClientInfo = "clientInfo";
@@ -337,7 +375,7 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `initialize` 成功响应（全部字段设为可选并保留 `extra`，兼容简化 Mock 与未来版本）。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct CodexInitializeResult {
         required {}
         optional {
@@ -363,7 +401,7 @@ pub enum CodexSandboxPolicy {
 
 impl_codex_extensible_struct! {
     /// `thread/start` 请求参数。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct ThreadStartParams {
         required {}
         optional {
@@ -377,7 +415,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/start` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadStartResult {
         required {
             thread: CodexThread = "thread";
@@ -395,7 +432,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/resume` 请求参数。
-    #[derive(Debug)]
     pub struct ThreadResumeParams {
         required {
             thread_id: String = "threadId";
@@ -408,7 +444,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/resume` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadResumeResult {
         required {
             thread: CodexThread = "thread";
@@ -426,7 +461,7 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/list` 请求参数。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct ThreadListParams {
         required {}
         optional {
@@ -439,7 +474,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/list` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadListResult {
         required {
             data: Vec<CodexThread> = "data";
@@ -453,7 +487,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/read` 请求参数。
-    #[derive(Debug)]
     pub struct ThreadReadParams {
         required {
             thread_id: String = "threadId";
@@ -466,7 +499,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/read` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadReadResult {
         required {
             thread: CodexThread = "thread";
@@ -477,7 +509,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/archive` 请求参数。
-    #[derive(Debug)]
     pub struct ThreadArchiveParams {
         required {
             thread_id: String = "threadId";
@@ -488,7 +519,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/delete` 请求参数。
-    #[derive(Debug)]
     pub struct ThreadDeleteParams {
         required {
             thread_id: String = "threadId";
@@ -515,7 +545,6 @@ pub enum ThreadUnsubscribeStatus {
 
 impl_codex_extensible_struct! {
     /// `thread/unsubscribe` 原生线程卸载请求参数。
-    #[derive(Debug)]
     pub struct ThreadUnsubscribeParams {
         required {
             /// 目标原生线程 ID。
@@ -527,7 +556,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/unsubscribe` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadUnsubscribeResult {
         required {
             /// 卸载执行结果状态。
@@ -539,7 +567,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `turn/start` 请求参数。
-    #[derive(Debug)]
     pub struct TurnStartParams {
         required {
             thread_id: String = "threadId";
@@ -557,7 +584,7 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `model/list` 请求参数。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct ModelListParams {
         required {}
         optional {
@@ -577,7 +604,7 @@ impl CodexJsonFieldEq for u32 {
 
 impl_codex_extensible_struct! {
     /// `model/list` 中单个模型的推理强度选项。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct CodexReasoningEffortOption {
         required {}
         optional {
@@ -589,7 +616,7 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `model/list` 返回的单个模型描述条目（双向兼容 `model` / `id` 且容错未知字段）。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct CodexModelEntry {
         required {}
         optional {
@@ -619,7 +646,7 @@ impl CodexModelEntry {
 
 impl_codex_extensible_struct! {
     /// `model/list` 分页响应结果。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct ModelListResult {
         required {
             data: Vec<CodexModelEntry> = "data";
@@ -632,7 +659,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `turn/start` 成功响应。
-    #[derive(Debug)]
     pub struct TurnStartResult {
         required {
             turn: CodexTurn = "turn";
@@ -643,7 +669,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `turn/interrupt` 请求参数。
-    #[derive(Debug)]
     pub struct TurnInterruptParams {
         required {
             thread_id: String = "threadId";
@@ -655,7 +680,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `turn/steer` 活跃回合实时插话纠偏请求参数。
-    #[derive(Debug)]
     pub struct TurnSteerParams {
         required {
             thread_id: String = "threadId";
@@ -670,7 +694,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `turn/steer` 成功响应。
-    #[derive(Debug)]
     pub struct TurnSteerResult {
         required {
             turn_id: String = "turnId";
@@ -681,7 +704,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/fork` 原生线程分支派生请求参数。
-    #[derive(Debug)]
     pub struct ThreadForkParams {
         required {
             thread_id: String = "threadId";
@@ -694,7 +716,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/fork` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadForkResult {
         required {
             thread: CodexThread = "thread";
@@ -705,7 +726,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/revert` 历史回退请求参数（严格不修改本地工作区文件）。
-    #[derive(Debug)]
     pub struct ThreadRevertParams {
         required {
             thread_id: String = "threadId";
@@ -717,7 +737,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `thread/revert` 成功响应。
-    #[derive(Debug)]
     pub struct ThreadRevertResult {
         required {
             thread: CodexThread = "thread";
@@ -729,7 +748,7 @@ impl_codex_extensible_struct! {
     }
 }
 
-/// `review/start` 代码审查目标定义（自定义 `Debug` 隐匿 `Custom.instructions`）。
+/// `review/start` 代码审查目标。调试输出仅区分目标类型。
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CodexReviewTarget {
@@ -759,15 +778,8 @@ impl fmt::Debug for CodexReviewTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UncommittedChanges => write!(f, "UncommittedChanges"),
-            Self::BaseBranch { branch } => f
-                .debug_struct("BaseBranch")
-                .field("branch", branch)
-                .finish(),
-            Self::Commit { sha, title } => f
-                .debug_struct("Commit")
-                .field("sha", sha)
-                .field("title", title)
-                .finish(),
+            Self::BaseBranch { .. } => f.write_str("BaseBranch"),
+            Self::Commit { .. } => f.write_str("Commit"),
             Self::Custom { .. } => f
                 .debug_struct("Custom")
                 .field("instructions", &"[REDACTED]")
@@ -784,7 +796,6 @@ impl CodexJsonFieldEq for CodexReviewTarget {
 
 impl_codex_extensible_struct! {
     /// `review/start` 启动原生内联审查回合请求参数。
-    #[derive(Debug)]
     pub struct ReviewStartParams {
         required {
             thread_id: String = "threadId";
@@ -798,7 +809,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// `review/start` 成功响应。
-    #[derive(Debug)]
     pub struct ReviewStartResult {
         required {
             review_thread_id: String = "reviewThreadId";
@@ -915,7 +925,6 @@ pub struct CodexThreadTokenUsage {
 
 impl_codex_extensible_struct! {
     /// Codex `Thread` 结构（`updatedAt` 为 Unix 秒整数）。
-    #[derive(Debug)]
     pub struct CodexThread {
         required {
             id: String = "id";
@@ -952,7 +961,7 @@ pub enum CodexTurnStatus {
 
 impl_codex_extensible_struct! {
     /// Codex 回合失败错误对象。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct CodexTurnError {
         required {}
         optional {
@@ -965,7 +974,6 @@ impl_codex_extensible_struct! {
 
 impl_codex_extensible_struct! {
     /// Codex `Turn` 结构。
-    #[derive(Debug)]
     pub struct CodexTurn {
         required {
             id: String = "id";
@@ -981,7 +989,7 @@ impl_codex_extensible_struct! {
 }
 
 /// `fileChange` 条目中的单文件变更描述。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexFileUpdateChange {
     /// 变更文件路径（仅在内部投影使用，严禁写入脱敏日志或公开错误）。
@@ -990,6 +998,14 @@ pub struct CodexFileUpdateChange {
     /// 补丁或变更摘要（可选）。
     #[serde(default)]
     pub diff: Option<String>,
+}
+
+impl fmt::Debug for CodexFileUpdateChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexFileUpdateChange")
+            .field("has_diff", &self.diff.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// `collabAgentToolCall` 动作枚举（带未知变体兜底）。
@@ -1061,7 +1077,7 @@ pub enum CollabAgentStatus {
 }
 
 /// 目标子智能体状态记录。
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollabAgentState {
     /// 当前状态。
@@ -1072,8 +1088,17 @@ pub struct CollabAgentState {
     pub message: Option<String>,
 }
 
+impl fmt::Debug for CollabAgentState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CollabAgentState")
+            .field("status", &self.status)
+            .field("has_message", &self.message.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// 防御性 `ThreadItem` 联合枚举（通过先提取 `"type"` 标签再容错解析，确保未知条目类型永不断连）。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum CodexThreadItem {
     /// 用户消息条目。
     UserMessage {
@@ -1178,6 +1203,24 @@ pub enum CodexThreadItem {
         /// 原始类型标签。
         item_type: String,
     },
+}
+
+impl fmt::Debug for CodexThreadItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UserMessage { .. } => "UserMessage",
+            Self::AgentMessage { .. } => "AgentMessage",
+            Self::Plan { .. } => "Plan",
+            Self::Reasoning { .. } => "Reasoning",
+            Self::CommandExecution { .. } => "CommandExecution",
+            Self::FileChange { .. } => "FileChange",
+            Self::McpToolCall { .. } => "McpToolCall",
+            Self::DynamicToolCall { .. } => "DynamicToolCall",
+            Self::WebSearch { .. } => "WebSearch",
+            Self::CollabAgentToolCall { .. } => "CollabAgentToolCall",
+            Self::Unknown { .. } => "Unknown",
+        })
+    }
 }
 
 impl CodexThreadItem {
@@ -1827,20 +1870,14 @@ impl fmt::Debug for CodexApprovalMeta {
             .as_ref()
             .map(|items| format!("[REDACTED; count={}]", items.len()));
         f.debug_struct("CodexApprovalMeta")
-            .field("raw_id", &self.raw_id)
-            .field("correlation_id", &self.correlation_id)
             .field("kind", &self.kind)
-            .field("thread_id", &self.thread_id)
-            .field("turn_id", &self.turn_id)
-            .field("item_id", &self.item_id)
             .field("reason", &self.reason.as_ref().map(|_| "[REDACTED]"))
             .field("available_decisions", &redacted_decisions)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 /// 下行服务端发起的反向权限审批请求上下文（含提交回执接收端）。
-#[derive(Debug)]
 pub struct CodexApprovalRequest {
     /// 请求元数据。
     pub meta: CodexApprovalMeta,
@@ -1848,6 +1885,14 @@ pub struct CodexApprovalRequest {
     pub cancellation: CancellationToken,
     /// 当下行响应真实写入传输队列时收到 `true`，被对端或连接取消时收到 `false`。
     pub response_committed: oneshot::Receiver<bool>,
+}
+
+impl fmt::Debug for CodexApprovalRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexApprovalRequest")
+            .field("meta", &self.meta)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -2100,214 +2145,60 @@ pub enum CodexServerNotification {
     },
 }
 
-fn fmt_redacted_delta(
-    f: &mut fmt::Formatter<'_>,
-    name: &str,
-    thread_id: &str,
-    turn_id: &str,
-    item_id: &str,
-    delta: &str,
-) -> fmt::Result {
-    f.debug_struct(name)
-        .field("thread_id", &thread_id)
-        .field("turn_id", &turn_id)
-        .field("item_id", &item_id)
-        .field("delta_bytes", &delta.len())
-        .finish()
-}
-
-impl CodexServerNotification {
-    fn fmt_non_delta(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TurnStarted { thread_id, turn } => f
-                .debug_struct("TurnStarted")
-                .field("thread_id", thread_id)
-                .field("turn", turn)
-                .finish(),
-            Self::TurnCompleted { thread_id, turn } => f
-                .debug_struct("TurnCompleted")
-                .field("thread_id", thread_id)
-                .field("turn", turn)
-                .finish(),
-            Self::ItemStarted {
-                thread_id,
-                turn_id,
-                item,
-            } => f
-                .debug_struct("ItemStarted")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("item", item)
-                .finish(),
-            Self::ItemCompleted {
-                thread_id,
-                turn_id,
-                item,
-            } => f
-                .debug_struct("ItemCompleted")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("item", item)
-                .finish(),
-            _ => self.fmt_status_and_meta(f),
-        }
-    }
-
-    fn fmt_status_and_meta(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::FileChangePatchUpdated {
-                thread_id,
-                turn_id,
-                item_id,
-                changes,
-            } => f
-                .debug_struct("FileChangePatchUpdated")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("item_id", item_id)
-                .field("changes", changes)
-                .finish(),
-            Self::TurnDiffUpdated {
-                thread_id,
-                turn_id,
-                diff,
-            } => f
-                .debug_struct("TurnDiffUpdated")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("diff_bytes", &diff.len())
-                .finish(),
-            Self::TurnPlanUpdated {
-                thread_id,
-                turn_id,
-                explanation,
-                plan,
-            } => f
-                .debug_struct("TurnPlanUpdated")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("explanation_present", &explanation.is_some())
-                .field("plan", plan)
-                .finish(),
-            Self::ThreadTokenUsageUpdated {
-                thread_id,
-                turn_id,
-                token_usage,
-            } => f
-                .debug_struct("ThreadTokenUsageUpdated")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("token_usage", token_usage)
-                .finish(),
-            Self::ThreadReverted { thread_id, thread } => f
-                .debug_struct("ThreadReverted")
-                .field("thread_id", thread_id)
-                .field("thread_id_present", &thread.is_some())
-                .finish(),
-            Self::ServerRequestResolved {
-                thread_id,
-                request_id,
-            } => f
-                .debug_struct("ServerRequestResolved")
-                .field("thread_id", thread_id)
-                .field("request_id", request_id)
-                .finish(),
-            Self::Error {
-                thread_id,
-                turn_id,
-                will_retry,
-                error,
-            } => f
-                .debug_struct("Error")
-                .field("thread_id", thread_id)
-                .field("turn_id", turn_id)
-                .field("will_retry", will_retry)
-                .field("error", error)
-                .finish(),
-            Self::Unknown { method, thread_id } => f
-                .debug_struct("Unknown")
-                .field("method", method)
-                .field("thread_id", thread_id)
-                .finish(),
-            _ => unreachable!("delta variants already matched"),
-        }
-    }
-}
-
 impl fmt::Debug for CodexServerNotification {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let delta_summary = |f: &mut fmt::Formatter<'_>, name, delta: &str| {
+            f.debug_struct(name)
+                .field("delta_bytes", &delta.len())
+                .finish_non_exhaustive()
+        };
         match self {
-            Self::TurnStarted { .. }
-            | Self::TurnCompleted { .. }
-            | Self::ItemStarted { .. }
-            | Self::ItemCompleted { .. }
-            | Self::FileChangePatchUpdated { .. }
-            | Self::TurnDiffUpdated { .. }
-            | Self::TurnPlanUpdated { .. }
-            | Self::ThreadTokenUsageUpdated { .. }
-            | Self::ThreadReverted { .. }
-            | Self::ServerRequestResolved { .. }
-            | Self::Error { .. }
-            | Self::Unknown { .. } => self.fmt_non_delta(f),
-            Self::AgentMessageDelta {
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(f, "AgentMessageDelta", thread_id, turn_id, item_id, delta),
-            Self::PlanDelta {
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(f, "PlanDelta", thread_id, turn_id, item_id, delta),
-            Self::ReasoningTextDelta {
-                block_index: _,
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(f, "ReasoningTextDelta", thread_id, turn_id, item_id, delta),
-            Self::ReasoningSummaryTextDelta {
-                block_index: _,
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(
-                f,
-                "ReasoningSummaryTextDelta",
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            ),
-            Self::CommandExecutionOutputDelta {
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(
-                f,
-                "CommandExecutionOutputDelta",
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            ),
-            Self::FileChangeOutputDelta {
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            } => fmt_redacted_delta(
-                f,
-                "FileChangeOutputDelta",
-                thread_id,
-                turn_id,
-                item_id,
-                delta,
-            ),
+            Self::TurnStarted { .. } => f.write_str("TurnStarted"),
+            Self::TurnCompleted { .. } => f.write_str("TurnCompleted"),
+            Self::ItemStarted { item, .. } => f
+                .debug_struct("ItemStarted")
+                .field("item", item)
+                .finish_non_exhaustive(),
+            Self::ItemCompleted { item, .. } => f
+                .debug_struct("ItemCompleted")
+                .field("item", item)
+                .finish_non_exhaustive(),
+            Self::AgentMessageDelta { delta, .. } => delta_summary(f, "AgentMessageDelta", delta),
+            Self::PlanDelta { delta, .. } => delta_summary(f, "PlanDelta", delta),
+            Self::ReasoningTextDelta { delta, .. } => delta_summary(f, "ReasoningTextDelta", delta),
+            Self::ReasoningSummaryTextDelta { delta, .. } => {
+                delta_summary(f, "ReasoningSummaryTextDelta", delta)
+            }
+            Self::CommandExecutionOutputDelta { delta, .. } => {
+                delta_summary(f, "CommandExecutionOutputDelta", delta)
+            }
+            Self::FileChangeOutputDelta { delta, .. } => {
+                delta_summary(f, "FileChangeOutputDelta", delta)
+            }
+            Self::FileChangePatchUpdated { changes, .. } => f
+                .debug_struct("FileChangePatchUpdated")
+                .field("change_count", &changes.len())
+                .finish_non_exhaustive(),
+            Self::TurnDiffUpdated { diff, .. } => f
+                .debug_struct("TurnDiffUpdated")
+                .field("diff_bytes", &diff.len())
+                .finish_non_exhaustive(),
+            Self::TurnPlanUpdated {
+                explanation, plan, ..
+            } => f
+                .debug_struct("TurnPlanUpdated")
+                .field("explanation_present", &explanation.is_some())
+                .field("step_count", &plan.len())
+                .field("plan", &"[REDACTED]")
+                .finish_non_exhaustive(),
+            Self::ThreadTokenUsageUpdated { .. } => f.write_str("ThreadTokenUsageUpdated"),
+            Self::ThreadReverted { .. } => f.write_str("ThreadReverted"),
+            Self::ServerRequestResolved { .. } => f.write_str("ServerRequestResolved"),
+            Self::Error { will_retry, .. } => f
+                .debug_struct("Error")
+                .field("will_retry", will_retry)
+                .finish_non_exhaustive(),
+            Self::Unknown { .. } => f.write_str("Unknown"),
         }
     }
 }
@@ -2619,7 +2510,7 @@ impl CodexServerNotification {
 }
 
 /// JSON-RPC 错误对象。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CodexRpcErrorObject {
     /// 数字错误码。
     pub code: i64,
@@ -2628,6 +2519,14 @@ pub struct CodexRpcErrorObject {
     /// 可选附加结构化错误数据。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Box<RawValue>>,
+}
+
+impl fmt::Debug for CodexRpcErrorObject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexRpcErrorObject")
+            .field("has_data", &self.data.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for CodexRpcErrorObject {
@@ -2641,7 +2540,6 @@ impl PartialEq for CodexRpcErrorObject {
 impl Eq for CodexRpcErrorObject {}
 
 /// 分类后的入站 Codex JSONL 帧。
-#[derive(Debug)]
 pub enum IncomingCodexMessage {
     /// 成功响应。
     Response {
@@ -2679,6 +2577,17 @@ pub enum IncomingCodexMessage {
 
 /// 兼容省略 `"jsonrpc"` 字段并容忍纯空白心跳行的 `codex app-server` 信封编解码器。
 pub struct CodexAppServerCodec;
+
+impl fmt::Debug for IncomingCodexMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Response { .. } => "Response",
+            Self::ErrorResponse { .. } => "ErrorResponse",
+            Self::ServerRequest { .. } => "ServerRequest",
+            Self::Notification { .. } => "Notification",
+        })
+    }
+}
 
 impl WireEnvelopeCodec for CodexAppServerCodec {
     const ALLOW_BLANK_LINES: bool = WireDialect::HeaderlessJsonRpc.allow_blank_lines();
@@ -2935,7 +2844,10 @@ mod tests {
             } => {
                 assert_eq!(thread_id, "thr-1");
                 assert_eq!(turn_id, "turn-1");
-                assert_eq!(explanation.as_deref(), Some("PLAN_TITLE_SENTINEL"));
+                assert!(
+                    explanation.as_deref() == Some("PLAN_TITLE_SENTINEL"),
+                    "计划说明解析异常"
+                );
                 assert_eq!(plan.len(), 5);
                 assert_eq!(plan[0].status, CodexTurnPlanStepStatus::Completed);
                 assert_eq!(plan[1].status, CodexTurnPlanStepStatus::InProgress);
@@ -2948,11 +2860,15 @@ mod tests {
         }
 
         let dbg = format!("{parsed:?}");
-        assert!(!dbg.contains("PLAN_TITLE_SENTINEL"));
-        assert!(!dbg.contains("STEP_ONE_SENTINEL"));
-        assert!(!dbg.contains("STEP_TWO_SENTINEL"));
-        assert!(!dbg.contains("STEP_THREE_SENTINEL"));
-        assert!(!dbg.contains("STEP_FOUR_SENTINEL"));
+        for marker in [
+            "PLAN_TITLE_SENTINEL",
+            "STEP_ONE_SENTINEL",
+            "STEP_TWO_SENTINEL",
+            "STEP_THREE_SENTINEL",
+            "STEP_FOUR_SENTINEL",
+        ] {
+            assert!(!dbg.contains(marker), "计划调试输出含敏感内容");
+        }
         assert!(dbg.contains("explanation_present: true"));
         assert!(dbg.contains("[REDACTED]"));
 
@@ -3061,9 +2977,13 @@ mod tests {
             let err = sanitize_codex_rpc_error_with_data(code, raw_msg, None, "thread/unsubscribe");
             assert_eq!(err.risk_hint(), expected_hint);
             let rendered = format!("{err} {err:?}");
-            assert!(!rendered.contains("sk-secret-unsub-9981"));
-            assert!(!rendered.contains("/Users/alice"));
-            assert!(!rendered.contains("SECRET_UNSUB_PROMPT"));
+            for marker in [
+                "sk-secret-unsub-9981",
+                "/Users/alice",
+                "SECRET_UNSUB_PROMPT",
+            ] {
+                assert!(!rendered.contains(marker), "取消订阅错误含敏感内容");
+            }
             assert!(!rendered.contains('\u{0007}'));
         }
     }

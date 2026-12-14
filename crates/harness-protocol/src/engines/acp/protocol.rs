@@ -174,6 +174,14 @@ macro_rules! impl_extensible_json_struct {
             pub extra: BTreeMap<String, Box<RawValue>>,
         }
 
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("extra_count", &self.extra.len())
+                    .finish_non_exhaustive()
+            }
+        }
+
         impl Clone for $name {
             fn clone(&self) -> Self {
                 Self {
@@ -274,7 +282,7 @@ macro_rules! impl_extensible_json_struct {
 }
 
 /// JSON-RPC 2.0 请求标识（支持整数与字符串）。
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum JsonRpcId {
     /// 非负整数请求编号。
@@ -283,6 +291,16 @@ pub enum JsonRpcId {
     NegativeNumber(i64),
     /// 字符串请求标识。
     String(String),
+}
+
+impl fmt::Debug for JsonRpcId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Number(_) => "Number",
+            Self::NegativeNumber(_) => "NegativeNumber",
+            Self::String(_) => "String",
+        })
+    }
 }
 
 impl From<&JsonRpcId> for RpcCorrelationId {
@@ -296,7 +314,7 @@ impl From<&JsonRpcId> for RpcCorrelationId {
 }
 
 /// 客户端信息元数据。
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
     /// 客户端名称。
@@ -305,9 +323,14 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+impl fmt::Debug for ClientInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientInfo").finish_non_exhaustive()
+    }
+}
+
 impl_extensible_json_struct! {
     /// ACP `initialize` 请求参数。
-    #[derive(Debug)]
     pub struct InitializeParams {
         required {
             /// 客户端请求的协议版本号（优先发起 `2`）。
@@ -324,7 +347,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP 对端服务端（Agent）在 `initialize` 中声明的元数据（全可选并无损保真扩展字段）。
-    #[derive(Debug)]
     pub struct AgentInfo {
         required {}
         optional {
@@ -339,7 +361,7 @@ impl_extensible_json_struct! {
 }
 
 /// ACP `initialize` 握手响应，按协商版本提取信息和能力。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct InitializeResult {
     /// 对端确认采用的协议版本号。
     pub protocol_version: u32,
@@ -349,6 +371,14 @@ pub struct InitializeResult {
     pub agent_capabilities: Option<Box<RawValue>>,
     /// 未知扩展字段的原始 JSON 数据。
     pub extra: BTreeMap<String, Box<RawValue>>,
+}
+
+impl fmt::Debug for InitializeResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitializeResult")
+            .field("extra_count", &self.extra.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl InitializeResult {
@@ -521,7 +551,6 @@ fn parse_strict_bool_raw(raw: Option<&RawValue>) -> Option<bool> {
 
 impl_extensible_json_struct! {
     /// ACP `session/new` 请求参数。
-    #[derive(Debug)]
     pub struct SessionNewParams {
         required {
             /// 会话工作区物理路径。
@@ -536,7 +565,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/new` 响应结果。
-    #[derive(Debug)]
     pub struct SessionCreated {
         required {
             /// Harness 原生会话标识。
@@ -548,7 +576,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/resume` 请求参数。
-    #[derive(Debug)]
     pub struct SessionResumeParams {
         required {
             /// 要恢复的原生会话标识。
@@ -562,7 +589,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/load` 请求参数。
-    #[derive(Debug)]
     pub struct SessionLoadParams {
         required {
             /// 要加载重放的原生会话标识。
@@ -576,7 +602,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/resume` 或 `session/load` 成功响应。
-    #[derive(Debug)]
     pub struct SessionResumed {
         required {}
         optional {
@@ -588,7 +613,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/prompt` 请求参数。
-    #[derive(Debug)]
     pub struct SessionPromptParams {
         required {
             /// 目标会话标识。
@@ -602,7 +626,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/prompt` 结束响应结果。
-    #[derive(Debug)]
     pub struct PromptOutcome {
         required {
             /// 停止原因（如 `"end_turn"`、`"cancelled"`）。
@@ -614,7 +637,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP v2 `session/prompt` 插入确认。
-    #[derive(Debug)]
     pub struct PromptAccepted {
         required {
             /// Agent 为已插入消息分配的标识。
@@ -635,7 +657,6 @@ pub enum AcpPromptResponse {
 
 impl_extensible_json_struct! {
     /// ACP `session/cancel` 参数。
-    #[derive(Debug)]
     pub struct SessionCancelParams {
         required {
             /// 目标会话标识。
@@ -647,7 +668,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/list` 请求参数。
-    #[derive(Debug)]
     pub struct SessionListParams {
         required {
             /// 目标工作区物理路径。
@@ -662,7 +682,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/list` 返回的单条原生会话概要。
-    #[derive(Debug)]
     pub struct AcpListedSession {
         required {
             /// 原生会话标识。
@@ -681,7 +700,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/list` 分页响应结果。
-    #[derive(Debug)]
     pub struct SessionListResult {
         required {
             /// 原生会话列表。
@@ -696,7 +714,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/delete` 请求参数。
-    #[derive(Debug)]
     pub struct SessionDeleteParams {
         required {
             /// 目标原生会话标识。
@@ -708,7 +725,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/delete` 响应结果。
-    #[derive(Debug)]
     pub struct SessionDeleteResult {
         required {}
         optional {
@@ -720,7 +736,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/set_mode` 请求参数。
-    #[derive(Debug)]
     pub struct SessionSetModeParams {
         required {
             /// 目标原生会话标识。
@@ -734,7 +749,7 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/set_mode` 成功响应结果（全可选且无损透传未知字段）。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct SessionSetModeResult {
         required {}
         optional {
@@ -746,7 +761,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/set_model` 请求参数。
-    #[derive(Debug)]
     pub struct SessionSetModelParams {
         required {
             /// 目标原生会话标识。
@@ -760,7 +774,7 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// ACP `session/set_model` 成功响应结果（全可选且无损透传未知字段）。
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     pub struct SessionSetModelResult {
         required {}
         optional {
@@ -771,7 +785,7 @@ impl_extensible_json_struct! {
 }
 
 /// 从标准 ACP 握手或会话建连响应中只读提取出的权限模式候选条目。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct AcpSessionModeOption {
     /// 模式唯一标识（供 `session/set_mode` 回传）。
     pub id: String,
@@ -781,8 +795,16 @@ pub struct AcpSessionModeOption {
     pub description: Option<String>,
 }
 
+impl fmt::Debug for AcpSessionModeOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpSessionModeOption")
+            .field("has_description", &self.description.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// 从标准 ACP `initialize` 或 `session/new`/`session/resume`/`session/load` 只读提取的模型与模式枚举。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct AcpDiscoveredSessionConfig {
     /// 候选模型标识列表（按出现顺序去重）。
     pub models: Vec<String>,
@@ -792,6 +814,15 @@ pub struct AcpDiscoveredSessionConfig {
     pub modes: Vec<AcpSessionModeOption>,
     /// 对端建议的默认权限模式标识。
     pub default_mode: Option<String>,
+}
+
+impl fmt::Debug for AcpDiscoveredSessionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpDiscoveredSessionConfig")
+            .field("model_count", &self.models.len())
+            .field("mode_count", &self.modes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AcpDiscoveredSessionConfig {
@@ -1011,7 +1042,6 @@ fn parse_models_value(val: &serde_json::Value, out: &mut AcpDiscoveredSessionCon
 
 impl_extensible_json_struct! {
     /// ACP `session/update` 下行流式增量通知载荷。
-    #[derive(Debug)]
     pub struct AcpUpdateEvent {
         required {
             /// 目标会话标识。
@@ -1029,7 +1059,6 @@ impl_extensible_json_struct! {
 
 impl_extensible_json_struct! {
     /// Harness 反向发起的 `session/request_permission` 请求载荷。
-    #[derive(Debug)]
     pub struct AcpPermissionParams {
         required {
             /// 目标会话标识。
@@ -1130,7 +1159,7 @@ impl fmt::Debug for AcpPermissionRequest {
 }
 
 /// 权限审批决策结果枚举。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum PermissionDecisionOutcome {
     /// 用户/上层选定授权选项标识（原样 JSON 值，如字符串或数字）。
     Selected {
@@ -1139,6 +1168,15 @@ pub enum PermissionDecisionOutcome {
     },
     /// 拒绝或取消本次工具授权请求。
     Cancelled,
+}
+
+impl fmt::Debug for PermissionDecisionOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Selected { .. } => "Selected",
+            Self::Cancelled => "Cancelled",
+        })
+    }
 }
 
 impl PartialEq for PermissionDecisionOutcome {
@@ -1172,12 +1210,21 @@ impl Serialize for PermissionDecisionOutcome {
 }
 
 /// 回传给 Harness `session/request_permission` 的应答载荷。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AcpPermissionDecision {
     /// 审批裁决结果。
     pub outcome: PermissionDecisionOutcome,
     /// 可选附加扩展字段。
     pub extra: BTreeMap<String, Box<RawValue>>,
+}
+
+impl fmt::Debug for AcpPermissionDecision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcpPermissionDecision")
+            .field("outcome", &self.outcome)
+            .field("extra_count", &self.extra.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for AcpPermissionDecision {
@@ -1242,13 +1289,19 @@ pub(crate) struct RpcErrorObject<'a> {
 pub(crate) const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 
 /// 入站 JSON-RPC 2.0 错误对象。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct IncomingRpcError {
     /// JSON-RPC 错误码。
     pub code: i64,
     /// 对端返回的原始错误描述。
     #[serde(default, rename = "message")]
     pub message: String,
+}
+
+impl fmt::Debug for IncomingRpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingRpcError").finish_non_exhaustive()
+    }
 }
 
 /// 入站 JSON-RPC 2.0 原始帧中间结构体（仅识别顶层信封键）。
@@ -1275,7 +1328,6 @@ fn present_raw<'de, D: Deserializer<'de>>(
 }
 
 /// 分类后的入站 JSON-RPC 2.0 消息。
-#[derive(Debug)]
 pub enum IncomingRpcMessage {
     /// JSON-RPC 响应。
     Response {
@@ -1302,6 +1354,20 @@ pub enum IncomingRpcMessage {
     },
     /// 无法关联请求 ID 的错误响应。
     UncorrelatedError,
+}
+
+impl fmt::Debug for IncomingRpcMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Response { outcome, .. } => f
+                .debug_struct("Response")
+                .field("is_error", &outcome.is_err())
+                .finish_non_exhaustive(),
+            Self::Request { .. } => f.write_str("Request"),
+            Self::Notification { .. } => f.write_str("Notification"),
+            Self::UncorrelatedError => f.write_str("UncorrelatedError"),
+        }
+    }
 }
 
 /// 标准 ACP JSON-RPC 2.0 传输信封编解码器（严格拒收空行）。

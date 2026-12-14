@@ -4,7 +4,7 @@
 //! - 仅放行 `https://` 与受控回环 `http://localhost` / `http://127.0.0.1` / `http://[::1]`；
 //! - 硬拦截 `file:`、`javascript:`、`data:`、`vbscript:`、`cmd:` 等所有非白名单协议；
 //! - 硬拦截 userinfo (`@`)、控制字符、空白字符、反斜杠与非 ASCII 域名字母同形欺骗；
-//! - [`ValidatedExternalAuthUrl`] 自定义 [`fmt::Debug`] 严禁输出原始 URL、`?query` 或 `#fragment`。
+//! - [`ValidatedExternalAuthUrl`] 的调试输出只说明是否含查询参数，展示字段仅由专用访问器提供。
 
 use auriga_platform::browser::{WebUrlError, parse_web_url};
 use std::fmt;
@@ -69,7 +69,7 @@ impl std::error::Error for ExternalAuthUrlError {}
 /// 通过严格安全白名单校验的外部授权 URL 封装。
 ///
 /// 原始 `raw_url` 仅可通过 [`Self::as_str`] 在本机拉起系统浏览器时读取；
-/// `fmt::Debug` 严格隐藏原始链接与任何查询参数/片段。
+/// `fmt::Debug` 隐藏整个链接，包括源站、路径、查询值与片段。
 #[derive(Clone, Eq, PartialEq)]
 pub struct ValidatedExternalAuthUrl {
     raw_url: String,
@@ -121,8 +121,6 @@ impl ValidatedExternalAuthUrl {
 impl fmt::Debug for ValidatedExternalAuthUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValidatedExternalAuthUrl")
-            .field("display_origin", &self.display_origin)
-            .field("display_path", &self.display_path)
             .field("has_query_params", &self.has_query_params)
             .finish_non_exhaustive()
     }
@@ -251,7 +249,9 @@ mod tests {
         assert_eq!(https.display_path(), "/oauth/authorize");
         assert!(https.has_query_params());
         let dbg = format!("{https:?}");
-        assert!(dbg.contains("https://auth.example.com"));
+        assert!(dbg.contains("ValidatedExternalAuthUrl"));
+        assert!(!dbg.contains(https.display_host()), "调试输出含授权主机");
+        assert!(!dbg.contains(https.display_path()), "调试输出含授权路径");
         assert!(!dbg.contains("SECRET_OAUTH_999"));
         assert!(!dbg.contains("state="));
         assert!(!dbg.contains("frag"));

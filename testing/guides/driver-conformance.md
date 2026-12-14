@@ -5,13 +5,20 @@
 ```sh
 cargo test -p auriga-node --locked --test mock_acp_harness --test mock_codex_app_server --test driver_conformance -- --test-threads=2
 cargo test -p auriga-node --locked --test workspace_dependency_rules --test harness_governance_rules
+cargo test --locked -p auriga-harness-protocol -p auriga-harness-runtime --lib redact
+cargo test --locked -p auriga-harness-protocol --test acp_driver_integration -- ACP-006
+node testing/ci/harness-consumers.mjs
 ```
 
 同一机器上有多个工作树同时编译时，给每条命令加上 `--target-dir target`（置于 `--` 前），让测试只查找本工作树构建的受管程序。
 
 ## 如何读结果
 
-[三平台 CI](../../.github/workflows/ci.yml) 中 Windows 经 [check:rust](../../package.json)、Linux 和 macOS 经工作区集成测试自动执行该目标。查找 `[driver-conformance]`。每种驱动运行三项公共测试，另有一项故意虚报能力的负例。核对测试名称与退出码，零匹配或只看到夹具的 standby 提示均无效。
+[三平台 CI](../../.github/workflows/ci.yml) 中 Windows 经 [check:rust](../../package.json)、Linux 和 macOS 经工作区集成测试自动执行一致性目标。查找 `[driver-conformance]`。每种驱动运行四项公共测试，另有虚报能力负例与声明式 ACP 启动测试，共十项。核对测试名称与退出码，零匹配或只看到夹具的 standby 提示均无效。
+
+`frames` 统计子进程实收的全部帧。逐连接核对进程、请求编号、方法、参数、通知及审批回复，包括握手、模型列表和取消订阅。`formatted=false` 与 `formatted=true` 分别在直接启动、先格式化命令和注册表后启动，核对同一合成输入的原始字节。声明式样本还核对参数顺序、空参数、环境覆写、透传及内部通信线索剥离。ACP-006 在子进程内另查多块输入、空白、扩展与大整数字面量。只保留计数和断言类别，原始帧随临时目录释放。
+
+[工作区外编译检查](../ci/harness-consumers.mjs) 需要本地已缓存锁文件依赖。它为独立驱动、协议客户端和注册表示例各建一个独立 Cargo 根目录，在启用与关闭路径依赖默认特性时分别执行离线 `cargo check` 和 `cargo tree -e normal`。核对六行 `harness consumer passed`，另行运行示例验证行为。
 
 | 检查 | 标准 ACP（每会话一个进程） | Codex（共享守护进程） |
 | --- | --- | --- |
@@ -25,8 +32,8 @@ cargo test -p auriga-node --locked --test workspace_dependency_rules --test harn
 ## 新驱动如何接入
 
 1. 在 [夹具模块](../../crates/node/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/node/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。
-2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。记录所有进程的 PID 和启动参数，将实收请求与回复按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/node/Cargo.toml) 登记，复用 [公共测试支持](../../crates/node/tests/support/mod.rs) 定位程序，定向命令一并构建它。
-3. 在 [公共测试模块](../../crates/node/tests/driver_conformance/mod.rs) 顶部的 `pub(super) use fixtures::{...}` 中导出夹具类型。在 [测试入口](../../crates/node/tests/driver_conformance.rs) 引入该类型并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的三项结果。
+2. 提供隔离配置、触发输入、协议预期与进程实收记录。用 `setup` 绑定受管程序与临时环境，按需用 `prepare` 设置工作区握手。通过 `handshake`、`after_open` 和 `release` 提供各阶段的报文预期。记录所有进程的 PID 和启动参数，将进程号、制表符和一帧原始输入按行写入临时目录的 `wire`。原始审批只在临时夹具内比较。若需要新的受管程序，按 [宿主测试目标](../../crates/node/Cargo.toml) 登记，复用 [公共测试支持](../../crates/node/tests/support/mod.rs) 定位程序，定向命令一并构建它。
+3. 在 [公共测试模块](../../crates/node/tests/driver_conformance/mod.rs) 顶部的 `pub(super) use fixtures::{...}` 中导出夹具类型。在 [测试入口](../../crates/node/tests/driver_conformance.rs) 引入该类型并加一行 `suite!(模块名, 夹具类型);`。保留公共操作与判据，在方言专项里检验独有操作。复跑上述命令并检查新增的四项结果。
 
 **生产接入时的公共模块检查**如下。仅加入测试夹具不需要修改生产代码。
 

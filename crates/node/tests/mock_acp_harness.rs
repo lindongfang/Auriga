@@ -348,7 +348,8 @@ fn mock_stdin() -> mpsc::Receiver<String> {
             let trimmed = buf.trim().to_owned();
             buf.clear();
             if let Some(file) = &mut capture {
-                writeln!(file, "{trimmed}").expect("capture fixture request");
+                writeln!(file, "{}\t{trimmed}", std::process::id())
+                    .expect("capture fixture request");
             }
             if count_input && let Ok(message) = serde_json::from_str::<Value>(&trimmed) {
                 match message["method"].as_str() {
@@ -922,12 +923,20 @@ fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
         })
         .unwrap_or_default();
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp) {
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "event": "spawn",
             "pid": std::process::id(),
             "cwd": cwd,
             "argCount": env::args_os().skip(1).count(),
         });
+        if env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").is_some() {
+            entry["args"] = serde_json::json!(env::args().skip(1).collect::<Vec<_>>());
+            entry["environmentMatches"] = serde_json::json!(
+                env::var_os("AURIGA_LOCAL_IPC_ENDPOINT").is_none()
+                    && env::var("AURIGA_TEST_OVERRIDE").as_deref() == Ok("hdzoverride")
+                    && env::var("AURIGA_TEST_PASSTHROUGH").as_deref() == Ok("hdz透传")
+            );
+        }
         let _ = writeln!(f, "{entry}");
     }
 }
