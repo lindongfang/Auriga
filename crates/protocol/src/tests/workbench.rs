@@ -694,6 +694,8 @@ fn wgit_changes_available_contract() {
     }))
     .unwrap();
     assert_eq!(nullable.use_worktree, None);
+    sample["changesAvailable"] = 0.into();
+    assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample.clone()).is_err());
     sample["changesAvailable"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample.clone()).is_err());
     sample["changesAvailable"] = "false".into();

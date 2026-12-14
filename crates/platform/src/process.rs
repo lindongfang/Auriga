@@ -324,6 +324,26 @@ impl ManagedProcessRegistry {
         self: &Arc<Self>,
         spec: &ManagedProcessSpec,
     ) -> Result<SpawnedManagedProcess, PlatformError> {
+        self.spawn_sync(spec).map_err(|(error, _)| error)
+    }
+
+    /// 短命令保留启动后接管失败的回收结果。
+    /// # Errors
+    /// 尚未创建组时没有回收状态，已创建时报告终止结果。
+    pub fn spawn_for_capture(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, CaptureError> {
+        self.spawn_sync(spec).map_err(|(_, reap)| CaptureError {
+            cause: Some(CaptureCause::Spawn),
+            reap,
+        })
+    }
+
+    fn spawn_sync(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, (PlatformError, Option<ReapState>)> {
         struct Guard<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
@@ -333,16 +353,19 @@ impl ManagedProcessRegistry {
         self.synchronous.fetch_add(1, Ordering::SeqCst);
         let _guard = Guard(&self.synchronous);
         if self.closed.load(Ordering::SeqCst) {
-            return Err(PlatformError::ProcessSpawnFailed {
-                reason: "启动范围已关闭".into(),
-            });
+            return Err((
+                PlatformError::ProcessSpawnFailed {
+                    reason: "启动范围已关闭".into(),
+                },
+                None,
+            ));
         }
-        self.claim_sync(self.spawn_inner(spec)?)
+        self.claim_sync(self.spawn_inner(spec).map_err(|e| (e, None))?)
     }
     fn claim_sync(
         &self,
         mut spawned: SpawnedManagedProcess,
-    ) -> Result<SpawnedManagedProcess, PlatformError> {
+    ) -> Result<SpawnedManagedProcess, (PlatformError, Option<ReapState>)> {
         // 最终接管裁决与 close_scope 的顺序一致，创建过程中关闭的结果留在原范围收束。
         let closed = self.closed.load(Ordering::SeqCst);
         if let Some(error) = spawned.startup_error.take().or_else(|| {
@@ -355,8 +378,9 @@ impl ManagedProcessRegistry {
                 spawned.stdout.take(),
                 spawned.stderr.take(),
             ));
-            drop(spawned.group);
-            return Err(error);
+            // 延续原先 Drop 的首次处置期限，失败组仍由 Drop 转入登记表。
+            let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
+            return Err((error, Some(spawned.group.reap_state())));
         }
         Ok(spawned)
     }
@@ -2938,7 +2962,13 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[test]
     fn wgit_capture_preserves_cause_and_pending_reap() {
-        for cancel in [false, true] {
+        use super::CaptureCause;
+        for cause in [
+            CaptureCause::Timeout,
+            CaptureCause::Cancelled,
+            #[cfg(windows)]
+            CaptureCause::Status,
+        ] {
             let registry = ManagedProcessRegistry::new();
             let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
             spec.args = vec!["--exact".into(), "process::tests::helper_anchor".into()];
@@ -2949,7 +2979,13 @@ mod tests {
             let child = registry.spawn_captured(&spec).unwrap();
             let pid = child.group.pid();
             registry.inject_termination_failure(true);
-            let result = child.capture(std::time::Instant::now(), Duration::ZERO, 1024, || cancel);
+            #[cfg(windows)]
+            FAIL_WAIT.set(cause == CaptureCause::Status);
+            let result = child.capture(std::time::Instant::now(), Duration::ZERO, 1024, || {
+                cause == CaptureCause::Cancelled
+            });
+            #[cfg(windows)]
+            FAIL_WAIT.set(false);
             let tracked = registry.is_pid_managed(pid);
             registry.inject_termination_failure(false);
             registry.retry_pending(1, Duration::from_secs(3));
@@ -2957,11 +2993,7 @@ mod tests {
             assert_eq!(
                 result.err(),
                 Some(super::CaptureError {
-                    cause: Some(if cancel {
-                        super::CaptureCause::Cancelled
-                    } else {
-                        super::CaptureCause::Timeout
-                    }),
+                    cause: Some(cause),
                     reap: Some(super::ReapState::Failed)
                 })
             );

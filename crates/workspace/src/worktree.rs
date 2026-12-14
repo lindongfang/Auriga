@@ -1786,7 +1786,9 @@ fn main(){
     }
     return
  }
- if args[1]=="prune" {assert_eq!(args[2],"--dry-run");fs::write("pruned","yes").unwrap();}
+ if args[1]=="prune" {assert_eq!(args[2],"--dry-run");fs::write("pruned","yes").unwrap();
+    if mode=="recreated" {fs::create_dir(&wt).unwrap();fs::write(wt.join("replacement"),"safe").unwrap();}
+ }
  if args[1]=="list" && mode.starts_with("initial-") {
     fs::write("queried","yes").unwrap();
     match mode.as_str() {
@@ -1819,6 +1821,21 @@ fn main(){
  exit(Command::new(env::var_os("REAL_GIT").unwrap()).args(args).status().unwrap().code().unwrap());
 }"#;
 
+    fn assert_initial_listing_failures(
+        root: &Path,
+        wt: &Path,
+        repo: &Path,
+        opts: &mut GitWorktreeExecOptions,
+    ) {
+        for initial in ["initial-failure", "initial-overflow", "initial-partial"] {
+            opts.base_env.insert("MODE".into(), initial.into());
+            assert!(remove_git_worktree(root, wt, opts).is_err());
+            fs::remove_file(repo.join("queried")).unwrap();
+            assert!(!repo.join("removed").exists() && !repo.join("pruned").exists());
+            assert_eq!(fs::read(wt.join("sentinel")).unwrap(), b"safe");
+        }
+    }
+
     #[test]
     fn wgit_detached_residual_requires_original_and_complete_listing() {
         let temp = make_temp_dir("detached");
@@ -1829,6 +1846,7 @@ fn main(){
         build_fake_git_exe(&bin, DETACH_PROXY);
         for mode in [
             "ok",
+            "recreated",
             "pointer",
             "registration",
             "failure",
@@ -1874,18 +1892,16 @@ fn main(){
                     .insert(name.into(), value.to_string_lossy().into_owned());
             }
             if mode == "ok" {
-                for initial in ["initial-failure", "initial-overflow", "initial-partial"] {
-                    opts.base_env.insert("MODE".into(), initial.into());
-                    assert!(remove_git_worktree(&root, &wt, &opts).is_err());
-                    fs::remove_file(repo.join("queried")).unwrap();
-                    assert!(!repo.join("removed").exists() && !repo.join("pruned").exists());
-                    assert_eq!(fs::read(wt.join("sentinel")).unwrap(), b"safe");
-                }
+                assert_initial_listing_failures(&root, &wt, &repo, &mut opts);
                 opts.base_env.insert("MODE".into(), mode.into());
             }
             let result = remove_git_worktree(&root, &wt, &opts);
             assert!(repo.join("removed").exists(), "{mode}");
-            assert_eq!(repo.join("pruned").exists(), mode == "ok", "{mode}");
+            assert_eq!(
+                repo.join("pruned").exists(),
+                matches!(mode, "ok" | "recreated"),
+                "{mode}"
+            );
             let old = repo.join("saved");
             let original = match mode {
                 "target" | "retry" | "link" => old.clone(),
@@ -1894,6 +1910,9 @@ fn main(){
             if mode == "ok" {
                 assert!(result.unwrap());
                 assert!(!wt.exists());
+            } else if mode == "recreated" {
+                assert!(result.is_err());
+                assert_eq!(fs::read(wt.join("replacement")).unwrap(), b"safe");
             } else {
                 assert!(result.is_err(), "{mode}");
                 assert_eq!(fs::read(original.join("sentinel")).unwrap(), b"safe");

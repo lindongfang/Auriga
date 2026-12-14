@@ -44,6 +44,8 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 
 1.5 Windows 开发验证见 testing/runs/harden-workspace-git/backend-six/。red.log 与 red-cleanup.log 记录旧实现的读管错误合并、显式 null 被接受、过期及超深目标仍被删除。pv23.log 四包 356 通过、5 忽略，recovery.log 真实进程取消与超时叠加回收失败通过，node.log 节点隔离、文件沙箱与依赖规则 25 通过。lint3.log、spec3.log 通过。ts-rs 无法解析字段的自定义反序列化属性，显式类型及两项生成物核对通过。未执行前端交互与非 Windows 运行验证。
 
+df95f36a 独立 Windows 增量验收见 tester/df95f36a/time.log。WGIT-R2-TS-07 由 backend-six/red-start.log 复现启动部分成功却丢失回收结果，修正后 reviewfix.log、review-platform.log 通过。WGIT-IQA-15-01 补数字、状态查询错误叠加回收失败、多子项共享重试、授权不可复用、清理后同名重建。另见 reviewdocs.log、detached.log、lint4.log，acl.log 仅对照普通目录观察与绑定前后的 Windows 访问控制描述符。待原审查者复核。
+
 
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |

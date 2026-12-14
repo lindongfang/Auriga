@@ -4,6 +4,13 @@ use super::{
     Selection, os, valid,
 };
 
+/// 一次性授权不能用于重建的同名对象。
+/// ```compile_fail,E0382
+/// fn reuse(grant:auriga_platform::fs::TreeCleanup<'_>){
+///     let _=grant.remove();
+///     let _=grant.remove();
+/// }
+/// ```
 #[must_use]
 pub struct TreeCleanup<'a> {
     scope: Binding<'a>,
@@ -170,6 +177,44 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, feature = "test-support"))]
+    #[test]
+    fn wgit_multiple_locks_consume_one_retry_allowance() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let fixture = Directory::temporary("auri-locks").unwrap();
+        let root = fixture.directory().path();
+        let hold = |name: &str| {
+            let path = root.join(name);
+            fs::write(&path, b"locked").unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(path)
+                .unwrap()
+        };
+        let mut budget = Budget {
+            retries: 2,
+            ..Budget::default()
+        };
+        budget.release_on_retry(Some(hold("a")));
+        let second = hold("b");
+        let first = fixture.sweep(&mut budget, |_, name, _| {
+            if name == "a" {
+                Selection::RemoveFile
+            } else {
+                Selection::Keep
+            }
+        });
+        assert_eq!(first.deleted, 1);
+        assert_eq!(budget.retries_performed(), 1);
+        let next = fixture.sweep(&mut budget, |_, _, _| Selection::RemoveFile);
+        assert_eq!(next.by_kind.get(&Kind::Budget), Some(&1));
+        assert_eq!(budget.retries_performed(), 2);
+        assert!(root.join("b").exists());
+        drop(second);
+        fs::remove_file(root.join("b")).unwrap();
+        fixture.remove_empty().unwrap();
+    }
     #[test]
     fn wgit_partial_cleanup_preserves_remaining_and_shared_budget() {
         let fixture = Directory::temporary("auri-batch").unwrap();

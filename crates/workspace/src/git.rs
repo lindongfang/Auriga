@@ -194,10 +194,7 @@ impl GitOperation {
             if self.stopped() {
                 return Err(CaptureError::not_started(CaptureCause::Cancelled));
             }
-            self.host
-                .registry
-                .spawn_captured(&spec)
-                .map_err(|_| CaptureError::not_started(CaptureCause::Spawn))?
+            self.host.registry.spawn_for_capture(&spec)?
         };
         child.capture(deadline, Duration::from_millis(200), limit, || {
             self.stopped()
@@ -252,6 +249,43 @@ fn find_env_case_insensitive<'a>(
 #[cfg(test)]
 mod creation_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn wgit_partial_start_reports_reap() {
+        use auriga_platform::process::ReapState;
+        for fail in [true, false] {
+            let registry = ManagedProcessRegistry::new();
+            let operation = GitHost::standalone(registry.clone());
+            let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+            spec.args.push("--list".into());
+            registry.inject_partial_start(true);
+            registry.inject_termination_failure(fail);
+            let result = operation.run(
+                spec,
+                &std::env::current_dir().unwrap(),
+                Duration::from_secs(5),
+                1024,
+                true,
+            );
+            let tracked = registry.snapshot().registered;
+            registry.inject_termination_failure(false);
+            registry.retry_pending(1, Duration::from_secs(3));
+            assert!(registry.snapshot().drained());
+            assert_eq!(tracked, usize::from(fail));
+            assert_eq!(
+                result.err(),
+                Some(CaptureError {
+                    cause: Some(CaptureCause::Spawn),
+                    reap: Some(if fail {
+                        ReapState::Failed
+                    } else {
+                        ReapState::Confirmed
+                    })
+                })
+            );
+        }
+    }
 
     #[test]
     fn creation_is_scoped_to_host_and_repository_and_released_on_drop() {
