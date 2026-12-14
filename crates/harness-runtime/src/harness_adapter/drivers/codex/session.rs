@@ -16,10 +16,11 @@ use crate::model::{
     ReviewTarget, SubagentStatus, TimelineItemKind,
 };
 use auriga_harness_protocol::{
-    CodexReviewTarget, CodexSandboxPolicy, CodexServerNotification, CodexThreadItem,
-    CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus, DriverError as ProtocolError,
-    DriverErrorHint, ReviewStartParams, ThreadRevertParams, ThreadUnsubscribeParams,
-    TurnInterruptParams, TurnStartParams, TurnSteerParams, sanitize_turn_error_message,
+    CodexReviewTarget, CodexRoutedNotification, CodexSandboxPolicy, CodexServerNotification,
+    CodexThreadItem, CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus,
+    DriverError as ProtocolError, DriverErrorHint, ReviewStartParams, ThreadRevertParams,
+    ThreadUnsubscribeParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
+    sanitize_turn_error_message,
 };
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -69,23 +70,23 @@ impl NativeThreadRoute {
     }
 
     pub(crate) fn owns_subagent(&self, thread_id: &str) -> bool {
-        self.subagents.contains(thread_id)
+        self.subagents.contains(thread_id.trim())
     }
 
     pub(crate) fn owns_thread(&self, thread_id: Option<&str>) -> bool {
         let Some(id) = thread_id else {
             return false;
         };
-        id == self.raw_root_id || self.owns_subagent(id)
+        id.trim() == self.raw_root_id || self.owns_subagent(id)
     }
 
     pub(crate) fn subagent_publication(&self, thread_id: &str) -> Option<watch::Receiver<bool>> {
-        self.subagents.publication_receiver(thread_id)
+        self.subagents.publication_receiver(thread_id.trim())
     }
 
     #[cfg(test)]
     pub(crate) fn subagent_publisher(&self, thread_id: &str) -> Option<watch::Sender<bool>> {
-        self.subagents.publication_sender(thread_id)
+        self.subagents.publication_sender(thread_id.trim())
     }
 
     async fn send_event(
@@ -108,38 +109,27 @@ impl NativeThreadRoute {
 
     pub(crate) fn try_mark_terminal_sent(&self, thread_id: &str) -> bool {
         self.subagents
-            .inspect_meta(thread_id, |sent| !sent.swap(true, Ordering::AcqRel))
+            .inspect_meta(thread_id.trim(), |sent| !sent.swap(true, Ordering::AcqRel))
             .unwrap_or(false)
     }
 
-    pub(crate) fn accepts_delegation(&self, sender: &str, child: &str) -> bool {
-        let valid_sender = sender == self.raw_root_id || self.owns_subagent(sender);
-        let trimmed_child = child.trim();
-        valid_sender
-            && !trimmed_child.is_empty()
-            && trimmed_child != self.raw_root_id
-            && trimmed_child != sender
-    }
-
-    pub(crate) fn register_subagent_if_valid(&self, sender: &str, child: &str) -> bool {
-        if !self.accepts_delegation(sender, child) {
-            return false;
+    // 只为分流器确认的线程准备发布信号。重复帧复用同一发布状态和终态标记。
+    pub(crate) fn prepare_publications(&self, confirmed: &[String]) {
+        for child in confirmed {
+            let _ = self.subagents.insert_if_absent_with_guard(
+                child.clone(),
+                |_| true,
+                || Arc::new(AtomicBool::new(false)),
+            );
         }
-        if self.subagents.contains(child) {
-            return true;
-        }
-        let _ = self.subagents.insert_if_absent_with_guard(
-            child.to_owned(),
-            |_| true,
-            || Arc::new(AtomicBool::new(false)),
-        );
-        self.subagents.contains(child)
     }
 
     // 主线程通知按原生执行标识隔离。子线程拥有自己的回合，仍走已有线程归属与发布栅栏。
     fn stale_root_notification(&self, notif: &CodexServerNotification, expected: &str) -> bool {
         use CodexServerNotification as N;
-        if expected.is_empty() || notif.thread_id() != Some(self.raw_root_id.as_str()) {
+        if expected.is_empty()
+            || notif.thread_id().map(str::trim) != Some(self.raw_root_id.as_str())
+        {
             return false;
         }
         let actual = match notif {
@@ -162,26 +152,6 @@ impl NativeThreadRoute {
             }
         };
         !actual.is_empty() && actual != expected
-    }
-
-    pub(crate) fn observe_notification(&self, notif: &CodexServerNotification) {
-        if let CodexServerNotification::ItemStarted {
-            thread_id, item, ..
-        }
-        | CodexServerNotification::ItemCompleted {
-            thread_id, item, ..
-        } = notif
-            && let CodexThreadItem::CollabAgentToolCall {
-                sender_thread_id,
-                receiver_thread_ids,
-                ..
-            } = item
-            && thread_id == sender_thread_id
-        {
-            for child in receiver_thread_ids {
-                let _ = self.register_subagent_if_valid(sender_thread_id, child);
-            }
-        }
     }
 }
 
@@ -225,7 +195,7 @@ pub(crate) struct CodexSessionPump {
     instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
     route_handle: Arc<CodexThreadRouteHandle>,
-    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    notif_rx: mpsc::Receiver<CodexRoutedNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     stop: CancellationToken,
     pending_permissions_rx: watch::Receiver<usize>,
@@ -268,7 +238,7 @@ pub(crate) fn wrap_opened_codex_session(
     instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
     route_handle: CodexThreadRouteHandle,
-    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    notif_rx: mpsc::Receiver<CodexRoutedNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
     root_session_id: Option<String>,
@@ -435,19 +405,19 @@ fn project_public_blocks(
     }
 }
 
-enum CodexTurnInput {
+enum CodexTurnInput<T> {
     Stop,
-    Notification(Option<CodexServerNotification>),
+    Notification(Option<T>),
     Control(TurnWaitSignal<PumpFailure>),
     IdleDeadline,
 }
 
-async fn next_codex_turn_input(
+async fn next_codex_turn_input<T>(
     stop: &CancellationToken,
-    notifications: &mut mpsc::Receiver<CodexServerNotification>,
+    notifications: &mut mpsc::Receiver<T>,
     control: impl Future<Output = TurnWaitSignal<PumpFailure>>,
     idle: impl Future<Output = ()>,
-) -> CodexTurnInput {
+) -> CodexTurnInput<T> {
     tokio::select! {
         biased;
         () = stop.cancelled() => CodexTurnInput::Stop,
@@ -520,8 +490,11 @@ impl CodexSessionPump {
 
     async fn forward_idle_notification(
         &mut self,
-        notif: &CodexServerNotification,
+        notif: &CodexRoutedNotification,
     ) -> Result<(), PumpFailure> {
+        if !self.route_handle.matches_notification(notif) {
+            return Ok(());
+        }
         let mapped = self.map_notification(notif);
         for event in mapped {
             if !self.send_event(event).await {
@@ -725,12 +698,16 @@ impl CodexSessionPump {
                     });
                 }
                 CodexTurnInput::Notification(notif) => {
-                    let Some(notif) = notif else {
+                    let Some(routed) = notif else {
                         self.skip_unsubscribe.store(true, Ordering::Release);
                         let err = self.current_transport_error();
                         self.retire_instance_unless_slot_overflow(&err);
                         return Err(map_codex_driver_error_to_pump(&err));
                     };
+                    if !self.route_handle.matches_notification(&routed) {
+                        continue;
+                    }
+                    let notif = routed.notification();
                     let owned = self.route.owns_thread(notif.thread_id());
                     if owned
                         && !watchdog
@@ -743,11 +720,11 @@ impl CodexSessionPump {
                         });
                     }
 
-                    if self.route.stale_root_notification(&notif, expected_turn_id) {
+                    if self.route.stale_root_notification(notif, expected_turn_id) {
                         continue;
                     }
                     // 优先向控制面交付增量，再裁决终态。
-                    let mapped = self.map_notification(&notif);
+                    let mapped = self.map_notification(&routed);
                     for event in mapped {
                         if !self.send_event(event).await {
                             return Err(PumpFailure {
@@ -757,8 +734,8 @@ impl CodexSessionPump {
                         }
                     }
 
-                    if let CodexServerNotification::TurnCompleted { thread_id, turn } = &notif
-                        && thread_id == &self.route.raw_root_id
+                    if let CodexServerNotification::TurnCompleted { thread_id, turn } = notif
+                        && thread_id.trim() == self.route.raw_root_id
                         && turn.id == expected_turn_id
                     {
                         match turn.status {
@@ -785,8 +762,8 @@ impl CodexSessionPump {
                         turn_id,
                         will_retry: false,
                         error,
-                    } = &notif
-                        && thread_id == &self.route.raw_root_id
+                    } = notif
+                        && thread_id.trim() == self.route.raw_root_id
                         && turn_id == expected_turn_id
                     {
                         let (hint, msg) = sanitize_turn_error_message(error);
@@ -837,6 +814,7 @@ impl CodexSessionPump {
     }
 
     fn thread_scope_for(&self, thread_id: &str) -> ThreadScope {
+        let thread_id = thread_id.trim();
         if thread_id == self.route.raw_root_id {
             ThreadScope::Root
         } else if self.route.owns_subagent(thread_id) {
@@ -847,7 +825,8 @@ impl CodexSessionPump {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn map_notification(&mut self, notif: &CodexServerNotification) -> Vec<HarnessStreamEvent> {
+    fn map_notification(&mut self, routed: &CodexRoutedNotification) -> Vec<HarnessStreamEvent> {
+        let notif = routed.notification();
         let mut out = Vec::new();
         match notif {
             CodexServerNotification::ItemStarted {
@@ -858,7 +837,7 @@ impl CodexSessionPump {
                     return out;
                 }
                 self.project_item(
-                    thread_id,
+                    routed.confirmed_receivers().unwrap_or_default(),
                     scope.into_subagent_id_opt(),
                     item,
                     false,
@@ -873,7 +852,7 @@ impl CodexSessionPump {
                     return out;
                 }
                 self.project_item(
-                    thread_id,
+                    routed.confirmed_receivers().unwrap_or_default(),
                     scope.into_subagent_id_opt(),
                     item,
                     true,
@@ -971,7 +950,7 @@ impl CodexSessionPump {
                 }
             }
             CodexServerNotification::TurnCompleted { thread_id, turn }
-                if thread_id != &self.route.raw_root_id
+                if thread_id.trim() != self.route.raw_root_id
                     && self.route.owns_subagent(thread_id)
                     && turn.status != CodexTurnStatus::InProgress
                     && self.route.try_mark_terminal_sent(thread_id) =>
@@ -982,7 +961,7 @@ impl CodexSessionPump {
                     _ => "end_turn",
                 };
                 out.push(HarnessStreamEvent::SubagentTurnFinished {
-                    subagent_session_id: thread_id.clone(),
+                    subagent_session_id: thread_id.trim().to_owned(),
                     stop_reason: stop_reason.to_owned(),
                 });
             }
@@ -1071,7 +1050,7 @@ impl CodexSessionPump {
     #[allow(clippy::too_many_lines)]
     fn project_item(
         &mut self,
-        source_thread_id: &str,
+        confirmed: &[String],
         sub_scope: Option<String>,
         item: &CodexThreadItem,
         is_complete: bool,
@@ -1080,27 +1059,12 @@ impl CodexSessionPump {
         match item {
             CodexThreadItem::CollabAgentToolCall {
                 id,
-                sender_thread_id,
-                receiver_thread_ids,
                 prompt,
                 agents_states,
                 ..
             } => {
-                if sender_thread_id != source_thread_id {
-                    return;
-                }
-                for child in receiver_thread_ids {
-                    if !self
-                        .route
-                        .register_subagent_if_valid(sender_thread_id, child)
-                    {
-                        continue;
-                    }
-                    let parent_session_id = if sender_thread_id == &self.route.raw_root_id {
-                        self.route.prefixed_root_id.clone()
-                    } else {
-                        sender_thread_id.clone()
-                    };
+                let parent = sub_scope.as_ref().unwrap_or(&self.route.prefixed_root_id);
+                for child in confirmed {
                     let status = agents_states
                         .get(child)
                         .map_or(SubagentStatus::Running, |state| {
@@ -1120,7 +1084,7 @@ impl CodexSessionPump {
                     out.push(HarnessStreamEvent::SubagentDelegated {
                         delegation_id: format!("collab:{id}:{child}"),
                         subagent_session_id: child.clone(),
-                        parent_session_id,
+                        parent_session_id: parent.clone(),
                         parent_tool_call_id: Some(id.clone()),
                         title,
                         status,
@@ -1729,7 +1693,6 @@ impl Drop for CodexHarnessSessionHandle {
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_protocol::CollabAgentToolCallStatus;
     use std::future::{pending, ready};
 
     use super::*;
@@ -1788,7 +1751,7 @@ mod tests {
             title: "child".to_owned(),
             status: SubagentStatus::Running,
         };
-        assert!(route.register_subagent_if_valid("root", "child"));
+        route.prepare_publications(&["child".into()]);
         let (tx, mut rx) = mpsc::channel(1);
         let stop = CancellationToken::new();
         stop.cancel();
@@ -1805,7 +1768,7 @@ mod tests {
                 .borrow()
         );
 
-        assert!(route.register_subagent_if_valid("root", "other"));
+        route.prepare_publications(&["other".into()]);
         drop(rx);
         assert!(!route.send_event(&tx, &stop, delegated("other")).await);
         assert!(
@@ -1819,7 +1782,7 @@ mod tests {
     #[tokio::test]
     async fn reverse_receipt_stop_releases_blocked_delegation_and_failure() {
         let route = NativeThreadRoute::new("root".to_owned());
-        assert!(route.register_subagent_if_valid("root", "child"));
+        route.prepare_publications(&["child".into()]);
         let published = route.subagent_publication("child").expect("registered");
         let (tx, mut rx) = mpsc::channel(1);
         tx.try_send(HarnessStreamEvent::TurnIdleWarningCleared)
@@ -1915,41 +1878,33 @@ mod tests {
     }
 
     #[test]
-    fn observe_notification_rejects_mismatched_outer_thread_source() {
+    fn only_confirmed_children_get_a_publication_and_one_terminal() {
         let route = NativeThreadRoute::new("root-1".to_owned());
-        let spoofed = CodexServerNotification::ItemStarted {
-            thread_id: "external-rogue-thread".to_owned(),
-            turn_id: "t-1".to_owned(),
-            item: CodexThreadItem::CollabAgentToolCall {
-                id: "collab-spoof".to_owned(),
-                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
-                status: CollabAgentToolCallStatus::InProgress,
-                sender_thread_id: "root-1".to_owned(),
-                receiver_thread_ids: vec!["rogue-child".to_owned()],
-                prompt: None,
-                agents_states: BTreeMap::new(),
-            },
-        };
-        route.observe_notification(&spoofed);
+        // 外层与发送者不符由分流器拒绝，交付空确认集。
+        route.prepare_publications(&[]);
         assert!(!route.owns_subagent("rogue-child"));
         assert!(!route.owns_thread(Some("rogue-child")));
-
-        let legitimate = CodexServerNotification::ItemStarted {
-            thread_id: "root-1".to_owned(),
-            turn_id: "t-1".to_owned(),
-            item: CodexThreadItem::CollabAgentToolCall {
-                id: "collab-real".to_owned(),
-                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
-                status: CollabAgentToolCallStatus::InProgress,
-                sender_thread_id: "root-1".to_owned(),
-                receiver_thread_ids: vec!["real-child".to_owned()],
-                prompt: None,
-                agents_states: BTreeMap::new(),
-            },
+        route.prepare_publications(&["real-child".into()]);
+        assert!(route.owns_subagent("real-child ") && route.owns_thread(Some(" real-child")));
+        assert!(route.subagent_publication("rogue-child").is_none());
+        let signal = route.subagent_publication("real-child").unwrap();
+        route
+            .subagent_publisher("\treal-child")
+            .unwrap()
+            .send_replace(true);
+        assert!(route.try_mark_terminal_sent(" real-child "));
+        route.prepare_publications(&["real-child".into()]);
+        assert!(*signal.borrow() && *route.subagent_publication("real-child").unwrap().borrow());
+        assert!(!route.try_mark_terminal_sent("real-child"));
+        assert_eq!(route.subagents.len(), 1);
+        let old = CodexServerNotification::AgentMessageDelta {
+            thread_id: "\troot-1".into(),
+            turn_id: " turn ".into(),
+            item_id: " msg ".into(),
+            delta: "old".into(),
         };
-        route.observe_notification(&legitimate);
-        assert!(route.owns_subagent("real-child"));
-        assert!(route.owns_thread(Some("real-child")));
+        assert!(route.stale_root_notification(&old, "turn"));
+        assert!(!route.stale_root_notification(&old, " turn "));
     }
 }
 

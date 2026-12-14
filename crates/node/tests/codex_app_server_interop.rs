@@ -2,6 +2,8 @@
 
 #[path = "codex_app_server_interop/probe_idle.rs"]
 mod probe_idle;
+#[path = "codex_app_server_interop/routed.rs"]
+mod routed;
 mod support;
 
 use std::collections::BTreeMap;

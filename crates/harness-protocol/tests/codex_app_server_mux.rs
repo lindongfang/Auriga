@@ -36,6 +36,9 @@ const MOCK_ENV_DUMP_ENV: &str = "AURIGA_TEST_CODEX_MUX_ENV_DUMP";
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[path = "codex_app_server_mux/routed.rs"]
+mod routed;
+
 fn main() {
     if let Ok(mode) = env::var(MOCK_MODE_ENV) {
         run_mock_codex_server(&mode);
@@ -67,6 +70,7 @@ fn main() {
             "P3HD1_thread_start_resume_config_and_raw_approval_passthrough",
             test_p3hd1_thread_start_resume_config_and_raw_approval_passthrough,
         ),
+        ("CDRT-002_routed_start_resume_and_rollback", routed::run),
     ];
 
     let filter = env::args().nth(1);
@@ -121,6 +125,7 @@ fn run_mock_codex_server(mode: &str) {
     let log_path = env::var_os(MOCK_STDIN_LOG_ENV).map(PathBuf::from);
 
     match mode {
+        "routed" => routed::serve(&mut reader, &mut stdout, log_path.as_deref()),
         "legacy_single" => mock_legacy_single(&mut reader, &mut stdout, log_path.as_deref()),
         "unsubscribe_and_errors" => {
             mock_unsubscribe_and_errors(&mut reader, &mut stdout, log_path.as_deref());

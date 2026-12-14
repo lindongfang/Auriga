@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "codex_app_server_interop/routed_server.rs"]
+mod routed_server;
+
 type StdoutWriter = Arc<Mutex<std::io::Stdout>>;
 
 fn main() {
@@ -352,6 +355,7 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut pending_multi_requests: HashMap<String, (String, String, String)> = HashMap::new();
     let mut pending_swap_requests: HashMap<String, (String, String)> = HashMap::new();
     let mut fault_hanging_threads: HashMap<String, String> = HashMap::new();
+    let mut routes = routed_server::Routes::default();
 
     while let Some(Ok(raw_line)) = lines.next() {
         if wire_path.is_some() {
@@ -536,6 +540,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                         }
                     }),
                 );
+                if mode == "routed-lifecycle" {
+                    routes.established(&stdout, &root_id, false);
+                }
                 if mode == "adjacent_approval" {
                     // 先发一条未绑定线程的越权审批，再发一条绑定根线程的紧邻审批。
                     write_frame(
@@ -599,9 +606,15 @@ fn run_mock_codex_app_server(args: &[String]) {
                         "result": Value::Object(res_obj)
                     }),
                 );
+                if mode == "routed-lifecycle" {
+                    routes.established(&stdout, &tid, true);
+                }
             }
             "thread/unsubscribe" => {
                 let tid = msg["params"]["threadId"].as_str().unwrap_or("").to_owned();
+                if mode == "routed-lifecycle" {
+                    routes.late(&stdout, &tid);
+                }
                 append_log(log_path.as_ref(), &format!("UNSUBSCRIBED={tid}"));
                 match unsubscribe_mode.as_str() {
                     "unsupported" => write_frame(
@@ -918,6 +931,8 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
 
                 match mode.as_str() {
+                    "routed" => routes.start(&stdout, &tid, &turn_id, &prompt_text),
+                    "routed-lifecycle" => routes.turn(&stdout, tid, turn_id, &prompt_text),
                     "browser_transcript" => browser_turn(&stdout, &tid, &turn_id, &prompt_text),
                     "staged_attachment_lifecycle" => {
                         run_staged_attachment_turn(&stdout, tid, turn_seq, &prompt_text);
@@ -1943,6 +1958,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
             }
             "turn/interrupt" => {
+                if mode == "routed-lifecycle" {
+                    routes.finish_sibling(&stdout);
+                }
                 let tid = msg["params"]["threadId"]
                     .as_str()
                     .unwrap_or("codex-raw-root-1");
@@ -2156,6 +2174,10 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
             }
             "" => {
+                if mode == "routed" {
+                    routes.reply(&stdout, &req_id);
+                    continue;
+                }
                 let resp_id = req_id.clone();
                 if let Some(id_str) = resp_id.as_str()
                     && let Some((tid, t_id, kind)) = pending_multi_requests.remove(id_str)

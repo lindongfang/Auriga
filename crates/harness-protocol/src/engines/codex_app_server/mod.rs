@@ -20,7 +20,8 @@ pub use elicitation::{
 };
 pub use error::{ACTIVE_TURN_NOT_STEERABLE_SAFE_MESSAGE, is_codex_active_turn_not_steerable};
 pub use mux::{
-    CodexMultiplexClient, CodexMultiplexConfig, CodexThreadRouteConfig, CodexThreadRouteHandle,
+    CodexMultiplexClient, CodexMultiplexConfig, CodexRoutedNotification,
+    CodexRoutedNotificationObserver, CodexThreadRouteConfig, CodexThreadRouteHandle,
     DEFAULT_MUX_EVENT_CHANNEL_CAPACITY, MIN_MUX_EVENT_CHANNEL_CAPACITY,
     connect_codex_multiplex_client,
 };

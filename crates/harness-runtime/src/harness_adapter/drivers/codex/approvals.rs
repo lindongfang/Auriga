@@ -14,10 +14,10 @@ use crate::model::{
 };
 use auriga_harness_protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest, CodexApprovalRouter,
-    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexThreadRouteConfig,
-    CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep, CodexTurnPlanStepStatus,
-    CodexUserInputRequest, CodexUserInputRouter, DriverElicitationDecision,
-    DriverError as ProtocolError, is_codex_active_turn_not_steerable,
+    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexRoutedNotificationObserver,
+    CodexThreadRouteConfig, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep,
+    CodexTurnPlanStepStatus, CodexUserInputRequest, CodexUserInputRouter,
+    DriverElicitationDecision, DriverError as ProtocolError, is_codex_active_turn_not_steerable,
 };
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
@@ -39,11 +39,7 @@ fn reverse_target(
     id: &str,
     timeout: Duration,
 ) -> Option<ReverseTarget> {
-    let id = if id.trim() == route.raw_root_id {
-        &route.raw_root_id
-    } else {
-        id
-    };
+    let id = id.trim();
     route.reverse_requests.target(
         events,
         &route.raw_root_id,
@@ -87,7 +83,7 @@ pub(crate) fn build_codex_thread_route_config(
     runtime: &DriverRuntimeConfig,
     events_tx: &mpsc::Sender<HarnessStreamEvent>,
     route_lock: &Arc<OnceLock<NativeThreadRoute>>,
-) -> CodexThreadRouteConfig {
+) -> (CodexThreadRouteConfig, CodexRoutedNotificationObserver) {
     let mut cfg = CodexThreadRouteConfig::default();
 
     let established_route = Arc::clone(route_lock);
@@ -96,11 +92,13 @@ pub(crate) fn build_codex_thread_route_config(
     }));
 
     let notif_route = Arc::clone(route_lock);
-    cfg.notification_observer = Some(Arc::new(move |notif| {
-        if let Some(route) = notif_route.get() {
-            route.observe_notification(notif);
+    let observer: CodexRoutedNotificationObserver = Arc::new(move |routed| {
+        if let Some(route) = notif_route.get()
+            && let Some(confirmed) = routed.confirmed_receivers()
+        {
+            route.prepare_publications(confirmed);
         }
-    }));
+    });
 
     // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
     let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
@@ -143,7 +141,7 @@ pub(crate) fn build_codex_thread_route_config(
         }
     }));
 
-    cfg
+    (cfg, observer)
 }
 
 pub(crate) fn map_codex_driver_error_to_pump(err: &ProtocolError) -> PumpFailure {
@@ -450,10 +448,7 @@ mod tests {
     fn codex_subagent_diagnostic_routes_before_delegation_publication() {
         use crate::harness_adapter::drivers::codex::CodexDescriptor;
 
-        use auriga_harness_protocol::{
-            CodexServerNotification, CodexThreadItem, CollabAgentTool, CollabAgentToolCallStatus,
-            UnknownReverseRequestNotice,
-        };
+        use auriga_harness_protocol::UnknownReverseRequestNotice;
 
         let runtime = DriverRuntimeConfig {
             descriptor: Arc::new(CodexDescriptor),
@@ -480,31 +475,18 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel(8);
         let route = Arc::new(OnceLock::new());
-        let cfg = build_codex_thread_route_config(&runtime, &tx, &route);
+        let (cfg, _) = build_codex_thread_route_config(&runtime, &tx, &route);
+        assert!(cfg.notification_observer.is_none());
         cfg.thread_established_observer.expect("bind root")("root");
-        cfg.notification_observer.expect("register children")(
-            &CodexServerNotification::ItemStarted {
-                thread_id: "root".into(),
-                turn_id: "turn".into(),
-                item: CodexThreadItem::CollabAgentToolCall {
-                    id: "spawn".into(),
-                    tool: CollabAgentTool::SpawnAgent,
-                    status: CollabAgentToolCallStatus::InProgress,
-                    sender_thread_id: "root".into(),
-                    receiver_thread_ids: vec!["child-a".into(), "child-b".into()],
-                    prompt: None,
-                    agents_states: std::collections::BTreeMap::new(),
-                },
-            },
-        );
         let route = route.get().expect("root route");
+        route.prepare_publications(&["child-a".into(), "child-b".into()]);
         let published = ["child-a", "child-b"]
             .map(|id| route.subagent_publication(id).expect("registered child"));
         assert!(published.iter().all(|signal| !*signal.borrow()));
 
         let observe = cfg.unknown_reverse_request_observer.expect("diagnostics");
         for (thread, method) in [
-            ("child-a", "first"),
+            (" child-a\t", "first"),
             ("foreign", "unbound"),
             ("child-b", "second"),
             ("root", "parent"),

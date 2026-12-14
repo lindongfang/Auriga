@@ -16,7 +16,35 @@ const consumers = [
 
 const protocol = `use auriga_harness_protocol::{
     SessionPromptParams, TurnStartParams, SessionSetModeResult, ModelListParams,
+    CodexMultiplexClient, CodexNotificationObserver, CodexRoutedNotification,
+    CodexRoutedNotificationObserver, CodexServerNotification, CodexThreadRouteConfig,
+    ThreadStartParams, ThreadResumeParams, DriverError,
 };
+use std::sync::Arc;
+use tokio::sync::mpsc::Receiver;
+
+async fn routes(client: &CodexMultiplexClient, start: &ThreadStartParams, resume: &ThreadResumeParams)
+    -> Result<(), DriverError> {
+    let legacy: CodexNotificationObserver = Arc::new(|_: &CodexServerNotification| {});
+    let mut config = CodexThreadRouteConfig {
+        event_channel_capacity: 16, approval_handler: None, approval_router: None,
+        user_input_handler: None, user_input_router: None, notification_observer: Some(legacy),
+        thread_established_observer: None, unknown_reverse_request_observer: None,
+    };
+    let (_, _, _): (_, _, Receiver<CodexServerNotification>) = client.thread_start(start, config.clone()).await?;
+    let (_, _, _): (_, _, Receiver<CodexServerNotification>) = client.thread_resume(resume, config.clone()).await?;
+    config.notification_observer = None;
+    let observer: CodexRoutedNotificationObserver = Arc::new(|r| {
+        let _: &CodexServerNotification = r.notification();
+        let _: Option<&[String]> = r.confirmed_receivers();
+    });
+    let (_, h, mut rx): (_, _, Receiver<CodexRoutedNotification>) =
+        client.thread_start_routed(start, config.clone(), Some(observer)).await?;
+    if let Some(n) = rx.recv().await { assert!(h.matches_notification(&n)); }
+    let (_, _, _): (_, _, Receiver<CodexRoutedNotification>) =
+        client.thread_resume_routed(resume, config, None).await?;
+    Ok(())
+}
 
 fn consumer<T: Clone + Eq + std::fmt::Debug>(value: T) {
     let _ = format!("{value:?} {value:#?}");
@@ -24,6 +52,7 @@ fn consumer<T: Clone + Eq + std::fmt::Debug>(value: T) {
 }
 
 fn main() {
+    let _ = routes;
     consumer(SessionPromptParams {
         session_id: "session".into(), prompt: vec![], extra: Default::default(),
     });
@@ -36,12 +65,17 @@ fn main() {
 }
 `
 
-function cargo(cwd, args) {
+function cargo(cwd, args, expectedError) {
   const run = spawnSync('cargo', [...args, '--offline', '--manifest-path', join(cwd, 'Cargo.toml')], {
     cwd: root, encoding: 'utf8', timeout: 600000,
     env: { ...process.env, CARGO_TARGET_DIR: join(temp, 'target') },
   })
   if (run.error) throw run.error
+  if (expectedError) {
+    assert.equal(run.status, 101, 'read-only notification contract was not enforced')
+    assert.ok(run.stderr.includes(`error[${expectedError}]`), run.stderr)
+    return
+  }
   assert.equal(run.status, 0, run.stderr)
   return run.stdout
 }
@@ -58,6 +92,10 @@ try {
         const path = JSON.stringify(join(root, 'crates', dep))
         return `auriga-${dep} = { path = ${path}, default-features = ${defaults} }`
       })
+      if (name === 'protocol') {
+        paths.push('tokio = { version = "1.45.0", default-features = false, features = ["sync"] }')
+        paths.push('serde_json = { version = "1.0.157", default-features = false, features = ["std"] }')
+      }
       copyFileSync(join(root, 'Cargo.lock'), join(cwd, 'Cargo.lock'))
       writeFileSync(join(cwd, 'Cargo.toml'), `[workspace]
 [package]
@@ -74,6 +112,20 @@ ${paths.join('\n')}
       if (name !== 'independent') expected.add('platform')
       if (name === 'registered') expected.add('harness-protocol')
       assert.deepEqual(actual, expected)
+      if (name === 'protocol') {
+        const rejected = [
+          ['E0451', 'fn forge(n: CodexServerNotification) { let _ = CodexRoutedNotification { notification: n, confirmed: None, binding: Arc::new(()) }; }'],
+          ['E0596', 'fn change(n: &CodexRoutedNotification) { n.confirmed_receivers().unwrap()[0].clear(); }'],
+          ['E0277', 'fn serialize(n: &CodexRoutedNotification) { let _ = serde_json::to_string(n); }'],
+        ]
+        for (const [code, sample] of rejected) {
+          writeFileSync(main, `${protocol}\n${sample}\n`)
+          cargo(cwd, ['check', '--locked'], code)
+        }
+        writeFileSync(main, protocol)
+        cargo(cwd, ['check', '--locked'])
+        console.log(`read-only routed notification rejected ${rejected.length} invalid consumers`)
+      }
       console.log(`harness consumer passed ${name} default-features=${defaults}`)
     }
   }

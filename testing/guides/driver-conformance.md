@@ -31,6 +31,21 @@ node testing/ci/harness-consumers.mjs
 
 `profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](harness-verification.md) 执行，单独记录环境、结果或未运行原因。
 
+## Codex 共享连接的委派归属
+
+```sh
+cargo test --locked -p auriga-harness-protocol --lib codex_app_server::mux::tests
+cargo test --locked -p auriga-harness-protocol --test codex_app_server_mux
+cargo test --locked -p auriga-harness-runtime --lib -- ::drivers::codex:: reverse_receipt
+cargo test --locked -p auriga-node --test mock_codex_app_server --test codex_app_server_interop -- routed_ acp_036_ acp_052_ --test-threads=1 --nocapture
+```
+
+[分流器](../../crates/harness-protocol/src/engines/codex_app_server/mux.rs)的 `thread_start_routed` 和 `thread_resume_routed` 返回只读结果。`notification()` 保留原通知，`confirmed_receivers()` 仅对委派返回本次确认列表。空列表代表全拒。`matches_notification` 只检查是否同一次绑定，另用 `is_registered` 查当前状态。旧入口继续投递未裁剪通知。新入口的旧 `notification_observer` 必须留空，观察器通过单独参数提供。
+
+用[双树夹具](../../crates/node/tests/codex_app_server_interop/routed.rs)核对受管进程实收记录。先让 B 委派 Y，再由 A 同时委派 X 和 Y。普通组与空白组各跑首次审批和首次提问，四组均须 `foreign_delegations=0`、`foreign_rows=0`，各有两次创建、两次模型查询、两次回合、两次退订和四次答复。混合委派只在输入端出现，A 的步骤和子索引只含 X。仅运行 `CMUX-004` 无法检出运行库重新认领 Y。
+
+嵌套组逐键核对重传与完成、同一子线程的两次独立委派、直接父级及子终态。卸载组通过宿主驱动端口验证中断目标、解绑后迟到请求的取消和原编号恢复。工作区外消费者另用 `node testing/ci/harness-consumers.mjs` 检查两套签名及只读边界。实收正文仅在临时目录中核对，报告只保留计数和结果。
+
 ## 新驱动如何接入
 
 1. 在 [夹具模块](../../crates/node/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/node/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。用 `starts` 和 `reply` 给出回合开始与文本增量的有序期望。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。

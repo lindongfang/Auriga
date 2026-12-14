@@ -71,7 +71,22 @@ mode: required
 
 ## Verification Results
 
-上述起点检查仅为开发对照。集成结果待受测提交，详细证据仅保存于 `testing/runs/confirm-codex-delegation-routes/`。
+### 开发对照
+
+以下是主执行者在 Windows 上的实测，日志在 `testing/runs/confirm-codex-delegation-routes/`。独立验收另记。
+
+- WP1 旧实现的分流器已能拒绝其他树持有的线程，但运行库按未经筛选的原列表再次登记并发布。`red-first.txt`、`red.txt` 及 `red-scope.txt` 记录只改测试时的失败。将最终四份 Node 测试文件覆盖到 `7ceb9481` 的独立源码副本，以独立目标目录重跑 `routed_mixed`，`red-final-fixture.txt` 的审批优先和提问优先均在 A 误发 B 的委派处失败，每组多一条委派和一条查询结果。同期 `control-cmux004.txt` 单例通过。
+- WP2 将发起者、接收者与所属绑定放在一次路由锁内判断。锁外先观察、再向该槽的唯一队列投递。原生入口与新入口共用创建和恢复守卫，旧配置字面量保持可用。`pv1-unit.txt` 8 项、`pv1-mux.txt` 7 项通过，另单跑 CMUX-004 命中 1 项。覆盖来源不符、全拒、重入、慢消费、跨连接、同名重绑及挂起交互回收。
+- WP3 创建与恢复的每次尝试独立持有根、发布状态和上行通道。同步登记和异步转换只用确认名单。原始接收者在历史预览中只作展示。按 CR-T01 修正四路回执测试中 Codex 的空白对照，已确认键的两种写法各跑六种发布及撤销路径，未登记和纯空白仍拒绝，ACP 原拒绝断言保留。伪造外层的负例移到协议判定处。`pv2-codex.txt` 30 项、`pv2-receipt.txt` 5 项通过，过滤有重叠。
+- WP3、WP4 的 `green-first.txt`、`pv3-trees.txt`、`pv3-sess.txt` 分别对照首次修复及最终用例。最终 10、2、1 项通过。四组混合样本中 A 的越界委派和查询结果均为零。每组两棵树共用并回收一个进程，实收 14 帧，握手 1 次，查询模型、创建、回合及退订各 2 次，回复 4 次，方法顺序与输入一致。嵌套组有 3 个委派键、2 个不同子终态和 3 个未绑定请求答复。驱动端口组核对空闲委派、4 个回合、1 次定向中断、退订后迟到请求及 1 次同名恢复。
+- `pv4-samples.txt` 13 项、`pv4-faults.txt` 1 加 1 项、`pv4-redact.txt` 27 加 4 项通过。`consumers-1.txt` 六组工作区外编译和依赖树通过，两种协议配置分别拒绝外部构造、修改和序列化。`pv5-rules.txt` 三项静态门禁 14、7、18 项通过。无新增产品依赖、锁文件或客户端协议变更。
+- `pv5-build-rust.txt` 构建通过。`pv5-check-web.txt` 辅助 14、单元 206、Chromium 和 WebKit 各 57 项通过。`pv5-deny-online.txt` 在线公告、依赖禁用、许可和来源检查通过，`deny-db.txt` 记录公告库 `65a1036c9f9dd0462391d097dc7c0933d33e7e65`。`cross-*.txt` 三个驱动包对 Linux x86_64 和 macOS arm64 的全目标全特性交叉检查通过。缺少两个原生执行环境，原生测试均为 not-run。真实厂商专项未使用账号或付费模型。
+
+- `pv5-check-rust.txt` 全工作区格式、Clippy、测试和文档检查退出 0。标准报告累计通过 1772 次、忽略 40 次，包含两次运行的库测试。另有 ACP 14、Codex 分流器 7、传输 7 个自定义用例通过。六个新增 `routed_` 端到端用例均命中。`pv5-source-hashes.txt` 列出本次受测的 16 个产品、验证及指南文件，均在工程检查开始前完成。开发勾选后 `suite-dev.txt` 和 `spec-dev.txt` 两项结构检查通过。
+
+回退时一并撤回协议新增入口、运行库消费、受控测试及工作区外消费者变动，保留前批脱敏。旧版本具有上述跨树误发风险，不应以旧版本作为修复后的交付物。
+
+### 独立验收
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

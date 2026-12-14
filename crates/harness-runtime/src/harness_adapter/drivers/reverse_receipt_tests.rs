@@ -170,7 +170,7 @@ fn codex_invocation(
     response_committed: oneshot::Receiver<bool>,
 ) -> Option<Invocation> {
     let route = NativeThreadRoute::new("root".into());
-    assert!(route.register_subagent_if_valid("root", "child"));
+    route.prepare_publications(&["child".into()]);
     let published = route.subagent_publisher("child").expect("registered child");
     let owner = Arc::clone(&route.reverse_requests);
     let root = Arc::new(OnceLock::from(route));
@@ -430,13 +430,13 @@ enum Publication {
     Shutdown,
 }
 
-async fn child_case(path: Path, action: Publication) {
+async fn child_case(path: Path, action: Publication, source: &str) {
     let wait = if matches!(action, Publication::Expire) {
         Duration::from_millis(10)
     } else {
         WAIT
     };
-    let mut req = start(path, "child", wait).expect("registered child");
+    let mut req = start(path, source, wait).expect("registered child");
     // 单次轮询确保回调确已进入等待。同一线程在下次轮询前同时置位取消与发布。
     assert!(!*req.published.borrow());
     assert!(req.callback.as_mut().now_or_never().is_none());
@@ -477,7 +477,26 @@ async fn child_case(path: Path, action: Publication) {
 async fn four_routes_wait_for_child_publication_and_fail_closed_on_cancel() {
     for path in PATHS {
         assert!(start(path, "foreign", WAIT).is_none());
-        assert!(start(path, " child ", WAIT).is_none());
+        assert!(start(path, " foreign ", WAIT).is_none());
+        match path {
+            Path::AcpApproval | Path::CodexApproval => assert!(start(path, "  ", WAIT).is_none()),
+            Path::AcpQuestion => {
+                let blank = json!({"sessionId":"  ", "questions":sample_questions()});
+                assert!(parse_acp_elicitation_params(&raw(&blank.to_string())).is_err());
+            }
+            Path::CodexQuestion => {
+                let blank = json!({"threadId":"  ", "questions":sample_questions()});
+                assert!(parse_codex_user_input_params(&raw(&blank.to_string())).is_err());
+            }
+        }
+        let sources = match path {
+            Path::AcpApproval | Path::AcpQuestion => {
+                assert!(start(path, " child ", WAIT).is_none());
+                &["child"][..]
+            }
+            // Codex 仅以协议层已确认的规范线程键查找同一个发布信号。
+            Path::CodexApproval | Path::CodexQuestion => &["child", " child "][..],
+        };
         for action in [
             Publication::Publish,
             Publication::Expire,
@@ -486,9 +505,11 @@ async fn four_routes_wait_for_child_publication_and_fail_closed_on_cancel() {
             Publication::Close,
             Publication::Shutdown,
         ] {
-            timeout(Duration::from_secs(2), child_case(path, action))
-                .await
-                .unwrap_or_else(|_| panic!("{path:?} {action:?} stalled"));
+            for source in sources {
+                timeout(Duration::from_secs(2), child_case(path, action, source))
+                    .await
+                    .unwrap_or_else(|_| panic!("{path:?} {action:?} stalled"));
+            }
         }
     }
 }

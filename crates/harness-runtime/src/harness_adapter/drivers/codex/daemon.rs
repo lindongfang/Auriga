@@ -60,6 +60,32 @@ use super::descriptor::CodexDescriptor;
 use super::preview::collect_codex_thread_preview;
 use super::session::{NativeThreadRoute, wrap_opened_codex_session};
 
+// 复用连接断开时，下一次建立必须拥有独立的根登记、交互等待和上行通道。
+struct RouteAttempt {
+    root: Arc<OnceLock<NativeThreadRoute>>,
+    events_tx: mpsc::Sender<HarnessStreamEvent>,
+    events_rx: mpsc::Receiver<HarnessStreamEvent>,
+}
+
+impl RouteAttempt {
+    fn new() -> Self {
+        let (events_tx, events_rx) = mpsc::channel(256);
+        Self {
+            root: Arc::new(OnceLock::new()),
+            events_tx,
+            events_rx,
+        }
+    }
+
+    fn established(&self, id: &str) -> Result<NativeThreadRoute, DriverFault> {
+        self.root
+            .get()
+            .filter(|route| route.raw_root_id == id)
+            .cloned()
+            .ok_or(DriverFault::InternalUnavailable)
+    }
+}
+
 pub(crate) const DEFAULT_CODEX_PERMISSION_MODE: &str = "workspace-write";
 pub(crate) const DEFAULT_UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const MODEL_DISCOVERY_FAILURE_COOLDOWN: Duration = DEFAULT_PROBE_FAILURE_COOLDOWN;
@@ -1344,15 +1370,15 @@ impl CodexAppServerBackend {
         initial_config: HarnessInitialSessionConfig,
         runtime: DriverRuntimeConfig,
     ) -> Result<StartedHarnessSession, DriverFault> {
-        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let route_lock = Arc::new(OnceLock::new());
         let (start_model, start_sandbox) = normalize_initial_session_config(&initial_config)?;
         let initial_config_applied = start_model.is_some() || start_sandbox.is_some();
         let workspace_path = spec.workspace_path.clone();
 
-        let (instance, _op_lease, (res, route_handle, notif_rx)) = self
+        let (instance, _op_lease, ((res, route_handle, notif_rx), attempt)) = self
             .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
-                let route_cfg = build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
+                let attempt = RouteAttempt::new();
+                let (route_cfg, observer) =
+                    build_codex_thread_route_config(&runtime, &attempt.events_tx, &attempt.root);
                 let params = ThreadStartParams {
                     cwd: Some(workspace_path.clone()),
                     model: start_model.clone(),
@@ -1360,10 +1386,17 @@ impl CodexAppServerBackend {
                     sandbox: start_sandbox.clone(),
                     extra: BTreeMap::new(),
                 };
-                async move { inst.client.thread_start(&params, route_cfg).await }
+                async move {
+                    let opened = inst
+                        .client
+                        .thread_start_routed(&params, route_cfg, Some(observer))
+                        .await?;
+                    Ok((opened, attempt))
+                }
             })
             .await?;
 
+        let route = attempt.established(route_handle.root_thread_id())?;
         if let Err(err) = self
             .refresh_discovered_models_nonblocking(&instance.client, &runtime)
             .await
@@ -1371,10 +1404,6 @@ impl CodexAppServerBackend {
             route_handle.unregister();
             return Err(err);
         }
-
-        let route = route_lock
-            .get_or_init(|| NativeThreadRoute::new(res.thread.id.clone()))
-            .clone();
 
         let env_snap = runtime.login_env.get_or_capture().await;
         let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
@@ -1421,8 +1450,8 @@ impl CodexAppServerBackend {
             route,
             route_handle,
             notif_rx,
-            events_tx,
-            events_rx,
+            attempt.events_tx,
+            attempt.events_rx,
             spec.root_session_id,
             effective_harness_id,
             runtime,
@@ -1571,27 +1600,36 @@ impl HarnessDriverBackend for CodexAppServerBackend {
         native_session_id: String,
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, DriverFault>> {
-        let (events_tx, events_rx) = mpsc::channel::<HarnessStreamEvent>(256);
-        let route_lock = Arc::new(OnceLock::new());
         Box::pin(async move {
             let raw_id = decode_codex_native_id(&native_session_id).to_owned();
             if raw_id.is_empty() {
                 return Err(DriverFault::InvalidRequest);
             }
             let workspace_path = spec.workspace_path.clone();
-            let (instance, _op_lease, (res, route_handle, notif_rx)) = self
+            let (instance, _op_lease, ((res, route_handle, notif_rx), attempt)) = self
                 .run_with_shared_instance(&spec.harness_id, &runtime, |inst| {
-                    let route_cfg =
-                        build_codex_thread_route_config(&runtime, &events_tx, &route_lock);
+                    let attempt = RouteAttempt::new();
+                    let (route_cfg, observer) = build_codex_thread_route_config(
+                        &runtime,
+                        &attempt.events_tx,
+                        &attempt.root,
+                    );
                     let params = ThreadResumeParams {
                         thread_id: raw_id.clone(),
                         cwd: Some(workspace_path.clone()),
                         extra: BTreeMap::new(),
                     };
-                    async move { inst.client.thread_resume(&params, route_cfg).await }
+                    async move {
+                        let opened = inst
+                            .client
+                            .thread_resume_routed(&params, route_cfg, Some(observer))
+                            .await?;
+                        Ok((opened, attempt))
+                    }
                 })
                 .await?;
 
+            let route = attempt.established(route_handle.root_thread_id())?;
             if let Err(err) = self
                 .refresh_discovered_models_nonblocking(&instance.client, &runtime)
                 .await
@@ -1599,15 +1637,6 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 route_handle.unregister();
                 return Err(err);
             }
-
-            let established_id = if res.thread.id.trim().is_empty() {
-                raw_id
-            } else {
-                res.thread.id
-            };
-            let route = route_lock
-                .get_or_init(|| NativeThreadRoute::new(established_id))
-                .clone();
 
             let env_snap = runtime.login_env.get_or_capture().await;
             let mut caps = self.capabilities_with_env(&spec.harness_id, &env_snap);
@@ -1649,8 +1678,8 @@ impl HarnessDriverBackend for CodexAppServerBackend {
                 route,
                 route_handle,
                 notif_rx,
-                events_tx,
-                events_rx,
+                attempt.events_tx,
+                attempt.events_rx,
                 spec.root_session_id,
                 effective_harness_id,
                 runtime,
@@ -1838,6 +1867,34 @@ impl HarnessDriverBackend for CodexAppServerBackend {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn retry_cannot_reuse_previous_root_publication_or_event_channel() {
+        let previous = RouteAttempt::new();
+        let fresh = RouteAttempt::new();
+        assert!(fresh.established("root").is_err());
+        let _ = previous.root.set(NativeThreadRoute::new("root".into()));
+        let old = previous.established("root").unwrap();
+        old.prepare_publications(&["child".into()]);
+        old.subagent_publisher("child").unwrap().send_replace(true);
+        let delayed = previous.events_tx.downgrade();
+        previous
+            .events_tx
+            .try_send(HarnessStreamEvent::TurnIdleWarningCleared)
+            .unwrap();
+        drop(previous);
+        assert!(delayed.upgrade().is_none());
+        let _ = fresh.root.set(NativeThreadRoute::new("root".into()));
+        assert!(fresh.established("other").is_err());
+        let current = fresh.established("root").unwrap();
+        assert!(!Arc::ptr_eq(
+            &old.reverse_requests,
+            &current.reverse_requests
+        ));
+        assert!(fresh.events_rx.is_empty() && current.subagent_publication("child").is_none());
+        current.prepare_publications(&["child".into()]);
+        assert!(!*current.subagent_publication("child").unwrap().borrow());
+    }
 
     #[tokio::test]
     async fn build_shared_process_spec_omits_thread_unload_delay_and_preserves_custom_args() {
