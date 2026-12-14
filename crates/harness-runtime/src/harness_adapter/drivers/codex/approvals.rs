@@ -12,6 +12,7 @@ use crate::model::{
 use crate::model::{
     HarnessFileDiffItem, HarnessPermissionDecision, HarnessPermissionOption, HarnessStreamEvent,
 };
+use auriga_harness_protocol::engines::codex_app_server::approval::DecisionKind;
 use auriga_harness_protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest, CodexApprovalRouter,
     CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexRoutedNotificationObserver,
@@ -216,43 +217,17 @@ pub(crate) fn parse_approval_option_id_key(raw_json: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 按极薄安全规则将原生 `availableDecisions` 项映射为统一 `kind` 与脱敏短文案（零敏感参数/域名泄漏）。
-pub(crate) fn classify_codex_raw_decision(
-    raw: &RawValue,
-    idx: usize,
-) -> (Option<&'static str>, String) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-        return (None, format!("原生决策选项 {}", idx + 1));
-    };
-    match val {
-        serde_json::Value::String(s) => match s.as_str() {
-            "accept" => (Some("allow_once"), "允许本次".to_owned()),
-            "acceptForSession" => (Some("allow_always"), "本会话内允许".to_owned()),
-            "decline" => (Some("reject_once"), "拒绝并继续".to_owned()),
-            "cancel" => (Some("reject_always"), "拒绝并中断回合".to_owned()),
-            _ => (None, format!("原生决策选项 {}", idx + 1)),
-        },
-        serde_json::Value::Object(map) => {
-            if map.contains_key("acceptWithExecpolicyAmendment") {
-                (Some("allow_always"), "按建议规则长期允许".to_owned())
-            } else if let Some(inner) = map.get("applyNetworkPolicyAmendment") {
-                let action = inner
-                    .get("network_policy_amendment")
-                    .or_else(|| inner.get("networkPolicyAmendment"))
-                    .unwrap_or(inner)
-                    .get("action")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim);
-                match action {
-                    Some("allow") => (Some("allow_always"), "按网络策略允许".to_owned()),
-                    Some("deny") => (Some("reject_always"), "按网络策略拒绝".to_owned()),
-                    _ => (None, "按网络策略处理".to_owned()),
-                }
-            } else {
-                (None, format!("原生决策选项 {}", idx + 1))
-            }
-        }
-        _ => (None, format!("原生决策选项 {}", idx + 1)),
+fn decision_label(kind: DecisionKind, idx: usize) -> (Option<&'static str>, String) {
+    match kind {
+        DecisionKind::Accept => (Some("allow_once"), "允许本次".to_owned()),
+        DecisionKind::AcceptForSession => (Some("allow_always"), "本会话内允许".to_owned()),
+        DecisionKind::Decline => (Some("reject_once"), "拒绝并继续".to_owned()),
+        DecisionKind::Cancel => (Some("reject_always"), "拒绝并中断回合".to_owned()),
+        DecisionKind::ExecPolicy => (Some("allow_always"), "按建议规则长期允许".to_owned()),
+        DecisionKind::NetworkAllow => (Some("allow_always"), "按网络策略允许".to_owned()),
+        DecisionKind::NetworkDeny => (Some("reject_always"), "按网络策略拒绝".to_owned()),
+        DecisionKind::NetworkOther => (None, "按网络策略处理".to_owned()),
+        DecisionKind::Unknown => (None, format!("原生决策选项 {}", idx + 1)),
     }
 }
 
@@ -274,7 +249,7 @@ pub(crate) fn build_blind_passthrough_codex_approval_options(
     for (idx, raw) in raw_decisions.into_iter().enumerate() {
         let short_id = format!("d{idx}");
         let raw_id_json = format!("\"{short_id}\"");
-        let (kind, label) = classify_codex_raw_decision(&raw, idx);
+        let (kind, label) = decision_label(DecisionKind::classify(&raw), idx);
         let wire_json = serde_json::to_string(&BlindOptionWire {
             option_id: &short_id,
             name: &label,
@@ -646,6 +621,85 @@ mod tests {
             Ok(HarnessStreamEvent::TurnIdleWarningCleared)
         ));
         assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ndc_008_dynamic_ids_are_local_to_each_approval_and_unknown_ids_cancel() {
+        use auriga_harness_protocol::transport::router::RpcCorrelationId;
+
+        let (events, mut rx) = mpsc::channel(4);
+        let route = Arc::new(OnceLock::from(NativeThreadRoute::new("root".into())));
+        let router = build_codex_approval_router(&events, &route, Duration::from_secs(2));
+        let mut pending = Vec::new();
+        for (id, wire) in [
+            (1, r#"{ "future": {"value":900719925474099312345} }"#),
+            (2, r#""\u0061ccept""#),
+            (3, r#""decline""#),
+            (4, ""),
+        ] {
+            let (committed, response_committed) = oneshot::channel();
+            let req = CodexApprovalRequest {
+                meta: CodexApprovalMeta {
+                    raw_id: RawValue::from_string(id.to_string()).unwrap(),
+                    correlation_id: RpcCorrelationId::U64(id),
+                    kind: if id == 2 {
+                        CodexApprovalKind::FileChange
+                    } else {
+                        CodexApprovalKind::CommandExecution
+                    },
+                    thread_id: "root".into(),
+                    turn_id: "turn".into(),
+                    item_id: format!("item-{id}"),
+                    reason: None,
+                    available_decisions: Some(if wire.is_empty() {
+                        vec![]
+                    } else {
+                        vec![RawValue::from_string(wire.into()).unwrap()]
+                    }),
+                },
+                cancellation: CancellationToken::new(),
+                response_committed,
+            };
+            let task = tokio::spawn(router(&req.meta).unwrap()(req));
+            let Some(HarnessStreamEvent::PermissionRequested(approval)) = rx.recv().await else {
+                panic!("expected approval")
+            };
+            let key = match id {
+                4 => {
+                    assert!(approval.options.iter().map(|o| o.option_id.as_str()).eq([
+                        "accept",
+                        "acceptForSession",
+                        "decline",
+                        "cancel"
+                    ]));
+                    "accept"
+                }
+                3 => "d999",
+                _ => {
+                    assert_eq!(approval.options[0].option_id, "d0");
+                    "d0"
+                }
+            };
+            pending.push((id, wire, key, approval, task, committed));
+        }
+        for (id, wire, key, approval, task, committed) in pending.into_iter().rev() {
+            approval
+                .responder
+                .send(HarnessPermissionDecision::Selected {
+                    option_id_raw_json: format!("\"{key}\""),
+                })
+                .unwrap();
+            let decision = task.await.unwrap();
+            match id {
+                4 => assert_eq!(decision, CodexApprovalDecision::Accept),
+                3 => assert_eq!(decision, CodexApprovalDecision::Cancel),
+                _ => assert!(
+                    decision.as_raw_json_literal() == wire,
+                    "cross-request decision"
+                ),
+            }
+            let _ = committed.send(true);
+        }
     }
 
     #[tokio::test]

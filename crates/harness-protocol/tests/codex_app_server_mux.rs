@@ -36,6 +36,10 @@ const MOCK_ENV_DUMP_ENV: &str = "AURIGA_TEST_CODEX_MUX_ENV_DUMP";
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[path = "codex_app_server_mux/budget.rs"]
+mod budget;
+#[path = "codex_app_server_mux/frames.rs"]
+mod frames;
 #[path = "codex_app_server_mux/routed.rs"]
 mod routed;
 
@@ -46,6 +50,11 @@ fn main() {
     }
 
     let tests: &[(&str, fn())] = &[
+        ("NDC-001_codex_complete_turn_frames", budget::run),
+        ("NDC-010_legacy_unknown_is_lossy", legacy_unknown_is_lossy),
+        ("NDC-010_single_unknown_frames", frames::single),
+        ("NDC-011_routed_unknown_frames", frames::routed),
+        ("NDC-012_invalid_and_limit_frames", frames::boundaries),
         (
             "CMUX-001_backward_compatible_single_session_and_exports",
             test_cmux_001_backward_compat_single_session,
@@ -91,6 +100,27 @@ fn main() {
     eprintln!("codex_app_server_mux: {executed} tests passed");
 }
 
+fn legacy_unknown_is_lossy() {
+    use auriga_harness_protocol::{CodexAppServerCodec, IncomingCodexMessage, WireEnvelopeCodec};
+    let old_view = |line: &[u8]| {
+        let IncomingCodexMessage::Notification { method, params } =
+            CodexAppServerCodec::parse_line(line).unwrap()
+        else {
+            panic!("expected notification");
+        };
+        let CodexServerNotification::Unknown { method, thread_id } =
+            CodexServerNotification::parse(&method, params.as_deref()).unwrap()
+        else {
+            panic!("expected unknown notification");
+        };
+        (method, thread_id)
+    };
+    let first = br#" {"method":"custom/future"} "#;
+    let second = br#"{"params":null, "method":"custom/future","x":900719925474099312345}"#;
+    assert!(first.as_slice() != second.as_slice() && old_view(first) == old_view(second));
+    eprintln!("NDC-010 distinct_frames=2 distinct_legacy_results=1");
+}
+
 // ================================= 纯净 stdio 确定性模拟桩 =================================
 
 fn run_mock_codex_server(mode: &str) {
@@ -125,6 +155,10 @@ fn run_mock_codex_server(mode: &str) {
     let log_path = env::var_os(MOCK_STDIN_LOG_ENV).map(PathBuf::from);
 
     match mode {
+        "ndc-budget" => budget::serve(&mut reader, &mut stdout, log_path.as_deref()),
+        m if m.starts_with("ndc-frame-") => {
+            frames::serve(m, &mut reader, &mut stdout, log_path.as_deref());
+        }
         "routed" => routed::serve(&mut reader, &mut stdout, log_path.as_deref()),
         "legacy_single" => mock_legacy_single(&mut reader, &mut stdout, log_path.as_deref()),
         "unsubscribe_and_errors" => {

@@ -18,10 +18,43 @@ const protocol = `use auriga_harness_protocol::{
     SessionPromptParams, TurnStartParams, SessionSetModeResult, ModelListParams,
     CodexMultiplexClient, CodexNotificationObserver, CodexRoutedNotification,
     CodexRoutedNotificationObserver, CodexServerNotification, CodexThreadRouteConfig,
-    ThreadStartParams, ThreadResumeParams, DriverError,
+    ThreadStartParams, ThreadResumeParams, DriverError, CodexAppServerLaunchConfig,
+    CodexAppServerCodec, CodexAppServerConnection, CodexReceivedNotification, WireEnvelopeCodec,
+    connect_codex_app_server, connect_codex_app_server_with_unknown_frames,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc::Receiver;
+
+fn launch(cfg: CodexAppServerLaunchConfig) -> CodexAppServerLaunchConfig {
+    CodexAppServerLaunchConfig {
+        spec: cfg.spec, request_timeout: cfg.request_timeout,
+        shutdown_grace_timeout: cfg.shutdown_grace_timeout, shutdown_force_timeout: cfg.shutdown_force_timeout,
+        event_channel_capacity: 16, approval_handler: None, approval_router: None, user_input_handler: None,
+        user_input_router: None, notification_observer: None, thread_established_observer: None,
+        unknown_reverse_request_observer: None, client_version: cfg.client_version, experimental_api: false,
+    }
+}
+
+fn single<T, R, F>(_: fn(R, CodexAppServerLaunchConfig) -> F)
+where F: std::future::Future<Output=Result<(CodexAppServerConnection, Receiver<T>), DriverError>> {}
+
+fn read_single(n: &CodexReceivedNotification) {
+    let _: &CodexServerNotification = n.notification();
+    let _: Option<&[u8]> = n.unknown_frame();
+}
+
+fn legacy(n: CodexServerNotification) {
+    use CodexServerNotification::*;
+    match n {
+        Unknown { method, thread_id } => { let _ = Unknown { method, thread_id }; }
+        TurnStarted { .. } | TurnCompleted { .. } | ItemStarted { .. } | ItemCompleted { .. }
+        | AgentMessageDelta { .. } | PlanDelta { .. } | ReasoningTextDelta { .. }
+        | ReasoningSummaryTextDelta { .. } | CommandExecutionOutputDelta { .. }
+        | FileChangeOutputDelta { .. } | FileChangePatchUpdated { .. } | TurnDiffUpdated { .. }
+        | TurnPlanUpdated { .. } | ThreadTokenUsageUpdated { .. } | ThreadReverted { .. }
+        | ServerRequestResolved { .. } | Error { .. } => {}
+    }
+}
 
 async fn routes(client: &CodexMultiplexClient, start: &ThreadStartParams, resume: &ThreadResumeParams)
     -> Result<(), DriverError> {
@@ -42,7 +75,13 @@ async fn routes(client: &CodexMultiplexClient, start: &ThreadStartParams, resume
         client.thread_start_routed(start, config.clone(), Some(observer)).await?;
     if let Some(n) = rx.recv().await { assert!(h.matches_notification(&n)); }
     let (_, _, _): (_, _, Receiver<CodexRoutedNotification>) =
-        client.thread_resume_routed(resume, config, None).await?;
+        client.thread_resume_routed(resume, config.clone(), None).await?;
+    let read: CodexRoutedNotificationObserver = Arc::new(|r| { let _: Option<&[u8]> = r.unknown_frame(); });
+    let (_, _, mut frames): (_, _, Receiver<CodexRoutedNotification>) =
+        client.thread_start_with_unknown_frames(start, config.clone(), Some(read)).await?;
+    if let Some(item) = frames.recv().await { let _: Option<&[u8]> = item.unknown_frame(); }
+    let (_, _, _): (_, _, Receiver<CodexRoutedNotification>) =
+        client.thread_resume_with_unknown_frames(resume, config, None).await?;
     Ok(())
 }
 
@@ -52,7 +91,10 @@ fn consumer<T: Clone + Eq + std::fmt::Debug>(value: T) {
 }
 
 fn main() {
-    let _ = routes;
+    let _ = (routes, launch, legacy, read_single);
+    let _ = CodexAppServerCodec::parse_line(b"{}");
+    single::<CodexServerNotification, _, _>(connect_codex_app_server);
+    single::<CodexReceivedNotification, _, _>(connect_codex_app_server_with_unknown_frames);
     consumer(SessionPromptParams {
         session_id: "session".into(), prompt: vec![], extra: Default::default(),
     });
@@ -73,7 +115,8 @@ function cargo(cwd, args, expectedError) {
   if (run.error) throw run.error
   if (expectedError) {
     assert.equal(run.status, 101, 'read-only notification contract was not enforced')
-    assert.ok(run.stderr.includes(`error[${expectedError}]`), run.stderr)
+    const codes = [...run.stderr.matchAll(/^error\[(E\d+)\]/gm)].map(match => match[1])
+    assert.ok(codes.length > 0 && codes.every(code => code === expectedError), run.stderr)
     return
   }
   assert.equal(run.status, 0, run.stderr)
@@ -114,9 +157,12 @@ ${paths.join('\n')}
       assert.deepEqual(actual, expected)
       if (name === 'protocol') {
         const rejected = [
-          ['E0451', 'fn forge(n: CodexServerNotification) { let _ = CodexRoutedNotification { notification: n, confirmed: None, binding: Arc::new(()) }; }'],
+          ['E0451', 'fn forge(n: CodexServerNotification) { let _ = CodexRoutedNotification { notification: n, unknown_frame: None, confirmed: None, binding: Arc::new(()) }; }'],
           ['E0596', 'fn change(n: &CodexRoutedNotification) { n.confirmed_receivers().unwrap()[0].clear(); }'],
           ['E0277', 'fn serialize(n: &CodexRoutedNotification) { let _ = serde_json::to_string(n); }'],
+          ['E0277', 'fn serialize(n: &CodexReceivedNotification) { let _ = serde_json::to_string(n); }'],
+          ['E0594', 'fn change(n: &CodexRoutedNotification) { n.unknown_frame().unwrap()[0] = 0; }'],
+          ['E0594', 'fn change(n: &CodexReceivedNotification) { n.unknown_frame().unwrap()[0] = 0; }'],
         ]
         for (const [code, sample] of rejected) {
           writeFileSync(main, `${protocol}\n${sample}\n`)

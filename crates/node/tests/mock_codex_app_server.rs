@@ -18,6 +18,22 @@ mod routed_server;
 
 type StdoutWriter = Arc<Mutex<std::io::Stdout>>;
 
+fn insert_observed_sandbox(result: &mut Value) {
+    if let Some(path) = env::var_os("AURIGA_MOCK_OBSERVED_SANDBOX_JSON") {
+        result["sandbox"] = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    }
+}
+
+fn history_items() -> Value {
+    if let Some(path) = env::var_os("AURIGA_MOCK_PREVIEW_ITEMS") {
+        return serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    }
+    json!([
+        { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "历史问题" }] },
+        { "type": "agentMessage", "id": "a1", "text": "历史回答" }
+    ])
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--role=grandchild-sleep") {
@@ -161,6 +177,24 @@ fn complete_staged_attachment_turn(stdout: &StdoutWriter, thread_id: &str, turn_
             }
         }),
     );
+}
+
+fn unknown_between_deltas(out: &StdoutWriter, thread: &str, turn: &str) {
+    let visible = |text: &str| {
+        json!({"method":"item/agentMessage/delta",
+        "params":{"threadId":thread,"turnId":turn,"itemId":"visible","delta":text}})
+    };
+    let unknown = json!({"method":"ndc-private-method","ndc-private-top":true,
+        "params":{"threadId":thread,"turnId":turn,"delta":"ndc-private-body"}});
+    write_raw_line(
+        out,
+        &format!(
+            "{}\n{unknown}\n{}",
+            visible("first-part"),
+            visible("last-part")
+        ),
+    );
+    complete_staged_attachment_turn(out, thread, turn);
 }
 
 fn run_staged_attachment_turn(stdout: &StdoutWriter, thread_id: String, turn_seq: u64, text: &str) {
@@ -542,20 +576,16 @@ fn run_mock_codex_app_server(args: &[String]) {
                         &format!("OBSERVED_THREAD_START_CONFIG={obs}"),
                     );
                 }
-                write_frame(
-                    &stdout,
-                    &json!({
-                        "id": req_id,
-                        "result": {
-                            "thread": {
-                                "id": root_id,
-                                "cwd": msg["params"]["cwd"],
-                                "updatedAt": 1_764_900_000_i64,
-                                "x_pid": std::process::id()
-                            }
-                        }
-                    }),
-                );
+                let mut result = json!({
+                    "thread": {
+                        "id": root_id,
+                        "cwd": msg["params"]["cwd"],
+                        "updatedAt": 1_764_900_000_i64,
+                        "x_pid": std::process::id()
+                    }
+                });
+                insert_observed_sandbox(&mut result);
+                write_frame(&stdout, &json!({"id":req_id,"result":result}));
                 if mode == "routed-lifecycle" {
                     routes.established(&stdout, &root_id, false);
                 }
@@ -615,11 +645,13 @@ fn run_mock_codex_app_server(args: &[String]) {
                 if let Ok(re) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_REASONING_EFFORT") {
                     res_obj.insert("reasoningEffort".to_owned(), json!(re));
                 }
+                let mut res_obj = Value::Object(res_obj);
+                insert_observed_sandbox(&mut res_obj);
                 write_frame(
                     &stdout,
                     &json!({
                         "id": req_id,
-                        "result": Value::Object(res_obj)
+                        "result": res_obj
                     }),
                 );
                 if mode == "routed-lifecycle" {
@@ -730,10 +762,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                                     {
                                         "id": "turn-hist-1",
                                         "status": "completed",
-                                        "items": [
-                                            { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "历史问题" }] },
-                                            { "type": "agentMessage", "id": "a1", "text": "历史回答" }
-                                        ]
+                                        "items": history_items()
                                     }
                                 ]
                             }
@@ -872,7 +901,11 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("codex-raw-root-1")
                     .to_owned();
-                let turn_id = format!("turn-{turn_seq}");
+                let turn_id = if mode == "codec_boundary" && turn_seq == 1 {
+                    env::var("AURIGA_MOCK_CODEX_FIRST_TURN").unwrap_or_else(|_| "turn-1".into())
+                } else {
+                    format!("turn-{turn_seq}")
+                };
                 let prompt_text = extract_prompt_text(&msg);
 
                 let effort = msg["params"]["effort"].as_str().unwrap_or("");
@@ -947,6 +980,14 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
 
                 match mode.as_str() {
+                    "codec_unknown" => unknown_between_deltas(&stdout, &tid, &turn_id),
+                    "codec_boundary" if prompt_text == "hold-codec-turn" => {
+                        let output = Arc::clone(&stdout);
+                        after_attachment_gate(format!("finish-{turn_seq}"), move || {
+                            complete_staged_attachment_turn(&output, &tid, &turn_id);
+                        });
+                    }
+                    "codec_boundary" => complete_staged_attachment_turn(&stdout, &tid, &turn_id),
                     "routed" => routes.start(&stdout, &tid, &turn_id, &prompt_text),
                     "routed-lifecycle" => routes.turn(&stdout, tid, turn_id, &prompt_text),
                     "browser_transcript" => browser_turn(&stdout, &tid, &turn_id, &prompt_text),
@@ -2011,7 +2052,10 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("turn-1")
                     .to_owned();
-                if mode == "staged_attachment_lifecycle" {
+                if matches!(
+                    mode.as_str(),
+                    "staged_attachment_lifecycle" | "codec_boundary"
+                ) {
                     reply_to_staged_attachment_steer(
                         &stdout,
                         &req_id,

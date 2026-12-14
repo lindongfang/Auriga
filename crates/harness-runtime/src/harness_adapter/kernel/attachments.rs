@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use crate::model::DriverError;
 use auriga_harness_protocol::MAX_ACP_LINE_BYTES;
-use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -533,14 +532,6 @@ pub trait AttachmentAccessGuard: Send + Sync {
         root_session_id: &str,
         blob_id: &str,
     ) -> Result<bool, DriverError>;
-}
-
-pub(crate) fn to_raw_value_block(value: &serde_json::Value) -> Result<Box<RawValue>, DriverError> {
-    RawValue::from_string(value.to_string()).map_err(|_| DriverError::InvalidRequest)
-}
-
-pub(crate) fn build_text_prompt_block(text: &str) -> Result<Box<RawValue>, DriverError> {
-    to_raw_value_block(&serde_json::json!({ "type": "text", "text": text }))
 }
 
 /// 校验并按只读共享删除模式打开已声明归属的附件，返回 `(物理路径, 只读句柄, 字节数, 安全 MIME)`。

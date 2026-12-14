@@ -1249,10 +1249,21 @@ impl Serialize for AcpPermissionDecision {
 /// JSON-RPC 2.0 通用请求信封（出站）。
 #[derive(Serialize)]
 pub(crate) struct OutgoingRpcRequest<'a, P: Serialize> {
-    pub jsonrpc: &'static str,
-    pub id: u64,
-    pub method: &'a str,
-    pub params: &'a P,
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'a str,
+    params: &'a P,
+}
+
+impl<'a, P: Serialize> OutgoingRpcRequest<'a, P> {
+    pub(super) fn new(id: u64, method: &'a str, params: &'a P) -> Self {
+        Self {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        }
+    }
 }
 
 /// JSON-RPC 2.0 通用通知信封（出站）。

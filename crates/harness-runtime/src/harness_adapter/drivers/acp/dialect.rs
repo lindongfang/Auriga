@@ -1,8 +1,8 @@
-//! 标准 ACP 协议方言解析、`session/update` 事件映射、委派预筛探针与提示词附件块构造。
+//! 标准 ACP 会话事件映射及附件授权、分级与预算。
 
 use crate::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, BlobPromptBudget, build_text_prompt_block, path_to_file_uri,
-    read_bounded_inline_bytes, to_raw_value_block, validate_and_open_claimed_attachment,
+    AttachmentAccessGuard, BlobPromptBudget, path_to_file_uri, read_bounded_inline_bytes,
+    validate_and_open_claimed_attachment,
 };
 use crate::logging::redact_sensitive_text;
 use crate::model::HarnessStreamEvent;
@@ -10,125 +10,68 @@ use crate::model::{
     DeltaMergeMode, DriverError, PlanChecklistItem, PlanChecklistItemStatus, PlanChecklistPayload,
     SubagentStatus, TimelineItemKind,
 };
-use auriga_harness_protocol::AcpPromptCapabilities;
+use auriga_harness_protocol::engines::acp::update::{
+    AgentState, Plan, StepStatus, Tool, Update, UpdateKind,
+};
+use auriga_harness_protocol::engines::{acp::input as acp_input, input};
+use auriga_harness_protocol::{AcpPromptCapabilities, MAX_ACP_LINE_BYTES, SessionPromptParams};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 use serde_json::value::RawValue;
-use std::borrow::Cow;
-use std::fmt;
 use std::path::Path;
 
-pub(crate) fn v2_stop_reason(reason: &str) -> &'static str {
-    match reason {
-        "end_turn" => "end_turn",
-        "max_tokens" => "max_tokens",
-        "max_turn_requests" => "max_turn_requests",
-        "refusal" => "refusal",
-        "cancelled" => "cancelled",
-        "error" => "error",
-        _ => "unknown",
+pub(super) fn agent_status(state: AgentState) -> SubagentStatus {
+    match state {
+        AgentState::Running => SubagentStatus::Running,
+        AgentState::Completed => SubagentStatus::Completed,
+        AgentState::Failed => SubagentStatus::Failed,
+        AgentState::Cancelled => SubagentStatus::Cancelled,
+        AgentState::Unknown => SubagentStatus::Unknown,
     }
-}
-
-pub(crate) fn decode_raw_str<'a>(raw: Option<&'a RawValue>) -> Option<Cow<'a, str>> {
-    serde_json::from_str::<Cow<'a, str>>(raw?.get()).ok()
-}
-
-pub(crate) fn decode_non_empty_trimmed_str(raw: Option<&RawValue>) -> Option<Cow<'_, str>> {
-    let decoded = decode_raw_str(raw)?;
-    match decoded {
-        Cow::Borrowed(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then_some(Cow::Borrowed(trimmed))
-        }
-        Cow::Owned(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else if trimmed.len() == s.len() {
-                Some(Cow::Owned(s))
-            } else {
-                Some(Cow::Owned(trimmed.to_owned()))
-            }
-        }
-    }
-}
-
-pub(crate) fn non_empty_trimmed(val: Option<&Value>) -> Option<&str> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-pub(crate) fn subagent_id(val: &Value) -> Option<&str> {
-    non_empty_trimmed(val.get("subagentSessionId"))
-        .or_else(|| non_empty_trimmed(val.get("childSessionId")))
-}
-
-pub(crate) fn delegation_parent<'a>(val: &'a Value, source: &'a str) -> &'a str {
-    non_empty_trimmed(val.get("parentSessionId")).unwrap_or(source)
 }
 
 pub(crate) fn translate_subagent_delegated(
-    val: &Value,
+    val: &Update,
     child: Option<&str>,
     parent: &str,
     scope_sub: Option<&str>,
     seq_counter: &mut u64,
 ) -> HarnessStreamEvent {
-    let title = non_empty_trimmed(
-        val.get("title")
-            .or_else(|| val.get("label"))
-            .or_else(|| val.get("text")),
-    )
-    .map_or_else(|| "Subagent".to_owned(), redact_sensitive_text);
+    let title = val
+        .legacy_title()
+        .map_or_else(|| "Subagent".to_owned(), redact_sensitive_text);
 
     // 安全不变量：缺失明确非空 subagentSessionId 时严禁伪造委派实体，强制降级为普通 ToolCall。
     let Some(sub_id) = child else {
         *seq_counter = seq_counter.wrapping_add(1);
-        let item_key = non_empty_trimmed(val.get("itemKey")).map_or_else(
-            || format!("malformed_delegation_{seq_counter}"),
-            str::to_owned,
-        );
+        let item_key = val
+            .item_key()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map_or_else(
+                || format!("malformed_delegation_{seq_counter}"),
+                str::to_owned,
+            );
         return HarnessStreamEvent::Delta {
             background: false,
             display: None,
             item_key,
             subagent_session_id: scope_sub.map(str::to_owned),
             kind: TimelineItemKind::ToolCall,
-            is_complete: val
-                .get("isComplete")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            is_complete: val.complete().unwrap_or(true),
             merge_mode: DeltaMergeMode::Replace,
             text_delta: Some(title),
         };
     };
 
-    let delegation_id = non_empty_trimmed(val.get("delegationId").or_else(|| val.get("id")))
-        .map_or_else(
-            || {
-                *seq_counter = seq_counter.wrapping_add(1);
-                format!("del_{seq_counter}")
-            },
-            str::to_owned,
-        );
-    let parent_tool_call_id =
-        non_empty_trimmed(val.get("parentToolCallId")).map(redact_sensitive_text);
-    let status = match val
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("completed" | "done") => SubagentStatus::Completed,
-        Some("failed" | "error") => SubagentStatus::Failed,
-        Some("cancelled" | "canceled") => SubagentStatus::Cancelled,
-        Some("running" | "in_progress" | "started") | None => SubagentStatus::Running,
-        Some(_) => SubagentStatus::Unknown,
-    };
+    let delegation_id = val.delegation_id().map_or_else(
+        || {
+            *seq_counter = seq_counter.wrapping_add(1);
+            format!("del_{seq_counter}")
+        },
+        str::to_owned,
+    );
+    let parent_tool_call_id = val.parent_tool_call_id().map(redact_sensitive_text);
+    let status = agent_status(val.legacy_status());
 
     HarnessStreamEvent::SubagentDelegated {
         delegation_id,
@@ -140,223 +83,86 @@ pub(crate) fn translate_subagent_delegated(
     }
 }
 
-pub(crate) fn parse_acp_plan_status(raw: Option<&str>) -> PlanChecklistItemStatus {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return PlanChecklistItemStatus::Pending;
-    };
-    match s.to_ascii_lowercase().as_str() {
-        "pending" | "todo" | "not_started" => PlanChecklistItemStatus::Pending,
-        "in_progress" | "inprogress" | "running" | "active" => PlanChecklistItemStatus::InProgress,
-        "completed" | "done" => PlanChecklistItemStatus::Completed,
-        _ => PlanChecklistItemStatus::Unknown,
-    }
-}
-
-pub(crate) fn extract_acp_text_from_value(val: &Value) -> Option<String> {
-    let content = val.get("content");
-    content
-        .and_then(|block| block.get("text"))
-        .and_then(Value::as_str)
-        .or_else(|| content.and_then(Value::as_str))
-        .or_else(|| val.get("text").and_then(Value::as_str))
-        .map(str::to_owned)
-        .or_else(|| {
-            content.and_then(Value::as_array).map(|blocks| {
-                blocks
-                    .iter()
-                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
-                    .collect::<String>()
-            })
+fn plan_payload(plan: Plan) -> PlanChecklistPayload {
+    let items = plan
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| PlanChecklistItem {
+            id: item.id.unwrap_or_else(|| format!("step-{}", idx + 1)),
+            text: item.text,
+            status: match item.status {
+                StepStatus::Pending => PlanChecklistItemStatus::Pending,
+                StepStatus::InProgress => PlanChecklistItemStatus::InProgress,
+                StepStatus::Completed => PlanChecklistItemStatus::Completed,
+                StepStatus::Unknown => PlanChecklistItemStatus::Unknown,
+            },
         })
-        .filter(|text| !text.is_empty())
+        .collect();
+    PlanChecklistPayload {
+        title: plan.title,
+        items,
+    }
 }
 
-pub(crate) fn parse_markdown_checklist(raw: &str) -> Vec<PlanChecklistItem> {
-    let mut items = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let rest_and_status = if let Some(rest) = trimmed
-            .strip_prefix("- [ ] ")
-            .or_else(|| trimmed.strip_prefix("* [ ] "))
-        {
-            Some((PlanChecklistItemStatus::Pending, rest))
-        } else {
-            trimmed
-                .strip_prefix("- [x] ")
-                .or_else(|| trimmed.strip_prefix("- [X] "))
-                .or_else(|| trimmed.strip_prefix("* [x] "))
-                .or_else(|| trimmed.strip_prefix("* [X] "))
-                .map(|rest| (PlanChecklistItemStatus::Completed, rest))
-        };
-        if let Some((status, rest)) = rest_and_status {
-            let text = rest.trim();
-            if !text.is_empty() {
-                let id = format!("step-{}", items.len() + 1);
-                items.push(PlanChecklistItem {
-                    id,
-                    text: text.to_owned(),
-                    status,
-                });
-            }
-        }
-    }
-    items
-}
-
-pub(crate) fn translate_acp_plan_update(
-    val: &Value,
-    scope_sub: Option<&str>,
-) -> Option<HarnessStreamEvent> {
-    let plan_obj = val.get("plan").and_then(Value::as_object);
-    let get_field = |key: &str| -> Option<&Value> {
-        plan_obj
-            .and_then(|obj| obj.get(key))
-            .or_else(|| val.get(key))
-    };
-
-    let title = non_empty_trimmed(get_field("title"))
-        .or_else(|| non_empty_trimmed(get_field("explanation")))
-        .or_else(|| non_empty_trimmed(get_field("summary")))
-        .map(str::to_owned);
-
-    let entries_opt = get_field("entries")
-        .or_else(|| get_field("items"))
-        .or_else(|| get_field("steps"))
-        .and_then(Value::as_array);
-
-    if let Some(entries) = entries_opt {
-        let mut items = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let Some(text) = entry
-                .get("content")
-                .and_then(|c| c.as_str().or_else(|| c.get("text").and_then(Value::as_str)))
-                .or_else(|| entry.get("text").and_then(Value::as_str))
-                .or_else(|| entry.get("step").and_then(Value::as_str))
-                .or_else(|| entry.get("title").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let id = non_empty_trimmed(entry.get("id"))
-                .map_or_else(|| format!("step-{}", items.len() + 1), str::to_owned);
-            let status = parse_acp_plan_status(entry.get("status").and_then(Value::as_str));
-            items.push(PlanChecklistItem {
-                id,
-                text: text.to_owned(),
-                status,
-            });
-        }
-        tracing::debug!(
-            item_count = items.len(),
-            has_title = title.is_some(),
-            "acp_plan_checklist_mapped"
-        );
-        return Some(HarnessStreamEvent::PlanChecklist {
-            subagent_session_id: scope_sub.map(str::to_owned),
-            payload: PlanChecklistPayload { title, items },
-        });
-    }
-
-    let raw_text = plan_obj
-        .and_then(|obj| obj.get("content").and_then(Value::as_str))
-        .map(str::to_owned)
-        .or_else(|| extract_acp_text_from_value(val));
-    if let Some(ref raw) = raw_text {
-        let md_items = parse_markdown_checklist(raw);
-        if !md_items.is_empty() {
-            tracing::debug!(
-                item_count = md_items.len(),
-                has_title = title.is_some(),
-                "acp_plan_checklist_markdown_mapped"
-            );
-            return Some(HarnessStreamEvent::PlanChecklist {
-                subagent_session_id: scope_sub.map(str::to_owned),
-                payload: PlanChecklistPayload {
-                    title,
-                    items: md_items,
-                },
-            });
-        }
-    }
-
-    None
-}
-
-fn tool_display(value: &Value, tool_id: Option<&str>) -> auriga_harness_api::DisplayFacts {
-    let label = |key: &str| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .map(redact_sensitive_text)
-    };
-    // 工具私有结构可能含环境、令牌和临时授权。只接收可展示的文本字段。
-    let text = |key: &str, field: &str| {
-        let source = value.get(key)?;
-        source
-            .as_str()
-            .or_else(|| source.get(field)?.as_str())
-            .map(redact_sensitive_text)
-    };
+fn tool_display(tool: &Tool<'_>) -> auriga_harness_api::DisplayFacts {
     auriga_harness_api::DisplayFacts {
-        call_id: tool_id.map(str::to_owned),
-        category: label("kind"),
-        status: label("status"),
-        target: label("title"),
-        exit_code: value
-            .get("exitCode")
-            .and_then(Value::as_i64)
-            .and_then(|v| i32::try_from(v).ok()),
-        input: text("rawInput", "input"),
-        output: text("rawOutput", "output"),
+        call_id: tool.id.map(str::to_owned),
+        category: tool.category.map(redact_sensitive_text),
+        status: tool.status.map(redact_sensitive_text),
+        target: tool.title.map(redact_sensitive_text),
+        exit_code: tool.exit_code,
+        input: tool.input.map(redact_sensitive_text),
+        output: tool.output.map(redact_sensitive_text),
         ..Default::default()
     }
 }
 
 pub(crate) fn translate_acp_update(
-    val: &Value,
-    update_kind: Option<&str>,
+    val: &Update,
     scope_sub: Option<&str>,
     seq_counter: &mut u64,
 ) -> Option<HarnessStreamEvent> {
-    if matches!(update_kind, Some("plan" | "plan_update"))
-        && let Some(plan_ev) = translate_acp_plan_update(val, scope_sub)
-    {
-        return Some(plan_ev);
+    if let Some(plan) = val.plan() {
+        if plan.markdown {
+            tracing::debug!(
+                item_count = plan.items.len(),
+                has_title = plan.title.is_some(),
+                "acp_plan_checklist_markdown_mapped"
+            );
+        } else {
+            tracing::debug!(
+                item_count = plan.items.len(),
+                has_title = plan.title.is_some(),
+                "acp_plan_checklist_mapped"
+            );
+        }
+        return Some(HarnessStreamEvent::PlanChecklist {
+            subagent_session_id: scope_sub.map(str::to_owned),
+            payload: plan_payload(plan),
+        });
     }
-
+    let update_kind = val.kind();
     let kind = match update_kind {
-        Some("agent_thought" | "agent_thought_chunk" | "plan" | "plan_update") => {
-            TimelineItemKind::ReasoningBlock
-        }
-        Some("tool_call" | "tool_call_update" | "tool_call_content_chunk") => {
-            TimelineItemKind::ToolCall
-        }
-        Some("user_message" | "user_message_chunk") => TimelineItemKind::UserPrompt,
+        UpdateKind::Thought | UpdateKind::Plan => TimelineItemKind::ReasoningBlock,
+        UpdateKind::Tool => TimelineItemKind::ToolCall,
+        UpdateKind::User => TimelineItemKind::UserPrompt,
         _ => TimelineItemKind::AssistantMessage,
     };
-
-    let text = extract_acp_text_from_value(val);
-
-    let is_complete = val
-        .get("isComplete")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let tool_id = (kind == TimelineItemKind::ToolCall)
-        .then(|| val.get("toolCallId").and_then(Value::as_str))
-        .flatten();
+    let text = val.text();
+    let is_complete = val.complete().unwrap_or(false);
+    let tool = (kind == TimelineItemKind::ToolCall).then(|| val.tool());
+    let tool_id = tool.as_ref().and_then(|t| t.id);
     let item_key = if let Some(id) = tool_id {
         format!("tool_call:{id}")
-    } else if let Some(id) = val.get("messageId").and_then(Value::as_str) {
+    } else if let Some(id) = val.message_id() {
         let prefix = if kind == TimelineItemKind::ReasoningBlock {
             "agent_thought"
         } else {
             "agent_message"
         };
         format!("{prefix}:{id}")
-    } else if let Some(key) = val.get("itemKey").and_then(Value::as_str) {
+    } else if let Some(key) = val.item_key() {
         key.to_owned()
     } else if kind == TimelineItemKind::AssistantMessage {
         "assistant_stream".to_owned()
@@ -365,9 +171,7 @@ pub(crate) fn translate_acp_update(
         format!("item_{seq_counter}")
     };
 
-    let merge_mode = if matches!(update_kind, Some("agent_message" | "agent_thought"))
-        || val.get("mergeMode").and_then(Value::as_str) == Some("replace")
-    {
+    let merge_mode = if val.replaces() {
         DeltaMergeMode::Replace
     } else {
         DeltaMergeMode::Append
@@ -375,16 +179,14 @@ pub(crate) fn translate_acp_update(
 
     let display = match kind {
         TimelineItemKind::ReasoningBlock => Some(Box::new(auriga_harness_api::DisplayFacts {
-            reasoning_source: Some(
-                if matches!(update_kind, Some("agent_thought" | "agent_thought_chunk")) {
-                    auriga_harness_api::ReasoningSource::Text
-                } else {
-                    auriga_harness_api::ReasoningSource::Unknown
-                },
-            ),
+            reasoning_source: Some(if update_kind == UpdateKind::Thought {
+                auriga_harness_api::ReasoningSource::Text
+            } else {
+                auriga_harness_api::ReasoningSource::Unknown
+            }),
             ..Default::default()
         })),
-        TimelineItemKind::ToolCall => Some(Box::new(tool_display(val, tool_id))),
+        TimelineItemKind::ToolCall => tool.as_ref().map(tool_display).map(Box::new),
         _ => None,
     };
     if text.is_none() && !is_complete && display.is_none() {
@@ -401,113 +203,6 @@ pub(crate) fn translate_acp_update(
         merge_mode,
         text_delta: text,
     })
-}
-
-/// 数学完备的零分配字节预筛：
-/// 仅当存在 `"subagent_"` 或存在除 ANSI ESC (`\u001b` / `\u001B`) 之外的 `\u00` 转义时返回 `true`。
-#[must_use]
-pub(crate) fn may_contain_delegation_escape(raw: &str) -> bool {
-    if raw.contains("subagent_") {
-        return true;
-    }
-    let bytes = raw.as_bytes();
-    let mut i = 0_usize;
-    while i + 3 < bytes.len() {
-        if bytes[i] == b'\\' && bytes[i + 1] == b'u' && bytes[i + 2] == b'0' && bytes[i + 3] == b'0'
-        {
-            if i + 5 < bytes.len() && bytes[i + 4] == b'1' && matches!(bytes[i + 5], b'b' | b'B') {
-                i += 6;
-                continue;
-            }
-            return true;
-        }
-        i += 1;
-    }
-    false
-}
-
-/// 手动实现 JSON last-wins 语义与未知字段零分配跳过的委托探针。
-pub(crate) struct DelegationUpdateProbe<'a> {
-    pub(crate) session_update: Option<&'a RawValue>,
-    pub(crate) session_id: Option<&'a RawValue>,
-    pub(crate) subagent_session_id: Option<&'a RawValue>,
-    pub(crate) child_session_id: Option<&'a RawValue>,
-    pub(crate) parent_session_id: Option<&'a RawValue>,
-}
-
-impl<'de> Deserialize<'de> for DelegationUpdateProbe<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ProbeVisitor;
-
-        impl<'de> Visitor<'de> for ProbeVisitor {
-            type Value = DelegationUpdateProbe<'de>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("JSON object for delegation update probe")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut probe = DelegationUpdateProbe {
-                    session_update: None,
-                    session_id: None,
-                    subagent_session_id: None,
-                    child_session_id: None,
-                    parent_session_id: None,
-                };
-                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                    match key.as_ref() {
-                        "sessionUpdate" => probe.session_update = Some(map.next_value()?),
-                        "sessionId" => probe.session_id = Some(map.next_value()?),
-                        "subagentSessionId" => probe.subagent_session_id = Some(map.next_value()?),
-                        "childSessionId" => probe.child_session_id = Some(map.next_value()?),
-                        "parentSessionId" => probe.parent_session_id = Some(map.next_value()?),
-                        _ => {
-                            let _: IgnoredAny = map.next_value()?;
-                        }
-                    }
-                }
-                Ok(probe)
-            }
-        }
-
-        deserializer.deserialize_map(ProbeVisitor)
-    }
-}
-
-pub(crate) fn validate_outgoing_prompt_frame_len(
-    native_session_id: &str,
-    blocks: &[Box<RawValue>],
-    max_frame_bytes: usize,
-) -> Result<usize, DriverError> {
-    #[derive(serde::Serialize)]
-    struct FrameEnvelope<'a> {
-        jsonrpc: &'static str,
-        id: u64,
-        method: &'static str,
-        params: SessionPromptParamsRef<'a>,
-    }
-
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct SessionPromptParamsRef<'a> {
-        session_id: &'a str,
-        prompt: &'a [Box<RawValue>],
-    }
-
-    let envelope = FrameEnvelope {
-        jsonrpc: "2.0",
-        id: u64::MAX,
-        method: "session/prompt",
-        params: SessionPromptParamsRef {
-            session_id: native_session_id,
-            prompt: blocks,
-        },
-    };
-    let bytes = serde_json::to_vec(&envelope).map_err(|_| DriverError::InvalidRequest)?;
-    if bytes.len() > max_frame_bytes {
-        return Err(DriverError::InvalidRequest);
-    }
-    Ok(bytes.len())
 }
 
 /// 校检附件归属并按协议预算及对端能力组装标准 ACP 提示词内容块数组。
@@ -529,16 +224,17 @@ pub fn build_prompt_blocks_with_attachments(
     caps: AcpPromptCapabilities,
     budget: BlobPromptBudget,
 ) -> Result<Vec<Box<RawValue>>, DriverError> {
-    let text_block = build_text_prompt_block(text)?;
-    let mut blocks = Vec::with_capacity(1 + attachment_blob_ids.len());
-    blocks.push(text_block);
-    let base_len = validate_outgoing_prompt_frame_len(
-        native_session_id,
-        &blocks,
-        budget.max_outgoing_frame_bytes,
-    )?;
+    let limit = budget.max_outgoing_frame_bytes.min(MAX_ACP_LINE_BYTES);
+    let mut params = SessionPromptParams {
+        session_id: native_session_id.to_owned(),
+        prompt: vec![input::text(text).map_err(|_| DriverError::InvalidRequest)?],
+        extra: std::collections::BTreeMap::new(),
+    };
+    let base_len = params
+        .budgeted_frame_len(limit)
+        .map_err(|_| DriverError::InvalidRequest)?;
     if attachment_blob_ids.is_empty() {
-        return Ok(blocks);
+        return Ok(params.prompt);
     }
 
     let Some(access_guard) = access_guard else {
@@ -548,7 +244,7 @@ pub fn build_prompt_blocks_with_attachments(
         return Err(DriverError::InvalidRequest);
     };
 
-    let mut remaining_frame_budget = budget.max_outgoing_frame_bytes - base_len;
+    let mut remaining_frame_budget = limit - base_len;
     let mut remaining_inline_bytes = budget.max_total_inline_bytes;
 
     for blob_id in attachment_blob_ids {
@@ -592,15 +288,13 @@ pub fn build_prompt_blocks_with_attachments(
         }
         remaining_frame_budget -= needed;
         remaining_inline_bytes = remaining_inline_bytes.saturating_sub(consumed_inline_bytes);
-        blocks.push(block);
+        params.prompt.push(block);
     }
 
-    let _ = validate_outgoing_prompt_frame_len(
-        native_session_id,
-        &blocks,
-        budget.max_outgoing_frame_bytes,
-    )?;
-    Ok(blocks)
+    params
+        .budgeted_frame_len(limit)
+        .map_err(|_| DriverError::InvalidRequest)?;
+    Ok(params.prompt)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -617,15 +311,12 @@ pub(crate) fn build_image_or_fallback_block(
     if caps.image && len <= max_inline_bytes {
         let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
         let est_b64 = len_usize.div_ceil(3).saturating_mul(4);
-        if est_b64.saturating_add(64) <= remaining_frame_budget
+        if est_b64 < remaining_frame_budget
             && let Some(bytes) = read_bounded_inline_bytes(file, max_inline_bytes)?
         {
             let encoded = BASE64_STANDARD.encode(&bytes);
-            let block = to_raw_value_block(&serde_json::json!({
-                "type": "image",
-                "data": encoded,
-                "mimeType": mime,
-            }))?;
+            let block =
+                acp_input::image(mime, &encoded).map_err(|_| DriverError::InvalidRequest)?;
             if block.get().len() < remaining_frame_budget {
                 return Ok((block, len));
             }
@@ -650,20 +341,14 @@ pub(crate) fn build_text_or_fallback_block(
 ) -> Result<(Box<RawValue>, u64), DriverError> {
     if caps.embedded_context && len <= max_inline_bytes {
         let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
-        if len_usize.saturating_add(128) <= remaining_frame_budget
+        if len_usize < remaining_frame_budget
             && let Some(bytes) = read_bounded_inline_bytes(file, max_inline_bytes)?
         {
             match std::str::from_utf8(&bytes) {
                 Ok(utf8_text) => {
                     let uri = path_to_file_uri(path)?;
-                    let block = to_raw_value_block(&serde_json::json!({
-                        "type": "resource",
-                        "resource": {
-                            "uri": uri,
-                            "mimeType": *mime,
-                            "text": utf8_text,
-                        }
-                    }))?;
+                    let block = acp_input::text_resource(&uri, mime, utf8_text)
+                        .map_err(|_| DriverError::InvalidRequest)?;
                     if block.get().len() < remaining_frame_budget {
                         return Ok((block, len));
                     }
@@ -694,13 +379,7 @@ pub(crate) fn build_resource_link_if_supported(
         return Err(DriverError::CapabilityUnsupported);
     }
     let uri = path_to_file_uri(path)?;
-    to_raw_value_block(&serde_json::json!({
-        "type": "resource_link",
-        "uri": uri,
-        "name": blob_id,
-        "mimeType": mime,
-        "size": len,
-    }))
+    acp_input::resource_link(&uri, blob_id, mime, len).map_err(|_| DriverError::InvalidRequest)
 }
 
 #[cfg(test)]
@@ -721,14 +400,12 @@ pub(crate) mod tests {
 
     #[test]
     fn trns_034_raw_tool_fields_do_not_forward_private_objects() {
-        let facts = super::tool_display(
-            &serde_json::json!({
-                "rawInput":{"input":"foo","env":"private"},
-                "rawOutput":{"output":"bar","token":"private"},
-                "exitCode":12
-            }),
-            Some("id"),
+        let event = update_event(
+            "root",
+            r#"{"toolCallId":"id","rawInput":{"input":"foo","env":"private"},"rawOutput":{"output":"bar","token":"private"},"exitCode":12}"#,
         );
+        let update = Update::parse(&event.update).unwrap();
+        let facts = super::tool_display(&update.tool());
         assert_eq!(facts.input.as_deref(), Some("foo"));
         assert_eq!(facts.output.as_deref(), Some("bar"));
         assert_eq!(facts.exit_code, Some(12));
@@ -744,7 +421,13 @@ pub(crate) mod tests {
             r#"{{"sessionUpdate":"tool_call_update","content":{{"text":"\u001b[38;5;196m{}\u4e2d\u001B[0m"}}}}"#,
             "X".repeat(128 * 1024)
         );
-        assert!(!may_contain_delegation_escape(&big_ansi));
+        assert!(
+            auriga_harness_protocol::engines::acp::update::Delegation::probe(
+                &update_event("root-1", &big_ansi).update,
+                "root-1"
+            )
+            .is_none()
+        );
         for normal in [
             r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}"#,
             r#"{"sessionUpdate":"agent_thought_chunk","text":"thinking"}"#,
@@ -776,7 +459,13 @@ pub(crate) mod tests {
             r#"{{"sessionUpdate":"agent_message_chunk","meta":{{"sessionUpdate":"tool_call"}},"content":{{"text":"\u001b[32m{}\u001b[0m"}},"\u0073essionUpdate":"\u0073ubagent_update","sessionId":"child-dup-uni"}}"#,
             "Y".repeat(64 * 1024)
         );
-        assert!(may_contain_delegation_escape(&dup_overwrite));
+        assert!(
+            auriga_harness_protocol::engines::acp::update::Delegation::probe(
+                &update_event("root-1", &dup_overwrite).update,
+                "root-1"
+            )
+            .is_some()
+        );
         route_v2.observe_delegation(&update_event("root-1", &dup_overwrite));
         assert!(route_v2.owns_standard_child("child-dup-uni", "root-1"));
 

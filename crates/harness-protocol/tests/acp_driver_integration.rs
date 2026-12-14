@@ -27,6 +27,9 @@ use tokio::time::timeout;
 const MOCK_MODE_ENV: &str = "AURIGA_TEST_ACP_MOCK_MODE";
 const MOCK_OUT_ENV: &str = "AURIGA_TEST_ACP_MOCK_OUT";
 
+#[path = "acp_driver_integration/budget.rs"]
+mod budget;
+
 fn main() {
     if let Ok(mode) = env::var(MOCK_MODE_ENV) {
         run_mock_acp_harness(&mode);
@@ -34,6 +37,7 @@ fn main() {
     }
 
     let tests: &[(&str, fn())] = &[
+        ("NDC-001_acp_complete_prompt_frames", budget::run),
         (
             "ACP-001_lifecycle_spawner_and_tree_reap",
             test_acp_001_lifecycle_and_reap,
@@ -119,6 +123,7 @@ fn run_mock_acp_harness(mode: &str) {
     let mut reader = BufReader::new(stdin.lock());
 
     match mode {
+        "ndc1" | "ndc2" => budget::serve(mode, &mut reader, &mut stdout),
         "hang_with_grandchild" => mock_hang_with_grandchild(&mut reader, &mut stdout),
         "non_acp_with_grandchild" => mock_non_acp_with_grandchild(&mut stdout),
         "oversized_line" => mock_oversized_line(&mut reader, &mut stdout),

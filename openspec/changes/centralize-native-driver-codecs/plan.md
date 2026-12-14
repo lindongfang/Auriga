@@ -83,6 +83,27 @@ Windows x64、Rust 1.98.1 的修改前基线 `f3455e47` 见 `testing/runs/centra
 
 独立目录首次构建缺少仓库 `patches/dirs-sys`，补齐同一提交的补丁和资源后重新编译通过。`baseline-extra-node.txt` 的结构化提问、管控、协作审批、外部生命周期、两轨计划和标准 ACP 分别 7、9、3、10、3、23 项通过，另 2 项按原标记忽略。
 
+### 开发对照与自测
+
+Windows x64、Rust 1.98.1。以下文件均在 `testing/runs/centralize-native-driver-codecs/`。基线生产代码来自 `f3455e47`，测试与受管程序共用各自版本的构建目录。新实现以本节所在的实现提交为准。自测只计实际执行项，待机、忽略和筛选掉的用例不计入通过数。
+
+| 范围 | 对照、实测与证据 |
+| --- | --- |
+| NDC-001 至 003 | `red-input-1.txt` 六个兼容用例在基线全部失败。ACP 图片和资源、Codex 图片按守界编号分别 837、736、828 字节，旧固定预留导致提前降级。1024 字节预算下，四组发起参数和一组追加的 1025 字节请求各误发一次。追加还裁剪了回合号，回执超时的副本未随原回合保留。`input-1.txt`、`input-3.txt` 和 `pv2-node.txt` 核对修复后临界内联、超限零发送、原目标、完整宽限、泵取出时配置、排队与已发两种取消。`pv1-interop.txt` 实收两代 ACP 和 Codex 发起、追加，验证 4 MiB 硬限和取号。`wp5-*-2m.txt` 在两版各核对两个 ACP 版本、单件及累计 2 MiB 恰好与超一字节共八组。 |
+| NDC-004 至 006 | `base-preview-1.txt` 四项与 `wp2-node-1.txt`、`pv2-node.txt` 对照。两轨各 16 次预览，驱动数组 163840 字节，节点扣除标识后样本分别为 163820、163807 字节。另查 4 KiB、512 条、转义与重复键、大帧、工具状态、委派、两阶段回执和七组沙箱观测的创建、恢复与后续实收。静态检查在 `wp5-wire.txt` 发现恢复重放仍直读更新类型，切换同一协议视图，新增重放不消费停止原因的回归。 |
+| NDC-007 至 009 | `base-approval-1.txt` 复现 ACP 展示标签类型异常导致有效选项被取消。`wp3-lib-1.txt`、`wp3-node-1.txt`、`wp3-barrier.txt`、`pv2-node.txt` 核对合法原始标识、词法、大整数、两轨伪造选择后仍能原卡确认、错号取消、提问和撤销。审批短号、提交状态与事件归属留在运行库。 |
+| NDC-010 至 013 | `base-unknown.txt` 两条不同帧只得到一种旧结果。`wp4-ownership-1.txt`、`wp4-frames-2.txt`、`pv1-interop.txt` 覆盖显式单路及共享创建与恢复、接收和观察同一缓冲区、队列满、解绑重绑、释放、分帧与协议错误。未知反向请求逐个等到实收一次 `-32601`，未知通知不应答。`wp4-node.txt` 核对默认关闭，前后增量均到达，订阅、历史、日志、数据及重开后无原文。 |
+| NDC-014 | `wp5-baseline.txt`、`wp5-baseline-serial.txt` 和 `pv2-node.txt`、`pv3-node.txt` 的配置组各版本均实收 100 帧，12 个进程回收，四组各检出五项变异。双树路由各版本两组各检出七项变异。新附件组五组各检出六项变异，另检出未知帧重编码。核对启动、握手、热绑定、恢复、只读浏览和定向取消。旧版双线程初跑 `ACP-057` 停机后的历史进程号仍在系统表，串行复跑 37、9、23 项均通过。现版两线程通过。`pid-isolation.txt` 在 96 次明确等待夹具退出后记录到一次系统查询进程复用旧编号，创建时间晚于原进程退出。已证实仅比较编号可误报，首次失败未留进程身份，具体成因仍未确定。第 5 批核查实例归属，保留真实泄漏的失败断言。 |
+| NDC-015 | 清退手写信封、固定预留、运行库对更新、历史内容、原生沙箱与审批决策的重复解释。保留附件授权、读文件和暂存、配置采样、生命周期与展示职责。旧枚举与消费者签名不变，原文只在显式选择后借用。未修改清单、依赖锁、客户端协议、生成文件或存储结构。 |
+
+- PV1 至 PV3 默认特性退出 0，见 `pv-codes.txt`。协议和运行库单测 81、130 项，三个自定义入口 15、12、7 项。节点单测 270 项，互操作、提问、协作、生命周期、计划、标准 ACP 分别 62、7、3、10、3、23 项，另补上述 2 MiB 用例。公共、配置与管控 13、37、9 项。PV2、PV3 合计 11 项沿原标记忽略。`ACP-057` 挂起探测关停时测试客户端任务报告命令通道关闭，主用例断言与进程回收通过，该任务输出不作成功证据。
+- PV4 隐私 2 项、协议与运行库脱敏 27、4 项，独立和注册示例均退出 0。`pv4-consumers.txt` 在工作区外默认和关闭默认特性下共六个正例通过，两组各六个反例只命中预期诊断。
+- PV5 `pv5-rules.txt` 管控、节点、工作区依赖检查 16、7、18 项。`pv5-suite.txt` 与 `pv5-spec.txt` 结构校验通过。`pv5-build.txt` 工作区构建通过，`pv5-web.txt` 辅助检查 14、单元 206、Chromium 与 WebKit 各 57 项通过。`pv5-rust.txt` 与 `engineering-codes.txt` 记录 `npm run check:rust` 全流程退出 0，其中标准 ACP 编译时尚未加入 2 MiB 用例。补测后以 `pv5-final-fmt.txt`、`pv5-final-clippy.txt` 与 `pv2-final-acp.txt` 核对格式、全工作区全特性静态检查和标准 ACP 全组 24 项，均通过。
+- 供应链单列。`pv5-deny.txt` 和 `pv5-deny-http11.txt` 两次在线拉取被重置。`pv5-deny-offline.txt` 原本地库通过，公开库另有一条提交。以隔离副本补齐四份新增公告，逐文件核验 Git 哈希，完整树 `b10fafa194bbe4cbeacd94faea87d4f2a292ddf5` 与 RustSec 公开提交 `7cd1422bbafa6933e799b7fe817d744cbf946ead` 相同。`pv5-deny-verified.txt`、`pv5-deny-updated.txt` 记录仅改变数据库路径后按原准入策略 `cargo deny --all-features --locked --offline check` 四类通过，四个包均未进入锁文件。
+- 两个 `cross-*.txt` 记录驱动三包 `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin` 全目标全特性交叉检查通过。缺少 Linux、macOS 原生执行环境，两平台必验均为 not-run。真实厂商 HAPI-011、TRNS-038 和 TSREF-006 分列 not-run，未使用账号或付费调用，不判断真实缓存命中率。回退遵循[成对撤回与保留拒绝保护](design.md#Migration-Plan)。
+
+### 独立验收
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | NDC-001 至 NDC-015 | codec_tester | 待受测版本 | not-run | 尚未独立验收 |

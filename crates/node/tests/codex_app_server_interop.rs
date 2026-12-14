@@ -1,5 +1,11 @@
 //! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
 
+#[path = "codex_app_server_interop/codec.rs"]
+mod codec;
+#[path = "codex_app_server_interop/codec_approval.rs"]
+mod codec_approval;
+#[path = "codex_app_server_interop/codec_preview.rs"]
+mod codec_preview;
 #[path = "codex_app_server_interop/probe_idle.rs"]
 mod probe_idle;
 #[path = "codex_app_server_interop/routed.rs"]
@@ -127,10 +133,18 @@ fn admit_owner_grant(host: &HeadlessHost) -> ConnectionGrant {
 }
 
 async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &Path) -> String {
+    create_driver_session(client, workspace, "codex").await
+}
+
+async fn create_driver_session(
+    client: &mut InProcessProtocolClient,
+    workspace: &Path,
+    driver: &str,
+) -> String {
     let CommandResponse::SessionCreate(created) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: workspace.to_string_lossy().into_owned(),
-            harness_id: "codex".to_owned(),
+            harness_id: driver.to_owned(),
             title: None,
             model: None,
             permission_mode: None,
@@ -140,7 +154,7 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
             session_options: std::collections::BTreeMap::new(),
         }))
         .await
-        .expect("create codex session")
+        .expect("create driver session")
     else {
         panic!("expected SessionCreate");
     };

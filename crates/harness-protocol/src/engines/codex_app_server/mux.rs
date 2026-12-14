@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
+use super::notification::UnknownFrame;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde_json::value::RawValue;
 use tokio::runtime::Handle;
@@ -57,6 +58,7 @@ pub const MIN_MUX_EVENT_CHANNEL_CAPACITY: usize = 16;
 /// 读线程在同一次路由判定中产生的只读通知。标识只关联本次绑定，不延长路由生命周期。
 pub struct CodexRoutedNotification {
     notification: CodexServerNotification,
+    unknown_frame: Option<UnknownFrame>,
     confirmed: Option<Vec<String>>,
     binding: Arc<()>,
 }
@@ -66,6 +68,12 @@ impl CodexRoutedNotification {
     #[must_use]
     pub fn notification(&self) -> &CodexServerNotification {
         &self.notification
+    }
+
+    /// 仅本次绑定显式选择且收到未知通知时可读。原始帧不含分隔符，可能包含敏感信息。
+    #[must_use]
+    pub fn unknown_frame(&self) -> Option<&[u8]> {
+        self.unknown_frame.as_ref().map(UnknownFrame::bytes)
     }
 
     /// 委派按首次出现顺序返回本树确认的线程键。全拒返回空切片，非委派返回 `None`。
@@ -298,7 +306,32 @@ impl CodexMultiplexClient {
         let (slot, rx) = self
             .inner
             .core
-            .allocate_routed_slot(route_config, observer)?;
+            .allocate_routed_slot(route_config, observer, false)?;
+        let (result, handle) = self.start_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    /// 创建线程并仅为这次绑定的未知通知保留原帧。观察器与接收端共享同一结果。
+    ///
+    /// # Errors
+    /// 错误及回滚行为同 [`Self::thread_start_routed`]。
+    pub async fn thread_start_with_unknown_frames(
+        &self,
+        params: &ThreadStartParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadStartResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, true)?;
         let (result, handle) = self.start_slot(params, slot).await?;
         Ok((result, handle, rx))
     }
@@ -371,7 +404,33 @@ impl CodexMultiplexClient {
         let (slot, rx) = self
             .inner
             .core
-            .allocate_routed_slot(route_config, observer)?;
+            .allocate_routed_slot(route_config, observer, false)?;
+        let (result, handle) = self.resume_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    /// 恢复线程并仅为新绑定的未知通知保留原帧。之前的绑定选择和积压不会继承。
+    ///
+    /// # Errors
+    /// 错误及回滚行为同 [`Self::thread_resume_routed`]。
+    pub async fn thread_resume_with_unknown_frames(
+        &self,
+        params: &ThreadResumeParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadResumeResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        self.validate_resume(params)?;
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, true)?;
         let (result, handle) = self.resume_slot(params, slot).await?;
         Ok((result, handle, rx))
     }
@@ -776,6 +835,7 @@ enum NotificationChannel {
         tx: Mutex<Option<mpsc::Sender<CodexServerNotification>>>,
     },
     Routed {
+        preserve_unknown: bool,
         observer: Option<CodexRoutedNotificationObserver>,
         tx: Mutex<Option<mpsc::Sender<CodexRoutedNotification>>>,
     },
@@ -789,7 +849,11 @@ impl NotificationChannel {
         }
     }
 
-    fn deliver(&self, routed: CodexRoutedNotification) -> Result<(), NotificationDeliveryFailure> {
+    fn deliver(
+        &self,
+        mut routed: CodexRoutedNotification,
+        frame: &[u8],
+    ) -> Result<(), NotificationDeliveryFailure> {
         match self {
             Self::Native { observer, tx } => {
                 if let Some(observe) = observer {
@@ -801,7 +865,14 @@ impl NotificationChannel {
                     result => result,
                 }
             }
-            Self::Routed { observer, tx } => {
+            Self::Routed {
+                observer,
+                tx,
+                preserve_unknown,
+            } => {
+                if *preserve_unknown {
+                    routed.unknown_frame = UnknownFrame::capture(&routed.notification, frame);
+                }
                 if let Some(observe) = observer {
                     observe(&routed);
                 }
@@ -915,13 +986,20 @@ impl MuxRouterCore {
         &self,
         config: CodexThreadRouteConfig,
         observer: Option<CodexRoutedNotificationObserver>,
+        preserve_unknown: bool,
     ) -> Result<(Arc<MuxSessionSlot>, mpsc::Receiver<CodexRoutedNotification>), DriverError> {
         if config.notification_observer.is_some() {
             return Err(DriverError::InvalidPayload {
                 context: "带路由判定的 Codex 订阅不可同时设置原生通知观察器",
             });
         }
-        Ok(self.allocate_channel(config, |tx| NotificationChannel::Routed { observer, tx }))
+        Ok(
+            self.allocate_channel(config, |tx| NotificationChannel::Routed {
+                observer,
+                tx,
+                preserve_unknown,
+            }),
+        )
     }
 
     fn allocate_channel<T>(
@@ -1085,6 +1163,7 @@ impl MuxRouterCore {
     fn route_notification(
         &self,
         notif: CodexServerNotification,
+        frame: &[u8],
         stdin_queue: &StdinWriterQueue,
         conn_cancel: &CancellationToken,
     ) {
@@ -1125,6 +1204,7 @@ impl MuxRouterCore {
             let routed = CodexRoutedNotification {
                 confirmed: confirm_delegation_locked(&mut table, &slot, &notif),
                 notification: notif,
+                unknown_frame: None,
                 binding: Arc::clone(&slot.binding),
             };
             (slot, routed, peer_cancelled_token)
@@ -1134,7 +1214,7 @@ impl MuxRouterCore {
             token.cancel();
         }
 
-        if let Err(failure) = slot.notifications.deliver(routed) {
+        if let Err(failure) = slot.notifications.deliver(routed, frame) {
             let reason = match failure {
                 NotificationDeliveryFailure::Full => {
                     "Codex 会话通知缓冲区溢出，已隔离关闭该会话路由"
@@ -1378,10 +1458,17 @@ pub(crate) struct MuxInboundDispatcher {
     core: Arc<MuxRouterCore>,
 }
 
-impl CodexInboundDispatcher for MuxInboundDispatcher {
+#[cfg(test)]
+impl MuxInboundDispatcher {
     fn on_notification(&mut self, notif: CodexServerNotification) {
+        self.on_notification_frame(notif, &[]);
+    }
+}
+
+impl CodexInboundDispatcher for MuxInboundDispatcher {
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]) {
         self.core
-            .route_notification(notif, &self.stdin_queue, &self.conn_cancel);
+            .route_notification(notif, frame, &self.stdin_queue, &self.conn_cancel);
     }
 
     fn on_server_request(

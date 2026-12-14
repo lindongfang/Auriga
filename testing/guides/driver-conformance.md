@@ -64,6 +64,28 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 
 对照前后版本时用相同测试代码和不同的构建目录。另跑本指南开头的公共用例，覆盖默认参数、审批、取消、隔离及大整数保真。日志和失败摘要只保留类别、计数及比较结果。受管子进程可验证请求与生命周期，真实厂商缓存命中率须另取证。
 
+## 原生编解码与原文交付
+
+在仓库根目录执行。Windows 在同一 PowerShell 进程先加载 `. ./testing/ci/windows-owner.ps1`。两版分目录编译，受管程序与测试共用各自版本的目标目录。旧版只复制接口兼容的测试及夹具。按命中名称和数量核对，自定义入口按第一个子串筛选，不能用零命中证明通过。
+
+```sh
+cargo test --locked -p auriga-harness-protocol -p auriga-harness-runtime --lib
+cargo test --locked -p auriga-harness-protocol --test acp_driver_integration --test codex_app_server_mux --test event_stream_transport
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test codex_app_server_interop --test standard_acp_interop --test m2_lifecycle_external_backup --test elicitation_barrier_e2e --test m2_collab_approvals --test plan_checklist_dual_track -- --test-threads=2
+cargo test --locked -p auriga-node --test harness_governance_rules --test node_layer_rules --test workspace_dependency_rules
+node testing/ci/harness-consumers.mjs
+```
+
+| 用例 | 如何核对 |
+| --- | --- |
+| NDC-001 至 003 | [受管输入](../../crates/node/tests/codex_app_server_interop/codec.rs)按实收编号定位原始帧，再按最大编号核算业务预算。分别验证 ACP 两个版本、Codex 发起与追加的恰好及多一字节边界。检查排队期间的配置变化、两种取消时机、附件原件和副本回收。 |
+| NDC-004 至 006 | 同组大帧、重复键和转义键分别走委派快筛、实时、重放与[历史预览](../../crates/node/tests/codex_app_server_interop/codec_preview.rs)。区分运行库的数组上限与节点再扣除标识后的上限。沙箱观测后核对下一次实收请求。 |
+| NDC-007 至 009 | [审批用例](../../crates/node/tests/codex_app_server_interop/codec_approval.rs)区分客户端错选后原卡仍待决与驱动收到无效短号后取消。校验选项、决策和提问答案的原始表示、作用域、撤销及提交顺序。 |
+| NDC-010 至 013 | [原帧夹具](../../crates/harness-protocol/tests/codex_app_server_mux/frames.rs)核对单路、共享创建与恢复，区分省略和显式空值。验证分帧、背压、重绑、错误、反向请求、复制及释放。重编码后的副本必须与原文不同。用内置驱动检查可见增量之间的未知帧不进入订阅、历史或重开结果。 |
+| NDC-014、015 | 复跑本指南的公共用例、委派归属和配置回执对照。逐帧比较顺序、次数、目标及未选配置。对实收副本逐项改动字节、交换块、删除中段、重复发送、改目标和加入配置，确认每项被检出。[静态检查](../../crates/node/tests/harness_governance_rules/native_codecs.rs)防止原生解析回流。工作区外正反例在两种特性组合下验证兼容、只读借用及可见性。 |
+
+独立消费者可选择 `connect_codex_app_server_with_unknown_frames`、`thread_start_with_unknown_frames` 或 `thread_resume_with_unknown_frames`。只在结果存活时借用 `unknown_frame()`。敏感字节仅在隔离夹具中比较，诊断只记录分类和计数。受管程序不能证明真实厂商缓存命中率。跨平台执行和真实厂商专项分别留证。
+
 ## 新驱动如何接入
 
 1. 在 [夹具模块](../../crates/node/tests/driver_conformance/fixtures.rs) 实现 [Fixture](../../crates/node/tests/driver_conformance/mod.rs)。声明轨道、进程形态、异轨标识、最小启动参数、握手能力组合和审批预期。用 `starts` 和 `reply` 给出回合开始与文本增量的有序期望。恢复方法列表留空表示不支持，仍会实际尝试恢复。声明的能力要与当前连接返回值核对。

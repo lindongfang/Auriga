@@ -2,6 +2,7 @@
 
 use crate::model::TimelineItemKind;
 use crate::model::{ExternalPreviewBudget, ExternalPreviewEntry, ExternalPreviewResult};
+use auriga_harness_protocol::engines::codex_app_server::observation::UserContent;
 use auriga_harness_protocol::{CodexThreadItem, CodexTurn};
 use serde_json::value::RawValue;
 
@@ -121,25 +122,13 @@ pub(crate) fn map_thread_item_to_preview(item: &CodexThreadItem) -> Option<Exter
 }
 
 pub(crate) fn extract_user_message_preview_text(content: &[Box<RawValue>]) -> String {
-    #[derive(serde::Deserialize)]
-    struct TextOnly<'a> {
-        #[serde(rename = "type")]
-        kind: &'a str,
-        #[serde(default)]
-        text: Option<String>,
-    }
-    let mut parts = Vec::new();
-    for raw in content {
-        if let Ok(item) = serde_json::from_str::<TextOnly<'_>>(raw.get()) {
-            if item.kind == "text"
-                && let Some(t) = item.text
-                && !t.is_empty()
-            {
-                parts.push(t);
-            } else if item.kind == "image" || item.kind == "localImage" {
-                parts.push("[图片附件]".to_owned());
-            }
-        }
-    }
-    parts.join("\n")
+    content
+        .iter()
+        .filter_map(|raw| UserContent::for_preview(raw))
+        .map(|item| match item {
+            UserContent::Text(text) => text,
+            UserContent::Image => "[图片附件]".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

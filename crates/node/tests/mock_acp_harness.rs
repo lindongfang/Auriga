@@ -522,6 +522,7 @@ fn dispatch_mock_session_restore(
                 || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
                 || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some()
                 || env::var_os("AURIGA_MOCK_LOAD_ITEM_BYTES").is_some()
+                || env::var_os("AURIGA_MOCK_PREVIEW_ITEMS").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_DELAY_MS").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_HOLD").is_some() =>
         {
@@ -2494,6 +2495,19 @@ fn handle_mock_session_load(
     {
         let _ = writeln!(f, "load:{req_sid}");
     }
+    emit_mock_history(active_session, stdout);
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "sessionId": active_session }
+        }),
+    );
+    emit_trailing_self_b_after_a(active_session, stdout);
+}
+
+fn emit_mock_history(active_session: &str, stdout: &mut impl Write) {
     let update_count: usize = env::var("AURIGA_MOCK_LOAD_UPDATE_COUNT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -2507,13 +2521,18 @@ fn handle_mock_session_load(
     if inject_cross_scope {
         emit_mock_cross_scope_noise(active_session, stdout);
     }
-    for idx in 0..update_count {
+    let custom: Option<Vec<String>> = env::var_os("AURIGA_MOCK_PREVIEW_ITEMS")
+        .map(|p| serde_json::from_slice(&fs::read(p).unwrap()).unwrap());
+    for idx in 0..custom.as_ref().map_or(update_count, Vec::len) {
         let update_kind = if idx == 0 {
             "user_message_chunk"
         } else {
             "agent_message_chunk"
         };
-        let msg_text = build_mock_load_message_text(idx, item_min_bytes);
+        let msg_text = custom.as_ref().map_or_else(
+            || build_mock_load_message_text(idx, item_min_bytes),
+            |items| items[idx].clone(),
+        );
         write_json(
             stdout,
             &serde_json::json!({
@@ -2534,15 +2553,6 @@ fn handle_mock_session_load(
             }),
         );
     }
-    write_json(
-        stdout,
-        &serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "sessionId": active_session }
-        }),
-    );
-    emit_trailing_self_b_after_a(active_session, stdout);
 }
 
 fn build_mock_load_message_text(idx: usize, item_min_bytes: usize) -> String {
@@ -2971,6 +2981,17 @@ fn handle_interactive_permission_prompt(
 ) {
     let perm_req_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     emit_chunk(stdout, sid, "perm-before ");
+    send_interactive_permission(sid, perm_req_id, stdout);
+    finish_interactive_permission(sid, perm_req_id, prompt_rpc_id, line_rx, stdout);
+}
+
+fn send_interactive_permission(sid: &str, perm_req_id: u64, stdout: &mut impl Write) {
+    if let Ok(options) = env::var("AURIGA_MOCK_PERMISSION_OPTIONS") {
+        let session = serde_json::to_string(sid).unwrap();
+        writeln!(stdout,r#"{{"jsonrpc":"2.0","id":{perm_req_id},"method":"session/request_permission","params":{{"sessionId":{session},"toolCall":{{"toolCallId":"chosen-id","id":"other-id","toolName":"chosen-name","name":"other"}},"options":{options}}}}}"#).unwrap();
+        stdout.flush().unwrap();
+        return;
+    }
     write_json(
         stdout,
         &serde_json::json!({
@@ -3009,7 +3030,15 @@ fn handle_interactive_permission_prompt(
             }
         }),
     );
+}
 
+fn finish_interactive_permission(
+    sid: &str,
+    perm_req_id: u64,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut decision_outcome: Option<Value> = None;
     while Instant::now() < deadline {

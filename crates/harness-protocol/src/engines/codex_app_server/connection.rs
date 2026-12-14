@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::notification::{CodexReceivedNotification, SingleNotifications};
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -169,7 +170,7 @@ struct CodexPipeHandler<D> {
 impl<D: CodexInboundDispatcher> StdioPipeHandler for CodexPipeHandler<D> {
     fn on_frame(&mut self, frame: &[u8]) -> Result<(), DriverError> {
         let msg = CodexAppServerCodec::parse_line(frame)?;
-        dispatch_incoming_message(msg, &self.router, &mut self.dispatcher)
+        dispatch_incoming_message(msg, frame, &self.router, &mut self.dispatcher)
     }
 
     fn on_closed(&mut self, error: &DriverError) {
@@ -194,7 +195,7 @@ pub(crate) struct CodexConnectionCoreConfig {
 /// `stdout` 同步读线程入站帧分发策略（供单会话通道与多路分流器各自实现）。
 pub(crate) trait CodexInboundDispatcher: Send + 'static {
     /// 处理已解析的结构化服务端通知。
-    fn on_notification(&mut self, notif: CodexServerNotification);
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]);
 
     /// 处理服务端发起的反向请求。
     fn on_server_request(
@@ -224,7 +225,33 @@ pub async fn connect_codex_app_server(
     ),
     DriverError,
 > {
-    let (notification_tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    connect_single_session(registry, config, SingleNotifications::Native).await
+}
+
+/// 单连接显式保留未知通知原帧。旧观察器仍仅收到解析结果，原文只随有界队列交付。
+///
+/// # Errors
+/// 启动、握手及连接错误沿用 [`connect_codex_app_server`]。
+pub async fn connect_codex_app_server_with_unknown_frames(
+    registry: Arc<ManagedProcessRegistry>,
+    config: CodexAppServerLaunchConfig,
+) -> Result<
+    (
+        CodexAppServerConnection,
+        mpsc::Receiver<CodexReceivedNotification>,
+    ),
+    DriverError,
+> {
+    connect_single_session(registry, config, SingleNotifications::WithUnknownFrames).await
+}
+
+async fn connect_single_session<T>(
+    registry: Arc<ManagedProcessRegistry>,
+    config: CodexAppServerLaunchConfig,
+    channel: fn(mpsc::Sender<T>) -> SingleNotifications,
+) -> Result<(CodexAppServerConnection, mpsc::Receiver<T>), DriverError> {
+    let (tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    let notification_tx = channel(tx);
     let approval_handler = config.approval_handler;
     let notification_observer = config.notification_observer;
     let approval_router = config.approval_router;
@@ -548,7 +575,7 @@ impl CodexAppServerConnection {
         let raw = self
             .io
             .call_rpc(
-                "turn/start",
+                TurnStartParams::METHOD,
                 params,
                 RpcTimeout::Bounded(self.io.request_timeout),
                 None,
@@ -600,7 +627,7 @@ impl CodexAppServerConnection {
         let raw = self
             .io
             .call_rpc(
-                "turn/steer",
+                TurnSteerParams::METHOD,
                 params,
                 RpcTimeout::Bounded(self.io.request_timeout),
                 None,
@@ -806,7 +833,7 @@ struct SingleSessionDispatcher {
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     stdin_queue: StdinWriterQueue,
     conn_cancel: CancellationToken,
-    notification_tx: mpsc::Sender<CodexServerNotification>,
+    notification_tx: SingleNotifications,
     approval_handler: Option<CodexApprovalCallback>,
     notification_observer: Option<CodexNotificationObserver>,
     approval_router: Option<CodexApprovalRouter>,
@@ -816,7 +843,7 @@ struct SingleSessionDispatcher {
 }
 
 impl CodexInboundDispatcher for SingleSessionDispatcher {
-    fn on_notification(&mut self, notif: CodexServerNotification) {
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]) {
         if let CodexServerNotification::ServerRequestResolved { request_id, .. } = &notif
             && let Some(token) = self.pending_permissions.remove_by_peer_cancel(request_id)
         {
@@ -825,9 +852,7 @@ impl CodexInboundDispatcher for SingleSessionDispatcher {
         if let Some(observer) = &self.notification_observer {
             observer(&notif);
         }
-        if self.notification_tx.blocking_send(notif).is_err() {
-            // 接收端已关闭时不阻塞读线程继续服务或回收。
-        }
+        self.notification_tx.deliver(notif, frame);
     }
 
     fn on_server_request(
@@ -845,6 +870,7 @@ impl CodexInboundDispatcher for SingleSessionDispatcher {
 
 fn dispatch_incoming_message<D: CodexInboundDispatcher>(
     msg: IncomingCodexMessage,
+    frame: &[u8],
     router: &RpcRouter,
     dispatcher: &mut D,
 ) -> Result<(), DriverError> {
@@ -868,7 +894,7 @@ fn dispatch_incoming_message<D: CodexInboundDispatcher>(
         }
         IncomingCodexMessage::Notification { method, params } => {
             let notif = CodexServerNotification::parse(&method, params.as_deref())?;
-            dispatcher.on_notification(notif);
+            dispatcher.on_notification_frame(notif, frame);
             Ok(())
         }
         IncomingCodexMessage::ServerRequest {
@@ -1800,7 +1826,7 @@ mod tests {
             pending_permissions: Arc::new(PendingPermissionRegistry::default()),
             stdin_queue: StdinWriterQueue::new(16),
             conn_cancel: CancellationToken::new(),
-            notification_tx,
+            notification_tx: SingleNotifications::Native(notification_tx),
             approval_handler: None,
             notification_observer: None,
             approval_router: None,

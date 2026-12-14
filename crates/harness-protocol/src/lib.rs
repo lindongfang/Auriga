@@ -50,10 +50,10 @@ pub use engines::codex_app_server::{
     CodexFilePatchChange, CodexFileUpdateChange, CodexInitializeCapabilities,
     CodexInitializeParams, CodexInitializeResult, CodexModelEntry, CodexMultiplexClient,
     CodexMultiplexConfig, CodexNotificationObserver, CodexPatchChangeKind,
-    CodexReasoningEffortOption, CodexReviewTarget, CodexRoutedNotification,
-    CodexRoutedNotificationObserver, CodexRpcErrorObject, CodexSandboxPolicy,
-    CodexServerNotification, CodexThread, CodexThreadEstablishedObserver, CodexThreadItem,
-    CodexThreadRouteConfig, CodexThreadRouteHandle, CodexThreadTokenUsage,
+    CodexReasoningEffortOption, CodexReceivedNotification, CodexReviewTarget,
+    CodexRoutedNotification, CodexRoutedNotificationObserver, CodexRpcErrorObject,
+    CodexSandboxPolicy, CodexServerNotification, CodexThread, CodexThreadEstablishedObserver,
+    CodexThreadItem, CodexThreadRouteConfig, CodexThreadRouteHandle, CodexThreadTokenUsage,
     CodexTokenUsageBreakdown, CodexTurn, CodexTurnError, CodexTurnPlanStep,
     CodexTurnPlanStepStatus, CodexTurnStatus, CodexUserInputCallback, CodexUserInputRouter,
     CollabAgentState, CollabAgentStatus, CollabAgentTool, CollabAgentToolCallStatus,
@@ -64,8 +64,9 @@ pub use engines::codex_app_server::{
     ThreadResumeResult, ThreadRevertParams, ThreadRevertResult, ThreadStartParams,
     ThreadStartResult, ThreadUnsubscribeParams, ThreadUnsubscribeResult, ThreadUnsubscribeStatus,
     TurnInterruptParams, TurnStartParams, TurnStartResult, TurnSteerParams, TurnSteerResult,
-    connect_codex_app_server, connect_codex_multiplex_client, sanitize_codex_rpc_error,
-    sanitize_codex_rpc_error_with_data, sanitize_turn_error_message,
+    connect_codex_app_server, connect_codex_app_server_with_unknown_frames,
+    connect_codex_multiplex_client, sanitize_codex_rpc_error, sanitize_codex_rpc_error_with_data,
+    sanitize_turn_error_message,
 };
 pub use error::{AcpDriverError, DriverError, DriverErrorHint};
 pub use transport::event_stream::{

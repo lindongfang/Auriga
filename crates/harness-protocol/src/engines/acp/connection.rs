@@ -502,7 +502,7 @@ impl AcpConnection {
         DriverError,
     > {
         let pending = self.io.enqueue_rpc_with_timeout(
-            "session/prompt",
+            SessionPromptParams::METHOD,
             params,
             RpcTimeout::from_opt(timeout),
             None,
@@ -679,12 +679,7 @@ impl ConnectionIo {
     ) -> Result<crate::transport::router::PendingRpc<'_>, DriverError> {
         let router = self.transport.router();
         let id = router.next_u64_id();
-        let req = OutgoingRpcRequest {
-            jsonrpc: "2.0",
-            id,
-            method,
-            params,
-        };
+        let req = OutgoingRpcRequest::new(id, method, params);
         let bytes = serde_json::to_vec(&req).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 JSON-RPC 请求失败",
         })?;

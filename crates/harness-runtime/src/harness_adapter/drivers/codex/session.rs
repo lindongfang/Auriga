@@ -19,8 +19,7 @@ use auriga_harness_protocol::{
     CodexReviewTarget, CodexRoutedNotification, CodexSandboxPolicy, CodexServerNotification,
     CodexThreadItem, CodexThreadRouteHandle, CodexTurnStatus, CollabAgentState, CollabAgentStatus,
     DriverError as ProtocolError, DriverErrorHint, ReviewStartParams, ThreadRevertParams,
-    ThreadUnsubscribeParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
-    sanitize_turn_error_message,
+    ThreadUnsubscribeParams, TurnInterruptParams, sanitize_turn_error_message,
 };
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -44,7 +43,7 @@ use super::approvals::{
     map_codex_driver_error, map_codex_driver_error_to_pump, map_codex_patch_change,
     map_codex_token_usage, map_codex_turn_plan, map_review_target_to_codex,
 };
-use super::attachments::{CodexTurnInputs, build_checked};
+use super::attachments::{CodexTurnInputs, build_checked, start_params, steer_params};
 use super::config_toml::{resolve_codex_turn_policy, validate_codex_config_model};
 use super::daemon::{
     DEFAULT_UNSUBSCRIBE_TIMEOUT, DaemonOpLease, SharedCodexDaemon, SharedDaemonInstance,
@@ -180,6 +179,11 @@ pub(crate) struct QueuedTurnRequest {
     ack: oneshot::Sender<Result<String, DriverFault>>,
 }
 
+enum LaunchError {
+    RejectedBeforeSend,
+    Native(ProtocolError),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct CodexSessionRuntimeConfig {
     model: Option<String>,
@@ -209,6 +213,7 @@ pub(crate) struct CodexSessionPump {
     soft_cancel_grace_timeout: Duration,
     skip_unsubscribe: Arc<AtomicBool>,
     attachment_cleanup: Arc<StagedAttachmentCleanup>,
+    max_frame_bytes: usize,
     item_kinds: HashMap<String, TimelineItemKind>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
@@ -285,6 +290,7 @@ pub(crate) fn wrap_opened_codex_session(
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
         skip_unsubscribe: Arc::clone(&skip_unsubscribe),
         attachment_cleanup: Arc::clone(&attachment_cleanup),
+        max_frame_bytes: runtime.attachment_budget.max_outgoing_frame_bytes,
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
     };
@@ -516,24 +522,21 @@ impl CodexSessionPump {
         (model, sandbox_policy)
     }
 
-    async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, ProtocolError> {
+    async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, LaunchError> {
         match launch {
             TurnLaunchKind::Prompt { inputs, effort, .. } => {
-                let (selected_model, sandbox_policy) = self.snapshot_turn_runtime_config();
+                let mut params = start_params(self.route.raw_root_id.clone(), inputs);
+                (params.model, params.sandbox_policy) = self.snapshot_turn_runtime_config();
+                params.effort = effort;
+                params
+                    .budgeted_frame_len(self.max_frame_bytes)
+                    .map_err(|_| LaunchError::RejectedBeforeSend)?;
                 self.instance
                     .client
-                    .turn_start(&TurnStartParams {
-                        thread_id: self.route.raw_root_id.clone(),
-                        input: inputs,
-                        cwd: None,
-                        effort,
-                        model: selected_model,
-                        approval_policy: None,
-                        sandbox_policy,
-                        extra: BTreeMap::new(),
-                    })
+                    .turn_start(&params)
                     .await
                     .map(|started| started.turn.id)
+                    .map_err(LaunchError::Native)
             }
             TurnLaunchKind::Review { target } => self
                 .instance
@@ -545,8 +548,20 @@ impl CodexSessionPump {
                     extra: BTreeMap::new(),
                 })
                 .await
-                .map(|started| started.turn.id),
+                .map(|started| started.turn.id)
+                .map_err(LaunchError::Native),
         }
+    }
+
+    fn begin_submission(&self) -> bool {
+        if let Ok(mut guard) = self.submission.lock() {
+            if *guard == PromptSubmission::Cancelled {
+                *guard = PromptSubmission::Idle;
+                return false;
+            }
+            *guard = PromptSubmission::Submitting;
+        }
+        true
     }
 
     async fn run_turn(
@@ -555,17 +570,7 @@ impl CodexSessionPump {
         stop: &CancellationToken,
     ) -> Result<(), PumpFailure> {
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
-        let pre_cancelled = if let Ok(mut guard) = self.submission.lock() {
-            if *guard == PromptSubmission::Cancelled {
-                *guard = PromptSubmission::Idle;
-                true
-            } else {
-                *guard = PromptSubmission::Submitting;
-                false
-            }
-        } else {
-            false
-        };
+        let pre_cancelled = !self.begin_submission();
         let staged_images = match &mut req.launch {
             TurnLaunchKind::Prompt {
                 staged_local_images,
@@ -588,10 +593,16 @@ impl CodexSessionPump {
 
         let started_turn_id = match start_res {
             Ok(turn_id) => turn_id,
-            Err(err) => {
+            Err(failure) => {
                 if let Ok(mut guard) = self.submission.lock() {
                     *guard = PromptSubmission::Idle;
                 }
+                let LaunchError::Native(err) = failure else {
+                    // 目标请求未进入连接，无待确认的回合或副本，继续处理下一条。
+                    self.attachment_cleanup.discard(staged_images).await;
+                    let _ = req.ack.send(Err(DriverFault::InvalidRequest));
+                    return Ok(());
+                };
                 self.attachment_cleanup.schedule_turn(staged_images);
                 if matches!(err, ProtocolError::TransportClosed { .. }) {
                     self.skip_unsubscribe.store(true, Ordering::Release);
@@ -1387,6 +1398,7 @@ impl CodexHarnessSessionHandle {
             let built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
                 build_checked(
                     &raw_thread_id,
+                    None,
                     root_session_id.as_deref(),
                     &text,
                     &attachment_blob_ids,
@@ -1539,7 +1551,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let root_session_id = self.root_session_id.clone();
         let text = text.to_owned();
         let attachment_blob_ids = attachment_blob_ids.to_vec();
-        let expected_turn_id = expected_native_turn_id.trim().to_owned();
+        let expected_turn_id = expected_native_turn_id.to_owned();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
         let limit = self.request_timeout;
@@ -1547,14 +1559,16 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let active_turn = Arc::clone(&self.active_turn);
         let instance = Arc::clone(&self.instance);
         Box::pin(async move {
-            if expected_turn_id.is_empty() {
+            if expected_turn_id.trim().is_empty() {
                 return Err(DriverFault::InvalidRequest);
             }
             let thread_id_for_input = raw_thread_id.clone();
+            let turn_for_input = expected_turn_id.clone();
             let staging = Arc::clone(&attachment_cleanup);
             let mut built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
                 build_checked(
                     &thread_id_for_input,
+                    Some(&turn_for_input),
                     root_session_id.as_deref(),
                     &text,
                     &attachment_blob_ids,
@@ -1565,18 +1579,17 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 )
             })
             .await?;
+            let params = steer_params(raw_thread_id, expected_turn_id, built.inputs);
+            if params
+                .budgeted_frame_len(attachment_budget.max_outgoing_frame_bytes)
+                .is_err()
+            {
+                attachment_cleanup.discard(built.staged_local_images).await;
+                return Err(DriverFault::InvalidRequest);
+            }
             let _op_lease = DaemonOpLease::acquire_existing(&instance);
             // `turn/steer` 必须直接并发穿透当前共享连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
-            let res = instance
-                .client
-                .turn_steer(&TurnSteerParams {
-                    thread_id: raw_thread_id,
-                    expected_turn_id: expected_turn_id.clone(),
-                    input: built.inputs,
-                    client_user_message_id: None,
-                    extra: BTreeMap::new(),
-                })
-                .await;
+            let res = instance.client.turn_steer(&params).await;
             if matches!(
                 &res,
                 Err(ProtocolError::JsonRpcError { .. }
@@ -1590,7 +1603,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                     let mut turn = active_turn
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(turn) = turn.as_mut().filter(|turn| turn.id == expected_turn_id) {
+                    if let Some(turn) = turn
+                        .as_mut()
+                        .filter(|turn| turn.id == params.expected_turn_id)
+                    {
                         turn.staged_images.append(&mut built.staged_local_images);
                     }
                 }

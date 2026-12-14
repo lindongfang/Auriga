@@ -1935,6 +1935,10 @@ struct AttachmentHostHarness {
 
 impl AttachmentHostHarness {
     async fn open(prompt_caps_json: Option<&str>) -> Self {
+        Self::open_version(prompt_caps_json, true).await
+    }
+
+    async fn open_version(prompt_caps_json: Option<&str>, v2: bool) -> Self {
         let tmp = TempTestDir::new("acp025 附件 中文");
         let data_dir = tmp.sub("data space 中文");
         let log_dir = tmp.sub("logs space 中文");
@@ -1954,13 +1958,13 @@ impl AttachmentHostHarness {
         let log_guard = tracing::subscriber::set_default(subscriber);
 
         let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("isolated paths");
-        let mut env = BTreeMap::from([
-            ("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned()),
-            (
-                "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
-                captured_prompts_file.to_string_lossy().into_owned(),
-            ),
-        ]);
+        let mut env = BTreeMap::from([(
+            "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
+            captured_prompts_file.to_string_lossy().into_owned(),
+        )]);
+        if v2 {
+            env.insert("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned());
+        }
         if let Some(caps) = prompt_caps_json {
             env.insert("AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(), caps.to_owned());
         }
@@ -2094,6 +2098,60 @@ impl AttachmentHostHarness {
     async fn stop(self) {
         drop(self.client);
         self.host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn ndc_002_acp_single_and_total_inline_limit_both_generations() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    for v2 in [false, true] {
+        let mut host = AttachmentHostHarness::open_version(
+            Some(r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#),
+            v2,
+        )
+        .await;
+        for (index, (prefix, extra)) in [(0, 0), (0, 1), (1024, 0), (1024, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut ids = Vec::new();
+            if prefix != 0 {
+                ids.push(host.stage_blob("text/plain", vec![b'a'; prefix]).await);
+            }
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.resize(LIMIT - prefix + extra, 0x33);
+            let id = host.stage_blob("image/png", bytes.clone()).await;
+            ids.push(id.clone());
+            host.send_prompt_with_blobs("inline limit", ids)
+                .await
+                .unwrap();
+            host.wait_turn_finished().await;
+            let wire = host.read_captured_prompts();
+            assert_eq!(wire.len(), index + 1);
+            let blocks = wire[index].1["params"]["prompt"].as_array().unwrap();
+            assert_eq!(blocks.len(), 2 + usize::from(prefix != 0));
+            assert_eq!(blocks[0]["text"], "inline limit");
+            if prefix != 0 {
+                assert_eq!(blocks[1]["type"], "resource");
+                assert!(
+                    blocks[1]["resource"]["text"] == "a".repeat(prefix),
+                    "text resource changed"
+                );
+            }
+            let tail = blocks.last().unwrap();
+            if extra == 0 {
+                assert_eq!(tail["type"], "image");
+                assert!(
+                    tail["data"] == BASE64_STANDARD.encode(&bytes),
+                    "inline image changed"
+                );
+            } else {
+                assert_eq!(tail["type"], "resource_link");
+                assert_eq!(tail["name"], id);
+                assert_eq!(tail["size"], bytes.len());
+            }
+        }
+        host.stop().await;
     }
 }
 

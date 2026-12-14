@@ -19,6 +19,7 @@ use crate::model::{
     PermissionModeSource, RecoveryError, SessionCapabilities,
 };
 use crate::model::{DriverError, HarnessCapabilities, HarnessPermissionMode};
+use auriga_harness_protocol::engines::acp::update::Update;
 use auriga_harness_protocol::protocol::session_modes::SessionModes;
 use auriga_harness_protocol::{
     AcpConnection, AcpDiscoveredSessionConfig, AcpDriverError, AcpLaunchConfig, AcpNegotiatedInfo,
@@ -30,7 +31,6 @@ use auriga_platform::fs::controlled::{Directory, Exclusive};
 #[cfg(test)]
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessSpec;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -833,14 +833,10 @@ pub(crate) async fn drain_restore_updates<T>(
         }
         if is_v2
             && event.session_id == native_session_id
-            && let Ok(update) = serde_json::from_str::<Value>(event.update.get())
-            && update.get("sessionUpdate").and_then(Value::as_str) == Some("state_update")
+            && let Ok(update) = Update::parse(&event.update)
+            && let Some(active) = update.replay_active()
         {
-            match update.get("state").and_then(Value::as_str) {
-                Some("running" | "requires_action") => activity.foreground_active = true,
-                Some("idle") => activity.foreground_active = false,
-                _ => {}
-            }
+            activity.foreground_active = active;
         }
         true
     };

@@ -31,6 +31,9 @@ use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_protocol::{ContractErrorCategory, DriverTrackWire, HarnessCapabilities};
 
+#[path = "harness_governance_rules/native_codecs.rs"]
+mod native_codecs;
+
 /// 无需附加取值的协议通信最小入口开关白名单。
 const ALLOWED_STANDALONE_PROTOCOL_ARGS: &[&str] =
     &["app-server", "--stdio", "acp", "--acp", "stdio"];

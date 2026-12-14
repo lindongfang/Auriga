@@ -18,9 +18,22 @@ fn bind(
     CodexThreadRouteHandle,
     mpsc::Receiver<CodexRoutedNotification>,
 ) {
+    bind_frames(d, root, config, observer, false)
+}
+
+fn bind_frames(
+    d: &MuxInboundDispatcher,
+    root: &str,
+    config: CodexThreadRouteConfig,
+    observer: Option<CodexRoutedNotificationObserver>,
+    preserve_unknown: bool,
+) -> (
+    CodexThreadRouteHandle,
+    mpsc::Receiver<CodexRoutedNotification>,
+) {
     let (slot, rx) = d
         .core
-        .allocate_routed_slot(config, observer)
+        .allocate_routed_slot(config, observer, preserve_unknown)
         .expect("routed");
     let guard = RouteRegistrationGuard::new(
         Arc::clone(&d.core),
@@ -38,6 +51,108 @@ fn delta(thread: &str) -> CodexServerNotification {
         turn_id: "turn".into(),
         item_id: "item".into(),
         delta: "private-body".into(),
+    }
+}
+
+fn unknown(d: &mut MuxInboundDispatcher, thread: &str) {
+    let line = format!(
+        r#" {{"method":"private-method","params":{{"threadId":"{thread}"}},"x":"private-content"}} "#
+    );
+    d.on_notification_frame(
+        CodexServerNotification::Unknown {
+            method: "private-method".to_owned(),
+            thread_id: Some(thread.to_owned()),
+        },
+        line.as_bytes(),
+    );
+}
+
+#[tokio::test]
+async fn ndc_011_old_binding_pending_delivery_never_enters_replacement() {
+    use crate::engines::codex_app_server::notification::frame_counts;
+    let (copies, releases) = frame_counts();
+    let mut d = dispatcher();
+    let other = MuxInboundDispatcher {
+        runtime_handle: Handle::current(),
+        stdin_queue: d.stdin_queue.clone(),
+        conn_cancel: d.conn_cancel.clone(),
+        core: Arc::clone(&d.core),
+    };
+    let replacement = Arc::new(Mutex::new(None));
+    let next = Arc::clone(&replacement);
+    let step = AtomicU64::new(0);
+    let observer = Arc::new(move |n: &CodexRoutedNotification| {
+        assert!(n.unknown_frame().is_some());
+        if step.fetch_add(1, Ordering::SeqCst) == 1 {
+            // 同步观察器是判定完成至入队间的屏障。重绑还验证已释放路由锁。
+            let slot = other.core.lookup_active_slot("A").unwrap();
+            other
+                .core
+                .unregister_slot(slot.slot_id, &other.stdin_queue, &other.conn_cancel, None);
+            *next.lock().unwrap() =
+                Some(bind(&other, "A", CodexThreadRouteConfig::default(), None));
+        }
+    });
+    let (old, mut backlog) = bind_frames(
+        &d,
+        "A",
+        CodexThreadRouteConfig::default(),
+        Some(observer),
+        true,
+    );
+    unknown(&mut d, "A");
+    unknown(&mut d, "A");
+    let (fresh, mut rx) = replacement.lock().unwrap().take().unwrap();
+    assert!(rx.is_empty() && backlog.is_closed() && !old.is_registered());
+    let first = backlog.try_recv().unwrap();
+    assert!(old.matches_notification(&first) && !fresh.matches_notification(&first));
+    assert!(!format!("{first:?} {first:#?}").contains("private"));
+    assert!(first.unknown_frame().is_some() && backlog.is_empty());
+    unknown(&mut d, "A");
+    let second = rx.try_recv().unwrap();
+    assert!(fresh.matches_notification(&second) && second.unknown_frame().is_none());
+    assert_eq!(frame_counts(), (copies + 2, releases + 1));
+    drop(first);
+    assert_eq!(frame_counts(), (copies + 2, releases + 2));
+}
+
+#[tokio::test]
+async fn ndc_013_unmatched_default_known_and_full_or_closed_routes_release_buffers() {
+    use crate::engines::codex_app_server::notification::frame_counts;
+    for closed in [true, false] {
+        let mut d = dispatcher();
+        let (a, rx) = bind_frames(&d, "A", pending_config(), None, true);
+        let (b, mut healthy) = bind(&d, "B", pending_config(), None);
+        let (copies, releases) = frame_counts();
+        unknown(&mut d, "unregistered");
+        unknown(&mut d, "B");
+        assert!(healthy.try_recv().unwrap().unknown_frame().is_none());
+        d.on_notification_frame(delta("A"), b"known");
+        let mut rx = rx;
+        assert!(rx.try_recv().unwrap().unknown_frame().is_none());
+        assert_eq!(frame_counts(), (copies, releases));
+        if closed {
+            drop(rx);
+            unknown(&mut d, "A");
+            assert_eq!(frame_counts(), (copies + 1, releases + 1));
+        } else {
+            for _ in 0..=rx.max_capacity() {
+                unknown(&mut d, "A");
+            }
+            assert_eq!(frame_counts(), (copies + 17, releases + 1));
+            drop(rx);
+            assert_eq!(frame_counts(), (copies + 17, releases + 17));
+        }
+        let final_counts = frame_counts();
+        unknown(&mut d, "A");
+        assert_eq!(frame_counts(), final_counts);
+        assert!(!a.is_registered() && b.is_registered());
+        pending_pair(&mut d, "B", 100);
+        assert_eq!(b.pending_interactive_count(), 2);
+        d.on_notification(delta("B"));
+        assert!(healthy.try_recv().is_ok());
+        b.unregister();
+        assert_eq!(b.pending_interactive_count(), 0);
     }
 }
 
