@@ -28,6 +28,7 @@ struct Registry {
     deleting: HashMap<String, Deletion>,
     config_updates: HashMap<String, Weak<ConfigUpdate>>,
     cleaning: HashSet<String>,
+    bindings: HashMap<String, usize>,
     stopped: bool,
     #[cfg(test)]
     reclaim_checks: Option<(String, watch::Sender<usize>)>,
@@ -295,6 +296,23 @@ impl Drop for DeletingSessionGuard {
     }
 }
 
+// 持有至阻塞写库实际结束，异步调用方超时或断开不会撤销保护。
+pub(super) struct BindingGuard {
+    supervisor: Arc<Supervisor>,
+    path: String,
+}
+impl Drop for BindingGuard {
+    fn drop(&mut self) {
+        let mut table = self.supervisor.lock();
+        if let Some(count) = table.bindings.get_mut(&self.path) {
+            *count -= 1;
+            if *count == 0 {
+                table.bindings.remove(&self.path);
+            }
+        }
+    }
+}
+
 /// 规范化工作区路径的排他清理守卫。
 pub struct WorkspaceCleaningGuard {
     path: String,
@@ -533,6 +551,25 @@ impl SessionHub {
         Ok(table.deleting.contains_key(session_id))
     }
 
+    pub(super) fn begin_binding(&self, path: &str) -> Result<BindingGuard, ContractErrorCategory> {
+        {
+            let mut table = self.supervisor.lock();
+            if table.stopped || table.cleaning.contains(path) {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            *table.bindings.entry(path.to_owned()).or_default() += 1;
+        }
+        let guard = BindingGuard {
+            supervisor: Arc::clone(&self.supervisor),
+            path: path.to_owned(),
+        };
+        // 规范化与获得保护之间若已完成清理，不能再以过期路径写库。
+        if self.canonicalize_workspace(path)? != path {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        Ok(guard)
+    }
+
     /// 在工作区清理开始时撤销匹配的预留。
     ///
     /// # Errors
@@ -544,7 +581,10 @@ impl SessionHub {
         let path = canonical_workspace_path.to_owned();
         let signals = {
             let mut table = self.supervisor.lock();
-            if path.trim().is_empty() || !table.cleaning.insert(path.clone()) {
+            if path.trim().is_empty()
+                || table.bindings.contains_key(&path)
+                || !table.cleaning.insert(path.clone())
+            {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
             table.invalidate_workspace(&path)

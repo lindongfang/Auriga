@@ -172,6 +172,22 @@ pub fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// 仅 Windows 的共享模式冲突，不包含拒绝访问、字节锁或其他删除错误。
+#[must_use]
+pub fn is_windows_sharing_violation(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(32)
+}
+
+#[test]
+fn sharing_violation_is_not_the_remove_retry_policy() {
+    for code in [2, 5, 32, 33, 145, 170, 1224] {
+        assert_eq!(
+            is_windows_sharing_violation(&io::Error::from_raw_os_error(code)),
+            cfg!(windows) && code == 32
+        );
+    }
+}
+
 /// 判断删除时的系统错误是否允许在调用方预算内重试。
 #[must_use]
 pub fn is_transient_remove_io_error(err: &io::Error) -> bool {
@@ -242,10 +258,71 @@ fn classify_unix_delete_errors() {
     ));
 }
 
+pub use controlled::{DirectoryIdentity, TreeCleanup};
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn wgit_expired_cleanup_preserves_target() {
+        let root = controlled::Directory::temporary("auri-b").unwrap();
+        let fixture = root.directory().path().to_owned();
+        drop(root);
+        let base = &fixture.join("base");
+        std::fs::create_dir(base).unwrap();
+        let path = base.join("target");
+        std::fs::create_dir(&path).unwrap();
+        let parent = DirectoryIdentity::open(base).unwrap();
+        let target = DirectoryIdentity::open(&path).unwrap();
+        let mut budget = controlled::Budget::until(std::time::Instant::now());
+        assert!(budget.check().is_err());
+        assert_eq!(
+            TreeCleanup::bind(&parent, &target, &path, &mut budget)
+                .err()
+                .unwrap()
+                .kind,
+            controlled::Kind::Budget
+        );
+        drop(target);
+        drop(parent);
+        let preserved = path.exists();
+        if preserved {
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::remove_dir(base).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+        assert!(preserved);
+    }
+    #[test]
+    fn wgit_ordinary_depth_budget() {
+        let root = controlled::Directory::temporary("auri-depth").unwrap();
+        let fixture = root.directory().path().to_owned();
+        drop(root);
+        let base = &fixture.join("base");
+        std::fs::create_dir(base).unwrap();
+        let path = base.join("ordinary");
+        let deep = (0..34).fold(path.clone(), |p, _| p.join("d"));
+        std::fs::create_dir_all(&deep).unwrap();
+        let parent = DirectoryIdentity::open(base).unwrap();
+        let target = DirectoryIdentity::open(&path).unwrap();
+        let mut budget = controlled::Budget::default();
+        let report = TreeCleanup::bind(&parent, &target, &path, &mut budget)
+            .unwrap()
+            .remove();
+        let stopped =
+            report.unknown_total && report.by_kind.contains_key(&controlled::Kind::Budget);
+        drop(target);
+        drop(parent);
+        let preserved = deep.exists();
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::remove_dir(base).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+        assert!(stopped && preserved);
+    }
 
     #[test]
     fn open_readonly_share_delete_supports_reading_after_unlink_and_reports_not_found() {

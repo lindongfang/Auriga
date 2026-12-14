@@ -419,6 +419,11 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       const version = selection;
       return childPage(api, selected.model, scope, signal, () => version === selection);
     },
+    fileContext() {
+      const row = state.selected;
+      return { nodeId, sessionId: row?.sessionId ?? null,
+        readable: !disposed && api.valid() && !!row && !!current(row) };
+    },
     files: api.files, read: api.readFile, patch: api.patch,
   };
   function timelineFor(id: string) {

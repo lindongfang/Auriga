@@ -2044,6 +2044,13 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
             }
             "thread/fork" => {
+                if env::var("AURIGA_MOCK_FORK_FAILURE").as_deref() == Ok("1") {
+                    write_frame(
+                        &stdout,
+                        &json!({"id":req_id,"error":{"code":-32000,"message":"fixture failure"}}),
+                    );
+                    continue;
+                }
                 write_frame(
                     &stdout,
                     &json!({

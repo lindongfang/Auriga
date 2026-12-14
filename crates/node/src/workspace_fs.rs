@@ -71,7 +71,8 @@ fn map_file_error(err: files::FileError) -> ContractErrorCategory {
 /// 基于宿主平台文件系统、受管 Git 子进程与临时 `Blob` 存储实现 [`WorkspaceFsPort`] 的适配器。
 #[derive(Clone)]
 pub struct HostWorkspaceFsAdapter {
-    process_registry: Arc<ManagedProcessRegistry>,
+    host: Arc<auriga_workspace::GitHost>,
+    operation: Option<Arc<auriga_workspace::GitOperation>>,
     blob_lease: Arc<dyn BlobLeasePort>,
     login_env: Option<Arc<LoginEnvProvider>>,
     git_timeout: Duration,
@@ -104,7 +105,8 @@ impl HostWorkspaceFsAdapter {
         blob_lease: Arc<dyn BlobLeasePort>,
     ) -> Self {
         Self {
-            process_registry,
+            host: crate::worktree_adapter::git_host(process_registry),
+            operation: None,
             blob_lease,
             login_env: None,
             git_timeout: DEFAULT_GIT_COMMAND_TIMEOUT,
@@ -164,20 +166,30 @@ impl HostWorkspaceFsAdapter {
         self
     }
 
-    fn files(&self) -> files::WorkspaceFiles {
-        let git_dirs = self
+    pub(crate) fn with_git_host(mut self, host: Arc<auriga_workspace::GitHost>) -> Self {
+        self.host = host;
+        self
+    }
+    fn files(&self) -> Result<files::WorkspaceFiles, ContractErrorCategory> {
+        let op = self
+            .operation
+            .clone()
+            .or_else(|| self.host.enter())
+            .ok_or(ContractErrorCategory::InternalUnavailable)?;
+        let env = self
             .login_env
             .as_ref()
             .and_then(|p| p.cached_snapshot())
-            .map(|snapshot| snapshot.path_entries().into_iter().collect())
+            .map(|s| s.as_env_map().clone())
             .unwrap_or_default();
-        files::WorkspaceFiles::new(Arc::clone(&self.process_registry)).with_git(
-            self.git_executable_override.clone(),
-            git_dirs,
-            self.git_timeout,
-        )
+        Ok(files::WorkspaceFiles::for_operation(op)
+            .with_environment(env)
+            .with_git(
+                self.git_executable_override.clone(),
+                Vec::new(),
+                self.git_timeout,
+            ))
     }
-
     fn build_inline_or_blob_response(
         &self,
         session_id: String,
@@ -338,16 +350,47 @@ type StagedWorkspacePair = (
 );
 
 impl WorkspaceFsPort for HostWorkspaceFsAdapter {
+    fn begin_query(
+        &self,
+    ) -> auriga_control_plane::ports::harness::BoxFuture<
+        '_,
+        Result<
+            Option<auriga_control_plane::ports::workspace::WorkspaceQuery>,
+            ContractErrorCategory,
+        >,
+    > {
+        Box::pin(async move {
+            if let Some(provider) = &self.login_env {
+                provider.get_or_capture().await;
+            }
+            let op = self
+                .host
+                .enter()
+                .ok_or(ContractErrorCategory::InternalUnavailable)?;
+            let mut port = self.clone();
+            port.operation = Some(op.clone());
+            Ok(Some(
+                auriga_control_plane::ports::workspace::WorkspaceQuery {
+                    port: Arc::new(port),
+                    cancel_on_drop: Box::new(crate::worktree_adapter::CancelQuery(Arc::downgrade(
+                        &op,
+                    ))),
+                },
+            ))
+        })
+    }
+
     fn list_files(
         &self,
         req: &WorkspaceFilesListRequest,
     ) -> Result<WorkspaceFilesListResult, ContractErrorCategory> {
         let files::FileListing {
+            changes_available,
             changed,
             unchanged: unchanged_paths,
             truncated: walk_truncated,
         } = self
-            .files()
+            .files()?
             .list_files(
                 &req.canonical_workspace_path,
                 req.path_prefix.as_deref(),
@@ -386,6 +429,7 @@ impl WorkspaceFsPort for HostWorkspaceFsAdapter {
             pack_bounded_entries(&req.session_id, changed_entries, unchanged_paths, budget);
 
         Ok(WorkspaceFilesListResult {
+            changes_available: Some(changes_available),
             session_id: req.session_id.clone(),
             files,
             truncated: walk_truncated || budget_truncated,
@@ -402,7 +446,7 @@ impl WorkspaceFsPort for HostWorkspaceFsAdapter {
             current: current_data,
             base: base_data,
         } = self
-            .files()
+            .files()?
             .read_file(&req.canonical_workspace_path, &req.path, req.include_base)
             .map_err(map_file_error)?;
         self.build_inline_or_blob_response(
@@ -589,6 +633,7 @@ fn pack_bounded_entries(
     budget: ListBudget,
 ) -> (Vec<WorkspaceFileEntryWire>, bool) {
     let base_overhead = serde_json::to_vec(&WorkspaceFilesListResult {
+        changes_available: Some(false),
         session_id: session_id.to_owned(),
         files: Vec::new(),
         truncated: false,

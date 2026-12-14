@@ -236,6 +236,8 @@ pub struct RecoveryProgress {
 /// 线程安全的受管进程树注册表。
 #[derive(Default)]
 pub struct ManagedProcessRegistry {
+    #[cfg(all(test, unix))]
+    pub(crate) admission_test: std::sync::OnceLock<AdmissionTest>,
     next_id: AtomicU64,
     synchronous: std::sync::atomic::AtomicUsize,
     resources: std::sync::atomic::AtomicUsize,
@@ -278,6 +280,13 @@ struct RegistryState {
     pgids: HashMap<u64, i32>,
 }
 
+#[cfg(all(test, unix))]
+#[derive(Debug)]
+pub(crate) struct AdmissionTest {
+    pub(crate) checking: std::sync::mpsc::Sender<()>,
+    pub(crate) release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
 impl std::fmt::Debug for ManagedProcessRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ManagedProcessRegistry")
@@ -315,6 +324,26 @@ impl ManagedProcessRegistry {
         self: &Arc<Self>,
         spec: &ManagedProcessSpec,
     ) -> Result<SpawnedManagedProcess, PlatformError> {
+        self.spawn_sync(spec).map_err(|(error, _)| error)
+    }
+
+    /// 短命令保留启动后接管失败的回收结果。
+    /// # Errors
+    /// 尚未创建组时没有回收状态，已创建时报告终止结果。
+    pub fn spawn_for_capture(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, CaptureError> {
+        self.spawn_sync(spec).map_err(|(_, reap)| CaptureError {
+            cause: Some(CaptureCause::Spawn),
+            reap,
+        })
+    }
+
+    fn spawn_sync(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, (PlatformError, Option<ReapState>)> {
         struct Guard<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Guard<'_> {
             fn drop(&mut self) {
@@ -324,16 +353,19 @@ impl ManagedProcessRegistry {
         self.synchronous.fetch_add(1, Ordering::SeqCst);
         let _guard = Guard(&self.synchronous);
         if self.closed.load(Ordering::SeqCst) {
-            return Err(PlatformError::ProcessSpawnFailed {
-                reason: "启动范围已关闭".into(),
-            });
+            return Err((
+                PlatformError::ProcessSpawnFailed {
+                    reason: "启动范围已关闭".into(),
+                },
+                None,
+            ));
         }
-        self.claim_sync(self.spawn_inner(spec)?)
+        self.claim_sync(self.spawn_inner(spec).map_err(|e| (e, None))?)
     }
     fn claim_sync(
         &self,
         mut spawned: SpawnedManagedProcess,
-    ) -> Result<SpawnedManagedProcess, PlatformError> {
+    ) -> Result<SpawnedManagedProcess, (PlatformError, Option<ReapState>)> {
         // 最终接管裁决与 close_scope 的顺序一致，创建过程中关闭的结果留在原范围收束。
         let closed = self.closed.load(Ordering::SeqCst);
         if let Some(error) = spawned.startup_error.take().or_else(|| {
@@ -346,8 +378,9 @@ impl ManagedProcessRegistry {
                 spawned.stdout.take(),
                 spawned.stderr.take(),
             ));
-            drop(spawned.group);
-            return Err(error);
+            // 延续原先 Drop 的首次处置期限，失败组仍由 Drop 转入登记表。
+            let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
+            return Err((error, Some(spawned.group.reap_state())));
         }
         Ok(spawned)
     }
@@ -394,6 +427,10 @@ impl ManagedProcessRegistry {
 
         #[cfg(unix)]
         {
+            #[cfg(test)]
+            if let Some(test) = self.admission_test.get() {
+                let _ = test.checking.send(());
+            }
             let pid_i32 = libc::pid_t::try_from(pid).ok()?;
             // 登录环境预热等创建可能与首次连接重叠。只等待登记窗口，超时或身份失证仍拒绝。
             let (guard, _) = self
@@ -902,6 +939,23 @@ impl ManagedProcessGroup {
 
     #[cfg(unix)]
     fn terminate_unix(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
+        self.terminate_unix_with(timeout, retry, |pgid, signal| {
+            // SAFETY: 持有未收割组长，pgid 来自该子进程。
+            if unsafe { libc::kill(-pgid, signal) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    fn terminate_unix_with(
+        &mut self,
+        timeout: Duration,
+        retry: bool,
+        mut send: impl FnMut(i32, i32) -> std::io::Result<()>,
+    ) -> Result<(), PlatformError> {
         {
             if self.child.is_none() {
                 return Err(PlatformError::ProcessTerminationTimeout {
@@ -923,23 +977,30 @@ impl ManagedProcessGroup {
                 if self.try_wait()?.is_some() && self.finish_unix()? {
                     return Ok(());
                 }
-                // SAFETY: 持有未收割组长，pgid 来自该子进程。
-                if unsafe { libc::kill(-self.pgid, signal) } != 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::ESRCH) {
-                        // 在观察与发信号之间退出时仍须核对整组，不以信号错误推断排空。
+                // Darwin 在退出状态可观察之前也可能拒绝给正在退出的组发信号。
+                // EPERM 只允许继续等，成功仍须确认组长、管道和组成员全部退出。
+                let denied = match send(self.pgid, signal) {
+                    Ok(()) => None,
+                    Err(err) if err.raw_os_error() == Some(libc::ESRCH) => None,
+                    Err(err) if err.raw_os_error() == Some(libc::EPERM) => Some(err),
+                    Err(err) => {
                         if self.try_wait()?.is_some() && self.finish_unix()? {
                             return Ok(());
                         }
                         return Err(PlatformError::io("终止进程组", err));
                     }
-                }
+                };
                 let start = Instant::now();
                 loop {
                     if self.try_wait()?.is_some() && self.finish_unix()? {
                         return Ok(());
                     }
                     if start.elapsed() >= budget {
+                        if signal == libc::SIGKILL
+                            && let Some(err) = denied
+                        {
+                            return Err(PlatformError::io("终止进程组", err));
+                        }
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
@@ -2043,6 +2104,14 @@ fn spawn_platform_process(
         reason: "Unix 子进程 PID 超出 i32 范围".to_owned(),
     })?;
 
+    #[cfg(test)]
+    if let Some(test) = registry.admission_test.get() {
+        let _ = test
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5));
+    }
     registry.register_pgid(token, process_group_id);
 
     let stdin_file = child.stdin.take().map(|inn| {
@@ -2870,6 +2939,135 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn wgit_empty_job_drains_buffer_even_if_unrelated_writer_is_open() {
+        use std::io::Write;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+
+        spec.args = vec![OsString::from("--list")];
+        let mut child = ManagedProcessRegistry::new().spawn_captured(&spec).unwrap();
+        let (read, writer) = super::create_windows_inheritable_pipe().unwrap();
+        // SAFETY: 同进程复制写端并将新句柄唯一交给 File，原写端一直保留到捕获结束。
+        let mut duplicate = unsafe {
+            let process = GetCurrentProcess();
+            let mut copy = std::ptr::null_mut();
+            assert_ne!(
+                DuplicateHandle(
+                    process,
+                    writer.raw(),
+                    process,
+                    &raw mut copy,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS
+                ),
+                0
+            );
+            std::fs::File::from_raw_handle(copy)
+        };
+        duplicate.write_all(b"complete").unwrap();
+        child.stdout = Some(read);
+        let out = child
+            .capture(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(200),
+                8,
+                || false,
+            )
+            .unwrap();
+        assert_eq!(out.stdout, b"complete");
+        drop(writer);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn wgit_capture_preserves_cause_and_pending_reap() {
+        use super::CaptureCause;
+        for cause in [
+            CaptureCause::Timeout,
+            CaptureCause::Cancelled,
+            #[cfg(windows)]
+            CaptureCause::Status,
+        ] {
+            let registry = ManagedProcessRegistry::new();
+            let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+            spec.args = vec!["--exact".into(), "process::tests::helper_anchor".into()];
+            spec.env_overrides
+                .insert(HELPER_MODE_ENV.into(), "grandchild_sleep".into());
+            spec.stdout = ProcessStdio::Piped;
+            spec.stderr = ProcessStdio::Piped;
+            let child = registry.spawn_captured(&spec).unwrap();
+            let pid = child.group.pid();
+            registry.inject_termination_failure(true);
+            #[cfg(windows)]
+            FAIL_WAIT.set(cause == CaptureCause::Status);
+            let result = child.capture(std::time::Instant::now(), Duration::ZERO, 1024, || {
+                cause == CaptureCause::Cancelled
+            });
+            #[cfg(windows)]
+            FAIL_WAIT.set(false);
+            let tracked = registry.is_pid_managed(pid);
+            registry.inject_termination_failure(false);
+            registry.retry_pending(1, Duration::from_secs(3));
+            assert!(tracked && !registry.is_pid_managed(pid) && !is_os_pid_alive(pid));
+            assert_eq!(
+                result.err(),
+                Some(super::CaptureError {
+                    cause: Some(cause),
+                    reap: Some(super::ReapState::Failed)
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn wgit_read_failure_reaps_process_without_returning_partial_data() {
+        for stderr in [false, true] {
+            let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+            spec.args = vec![OsString::from("--list")];
+            spec.stdout = ProcessStdio::Piped;
+            spec.stderr = ProcessStdio::Piped;
+            let registry = ManagedProcessRegistry::new();
+            let mut child = registry.spawn_captured(&spec).unwrap();
+            let pid = child.group.pid;
+            // 只写文件替代一个读端，触发真实 OS 读错误。
+            let path = std::env::temp_dir().join(format!("wgit-read-{}-{pid}", std::process::id()));
+            let mut unreadable = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            assert!(
+                unreadable.read(&mut [0_u8]).is_err(),
+                "故障夹具必须拒绝读取，不能返回 EOF"
+            );
+            if stderr {
+                child.stderr = Some(unreadable);
+            } else {
+                child.stdout = Some(unreadable);
+            }
+            let result = child.capture(
+                std::time::Instant::now() + Duration::from_secs(5),
+                Duration::from_millis(200),
+                1_048_576,
+                || false,
+            );
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(
+                result.err(),
+                Some(super::CaptureError {
+                    cause: Some(super::CaptureCause::PipeRead),
+                    reap: Some(super::ReapState::Confirmed)
+                })
+            );
+            assert!(!registry.is_pid_managed(pid) && !is_os_pid_alive(pid));
+        }
+    }
+
     #[test]
     fn pipes_stdout_from_spawn_captured() {
         let Ok(exe) = std::env::current_exe() else {
@@ -2988,6 +3186,73 @@ mod tests {
             "EOF 投递等待耗时过长：{:?}",
             start.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_before_exit_requires_observed_drain() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args = vec![
+            "--exact".into(),
+            "process::tests::helper_anchor".into(),
+            "--nocapture".into(),
+        ];
+        spec.stdin = ProcessStdio::Piped;
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "stdin_echo_until_eof".to_owned(),
+        );
+        let mut child = scope.spawn_captured(&spec).unwrap();
+        let mut writer = Some(child.stdin.take().unwrap());
+        let denied = || std::io::Error::from_raw_os_error(libc::EPERM);
+        // 写端未关闭时不得用权限错误推断退出。
+        let result = child
+            .group
+            .terminate_unix_with(Duration::from_millis(80), true, |_, _| Err(denied()));
+        assert!(result.is_err());
+        assert_eq!(child.group.try_wait().unwrap(), None);
+        assert_eq!(scope.snapshot().registered, 1);
+        // 首次拒绝时组长仍在等待输入，第二次拒绝后才让它自然退出。
+        child
+            .group
+            .terminate_unix_with(Duration::ZERO, false, |_, signal| {
+                if signal == libc::SIGKILL {
+                    drop(writer.take());
+                }
+                Err(denied())
+            })
+            .unwrap();
+        assert!(writer.is_none());
+        assert!(scope.snapshot().drained());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_leader_permission_denied_waits_for_pipe_drain() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while group.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (reader, writer) = create_cloexec_pipe().unwrap();
+        let mut held = Some(OwnedFdGuard(writer));
+        group.liveness_read = Some(reader);
+        group
+            .terminate_unix_with(Duration::ZERO, false, |_, signal| {
+                assert_eq!(scope.snapshot().registered, 1);
+                if signal == libc::SIGKILL {
+                    drop(held.take());
+                }
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            })
+            .unwrap();
+        assert!(held.is_none());
+        assert!(scope.snapshot().drained());
     }
 
     #[cfg(unix)]
@@ -3234,3 +3499,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+mod capture;
+pub use capture::{CaptureCause, CaptureError, CaptureResult};

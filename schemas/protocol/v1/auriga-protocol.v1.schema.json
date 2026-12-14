@@ -7685,6 +7685,10 @@
     "WorkspaceFilesListResult": {
       "description": "`workspace_files_list` 只读响应载荷（受控帧预算防超 `256 KiB`；自定义 `Debug` 仅打印条目计数与截断标记）。",
       "properties": {
+        "changesAvailable": {
+          "description": "是否成功取得变更清单。旧宿主缺省时保持未知。",
+          "type": "boolean"
+        },
         "files": {
           "description": "当前帧内返回的文件条目列表（服务端优先完整保留变更文件）。",
           "items": {

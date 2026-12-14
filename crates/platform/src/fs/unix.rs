@@ -34,7 +34,7 @@ pub(super) fn root(path: &Path) -> Result<File, Fault> {
 }
 pub(super) fn open(parent: &Directory, name: &str, dir: bool) -> Result<File, Fault> {
     let name = component(name.as_bytes())?;
-    let fd = parent.handle.as_raw_fd();
+    let fd = parent.pin.handle.as_raw_fd();
     // SAFETY: 不跟随链接，先排除设备和管道。
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: 有效父目录与可写 stat 缓冲区。
@@ -68,14 +68,14 @@ pub(super) fn open(parent: &Directory, name: &str, dir: bool) -> Result<File, Fa
 pub(super) fn mkdir(parent: &Directory, name: &str) -> Result<(), Fault> {
     let name = component(name.as_bytes())?;
     // SAFETY: 固定目录内独占创建单分量。
-    if unsafe { libc::mkdirat(parent.handle.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+    if unsafe { libc::mkdirat(parent.pin.handle.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
 }
 pub(super) fn create(parent: &Directory, name: &str) -> Result<File, Fault> {
     open_at(
-        parent.handle.as_raw_fd(),
+        parent.pin.handle.as_raw_fd(),
         &component(name.as_bytes())?,
         libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
     )
@@ -141,7 +141,7 @@ pub(super) fn unlink(
     // SAFETY: 已复核同一父描述符内的目标身份，不跟随链接，不为删除改变文件模式。
     if unsafe {
         libc::unlinkat(
-            parent.handle.as_raw_fd(),
+            parent.pin.handle.as_raw_fd(),
             name.as_ptr(),
             if dir { libc::AT_REMOVEDIR } else { 0 },
         )

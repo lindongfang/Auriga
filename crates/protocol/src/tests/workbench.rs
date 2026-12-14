@@ -500,6 +500,7 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
     }
 
     let files_res = WorkspaceFilesListResult {
+        changes_available: Some(true),
         session_id: "sess-c02".to_owned(),
         files: vec![WorkspaceFileEntryWire {
             path: "secret_path_SENTINEL.rs".to_owned(),
@@ -676,4 +677,37 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
         crate::codec::read_frame(&mut std::io::Cursor::new(create_resp_bytes))
             .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(create_resp_dec, create_resp_frame);
+}
+
+#[test]
+fn wgit_changes_available_contract() {
+    #[derive(serde::Deserialize)]
+    struct Legacy {
+        truncated: bool,
+    }
+    let mut sample = serde_json::json!({"sessionId":"session","files":[],"truncated":false});
+    for value in [None, Some(true), Some(false)] {
+        if let Some(b) = value {
+            sample["changesAvailable"] = b.into();
+        }
+        let parsed: WorkspaceFilesListResult = serde_json::from_value(sample.clone()).unwrap();
+        assert_eq!(parsed.changes_available, value);
+        assert_eq!(serde_json::to_value(parsed).unwrap(), sample);
+        assert!(
+            !serde_json::from_value::<Legacy>(sample.clone())
+                .unwrap()
+                .truncated
+        );
+    }
+    let nullable: crate::SessionCreateParams = serde_json::from_value(serde_json::json!({
+        "workspacePath":"example","harnessId":"example","useWorktree":null
+    }))
+    .unwrap();
+    assert_eq!(nullable.use_worktree, None);
+    sample["changesAvailable"] = 0.into();
+    assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample.clone()).is_err());
+    sample["changesAvailable"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample.clone()).is_err());
+    sample["changesAvailable"] = "false".into();
+    assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample).is_err());
 }

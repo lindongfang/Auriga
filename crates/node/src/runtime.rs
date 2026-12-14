@@ -263,6 +263,7 @@ impl From<RegistrationError> for HostStartError {
 
 /// 跨平台无头守护宿主运行时实例。
 pub struct HeadlessHost {
+    git_host: Arc<auriga_workspace::GitHost>,
     paths: HostPaths,
     node_id: String,
     identity_fingerprint: String,
@@ -413,8 +414,7 @@ impl HeadlessHost {
             persist,
         )?;
 
-        let prewarm_task = login_env_provider.spawn_prewarm(assembled.shutdown_token.child_token());
-        Self::start_background(&assembled.bg_tasks, prewarm_task, extensions);
+        assembled.start_background(&login_env_provider, extensions);
 
         let host = Self {
             paths: config.paths,
@@ -433,6 +433,7 @@ impl HeadlessHost {
             process_registry,
             harness_adapter,
             trust,
+            git_host: assembled.git_host,
             app: assembled.app,
             registry: assembled.registry,
             remote_gateway,
@@ -451,16 +452,6 @@ impl HeadlessHost {
         };
         host.report_started();
         Ok(host)
-    }
-    fn start_background<I: IntoIterator<Item = tokio::task::JoinHandle<()>>>(
-        tasks: &Mutex<Vec<tokio::task::JoinHandle<()>>>,
-        prewarm: tokio::task::JoinHandle<()>,
-        start: impl FnOnce() -> I,
-    ) {
-        if let Ok(mut guard) = tasks.lock() {
-            guard.push(prewarm);
-            guard.extend(start());
-        }
     }
     fn report_started(&self) {
         info!(
@@ -497,6 +488,13 @@ impl HeadlessHost {
     #[cfg(feature = "test-support")]
     pub const fn key_protection_level(&self) -> KeyProtectionLevel {
         self.key_protection_level
+    }
+
+    /// 在宿主测试中精确控制已准入但尚未运行的任务。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub const fn workspace_git_host(&self) -> &Arc<auriga_workspace::GitHost> {
+        &self.git_host
     }
 
     /// 返回当前绑定的本机 Owner 通道端点。
@@ -677,6 +675,7 @@ impl HeadlessHost {
         self: &Arc<Self>,
         limit: Duration,
     ) -> Result<(), Box<auriga_platform::process::spawner::Snapshot>> {
+        self.git_host.close();
         self.process_registry.close_scope();
         let wait = async {
             let mut guard = self.shutdown_waiter.lock().await;
@@ -711,6 +710,7 @@ impl HeadlessHost {
             return;
         }
 
+        self.git_host.close();
         self.shutdown_started.store(true, Ordering::Release);
         self.process_registry.close_scope();
         // Step 1: 停止受理新连接并立即唤醒主本机监听、Blob 上行旁路监听与远程网关监听器。
@@ -766,6 +766,8 @@ impl HeadlessHost {
         }
 
         // Step 3: 收敛全部 SessionActor 并调用各自 HarnessSessionHandle::shutdown() 回收整树进程，同时排空多驱动后端缓存与共享守护句柄。
+        let host = self.git_host.clone();
+        let _ = tokio::task::spawn_blocking(move || host.wait_idle()).await;
         self.app.shutdown_sessions().await;
         self.harness_adapter.shutdown().await;
 
@@ -801,6 +803,7 @@ impl HeadlessHost {
 impl Drop for HeadlessHost {
     fn drop(&mut self) {
         if !self.shutdown_completed.load(Ordering::Acquire) {
+            self.git_host.close();
             self.process_registry.close_scope();
             self.remote_gateway.cancel_now();
             self.harness_adapter.cancel_shared_daemon_now();
@@ -830,6 +833,7 @@ impl Drop for HeadlessHost {
                     let _ = handle.join();
                 }
             }
+            self.git_host.wait_idle();
             if !self.process_registry.snapshot().drained() {
                 let registry = Arc::clone(&self.process_registry);
                 let lock = self
@@ -1496,11 +1500,25 @@ fn open_authorization_url(
 }
 
 struct AssembledControlPlane {
+    git_host: Arc<auriga_workspace::GitHost>,
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     shutdown_token: CancellationToken,
     conn_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl AssembledControlPlane {
+    fn start_background(
+        &self,
+        login: &Arc<LoginEnvProvider>,
+        extensions: impl FnOnce() -> Vec<tokio::task::JoinHandle<()>>,
+    ) {
+        if let Ok(mut guard) = self.bg_tasks.lock() {
+            guard.push(login.spawn_prewarm(self.shutdown_token.child_token()));
+            guard.extend(extensions());
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1611,6 +1629,7 @@ fn build_storage_maintenance_port(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 fn assemble_control_plane_runtime(
     inputs: HostRuntimeAssemblyInputs<'_>,
     control_store: Arc<SqliteControlStore>,
@@ -1638,8 +1657,10 @@ fn assemble_control_plane_runtime(
     let storage_policy = inputs.storage_policy.clamped();
     let storage_maintenance_port =
         build_storage_maintenance_port(&inputs, transcript_store.clone());
+    let git_host = crate::worktree_adapter::git_host(process_registry.clone());
     let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
         Arc::new(HostWorktreeAdapter::new(
+            git_host.clone(),
             inputs.data_dir.join(DEFAULT_MANAGED_WORKTREES_DIR_NAME),
             Arc::clone(&login_env_provider),
         ));
@@ -1681,6 +1702,7 @@ fn assemble_control_plane_runtime(
     let blob_port: Arc<dyn BlobLeasePort> = blob_lease_adapter;
     let workspace_fs_port: Arc<dyn WorkspaceFsPort> = Arc::new(
         HostWorkspaceFsAdapter::new(process_registry, Arc::clone(&blob_port))
+            .with_git_host(git_host.clone())
             .with_login_env(login_env_for_ws),
     );
     let control_store_for_compact = Arc::clone(&control_store);
@@ -1722,6 +1744,7 @@ fn assemble_control_plane_runtime(
     }
     let bg_tasks = Mutex::new(task_handles);
     AssembledControlPlane {
+        git_host,
         app,
         registry,
         shutdown_token,

@@ -35,8 +35,16 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
       return new Response(text);
     };
     const targets: string[] = [];
+    let listing: { files: { path: string; changeKind?: string }[]; changesAvailable?: boolean; truncated: boolean; totalCount: number } | undefined;
     let delay = false, delayFiles = false, failure = false;
     Object.assign(window, {
+      fileMode(mode: string, truncated: boolean) {
+        listing = {
+          files: [mode === "changed" ? { path: "src/a.ts", changeKind: "modified" } : { path: "src/a.ts" }],
+          ...(mode === "unknown" ? {} : { changesAvailable: mode !== "unavailable" }),
+          truncated, totalCount: truncated ? 20 : 1,
+        };
+      },
       archiveMode(mode: string) {
         if (mode === "lost" || mode === "revoked") emit("remote-node-state", { ...remote,
           connectionGeneration: 2, status: mode === "lost" ? "disconnected" : "connected",
@@ -89,7 +97,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
                 ...prompts.map((text, i) => ({ itemKey: "p" + i, kind: text.startsWith("[Build]") ? "tool_call" : text.startsWith("@assistant.") ? "assistant_message" : "user_prompt",
                   text, turnIndex: i + 2, isComplete: true, stamp: { generation: "g", eventSeq: i + 2, anchorSeq: i + 2 } }))] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
-            : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true }
+            : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true, ...listing }
             : { sessionId, path, isBinary: path === "binary", exceedsSizeLimit: path === "large",
               ...(path === "blob" ? { contentBlobId: "new", baseContentBlobId: "old" } :
               { content: path === "removed" ? "" : path === "slow" ? "late" : content,
@@ -106,7 +114,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
       },
     });
   }, { rich: commands, prompts });
-  await page.goto("http://127.0.0.1:4175");
+  await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "管理会话" }).click();
   await button("Atlas").click();

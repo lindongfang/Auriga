@@ -144,7 +144,18 @@ impl HostCreateDirectoryError {
 }
 
 /// 控制面访问工作区只读文件树与源码读取的依赖反转窄端口。
+pub struct WorkspaceQuery {
+    pub port: std::sync::Arc<dyn WorkspaceFsPort>,
+    pub cancel_on_drop: Box<dyn Send + Sync>,
+}
 pub trait WorkspaceFsPort: Send + Sync {
+    /// 入队前登记，调用方持取消守卫，阻塞任务持专用端口直到退出。
+    fn begin_query(
+        &self,
+    ) -> super::harness::BoxFuture<'_, Result<Option<WorkspaceQuery>, ContractErrorCategory>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// 枚举指定会话工作区内的受控文件列表与按需 Git 变更统计。
     ///
     /// # Errors

@@ -52,6 +52,43 @@ impl std::error::Error for FrameCodecError {
     }
 }
 
+const HEADER_BYTES: usize = size_of::<u32>();
+
+/// 测量 JSON 片段，不分配载荷缓冲区。
+/// # Errors
+/// 无法序列化时报告编码错误。
+pub fn encoded_payload_len<T: Serialize>(value: &T) -> Result<usize, FrameCodecError> {
+    #[derive(Default)]
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(buf.len())
+                .ok_or_else(|| io::Error::other("长度溢出"))?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut bytes = Counter::default();
+    serde_json::to_writer(&mut bytes, value).map_err(FrameCodecError::Json)?;
+    Ok(bytes.0)
+}
+
+/// 含长度头的完整线长。允许测量待裁剪的超限候选，发送时仍由编码器强制限长。
+/// # Errors
+/// 不能编码或长度溢出。
+pub fn encoded_frame_len<T: Serialize>(value: &T) -> Result<usize, FrameCodecError> {
+    encoded_payload_len(value)?
+        .checked_add(HEADER_BYTES)
+        .ok_or(FrameCodecError::FrameTooLarge {
+            size: usize::MAX,
+            limit: MAX_CONTROL_FRAME_BYTES,
+        })
+}
+
 /// 将任意协议帧序列化并封装为带 4 字节大端长度头的完整字节切片。
 ///
 /// # Errors
@@ -75,7 +112,7 @@ pub fn encode_frame_bytes<T: Serialize>(frame: &T) -> Result<Vec<u8>, FrameCodec
         limit: MAX_CONTROL_FRAME_BYTES,
     })?;
 
-    let mut out = Vec::with_capacity(4 + len);
+    let mut out = Vec::with_capacity(HEADER_BYTES + len);
     out.extend_from_slice(&len_u32.to_be_bytes());
     out.extend_from_slice(&payload);
     Ok(out)

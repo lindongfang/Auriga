@@ -124,6 +124,53 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   });
 });
 
+test("WGIT-006 变更可用性、截断与迟到响应", async ({ page }) => {
+  const { open, button, stage, probe, errors } = await candidate(page, true);
+  const set = (mode: string, truncated = false, action = "") =>
+    page.evaluate(args => {
+      const fixture = window as Window & {
+        fileMode(mode: string, truncated: boolean): void;
+        archiveMode(mode: string): void;
+      };
+      fixture.fileMode(args.mode, args.truncated);
+      fixture.archiveMode(args.action);
+    }, { mode, truncated, action });
+  await set("clean");
+  await open();
+  const refresh = () => button("刷新清单").click();
+  for (const [mode, label] of [["clean", "当前工作区无变化"], ["unknown", "变更状态未知"],
+    ["unavailable", "无法列出变更文件"]] as const) {
+    await set(mode);
+    await refresh();
+    await expect(stage).toContainText(label);
+    await set(mode, true);
+    await refresh();
+    await expect(stage).toContainText("共 20 项");
+    await expect(stage).not.toContainText("当前工作区无变化");
+    if (mode !== "clean") await expect(stage).toContainText(label);
+    await expect(button("src/a.ts")).toBeVisible();
+  }
+  await button("src/a.ts").click();
+  await expect(stage.locator(".code")).toContainText("file-marker");
+  await button("返回文件列表").click();
+  await set("unavailable", false, "files");
+  await refresh();
+  await expect(stage).toContainText("正在读取清单");
+  await set("changed");
+  await refresh();
+  await expect(stage).toContainText("已列出 1 个变更文件");
+  await probe(true);
+  await button("仅看变更").click();
+  await expect(button("src/a.ts")).toBeVisible();
+  await expect(stage).not.toContainText("无法列出变更文件");
+  await set("clean", false, "fail");
+  await refresh();
+  await expect(stage).toContainText("文件清单读取失败");
+  await expect(button("src/a.ts")).toHaveCount(0);
+  await expect(stage).not.toContainText("已列出 1 个变更文件");
+  expect(errors).toEqual([]);
+});
+
 test("IID-003 跨启动审阅使用独立请求号", async ({ page }) => {
   const ids = new Set<string>();
   for (const fallback of [false, true]) {

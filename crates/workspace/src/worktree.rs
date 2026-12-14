@@ -12,22 +12,20 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use auriga_platform::fs::is_transient_remove_io_error;
 use auriga_platform::paths::canonicalize_workspace_path;
-use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 
 /// 单条 `git` 进程输出流内存缓存硬上限（`1 MiB`，超出后继续读空至 `EOF` 防死锁）。
 const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
 /// 默认单次 `git` 命令有界超时时间。
 pub const DEFAULT_GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-/// 主进程退出后等待残余管道读线程到达 `EOF` 的宽限时间。
-pub(crate) const PIPE_DRAIN_GRACE_TIMEOUT: Duration = Duration::from_millis(200);
-/// 超时或残余孙进程强杀等待上限。
-const PROCESS_TREE_KILL_TIMEOUT: Duration = Duration::from_secs(5);
 /// 受管 Worktree 移除遇到瞬态句柄占用时的默认初始退避间隔。
 pub const DEFAULT_REMOVE_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(100);
 /// 受管 Worktree 移除指数退避的单次最大等待间隔。
@@ -69,6 +67,8 @@ impl Default for WorktreeRemoveRetryPolicy {
 /// 截止时间在首次遭遇瞬态失败申请重试睡眠时才懒启动，避免前置 `git worktree list`
 /// 校验或首次子进程冷启动耗时提前吞噬重试窗口。
 struct RetryBackoffBudget {
+    #[cfg(all(test, windows))]
+    release_on_retry: Option<File>,
     max_total_wait: Duration,
     deadline: Option<Instant>,
     next_delay: Duration,
@@ -81,7 +81,11 @@ impl RetryBackoffBudget {
         let initial = policy.initial_delay.max(Duration::from_millis(1));
         let max_delay = policy.max_delay.max(initial);
         Self {
-            max_total_wait: policy.max_total_wait,
+            #[cfg(all(test, windows))]
+            release_on_retry: None,
+            max_total_wait: policy
+                .max_total_wait
+                .min(DEFAULT_REMOVE_RETRY_MAX_TOTAL_WAIT),
             deadline: None,
             next_delay: initial,
             max_delay,
@@ -89,6 +93,18 @@ impl RetryBackoffBudget {
         }
     }
 
+    fn cleanup_budget(&self) -> auriga_platform::fs::controlled::Budget {
+        use auriga_platform::fs::controlled::Budget;
+        if self.max_total_wait.is_zero() {
+            let mut budget = Budget::default();
+            budget.disable_retries();
+            return budget;
+        }
+        Budget::until(
+            self.deadline
+                .unwrap_or_else(|| Instant::now() + self.max_total_wait),
+        )
+    }
     fn next_sleep_duration(&mut self) -> Option<Duration> {
         self.next_sleep_duration_at(Instant::now())
     }
@@ -134,6 +150,10 @@ pub enum WorktreeOpError {
     GitNotFound,
     /// `git` 子进程超出有界超时并已被强杀回收。
     Timeout,
+    /// 已尝试创建，但无法确认最终状态。
+    CreationUnconfirmed,
+    /// 捕获或回收失败。对外仅报告通用执行失败。
+    Capture(auriga_platform::process::CaptureError),
     /// `git` 命令返回非零退出状态（附脱敏简短错误摘要）。
     CommandFailed {
         /// 出错操作阶段名称。
@@ -150,6 +170,15 @@ pub enum WorktreeOpError {
     },
 }
 
+impl From<auriga_platform::process::CaptureError> for WorktreeOpError {
+    fn from(error: auriga_platform::process::CaptureError) -> Self {
+        use auriga_platform::process::{CaptureCause, ReapState};
+        match (error.cause, error.reap) {
+            (Some(CaptureCause::Timeout), Some(ReapState::Confirmed)) => Self::Timeout,
+            _ => Self::Capture(error),
+        }
+    }
+}
 impl WorktreeOpError {
     fn io(op: &'static str, source: io::Error) -> Self {
         Self::Io { op, source }
@@ -166,7 +195,9 @@ impl fmt::Display for WorktreeOpError {
             Self::WorktreePathConflict => write!(f, "受管 Git Worktree 目标目录已存在或被占用"),
             Self::BaseRefNotFound => write!(f, "基准 Git 分支不存在或仓库尚无初始提交"),
             Self::GitNotFound => write!(f, "未在可用 PATH 中找到 git 可执行文件"),
+            Self::CreationUnconfirmed => write!(f, "工作树创建结果未确认，未自动清理目标目录"),
             Self::Timeout => write!(f, "Git Worktree 命令执行超时并已回收"),
+            Self::Capture(_) => write!(f, "Git Worktree 操作失败（git）：执行失败或输出不完整"),
             Self::CommandFailed { op, detail } => {
                 if detail.is_empty() {
                     write!(f, "Git Worktree 操作失败（{op}）")
@@ -188,9 +219,15 @@ impl std::error::Error for WorktreeOpError {
     }
 }
 
+#[cfg(all(test, windows))]
+type BeforeOwner = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// 无 Shell `git` 命令执行配置。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GitWorktreeExecOptions {
+    #[cfg(all(test, windows))]
+    before_owner: Option<BeforeOwner>,
+    pub operation: std::sync::Arc<crate::GitOperation>,
     /// 来自登录环境或测试隔离的环境变量覆写（如 `PATH`）。
     pub base_env: BTreeMap<String, String>,
     /// 单条 `git` 命令超时上限（默认 `30s`）。
@@ -200,6 +237,9 @@ pub struct GitWorktreeExecOptions {
 impl Default for GitWorktreeExecOptions {
     fn default() -> Self {
         Self {
+            #[cfg(all(test, windows))]
+            before_owner: None,
+            operation: crate::GitHost::standalone(ManagedProcessRegistry::new()),
             base_env: BTreeMap::new(),
             timeout: DEFAULT_GIT_COMMAND_TIMEOUT,
         }
@@ -342,51 +382,7 @@ pub fn validate_new_branch_name(name: &str) -> Result<(), WorktreeOpError> {
 /// # Errors
 ///
 /// 无法在搜索路径中找到常规 `git` 可执行文件时返回 [`WorktreeOpError::GitNotFound`]。
-pub fn resolve_git_executable(
-    base_env: &BTreeMap<String, String>,
-) -> Result<PathBuf, WorktreeOpError> {
-    #[cfg(windows)]
-    const GIT_EXE_NAME: &str = "git.exe";
-    #[cfg(not(windows))]
-    const GIT_EXE_NAME: &str = "git";
-
-    let path_os: OsString = find_env_case_insensitive(base_env, "PATH")
-        .map(OsString::from)
-        .or_else(|| std::env::var_os("PATH"))
-        .unwrap_or_default();
-
-    for dir in std::env::split_paths(&path_os) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let candidate = dir.join(GIT_EXE_NAME);
-        if let Ok(meta) = fs::metadata(&candidate)
-            && meta.is_file()
-        {
-            return Ok(candidate);
-        }
-    }
-
-    Err(WorktreeOpError::GitNotFound)
-}
-
-fn find_env_case_insensitive<'a>(
-    env: &'a BTreeMap<String, String>,
-    target: &str,
-) -> Option<&'a str> {
-    #[cfg(windows)]
-    {
-        env.iter()
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case(target))
-            .map(|(_, v)| v.as_str())
-    }
-    #[cfg(not(windows))]
-    {
-        env.get(target).map(String::as_str)
-    }
-}
-
+pub use crate::git::resolve_git_executable;
 /// 基于规范化主仓库路径与新建分支名计算受控两级隔离目录及脱敏相对展示路径。
 ///
 /// 目录布局：`<managed_root>/<repo_hash_16hex>/<slug_max40>-<branch_hash_8hex>`。
@@ -629,50 +625,62 @@ fn list_git_worktrees_for_root(
     main_repo_root: &Path,
     opts: &GitWorktreeExecOptions,
 ) -> Result<Vec<GitWorktreeInfo>, WorktreeOpError> {
-    let out = run_git_args(main_repo_root, &["worktree", "list", "--porcelain"], opts)?;
+    let out = run_git_args(
+        main_repo_root,
+        &["worktree", "list", "--porcelain", "-z"],
+        opts,
+    )?;
     if out.exit_code != 0 {
         return Err(WorktreeOpError::CommandFailed {
             op: "list_worktrees",
             detail: sanitize_git_stderr_with_paths(&out.stderr, &[main_repo_root]),
         });
     }
-    Ok(parse_porcelain_worktrees(&out.stdout_string()))
-}
 
-fn parse_porcelain_worktrees(raw: &str) -> Vec<GitWorktreeInfo> {
-    let mut items = Vec::new();
-    let mut cur_path: Option<PathBuf> = None;
-    let mut cur_branch: Option<String> = None;
-    let mut cur_bare = false;
-
-    for line in raw.lines().chain(std::iter::once("")) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if let Some(path) = cur_path.take() {
-                let norm = canonicalize_workspace_path(&path).unwrap_or(path);
-                items.push(GitWorktreeInfo {
-                    path: norm,
-                    branch: cur_branch.take(),
-                    is_bare: cur_bare,
-                });
-                cur_bare = false;
+    let raw = std::str::from_utf8(&out.stdout).map_err(|_| unproven())?;
+    let mut rows = Vec::new();
+    for record in raw.strip_suffix("\0\0").ok_or_else(unproven)?.split("\0\0") {
+        let mut parts = record.split('\0');
+        let path = PathBuf::from(
+            parts
+                .next()
+                .and_then(|v| v.strip_prefix("worktree "))
+                .ok_or_else(unproven)?,
+        );
+        if !path.is_absolute() {
+            return Err(unproven());
+        }
+        let head = parts.next().ok_or_else(unproven)?;
+        let bare = head == "bare";
+        let mut branch = None;
+        if !bare {
+            let oid = head.strip_prefix("HEAD ").ok_or_else(unproven)?;
+            if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|v| v.is_ascii_hexdigit()) {
+                return Err(unproven());
             }
-            continue;
+            let item = parts.next().ok_or_else(unproven)?;
+            if item != "detached" {
+                branch = Some(
+                    item.strip_prefix("branch refs/heads/")
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(unproven)?
+                        .to_owned(),
+                );
+            }
         }
-        if let Some(wt_path) = trimmed.strip_prefix("worktree ") {
-            cur_path = Some(PathBuf::from(wt_path.trim()));
-        } else if let Some(branch_ref) = trimmed.strip_prefix("branch ") {
-            let short = branch_ref
-                .trim()
-                .strip_prefix("refs/heads/")
-                .unwrap_or(branch_ref.trim())
-                .to_owned();
-            cur_branch = Some(short);
-        } else if trimmed == "bare" {
-            cur_bare = true;
+        if !parts.all(|v| matches!(v.split(' ').next(), Some("locked" | "prunable"))) {
+            return Err(unproven());
         }
+        rows.push(GitWorktreeInfo {
+            path: canonicalize_workspace_path(&path).unwrap_or(path),
+            branch,
+            is_bare: bare,
+        });
     }
-    items
+    if rows.first().is_none_or(|item| item.path != main_repo_root) {
+        return Err(unproven());
+    }
+    Ok(rows)
 }
 
 /// 在受控隔离目录下创建独立 Git Worktree 并切出新分支。
@@ -682,6 +690,7 @@ fn parse_porcelain_worktrees(raw: &str) -> Vec<GitWorktreeInfo> {
 /// # Errors
 ///
 /// 分支名非法、非 Git 仓库、基准分支不存在、同名分支/目录冲突或 `git worktree add` 失败时返回错误。
+#[allow(clippy::too_many_lines)]
 pub fn create_git_worktree(
     repo_dir: &Path,
     managed_root: &Path,
@@ -704,6 +713,11 @@ pub fn create_git_worktree(
         return Err(WorktreeOpError::NotGitRepository);
     };
     let main_repo_root = probe.main_repo_root;
+
+    // worktree list 读取整仓登记，不得与本宿主同仓的另一条 add 交错。
+    let _creation = opts
+        .operation
+        .begin_creation(&main_repo_root, opts.timeout)?;
 
     // 3. 确定受管隔离路径并校验不越界。
     fs::create_dir_all(managed_root)
@@ -733,7 +747,7 @@ pub fn create_git_worktree(
         return Err(WorktreeOpError::BranchConflict("目标本地分支已存在"));
     }
 
-    if checked_target.exists() {
+    if !missing(&checked_target)? {
         return Err(WorktreeOpError::WorktreePathConflict);
     }
     if existing.iter().any(|w| w.path == checked_target) {
@@ -770,6 +784,15 @@ pub fn create_git_worktree(
             .map_err(|err| WorktreeOpError::io("创建受管 Worktree 仓库隔离父目录", err))?;
     }
 
+    let parent = checked_target.parent().ok_or_else(unproven)?;
+    let canonical_root = canonicalize_workspace_path(managed_root).map_err(|_| unproven())?;
+    let expected = compute_managed_worktree_path(&canonical_root, &main_repo_root, new_branch)?.0;
+    if checked_target != expected || !missing(&checked_target)? {
+        return Err(unproven());
+    }
+    let root_id =
+        auriga_platform::fs::DirectoryIdentity::open(managed_root).map_err(|_| unproven())?;
+    let parent_id = auriga_platform::fs::DirectoryIdentity::open(parent).map_err(|_| unproven())?;
     let add_args = [
         OsString::from("worktree"),
         OsString::from("add"),
@@ -779,24 +802,51 @@ pub fn create_git_worktree(
         checked_target.as_os_str().to_os_string(),
         OsString::from(&base_commit_ref),
     ];
-    let add_out = run_git_os_args(&main_repo_root, &add_args, opts)?;
+    // 只在单测和集成测试中区分确认失败阶段，不向调用方暴露参数、物理路径或 Git 输出。
+    let uncertain = |stage: &'static str| {
+        #[cfg(any(test, feature = "test-support"))]
+        eprintln!("CreationUnconfirmed stage={stage}");
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = stage;
+        WorktreeOpError::CreationUnconfirmed
+    };
+    let add_out =
+        run_git_os_args(&main_repo_root, &add_args, opts).map_err(|_| uncertain("add.execute"))?;
     if add_out.exit_code != 0 {
-        // 若部分建出目录则尽力清理残余空目录，防止污染隔离区。
-        if checked_target.exists() {
-            let _ = fs::remove_dir_all(&checked_target);
-        }
-        return Err(WorktreeOpError::CommandFailed {
-            op: "worktree_add",
-            detail: sanitize_git_stderr_with_paths(
-                &add_out.stderr,
-                &[&main_repo_root, &checked_target, managed_root],
-            ),
-        });
+        return Err(uncertain("add.exit"));
     }
-
-    let canonical_wt = canonicalize_workspace_path(&checked_target)
-        .map_err(|_| WorktreeOpError::InvalidPath("新建 Worktree 目录无法规范化"))?;
-
+    let canonical_wt =
+        canonicalize_workspace_path(&checked_target).map_err(|_| uncertain("target.open"))?;
+    #[cfg(windows)]
+    let original = auriga_platform::fs::DirectoryIdentity::open(&canonical_wt)
+        .map_err(|_| uncertain("target.open"))?;
+    let same = || {
+        #[cfg(windows)]
+        if !original.matches(&canonical_wt) {
+            return false;
+        }
+        root_id.matches(managed_root) && parent_id.matches(parent) && canonical_wt == checked_target
+    };
+    let repo =
+        confirm_created_owner(&canonical_root, &canonical_wt, opts, same).map_err(uncertain)?;
+    if repo != main_repo_root {
+        return Err(uncertain("owner.mismatch"));
+    }
+    if !registered(&main_repo_root, &canonical_wt, opts).map_err(|err| {
+        uncertain(match err {
+            WorktreeOpError::InvalidPath(_) => "list.parse",
+            WorktreeOpError::CommandFailed {
+                op: "list_worktrees",
+                ..
+            } => "list.exit",
+            _ => "list.execute",
+        })
+    })? {
+        return Err(uncertain("list.absent"));
+    }
+    if !same() {
+        return Err(uncertain("target.identity"));
+    }
     Ok(CreatedGitWorktree {
         canonical_worktree_path: canonical_wt,
         display_path,
@@ -805,7 +855,7 @@ pub fn create_git_worktree(
     })
 }
 
-/// 在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune`。
+/// 在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune --dry-run`。
 ///
 /// 使用默认有界指数退避策略应对三平台（尤其是 Windows）瞬态文件/目录句柄占用，
 /// 对越界、未登记或非瞬态错误立即快速失败而不盲目重试。
@@ -814,8 +864,7 @@ pub fn create_git_worktree(
 /// - 严格禁止移除 `managed_root` 自身、单级父目录或任意外部/主仓库目录；
 /// - 始终先定位到 `main_repo_root` 并将 **`cwd` 设为主仓库根目录**再执行 `git worktree remove --force -- <wt>`，
 ///   严禁以待删除工作树自身作为 `cwd`；
-/// - 若两级受管目录本身已残缺（无 `.git`），走受管安全兜底移除，避免残留孤儿；
-/// - 若目标目录原本已不存在，幂等返回 `Ok(true)`。
+/// - 首次缺证或目录消失时拒绝继续。
 ///
 /// # Errors
 ///
@@ -833,7 +882,7 @@ pub fn remove_git_worktree(
     )
 }
 
-/// 使用自定义重试退避策略在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune`。
+/// 使用自定义重试退避策略在严格受管两级边界内安全移除指定 Git Worktree 并执行 `git worktree prune --dry-run`。
 ///
 /// 主要用于测试注入短预算窗口以验证瞬态重试、超预算超时及非瞬态零重试边界。
 ///
@@ -855,126 +904,189 @@ fn remove_git_worktree_inner(
     opts: &GitWorktreeExecOptions,
     policy: WorktreeRemoveRetryPolicy,
 ) -> (Result<bool, WorktreeOpError>, usize) {
-    let canon_wt = match ensure_path_within_managed_root(managed_root, worktree_path, true) {
-        Ok(p) => p,
-        Err(err) => return (Err(err), 0),
-    };
-    if !canon_wt.exists() {
-        return (Ok(true), 0);
-    }
-
     let mut budget = RetryBackoffBudget::new(policy);
-    if !canon_wt.join(".git").exists() {
-        // 半残缺两级受管隔离目录（已无 .git 指针），经严格边界校验后安全清理。
-        let res = remove_dir_with_budget(&canon_wt, &mut budget).map(|()| {
-            cleanup_empty_repo_parent(&canon_wt, managed_root, &mut budget);
-            true
-        });
-        return (res, budget.retries_performed());
+    let result = remove_verified(managed_root, worktree_path, opts, &mut budget);
+    (result, budget.retries_performed())
+}
+fn unproven() -> WorktreeOpError {
+    WorktreeOpError::InvalidPath("工作树归属或解绑未确认")
+}
+fn missing(path: &Path) -> Result<bool, WorktreeOpError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(_) => Err(unproven()),
     }
-
-    let main_repo_root = match resolve_main_repo_root_for_worktree(&canon_wt, opts) {
-        Ok(root) => root,
-        Err(err) => return (Err(err), 0),
-    };
-    if canon_wt == main_repo_root {
-        return (
-            Err(WorktreeOpError::InvalidPath(
-                "严禁通过 Worktree 清理移除主仓库根目录",
-            )),
-            0,
-        );
-    }
-
-    let initial_worktrees = match list_git_worktrees_for_root(&main_repo_root, opts) {
-        Ok(list) => list,
-        Err(err) => return (Err(err), 0),
-    };
-    if !initial_worktrees.iter().any(|w| w.path == canon_wt) {
-        return (
-            Err(WorktreeOpError::InvalidPath(
-                "目标目录不是主仓库已登记的受管 Worktree",
-            )),
-            0,
-        );
-    }
-
-    let res = execute_git_worktree_remove_loop(
-        managed_root,
-        &canon_wt,
-        &main_repo_root,
-        opts,
-        &mut budget,
-    );
-    (res, budget.retries_performed())
+}
+fn registered(
+    repo: &Path,
+    wt: &Path,
+    opts: &GitWorktreeExecOptions,
+) -> Result<bool, WorktreeOpError> {
+    let rows = list_git_worktrees_for_root(repo, opts)?;
+    Ok(rows.iter().any(|row| row.path == wt))
 }
 
-fn execute_git_worktree_remove_loop(
-    managed_root: &Path,
-    canon_wt: &Path,
-    main_repo_root: &Path,
+// 只重读本地归属证明。add 和登记查询均在循环外，移除路径不使用此预算。
+fn confirm_created_owner(
+    root: &Path,
+    wt: &Path,
+    opts: &GitWorktreeExecOptions,
+    same: impl Fn() -> bool,
+) -> Result<PathBuf, &'static str> {
+    let mut delays = [20, 40, 80, 120].into_iter();
+    loop {
+        #[cfg(all(test, windows))]
+        if let Some(hook) = &opts.before_owner {
+            hook(wt);
+        }
+        if opts.operation.stopped() {
+            return Err("owner.cancelled");
+        }
+        if !same() {
+            return Err("target.identity");
+        }
+        match read_owner(root, wt) {
+            Ok(repo) => return Ok(repo),
+            Err(err) if auriga_platform::fs::is_windows_sharing_violation(&err) => {
+                let delay = delays.next().ok_or("owner.sharing")?;
+                thread::sleep(Duration::from_millis(delay));
+            }
+            Err(_) => return Err("owner.read"),
+        }
+    }
+}
+
+fn owner(root: &Path, wt: &Path) -> Result<PathBuf, WorktreeOpError> {
+    read_owner(root, wt).map_err(|_| unproven())
+}
+
+fn read_owner(root: &Path, wt: &Path) -> io::Result<PathBuf> {
+    let repo = parse_worktree_gitdir_commondir(wt)?;
+    let hash = format!("{:016x}", fnv1a_64(repo.to_string_lossy().as_bytes()));
+    if wt == repo || wt.parent() != Some(root.join(hash).as_path()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(repo)
+}
+fn remove_verified(
+    root: &Path,
+    wt: &Path,
     opts: &GitWorktreeExecOptions,
     budget: &mut RetryBackoffBudget,
 ) -> Result<bool, WorktreeOpError> {
-    let remove_args = [
-        OsString::from("worktree"),
-        OsString::from("remove"),
-        OsString::from("--force"),
-        OsString::from("--"),
-        canon_wt.as_os_str().to_os_string(),
-    ];
-    let known_paths = [canon_wt, main_repo_root, managed_root];
-    let mut last_err_detail;
-
-    loop {
-        let out = run_git_os_args(main_repo_root, &remove_args, opts)?;
-        if out.exit_code == 0 {
-            if canon_wt.exists() {
-                remove_dir_with_budget(canon_wt, budget)?;
-            }
-            let _ = run_git_args(main_repo_root, &["worktree", "prune"], opts);
-            cleanup_empty_repo_parent(canon_wt, managed_root, budget);
-            return Ok(true);
-        }
-
-        let raw_stderr = String::from_utf8_lossy(&out.stderr);
-        last_err_detail = sanitize_message_with_paths(&raw_stderr, &known_paths);
-
-        // Windows 上首次 `git worktree remove --force` 若因目标目录内文件短时被占锁而半途失败，
-        // Git 可能已解绑工作树元数据并删掉 `.git` 指针；此时校验其已不在工作树列表中且仍属
-        // 严格两级受管目录，即可转入残余目录安全移除与 `prune`，避免重试永远报 `is not a working tree`。
-        let detached_from_git = !canon_wt.join(".git").exists()
-            || list_git_worktrees_for_root(main_repo_root, opts)
-                .is_ok_and(|wts| !wts.iter().any(|w| w.path == canon_wt));
-        if detached_from_git {
-            if canon_wt.exists() {
-                remove_dir_with_budget(canon_wt, budget)?;
-            }
-            let _ = run_git_args(main_repo_root, &["worktree", "prune"], opts);
-            cleanup_empty_repo_parent(canon_wt, managed_root, budget);
-            return Ok(true);
-        }
-
-        if !is_transient_git_remove_stderr(&raw_stderr) {
-            return Err(WorktreeOpError::CommandFailed {
-                op: "worktree_remove",
-                detail: last_err_detail,
-            });
-        }
-
-        let Some(sleep_dur) = budget.next_sleep_duration() else {
-            return Err(WorktreeOpError::CommandFailed {
-                op: "worktree_remove",
-                detail: last_err_detail,
-            });
-        };
-        REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        thread::sleep(sleep_dur);
+    use auriga_platform::fs::DirectoryIdentity;
+    let canonical = ensure_path_within_managed_root(root, wt, true)?;
+    if canonical != wt {
+        return Err(unproven());
     }
+    let parent = wt.parent().ok_or_else(unproven)?;
+    let root_id = DirectoryIdentity::open(root).map_err(|_| unproven())?;
+    let parent_id = DirectoryIdentity::open(parent).map_err(|_| unproven())?;
+    let original = DirectoryIdentity::open(wt).map_err(|_| unproven())?;
+    let root = canonicalize_workspace_path(root).map_err(|_| unproven())?;
+    let repo = owner(&root, wt)?;
+    let repo_id = DirectoryIdentity::open(&repo).map_err(|_| unproven())?;
+    let ancestors =
+        || root_id.matches(&root) && parent_id.matches(parent) && repo_id.matches(&repo);
+    let same = || ancestors() && original.matches(wt);
+    let args = ["worktree", "remove", "--force", "--"].map(OsString::from);
+    let mut args = args.to_vec();
+    args.push(wt.as_os_str().to_owned());
+    loop {
+        if !same()
+            || owner(&root, wt)? != repo
+            || !registered(&repo, wt, opts)?
+            || !same()
+            || owner(&root, wt)? != repo
+        {
+            return Err(unproven());
+        }
+        let out = run_git_os_args(&repo, &args, opts)?;
+        if out.exit_code != 0
+            && !is_transient_git_remove_stderr(&String::from_utf8_lossy(&out.stderr))
+        {
+            return Err(WorktreeOpError::CommandFailed {
+                op: "worktree_remove",
+                detail: "目标未移除".into(),
+            });
+        }
+        if !ancestors() {
+            return Err(unproven());
+        }
+        let listed = registered(&repo, wt, opts)?;
+        if !listed {
+            if !missing(wt)? {
+                if !same()
+                    || !missing(&wt.join(".git"))?
+                    || registered(&repo, wt, opts)?
+                    || !same()
+                    || !missing(&wt.join(".git"))?
+                {
+                    return Err(unproven());
+                }
+                let mut cleanup = budget.cleanup_budget();
+                #[cfg(all(test, windows))]
+                cleanup.release_on_retry(budget.release_on_retry.take());
+                let grant =
+                    auriga_platform::fs::TreeCleanup::bind(&parent_id, &original, wt, &mut cleanup)
+                        .map_err(|_| unproven())?;
+                let report = grant.remove();
+                budget.retries_performed += cleanup.retries_performed();
+                REMOVE_RETRY_COUNTER.fetch_add(cleanup.retries_performed(), Ordering::Relaxed);
+                if report.incomplete != 0 || report.unknown_total {
+                    return Err(WorktreeOpError::CommandFailed {
+                        op: "worktree_remove",
+                        detail: format!(
+                            "残留清理未完成（已删除 {}，未完成 {}，失败 {}）",
+                            report.deleted, report.incomplete, report.failed
+                        ),
+                    });
+                }
+            }
+            break;
+        }
+        if out.exit_code == 0 || !same() || owner(&root, wt)? != repo {
+            return Err(unproven());
+        }
+        retry(budget)?;
+    }
+    drop(original);
+    if !ancestors()
+        || !missing(wt)?
+        || run_git_args(&repo, &["worktree", "prune", "--dry-run"], opts)?.exit_code != 0
+        || registered(&repo, wt, opts)?
+        || !ancestors()
+        || !missing(wt)?
+    {
+        return Err(unproven());
+    }
+    let _ = fs::remove_dir(parent);
+    Ok(true)
+}
+fn retry(budget: &mut RetryBackoffBudget) -> Result<(), WorktreeOpError> {
+    let sleep = budget
+        .next_sleep_duration()
+        .ok_or_else(|| WorktreeOpError::CommandFailed {
+            op: "worktree_remove",
+            detail: "占用重试预算耗尽".into(),
+        })?;
+    REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    #[cfg(all(test, windows))]
+    drop(budget.release_on_retry.take());
+    thread::sleep(sleep);
+    Ok(())
 }
 
 fn is_transient_git_remove_stderr(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
+    #[cfg(windows)]
+    if lower
+        .lines()
+        .any(|line| line.contains("failed to delete") && line.ends_with(": invalid argument"))
+    {
+        return true;
+    }
     let non_transient_markers = [
         "is not a working tree",
         "not a git repository",
@@ -1020,13 +1132,7 @@ fn is_transient_git_remove_stderr(stderr: &str) -> bool {
     false
 }
 
-fn remove_dir_with_budget(
-    dir: &Path,
-    budget: &mut RetryBackoffBudget,
-) -> Result<(), WorktreeOpError> {
-    remove_dir_with_budget_using(dir, budget, |p| fs::remove_dir_all(p))
-}
-
+#[cfg(test)]
 fn remove_dir_with_budget_using<F>(
     dir: &Path,
     budget: &mut RetryBackoffBudget,
@@ -1038,6 +1144,7 @@ where
     remove_dir_with_budget_with_clock(dir, budget, remover, Instant::now, thread::sleep)
 }
 
+#[cfg(test)]
 fn remove_dir_with_budget_with_clock<F, Now, Sleep>(
     dir: &Path,
     budget: &mut RetryBackoffBudget,
@@ -1068,101 +1175,82 @@ where
     }
 }
 
-fn cleanup_empty_repo_parent(
-    canon_wt: &Path,
-    managed_root: &Path,
-    budget: &mut RetryBackoffBudget,
-) {
-    let Some(parent) = canon_wt.parent() else {
-        return;
-    };
-    let Ok(canon_root) = canonicalize_workspace_path(managed_root) else {
-        return;
-    };
-    if parent == canon_root || !parent.starts_with(&canon_root) {
-        return;
-    }
-
-    loop {
-        match fs::remove_dir(parent) {
-            Ok(()) => return,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return,
-            Err(err) => {
-                let is_empty = fs::read_dir(parent).is_ok_and(|mut it| it.next().is_none());
-                if !is_empty || !is_transient_remove_io_error(&err) {
-                    return;
-                }
-                let Some(sleep_dur) = budget.next_sleep_duration() else {
-                    return;
-                };
-                REMOVE_RETRY_COUNTER.fetch_add(1, Ordering::Relaxed);
-                thread::sleep(sleep_dur);
-            }
-        }
-    }
+fn canonical_pointer_path(path: &Path) -> io::Result<PathBuf> {
+    canonicalize_workspace_path(path).map_err(|err| match err {
+        auriga_platform::PlatformError::Io { source, .. } => source,
+        _ => io::ErrorKind::InvalidData.into(),
+    })
 }
 
-/// 优先从 `<wt>/.git` 文件中的 `gitdir:` 与 `<gitdir>/commondir` 定位主仓库根路径，
-/// 不可解析时再回退调用 `probe_git_repo(&wt)`。
-fn resolve_main_repo_root_for_worktree(
-    canon_wt: &Path,
-    opts: &GitWorktreeExecOptions,
-) -> Result<PathBuf, WorktreeOpError> {
-    if let Some(parsed) = parse_worktree_gitdir_commondir(canon_wt) {
-        return Ok(parsed);
-    }
-    if let Some(probe) = probe_git_repo(canon_wt, opts)? {
-        return Ok(probe.main_repo_root);
-    }
-    Err(WorktreeOpError::NotGitRepository)
-}
-
-fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> Option<PathBuf> {
+fn parse_worktree_gitdir_commondir(canon_wt: &Path) -> io::Result<PathBuf> {
     let dot_git = canon_wt.join(".git");
-    let meta = fs::symlink_metadata(&dot_git).ok()?;
-    if !meta.file_type().is_file() {
-        return None;
-    }
     let content = read_small_utf8(&dot_git, 16 * 1024)?;
-    let gitdir_raw = content
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("gitdir:"))?
-        .trim();
-    if gitdir_raw.is_empty() {
-        return None;
-    }
-    let gitdir_abs = resolve_relative_to(canon_wt, Path::new(gitdir_raw));
-    let canon_gitdir = canonicalize_workspace_path(&gitdir_abs).ok()?;
 
-    let commondir_file = canon_gitdir.join("commondir");
-    let common_rel = read_small_utf8(&commondir_file, 4 * 1024)
-        .map_or_else(|| "../..".to_owned(), |s| s.trim().to_owned());
-    let common_abs = resolve_relative_to(&canon_gitdir, Path::new(&common_rel));
-    let canon_common = canonicalize_workspace_path(&common_abs).ok()?;
+    let gitdir_raw = content
+        .trim_end()
+        .strip_prefix("gitdir: ")
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let canon_gitdir = resolve_git_pointer(canon_wt, gitdir_raw)?;
+    let back = read_small_utf8(&canon_gitdir.join("gitdir"), 16 * 1024)?;
+    if resolve_git_pointer(&canon_gitdir, back.trim_end())? != dot_git {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let common = read_small_utf8(&canon_gitdir.join("commondir"), 4096)?;
+    let canon_common = resolve_git_pointer(&canon_gitdir, common.trim_end())?;
+    if canon_gitdir.parent() != Some(canon_common.join("worktrees").as_path()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     if canon_common.file_name().is_some_and(|n| n == ".git") {
-        let parent = canon_common.parent()?;
-        canonicalize_workspace_path(parent).ok()
+        let parent = canon_common.parent().ok_or(io::ErrorKind::InvalidData)?;
+        canonical_pointer_path(parent)
     } else {
-        None
+        Err(io::ErrorKind::InvalidData.into())
     }
 }
 
-fn read_small_utf8(path: &Path, max_bytes: usize) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let mut buf = Vec::with_capacity(max_bytes.min(1024));
-    let mut chunk = [0_u8; 512];
-    loop {
-        let n = file.read(&mut chunk).ok()?;
-        if n == 0 {
-            break;
-        }
-        let remain = max_bytes.saturating_sub(buf.len());
-        if remain == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n.min(remain)]);
+// Git 相对指针从所在目录起算。逐段检查，避免先折叠 .. 掩盖链接替换。
+fn resolve_git_pointer(base: &Path, raw: &str) -> io::Result<PathBuf> {
+    let path = resolve_relative_to(base, Path::new(raw));
+    if raw.is_empty() || !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    String::from_utf8(buf).ok()
+    let mut normalized = PathBuf::new();
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        match component {
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+            Component::Normal(name) => {
+                normalized.push(name);
+                let meta = fs::symlink_metadata(&normalized)?;
+                if meta.is_symlink() || (components.peek().is_some() && !meta.is_dir()) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+            part => normalized.push(part),
+        }
+    }
+    let physical = canonical_pointer_path(&path)?;
+    (physical == normalized)
+        .then_some(physical)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn read_small_utf8(path: &Path, max_bytes: usize) -> io::Result<String> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut buf = Vec::new();
+    File::open(path)?
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    String::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn resolve_relative_to(base: &Path, target: &Path) -> PathBuf {
@@ -1206,305 +1294,25 @@ fn run_git_os_args(
     let git_exe = resolve_git_executable(&opts.base_env)?;
     let mut spec = ManagedProcessSpec::new(git_exe);
     spec.args = args.to_vec();
-    spec.cwd = Some(cwd.to_path_buf());
     spec.base_env = opts.base_env.clone();
-    spec.inherit_parent_env = true;
-    spec.env_overrides
-        .insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
-    spec.env_overrides
-        .insert("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned());
-    spec.env_overrides
-        .insert("LC_ALL".to_owned(), "C".to_owned());
-    spec.stdin = ProcessStdio::Null;
-    spec.stdout = ProcessStdio::Piped;
-    spec.stderr = ProcessStdio::Piped;
-
-    let registry = ManagedProcessRegistry::new();
-    let spawned = registry
-        .spawn_captured(&spec)
-        .map_err(|err| WorktreeOpError::CommandFailed {
-            op: "spawn_git",
-            detail: sanitize_message(&err.to_string()),
-        })?;
-    let mut group = spawned.group;
-
-    let (done_tx, done_rx) = mpsc::sync_channel::<()>(2);
-    let out_handle = spawn_pipe_drainer(spawned.stdout, done_tx.clone());
-    let err_handle = spawn_pipe_drainer(spawned.stderr, done_tx);
-
-    let wait_res = group.wait_timeout(opts.timeout);
-    let timed_out = matches!(wait_res, Ok(None));
-    if timed_out {
-        let _ = group.terminate_and_wait(PROCESS_TREE_KILL_TIMEOUT);
-        join_drainer(out_handle);
-        join_drainer(err_handle);
-        return Err(WorktreeOpError::Timeout);
-    }
-
-    let exit_code = match wait_res {
-        Ok(Some(code)) => code,
-        Ok(None) => unreachable!("handled timed_out above"),
-        Err(err) => {
-            let _ = group.terminate_and_wait(PROCESS_TREE_KILL_TIMEOUT);
-            join_drainer(out_handle);
-            join_drainer(err_handle);
-            return Err(WorktreeOpError::CommandFailed {
-                op: "wait_git",
-                detail: sanitize_message(&err.to_string()),
-            });
-        }
-    };
-
-    // 若主进程已退出但衍生孙进程仍握持 stdout/stderr 管道写端，短宽限后强杀整棵进程树防阻塞 join。
-    let mut drained = 0_usize;
-    let drain_deadline = std::time::Instant::now() + PIPE_DRAIN_GRACE_TIMEOUT;
-    while drained < 2 {
-        let rem = drain_deadline.saturating_duration_since(std::time::Instant::now());
-        if rem.is_zero() || done_rx.recv_timeout(rem).is_err() {
-            let _ = group.terminate_and_wait(PROCESS_TREE_KILL_TIMEOUT);
-            break;
-        }
-        drained += 1;
-    }
-
-    let stdout = join_drainer(out_handle);
-    let stderr = join_drainer(err_handle);
-
+    let output = opts
+        .operation
+        .run(
+            spec,
+            cwd,
+            opts.timeout,
+            MAX_CAPTURED_STREAM_BYTES,
+            crate::GitCommandKind::Worktree,
+        )
+        .map_err(WorktreeOpError::from)?;
     Ok(GitCommandOutput {
-        exit_code,
-        stdout,
-        stderr,
+        exit_code: output.exit_code,
+        stdout: output.stdout,
+        stderr: output.stderr.unwrap_or_default(),
     })
 }
-
-fn spawn_pipe_drainer(
-    pipe: Option<File>,
-    done_tx: mpsc::SyncSender<()>,
-) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut captured = Vec::new();
-        if let Some(mut reader) = pipe {
-            let mut buf = [0_u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let remain = MAX_CAPTURED_STREAM_BYTES.saturating_sub(captured.len());
-                        if remain > 0 {
-                            captured.extend_from_slice(&buf[..n.min(remain)]);
-                        }
-                        // 超出 1 MiB 后仍持续读空并丢弃直到 EOF，防止管道写满阻塞子进程。
-                    }
-                }
-            }
-        }
-        let _ = done_tx.send(());
-        captured
-    })
-}
-
-fn join_drainer(handle: thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
-    handle.join().unwrap_or_default()
-}
-
-fn sanitize_git_stderr_with_paths(stderr: &[u8], known_paths: &[&Path]) -> String {
-    let raw = String::from_utf8_lossy(stderr);
-    sanitize_message_with_paths(&raw, known_paths)
-}
-
-fn sanitize_message(raw: &str) -> String {
-    sanitize_message_with_paths(raw, &[])
-}
-
-fn sanitize_message_with_paths(raw: &str, known_paths: &[&Path]) -> String {
-    let single_line: String = raw
-        .chars()
-        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
-        .collect();
-    let known_redacted = if known_paths.is_empty() {
-        single_line
-    } else {
-        redact_known_paths(&single_line, known_paths)
-    };
-    let path_redacted = redact_absolute_paths(&known_redacted);
-    let collapsed = path_redacted
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if collapsed.chars().count() <= 160 {
-        collapsed
-    } else {
-        collapsed.chars().take(160).collect()
-    }
-}
-
-fn redact_known_paths(text: &str, known_paths: &[&Path]) -> String {
-    let mut variants: Vec<String> = Vec::new();
-    for path in known_paths {
-        let raw = path.to_string_lossy();
-        push_path_variant(&mut variants, raw.as_ref());
-        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            push_path_variant(&mut variants, stripped);
-        }
-    }
-    variants.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    variants.dedup();
-
-    let mut current = text.to_owned();
-    for needle in variants {
-        if needle.len() <= 1 {
-            continue;
-        }
-        current = replace_path_literal(&current, &needle);
-    }
-    current
-}
-
-fn push_path_variant(variants: &mut Vec<String>, candidate: &str) {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    variants.push(trimmed.to_owned());
-    let slash_norm = trimmed.replace('\\', "/");
-    if slash_norm != trimmed {
-        variants.push(slash_norm);
-    }
-}
-
-fn replace_path_literal(haystack: &str, needle: &str) -> String {
-    #[cfg(windows)]
-    {
-        let haystack_lower = haystack.to_ascii_lowercase();
-        let needle_lower = needle.to_ascii_lowercase();
-        let mut out = String::with_capacity(haystack.len());
-        let mut cursor = 0;
-        while let Some(rel) = haystack_lower
-            .get(cursor..)
-            .and_then(|rest| rest.find(&needle_lower))
-        {
-            let start = cursor + rel;
-            let end = start + needle_lower.len();
-            if let Some(prefix) = haystack.get(cursor..start) {
-                out.push_str(prefix);
-            }
-            out.push_str("<path>");
-            cursor = end;
-        }
-        if let Some(tail) = haystack.get(cursor..) {
-            out.push_str(tail);
-        }
-        out
-    }
-    #[cfg(not(windows))]
-    {
-        haystack.replace(needle, "<path>")
-    }
-}
-
-fn redact_absolute_paths(text: &str) -> String {
-    let step1 = redact_quoted_paths(text);
-    redact_unquoted_paths(&step1)
-}
-
-fn redact_quoted_paths(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0;
-    while cursor < text.len() {
-        let Some(rest) = text.get(cursor..) else {
-            break;
-        };
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        let prev = text.get(..cursor).and_then(|s| s.chars().next_back());
-        if (ch == '\'' || ch == '"') && is_path_leading_boundary(prev) {
-            let after_open = cursor + ch.len_utf8();
-            if let Some(close_rel) = text.get(after_open..).and_then(|tail| tail.find(ch)) {
-                let close_idx = after_open + close_rel;
-                if let Some(inner) = text.get(after_open..close_idx)
-                    && looks_like_absolute_path(inner.trim())
-                {
-                    out.push(ch);
-                    out.push_str("<path>");
-                    out.push(ch);
-                    cursor = close_idx + ch.len_utf8();
-                    continue;
-                }
-            }
-        }
-        out.push(ch);
-        cursor += ch.len_utf8();
-    }
-    out
-}
-
-fn redact_unquoted_paths(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut cursor = 0;
-    while cursor < text.len() {
-        let Some(rest) = text.get(cursor..) else {
-            break;
-        };
-        let prev = text.get(..cursor).and_then(|s| s.chars().next_back());
-        if is_path_leading_boundary(prev) && looks_like_absolute_path(rest) {
-            let mut end_rel = rest.len();
-            for (rel_idx, c) in rest.char_indices() {
-                if c.is_whitespace() || matches!(c, '\'' | '"' | ')' | ']' | '>' | ',' | ';') {
-                    end_rel = rel_idx;
-                    break;
-                }
-            }
-            let mut token = rest.get(..end_rel).unwrap_or(rest);
-            // 保留尾部紧贴的诊断冒号（如 `C:\foo\bar: Permission denied` 中的 `:`）。
-            if token.ends_with(':') && token.len() > 2 {
-                token = &token[..token.len() - 1];
-                end_rel -= 1;
-            }
-            if !token.is_empty() {
-                out.push_str("<path>");
-                cursor += end_rel;
-                continue;
-            }
-        }
-        let Some(ch) = rest.chars().next() else {
-            break;
-        };
-        out.push(ch);
-        cursor += ch.len_utf8();
-    }
-    out
-}
-
-fn is_path_leading_boundary(prev: Option<char>) -> bool {
-    prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '=' | ':' | ',' | '\'' | '"'))
-}
-
-fn looks_like_absolute_path(candidate: &str) -> bool {
-    if candidate.starts_with(r"\\?\") || candidate.starts_with(r"\\.\") {
-        return true;
-    }
-    if let Some(after_unc) = candidate.strip_prefix(r"\\") {
-        return after_unc
-            .chars()
-            .next()
-            .is_some_and(|c| !c.is_whitespace() && c != '\\' && c != '/');
-    }
-    let bytes = candidate.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-    {
-        return true;
-    }
-    if let Some(after_slash) = candidate.strip_prefix('/') {
-        return after_slash
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    }
-    false
+fn sanitize_git_stderr_with_paths(_: &[u8], _: &[&Path]) -> String {
+    "Git 命令未成功完成".into()
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -1518,6 +1326,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    mod confirmation;
     use super::*;
     use std::sync::atomic::AtomicU64;
 
@@ -1534,36 +1343,77 @@ mod tests {
         dir
     }
 
-    #[cfg(windows)]
     fn build_fake_git_exe(dir: &Path, rust_src: &str) -> PathBuf {
         let src_path = dir.join("fake_git.rs");
-        let exe_path = dir.join("git.exe");
+        let exe_path = dir.join(format!("git{}", std::env::consts::EXE_SUFFIX));
         fs::write(&src_path, rust_src).expect("write fake git source");
-        let status = std::process::Command::new("rustc")
-            .arg("--edition=2021")
-            .arg(&src_path)
-            .arg("-o")
-            .arg(&exe_path)
-            .status()
-            .expect("compile fake git with rustc");
-        assert!(status.success(), "rustc failed to compile fake git");
+        let mut spec = ManagedProcessSpec::new(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|d| d.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)))
+                .find(|path| path.is_file())
+                .unwrap(),
+        );
+        spec.args = vec![
+            "--edition=2021".into(),
+            src_path.into_os_string(),
+            "-o".into(),
+            exe_path.clone().into_os_string(),
+        ];
+        spec.inherit_parent_env = true;
+        let mut compiler = ManagedProcessRegistry::new().spawn(&spec).unwrap();
+        assert_eq!(
+            compiler.wait_timeout(Duration::from_secs(30)).unwrap(),
+            Some(0)
+        );
         exe_path
     }
 
-    #[cfg(unix)]
-    fn build_fake_git_exe(dir: &Path, rust_src: &str) -> PathBuf {
-        let src_path = dir.join("fake_git.rs");
-        let exe_path = dir.join("git");
-        fs::write(&src_path, rust_src).expect("write fake git source");
-        let status = std::process::Command::new("rustc")
-            .arg("--edition=2021")
-            .arg(&src_path)
-            .arg("-o")
-            .arg(&exe_path)
-            .status()
-            .expect("compile fake git with rustc");
-        assert!(status.success(), "rustc failed to compile fake git");
-        exe_path
+    #[test]
+    fn wgit_capture_classification() {
+        use auriga_platform::process::{CaptureCause, CaptureError, ReapState};
+        for (cause, reap) in [
+            (Some(CaptureCause::Spawn), None),
+            (None, Some(ReapState::Failed)),
+            (Some(CaptureCause::Timeout), Some(ReapState::Failed)),
+            (Some(CaptureCause::Cancelled), Some(ReapState::Unconfirmed)),
+            (Some(CaptureCause::PipeRead), Some(ReapState::Confirmed)),
+        ] {
+            let input = CaptureError { cause, reap };
+            let error = WorktreeOpError::from(input);
+            assert!(matches!(error, WorktreeOpError::Capture(actual) if actual == input));
+            assert_eq!(
+                error.to_string(),
+                "Git Worktree 操作失败（git）：执行失败或输出不完整"
+            );
+        }
+    }
+
+    #[test]
+    fn wgit_mapped_reap_failure() {
+        use auriga_platform::process::{CaptureError, ReapState};
+        let cwd = std::env::current_dir().unwrap();
+        let registry = ManagedProcessRegistry::new();
+        let expected = CaptureError {
+            cause: None,
+            reap: Some(ReapState::Failed),
+        };
+        let (host, observed) = crate::git::recording_host(registry.clone());
+        let operation = host.enter().unwrap();
+        registry.inject_termination_failure(true);
+        let opts = GitWorktreeExecOptions {
+            operation,
+            ..Default::default()
+        };
+        let error = run_git_args(&cwd, &["--version"], &opts).err().unwrap();
+        registry.inject_termination_failure(false);
+        registry.retry_pending(1, Duration::from_secs(3));
+        assert!(registry.snapshot().drained());
+        assert!(matches!(error, WorktreeOpError::Capture(actual) if actual == expected));
+        assert_eq!(
+            observed(),
+            Some((crate::GitCommandKind::Worktree, expected))
+        );
+        assert_eq!(observed(), None);
     }
 
     fn real_git_opts() -> GitWorktreeExecOptions {
@@ -1639,6 +1489,7 @@ mod tests {
         let managed_root = temp.join("managed");
 
         let counter_lit = counter_file.to_string_lossy().replace('\\', "\\\\");
+
         let fake_src = format!(
             r#"
 use std::fs::OpenOptions;
@@ -1754,9 +1605,10 @@ fn main() {{
             .insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
         assert_eq!(resolve_git_executable(&opts.base_env).unwrap(), exe);
 
-        let out = run_git_args(&temp, &["$HOME", "a;b", "c|d"], &opts).expect("run fake git");
-        assert_eq!(out.exit_code, 0);
-        assert_eq!(out.stdout.len(), MAX_CAPTURED_STREAM_BYTES);
+        assert!(
+            run_git_args(&temp, &["$HOME", "a;b", "c|d"], &opts).is_err(),
+            "overflow prefix accepted"
+        );
         let recorded = fs::read_to_string(&record_file).expect("read recorded env");
         assert!(recorded.contains(r#"args=["$HOME", "a;b", "c|d"]"#));
         assert!(recorded.contains("prompt=0|locks=0|lc=C"));
@@ -1817,6 +1669,425 @@ fn main() {{
         assert!(!is_os_pid_alive(pid), "{msg}");
     }
 
+    const STREAM_PROXY: &str = r#"
+ use std::io::{Read,Write};
+ fn main(){
+ assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
+ assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
+ assert!(std::env::var_os("AURIGA_OWNER_CHANNEL").is_none());
+ assert_eq!(std::io::stdin().read(&mut [0]).unwrap(),0);
+ let exe=std::env::current_exe().unwrap();
+ std::fs::write(exe.parent().unwrap().join("invoked"),"ok").unwrap();
+ let n:usize=std::env::var("SIZE").unwrap().parse().unwrap();
+ let bytes=vec![b'x';n];
+ if std::env::args().any(|s|s=="rev-parse"){println!("{}\n",std::env::current_dir().unwrap().display());return}
+ if std::env::args().any(|s|s=="status"){
+ if std::env::var_os("BAD_STATUS").is_some(){print!(" M ordinary\0?? ../invalid\0");return}
+ print!(" M ordinary\0");return}
+ if std::env::args().any(|s|s=="diff"){std::process::exit(1)}
+ let task=std::thread::spawn(move||std::io::stderr().write_all(&vec![b'e';n]).unwrap());
+ std::io::stdout().write_all(&bytes).unwrap();task.join().unwrap();
+ }
+ "#;
+
+    #[test]
+    fn wgit_per_host_search_and_dual_stream_limits() {
+        let tmp = make_temp_dir("two hosts");
+        let a = tmp.join("first git");
+        let b = tmp.join("second git");
+        for dir in [&a, &b] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let exe = build_fake_git_exe(&a, STREAM_PROXY);
+        fs::copy(&exe, b.join(exe.file_name().unwrap())).unwrap();
+        for (selected, other) in [(&a, &b), (&b, &a)] {
+            let host = crate::GitHost::new(ManagedProcessRegistry::new());
+            let mut opts = real_git_opts();
+            opts.operation = host.enter().unwrap();
+            opts.base_env.insert(
+                "PATH".into(),
+                std::env::join_paths([selected, other])
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            opts.base_env
+                .insert("AURIGA_OWNER_CHANNEL".into(), "sentinel".into());
+            opts.base_env
+                .insert("SIZE".into(), MAX_CAPTURED_STREAM_BYTES.to_string());
+            let out = run_git_args(&tmp, &["streams"], &opts).unwrap();
+            assert_eq!(out.stdout.len(), MAX_CAPTURED_STREAM_BYTES);
+            assert_eq!(out.stderr.len(), MAX_CAPTURED_STREAM_BYTES);
+            fs::remove_file(selected.join("invoked")).unwrap();
+            let files = crate::files::WorkspaceFiles::for_operation(host.enter().unwrap())
+                .with_environment(opts.base_env.clone());
+            let listing = files
+                .list_files(&tmp.to_string_lossy(), None, true, 1)
+                .unwrap();
+            assert!(listing.changes_available);
+            assert_eq!(listing.changed.len(), 1);
+            assert_eq!(listing.changed[0].additions, None);
+            fs::write(tmp.join("ordinary"), "safe").unwrap();
+            let mut invalid = opts.base_env.clone();
+            invalid.insert("BAD_STATUS".into(), "yes".into());
+            for changed_only in [true, false] {
+                let bad = crate::files::WorkspaceFiles::for_operation(host.enter().unwrap())
+                    .with_environment(invalid.clone())
+                    .list_files(&tmp.to_string_lossy(), None, changed_only, 10)
+                    .unwrap();
+                assert!(!bad.changes_available && bad.changed.is_empty());
+                assert_eq!(bad.unchanged.iter().any(|p| p == "ordinary"), !changed_only);
+            }
+            assert!(!other.join("invoked").exists());
+            fs::remove_file(selected.join("invoked")).unwrap();
+            let queued = host.enter().unwrap();
+            host.close();
+            assert!(host.enter().is_none());
+            assert!(run_git_args(&tmp, &["streams"], &opts).is_err());
+            assert!(!selected.join("invoked").exists());
+            drop(queued);
+            drop(opts);
+            drop(files);
+            host.wait_idle();
+        }
+        for limit in [512 * 1024, crate::files::MAX_GIT_OUTPUT_BYTES] {
+            let host = crate::GitHost::new(ManagedProcessRegistry::new());
+            let cancelled = host.enter().unwrap();
+            cancelled.cancel();
+            let live = host.enter().unwrap();
+            for n in [limit, limit + 1] {
+                let mut spec = ManagedProcessSpec::new(&exe);
+                spec.base_env.insert("SIZE".into(), n.to_string());
+                assert!(matches!(
+                    cancelled.run(
+                        spec.clone(),
+                        &tmp,
+                        Duration::from_secs(5),
+                        limit,
+                        crate::GitCommandKind::Files
+                    ),
+                    Err(auriga_platform::process::CaptureError {
+                        cause: Some(auriga_platform::process::CaptureCause::Cancelled),
+                        reap: None
+                    })
+                ));
+                let result = live.run(
+                    spec,
+                    &tmp,
+                    Duration::from_secs(5),
+                    limit,
+                    crate::GitCommandKind::Files,
+                );
+                if n == limit {
+                    assert_eq!(result.unwrap().stdout.len(), limit);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(auriga_platform::process::CaptureError {
+                            cause: Some(auriga_platform::process::CaptureCause::Overflow),
+                            reap: Some(auriga_platform::process::ReapState::Confirmed)
+                        })
+                    ));
+                }
+            }
+        }
+        fs::remove_dir_all(tmp).unwrap();
+    }
+    #[test]
+    fn wgit_unavailable_is_not_clean() {
+        let temp = make_temp_dir("unavailable");
+        let files = crate::files::WorkspaceFiles::new(ManagedProcessRegistry::new()).with_git(
+            Some(temp.join("absent")),
+            Vec::new(),
+            Duration::from_secs(1),
+        );
+        fs::write(temp.join("ordinary"), "safe").unwrap();
+        let full = files
+            .list_files(&temp.to_string_lossy(), None, false, 2)
+            .unwrap();
+        let changes = files
+            .list_files(&temp.to_string_lossy(), None, true, 2)
+            .unwrap();
+        fs::remove_dir_all(temp).unwrap();
+        assert_eq!(full.unchanged, ["ordinary"]);
+        assert!(changes.unchanged.is_empty());
+        assert!(!full.changes_available && !changes.changes_available);
+    }
+    #[test]
+    fn wgit_unproven_and_missing() {
+        let temp = make_temp_dir("unproven");
+        let wt = temp.join("repo/tree");
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join("sentinel"), "safe").unwrap();
+        let opts = real_git_opts();
+        let rejected = remove_git_worktree(&temp, &wt, &opts).is_err();
+        let preserved = wt.join("sentinel").exists();
+        let missing = remove_git_worktree(&temp, &temp.join("repo/missing"), &opts).is_err();
+        fs::remove_dir_all(temp).unwrap();
+        assert!(
+            rejected && preserved && missing,
+            "rejected={rejected} preserved={preserved} missing_rejected={missing}"
+        );
+    }
+
+    const DETACH_PROXY: &str = r#"
+use std::{env,fs,path::PathBuf,process::{Command,exit}};
+fn main(){
+ let args:Vec<_>=env::args().skip(1).collect();
+ let mode=env::var("MODE").unwrap();
+ let wt=PathBuf::from(env::var_os("TARGET").unwrap());
+ let pointer=wt.join(".git");
+ let removed=std::path::Path::new("removed");
+ if args[1]=="remove" {
+    assert!(!removed.exists());
+    fs::write(removed,"yes").unwrap();
+    let text=fs::read_to_string(&pointer).unwrap();
+    let admin=PathBuf::from(text.trim().strip_prefix("gitdir: ").unwrap());
+    if mode!="pointer" && mode!="retry" {fs::rename(admin,"saved-admin").unwrap();}
+    if mode!="registration" && mode!="retry" {fs::remove_file(pointer).unwrap();}
+    if mode=="retry" {
+
+        eprintln!("Device or resource busy");exit(1)
+    }
+    return
+ }
+ if args[1]=="prune" {assert_eq!(args[2],"--dry-run");fs::write("pruned","yes").unwrap();
+    if mode=="recreated" {fs::create_dir(&wt).unwrap();fs::write(wt.join("replacement"),"safe").unwrap();}
+ }
+ if args[1]=="list" && mode.starts_with("initial-") {
+    fs::write("queried","yes").unwrap();
+    match mode.as_str() {
+        "initial-failure"=>exit(2),
+        "initial-overflow"=>print!("{}","x".repeat(1024*1024+1)),
+        _=>print!("worktree partial\0"),
+    }
+    return
+ }
+ if args[1]=="list" && removed.exists() {
+   if mode=="failure"{exit(2)}
+   if mode=="overflow"{print!("{}","x".repeat(1024*1024+1));return}
+   if mode=="partial"{print!("worktree invalid\0");return}
+   if !std::path::Path::new("listed").exists(){fs::write("listed","1").unwrap();}
+   else if matches!(mode.as_str(),"target"|"ancestor"|"link"|"retry"){
+      let dest=if mode=="ancestor"{wt.parent().unwrap()}else{wt.as_path()};
+      if mode=="ancestor" {fs::rename(&wt,"parked").unwrap();}
+      fs::rename(dest,"saved").unwrap();
+      if mode=="ancestor" {
+         fs::create_dir(dest).unwrap();
+         fs::rename("parked",&wt).unwrap();
+      }
+      if mode=="link" {
+        #[cfg(unix)] std::os::unix::fs::symlink(env::current_dir().unwrap().join("outside"),dest).unwrap();
+        #[cfg(windows)] fs::rename("junction",dest).unwrap();
+      } else {fs::create_dir_all(&wt).unwrap();}
+      fs::write(wt.join("replacement"),"safe").unwrap();
+   }
+ }
+ exit(Command::new(env::var_os("REAL_GIT").unwrap()).args(args).status().unwrap().code().unwrap());
+}"#;
+
+    fn assert_initial_listing_failures(
+        root: &Path,
+        wt: &Path,
+        repo: &Path,
+        opts: &mut GitWorktreeExecOptions,
+    ) {
+        for initial in ["initial-failure", "initial-overflow", "initial-partial"] {
+            opts.base_env.insert("MODE".into(), initial.into());
+            assert!(remove_git_worktree(root, wt, opts).is_err());
+            fs::remove_file(repo.join("queried")).unwrap();
+            assert!(!repo.join("removed").exists() && !repo.join("pruned").exists());
+            assert_eq!(fs::read(wt.join("sentinel")).unwrap(), b"safe");
+        }
+    }
+
+    #[test]
+    fn wgit_detached_residual_requires_original_and_complete_listing() {
+        let temp = make_temp_dir("detached");
+        let bin = temp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let real = real_git_opts();
+        let git = resolve_git_executable(&real.base_env).unwrap();
+        build_fake_git_exe(&bin, DETACH_PROXY);
+        for mode in [
+            "ok",
+            "recreated",
+            "pointer",
+            "registration",
+            "failure",
+            "overflow",
+            "partial",
+            "target",
+            "ancestor",
+            "retry",
+            "link",
+        ] {
+            let repo = temp.join(mode);
+            init_real_repo(&repo);
+            let root = temp.join(format!("root-{mode}"));
+            let wt = create_git_worktree(&repo, &root, "target", None, &real)
+                .unwrap()
+                .canonical_worktree_path;
+            let other = create_git_worktree(&repo, &root, "other", None, &real)
+                .unwrap()
+                .canonical_worktree_path;
+            fs::create_dir(repo.join("outside")).unwrap();
+            #[cfg(windows)]
+            if mode == "link" {
+                assert!(
+                    std::process::Command::new("cmd")
+                        .current_dir(&repo)
+                        .args(["/D", "/C", "mklink", "/J", "junction", "outside"])
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            fs::write(other.join("sibling"), "safe").unwrap();
+            fs::write(wt.join("sentinel"), "safe").unwrap();
+            let mut opts = real_git_opts();
+            for (name, value) in [
+                ("PATH", bin.as_path()),
+                ("REAL_GIT", &git),
+                ("TARGET", &wt),
+                ("MODE", Path::new(mode)),
+            ] {
+                opts.base_env
+                    .insert(name.into(), value.to_string_lossy().into_owned());
+            }
+            if mode == "ok" {
+                assert_initial_listing_failures(&root, &wt, &repo, &mut opts);
+                opts.base_env.insert("MODE".into(), mode.into());
+            }
+            let result = remove_git_worktree(&root, &wt, &opts);
+            assert!(repo.join("removed").exists(), "{mode}");
+            assert_eq!(
+                repo.join("pruned").exists(),
+                matches!(mode, "ok" | "recreated"),
+                "{mode}"
+            );
+            let old = repo.join("saved");
+            let original = match mode {
+                "target" | "retry" | "link" => old.clone(),
+                _ => wt.clone(),
+            };
+            if mode == "ok" {
+                assert!(result.unwrap());
+                assert!(!wt.exists());
+            } else if mode == "recreated" {
+                assert!(result.is_err());
+                assert_eq!(fs::read(wt.join("replacement")).unwrap(), b"safe");
+            } else {
+                assert!(result.is_err(), "{mode}");
+                assert_eq!(fs::read(original.join("sentinel")).unwrap(), b"safe");
+                if matches!(mode, "ancestor" | "target" | "retry" | "link") {
+                    assert_eq!(fs::read(wt.join("replacement")).unwrap(), b"safe");
+                }
+            }
+            if mode == "link" {
+                assert_eq!(fs::read(repo.join("outside/replacement")).unwrap(), b"safe");
+            }
+            let sibling = if mode == "ancestor" {
+                old.join(other.file_name().unwrap())
+            } else {
+                other
+            };
+            assert_eq!(fs::read(sibling.join("sibling")).unwrap(), b"safe");
+            assert!(
+                list_git_worktrees(&repo, &real)
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.branch.as_deref() == Some("other"))
+            );
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+    #[test]
+    fn wgit_add_race_replace_and_prune() {
+        let temp = make_temp_dir("race");
+        let repo = temp.join("repo");
+        init_real_repo(&repo);
+        let root = temp.join("worktrees");
+        let bin = temp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mut opts = real_git_opts();
+        let real = resolve_git_executable(&opts.base_env).unwrap();
+        build_fake_git_exe(
+            &bin,
+            r#"fn main(){
+let args:Vec<_>=std::env::args().skip(1).collect();
+if args.starts_with(&["worktree".into(),"add".into()]){
+let p=std::path::Path::new(&args[5]);std::fs::create_dir_all(p).unwrap();std::fs::write(p.join("sentinel"),"safe").unwrap();std::process::exit(1);
+}
+if args.starts_with(&["worktree".into(),"remove".into()]){
+let p=std::path::Path::new(&args[4]);std::fs::rename(p,p.with_extension("moved")).unwrap();std::fs::create_dir(p).unwrap();std::fs::write(p.join("sentinel"),"safe").unwrap();return;
+}
+std::process::exit(std::process::Command::new(std::env::var_os("REAL_GIT").unwrap()).args(args).status().unwrap().code().unwrap());
+}"#,
+        );
+        opts.base_env
+            .insert("REAL_GIT".into(), real.to_string_lossy().into_owned());
+        opts.base_env
+            .insert("PATH".into(), bin.to_string_lossy().into_owned());
+        assert!(matches!(
+            create_git_worktree(&repo, &root, "race", None, &opts),
+            Err(WorktreeOpError::CreationUnconfirmed)
+        ));
+        let add_safe = compute_managed_worktree_path(&root, &repo, "race")
+            .unwrap()
+            .0
+            .join("sentinel")
+            .exists();
+        let real = real_git_opts();
+        let replaced = create_git_worktree(&repo, &root, "replace", None, &real)
+            .unwrap()
+            .canonical_worktree_path;
+        let replace_safe = remove_git_worktree(&root, &replaced, &opts).is_err()
+            && replaced.join("sentinel").exists();
+        let target = create_git_worktree(&repo, &root, "target", None, &real)
+            .unwrap()
+            .canonical_worktree_path;
+        let pointer = target.join(".git");
+        let admin = PathBuf::from(
+            fs::read_to_string(&pointer)
+                .unwrap()
+                .trim()
+                .strip_prefix("gitdir: ")
+                .unwrap(),
+        );
+        fs::write(target.join("sentinel"), "safe").unwrap();
+        for record in [pointer, admin.join("gitdir"), admin.join("commondir")] {
+            let saved = fs::read(&record).unwrap();
+            fs::write(&record, "invalid").unwrap();
+            assert!(remove_git_worktree(&root, &target, &real).is_err());
+            assert!(target.join("sentinel").exists());
+            fs::write(record, saved).unwrap();
+        }
+        let other = create_git_worktree(&repo, &root, "other", None, &real)
+            .unwrap()
+            .canonical_worktree_path;
+        fs::rename(&other, temp.join("moved")).unwrap();
+        let preview = run_git_args(
+            &repo,
+            &["worktree", "prune", "--dry-run", "--verbose"],
+            &real,
+        )
+        .unwrap();
+        assert!(
+            preview.exit_code == 0 && (!preview.stdout.is_empty() || !preview.stderr.is_empty())
+        );
+        assert!(remove_git_worktree(&root, &target, &real).unwrap());
+        let preserved = list_git_worktrees(&repo, &real)
+            .unwrap()
+            .iter()
+            .any(|item| item.branch.as_deref() == Some("other"));
+        fs::remove_dir_all(temp).unwrap();
+        assert!(
+            add_safe && replace_safe && preserved,
+            "add_safe={add_safe} replace_safe={replace_safe} unrelated_registration={preserved}"
+        );
+    }
     #[test]
     fn repo_probe_create_conflict_boundary_and_remove_lifecycle() {
         let temp = make_temp_dir("lifecycle");
@@ -1904,18 +2175,16 @@ fn main() {{
         );
         assert!(!created.canonical_worktree_path.exists());
 
-        // 幂等再删一次与残缺两级受管目录兜底清理。
         assert!(
-            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &opts).unwrap()
+            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &opts).is_err()
         );
-
         let stale_two_level = managed_root
             .join("deadbeef01234567")
             .join("stale-wt-12345678");
         fs::create_dir_all(&stale_two_level).expect("create stale two level dir");
         fs::write(stale_two_level.join("orphan.txt"), "x").expect("write orphan");
-        assert!(remove_git_worktree(&managed_root, &stale_two_level, &opts).unwrap());
-        assert!(!stale_two_level.exists());
+        assert!(remove_git_worktree(&managed_root, &stale_two_level, &opts).is_err());
+        assert!(stale_two_level.join("orphan.txt").exists());
 
         let _ = fs::remove_dir_all(&temp);
     }
@@ -1936,15 +2205,17 @@ fn main() {{
             let lock_target = created.canonical_worktree_path.join("held_exclusive.txt");
             // 使用 share_mode(0) 独占打开文件，保证 remove_git_worktree 首次尝试必定遭遇占锁失败。
             let held_file = create_exclusive_file(&lock_target).expect("open exclusive lock file");
-            let retries_before = worktree_remove_retry_count();
-            let holder = thread::spawn(move || {
-                thread::sleep(Duration::from_millis(320));
-                drop(held_file);
-            });
-            assert!(
-                remove_git_worktree(&managed_root, &created.canonical_worktree_path, &opts)
-                    .unwrap()
-            );
+            let mut budget = RetryBackoffBudget::new(WorktreeRemoveRetryPolicy::default());
+            budget.release_on_retry = Some(held_file);
+            remove_verified(
+                &managed_root,
+                &created.canonical_worktree_path,
+                &opts,
+                &mut budget,
+            )
+            .unwrap();
+            assert!(budget.retries_performed() >= 1);
+            assert!(budget.release_on_retry.is_none());
             assert!(!created.canonical_worktree_path.exists());
             assert!(
                 created
@@ -1960,11 +2231,6 @@ fn main() {{
                     .all(|w| w.path != created.canonical_worktree_path),
                 "worktree 元数据必须彻底 prune"
             );
-            assert!(
-                worktree_remove_retry_count() > retries_before,
-                "expected retry counter increment on transient Windows handle lock"
-            );
-            let _ = holder.join();
         }
         #[cfg(not(windows))]
         {
@@ -2098,6 +2364,7 @@ fn main() {{
             .to_string_lossy()
             .replace('\\', "\\\\");
 
+        let real_git = resolve_git_executable(&BTreeMap::new()).unwrap();
         let fake_src = format!(
             r#"
 use std::fs;
@@ -2107,16 +2374,12 @@ fn main() {{
     if args.get(0).map(String::as_str) == Some("worktree")
         && args.get(1).map(String::as_str) == Some("list")
     {{
-        println!("worktree {wt_lit}");
-        println!("HEAD 1111111111111111111111111111111111111111");
-        println!("branch refs/heads/feat/git-retry");
-        println!();
-        return;
+        std::process::exit(std::process::Command::new({real_git:?}).args(args).status().unwrap().code().unwrap());
     }}
     if args.get(0).map(String::as_str) == Some("worktree")
         && args.get(1).map(String::as_str) == Some("prune")
     {{
-        fs::write("{prune_lit}", "pruned").unwrap();
+        assert_eq!(args[2],"--dry-run");fs::write("{prune_lit}", "pruned").unwrap();
         return;
     }}
     if args.get(0).map(String::as_str) == Some("worktree")
@@ -2130,8 +2393,7 @@ fn main() {{
             eprintln!("error: failed to delete '{wt_lit}': Device or resource busy");
             std::process::exit(1);
         }}
-        let _ = fs::remove_dir_all("{wt_lit}");
-        return;
+        std::process::exit(std::process::Command::new({real_git:?}).args(args).status().unwrap().code().unwrap());
     }}
     std::process::exit(1);
 }}
@@ -2223,6 +2485,7 @@ fn main() {{
             .canonical_worktree_path
             .to_string_lossy()
             .replace('\\', "\\\\");
+        let real_git = resolve_git_executable(&BTreeMap::new()).unwrap();
         let fake_src = format!(
             r#"
 fn main() {{
@@ -2230,11 +2493,7 @@ fn main() {{
     if args.get(0).map(String::as_str) == Some("worktree")
         && args.get(1).map(String::as_str) == Some("list")
     {{
-        println!("worktree {wt_lit}");
-        println!("HEAD 2222222222222222222222222222222222222222");
-        println!("branch refs/heads/feat/git-exhaust");
-        println!();
-        return;
+        std::process::exit(std::process::Command::new({real_git:?}).args(args).status().unwrap().code().unwrap());
     }}
     if args.get(0).map(String::as_str) == Some("worktree")
         && args.get(1).map(String::as_str) == Some("remove")
@@ -2284,7 +2543,7 @@ fn main() {{
             "错误摘要绝不能泄露物理绝对路径：{err_text}"
         );
         assert!(
-            err_text.contains("<path>"),
+            err_text.contains("预算耗尽"),
             "脱敏占位符应存在且保留诊断原因：{err_text}"
         );
 
@@ -2293,7 +2552,7 @@ fn main() {{
 
     #[cfg(windows)]
     #[test]
-    fn windows_real_handle_permanent_lock_exhausts_budget_and_recovers_after_release() {
+    fn windows_real_handle_permanent_lock_exhausts_budget_and_preserves_unproven_residue() {
         use auriga_platform::test_support::create_exclusive_file;
 
         let temp = make_temp_dir("win-perm-lock");
@@ -2332,11 +2591,10 @@ fn main() {{
         assert!(!win_err_text.contains(temp_str.as_ref()), "{win_err_text}");
 
         drop(held);
-        assert!(
-            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &real_opts)
-                .unwrap()
-        );
-        assert!(!created.canonical_worktree_path.exists());
+        let retry =
+            remove_git_worktree(&managed_root, &created.canonical_worktree_path, &real_opts);
+        assert!(retry.is_err());
+        assert!(lock_file_path.exists(), "跨次调用不得沿用解绑证明");
         let _ = fs::remove_dir_all(&temp);
     }
 
@@ -2474,36 +2732,9 @@ fn main() {{
     }
 
     #[test]
-    fn sanitize_message_redacts_windows_and_unix_absolute_paths() {
-        let known_wt = PathBuf::from(r"C:\Users\Alice Smith\AppData\Local\Auriga\wt-1");
-        let raw_win = r"error: failed to delete 'C:\Users\Alice Smith\AppData\Local\Auriga\wt-1\a.txt': Permission denied and \\?\D:\Secret\repo\file.rs";
-        let sanitized_win = sanitize_message_with_paths(raw_win, &[&known_wt]);
-        assert!(!sanitized_win.contains("Alice Smith"), "{sanitized_win}");
-        assert!(!sanitized_win.contains(r"D:\Secret"), "{sanitized_win}");
-        assert!(sanitized_win.contains("<path>"), "{sanitized_win}");
-        assert!(
-            sanitized_win.contains("Permission denied"),
-            "{sanitized_win}"
-        );
-
-        let raw_unc =
-            r"fatal: cannot access \\fileserver\share\private\wt: Device or resource busy";
-        let sanitized_unc = sanitize_message(raw_unc);
-        assert!(!sanitized_unc.contains("fileserver"), "{sanitized_unc}");
-        assert!(
-            sanitized_unc.contains("<path>: Device or resource busy"),
-            "{sanitized_unc}"
-        );
-
-        let raw_unix = "error: failed to unlink '/Users/bob/Library/Application Support/Auriga/wt/lock': Device or resource busy";
-        let sanitized_unix = sanitize_message(raw_unix);
-        assert!(!sanitized_unix.contains("/Users/bob"), "{sanitized_unix}");
-        assert!(
-            sanitized_unix.contains("'<path>': Device or resource busy"),
-            "{sanitized_unix}"
-        );
+    fn diagnostic_never_copies_stderr() {
+        assert!(!sanitize_git_stderr_with_paths(b"secret", &[]).contains("secret"));
     }
-
     #[test]
     fn orphaned_grandchild_holding_pipe_triggers_grace_kill() {
         let temp = make_temp_dir("pipe-grace");
@@ -2544,9 +2775,10 @@ fn main() {{
         opts.timeout = Duration::from_secs(5);
 
         let start = std::time::Instant::now();
-        let out =
-            run_git_args(&temp, &["status"], &opts).expect("run git with lingering grandchild");
-        assert_eq!(out.exit_code, 0);
+        assert!(matches!(
+            run_git_args(&temp, &["status"], &opts),
+            Err(WorktreeOpError::Timeout)
+        ));
         assert!(start.elapsed() < Duration::from_secs(4));
 
         let child_pid = || {
@@ -2587,6 +2819,44 @@ fn main() {{
         );
     }
 
+    #[test]
+    fn wgit_registry_and_shutdown() {
+        let temp = make_temp_dir("registry");
+        build_fake_git_exe(
+            &temp,
+            r#"fn main(){std::fs::write("pid",std::process::id().to_string()).unwrap();std::thread::sleep(std::time::Duration::from_secs(2));}"#,
+        );
+        let mut opts = GitWorktreeExecOptions::default();
+        opts.base_env
+            .insert("PATH".into(), temp.to_string_lossy().into_owned());
+        let host = crate::GitHost::new(ManagedProcessRegistry::new());
+        opts.operation = host.enter().unwrap();
+        let copy = opts.clone();
+        let root = temp.clone();
+        let worker = thread::spawn(move || run_git_args(&root, &["status"], &copy));
+        let start = Instant::now();
+        let pid = loop {
+            if let Some(pid) = fs::read_to_string(temp.join("pid"))
+                .ok()
+                .and_then(|s| s.parse().ok())
+            {
+                break pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        };
+        let managed = host.registry.is_pid_managed(pid);
+        host.close();
+        drop(opts);
+        host.wait_idle();
+        let cancelled = worker.join().unwrap().is_err();
+        assert_os_pid_dead(pid, "shutdown leaked");
+        fs::remove_dir_all(temp).unwrap();
+        assert!(
+            managed && cancelled,
+            "managed={managed} cancelled={cancelled}"
+        );
+    }
     #[test]
     fn file_git_registers_process_and_reaps_it_on_timeout() {
         let root = make_temp_dir("file-timeout");

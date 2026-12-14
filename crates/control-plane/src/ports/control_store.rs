@@ -937,6 +937,8 @@ struct MemoryState {
 /// 线程安全、零磁盘 I/O 的纯内存 [`ControlStore`] 参考实现。
 #[derive(Debug)]
 pub struct InMemoryControlStore {
+    #[cfg(test)]
+    pub(crate) create_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     state: Mutex<MemoryState>,
     catalog_revision: AtomicU64,
 }
@@ -958,6 +960,8 @@ impl InMemoryControlStore {
     #[must_use]
     pub const fn with_schema_version(schema_version: u32) -> Self {
         Self {
+            #[cfg(test)]
+            create_gate: Mutex::new(None),
             catalog_revision: AtomicU64::new(0),
             state: Mutex::new(MemoryState {
                 schema_version,
@@ -1052,6 +1056,11 @@ impl ControlStore for InMemoryControlStore {
     }
 
     fn create_session(&self, record: SessionRecord) -> Result<SessionRecord, ControlStoreError> {
+        #[cfg(test)]
+        if let Some(gate) = self.create_gate.lock().unwrap().take() {
+            gate.recv_timeout(std::time::Duration::from_secs(15))
+                .unwrap();
+        }
         validate_session_record(&record)?;
         let mut guard = self
             .state

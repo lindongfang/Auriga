@@ -22,6 +22,15 @@ pub struct SqliteControlStore(pub(crate) db::SqliteControlStore);
 impl SqliteControlStore {
     #[cfg(feature = "test-support")]
     #[must_use]
+    pub fn deletion_pending(&self, root: &str) -> Option<bool> {
+        self.0.transcript_points().ok().map(|points| {
+            points
+                .iter()
+                .any(|p| p.root == root && p.pending.as_deref() == Some("delete"))
+        })
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
     pub fn recovery_pending(&self, root: &str) -> bool {
         self.0.transcript_points().is_ok_and(|v| {
             v.iter().any(|p| {

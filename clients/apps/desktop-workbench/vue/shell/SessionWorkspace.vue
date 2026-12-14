@@ -342,7 +342,7 @@ const modes = { snapshot: "历史快照", following: "实时跟随", recovering:
         <div v-else class="empty"><MessageSquare :size="28" />选择会话查看历史快照</div>
       </section>
       <template #stage>
-        <SessionStage :card="card" ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([page, inspectKey, targetPath, navigation])"
+        <SessionStage :card="card" ref="stage" v-if="page && s.timeline && s.selected" :key="JSON.stringify([s.selected.sessionId, s.selected.generation, page, inspectKey, targetPath, navigation])"
                       :target="targetPath" :blocked="reviewBlock" @review="startReview" :session="s.selected.sessionId" :actions="actions" @cited="cited"
                       :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage" @select="card = undefined; targetPath = undefined; page = $event" />
       </template>
