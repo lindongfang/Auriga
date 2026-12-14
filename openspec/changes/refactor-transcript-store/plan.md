@@ -2,6 +2,8 @@
 
 ## Execution Model
 
+经用户确认，TRNS-038 和 TSREF-006 移交 verify-transcript-real-environment，均保持 not-run。三平台验证交 PR 的 CI，通过后才可合入。
+
 基线 codex/transcript-store-refactor @ ea934a25。规划者协调，独立 tester 编写 tests.md。仅编码前门禁通过并获准进入 apply 后由新 coder 会话串行实施。开发者完成单测、验收代码与文档，独立 tester 和两视角 reviewer 不继承开发对话，按同一干净本地提交分别验收、检视。
 
 ## Parallel Assessment
@@ -37,7 +39,7 @@
 | PV1 | 根目录 node testing/suites/verify-suite.mjs --change refactor-transcript-store 及 npm run check:spec | 全部用例和映射校验退出 0 |
 | PV2 | 根目录 npm run check 和 npm run build:rust | 三平台构建、依赖及 Harness 护栏、TRNS-008、TRNS-011、TRNS-013、TRNS-019、TRNS-020、TRNS-022 至 TRNS-026、TRNS-029 至 TRNS-040 和 TSREF-001、TSREF-002、TSREF-005 定向检查均通过，逐 ID 确认实际执行 |
 | PV3 | 根目录 npm run check:web | WKBN-002、TSREF-003、TSREF-004、TSREF-008、TSREF-009 在单测及 Chromium 和 WebKit 对应路径无漏项 |
-| PV4 | 根目录依 tests.md 各入口独立运行 TRNS-038、TSREF-006、TSREF-007、TSREF-010 | 性能达标，实机线缆、授权和重启证据完整，缺环境记 not-run |
+| PV4 | 根目录依 tests.md 各入口独立运行 TSREF-007、TSREF-010 | 受控驱动、授权、恢复和重启证据完整 |
 
 ## Code Review
 
@@ -92,6 +94,22 @@ TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双
 | HOST-R2-QA-01 | 联测 R2 Spec/QA | major | 2558c6e9 | 旧页可能不含等待期标记，无法证明断开和换代后未应用 | a12739a5 | closed | R2 原审查人增量核销，投递前核实旧页恰含一个标记，投递后页面未显示且无续订 |
 
 ## Verification Results
+
+用户授权仅修正四条本地提交的标题范围。下列历史记录仍用执行时的提交标识，逐次核对 Git 树相同，对应关系如下。
+
+| 原提交 | 同树提交 |
+| --- | --- |
+| 2242e1b9 | 5534e041 |
+| d84a7542 | 217b2900 |
+| 65f6c043 | 6f0ced89 |
+| 88728c29 | 33d0f0d4 |
+| 8de8beb2 | 2d4171fb |
+| a01cc5be | 4dcdaf12 |
+| 29f9e7f3 | bcba5f31 |
+| 2558c6e9 | b77f58dd |
+| a12739a5 | 7d7937a2 |
+| 10f2a881 | e535c3de |
+| af988da1 | fbbadac8 |
 
 首次整仓通过的受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../testing/evidence/transcript-store.md)和[复测指南](../../../testing/guides/transcript-store.md)。
 
