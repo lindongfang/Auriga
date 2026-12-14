@@ -7,7 +7,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 独立 tester 与 reviewer 对同一干净提交验收，必需用例通过且问题闭环后更新门禁摘要。
+- [x] 2.1 WP3 独立 tester 与 reviewer 对同一干净提交验收，必需用例通过且问题闭环后更新门禁摘要。
 
 ## Workflow follow-up
 

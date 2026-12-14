@@ -34,4 +34,4 @@
 
 ## Exploration
 
-用户确认[优化顺序](../../../docs/plans/backend-refactor/overview.md)及分支。按[术语表](../../../docs/architecture/glossary.md)与既有客户端边界复核，无新架构决策。未获确认的有限默认值不启用。本次只增加可选限制，不替换调用方编号，不允许同连接复用。
+用户确认[优化顺序](../../../../docs/plans/backend-refactor/overview.md)及分支。按[术语表](../../../../docs/architecture/glossary.md)与既有客户端边界复核，无新架构决策。未获确认的有限默认值不启用。本次只增加可选限制，不替换调用方编号，不允许同连接复用。

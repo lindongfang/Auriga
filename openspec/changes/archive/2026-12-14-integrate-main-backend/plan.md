@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | Tech/Sec 与 Spec/QA | [Lens-Platform] 监督与 Git 归属 [Lens-Security] 权威与隔离 [Lens-Contract] 线格式与两库 [Lens-Harness] 零覆写 [Lens-Frontend] 旧入口兼容 [Lens-Governance] 来源与验收 | PV1 及两视角审查收敛 | passed | 0603e4e4 加本变更。PV1 通过，IMB-QA-01 已关闭，Tech/Sec 与 Spec/QA 均 R1 → R2 (clean-pass) |
-| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | 双视角审查 passed，R1 三项及 R2 出口②两项均由原审查人复核关闭，最终受测 84d38893。独立验收仍有未覆盖项 |
+| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | passed | 双视角审查 passed，R1 三项及 R2 出口②两项均由原审查人复核关闭，最终受测 84d38893。独立验收仍有未覆盖项；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 
@@ -77,7 +77,7 @@ WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检�
 
 ## Handoff
 
-受测提交 84d38893e411a2d924339cccbfe9f1f79c39abd6，开发基线 0603e4e4。交付门禁待补独立实测，2.1 保持未勾选，不归档、不推送。
+受测提交 84d38893e411a2d924339cccbfe9f1f79c39abd6，开发基线 0603e4e4。交付门禁待补独立实测，用户确认按已完成范围归档（未运行项保留 not-run），不推送。
 
 ## Findings
 

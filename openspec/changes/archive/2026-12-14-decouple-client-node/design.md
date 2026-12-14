@@ -6,7 +6,7 @@
 
 ## Goals / Non-Goals
 
-按 [客户端访问边界](../../../docs/architecture/backend/overview.md#客户端访问边界)隔离编译依赖，同时保持现行桌面、独立 Rust 消费者和无头管理路径可用。仅做第 2 步。不改公开帧、权限、存储、下行驱动、前端业务、节点 SDK 的实例控制范围或桌面目录。
+按 [客户端访问边界](../../../../docs/architecture/backend/overview.md#客户端访问边界)隔离编译依赖，同时保持现行桌面、独立 Rust 消费者和无头管理路径可用。仅做第 2 步。不改公开帧、权限、存储、下行驱动、前端业务、节点 SDK 的实例控制范围或桌面目录。
 
 ## Decisions
 
@@ -14,7 +14,7 @@
 
 [host-platform 增量](specs/host-platform/spec.md)取代共享布局责任，保留三个既有场景，PLAT-001、PLAT-002、PLAT-003、PLAT-025、PLAT-029 的测试入口随之迁移。Node 内部承接 HostPaths 的完整实现、非特权与空路径检查、目录准备、macOS 排除云备份和锁生命周期。NodeConfig、runtime、storage_ops、CLI 与测试一起切换，外部集成测试经 test-support 取布局。Desktop 仅准备自身配置、日志、WebView 及所需根目录，Client local 只用根目录计算通信端点。默认目录和显式覆盖保持一致。
 
-保留[现行附着策略](../../../docs/architecture/backend/platform.md)的两个桌面兼容点。Node 定义锁名与只读附件定位规则，Desktop 原生壳仅保留现有 host.lock 短暂试锁及只读附件定位消费，用同一目录的跨进程测试锁定这两处约定。不得把完整 HostPaths 搬到桌面、协议或平台。先连再试锁，成功立即释放再拉起，竞争时只退避，超时报错且不删锁。Node 最终抢锁并独占创建和清理。保留现有同用户只读文件模式，避免新增旁路协议、端口或授权路径。
+保留[现行附着策略](../../../../docs/architecture/backend/platform.md)的两个桌面兼容点。Node 定义锁名与只读附件定位规则，Desktop 原生壳仅保留现有 host.lock 短暂试锁及只读附件定位消费，用同一目录的跨进程测试锁定这两处约定。不得把完整 HostPaths 搬到桌面、协议或平台。先连再试锁，成功立即释放再拉起，竞争时只退避，超时报错且不删锁。Node 最终抢锁并独占创建和清理。保留现有同用户只读文件模式，避免新增旁路协议、端口或授权路径。
 
 auri 仍在 Node 包，通过现有平台本机流和协议编解码完成 LocalAdminCli 管理交互，禁止调用内部业务代替握手。指纹分组由各展示入口保持相同输入输出样本。Node 自有日志模块与 keyvault_adapter，桌面保留 native 日志和密钥适配入口。逐项对照原重导出及调用者，保留 Linux 显式降级顺序（命令行、环境、配置、默认拒绝）、保护等级、轮转和脱敏。入口初始化全局日志，嵌入库不抢占全局订阅器。平台只提供原有系统、脱敏和通信原语，禁止下沉 tracing 或配置解析。用共享测试向量约束两个入口的策略差异。
 

@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010, IMB-015, IMB-017
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md
 
 ## 需求关联
 
@@ -17,6 +17,12 @@
 | openspec/specs/control-store/spec.md | 信任账本持久化事务端口与内存替身一致性 | 信任账本增改查撤与身份轮转在内存与 SQLite 存储间语义一致 | CSTR-008 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v5 在线迁移、带签名推送目标表与级联清理端口 | v4 控制面库升级 v5 及推送绑定增删查、撤销级联与跨机轮转清空一致性 | CSTR-009 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v6 在线迁移与会话 Worktree 元数据端口 | v5 控制面库升级 v6、高版本拒启与双轨 Worktree 元数据一致性 | CSTR-010 |
+| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 静默期间改名及重放 | IMB-016 |
+| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 异参冲突与结果不可用 | IMB-015 |
+| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 扩展变更原子提交与恢复 | IMB-017 |
+| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 开发库迁移与节点身份隔离 | IMB-017 |
+| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 硬删除后的有限重放 | IMB-017 |
+| openspec/specs/control-store/spec.md | 回执与原命令的语义一致性 | 合法结构中存在错配 | IMB-015 |
 
 ## Cases
 
@@ -79,3 +85,15 @@
 - 用例级别：L3/L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录中执行 `cargo test -p auriga-node --locked` 与 `cargo test -p auriga-node control_store --locked` 覆盖以下四组核查：① **`v5 -> v6` 在线备份与无损单事务升级**：使用显式 SQLite DDL 构造带有真实 `workspaces`、`sessions`、`command_idempotency`、`approval_audit`、`node_identity`、`paired_devices` 与 `push_targets` 业务数据的 `v5`（`PRAGMA user_version = 5`）`control.db`，关闭写连接后调用 `SqliteControlStore::open` 触发内置迁移至 `v6`（`CURRENT_CONTROL_SCHEMA_VERSION == 6`），核对 `backups/` 下在线备份副本可用独立只读 SQLite 打开且保留迁移前 `v5` 结构与数据、升级后主库 `PRAGMA user_version == 6`、`sessions` 新增 `git_branch` / `is_worktree` / `worktree_path` / `worktree_cleaned` 四列，以及既有 `v5` 会话记录全部保留且默认回填 `git_branch = NULL`、`is_worktree = 0`、`worktree_path = NULL`、`worktree_cleaned = 0`；另在空目录初始化全新 `control.db` 校验直接建成 `v6` 且无多余初始备份；② **失败迁移原子回滚与高版本零字节触碰拒启**：另取 `v5` 副本通过 `open_with_migrations` 注入含至少一条产生 DDL 副作用（如新增列或创建临时表）后第 2 条触发约束错误/语法错误的 `v6` 迁移步骤验证整体回滚；另分别将非空有效 `control.db` 的 `PRAGMA user_version` 设为 `7`（紧邻高版本）与 `99`（确保闭合写连接且无 `-wal`/`-shm`），计算打开前后整库完整字节级 SHA-256 哈希并列举所在目录文件；③ **双轨（`InMemoryControlStore` vs `SqliteControlStore`）Worktree 元数据一致性**：用完全相同的操作序列先后驱动 `InMemoryControlStore` 与 `SqliteControlStore`（v6）：创建普通非 Worktree 会话（`is_worktree = false`）与受管 Worktree 会话（含 `git_branch = Some("feat/wt-1")`、`is_worktree = true`、`worktree_path = Some("worktrees/abcd/feat_wt-1-12345678")`、`worktree_cleaned = false`），分别验证 `get_session`、`list_sessions(false/true)`、`get_session_by_native` 与 `mark_session_worktree_cleaned`（含标记为 `true`、`false` 切换，以及传入不存在 `session_id` 时返回 `ControlStoreError::NotFound`）；随后重启 `SqliteControlStore` 重新读取验证跨重启持久化保真；④ **脱敏边界检查**：构造带哨兵敏感字符串（如 `SENTINEL_SECRET_TITLE`、`/secret/abs/path_SENTINEL`）的 `SessionRecord`、`WorktreeCreateRequest`、`WorktreePrepared` 与 `SessionSummary`，逐一校验 `format!("{:?}", ...)` 输出与持久化结果是否严格隐藏敏感路径与标题原文，完成后关闭存储并清理临时目录。
 - 预期结果：① `v5` 控制面库先生成独立可读的在线备份副本再单事务升级至 `user_version == 6`，原有业务记录及推送绑定表零丢失，旧版会话精确回填 `is_worktree = false`、`worktree_cleaned = false`；② 失败迁移整体回滚，主库 `user_version` 保持 `5`、半成品列/表不存在、备份完好且明确返回 `ControlStoreInitError::MigrationFailed`；`v7` 与 `v99` 高版本数据库均被立即拒启返回 `ControlStoreInitError::IncompatibleNewerSchema`，拒启前后 `control.db` 字节级 SHA-256 `100%` 一致且无新增 `-wal`、`-shm` 或备份文件；③ `InMemoryControlStore` 与 `SqliteControlStore` 在 Worktree 元数据落盘、列表/原生索引回读、`mark_session_worktree_cleaned` 状态更新及 `NotFound` 错误映射上语义 `100%` 一致，且跨进程重启无损保留；④ `SessionRecord`、`WorktreeCreateRequest`、`WorktreePrepared` 与 `SessionSummary` 的 `Debug` 实现严格隐藏物理工作区路径、脱敏展示路径及会话标题原文（均不包含哨兵明文）。
+
+### IMB-015 持久与瞬态键隔离
+
+- 用例级别：L5
+- 操作步骤：两个方向复用同键异参，保持控制库写锁发独立瞬态请求。并发同参、换客户端、撤权、重启、到期和超容量后重试。分别植入损坏、未知版本、仅去重、重配失联、类别错、目标错、空标识及组合不可能的回执。
+- 预期结果：授权先于重放，跨窗口有效键异参返回 InvalidRequest，同参异常返回 ReceiptUnavailable，无原结果泄露或再派发。持久键重启有效，瞬态仅内存不等写锁，淘汰窗口独立，其他客户端不冲突。
+
+### IMB-017 控制库迁移与扩展事务
+
+- 用例级别：L5
+- 操作步骤：对隔离旧库、无法转换和过新库核对备份、索引与字节。同身份、跨机及丢密钥恢复，两个节点用同键。扩展授权提交时注入回执写失败，重放后恢复备份。审批后硬删除并重试创建和分叉，再推动时钟与容量。
+- 预期结果：先备份再原子迁移，失败回滚拒启，过新不改。原库及备份保留，同身份保留普通有效回执，轮换副本清旧键，节点隔离。授权及事务计数回执同成败，重放不恢复旧权，恢复清扩展授权、积压及其回执而发布去重独立。硬删留最小审计及限期精简确认，不重建或影响关联会话，到期或超量淘汰。

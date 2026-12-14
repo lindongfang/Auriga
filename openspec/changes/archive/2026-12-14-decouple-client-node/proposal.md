@@ -38,4 +38,4 @@ Node 为同包管理命令和宿主工具链接了完整 Client，使无头服�
 
 ## Exploration
 
-用户指定先做[整合顺序第 2 步](../../../docs/plans/backend-refactor/overview.md#客户端解耦验收)。[ADR-0042 与 ADR-0043](../../../docs/architecture/decisions.md#adr-0042-统一节点服务与入站传输)已确定同包 CLI 和独立双库，排除拆 CLI 包及合库。复核[术语表](../../../docs/architecture/glossary.md)，沿用现有术语，现行 host-platform 明定共享布局，本变更按已授权的第 2 步以增量规格取代这项分工。无新增架构决策或阻断性未知。具体特性映射和检查方式为本提案的实现选择，待独立审查。
+用户指定先做[整合顺序第 2 步](../../../../docs/plans/backend-refactor/overview.md#客户端解耦验收)。[ADR-0042 与 ADR-0043](../../../../docs/architecture/decisions.md#adr-0042-统一节点服务与入站传输)已确定同包 CLI 和独立双库，排除拆 CLI 包及合库。复核[术语表](../../../../docs/architecture/glossary.md)，沿用现有术语，现行 host-platform 明定共享布局，本变更按已授权的第 2 步以增量规格取代这项分工。无新增架构决策或阻断性未知。具体特性映射和检查方式为本提案的实现选择，待独立审查。

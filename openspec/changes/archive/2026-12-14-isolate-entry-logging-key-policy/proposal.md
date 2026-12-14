@@ -33,4 +33,4 @@ Client 暴露进程级日志初始化及读取应用密钥配置的接口。桌�
 
 ## Exploration
 
-用户授权实施[第 2c 步](../../../docs/plans/backend-refactor/overview.md)。按[术语表](../../../docs/architecture/glossary.md)复核，沿用既有模块边界。平台不读取应用配置，不接管进程日志，Node 和 Desktop 无生产反向依赖。
+用户授权实施[第 2c 步](../../../../docs/plans/backend-refactor/overview.md)。按[术语表](../../../../docs/architecture/glossary.md)复核，沿用既有模块边界。平台不读取应用配置，不接管进程日志，Node 和 Desktop 无生产反向依赖。

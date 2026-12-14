@@ -1,8 +1,8 @@
 # host-platform 长期验收套件
 
 - 对应长期规格：openspec/specs/host-platform/spec.md
-- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016, PLAT-017, PLAT-018, PLAT-019, PLAT-020, PLAT-021, PLAT-022, PLAT-023, PLAT-025, PLAT-026, PLAT-027, PLAT-028, PLAT-029
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-13-narrow-platform-boundaries/tests.md
+- Stable IDs: PLAT-001, PLAT-002, PLAT-003, PLAT-004, PLAT-005, PLAT-006, PLAT-007, PLAT-008, PLAT-009, PLAT-010, PLAT-011, PLAT-012, PLAT-013, PLAT-014, PLAT-015, PLAT-016, PLAT-017, PLAT-018, PLAT-019, PLAT-020, PLAT-021, PLAT-022, PLAT-023, PLAT-025, PLAT-026, PLAT-027, PLAT-028, PLAT-029, DCN-001, DCN-002, DCN-003, DCN-004, IMB-002, IMB-004, IMB-005, IMB-007, IMB-008, IMB-009, ELP-001, ELP-002, ELP-003, ELP-004, ELP-005, ELP-006
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-13-narrow-platform-boundaries/tests.md, openspec/changes/archive/2026-12-14-decouple-client-node/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md, openspec/changes/archive/2026-12-14-isolate-entry-logging-key-policy/tests.md
 
 ## 需求关联
 
@@ -22,27 +22,43 @@
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 拒绝受管子进程接入本机 Owner 通道 | PLAT-011 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 本机通道带超时读取与停机唤醒退出 | PLAT-014 |
 | openspec/specs/host-platform/spec.md | 短路径本机 Owner 通道与对端用户及进程树核验 | 三平台对端可执行文件路径查询与文件共享删除读取 | PLAT-015 |
-| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012、PLAT-016、PLAT-019、PLAT-020、RMTG-006 |
+| openspec/specs/host-platform/spec.md | Rust 依赖许可证与供应链自动化门禁 | 自动化供应链合规校验通过 | PLAT-012、PLAT-016、PLAT-019、PLAT-020、RMTG-006、IMB-002 |
 | openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | Windows 与 macOS 数据目录隔离密钥生成、重载与指纹稳定性 | PLAT-017、PLAT-026、PLAT-029 |
 | openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | Linux 无桌面密钥环默认拒启与显式 0600 文件安全校验 | PLAT-018、PLAT-026、PLAT-029 |
 | openspec/specs/host-platform/spec.md | 三平台节点与设备密钥保管、指纹派生与显式降级 | 密钥保护级别报告与私钥零泄漏包装 | PLAT-017、PLAT-018、PLAT-026、PLAT-029 |
 | openspec/specs/host-platform/spec.md | 三平台本地网络接口与路由变动只读监听与优雅降级 | 三平台路由变动监听句柄初始化、事件唤醒、安全关闭与受限失败返回 | PLAT-020 |
 | openspec/specs/host-platform/spec.md | 三平台数据目录所在卷可用磁盘空间探测 | 三平台可用磁盘空间探测、未建子目录回溯与非法路径报错 | PLAT-021 |
-| openspec/specs/host-platform/spec.md | 无 Shell Git Worktree 隔离管理与严格 Ref 白名单原语 | 严格拦截非法分支名与无 Shell 超时强杀 | PLAT-022、PLAT-027、PLAT-029 |
-| openspec/specs/host-platform/spec.md | 无 Shell Git Worktree 隔离管理与严格 Ref 白名单原语 | 受控隔离目录创建、冲突检测与受限目录边界清理 | PLAT-023、PLAT-027、PLAT-029 |
+| openspec/specs/host-platform/spec.md | 无 Shell Git Worktree 隔离管理与严格 Ref 白名单原语 | 严格拦截非法分支名与无 Shell 超时强杀 | PLAT-022、PLAT-027、PLAT-029、WGIT-001、WGIT-002 |
+| openspec/specs/host-platform/spec.md | 无 Shell Git Worktree 隔离管理与严格 Ref 白名单原语 | 受控隔离目录创建、冲突检测与受限目录边界清理 | PLAT-023、PLAT-027、PLAT-029、WGIT-007、WGIT-008 |
+| openspec/specs/host-platform/spec.md | 跨平台宿主本地目录解析与路径规范化 | 同根附着与宿主布局隔离 | PLAT-025、PLAT-029、DCN-001、DCN-002、DCN-003、DCN-004、DCN-006 |
+| openspec/specs/host-platform/spec.md | 有界启动监督和明确接管 | 部分初始化和创建异常 | IMB-004 |
+| openspec/specs/host-platform/spec.md | 有界启动监督和明确接管 | 启动饱和与竞争唤醒 | IMB-004 |
+| openspec/specs/host-platform/spec.md | 有界启动监督和明确接管 | 投递与接管竞争 | IMB-005 |
+| openspec/specs/host-platform/spec.md | 有界启动监督和明确接管 | 交接预算与回收故障 | IMB-005 |
+| openspec/specs/host-platform/spec.md | 进程组回收证据与责任 | 组长退出和终止失败 | IMB-005 |
+| openspec/specs/host-platform/spec.md | 受控资源创建与交付 | 路径与独占冲突 | IMB-007 |
+| openspec/specs/host-platform/spec.md | 受控资源创建与交付 | 中立目录与附件复核 | IMB-007 |
+| openspec/specs/host-platform/spec.md | 受控资源创建与交付 | 私有权限与失败回滚 | IMB-007 |
+| openspec/specs/host-platform/spec.md | 授权清理与迟到副作用 | 递归范围和身份保护 | IMB-008 |
+| openspec/specs/host-platform/spec.md | 授权清理与迟到副作用 | 占用和部分完成 | IMB-008 |
+| openspec/specs/host-platform/spec.md | 授权清理与迟到副作用 | 同步调用超过等待期限 | IMB-008 |
+| openspec/specs/host-platform/spec.md | 平台错误与敏感输出 | 结构化处置与嵌套诊断 | IMB-009 |
+| openspec/specs/host-platform/spec.md | 平台错误与敏感输出 | 敏感包装与桌面传参 | IMB-009 |
+| openspec/specs/host-platform/spec.md | 应用入口日志和密钥策略隔离 | 独立客户端和两个应用入口 | ELP-001、ELP-002、ELP-003、ELP-004 |
+| openspec/specs/host-platform/spec.md | 应用入口日志和密钥策略隔离 | 附件访问职责保持 | ELP-005、ELP-006 |
 
 ## Cases
 
 ### PLAT-001 标准用户目录解析与 macOS 云同步排除
 
 - 用例级别：L4（Windows/macOS/Linux）
-- 操作步骤：在普通操作系统用户下执行 `cargo test -p auriga-client --features native host_paths --locked` 中针对 `HostPaths::resolve_default()` 与隔离临时目录 `HostPaths::from_data_dir(data_dir, log_dir)` 的测试；检查生成的 `data_dir`、`control_db`、`transcript_db`、`blobs_dir`、`lock_file` 与 `log_dir` 路径约定，并在调用云同步排除接口后，于 macOS 使用平台封装的 `read_cloud_backup_exclude_xattr` 读取 `transcript_db` 与 `blobs_dir` 的 `com.apple.metadata:com_apple_backup_excludeItem` 属性字节，于 Windows/Linux 验证该接口无副作用返回，测试结束后清理临时目录。
+- 操作步骤：在普通操作系统用户下执行 `cargo test -p auriga-node --lib host_paths --locked` 中针对 `HostPaths::resolve_default()` 与隔离临时目录 `HostPaths::from_data_dir(data_dir, log_dir)` 的测试；检查生成的 `data_dir`、`control_db`、`transcript_db`、`blobs_dir`、`lock_file` 与 `log_dir` 路径约定，并在调用云同步排除接口后，于 macOS 使用平台封装的 `read_cloud_backup_exclude_xattr` 读取 `transcript_db` 与 `blobs_dir` 的 `com.apple.metadata:com_apple_backup_excludeItem` 属性字节，于 Windows/Linux 验证该接口无副作用返回，测试结束后清理临时目录。
 - 预期结果：三平台均返回符合各自标准约定（Windows `LocalAppData`、macOS `Library/Application Support` 与 `Library/Logs`、Linux `XDG` 规范或标准用户目录回退）的目录与双库文件路径；macOS 上 `transcript_db` 与 `blobs_dir` 均写入包含 `"com.apple.backupd"` 的二进制 plist 云同步排除属性，Windows 与 Linux 均返回 `Ok(())`。
 
 ### PLAT-002 拒绝超级用户与系统服务账户
 
 - 用例级别：L3/L4
-- 操作步骤：在普通操作系统用户下验证 `ensure_non_root_user()` 及 `auriga_client::host_paths::HostPaths` 初始化路径正常通过；同时针对内部运行身份判定函数分别注入 Unix 超级用户 `euid == 0` 语义输入，以及 Windows 内置系统服务账户 SID `S-1-5-18`（`LocalSystem`）、`S-1-5-19`（`LocalService`）与 `S-1-5-20`（`NetworkService`）语义输入执行断言，核查错误类型与错误消息脱敏情况。
+- 操作步骤：在普通操作系统用户下验证 `ensure_non_root_user()` 及 `Node 内部 HostPaths` 初始化路径正常通过；同时针对内部运行身份判定函数分别注入 Unix 超级用户 `euid == 0` 语义输入，以及 Windows 内置系统服务账户 SID `S-1-5-18`（`LocalSystem`）、`S-1-5-19`（`LocalService`）与 `S-1-5-20`（`NetworkService`）语义输入执行断言，核查错误类型与错误消息脱敏情况。
 - 预期结果：普通用户身份通过校验并返回 `Ok(())`；当身份为 Unix 超级用户（`euid == 0`）或 Windows 内置系统服务账户（`S-1-5-18` `LocalSystem`、`S-1-5-19` `LocalService`、`S-1-5-20` `NetworkService`）时，系统立即拒绝继续初始化并返回明确的非特权运行错误 `PlatformError::RootUserForbidden`，不创建任何数据目录或锁文件。
 
 ### PLAT-003 跨平台工作区物理路径规范化
@@ -165,17 +181,17 @@
 - 操作步骤：在 `crates/workspace`（执行 `cargo test -p auriga-workspace worktree --locked`）中对 `auriga_workspace::worktree` 与 `auriga_platform::process` 开展五组验证：① **无 Shell 可执行解析与参数环境注入验证**：构建仅含可控记录型假 `git`（Windows `git.exe` / Unix `git`，将收到的 `argv`、当前 `GIT_TERMINAL_PROMPT`、`GIT_OPTIONAL_LOCKS`、`LC_ALL` 环境变量键名与值及是否收到 `stdin` 写入临时结果文件）的隔离 `PATH` 目录，调用 `resolve_git_executable`（含 Windows 下大小写混合 `Path`/`PATH` 检索）并经受管进程执行器传递含特殊字符参数的测试调用，核查外部二进制绝对路径解析、零 `sh -c`/`cmd.exe /c` 拼接及环境变量注入；② **`ManagedProcessSpec::build_clean_env` 净化与大小写单键覆盖**：向 `base_env` 与 `env_overrides` 故意注入含 `=` 的隐藏键（如 `"=C:"`、`"=ExitCode"`）、空键及含 `\0` 键，同时在 Windows 上测试父进程已有 `"Path"` 时经 `base_env`/`env_overrides` 注入 `"PATH"`，校验构造出的环境映射与最终子进程环境；③ **非法分支名全集拦截与防假阳性零进程断言**：配置可统计启动次数的记录型假 `git`（启动即递增计数文件），先后向 `validate_git_branch_name`、`validate_new_branch_name` 及所有接受分支参数的 Worktree 入口传入全集非法输入——空字符串、`256` 字节超长串、前导 `-`（`"-u"`, `"--upload-pack=evil"`）、空白符（`"feat branch"`, `"feat\tbranch"`, `"feat\nbranch"`）、ASCII 控制字符（`"\x00"`, `"\x1b"`, `"\x7f"`）、路径穿越 `..`（`"a..b"`, `"a/../b"`）、首尾 `/` 或 `.`（`"/feat"`, `"feat/"`, `".feat"`, `"feat."`）、连续斜杠或点段（`"a//b"`, `"a/./b"`, `"a/.hidden"`）、`.lock` 后缀（`"feat.lock"`, `"feat.lock/sub"`）、全部 Shell 元字符与 Git 通配符（`; & | $ ( ) < > ' " \` \ ! % # ~ ^ : ? * [ ] { } @`），并向 `validate_new_branch_name` 传入字面量 `"HEAD"`，同时对照验证 `"main"`、`"feat/issue-304_test.1"` 等合法分支名；④ **超 `1 MiB` 管道读空与挂起超时/残余孙进程强杀**：分别构造（a）主进程向 `stdout`/`stderr` 各自连续写入超过 `1 MiB`（如 `2 MiB`）数据后正常退出的测试桩，验证是否顺利写完退出而非阻塞写满管道；（b）派生常驻孙进程（写明子/孙 PID 後阻塞 `sleep 30` 且握持管道写端）的测试桩，既测有界短超时（`200 ms`）强杀，也测主进程立刻退出而残余孙进程仍握持管道写端超过宽限（`200 ms`）时的兜底整树强杀与读线程 `join()` 完成耗时；⑤ **静态依赖与零 Shell 审计**：核查 `crates/platform/Cargo.toml` 无新增第三方或工作区依赖且 `crates/workspace/src/worktree.rs` 中零 `sh` / `cmd` Shell 调用构造，测试结束后清理全部临时文件与进程。
 - 预期结果：① `resolve_git_executable` 精确解析隔离目录中的可执行文件绝对路径，子进程收到的参数列表按字面原样透传且未经过任何 Shell 解释展开，固定注入 `GIT_TERMINAL_PROMPT=0`、`GIT_OPTIONAL_LOCKS=0` 与 `LC_ALL=C`；② `build_clean_env` 彻底滤除 `base_env` 与 `env_overrides` 中的 `=` 键（如 `=C:`）、空键与 `\0` 键（Windows 下不触发环境块构造失败），且大小写混合的 `Path`/`PATH` 覆盖仅保留唯一生效键，绝不产生大小写双键；③ 全部非法分支名（含前导 `-` 参数注入、`..`、空白、控制字符、`.lock`、全部 Shell/Git 元字符及新建分支 `HEAD`）`100%` 被确定性拒绝并返回结构化 `PlatformError`，记录型假 `git` 启动计数严格保持 `0`（防假阳性确认校验拦截发生在任何外部进程拉起前），而合法分支名通过校验；④ 超 `1 MiB` 输出时，读线程在保留有界前 `1 MiB` 并标截断后持续读空抛弃至 `EOF`，子进程不因管道缓冲满而死锁；超时挂起及“主进程退出但孙进程仍握持管道写端”两种场景均在有限宽限内经 Windows Job Object / Unix `-pgid` 彻底强杀全部子/孙进程（OS 进程表 PID 归零、`is_pid_managed` 返回 `false`），读线程安全 `join()` 无卡死泄漏；⑤ `auriga-platform` 保持零工作区依赖与零 `tokio`/`rusqlite`/`tracing` 传递依赖。
 
-### PLAT-023 受控隔离 Worktree 创建、冲突检测、主仓库 `cwd` 移除与防越界清理
+### PLAT-023 受控隔离 Worktree 创建、冲突检测、主仓库 cwd 移除与防越界清理
 
-- 用例级别：L4/L5（Windows/macOS/Linux）
-- 操作步骤：在隔离临时目录下准备三类真实路径：`non_git_dir`（空目录）、`repo_root`（使用真实 `git init` 建立含至少 2 个初始分支提交与测试文件的独立本地 Git 仓库）与受控隔离根目录 `managed_root`（`<temp_data_dir>/worktrees`），在 `crates/workspace` 工作树测试中依次执行：① **仓库探测与非 Git 对照**：对 `non_git_dir` 与 `repo_root`（及其子目录）调用 `probe_git_repo` 及分支列表探测；② **受控隔离路径生成、显式 `--` 创建与 `gitdir`/`commondir` 结构检查**：传入 `repo_root`、有效 `base_branch` 与合法 `new_branch` 调用受控隔离路径派生及 `create_git_worktree`（核对传给 `git` 的命令行在路径参数前显式带 `--` 分隔符），核查生成的两级物理路径 `<managed_root>/<repo_hash>/<slug>-<branch_hash>`、脱敏相对展示标识 `worktrees/<repo_hash>/<slug>-<branch_hash>`、`<wt>/.git` 文件内 `gitdir:` 指向与 `<gitdir>/commondir` 指针，以及新目录内独立工作树文件；③ **冲突与非法基准负向检查**：先后传入不存在的 `base_branch`、已被占用的同名 `new_branch` 以及已存在非空目标目录触发创建；④ **严格两级防越界清理拦截（负向安全边界）**：先后以 `non_git_dir`、`repo_root`（主仓库根目录）、`managed_root` 自身、单级聚合父目录 `<managed_root>/<repo_hash>`、与 `managed_root` 同级的未受管兄弟目录、含 `..` 路径穿越段指向 `managed_root` 外部的路径以及指向 `managed_root` 外部的目录连接/符号链接（在适用平台）调用 `remove_git_worktree`，检查返回值及上述目录磁盘内容是否受损；⑤ **主仓库 `cwd` 移除、`commondir` 定位、残缺目录兜底与确定性 `~120ms` 占锁重试计数断言**：向合法受管 Worktree 目录写入未跟踪文件与嵌套子目录，先后验证：（a）正常清理经 `<wt>/.git` `gitdir:` + `commondir` 精确定位 `repo_root` 作为子进程 `cwd`（测试中确保不以待删 `wt_path` 作为当前进程 `cwd`），并带 `--` 执行 `git worktree remove --force -- <wt>` 与 `git worktree prune`；（b）针对无 `.git` 文件的半残缺受管两级目录调用 `remove_git_worktree` 验证安全兜底清除；（c）构造后台占用线程/子进程持目标 Worktree 内文件锁约 `120 ms` 后释放的确定性窗口，调用 `remove_git_worktree` 并读取内部短重试原子计数器（防假阳性），同时对照持续不释放锁时如实返回错误；最后检查磁盘目录、在 `repo_root` 运行 `git worktree list --porcelain` 输出及本地分支保留状态，清理临时目录。
-- 预期结果：① `non_git_dir` 探测返回无 Git 仓库结果（`Ok(None)`）；`repo_root` 及其子目录均准确解析并规范化为 `repo_root` 物理根路径及正确分支列表；② 首次 `create_git_worktree`（经显式 `--` 参数分隔）在 `<managed_root>/<repo_hash>/<slug>-<branch_hash>` 下成功创建独立工作树并返回规范化 `canonical_worktree_path`，主仓库与 Worktree 可分别独立编辑互不干扰；③ 不存在的基准分支、同分支重复创建及同目录占用均返回明确结构化错误且不破坏已存在的工作树；④ 任何越界删除企图（包括 `managed_root` 自身、单级 `<repo_hash>` 目录、普通非受管目录、主仓库根目录 `repo_root`、`..` 穿越与外部符号链接）均被 `ensure_path_within_managed_root` 严格两级校验在入口立即拦截拒绝，外部及主仓库磁盘文件 `100%` 零改动；⑤ 合法受管 Worktree 移除经 `<wt>/.git` `gitdir:` + `commondir` 定位 `repo_root` 作为 `cwd` 并带 `--` 完成 `git worktree remove --force` 与 `git worktree prune`（半残缺受管两级目录亦安全清理），受管目录从磁盘彻底清除、`git worktree list` 不再包含该条目且用户本地分支未遭强制删除；`~120 ms` 占锁窗口触发有界短重试并实测内部重试计数器 `>= 1` 后成功清理，持续占锁场景仍明确报错不掩盖失败。
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-workspace --locked`。对普通目录、含两个分支及提交的真实仓库和子目录探测根与分支，创建工作树并分别编辑两树。复试不存在基准、同名分支、非空目标。尝试移除普通目录、主仓库、受管根、单层父目录、兄弟目录、含穿越段及外向链接路径和首次缺 .git 的两级目录。同仓另建未锁定旁树，用文件系统重命名移走目录，保留失联登记，以 `git worktree prune --dry-run --verbose` 确认它是可清理候选并记录其管理目录摘要。向合法目标写入未跟踪嵌套文件，检查 gitdir、commondir、命令及工作目录。同步首轮占用失败后约 120 ms 释放，再对照持续占用，记录重试次数。Windows 使用真实拒绝删除共享的文件句柄，Unix 用可复现的瞬时占用错误注入。以真实 Git 列举登记与本地分支。持普通目录观察句柄完成真实 Git 移除，前后对照权限。普通目录与受控目录各用宽树、深树触发遍历预算，记录读取量和部分完成结果。
+- 预期结果：普通目录无仓库，其余规范根和分支正确。创建路径参数前有 `--`，物理两级布局与相对展示 `worktrees/<repo_hash>/<slug>-<branch_hash>` 对应，两树独立。三种冲突明确失败且无破坏。越界或首次缺证保留目录并拒绝。合法目标以主仓库为工作目录执行 `git worktree remove --force -- <wt>`，随后只用 `git worktree prune --dry-run` 和完整列举复查，禁止破坏性 prune。目标目录与登记消失，分支保留，失联旁树登记与移走内容原样保留。短锁至少重试一次后成功，持续占用有界失败。观察不阻止删除、不更改私有权限。两类目录使用同一物理身份校验和流式遍历，预算耗尽即停止读取，返回一致的部分完成分类。
 
-### PLAT-025 本机附着与宿主共享布局
+### PLAT-025 本机附着与宿主布局隔离
 
 - 用例级别：L4
-- 操作步骤：运行 `cargo test -p auriga-client --features native` 和 `cargo test -p auriga-platform paths`。对照 PLAT-001 至 003，在 native 层用默认目录及显式目录构造 HostPaths，重复准备含既有展示库的目录，检查属性与文件内容。分别传空路径，向平台身份判定注入 Unix root 和 Windows 三种系统服务账户，测试大小写、长路径、符号链接及不存在路径。
-- 预期结果：默认路径符合各系统约定，显式数据目录下仍使用 control.db、transcript.db、blobs、host.lock，日志位于指定目录。仅 macOS 依次为 blobs 与 transcript.db 标记排除且可读回，原内容不变。空路径与特权身份在写入前被拒，同一物理目录规范结果一致，不存在路径报错。
+- 操作步骤：运行 `cargo test -p auriga-node --lib host_paths --locked` 和 `cargo test -p auriga-platform paths`。对照 PLAT-001 至 003，在 Node 内部用默认目录及显式目录构造 HostPaths，重复准备含既有展示库的目录，检查属性与文件内容。记录平台排除调用顺序，再用 Client local 分别定位同根和异根端点，检查空根中是否产生宿主文件。分别传空路径，向平台身份判定注入 Unix root 和 Windows 三种系统服务账户，测试大小写、长路径、符号链接及不存在路径。
+- 预期结果：默认路径符合各系统约定，显式数据目录下仍使用 control.db、transcript.db、blobs、host.lock，日志位于指定目录。仅 macOS 依次为 blobs 与 transcript.db 标记排除且可读回，原内容逐字节不变。附着端同根定位一致、异根隔离，不创建双库、锁或载荷目录。空路径与特权身份在写入前被拒，同一物理目录规范结果一致，不存在路径报错。
 
 ### PLAT-026 设备认证断言与底层密钥隔离
 
@@ -199,4 +215,100 @@
 
 - 用例级别：L1
 - 操作步骤：运行 `cargo test -p auriga-node --test workspace_dependency_rules`，结合 `cargo tree -p auriga-desktop -e normal` 核对默认依赖。分别编译 client 默认与 native、desktop 默认与 in-process。检查 platform 生产源码及门禁断言，追踪 CLI、桌面、节点、ACP 和工作树适配器的导入。
-- 预期结果：各配置可编译，默认桌面不引入 node，platform 零工作区依赖，网关工作区传递依赖仅 protocol。平台保留系统目录、物理路径、底层排除、签名、标识派生、浏览器防护与进程原语。布局、断言及分组由 client 承接，授权策略归 harness-protocol，Git 编排归 workspace，控制面保留权限与清理裁决，门禁可检出职责回流。
+- 预期结果：各配置可编译，默认桌面不引入 node，platform 零工作区依赖，网关工作区传递依赖仅 protocol。平台保留系统目录、物理路径、底层排除、签名、标识派生、浏览器防护与进程原语。宿主布局由 Node 承接，远程断言由 Client 配合调用方签名，指纹分组由各展示入口承接，授权策略归 harness-protocol，Git 编排归 workspace，控制面保留权限与清理裁决，门禁可检出职责回流。
+
+### DCN-001 同包二进制和生产依赖闭包
+
+- 用例级别：L5
+- 操作步骤：独立运行 `cargo build --locked -p auriga-node --lib --bin auri`、`cargo test --locked -p auriga-node --test workspace_dependency_rules`。用各平台 `cargo tree -e normal` 对照两包依赖，再分查开发边、test-support、全特性测试图。向检查夹具分别加入仅二进制使用的普通依赖、目标条件别名、经中间包到达对方或由 Client 到达任一存储包的路径和仅开发边对照组。
+- 预期结果：无头构建无需桌面产物，允许网关服务端 TLS。两包生产闭包互不可达，Client 不达任一存储。所有违规图按路径失败，纯开发边单独核验且不污染生产。test-support 不引入普通 Client 边，原双库、网关、平台及桌面进程内例外检查仍通过。
+
+### DCN-002 独立消费者与特性合并
+
+- 用例级别：L5
+- 操作步骤：在工作区外各建含空 `[workspace]` 的独立消费者，路径依赖 auriga-client，关闭默认特性分测空、local、remote、两者组合，另测默认和 native。逐个 `cargo build` 实调对应公开接口并查普通依赖树，再单独编译引用禁用接口的反例。对照全工作区全特性测试结果。
+- 预期结果：各正例可独立构建，空集可用公共请求状态。纯本机不含客户端 TLS、WebSocket 依赖，纯远程可注入签名且无本机附着和宿主布局。反例因目标接口不可用失败。默认和组合可用两种传输，native 迁移样例可用原生工具，合并特性不掩盖缺失依赖。
+
+### DCN-003 桌面与 CLI 跨进程争锁和重附着
+
+- 用例级别：L6
+- 操作步骤：分别在隔离默认根和显式根启动 Node，桌面与同包 auri 查询状态，比对节点身份。关闭桌面再附着，尝试启动第二宿主。另测冷启动、外部进程持有 host.lock 且无可达端点、等待期间释放锁、持续持锁至超时和根 B 并发启动。记录试锁、起进程及首帧顺序。
+- 预期结果：同根同节点，异根隔离。CLI 经 LocalAdminCli 首帧 Hello，桌面经 LocalOwner。已连通不拉起，冷启动试锁成功先释放再拉起，持锁时仅退避，超时保留锁并报错。仅 Node 长持锁、准备数据库和附件布局、清理宿主资源，重复宿主被拒，关窗不关宿主。
+
+### DCN-004 路径、密钥与日志兼容
+
+- 用例级别：L5
+- 操作步骤：用迁移前固定向量比对两入口指纹分组、keyvault 导出调用、保护等级和密钥服务不可用结果。交叉设置 Linux 命令行、环境、配置及缺省值。测空路径、特权检查和 macOS 备份排除。独立子进程分别启动两入口及已有订阅器的嵌入库，触发日志轮转并写入合成敏感标记。
+- 预期结果：API 调用与展示兼容，显式降级按命令行、环境、配置取值，缺省拒绝。非法根或权限被拒，备份排除保持。入口按各自配置初始化和轮转，嵌入库不接管全局日志，日志及错误无敏感标记。平台未新增展示、日志配置或策略解析职责。
+
+### IMB-002 构建与生产闭包
+
+- 用例级别：L6
+- 操作步骤：运行 node testing/ci/client-consumers.mjs、npm run check 和 npm run build:rust，单构建 Node、auri、默认及进程内 Desktop，比较 cargo tree -e normal 与全特性测试图。核对三平台工作流、重型任务触发条件和 Chromium、WebKit 下 SolidJS 连接及断线恢复。
+- 预期结果：外部纯本机无客户端 TLS 和 WebSocket，纯远程无本机附着，组合可用。Client 与 Node 生产互不可达，默认壳无 Node，CLI 仍与 Node 同包。Client 无双库与宿主路径策略，Node 无直接 SQLite，控制库只依赖工作区 protocol，两库互不依赖。分层及 Harness 门禁保留，任务并行无漏跑，两个内核与原生壳分别有证据。
+
+### IMB-004 创建池饱和与唤醒
+
+- 用例级别：L5
+- 操作步骤：注入第三线程失败、单线程阻塞和投递异常。用屏障占满四个创建和六十排队，取消排队项和首位等待者，在检查与订阅之间释放许可，再接管超过 64 个轻量实例。
+- 预期结果：初始化失败等待已建线程退出，无半开放服务。四条常驻线程不因回调或投递异常损失，阻塞时其他线程推进。第 65 个在途请求立即退还，只有未接收且有效者重投。取消项出队前占位且不启动，许可只还一次，无丢唤醒或已接管数量限制。
+
+### IMB-005 交接和整组回收
+
+- 用例级别：L5
+- 操作步骤：逐阶段取消、丢投递结果、退出运行时及令接管与取消竞争，耗尽独立交接额度。让组长先退、握手失败、终止失败、身份丢失，比较等待、关闭及析构。Linux 另让调用线程先退。
+- 预期结果：分阶段计数守恒，仅取得管道及组者接管，握手失败只影响该连接。独立有界回收不等启动许可，只有未产资源、接管或整组确认才还额度，故障和恢复均唤醒。保留失败责任与句柄，身份不明停止重试且拒绝 Owner 连接。线程退出不误杀。
+
+### IMB-007 独占创建与权限
+
+- 用例级别：L5
+- 操作步骤：在临时根测试绝对、越界、链接、重解析、设备、管道、硬链接、同名、规范化失败和随机失败。交换父目录，污染或禁止枚举探针中立目录。在写入刷新及交付前检查身份和权限，模拟权限回滚失败。
+- 预期结果：不覆盖旧件，允许复用须重验。临时根校验属主和粘滞位，随机独占且碰撞有界。污染与枚举失败分报，不清空或回退。驱动隔离、会话独占，交付前关闭写柄。Unix 目录 0700、文件 0600，Windows 仅启动普通用户有效读写、无多余继承及只读属性，远程不换身份。权限不足、查询失败、不支持及回滚结果分报，仅回收确认新件。
+
+### IMB-008 清理授权与迟到结果
+
+- 用例级别：L5
+- 操作步骤：在夹具内请求清理空目标、根别名、非空目录、未知项、替换项和链接，注入占用、遍历失败、深宽超限和创建、写、改权、删除超时后成功。
+- 预期结果：文件与空目录授权不升级，递归须有独占或历史身份依据，逐项复核，不跟随链接。共享截止、句柄、内存、工作量与样本上限，只重试身份未变的瞬态错误，失败恢复权限。删除、确认缺失、跳过、失败、未完成、截断和总量未知分别报告。超时停止调度，原执行者跟踪交付或回收，无重复操作。
+
+### IMB-009 结构化错误和脱敏
+
+- 用例级别：L5
+- 操作步骤：依次触发范围关闭、取消、容量暂忙与持续耗尽、路径、权限、清理和未知副作用错误。用标记串检查普通及美化 Debug、Display、错误链、嵌套快照，编译负例访问敏感包装并检查桌面配对与轮询。
+- 预期结果：无需解析文案可判阶段、类别、系统码、责任、完成与重试依据。容量不足不重启驱动。无命令、路径、凭据、环境或正文泄露，包装即使内部不可格式化也显示 [REDACTED]，禁止字段直取、自动解引用、隐式转换与明文序列化，仅必要传参处显式读取。
+
+### ELP-001 独立消费者与生产依赖
+
+- 用例级别：L3
+- 操作步骤：运行 `node testing/ci/client-consumers.mjs`，分别构建无特性、local、remote、local+remote、native 和默认消费者。每组单独尝试导入 Client 的 logging、keyvault。运行 `cargo test -p auriga-node --test workspace_dependency_rules`，核对生产依赖树及订阅器、配置读取调用点。
+- 预期结果：六组正例均成功，传输和纯远程签名入口可用。每个负例因指定模块不可导入失败。Client 不引入 tracing-subscriber、Node、Desktop 或双库，native 仍启用两种传输。Client 和平台均不安装全局订阅器、不解析应用日志和降级配置，不跨包包含应用源码。
+
+### ELP-002 两端日志生命周期
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-node -p auriga-desktop -p auriga-platform logging`。隔离进程分别初始化两端日志，检查默认参数、合法分目标 RUST_LOG 和非法值。用小轮转阈值、过期归档和超过十次轮转写入可见事件及合成令牌、OAuth 查询串。关闭后删除活动文件，再通过旧句柄写入。
+- 预期结果：默认 info、10 MiB、7 天，合法过滤生效，非法值回退 info。Node 诊断保留生效级别和调高标志，不含原始过滤串。两端各写原定文件，过期归档清除且最多保留十份，普通事件可查，活动文件、归档和启用的标准错误镜像均无敏感标记。关闭释放句柄，迟到写入不重建文件。
+
+### ELP-003 两个应用使用同一组降级策略输入
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-node -p auriga-desktop keyvault`。两端分别组合显式开启参数、AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK 和临时 auriga.toml 的 [security] allow_linux_keyfile_fallback。测试参数开启且其他来源拒绝、环境与配置相反、空白或无效环境、带注释的布尔配置、错误分区、带引号字符串和文件缺失。检查传入平台的策略及三种保护等级映射。
+- 预期结果：显式开启必允许。未开启时环境 1 或 true 允许，0 或 false 拒绝，忽略首尾空白与大小写。环境缺失、空白或无效才回退配置，仅正确分区的有效布尔真值允许。保护等级逐项保持，只有 DegradedKeyFile 表示密钥环不可用。
+
+### ELP-004 平台执行显式策略并隔离身份
+
+- 用例级别：L5
+- 操作步骤：三平台运行 `cargo test -p auriga-platform plat_017`，在两个临时目录分别生成、重载节点与桌面设备身份并验签。Linux 另运行 `cargo test -p auriga-platform plat_018`，在密钥环不可用时分别传入拒绝与允许策略，复核宽权限文件和符号链接。
+- 预期结果：四个槽位指纹互异，各自重载稳定且验签成功。Windows 使用 DPAPI，macOS 隔离测试不代签真实硬件。Linux 默认拒绝，显式允许时仅接受安全的 0600 普通文件并报告降级，错误和调试输出无私钥。
+
+### ELP-005 双端附件契约
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-desktop local_and_remote_reads_agree_on_ranges_and_active_content`，对两端使用相同合法标识及非法路径、空文件、8 字节和超过 2 MiB 的文件。比较后缀、开放区间、超长、反向、多段及越界 Range，检查 PNG、HTML、SVG 与非文本样本。
+- 预期结果：标识判定一致，非法路径不打开。8 字节的 bytes=-3 对应 5–7，bytes=7- 对应 7–7。大文件从零起超长区间截到 2097151，空文件无有效区间，反向、多段及起点越界均拒绝。PNG 识别为 image/png，纯文本 HTML 和 SVG 降为 text/plain，非文本为 application/octet-stream。
+
+### ELP-006 桌面只读和共享删除
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-desktop desk_005`、`cargo test -p auriga-desktop desk_012` 与 `cargo test -p auriga-platform open_readonly_share_delete`。对照主窗口和非主窗口、非法方法、无区间超限与合法分段，检查响应头、正文和宿主侧写入路径。持有只读句柄时删除测试文件并重读。
+- 预期结果：非主窗口 403、非法方法 405、无区间超限 413，合法分段 206 且 Content-Range 与正文一致，保留 nosniff。桌面读取不修改文件，写入和授权由宿主执行，远程请求按节点隔离。删除成功，旧句柄仍可读，新打开报告不存在。

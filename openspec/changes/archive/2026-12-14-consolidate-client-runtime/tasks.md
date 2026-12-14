@@ -8,7 +8,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP3 独立 tester 和 reviewer 完成同一干净提交的全部必需用例与问题闭环后更新摘要。
+- [x] 2.1 WP3 独立 tester 和 reviewer 完成同一干净提交的全部必需用例与问题闭环后更新摘要。
 
 ## Workflow follow-up
 

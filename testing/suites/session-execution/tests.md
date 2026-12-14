@@ -1,8 +1,8 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071, WGIT-007, WGIT-008, WGIT-009, IMB-010, IMB-011, IMB-016, IMB-027, CPN-001, CPN-002, CPN-003, CPN-004, CPN-005, CPN-006, CPN-007
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md, openspec/changes/archive/2026-12-14-merge-control-plane-into-node/tests.md
 
 ## 需求关联
 
@@ -29,14 +29,14 @@
 | openspec/specs/session-execution/spec.md | 外部原生会话零副作用浏览与发消息自动登记恢复 | 外部原生会话只读浏览零落库、发消息自动登记恢复与不支持能力报错 | SESS-016、SESS-017 |
 | openspec/specs/session-execution/spec.md | 外部原生会话零副作用浏览与发消息自动登记恢复 | 外部原生会话只读连接池复用、跨会话预览隔离、写接管驱逐与五步停机归零 | SESS-016 |
 | openspec/specs/session-execution/spec.md | 会话列表、归档控制与级联硬删除闭环 | 会话归档筛选与彻底硬删除在线订阅通知及全链路清理 | SESS-018 |
-| openspec/specs/session-execution/spec.md | 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离 | 活跃 `steer`、空闲 `fork`/`review` 串行定序及越权/状态校验拒绝 | SESS-022 |
+| openspec/specs/session-execution/spec.md | 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离 | 活跃 `steer`、空闲 `fork`/`review` 串行定序及越权/状态校验拒绝 | SESS-022、CPN-001、CPN-002、CPN-003、CPN-004、CPN-005、CPN-006、CPN-007 |
 | openspec/specs/session-execution/spec.md | `SessionRevert` 原生锚点映射、换代历史裁剪与在线订阅同步 | `SessionRevert` 跨轮次精确回退、在线订阅重同步与工作区磁盘零改写 | SESS-023 |
 | openspec/specs/session-execution/spec.md | 控制面结构化 Diff 阈值裁剪与受管只读 Blob 旁路外置 | 超限 Diff 旁路写入只读 `df-` Blob、控制流裁剪与鉴权读取 | SESS-024 |
-| openspec/specs/session-execution/spec.md | 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播 | `session_rename` 权限隔离、标题归一化脱敏、状态校验与零进程执行 | SESS-025 |
-| openspec/specs/session-execution/spec.md | 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播 | `session_rename` 跨连接 `SessionsSummary` 实时广播与持久幂等跨重启重放 | SESS-026 |
-| openspec/specs/session-execution/spec.md | Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收 | 并发双 Worktree 隔离创建、原生 Fork 挂载、冲突报错与失败补偿回滚 | SESS-027、SESS-035 |
-| openspec/specs/session-execution/spec.md | Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收 | `cleanupWorktree: false` 防误删保护与 `cleanupWorktree: true` 句柄先排空清理 | SESS-028、SESS-035 |
-| openspec/specs/session-execution/spec.md | 会话运行配置动态切换串行校验、权限拦截与摘要广播 | `session_config_update` 权限矩阵、能力与枚举校验、幂等重放及 `SessionsSummary` 实时广播 | SESS-029、SESS-030 |
+| openspec/specs/session-execution/spec.md | 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播 | `session_rename` 权限隔离、标题归一化脱敏、状态校验与零进程执行 | SESS-025、IMB-016 |
+| openspec/specs/session-execution/spec.md | 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播 | `session_rename` 跨连接 `SessionsSummary` 实时广播与持久幂等跨重启重放 | SESS-026、IMB-016 |
+| openspec/specs/session-execution/spec.md | Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收 | 并发双 Worktree 隔离创建、原生 Fork 挂载、冲突报错与失败补偿回滚 | SESS-027、SESS-035、WGIT-009 |
+| openspec/specs/session-execution/spec.md | Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收 | `cleanupWorktree: false` 防误删保护与 `cleanupWorktree: true` 句柄先排空清理 | SESS-028、SESS-035、WGIT-007、WGIT-008、WGIT-009 |
+| openspec/specs/session-execution/spec.md | 会话运行配置动态切换串行校验、权限拦截与摘要广播 | `session_config_update` 权限矩阵、能力与枚举校验、幂等重放及 `SessionsSummary` 实时广播 | SESS-029、SESS-030、IMB-010、IMB-011、IMB-016 |
 | openspec/specs/session-execution/spec.md | 控制面结构化提问单次裁决屏障、状态持久化与隐私脱敏 | 权鉴校验、答案合法性约束、并发抢答互斥、持久幂等与历史还原 | SESS-031 |
 | openspec/specs/session-execution/spec.md | 控制面结构化提问单次裁决屏障、状态持久化与隐私脱敏 | 全生命周期自动 `Cancelled` 失败关闭、`AttentionTracker` 联动与零文本泄漏 | SESS-032 |
 | openspec/specs/session-execution/spec.md | 会话创建期初始模型与权限模式零进程校验、冷态回显及首轮唤醒同步 | 创建期权限矩阵、零子进程能力与枚举校验、冷态即时回显及持久幂等 | SESS-033 |
@@ -55,6 +55,9 @@
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 仅握手允许先登记合法请求 | SESS-057、SESS-058、SESS-062 |
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 首次建连复核并原子应用 | SESS-058、SESS-059、SESS-060、SESS-062 |
 | openspec/specs/session-execution/spec.md | 权限模式按发现阶段与创建范围校验 | 按工作区和配置世代隔离确认结果 | SESS-059、SESS-060、SESS-061 |
+| openspec/specs/session-execution/spec.md | 受管工作树清理须具备可复核的归属证据 | 首次清理归属不足 | PLAT-023、WGIT-007、WGIT-009、IMB-027 |
+| openspec/specs/session-execution/spec.md | 受管工作树清理须具备可复核的归属证据 | 已验证移除途中发生解绑或路径替换 | WGIT-008、WGIT-009 |
+| openspec/specs/session-execution/spec.md | 持久和瞬态命令共享请求键 | 跨窗口同键异参 | IMB-015 |
 
 ## Cases
 
@@ -483,3 +486,87 @@
 - 用例级别：L5/L6
 - 操作步骤：在候选打开和安装间触发受管取消或停机，交错旧绑定退出与同根重连。另组让对端收到输入后断流，保留排队输入，核对终态与兄弟路由。用脏水位重启并以旧游标重订，随后主动输入。
 - 预期结果：未安装候选关闭，失败不挤占名额，旧清理只释放自身，新连接只占一位。关闭、硬删除及停机不遗留相关任务。已发回合报告中断，结果未知时不声称未发送，不自动重发，待排空输入按既有失败规则逐条终结。健康兄弟可继续使用。需换代时收到 StreamReset，无历史注入或重复派发。
+
+### WGIT-007 首次归属证据与重启残留
+
+- 用例级别：L5
+- 操作步骤：在 workspace 测试中先确认派生目标不存在，在 worktree add 替身启动后用屏障让另一进程抢建同名无 .git 目录并写入哨兵，再让 add 非零退出。另用两个真实仓库及多个工作树逐项破坏目标 .git、管理目录回指、公共目录、仓库哈希布局或登记路径，交叉伪造指向另一仓库。令 list 失败、超限或给出不完整记录，模拟权限与 I/O 错误。重启后对同名残留重试，另在未完成绑定下移除夹具目标目录但保留 Git 登记，分别让登记可见或查询失败。
+- 预期结果：add 返回结构化失败且抢建目录与哨兵原样保留，不得按创建前路径判断归属。仅控制面已标记清理完成可幂等。未完成绑定即使目录消失也不能在登记残存或无法查询时报告成功。其余缺证时均脱敏失败，无 remove、递归删除或 prune，无清理完成标记，哨兵和旁树登记不变。旧进程的证明不能跨次使用。
+
+### WGIT-008 同次解绑与对象替换
+
+- 用例级别：L5
+- 操作步骤：在 workspace 测试用屏障停于首次完整验证后、重试间隙及残留删除前。分别模拟 Git 成功留残、占用导致部分解绑、只失指针、只失登记、复查失败、持续占用和非瞬时错误。用真实重命名替换目标或祖先为同名新目录、符号链接或 Windows 目录连接，另保留原对象作对照。按 PLAT-023 设置同仓已移走且未锁的失联旁树，保留真实 Git 目标 remove 成功对照，记录物理身份、重试时钟、删除与复查次序。解绑后调换父目录、目标或名称，尝试复用单次授权。在多个子项连续注入占用，并在删除返回后重建同名目标。
+- 预期结果：仅同次原对象、祖先未变、指针确实消失且完整列举证实解绑才清残留，不跟随链接。同次授权只绑定原父目录、目标身份及名称，不能复用或清扫历史残留。平台只对身份复核通过的文件系统占用重试，跨子项与重试共享遍历和等待预算。workspace 复核 Git 证据，仅仍完整登记且瞬时占用才重试 Git，累计睡眠不超过 4 秒。部分完成或最终复核未证实目标缺失均不得报成功。非瞬时错误立即终止，耗尽、替换或无法证明均失败且不删替代对象、不 prune。成功后只非递归移除空父目录，真实 remove 后仅以 `prune --dry-run` 和完整列举复查。全程不得执行破坏性 prune，旁树登记与原内容摘要不变。
+
+### WGIT-009 控制面绑定、排空和补偿
+
+- 用例级别：L6
+- 操作步骤：运行 `cargo test -p auriga-node --test git_worktree_isolation --locked` 和 `cargo test -p auriga-control-plane --locked worktree`。经真实节点与控制面同仓并发新建两个工作树会话并原生派生第三棵，分别写入哨兵，重启核对摘要。试空分支、冲突分支及无权操作。另在建树后令替身驱动 `fork_thread` 失败，分三组保留完整证明并允许真实 Git 移除、先移除指针、保留完整证明但让 Git 替身仅在 worktree remove 时持续受阻至预算耗尽或非零退出且不改磁盘。记录补偿调用、实际目标、返回给调用者的错误、登记及哨兵摘要。Red Check 将回收失败退化为仅返回原派生错误，确认补偿未完成断言失败，恢复后重测。归档和硬删分别组合非受管、cleanupWorktree 关闭、共享兄弟、在途卸载及并发接管。再对两个未清理绑定各删除夹具目录并保留真实 Git 登记，分别请求清理归档与清理硬删，重启后原样重试，覆盖无法查登记。对照控制面已确认清理成功的归档重试。
+- 预期结果：三树独立，主仓干净，SessionSummary 的 gitBranch、isWorktree、worktreePath、worktreeCleaned 跨重启准确，Debug 路径脱敏。空名与冲突返回 InvalidRequest。fork_thread 失败后三组均自动发起仅针对本次新建树的补偿。仅证明充分且可移除的对照要求目录与登记零残留。缺证不执行移除，完整证明下受阻或非零失败必须观察到 remove 调用且有界结束。两类失败均保留目标与旁树内容及登记，调用者能区分补偿未完成与单纯派生失败，错误与日志不含路径、正文或 Git 诊断哨兵。无权拒绝，关闭清理或非受管保留，共享清理返回 InvalidRequest。互斥期间不能重建接管，绑定进程和卸载排空后才清理，归档成功才置 worktreeCleaned，硬删除按原合同完成。清理失败及跨重启缺目录但登记残存或不可查均报错，不标完成、不删除绑定或推进硬删，不自动重放不确定写入。仅已确认完成者幂等且不再发起删除。
+
+### IMB-010 探测与真实管道断言
+
+- 用例级别：L5
+- 操作步骤：经生产启动器连接记录实际 argv、环境差异和 stdio 帧的受控子进程，并发探测、显式改单维、常规建会话、两轮、恢复和取消。让返回的观测配置与默认值不同，断言实际发出的 JSON。
+- 预期结果：Codex 仅 app-server --stdio，initialize 后 initialized，按需 model/list。ACP 仅声明入口与显式 customArgs，探针只 initialize。无额外调优或暗改环境，剥离本机线索。冷启动无风暴，同键单飞缓存，跨节点隔离。thread/start、session/new 仅必需 cwd 与显式项，turn/start 和 session/prompt 未改 model、effort、cwd、sandboxPolicy、approvalPolicy 均省略或 null。thread/resume 用 threadId，session/resume 或仅不支持时 session/load 用 sessionId、绑定 cwd 与必需字段，恢复及下一轮无观测值回传或隐式 set_model、set_mode。
+
+### IMB-011 真机协议与缓存隔离
+
+- 用例级别：L6
+- 操作步骤：按 testing/guides/harness-verification.md 分轨用已授权真实 Codex 和标准 ACP，经 Client、Node、驱动至原生 CLI 执行 IMB-010 同组线缆断言。对两个会话并发发起回合，取消其一，恢复另一个后继续输入。
+- 预期结果：在实际进程参数和出站帧上逐项满足 IMB-010，默认和恢复后均零覆写，模型列表命中缓存不重复探测，原生上下文延续，无历史回灌、额外提示前缀、切轨或共享守护误杀。分列 resume 和 load 实测，无法观察的线路及展示历史专项实机仍独立记录。
+
+### IMB-016 改名与配置串行执行
+
+- 用例级别：L6
+- 操作步骤：经双连接订阅 SessionsSummary，分别以 LocalOwner、授权 RemoteClient、LocalAdmin、RemoteNotifier 操作。试空白或不存在及删除中 ID、空白及缺省标题、控制字符、200 字符及超限、归档改名、空配置、归档配置、未知模型、能力缺失和越界模式。静默期并发同键改名，允许状态更新配置，模拟切换失败、重启重放。
+- 预期结果：后两身份 Unauthorized，非法输入 InvalidRequest，不支持维度 CapabilityUnsupported。标题去首尾空白，空值清除，归档不变，改名不启动或恢复驱动。自定义合法模型可用，串行仅发显式维度，失败不脏写。每键写入或切换一次，重放只返 sessionId，订阅修订递增。提醒仅由实时事件清除，回执无摘要、提醒及载荷，错误、日志与 Debug 无标题路径。
+
+### IMB-027 工作树归属及补偿
+
+- 用例级别：L6
+- 操作步骤：按 11e02c3b 的 harden-workspace-git 中 host-platform 与 session-execution 增量，在临时真实仓库和非仓库并发建两树、原生分叉、重启。测非法或冲突分支、失败补偿、共享绑定、仅布局、主仓、失联登记、未解绑消失、同次解绑残留、替换及预算耗尽，分别关闭和开启 cleanupWorktree。
+- 预期结果：非法分支零进程，冲突明确，归属字段重启保留且脱敏。独立写入不污染主仓。关闭清理保留目录，共享拒绝。只有互斥下排空 Actor 和在途卸载、确认归属后才从主仓移除并核实解绑，完成标记幂等。补偿和残留仅处理同次可证明对象，缺证或失败脱敏报告，保留其他登记。
+
+### CPN-001 节点两入口同源与生产依赖隔离
+
+- 用例级别：L1/L3
+- 操作步骤：运行 `cargo build --locked -p auriga-node --lib --bin auri`、`cargo test --locked -p auriga-node --test workspace_dependency_rules --test node_layer_rules`。对照 Cargo 元数据、锁文件、两入口实际装入的模块路径和 `cargo tree --locked -p auriga-node -e normal,features`。检查现行架构、长期套件和 CI 中的执行命令，运行 `npm run check:spec`。
+- 预期结果：库与 CLI 编译同一份四层源码，旧控制面成员及依赖消失，现行命令能命中迁移后的测试。网关的生产工作区依赖闭包仅含协议，双库互不依赖且均不依赖 Node，Node 无直接生产 rusqlite 依赖，与 Client 在生产图互不可达。生产构建未启用测试导出。
+
+### CPN-002 四层方向、端口与信任签发编译边界
+
+- 用例级别：L1/L3
+- 操作步骤：运行 CPN-001 的分层门禁和 `cargo test --locked -p auriga-node --doc`，核对真实两入口及违规样例。用合法 SDK 消费者和信任模块内部签发作正向对照，再编译模块外构造授权与令牌、复制令牌、普通消费者访问四层以及启用 `test-support` 后调用签发函数的反例，核查失败位置。
+- 预期结果：合法路径通过。逆向导入、经别名或重导出绕过端口直达数据库或下行实现均触发门禁。仅 `domain::trust` 可签发 `ConnectionGrant` 与能力令牌，可见性不宽于 `pub(in crate::domain::trust)`。令牌不可 Clone 或 Copy。反例因目标权限或类型约束失败，旧包名无法解析不算有效反例。
+
+### CPN-003 HPKE 摘要加密与测试解密隔离
+
+- 用例级别：L1/L5
+- 操作步骤：核对生产依赖和模块扫描结果，运行 `control_layers_enforce_direction_and_crypto_scope`、`trst_008` 及 `cargo test --locked -p auriga-node --test m5_remote_notifier_and_hpke`。对照其他层引用、生产解密与合法加密样例，用测试接收端解密委托设备的通知。
+- 预期结果：Node 生产代码仅在 `domain::trust` 校验公钥、`domain::hpke_digest` 加密，违规样例被拒。解密辅助仅由测试编译。受托方收到可验证密文，外层无敏感正文，未受托方不收该摘要，通知角色无会话写权。
+
+### CPN-004 三种控制通道均拒绝跳过首帧握手
+
+- 用例级别：L5/L6
+- 操作步骤：执行 `sess_003` 及 Node 通道集成测试。分别打开进程内、Owner IPC、WSS 原始控制连接，在自动握手之前直接发送合法格式的业务命令。每个通道另建新连接，发送合法 Hello 并读 Welcome 后再发权限内请求。以受控时钟验证 5 秒握手超时和主版本不兼容，核对远程声明与账本角色不符的拒绝路径。
+- 预期结果：三种通道各自关闭非 Hello 连接，无 Welcome、业务执行或订阅注册。超时、版本不兼容与角色冒用均拒绝。合法连接各完成一次统一握手并可使用授权内能力，远程权限来自账本。
+
+### CPN-005 撤权主动断连与失效授权复核
+
+- 用例级别：L5/L6
+- 操作步骤：运行 `m4_remote_gateway_and_tls` 中的 Owner IPC 与 WSS 联合订阅测试及信任回归。保持本机与已配对远程订阅在线，从本机撤销远程设备，不发送新远程请求即等待断连。通过本机再次修改订阅对象，尝试用已撤销设备重新握手。另在受控入口保留旧授权，推进认证代际后发起请求。
+- 预期结果：撤权触发 Goodbye 并断开目标长订阅，无撤权后的新内容送达。旧授权复核失败且不触发下行业务，已撤销设备无法重连。本机仍收到更新。
+
+### CPN-006 主子树审批竞争、取消与审计
+
+- 用例级别：L5
+- 操作步骤：运行迁移后的 `appr_001`、`appr_002`、`appr_004` 及补充竞争用例。在同一根会话下分别触发主会话和带子会话标识的审批，对每张卡让本机与远程客户端用不同请求 ID 并发提交有效裁决。核对驱动确认、卡片终态与审计。另起待批，在取消、驱动断开及宿主停机后检查迟到裁决。
+- 预期结果：每个审批 ID 仅一次应用、一次驱动答复，审计终态与获胜决定一致，主子归属正确且事件由同一根顺序发布。其他请求不能再次生效。未决审批随取消或故障安全关闭，无迟到放行。
+
+### CPN-007 根会话写权限、冷态能力与活跃回合定序
+
+- 用例级别：L5/L6
+- 操作步骤：按 SESS-022 执行迁入 Node 的入口及会话测试和 `cargo test --locked -p auriga-node --test codex_app_server_interop`。用 LocalOwner、RemoteClient、LocalAdmin、RemoteNotifier 分别调用带 effort 的 SessionPrompt 与 ExternalSessionPrompt、SessionSteer、SessionFork、SessionReview。冷态切换驱动握手能力后重试 effort、fork、review。无回合和活跃时分别插话，模拟服务先接收再返回 activeTurnNotSteerable 并继续原流。忙碌、有排队输入及空闲时分别派生和审查，核对源与派生快照，分别等待审查完成和在途取消。
+- 预期结果：后两角色均获 Unauthorized，下行调用为零。前两角色按握手刷新后的能力裁决。无回合插话被拒，活跃插话直发且 expectedTurnId 等于权威原生回合 ID，拒收仅使该请求返回 InvalidRequest，原流持续至完成。忙碌或排队时不可派生或审查。空闲派生获得独立逻辑与原生会话、独立代际，源时间线与快照不变。审查进入常规回合与看门狗监管，完成和取消均回到空闲。

@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 编号及失败语义 [Lens-Security] 撤权 [Lens-Governance] 验收覆盖 | PV1 通过，重大问题按两步规则闭环 | passed | 3b3f1af8 加六份产物，PV1 通过，独立 reviewer R1 0 findings |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | pending | ef72f0b1 R1 两项经原审查者关闭，R2 通过。Windows 独立复测通过，Linux、macOS 待验 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | passed | ef72f0b1 R1 两项经原审查者关闭，R2 通过。Windows 独立复测通过，Linux、macOS 待验；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

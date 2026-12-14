@@ -1,8 +1,8 @@
 # client-protocol 长期验收套件
 
 - 对应长期规格：openspec/specs/client-protocol/spec.md
-- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018, PROT-020, PROT-021, PROT-022, PROT-023, PROT-024, PROT-025, PROT-026, PROT-027, PROT-028, PROT-029, PROT-030, PROT-032, PROT-033, PROT-034, PROT-035, PROT-036, PROT-037, PROT-038, PROT-039, PROT-040, PROT-041, PROT-042, PROT-043, PROT-044, PROT-045, PROT-046, PROT-047, PROT-048, PROT-049, PROT-050, PROT-051, PROT-052, PROT-053, PROT-054, PROT-055, PROT-056, PROT-057, PROT-058, PROT-059, PROT-060
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c01/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c02/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-pairing-role-downgrade-b08/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-09-contract-p3-c1-421/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-13-harden-protocol-boundaries/tests.md, openspec/changes/archive/2026-12-13-normalize-extension-wire-values/tests.md, openspec/changes/archive/2026-12-13-rename-contract-to-protocol/tests.md
+- Stable IDs: PROT-001, PROT-002, PROT-003, PROT-004, PROT-005, PROT-006, PROT-007, PROT-008, PROT-009, PROT-010, PROT-011, PROT-012, PROT-013, PROT-014, PROT-015, PROT-016, PROT-017, PROT-018, PROT-020, PROT-021, PROT-022, PROT-023, PROT-024, PROT-025, PROT-026, PROT-027, PROT-028, PROT-029, PROT-030, PROT-032, PROT-033, PROT-034, PROT-035, PROT-036, PROT-037, PROT-038, PROT-039, PROT-040, PROT-041, PROT-042, PROT-043, PROT-044, PROT-045, PROT-046, PROT-047, PROT-048, PROT-049, PROT-050, PROT-051, PROT-052, PROT-053, PROT-054, PROT-055, PROT-056, PROT-057, PROT-058, PROT-059, PROT-060, CRT-001, CRT-002, CRT-003, CRT-004, CRT-005, CRT-006, CRT-007, CNO-001, CNO-002, CNO-003, CNO-004, CNO-005, CNO-006, WGIT-005, WGIT-006, IMB-013, IMB-014, IMB-018, IMB-019, IMB-020
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-02-m1-platform-and-contract/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c01/tests.md, openspec/changes/archive/2026-12-06-contract-workbench-c02/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-pairing-role-downgrade-b08/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-09-contract-p3-c1-421/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-13-harden-protocol-boundaries/tests.md, openspec/changes/archive/2026-12-13-normalize-extension-wire-values/tests.md, openspec/changes/archive/2026-12-13-rename-contract-to-protocol/tests.md, openspec/changes/archive/2026-12-14-consolidate-client-runtime/tests.md, openspec/changes/archive/2026-12-14-extract-client-node-access/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md
 
 ## 需求关联
 
@@ -30,10 +30,10 @@
 | openspec/specs/client-protocol/spec.md | 推送目标自助绑定强类型指令与定长 HPKE 摘要明文契约 | TypeScript 契约零漂移与新增推送指令双向类型推导 | PROT-023 |
 | openspec/specs/client-protocol/spec.md | 公开协议版本化 JSON Schema 单一真源导出与防漂移门禁 | 公开协议 JSON Schema 导出逐字一致、样本兼容校验及生产零新依赖 | PROT-024、PROT-048、PROT-049、PROT-050、PROT-052 |
 | openspec/specs/client-protocol/spec.md | 协议加法演进与安全枚举失败关闭兜底 | 排队取消用户提示状态枚举前向兼容、省略兼容及跨端契约同步 | PROT-025 |
-| openspec/specs/client-protocol/spec.md | `HarnessCapabilities` 能力协商契约与运行视图扩展 | 能力清单向后兼容往返与旧版样本解码 | PROT-026、PROT-030 |
+| openspec/specs/client-protocol/spec.md | `HarnessCapabilities` 能力协商契约与运行视图扩展 | 能力清单向后兼容往返与旧版样本解码 | PROT-026、PROT-030、IMB-013 |
 | openspec/specs/client-protocol/spec.md | 会话超集控制指令与原生反馈响应契约 | 超集指令、审查目标与省略新字段旧样本编解码 | PROT-027 |
 | openspec/specs/client-protocol/spec.md | 结构化文件 Diff（Blob 旁路引用）与 Token 缓存遥测时间线契约 | Diff 与 Token 遥测往返、旧版样本兼容及 TypeScript 契约零漂移 | PROT-028、PROT-029、PROT-049、PROT-051 |
-| openspec/specs/client-protocol/spec.md | 会话重命名与运行配置动态切换强类型指令契约 | `session_rename` 与 `session_config_update` 往返序列化、脱敏调试与控制面占位鉴权 | PROT-030、SESS-025、PROT-036、PROT-037 |
+| openspec/specs/client-protocol/spec.md | 会话重命名与运行配置动态切换强类型指令契约 | `session_rename` 与 `session_config_update` 往返序列化、脱敏调试与控制面占位鉴权 | PROT-030、SESS-025、PROT-036、PROT-037、IMB-013、IMB-016 |
 | openspec/specs/client-protocol/spec.md | Git Worktree 隔离生命周期字段与 2A 配对最小权限降级契约 | Worktree 与 `grantedRole` 向后兼容、失败关闭及跨端 TS/Schema 零漂移 | PROT-032 |
 | openspec/specs/client-protocol/spec.md | 单向只读任务规划清单时间线契约 | `PlanChecklist` 编解码、旧版省略兼容、脱敏 `Debug` 与流合并透传 | PROT-033 |
 | openspec/specs/client-protocol/spec.md | 多子题结构化提问卡与单次裁决强类型指令契约 | `ElicitationCard` 与 `elicitation_respond` 往返编解码、闭合裁决失败关闭、脱敏与控制面占位鉴权 | PROT-034 |
@@ -50,6 +50,17 @@
 | openspec/specs/client-protocol/spec.md | 配对与临时附件旁路兼容 | 轮询令牌仅通过线上响应交付 | PROT-053 |
 | openspec/specs/client-protocol/spec.md | 配对与临时附件旁路兼容 | 附件默认边界和有效期 | PROT-057 |
 | openspec/specs/client-protocol/spec.md | TypeScript 扩展状态的运行时兼容 | 客户端直接接收新版节点的扩展状态 | PROT-059、PROT-060 |
+| openspec/specs/client-protocol/spec.md | Rust 客户端远程控制通道与命令结果判定 | 远程写入受阻或协议错误 | CRT-001、CRT-002、CRT-003 |
+| openspec/specs/client-protocol/spec.md | Rust 客户端远程控制通道与命令结果判定 | 未确认命令与恢复 | CRT-003、CRT-004、CRT-005 |
+| openspec/specs/client-protocol/spec.md | Rust 客户端连接级历史编号预算 | 编号达到预算及换连接 | CRT-004、CRT-006、CRT-007 |
+| openspec/specs/client-protocol/spec.md | Rust 远程节点访问操作 | 配对及设备签名 | CNO-001、CNO-002、CNO-003、CNO-005 |
+| openspec/specs/client-protocol/spec.md | Rust 远程节点访问操作 | 远程附件及连接代际 | CNO-001、CNO-004、CNO-005、CNO-006 |
+| openspec/specs/client-protocol/spec.md | 文件列表区分变更不可用与成功空集 | 跨版本空列表与响应预算 | WGIT-005、WGIT-006、IMB-028 |
+| openspec/specs/client-protocol/spec.md | 持久命令的唯一精简回执 | 迟到的成功确认与结果不可用 | IMB-014 |
+| openspec/specs/client-protocol/spec.md | 桌面请求标识的生成与复用 | 重启后重复操作 | IMB-014 |
+| openspec/specs/client-protocol/spec.md | 一致轮内续读和授权详情 | 双方向分片与并发修改 | IMB-018 |
+| openspec/specs/client-protocol/spec.md | 一致轮内续读和授权详情 | 位置失效与详情限制 | IMB-019 |
+| openspec/specs/client-protocol/spec.md | 一致轮内续读和授权详情 | 下行增量超出整帧预算后的单订阅恢复 | IMB-020 |
 
 ## Cases
 
@@ -400,3 +411,123 @@
 - 用例级别：L5
 - 操作步骤：不设置 `AURIGA_UPDATE_TS_BINDINGS` 或 `AURIGA_UPDATE_JSON_SCHEMA`，使用独立空目标目录执行 `cargo test -p auriga-protocol --locked`，核对完整编译诊断、开放枚举导出测试、v1 样本及两项生成物比对。检查 ts-rs 特性和导出调用点，对照变更前版本逐字比较 contract.ts 与 auriga-protocol.v1.schema.json。检查未来扩展事件及操作的 Rust 解码和重新编码。
 - 预期结果：未知字符串仍解码为 Unknown 并编码为 unknown，已知事件不变。各开放枚举的 TypeScript 联合类型恰含一次对应线上兜底值，保留已知成员和声明文档，未内联缺失兜底的类型。两项生成物与基线逐字一致，样本校验通过。完整编译输出无 ts-rs 对 serde(other) 的解析警告，未启用 no-serde-warnings、全局压制或日志过滤。
+
+### CRT-001 独立消费者与连接封装
+
+- 用例级别：L2
+- 操作步骤：执行 `cargo fetch --locked`、`node testing/ci/client-consumers.mjs`，比对变更前后工作区成员。远程消费者用 Socket 别名和 RemoteConnection 检查 connect、into_parts、收发与 close，另尝试直接取裸流。
+- 预期结果：六种特性组合的正例通过，裸流访问编译失败。无新增工作区包，纯远程不带本机附着，纯本机不带客户端 TLS 或 WebSocket 栈。
+
+### CRT-002 两条远程路径共用握手、控制帧与上限
+
+- 用例级别：L6
+- 操作步骤：独立 SDK 和桌面连接泵分别经 Client 建连，记录 Hello，依次测试合法 Welcome、静默握手和不兼容版本。成功连接中交错 Ping、Pong 与正常回执，另按连接分别送入编码后恰为 262144 字节的合法帧、多一字节的帧和含测试标记的非法 JSON。
+- 预期结果：每连接仅一次 Hello，握手静默 5 秒超时，不兼容可从建连失败中辨认。接收时应答 Ping，控制帧不进入业务分发，桌面主动探活，SDK 空闲无后台探活。合法边界通过，超限和非法帧均归协议错误，错误不含正文。
+
+### CRT-003 写入阻塞、取消与连接释放
+
+- 用例级别：L5
+- 操作步骤：两条路径分别让对端读到部分命令后停读，确认写入挂起，分别推进时钟、主动取消、注入断开，再尝试发送。另测桌面探活剩余不足 5 秒、Ping 或 Pong 写阻塞、接收中取消与关闭受阻。
+- 预期结果：写入最迟在 5 秒或更早的桌面探活期限结束，关闭有界。取消读写、超时和半帧失败释放流，旧连接无法续用。写入中断的命令结果未知，不重发。
+
+### CRT-004 未发送、等待中断与取消隔离
+
+- 用例级别：L5
+- 操作步骤：提交未获授权和编码后超限的命令，检查对端帧数与用量。并发保留 A、B 两条请求，调用 cancel_wait 取消 A，再提交同号 A，依次送回旧 A、B 回执。另在完整写出后分别断流和发送非法帧。
+- 预期结果：本地拒绝明确未发送，不占编号额度、不写帧。取消只移除 A 的等待，不发服务端取消，同号被拒，迟到回执不影响 B。等待断线和协议错误可区分，均不推定命令执行结果。
+
+### CRT-005 仅恢复仍获授权的订阅
+
+- 用例级别：L5
+- 操作步骤：建立 Watch 和事件流，收到第 8 条但只确认应用至第 7 条。保留一条未确认命令后断开，分别重连原节点、权限缩减的原节点和其他节点，另测断开前收到撤权通知。检查新连接出站帧。
+- 预期结果：同节点只恢复获准订阅，Watch 取新快照，事件流按已应用的第 7 条游标续接。跨节点不恢复，撤权可辨认且清除恢复意图，所有分支均无命令重发。
+
+### CRT-006 两类编号分别判重、合并计量
+
+- 用例级别：L5
+- 操作步骤：分别设置零额度、仅条数受限、仅字节受限、两项均限及默认配置。以请求和订阅各使用一次“甲”达到 2 条、6 个 UTF-8 字节，再提交新编号和同类重复编号。满额时完成请求、退订，另测取消后复用，逐步核对用量和对端帧。
+- 预期结果：零额度拒绝新增，等于上限允许，任一超限在发送前拒绝，重复优先报重。拒绝不改变用量或在途操作，退订仍可发送，完成、取消、退订均不释放历史额度，同类编号不可复用。默认配置允许超过该示例额度。
+
+### CRT-007 换连接恢复前整批检查
+
+- 用例级别：L5
+- 操作步骤：旧连接完成一个请求并保留两条获准订阅。分别换用只容一条、字节少一、恰容两条及有剩余额度的新连接，记录恢复帧和用量。再令其中一条失去权限，以单条额度重连。
+- 预期结果：不足时报告超额且零条订阅发出。足额时仅按实际恢复的获准订阅重新记账，旧请求不占额度，在有余量的新连接可使用该请求编号。
+
+### CNO-001 工作区外调用
+
+- 用例级别：L5
+- 操作步骤：依次执行 `cargo fetch --locked` 和 `node testing/ci/client-consumers.mjs`。在仅 remote 的消费者中以调用方签名回调编译解析、提交、单次查询、断言、下载和暂存调用，检查普通依赖树。
+- 预期结果：六组构建及原负例均符合预期。纯远程闭包无平台包、Node、Desktop 或两存储包，无需本机密钥库。
+
+### CNO-002 地址与单次配对
+
+- 用例级别：L5
+- 操作步骤：解析合法配对码、损坏码和明文地址。分别用错误和正确公钥指纹连接，核对提交 202 与查询 200 pending 的请求次数、路径、设备公钥和令牌。再返回 401、404、畸形正文、超时，取消一次等待中的查询。
+- 预期结果：非法输入和指纹不符时无 HTTP 请求。每次成功调用只发一次，提交令牌和轮询令牌各限对应操作。保留失败状态，取消后无后台轮询或重试。预览、错误及调试输出不含令牌、完整配对码或对端敏感正文。
+
+### CNO-003 设备断言互操作
+
+- 用例级别：L5
+- 操作步骤：复跑 native 的 `device_assertion_preserves_wire_bytes_and_verifies`。纯 remote 下捕获回调签名输入，同秒重复生成 ws、blob 断言，解码并验签，再令回调失败。
+- 预期结果：既有编码向量通过。ES256 签名为 64 字节，设备、节点、指纹和作用域匹配，有效期 60 秒，每次标识不同。失败不生成断言，错误与调试输出隐藏签名和敏感输入。
+
+### CNO-004 附件请求与回执
+
+- 用例级别：L5
+- 操作步骤：核对下载 Range、206 响应头和正文，分别流式返回 2 MiB 及多一字节。暂存 16 MiB、超一字节和非法标识，核对 201 回执与畸形回执。两操作分别返回 401、403，检查调用次数。
+- 预期结果：区间和字节准确，下载超限中止，非法标识及超限上传在发包前拒绝。核对暂存标识、长度、到期时间与本地内容摘要，畸形回执无成功结果。授权拒绝可区分且无重发，错误不回显正文。
+
+### CNO-005 真实节点配对与附件往返
+
+- 用例级别：L6
+- 操作步骤：复跑 M4 中 desk_011、desk_012 及联合限额用例。用真实无头节点和桌面连接池走签发、预览、提交、待审、拒绝及另一次批准、WSS 握手和跨节点附件暂存与读取。另用可控响应验证轮询 401、404 和超限分块下载。
+- 预期结果：仅批准后保存节点，角色与宿主授权一致，失效轮询会话清除。指纹不符拒绝连接。附件按目标节点路由，无本机路径泄露，危险媒体类型或文件头不符时降级并保留安全头，超限返回 413。
+
+### CNO-006 迟到的附件响应与撤权
+
+- 用例级别：L5
+- 操作步骤：在 M4 可控回环服务中阻塞节点 A 的下载和暂存，断开并重新连接 A，分别释放旧成功响应及 401、403。对当前连接重复授权拒绝，观察节点 B 和请求计数。
+- 预期结果：旧结果不可用，旧拒绝不改变新连接。当前拒绝仅作用于 A 当前代际，按原撤权规则断开，无自动重发。B 保持连接。
+
+### WGIT-005 跨版本与帧预算
+
+- 用例级别：L6
+- 操作步骤：关闭导出更新开关运行 `cargo test -p auriga-protocol --all-features --locked`、workspace_fs_sandbox 与 `npm run check:web`。将真实宿主列表响应经控制面、完整 ServerFrame 编码送至合同客户端。双向交叉旧版解码夹具和新版 true、false、缺字段样本，另试字符串冒充布尔。Rust 解码另试显式 null、数字及其他原可空字段为 null 的对照。在严格类型检查包含的测试中直接引用生成的 WorkspaceFilesListResult，分别构造省略字段和两个布尔值，再以仅该字段错误的字符串样本配合 `@ts-expect-error`，禁止类型强转。用多字节及需转义路径和长合法请求标识使旧预算仅余少于新增字段的空间，组合两种 changedOnly 与截断状态。构造含头完整帧恰为 262143、262144 和 262145 字节的候选，对照协议测长、实际编码长度与控制面裁剪结果。
+- 预期结果：Rust、TypeScript、JSON Schema 与线上样本一致。旧端忽略新字段，新端保留三态，None 编码省略，Rust 拒绝 changesAvailable 显式 null、字符串和其他非布尔值，原可空字段仍接受 null。TypeScript 正例编译，负例必须实际触发字段类型错误，去掉指令时失败，放宽为任意类型会触发未使用指令错误。协议层可测超限候选，计入帧头与外层信封。控制面保留未超限候选，等限和超限时增量裁剪并复测，最终完整帧严格小于 262144 字节，必要时优先截背景文件，截断与可用性、可选统计互不替代。
+
+### WGIT-006 桌面展示与迟到响应
+
+- 用例级别：L5
+- 操作步骤：运行 `npm run check:web`，核实 Chromium、WebKit 均命中。通过模拟传输向工作台文件面板返回有普通文件且无变更的 true、false、缺省，分别组合截断，再返回有变更但统计缺失。刷新、切会话、跨节点同会话号切换、撤销读权、加载错误及卸载后逆序放行旧响应。联查 Vue 文件面板、输入区文件引用与模拟传输样本，切到历史轮次对照。
+- 预期结果：只有成功、完整且查询范围内确实无变更时可断言无变化，false 明示不可用，缺省保留未知。可用普通文件仍能筛选和打开，截断提示与总数保持，缺失行数不伪造。旧结果不污染当前文件与状态，清空时同步重置，历史差异无回归。
+
+### IMB-013 版本与回执合同
+
+- 用例级别：L5
+- 操作步骤：用 Rust、Schema、共享 TypeScript 交叉验证所有请求与响应、未知 action、旧版能力与历史样本、完整模型、危险权限模式及默认项，核对生成差异。
+- 预期结果：协议 v1 双向各 48 个闭合变体，包括 history_detail。action 为 snake_case，属性为 camelCase。改名及配置只确认 sessionId，创建另有 generation，设备及配对内设备只含 deviceId、authGeneration 和实际 role。Doctor、RuntimeConfig 和 Summary 完整往返，旧能力保守空列表与空默认值，缺恢复证据不推断完整。
+
+### IMB-014 迟到回执和桌面重启
+
+- 用例级别：L6
+- 操作步骤：从当前桌面入口两个窗口向真实节点创建、查询和改名，重启重做相同及不同配置。甲改乙再改丙，延迟乙确认，注入 ReceiptUnavailable 和断线未知结果，切换节点和主体。
+- 预期结果：每次新操作及查询使用新随机号，只有同节点同主体原请求重传可复用，无旧键误命中。订阅仍为丙，提醒不被旧回执覆盖。未知结果提示核实，无自动补发、跨节点续发或重复执行。
+
+### IMB-018 双向轮内恢复
+
+- 用例级别：L5
+- 操作步骤：构造主倒序、子正序、空域和超大单轮，按 recoveryAfterSeq、targetSeq、expandedScopes 首读，子域携 recoveryId，按 continuation 拼页。限制轮次、条数、编码和解压量，页间追加和替换，再混传 cursorTurn。覆盖 #582 的 TSREF-004（对照 11e02c3b:clients/tests/unit/timeline-index.test.ts 第 106 行）。在 clients/tests/unit/contract-client-timeline-recovery.test.ts 使用共享投影 createEmptySessionTimeline、applyHistoryPage 和 applyStreamDelta，不引入 #579 的 TimelineIndex。向同代主域写入两条 itemKey 为 shared、文本为 history、anchorSeq 分别为 1 和 2 的历史，依次以 (eventSeq, anchorSeq) 为 (3,1)、(4,2)、(5,2) 追加 x。先在修复前运行 npm --prefix clients run test:unit -- tests/unit/contract-client-timeline-recovery.test.ts -t TSREF-004，再在修复后原样复跑，留存脱敏的先红后绿证据。
+- 预期结果：各域 generation、水位、缺口、边界、恢复号、所需首尾轮和头尾完整标记准确，空域两端 null。未完轮有下一位置，游标互斥。固定边界、页内正序、按稳定键无重漏，变化经增量衔接或明确要求重读。TSREF-004 修复前因同域复用键的锚点混淆而断言失败，修复后实际执行通过，缺依赖、编译失败或零用例不算复现。mainItems 恰有两条，按 (anchorSeq, text, lastItemEventSeq) 核对为 (1, historyx, 3) 与 (2, historyxx, 5)，两条文本和末次事件序号独立。
+
+### IMB-019 详情和位置复验
+
+- 用例级别：L5
+- 操作步骤：跨节点、根、作用域、代际、方向和边界复用续读位置，耗尽最小条目预算、丢快照或换修订。按会话、代际、子域、条目、字段、修订及偏移读取消息、公开推理、工具输入输出与差异，分段中途撤权或解除引用，重试同键及并发等待。
+- 预期结果：未授权统一 unauthorized，错位及超限为 invalid_request 下 history_position_invalid 和 history_limit，修订或快照失效为 internal_unavailable 下 history_restart_required。无回首页或空转。dataBase64 逐段按原字节 nextOffset 还原且 status 正确，返回及解压独立有界。逐次复验，拒绝路径、Blob、附件和媒体，完整补丁及附件只经授权旁路。
+
+### IMB-020 单订阅超帧恢复
+
+- 用例级别：L6
+- 操作步骤：在真实 Client 与 Node 间开两个订阅，受控驱动产生实时及回放封装后恰达和超过 256 KiB 的增量，延迟提交、制造缺口、换代、断开并投递迟到页，再用同代完整历史恢复。
+- 预期结果：无超限帧或静默截断，超限仅目标收 StreamLagged 并以 lagged 关闭。保留应用位置，首读有界异步等待，不阻塞旁路订阅，超时为 internal_unavailable 下 history_wait_timeout。缺口和超时明确未恢复，丢弃旧页。同代实际补齐再续订，正文完整无重漏，输入及执行各一次。

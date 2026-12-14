@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 日志和附件行为 [Lens-Security] 降级和脱敏 [Lens-Governance] 用例覆盖 | PV1 通过且重大问题闭环 | passed | df887809 加六份产物，PV1 通过，R1 -> R2 (clean-pass) |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 轮转和分段 [Lens-Security] 密钥授权 [Lens-Platform] 构建与文件句柄 | 全部必需用例通过且问题闭环 | pending | 64eef8e6 两项阻断已复核关闭，R2 通过。Windows 独立复验通过，Linux、macOS 待验 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 轮转和分段 [Lens-Security] 密钥授权 [Lens-Platform] 构建与文件句柄 | 全部必需用例通过且问题闭环 | passed | 64eef8e6 两项阻断已复核关闭，R2 通过。Windows 独立复验通过，Linux、macOS 待验；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

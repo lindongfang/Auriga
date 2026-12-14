@@ -33,4 +33,4 @@ Desktop 仍直接拼装配对与附件请求。独立远程 Rust 客户端若复
 
 ## Exploration
 
-依据用户确认的分支及继续优化要求，按[第 2b 步](../../../docs/plans/backend-refactor/overview.md)推进。已核对[术语](../../../docs/architecture/glossary.md)和[安全模型](../../../docs/architecture/security.md)。沿用现有架构决策，签名接口形态属于实现细节。
+依据用户确认的分支及继续优化要求，按[第 2b 步](../../../../docs/plans/backend-refactor/overview.md)推进。已核对[术语](../../../../docs/architecture/glossary.md)和[安全模型](../../../../docs/architecture/security.md)。沿用现有架构决策，签名接口形态属于实现细节。

@@ -1,8 +1,8 @@
 # desktop-shell 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-shell/spec.md
-- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014, DESK-015, DESK-016, DESK-017, DESK-018, DESK-019, DESK-020, DESK-021, DESK-022
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-separate-node-and-desktop/tests.md
+- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014, DESK-015, DESK-016, DESK-017, DESK-018, DESK-019, DESK-020, DESK-021, DESK-022, DCN-005, DCN-006, DCN-007, DCN-008, DCN-009
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-separate-node-and-desktop/tests.md, openspec/changes/archive/2026-12-14-decouple-client-node/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -17,15 +17,15 @@
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 无头与桌面二进制特性隔离及自动拉起附着与重启连续性 | DESK-001、DESK-002、DESK-003、DESK-014、DESK-015、DESK-016、DESK-017、DESK-018、DESK-019、DESK-020、DESK-022 |
+| openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 无头与桌面二进制特性隔离及自动拉起附着与重启连续性 | DESK-001、DESK-002、DESK-003、DESK-014、DESK-015、DESK-016、DESK-017、DESK-018、DESK-019、DESK-020、DESK-022、DCN-001、DCN-003、DCN-008、DCN-009 |
 | openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 全新空目录直启本机宿主、旧配置静默兼容与拒绝已移除模式参数 | DESK-010、DESK-021 |
-| openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | `auriga-blob` 严格 `Origin` 校验、分片读取、非安全格式降级与上行旁路 | DESK-004、DESK-005、DESK-014 |
+| openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | `auriga-blob` 严格 `Origin` 校验、分片读取、非安全格式降级与上行旁路 | DESK-004、DESK-005、DESK-014、DCN-005、DCN-006 |
 | openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | 桌面壳双向控制帧事件推送与预握手复用 | DESK-007、DESK-014 |
 | openspec/specs/desktop-shell/spec.md | 桌面前端 SolidJS 工具链、五道样式防线与双内核自动化门禁 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | DESK-006 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 活跃任务关窗拦截保留后台运行与断连受控重连不删锁 | DESK-008 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 经桌面附着管道的外部会话运维全链路与真实 Codex/Pi 联合验收 | DESK-008、DESK-009 |
 | openspec/specs/desktop-shell/spec.md | 桌面端独立设备身份、2A 配对客户端与多节点 SPKI 固定接入及自连拦截 | 桌面同时接入多远程节点并存、2A 在线配对、撤销实时踢出与自连拦截 | DESK-011 |
-| openspec/specs/desktop-shell/spec.md | 桌面多节点 `auriga-blob` 安全代理下行与上行附件按节点分流 | 跨本机与远程节点的 `auriga-blob` Range 代理、主动载荷降级与上行分流 | DESK-012 |
+| openspec/specs/desktop-shell/spec.md | 桌面多节点 `auriga-blob` 安全代理下行与上行附件按节点分流 | 跨本机与远程节点的 `auriga-blob` Range 代理、主动载荷降级与上行分流 | DESK-012、DCN-006、DCN-007、DCN-009 |
 | openspec/specs/desktop-shell/spec.md | 桌面多节点休眠时钟跳变与网络路由变动快速探活重连 | 半开死连接探活触发秒级重连而健康连接零中断复用 | DESK-013 |
 
 ## Cases
@@ -161,3 +161,33 @@
 - 用例级别：L5
 - 操作步骤：PV2 运行窗口权限、导航、帧转发、本机与多节点附件测试，对照合法 Range、错误 Origin、路径穿越、主动内容、跨节点路由与证书公钥不匹配。PV3 执行全特性与全仓检查，对照迁移清单核查扫描器实际命中的源码、配置、权限文件及 CI 构建目标，检查日志与错误。
 - 预期结果：仅主窗口接收帧，内容安全策略和最小权限未放宽。合法范围读取返回 206，主动内容安全降级，非法访问拒绝，附件旁路不阻塞控制帧，无跨节点串读。直接连接保持 TLS 1.3 与公钥固定校验，错证拒绝且无密钥泄漏。检查通过并实际覆盖新路径，现行工具无旧包目标，历史记录不计作残留。
+
+### DCN-005 本机上传边界与中断
+
+- 用例级别：L5
+- 操作步骤：以真实 Client 上传并用原始本机流补测长度头。核对 b- 加 16 位十六进制端点。发送 0、4096、4097 字节元数据（边界用合法填充），附件取 16 MiB 及多一字节，省略有效期。另测受管进程、伪报归属、半帧断开、停机取消和读停顿超过 5 秒。分别使 Node 拒读请求、Client 拒读响应，填满发送缓冲并注入刷新阻塞，在请求写入、暂存提交前和成功提交后响应回写时分别断开或停机，记录两端退出时间、文件和租约，再推进至到期清理并重试正常请求。
+- 预期结果：合法边界成功，默认有效期 600 秒，租约仅归权威身份。受管进程被拒，非法或超限长度在按声明分配前失败。两端读、写满、刷新及取消停机均在 5 秒窗口内收回阻塞操作与流。提交前失败无残留文件或租约，成功暂存后回写失败保留原租约并按到期规则清理。重新启动或后续上传可用。
+
+### DCN-006 读取实现归属与桌面只读协议
+
+- 用例级别：L6
+- 操作步骤：核对编译模块树、internal 重导出、网关与 harness_adapter 调用，执行迁入 Node 的读取测试。由 Node 真实落盘合法光栅图及大文件，桌面主窗口读取整件、首尾片段、超 2 MiB 请求，另测共享删除、越界、多区间、内部正文 ID、路径穿越、伪装 SVG、错误窗口和 Origin。
+- 预期结果：Node 实际编译唯一服务端实现，失效副本与 Client 磁盘读取已移除。合法片段逐字节吻合，单响应不超过 2 MiB，读取不阻止共享删除。非法请求不泄露正文，主动内容不能伪装成图像，响应禁止缓存与嗅探。桌面只读且不创建宿主布局。
+
+### DCN-007 远程配对与附件隔离
+
+- 用例级别：L6
+- 操作步骤：验证默认网关关闭，再显式启用。在桌面走 HTTPS 配对、待审轮询、本机批准和连接。向 B 上传并引用附件，以新鲜 blob 作用域断言下载全件及单区间。用独立 HTTPS 客户端直连真实网关测试待审、撤权、重放、错误作用域、通知设备、超限和越界。另在桌面代理测试错误指纹、远程 SVG、B 普通断开及已知撤权后读取，在 A 留同名不同内容对照。
+- 预期结果：批准前无业务权限，合法远程租约按账本身份登记。网关直测分段返回 206 和正确字节，越界 416，超过 16 MiB 上传 413。未配对、撤权、重放及错作用域返回 401，通知设备 403。桌面代理在已知撤权时返回 403，普通断连返回 503，均无本机回落。指纹不符中止连接，远程 SVG 降为纯文本，保留三项安全响应头。
+
+### DCN-008 每连接一次握手与节点隔离
+
+- 用例级别：L6
+- 操作步骤：桌面同时连接本机 A 与远程 B，统计两端 ingress 解码帧。并发发出相同请求编号的查询和订阅，交错响应、推送及取消。撤销 B，观察 A。另以受控对端分别返回错误版本、节点或授权的 Welcome，并测无 Hello 首帧。
+- 预期结果：每条真实控制连接仅一次 Hello，前端挂接不重复握手，早到帧无丢失。远程使用固定指纹的 TLS 1.3 与 WSS。错误握手不进入业务，请求、订阅及取消仅影响对应节点，撤权断开 B 且 A 可继续使用。
+
+### DCN-009 断线恢复与网络依赖清退
+
+- 用例级别：L6
+- 操作步骤：本机和远程各测一次。记录已应用位置 n，暂缓应用下一帧，在命令已由节点接收且确认尚未送达时断开，重连后释放旧连接回调。比较 Watch 快照、时间线游标、节点命令接收次数和用户可见状态。复测心跳失联。连接、附件及恢复通过后清退桌面冗余直接依赖，复查清单、锁文件和普通及开发依赖树，重新构建并复跑 DCN-007 至本例。
+- 预期结果：旧代回调不改变新连接，Watch 重取快照，时间线从同节点同会话同流已应用位置 n 恢复，无缺口或重复展示。未确认命令显示结果未知且接收仅一次。桌面生产代码经 Client 完成传输，冗余直依赖已移除，测试依赖单列，清退后链路仍通过。
