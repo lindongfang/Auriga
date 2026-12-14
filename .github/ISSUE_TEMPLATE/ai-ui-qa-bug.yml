@@ -71,7 +71,7 @@ body:
     id: suspected_module
     attributes:
       label: 疑似源码模块
-      placeholder: clients/apps/desktop-workbench/src/workbench/composer/
+      placeholder: clients/apps/desktop-workbench/vue/features/conversation/composer/
   - type: textarea
     id: e2e_regression
     attributes:

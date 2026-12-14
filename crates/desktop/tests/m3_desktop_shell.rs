@@ -1359,6 +1359,8 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         .expect("wait managed blob probe")
         .expect("managed blob probe must exit");
     assert_ne!(exit_ing, 0, "受管子进程连 Blob 旁路必须被拒绝");
+    // 主进程已退出时组登记仍可能在途，停机前归还本测试持有的组与管道。
+    drop(spawned_ing);
 
     // 6.5 慢速半开连接触发 5s 读超时被服务端断开。
     {

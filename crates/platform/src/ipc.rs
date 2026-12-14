@@ -193,8 +193,7 @@ pub(crate) fn verify_peer_identity(
             reason: "无法识别对端有效进程标识",
         });
     }
-    // 进程已退出、登记锁不可用或系统查询失败时均不能证明对端身份。
-    if registry.managed_peer(peer.pid) != Some(false) {
+    if registry.peer_membership(peer.pid) != Some(false) {
         return Err(PlatformError::PeerRejected {
             reason: "无法排除受管进程树，拒绝连接本机 Owner 通道",
         });

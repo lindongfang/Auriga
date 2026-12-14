@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{DriverError, DriverErrorHint};
 use crate::transport::framing::{MAX_FRAME_BYTES, read_jsonl_stream_with_limit};
+use crate::transport::process_adapter::spawn_managed_process_async;
 use crate::transport::router::{StdinWriterQueue, WireDialect};
-use crate::transport::spawner::spawn_managed_process_async;
 
 /// 默认 `stdin` 有界写队列最大帧数。
 pub const DEFAULT_STDIN_QUEUE_CAPACITY: usize = 256;
@@ -268,25 +268,17 @@ struct LiveResources {
 }
 
 impl LiveResources {
-    fn join_if_other(handle: JoinHandle<()>) {
-        if handle.thread().id() != std::thread::current().id() {
-            let _ = handle.join();
-        }
-    }
-
     fn terminate_and_join(mut self, force: Duration) -> Result<(), DriverError> {
-        // 先终止进程树以释放对端管道句柄，避免 I/O 线程阻塞在读写系统调用上无法 join。
+        self.group.attach_pumps(
+            [self.writer_thread, self.stdout_thread]
+                .into_iter()
+                .chain(self.stderr_thread),
+        );
         self.group
             .terminate_and_wait(force)
             .map_err(|err| DriverError::ShutdownFailed {
                 reason: err.to_string(),
-            })?;
-        Self::join_if_other(self.writer_thread);
-        Self::join_if_other(self.stdout_thread);
-        if let Some(thread) = self.stderr_thread {
-            Self::join_if_other(thread);
-        }
-        Ok(())
+            })
     }
 }
 
@@ -313,6 +305,21 @@ pub(crate) fn validate_outgoing_frame(
     Ok(())
 }
 
+type ShutdownReceipt = tokio::sync::watch::Receiver<Option<Result<(), DriverError>>>;
+async fn await_shutdown(mut receipt: ShutdownReceipt) -> Result<(), DriverError> {
+    loop {
+        if let Some(result) = receipt.borrow_and_update().clone() {
+            return result;
+        }
+        receipt
+            .changed()
+            .await
+            .map_err(|_| DriverError::ShutdownFailed {
+                reason: "回收任务未确认".into(),
+            })?;
+    }
+}
+
 /// 受管子进程三线程 stdio 管道运行时。
 pub struct StdioPipeRuntime {
     stdin_queue: StdinWriterQueue,
@@ -323,6 +330,7 @@ pub struct StdioPipeRuntime {
     shutdown_force_timeout: Duration,
     drop_force_timeout: Duration,
     state: Mutex<Option<LiveResources>>,
+    completion: OnceLock<ShutdownReceipt>,
 }
 
 impl StdioPipeRuntime {
@@ -352,6 +360,8 @@ impl StdioPipeRuntime {
         let drop_force = config.drop_force_timeout;
         let prefix = config.thread_name_prefix;
 
+        #[cfg(feature = "test-support")]
+        let observer = super::observer::start(&registry, &config.spec);
         let mut spawned = spawn_managed_process_async(registry, config.spec).await?;
         let Some(stdin_file) = spawned.stdin.take() else {
             terminate_group_async(spawned.group, force).await;
@@ -389,6 +399,8 @@ impl StdioPipeRuntime {
             spawned.group,
             pipes,
             PipeThreadParams {
+                #[cfg(feature = "test-support")]
+                observer,
                 prefix,
                 max_frame_bytes,
                 allow_blank_lines,
@@ -410,6 +422,7 @@ impl StdioPipeRuntime {
             shutdown_force_timeout: force,
             drop_force_timeout: drop_force,
             state: Mutex::new(Some(live)),
+            completion: OnceLock::new(),
         })
     }
 
@@ -493,32 +506,25 @@ impl StdioPipeRuntime {
     pub async fn shutdown_with(&self, on_begin: impl FnOnce()) -> Result<(), DriverError> {
         self.cancel.cancel();
         self.stdin_queue.close();
-        on_begin();
-
-        let taken = {
-            let Ok(mut guard) = self.state.lock() else {
-                return Ok(());
-            };
-            guard.take()
-        };
-        let Some(mut live) = taken else {
-            return Ok(());
-        };
-
-        let grace = self.shutdown_grace_timeout;
-        let force = self.shutdown_force_timeout;
-        let res = tokio::task::spawn_blocking(move || {
-            let _ = live.group.wait_timeout(grace);
-            live.terminate_and_join(force)
-        })
-        .await;
-
-        match res {
-            Ok(inner) => inner,
-            Err(err) => Err(DriverError::ShutdownFailed {
-                reason: format!("回收任务异常退出：{err}"),
-            }),
-        }
+        let receipt = self.completion.get_or_init(|| {
+            on_begin();
+            let (send, receive) = tokio::sync::watch::channel(None);
+            let live = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(mut live) = live {
+                let grace = self.shutdown_grace_timeout;
+                let force = self.shutdown_force_timeout;
+                tokio::task::spawn_blocking(move || {
+                    let _ = live.group.wait_timeout(grace);
+                    send.send_replace(Some(live.terminate_and_join(force)));
+                });
+            }
+            receive
+        });
+        await_shutdown(receipt.clone()).await
     }
 }
 
@@ -541,6 +547,8 @@ struct PipeFiles {
 }
 
 struct PipeThreadParams {
+    #[cfg(feature = "test-support")]
+    observer: Option<Box<dyn super::observer::Connection>>,
     prefix: &'static str,
     max_frame_bytes: usize,
     allow_blank_lines: bool,
@@ -562,13 +570,8 @@ async fn rollback_failed_spawn(
     cancel.cancel();
     stdin_queue.close();
     let _ = tokio::task::spawn_blocking(move || {
+        group.attach_pumps(writer_thread.into_iter().chain(stderr_thread));
         let _ = group.terminate_and_wait(force);
-        if let Some(t) = writer_thread {
-            LiveResources::join_if_other(t);
-        }
-        if let Some(t) = stderr_thread {
-            LiveResources::join_if_other(t);
-        }
     })
     .await;
 }
@@ -599,6 +602,8 @@ async fn spawn_io_threads<H: StdioPipeHandler>(
     };
 
     let writer_thread = match spawn_stdin_thread(
+        #[cfg(feature = "test-support")]
+        params.observer,
         params.prefix,
         pipes.stdin,
         stdin_queue.clone(),
@@ -654,6 +659,7 @@ async fn spawn_io_threads<H: StdioPipeHandler>(
 }
 
 fn spawn_stdin_thread(
+    #[cfg(feature = "test-support")] mut observer: Option<Box<dyn super::observer::Connection>>,
     prefix: &str,
     mut stdin_file: File,
     stdin_queue: StdinWriterQueue,
@@ -669,6 +675,10 @@ fn spawn_stdin_thread(
                 if stdin_file.write_all(&line).is_err() || stdin_file.flush().is_err() {
                     cancel.cancel();
                     break;
+                }
+                #[cfg(feature = "test-support")]
+                if let Some(o) = observer.as_mut() {
+                    o.sent(&line);
                 }
             }
             drop(stdin_file);
@@ -735,4 +745,23 @@ fn spawn_stdout_thread<H: StdioPipeHandler>(
         .map_err(|err| DriverError::ProcessSpawnFailed {
             reason: format!("无法创建 stdout 读线程：{err}"),
         })
+}
+
+#[cfg(test)]
+mod shutdown_receipt_tests {
+    use super::*;
+    #[tokio::test]
+    async fn cancelled_waiter_and_repeated_shutdown_observe_same_failure() {
+        let (sender, receiver) = tokio::sync::watch::channel(None);
+        let waiter = tokio::spawn(await_shutdown(receiver.clone()));
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        waiter.abort();
+        let failure = Err(DriverError::ShutdownFailed {
+            reason: "controlled".into(),
+        });
+        sender.send_replace(Some(failure.clone()));
+        assert_eq!(await_shutdown(receiver.clone()).await, failure);
+        assert_eq!(await_shutdown(receiver).await, failure);
+    }
 }

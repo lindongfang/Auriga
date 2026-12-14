@@ -81,33 +81,6 @@ fn drain(pipe: &mut Option<File>, bytes: &mut Vec<u8>, limit: usize) -> Result<b
     }
 }
 impl SpawnedManagedProcess {
-    #[cfg(unix)]
-    fn exited(&self) -> Result<Option<i32>, CaptureError> {
-        // SAFETY: waitid 写入初始化为零的 siginfo，WNOWAIT 保留组长到整组回收。
-        unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            if libc::waitid(
-                libc::P_PID,
-                self.group.pid,
-                &raw mut info,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            ) != 0
-            {
-                return Err(CaptureError::Failed);
-            }
-            Ok((info.si_pid() != 0).then(|| {
-                if info.si_code == libc::CLD_EXITED {
-                    info.si_status()
-                } else {
-                    -1
-                }
-            }))
-        }
-    }
-    #[cfg(windows)]
-    fn exited(&mut self) -> Result<Option<i32>, CaptureError> {
-        self.group.try_wait().map_err(|_| CaptureError::Failed)
-    }
     /// # Errors
     /// 超时、取消、读管或回收失败时不交付部分结果。
     pub fn capture(
@@ -133,7 +106,11 @@ impl SpawnedManagedProcess {
             }
             let now = Instant::now();
             if exit.is_none() {
-                exit = self.exited()?.map(|code| (code, now + grace));
+                exit = self
+                    .group
+                    .try_wait()
+                    .map_err(|_| CaptureError::Failed)?
+                    .map(|code| (code, now + grace));
             }
             if let Some((code, end)) = exit {
                 if self.stdout.is_none() && self.stderr.is_none() {
@@ -158,13 +135,13 @@ impl SpawnedManagedProcess {
                 std::thread::sleep(Duration::from_millis(1));
             }
         })();
+        // Unix 由组监督器核验组长后立即升级强杀，保留其整组排空期限。
         #[cfg(unix)]
-        // SAFETY: 尚未 wait 组长，覆盖已主动关闭探测管道的后代。
-        unsafe {
-            libc::kill(-self.group.pgid, libc::SIGKILL);
-        }
+        let timeout = Duration::ZERO;
+        #[cfg(windows)]
+        let timeout = Duration::from_secs(2);
         self.group
-            .terminate_and_wait(Duration::from_secs(2))
+            .terminate_and_wait(timeout)
             .map_err(|_| CaptureError::Failed)?;
         Ok(CaptureResult {
             exit_code: result?,

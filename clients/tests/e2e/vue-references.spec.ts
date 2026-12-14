@@ -1,0 +1,91 @@
+import { expect, test, type Page } from "@playwright/test";
+import { candidate } from "../support/file-session";
+
+const source = "[引用工作区文件: @src/a.ts:L8-L3, @src/a.ts:L3-L8]\n\nkeep";
+async function setup(page: Page, prompts: string[]) {
+  const f = await candidate(page, true, prompts);
+  const ref = (path: string) => f.button("定位工作区文件 @" + path);
+  async function check() {
+    expect(f.errors).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+    expect((await f.probe()).calls).not.toContain("session_prompt");
+  }
+  return { ...f, check, ref };
+}
+
+for (const width of [1280, 390]) test.describe(String(width), () => {
+  test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
+  test("VREF-001 消息原文与只读范围", async ({ page }) => {
+    const { button, ref, check, probe } = await setup(page, [source, "@src/b.ts @src/a.ts:L4\nq", "@../bad.ts", "@assistant.ts", "@./OLD:L3"]);
+    const links = page.getByRole("button", { name: /^定位工作区文件/ });
+    await expect(links).toHaveCount(3);
+    await expect(ref("src/b.ts")).toHaveCount(1);
+    await expect(ref("src/a.ts:L4")).toHaveCount(1);
+    const row = page.getByRole("article").filter({ has: ref("src/a.ts:L3-L8") });
+    await row.getByLabel("复制消息").click();
+    expect((await probe()).copied).toBe(source);
+    await button("返回列表").click();
+    await button("已归档").click();
+    await button("Stored").click();
+    await expect(page.getByText(/引用工作区文件/)).toBeVisible();
+    await expect(links).toHaveCount(0);
+    expect((await probe()).calls.some(s => s.startsWith("workspace_"))).toBe(false);
+    await check();
+  });
+
+  test("VREF-002 精确定位和逐层返回", async ({ page }) => {
+    const { ref, stage, probe, button, check } = await setup(page, [source]);
+    const input = page.getByLabel("消息正文");
+    await input.fill("draft");
+    const trigger = ref("src/a.ts:L3-L8");
+    await trigger.click();
+    await expect(stage).toContainText("实时工作区");
+    await expect(stage.locator(".chosen")).toHaveCount(6);
+    await expect(button("新版第 3 行")).toBeInViewport();
+    expect((await probe()).targets.filter(t => t.includes("/workspace_")))
+      .toEqual(["L/workspace_files_list/a/", "L/workspace_read_file/a/src/a.ts"]);
+    await button("页内搜索").click();
+    for (let n = 0; n < 4; n++) await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(input).toHaveValue("draft");
+    await check();
+  });
+
+  test("VREF-002 缺失、失败和失效行号", async ({ page }) => {
+    const { ref, button, stage, probe, check } = await setup(page, ["[引用工作区文件: @a.ts, @broken, @src/a.ts:L99]"]);
+    await ref("a.ts").click();
+    await expect(stage).toContainText("引用文件不在当前清单中");
+    expect((await probe()).calls).not.toContain("workspace_read_file");
+    await button("关闭协作区").click();
+    await ref("broken").click();
+    await expect(stage.getByRole("alert")).toBeVisible();
+    await button("关闭协作区").click();
+    await ref("src/a.ts:L99").click();
+    await expect(stage).toContainText("引用行号已失效");
+    await expect(stage.locator(".chosen")).toHaveCount(0);
+    await check();
+  });
+
+  test("VREF-002 跨节点丢弃迟到的清单", async ({ page }) => {
+    const { ref, button, probe, check, stage } = await setup(page, [source]);
+    const input = page.getByLabel("消息正文");
+    await input.fill("local");
+    await page.evaluate(() => (window as Window & { archiveMode(mode: string): void }).archiveMode("files"));
+    await ref("src/a.ts:L3-L8").click();
+    await expect(stage).toContainText("正在读取清单");
+    await button("关闭协作区").click();
+    await expect(input).toHaveValue("local");
+    await button("返回列表").click();
+    await button("返回摘要").click();
+    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await button("Atlas").click();
+    await input.fill("remote");
+    await probe(true);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("remote");
+    await expect(stage).toHaveCount(0);
+    expect((await probe()).calls).not.toContain("workspace_read_file");
+    await check();
+  });
+});

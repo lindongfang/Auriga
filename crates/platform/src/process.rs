@@ -6,6 +6,47 @@
 //! 若创建线程随后退出，内核会向子进程发送 `SIGTERM`。因此长生命周期受管进程（例如 Harness）必须由
 //! 常驻监督线程调用本模块拉起，严禁从可随时回收的临时工作线程池线程调用。
 
+pub mod spawner;
+use crate::operation::{Effect, Kind, Stage};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationFailure {
+    pub kind: Kind,
+    pub stage: Stage,
+    pub code: Option<i32>,
+    pub effect: Effect,
+    pub rollback: Option<Kind>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchFault {
+    ScopeClosed,
+    RecoveryPending,
+    SupervisorUnavailable,
+    SpawnFailed { code: Option<i32> },
+    Directory(OperationFailure),
+}
+
+impl From<crate::fs::controlled::Fault> for OperationFailure {
+    fn from(f: crate::fs::controlled::Fault) -> Self {
+        Self {
+            kind: f.kind,
+            stage: f.stage,
+            code: f.code,
+            effect: f.effect,
+            rollback: f.rollback,
+        }
+    }
+}
+impl From<crate::PlatformError> for LaunchFault {
+    fn from(e: crate::PlatformError) -> Self {
+        match e {
+            crate::PlatformError::Controlled(f) => Self::Directory(f.into()),
+            crate::PlatformError::Io { source, .. } => Self::SpawnFailed {
+                code: source.raw_os_error(),
+            },
+            _ => Self::SpawnFailed { code: None },
+        }
+    }
+}
 use std::collections::{BTreeMap, HashMap};
 #[cfg(any(windows, test))]
 use std::ffi::OsStr;
@@ -46,7 +87,7 @@ pub enum ProcessStdio {
 }
 
 /// 受管子进程拉起规格（严禁经 Shell 字符串拼接执行）。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ManagedProcessSpec {
     /// 可执行文件绝对或显式路径（不通过 Shell 解析）。
     pub executable: PathBuf,
@@ -54,6 +95,7 @@ pub struct ManagedProcessSpec {
     pub args: Vec<OsString>,
     /// 可选工作目录。
     pub cwd: Option<PathBuf>,
+    neutral: Option<Arc<crate::fs::controlled::Directory>>,
     /// 基础继承环境（通常取自登录环境快照；内部会自动过滤本机通道线索）。
     pub base_env: BTreeMap<String, String>,
     /// 在基础环境之上覆盖的环境变量（同样自动过滤本机通道线索）。
@@ -68,7 +110,37 @@ pub struct ManagedProcessSpec {
     pub stderr: ProcessStdio,
 }
 
+impl std::fmt::Debug for ManagedProcessSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedProcessSpec")
+            .field("argc", &self.args.len())
+            .field("has_cwd", &self.cwd.is_some())
+            .field("base_count", &self.base_env.len())
+            .field("override_count", &self.env_overrides.len())
+            .field("inherit", &self.inherit_parent_env)
+            .field("stdin", &self.stdin)
+            .field("stdout", &self.stdout)
+            .field("stderr", &self.stderr)
+            .finish_non_exhaustive()
+    }
+}
 impl ManagedProcessSpec {
+    pub fn bind_neutral(&mut self, dir: Arc<crate::fs::controlled::Directory>) {
+        self.cwd = Some(dir.path().to_owned());
+        self.neutral = Some(dir);
+    }
+    fn check_neutral(&self) -> Result<(), PlatformError> {
+        if let Some(dir) = &self.neutral {
+            if self.cwd.as_deref() != Some(dir.path()) {
+                return Err(PlatformError::InvalidPath {
+                    context: "中立目录不符",
+                });
+            }
+            dir.check_empty().map_err(PlatformError::Controlled)?;
+        }
+        Ok(())
+    }
+
     /// 基于可执行文件路径创建默认规格（默认空输入/空输出且自动过滤本机通道环境变量）。
     #[must_use]
     pub fn new(executable: impl Into<PathBuf>) -> Self {
@@ -76,6 +148,7 @@ impl ManagedProcessSpec {
             executable: executable.into(),
             args: Vec::new(),
             cwd: None,
+            neutral: None,
             base_env: BTreeMap::new(),
             env_overrides: BTreeMap::new(),
             inherit_parent_env: true,
@@ -139,6 +212,7 @@ fn insert_clean_env_entry(merged: &mut BTreeMap<String, String>, key: &str, valu
 /// 进程拉起后同时返回受管进程组句柄与按需开启的输入/输出管道端。
 #[derive(Debug)]
 pub struct SpawnedManagedProcess {
+    startup_error: Option<PlatformError>,
     /// 受管进程组控制句柄。
     pub group: ManagedProcessGroup,
     /// 当 `spec.stdin == ProcessStdio::Piped` 时返回管道写端（父侧关闭即向子进程投递 EOF）。
@@ -149,17 +223,57 @@ pub struct SpawnedManagedProcess {
     pub stderr: Option<File>,
 }
 
-/// 线程安全的受管进程树注册表（供本机 Owner 通道实时核验对端是否属于受管 Harness 进程树）。
-#[derive(Debug, Default)]
+/// 单路自动恢复累计结果。active 与 remaining 为当前计数。
+#[derive(Default, Debug, Clone, Copy)]
+pub struct RecoveryProgress {
+    pub attempted: u64,
+    pub confirmed: u64,
+    pub failed: u64,
+    pub unknown: u64,
+    pub active: usize,
+    pub remaining: usize,
+}
+/// 线程安全的受管进程树注册表。
+#[derive(Default)]
 pub struct ManagedProcessRegistry {
-    next_id: AtomicU64,
-    inner: Mutex<RegistryState>,
     #[cfg(all(test, unix))]
     pub(crate) admission_test: std::sync::OnceLock<AdmissionTest>,
+    next_id: AtomicU64,
+    synchronous: std::sync::atomic::AtomicUsize,
+    resources: std::sync::atomic::AtomicUsize,
+    closed: std::sync::atomic::AtomicBool,
+    inner: Mutex<RegistryState>,
+    #[cfg(unix)]
+    registration: std::sync::Condvar,
+    #[cfg(feature = "test-support")]
+    fault: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    slow: AtomicU64,
+    #[cfg(feature = "test-support")]
+    partial: std::sync::atomic::AtomicBool,
+    #[cfg(all(windows, feature = "test-support"))]
+    direct_terminations: AtomicU64,
+    #[cfg(feature = "test-support")]
+    drain_failure: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    drain_failures: AtomicU64,
+    #[cfg(feature = "test-support")]
+    observation: std::sync::OnceLock<(
+        Arc<dyn std::any::Any + Send + Sync>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    )>,
+    recovery: std::sync::OnceLock<std::thread::Thread>,
+    recovering: std::sync::atomic::AtomicBool,
+    cursor: AtomicU64,
+    progress: Mutex<[RecoveryProgress; 2]>,
+    pending: Mutex<Vec<ManagedProcessGroup>>,
 }
 
 #[derive(Debug, Default)]
 struct RegistryState {
+    #[cfg(unix)]
+    creating: std::collections::HashSet<u64>,
+    uncertain: std::collections::HashSet<u64>,
     #[cfg(windows)]
     jobs: HashMap<u64, Arc<OwnedWindowsHandle>>,
     #[cfg(unix)]
@@ -172,6 +286,15 @@ pub(crate) struct AdmissionTest {
     pub(crate) checking: std::sync::mpsc::Sender<()>,
     pub(crate) release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
+
+impl std::fmt::Debug for ManagedProcessRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagedProcessRegistry")
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ManagedProcessRegistry {
     /// 创建空的受管进程树注册表。
     #[must_use]
@@ -201,6 +324,47 @@ impl ManagedProcessRegistry {
         self: &Arc<Self>,
         spec: &ManagedProcessSpec,
     ) -> Result<SpawnedManagedProcess, PlatformError> {
+        struct Guard<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.synchronous.fetch_add(1, Ordering::SeqCst);
+        let _guard = Guard(&self.synchronous);
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(PlatformError::ProcessSpawnFailed {
+                reason: "启动范围已关闭".into(),
+            });
+        }
+        self.claim_sync(self.spawn_inner(spec)?)
+    }
+    fn claim_sync(
+        &self,
+        mut spawned: SpawnedManagedProcess,
+    ) -> Result<SpawnedManagedProcess, PlatformError> {
+        // 最终接管裁决与 close_scope 的顺序一致，创建过程中关闭的结果留在原范围收束。
+        let closed = self.closed.load(Ordering::SeqCst);
+        if let Some(error) = spawned.startup_error.take().or_else(|| {
+            closed.then(|| PlatformError::ProcessSpawnFailed {
+                reason: "启动范围已关闭".into(),
+            })
+        }) {
+            drop((
+                spawned.stdin.take(),
+                spawned.stdout.take(),
+                spawned.stderr.take(),
+            ));
+            drop(spawned.group);
+            return Err(error);
+        }
+        Ok(spawned)
+    }
+
+    fn spawn_inner(
+        self: &Arc<Self>,
+        spec: &ManagedProcessSpec,
+    ) -> Result<SpawnedManagedProcess, PlatformError> {
         if spec.executable.as_os_str().is_empty() {
             return Err(PlatformError::InvalidPath {
                 context: "受管进程可执行文件路径不能为空",
@@ -219,30 +383,183 @@ impl ManagedProcessRegistry {
     /// 实时判定操作系统进程 `pid` 是否属于当前注册表中任意活跃受管进程树。
     #[must_use]
     pub fn is_pid_managed(&self, pid: u32) -> bool {
+        self.peer_membership(pid) == Some(true)
+    }
+    pub(crate) fn peer_membership(&self, pid: u32) -> Option<bool> {
         if pid == 0 {
-            return false;
+            return None;
         }
-        self.managed_peer(pid).unwrap_or(false)
+        #[cfg(windows)]
+        {
+            let jobs: Vec<Arc<OwnedWindowsHandle>> = {
+                let guard = self.inner.lock().ok()?;
+                if !guard.uncertain.is_empty() {
+                    return None;
+                }
+                guard.jobs.values().cloned().collect()
+            };
+            is_windows_pid_in_jobs(pid, &jobs)
+        }
+
+        #[cfg(unix)]
+        {
+            #[cfg(test)]
+            if let Some(test) = self.admission_test.get() {
+                let _ = test.checking.send(());
+            }
+            let pid_i32 = libc::pid_t::try_from(pid).ok()?;
+            // 登录环境预热等创建可能与首次连接重叠。只等待登记窗口，超时或身份失证仍拒绝。
+            let (guard, _) = self
+                .registration
+                .wait_timeout_while(
+                    self.inner.lock().ok()?,
+                    Duration::from_millis(250),
+                    |state| state.uncertain.is_empty() && !state.creating.is_empty(),
+                )
+                .ok()?;
+            if !guard.uncertain.is_empty() || !guard.creating.is_empty() {
+                return None;
+            }
+            // SAFETY: 登记稳定后重新读取内核进程组编号，不使用等待之前的结果。
+            let group = unsafe { libc::getpgid(pid_i32) };
+            if group <= 0 {
+                return None;
+            }
+            Some(guard.pgids.values().any(|&id| id == group))
+        }
     }
 
+    /// 仅由登记范围的责任方显式重试，未确认记录不重新发信号。
+    pub fn retry_pending(&self, limit: usize, timeout: Duration) {
+        let start = std::time::Instant::now();
+        let queue = || {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let initial = queue()
+            .iter()
+            .filter(|g| g.state == ReapState::Failed)
+            .take(limit)
+            .count();
+        for _ in 0..initial.min(limit) {
+            let (mut group, left) = {
+                let mut pending = queue();
+                let Some(i) = pending.iter().position(|g| g.state == ReapState::Failed) else {
+                    break;
+                };
+                let left = timeout.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                self.resources.fetch_add(1, Ordering::SeqCst);
+                self.begin_retry(0);
+                (pending.remove(i), left)
+            };
+            let _ = group.terminate_bounded(left, true);
+            let mut pending = queue();
+            self.end_retry(0, group.state);
+            if group.state != ReapState::Confirmed {
+                pending.push(group);
+            }
+            self.resources.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn begin_retry(&self, lane: usize) {
+        let p = &mut self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[lane];
+        p.attempted += 1;
+        p.active += 1;
+    }
+    fn end_retry(&self, lane: usize, state: ReapState) {
+        let p = &mut self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[lane];
+        p.active -= 1;
+        match state {
+            ReapState::Confirmed => p.confirmed += 1,
+            ReapState::Unconfirmed => p.unknown += 1,
+            _ => p.failed += 1,
+        }
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe_creations(
+        &self,
+        data: Arc<dyn std::any::Any + Send + Sync>,
+        created: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> bool {
+        self.observation.set((data, created)).is_ok()
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observation<T: 'static>(&self) -> Option<&T> {
+        self.observation.get()?.0.downcast_ref()
+    }
+    pub fn finish_recovery(&self) {
+        if self
+            .recovery
+            .get()
+            .is_some_and(|t| t.id() == std::thread::current().id())
+        {
+            self.recovering.store(false, Ordering::SeqCst);
+        }
+    }
+    pub fn notify_recovery_on(&self, thread: std::thread::Thread) {
+        if self.recovery.set(thread).is_ok() {
+            self.recovering.store(true, Ordering::SeqCst);
+            self.wake_recovery();
+        }
+    }
+    fn wake_recovery(&self) {
+        if let Some(t) = self.recovery.get() {
+            t.unpark();
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn inject_slow_group(&self, pid: u32) {
+        self.slow.store(u64::from(pid), Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    pub fn inject_drain_failure(&self, on: bool) {
+        self.drain_failure.store(on, Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn drain_failures(&self) -> u64 {
+        self.drain_failures.load(Ordering::SeqCst)
+    }
+    #[cfg(feature = "test-support")]
+    fn check_drain(&self) -> Result<(), PlatformError> {
+        if self.drain_failure.load(Ordering::SeqCst) {
+            self.drain_failures.fetch_add(1, Ordering::SeqCst);
+            return Err(PlatformError::io(
+                "查询组排空",
+                std::io::Error::other("test"),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(feature = "test-support")]
     #[cfg(windows)]
-    pub(crate) fn managed_peer(&self, pid: u32) -> Option<bool> {
-        let jobs: Vec<_> = self.inner.lock().ok()?.jobs.values().cloned().collect();
-        is_windows_pid_in_jobs(pid, &jobs)
+    #[must_use]
+    pub fn direct_terminations(&self) -> u64 {
+        self.direct_terminations.load(Ordering::SeqCst)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn inject_partial_start(&self, on: bool) {
+        self.partial.store(on, Ordering::SeqCst);
+    }
+    #[cfg(feature = "test-support")]
+    pub fn inject_termination_failure(&self, on: bool) {
+        self.fault.store(on, Ordering::SeqCst);
     }
 
-    #[cfg(unix)]
-    pub(crate) fn managed_peer(&self, pid: u32) -> Option<bool> {
-        #[cfg(test)]
-        if let Some(test) = self.admission_test.get() {
-            let _ = test.checking.send(());
-        }
-        let guard = self.inner.lock().ok()?;
-        let pid = i32::try_from(pid).ok()?;
-        // SAFETY: 查询对端进程组，锁与启动及登记共用。
-        let group = unsafe { libc::getpgid(pid) };
-        (group > 0).then(|| guard.pgids.values().any(|&id| id == group))
-    }
     fn allocate_token(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -262,11 +579,32 @@ impl ManagedProcessRegistry {
     }
 
     #[cfg(unix)]
+    fn register_pgid(&self, token: u64, pgid: i32) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.pgids.insert(token, pgid);
+        guard.creating.remove(&token);
+        self.registration.notify_all();
+    }
+
+    #[cfg(unix)]
     fn unregister_pgid(&self, token: u64) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.pgids.remove(&token);
         }
     }
+}
+
+/// 整组处置结果，与主进程退出码独立。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReapState {
+    Active,
+    Terminating,
+    Confirmed,
+    Failed,
+    Unconfirmed,
 }
 
 /// 拥有独立作业对象/独立进程组的受管子进程组 RAII 控制句柄。
@@ -275,7 +613,13 @@ pub struct ManagedProcessGroup {
     registry: Arc<ManagedProcessRegistry>,
     token: u64,
     pid: u32,
-    terminated: bool,
+    state: ReapState,
+    pumps: Vec<std::thread::JoinHandle<()>>,
+    exit_code: i32,
+    #[cfg(test)]
+    fail_termination: bool,
+    #[cfg(windows)]
+    unassigned: bool,
     #[cfg(windows)]
     job: Arc<OwnedWindowsHandle>,
     #[cfg(windows)]
@@ -289,6 +633,11 @@ pub struct ManagedProcessGroup {
 }
 
 impl ManagedProcessGroup {
+    #[must_use]
+    pub const fn reap_state(&self) -> ReapState {
+        self.state
+    }
+
     /// 返回受管主进程的操作系统 PID。
     #[must_use]
     pub const fn pid(&self) -> u32 {
@@ -301,6 +650,14 @@ impl ManagedProcessGroup {
     ///
     /// 查询系统进程状态失败时返回 [`PlatformError::Io`]。
     pub fn try_wait(&mut self) -> Result<Option<i32>, PlatformError> {
+        if self.state == ReapState::Confirmed {
+            return Ok(Some(self.exit_code));
+        }
+        if self.state == ReapState::Unconfirmed {
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: "进程组身份不明".into(),
+            });
+        }
         #[cfg(windows)]
         {
             use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -311,7 +668,19 @@ impl ManagedProcessGroup {
             };
             // SAFETY: `proc_handle` 为受控进程句柄，轮询超时 `0` 毫秒非阻塞检查退出。
             let wait = unsafe { WaitForSingleObject(proc_handle.raw(), 0) };
+            #[cfg(test)]
+            let wait = if FAIL_WAIT.get() {
+                windows_sys::Win32::Foundation::WAIT_FAILED
+            } else {
+                wait
+            };
             if wait != WAIT_OBJECT_0 {
+                if wait != windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+                    return Err(PlatformError::io(
+                        "查询进程",
+                        std::io::Error::last_os_error(),
+                    ));
+                }
                 return Ok(None);
             }
             let mut exit_code: u32 = 0;
@@ -328,14 +697,15 @@ impl ManagedProcessGroup {
 
         #[cfg(unix)]
         {
-            let Some(child) = self.child.as_mut() else {
-                return Ok(Some(0));
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => Ok(Some(status.code().unwrap_or(-1))),
-                Ok(None) => Ok(None),
-                Err(err) => Err(PlatformError::io("非阻塞检查受管进程状态", err)),
-            }
+            observe_leader(self.pid).map_err(|err| {
+                if err.raw_os_error() == Some(libc::ECHILD) {
+                    self.state = ReapState::Unconfirmed;
+                    if let Ok(mut guard) = self.registry.inner.lock() {
+                        guard.uncertain.insert(self.token);
+                    }
+                }
+                PlatformError::io("非消费观察组长", err)
+            })
         }
     }
 
@@ -352,16 +722,14 @@ impl ManagedProcessGroup {
                 {
                     if is_windows_job_empty(&self.job) {
                         self.registry.unregister_job(self.token);
-                        self.terminated = true;
+                        self.state = ReapState::Confirmed;
+                        self.exit_code = code;
                     }
                 }
                 #[cfg(unix)]
                 {
-                    // 仅当存活探测管道到达 EOF（主进程及全部受管子孙进程均已退出）时才注销 PGID；
-                    // 若组内仍有派生子孙进程存活，必须保留注册表与清理句柄防止孤儿逃逸或绕过 IPC 核验。
-                    if self.liveness_read.as_ref().is_none_or(is_unix_pipe_closed) {
-                        self.registry.unregister_pgid(self.token);
-                        self.terminated = true;
+                    if self.state != ReapState::Confirmed {
+                        self.finish_unix()?;
                     }
                 }
                 return Ok(Some(code));
@@ -370,6 +738,18 @@ impl ManagedProcessGroup {
                 return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 在已接管的协议连接收尾时移交读写线程，失败时随原组保留。
+    pub fn attach_pumps(&mut self, threads: impl IntoIterator<Item = std::thread::JoinHandle<()>>) {
+        self.pumps.extend(threads);
+    }
+    fn join_pumps(&mut self) {
+        for pump in self.pumps.drain(..) {
+            if pump.thread().id() != std::thread::current().id() {
+                let _ = pump.join();
+            }
         }
     }
 
@@ -383,15 +763,63 @@ impl ManagedProcessGroup {
     ///
     /// 在超时上限内进程树仍未清空时返回 [`PlatformError::ProcessTerminationTimeout`]。
     pub fn terminate_and_wait(&mut self, timeout: Duration) -> Result<(), PlatformError> {
-        if self.terminated {
+        self.terminate_bounded(timeout, false)
+    }
+    fn terminate_bounded(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
+        if self.state == ReapState::Unconfirmed {
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: "无法确认组身份".into(),
+            });
+        }
+        if self.state == ReapState::Confirmed {
+            self.join_pumps();
             return Ok(());
         }
-        let res = self.terminate_inner(timeout);
-        self.terminated = true;
+        self.state = ReapState::Terminating;
+        let res = self.terminate_inner(timeout, retry);
+        if res.is_ok() {
+            self.join_pumps();
+        }
+        if self.state != ReapState::Unconfirmed {
+            self.state = if res.is_ok() {
+                ReapState::Confirmed
+            } else {
+                ReapState::Failed
+            };
+        }
         res
     }
 
-    fn terminate_inner(&mut self, timeout: Duration) -> Result<(), PlatformError> {
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_termination(&self) -> Result<(), PlatformError> {
+        #[cfg(feature = "test-support")]
+        if self.registry.fault.load(Ordering::SeqCst) {
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: String::new(),
+            });
+        }
+        #[cfg(test)]
+        if self.fail_termination {
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: String::new(),
+            });
+        }
+        Ok(())
+    }
+    fn terminate_inner(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
+        #[cfg(all(windows, not(feature = "test-support")))]
+        let _ = retry;
+        #[cfg(feature = "test-support")]
+        if self.registry.slow.load(Ordering::SeqCst) == u64::from(self.pid) {
+            if retry {
+                std::thread::sleep(timeout);
+            }
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: String::new(),
+            });
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.test_termination()?;
         #[cfg(windows)]
         {
             use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
@@ -403,26 +831,19 @@ impl ManagedProcessGroup {
             // 确保后续不仅主进程退出，全部子孙进程对象也均进入 signaled 状态。
             let pre_handles = collect_windows_job_sync_handles(&self.job);
 
-            // SAFETY: `self.job` 为本句柄独占或共享持有的有效 Job Object 句柄，退出码 `1`。
-            let ok = unsafe { TerminateJobObject(self.job.raw(), 1) };
-            if ok == 0 {
-                let err = std::io::Error::last_os_error();
-                self.registry.unregister_job(self.token);
-                return Err(PlatformError::io("终止 Windows 受管作业对象", err));
-            }
-
-            if let Some(proc_handle) = self.process.take() {
-                let rem_ms = u32::try_from(
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .min(u128::from(u32::MAX)),
-                )
-                .unwrap_or(u32::MAX);
-                // SAFETY: `proc_handle` 为受管主进程句柄，等待其进入 signaled 状态。
-                let wait_res = unsafe { WaitForSingleObject(proc_handle.raw(), rem_ms) };
-                if wait_res != WAIT_OBJECT_0 {
-                    self.registry.unregister_job(self.token);
+            if self.unassigned {
+                self.confirm_unassigned_exit(deadline)?;
+            } else {
+                // SAFETY: 句柄由登记表和当前组共同持有。
+                if unsafe { TerminateJobObject(self.job.raw(), 1) } == 0 {
+                    return Err(PlatformError::io(
+                        "终止 Windows 受管作业对象",
+                        std::io::Error::last_os_error(),
+                    ));
+                }
+                if let Some(process) = self.process.as_ref()
+                    && !process_exited(process, deadline.saturating_duration_since(Instant::now()))?
+                {
                     return Err(PlatformError::ProcessTerminationTimeout {
                         reason: "Windows 主受管进程在超时时间内未退出".to_owned(),
                     });
@@ -440,16 +861,16 @@ impl ManagedProcessGroup {
                 // SAFETY: `h` 为受管进程树成员的同步句柄，等待其彻底退出进入 signaled 状态。
                 let wait_res = unsafe { WaitForSingleObject(h.raw(), rem_ms) };
                 if wait_res != WAIT_OBJECT_0 {
-                    self.registry.unregister_job(self.token);
                     return Err(PlatformError::ProcessTerminationTimeout {
                         reason: "Windows 派生子孙进程在超时时间内未退出".to_owned(),
                     });
                 }
             }
 
+            #[cfg(feature = "test-support")]
+            self.registry.check_drain()?;
             while !is_windows_job_empty(&self.job) {
                 if Instant::now() >= deadline {
-                    self.registry.unregister_job(self.token);
                     return Err(PlatformError::ProcessTerminationTimeout {
                         reason: "Windows 作业对象内派生子进程在超时时间内未归零".to_owned(),
                     });
@@ -461,56 +882,193 @@ impl ManagedProcessGroup {
         }
 
         #[cfg(unix)]
+        self.terminate_unix(timeout, retry)
+    }
+    #[cfg(windows)]
+    fn confirm_unassigned_exit(&mut self, deadline: Instant) -> Result<(), PlatformError> {
+        let Some(process) = self.process.as_ref() else {
+            self.state = ReapState::Unconfirmed;
+            return Err(PlatformError::ProcessTerminationTimeout {
+                reason: "缺少未绑定进程的原始句柄".into(),
+            });
+        };
+        confirm_direct_exit(
+            deadline,
+            |timeout| process_exited(process, timeout),
+            || {
+                #[cfg(feature = "test-support")]
+                self.registry
+                    .direct_terminations
+                    .fetch_add(1, Ordering::SeqCst);
+                // SAFETY: 只终止创建时保留的未绑定挂起进程，句柄在整个确认期间有效。
+                if unsafe {
+                    windows_sys::Win32::System::Threading::TerminateProcess(process.raw(), 1)
+                } == 0
+                {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    fn terminate_unix(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
         {
-            // 先发送 SIGTERM 至整个独立进程组（-pgid），并在不提前调用 `child.wait()` 的情况下
-            // 读取存活探测管道至 EOF，避免僵尸组长导致 `kill(-pgid, 0)` 误判超时。
-            // SAFETY: `self.pgid` 由 `setpgid(0, 0)` 创建，组长句柄尚未 `wait()`，内核绝不复用该 PGID。
-            let _ = unsafe { libc::kill(-self.pgid, libc::SIGTERM) };
-
-            let drained = if let Some(read_file) = self.liveness_read.as_ref() {
-                wait_pipe_eof(read_file, timeout)
-            } else {
-                false
-            };
-
-            let mut timed_out_after_kill = false;
-            if !drained {
-                // SAFETY: 组长仍未 `wait()`，向 `-pgid` 发送 `SIGKILL` 强制清除全部残留子孙进程。
-                let _ = unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
-                if let Some(read_file) = self.liveness_read.as_ref() {
-                    // 附带有限 2 秒 EOF 兜底，防止极端子孙进程脱离会话且未关写端造成永久挂起。
-                    if !wait_pipe_eof(read_file, Duration::from_secs(2)) {
-                        timed_out_after_kill = true;
+            if self.child.is_none() {
+                return Err(PlatformError::ProcessTerminationTimeout {
+                    reason: "无组长凭据".into(),
+                });
+            }
+            let started = Instant::now();
+            for signal in [libc::SIGTERM, libc::SIGKILL] {
+                let budget = match (retry, signal) {
+                    (true, libc::SIGTERM) => timeout / 2,
+                    (true, _) => timeout.saturating_sub(started.elapsed()),
+                    (false, libc::SIGTERM) => timeout,
+                    (false, _) => Duration::from_secs(2),
+                };
+                if retry && budget.is_zero() {
+                    break;
+                }
+                // 仅剩已退出的组长时无需再发信号，Darwin 可能拒绝向这样的组发信号。
+                if self.try_wait()?.is_some() && self.finish_unix()? {
+                    return Ok(());
+                }
+                // SAFETY: 持有未收割组长，pgid 来自该子进程。
+                if unsafe { libc::kill(-self.pgid, signal) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ESRCH) {
+                        // 在观察与发信号之间退出时仍须核对整组，不以信号错误推断排空。
+                        if self.try_wait()?.is_some() && self.finish_unix()? {
+                            return Ok(());
+                        }
+                        return Err(PlatformError::io("终止进程组", err));
                     }
                 }
+                let start = Instant::now();
+                loop {
+                    if self.try_wait()?.is_some() && self.finish_unix()? {
+                        return Ok(());
+                    }
+                    if start.elapsed() >= budget {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
-
-            let _ = self.liveness_read.take();
-            if let Some(mut child) = self.child.take() {
-                let _ = child.wait();
-            }
-            self.registry.unregister_pgid(self.token);
-
-            if timed_out_after_kill {
-                Err(PlatformError::ProcessTerminationTimeout {
-                    reason: "SIGKILL 后进程组存活探测管道在兜底时间内未收到 EOF".to_owned(),
-                })
-            } else {
-                Ok(())
-            }
+            Err(PlatformError::ProcessTerminationTimeout {
+                reason: "进程组未确认排空".into(),
+            })
         }
+    }
+
+    #[cfg(unix)]
+    fn finish_unix(&mut self) -> Result<bool, PlatformError> {
+        #[cfg(feature = "test-support")]
+        self.registry.check_drain()?;
+        if !self.liveness_read.as_ref().is_some_and(is_unix_pipe_closed)
+            || !group_has_no_live_members(self.pgid)
+        {
+            return Ok(false);
+        }
+        let Some(child) = self.child.as_mut() else {
+            return Ok(false);
+        };
+        let status = child.wait().map_err(|e| PlatformError::io("等待组长", e))?;
+        self.state = ReapState::Confirmed;
+        self.exit_code = status.code().unwrap_or(-1);
+        self.child.take();
+        self.liveness_read.take();
+        self.registry.unregister_pgid(self.token);
+        Ok(true)
     }
 }
 
 impl Drop for ManagedProcessGroup {
     fn drop(&mut self) {
-        if !self.terminated {
-            let _ = self.terminate_and_wait(Duration::from_millis(500));
+        if self.state == ReapState::Confirmed {
+            return;
         }
+        if self.state == ReapState::Active
+            && self.terminate_and_wait(Duration::from_millis(500)).is_ok()
+        {
+            return;
+        }
+        let pending = Self {
+            registry: Arc::clone(&self.registry),
+            token: self.token,
+            pid: self.pid,
+            pumps: std::mem::take(&mut self.pumps),
+            state: self.state,
+            exit_code: self.exit_code,
+            #[cfg(test)]
+            fail_termination: self.fail_termination,
+            #[cfg(windows)]
+            unassigned: self.unassigned,
+            #[cfg(windows)]
+            job: Arc::clone(&self.job),
+            #[cfg(windows)]
+            process: self.process.take(),
+            #[cfg(unix)]
+            pgid: self.pgid,
+            #[cfg(unix)]
+            child: self.child.take(),
+            #[cfg(unix)]
+            liveness_read: self.liveness_read.take(),
+        };
+        self.registry
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(pending);
+        self.registry.wake_recovery();
     }
 }
 
 // ================================ Windows 实现 ================================
+
+#[cfg(windows)]
+fn process_exited(process: &OwnedWindowsHandle, timeout: Duration) -> Result<bool, PlatformError> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // DWORD::MAX 表示无限等待，有限期限必须避开该值。
+    let millis = u32::try_from(timeout.as_millis())
+        .unwrap_or(u32::MAX)
+        .min(u32::MAX - 1);
+    // SAFETY: 等待期间持有创建时的进程对象句柄。
+    match unsafe { WaitForSingleObject(process.raw(), millis) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(PlatformError::io(
+            "等待受管主进程退出",
+            std::io::Error::last_os_error(),
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn confirm_direct_exit(
+    deadline: Instant,
+    mut exited: impl FnMut(Duration) -> Result<bool, PlatformError>,
+    terminate: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), PlatformError> {
+    if exited(Duration::ZERO)? {
+        return Ok(());
+    }
+    // 两次调用之间可能已退出。终止请求的返回码本身不能证明进程状态。
+    let requested = terminate();
+    if exited(deadline.saturating_duration_since(Instant::now()))? {
+        return Ok(());
+    }
+    match requested {
+        Err(err) => Err(PlatformError::io("终止未绑定的挂起进程", err)),
+        Ok(()) => Err(PlatformError::ProcessTerminationTimeout {
+            reason: "未绑定的挂起进程尚未确认退出".into(),
+        }),
+    }
+}
 
 #[cfg(windows)]
 #[derive(Debug)]
@@ -628,6 +1186,12 @@ fn collect_windows_job_sync_handles(job: &OwnedWindowsHandle) -> Vec<OwnedWindow
     handles
 }
 
+#[cfg(all(windows, test))]
+thread_local! {
+    static FAIL_WAIT: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    static FAIL_DRAIN: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
 #[cfg(windows)]
 fn is_windows_job_empty(job: &OwnedWindowsHandle) -> bool {
     use windows_sys::Win32::System::JobObjects::{
@@ -649,6 +1213,8 @@ fn is_windows_job_empty(job: &OwnedWindowsHandle) -> bool {
             std::ptr::null_mut(),
         )
     };
+    #[cfg(test)]
+    let ok = if FAIL_DRAIN.get() { 0 } else { ok };
     if ok == 0 {
         return false;
     }
@@ -1020,15 +1586,33 @@ const fn windows_managed_process_creation_flags() -> u32 {
 }
 
 #[cfg(windows)]
+fn assign_suspended(
+    registry: &ManagedProcessRegistry,
+    job: &OwnedWindowsHandle,
+    process: &OwnedWindowsHandle,
+) -> std::io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+    #[cfg(not(feature = "test-support"))]
+    let _ = registry;
+    #[cfg(feature = "test-support")]
+    if registry.partial.load(Ordering::SeqCst) {
+        return Err(std::io::Error::from_raw_os_error(5));
+    }
+    // SAFETY: 作业和挂起进程的句柄在调用期间有效。
+    if unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn spawn_platform_process(
     registry: &Arc<ManagedProcessRegistry>,
     spec: &ManagedProcessSpec,
 ) -> Result<SpawnedManagedProcess, PlatformError> {
     use windows_sys::Win32::Foundation::TRUE;
-    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-        TerminateProcess,
     };
 
     let app_wide = to_wide_nul(spec.executable.as_os_str())?;
@@ -1062,6 +1646,8 @@ fn spawn_platform_process(
     // 与已配置 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 的 `STARTUPINFOEXW`，不经过任何 Shell；
     // 同时携带 `CREATE_NO_WINDOW`，防止无控制台父进程（桌面端或 `DETACHED_PROCESS` 守护进程）
     // 拉起受管子进程及派生孙进程时弹出可见控制台窗口。
+    spec.check_neutral()?;
+    // SAFETY: 参数及继承白名单已准备完成，目录句柄在调用期间保持有效。
     let created = unsafe {
         CreateProcessW(
             app_wide.as_ptr(),
@@ -1094,44 +1680,37 @@ fn spawn_platform_process(
             reason: "CreateProcessW 返回无效进程句柄".to_owned(),
         }
     })?;
-    let thread_handle = OwnedWindowsHandle::from_raw(pi.hThread).ok_or_else(|| {
-        PlatformError::ProcessSpawnFailed {
-            reason: "CreateProcessW 返回无效主线程句柄".to_owned(),
-        }
-    })?;
-
-    // SAFETY: `job` 与 `proc_handle` 均为刚刚创建且处于挂起态的有效句柄。
-    let assigned = unsafe { AssignProcessToJobObject(job.raw(), proc_handle.raw()) };
-    if assigned == 0 {
-        let err = std::io::Error::last_os_error();
-        // SAFETY: 绑定失败时终止挂起进程防止泄漏。
-        unsafe {
-            TerminateProcess(proc_handle.raw(), 1);
-        }
-        return Err(PlatformError::io("绑定受管进程至 Job Object", err));
-    }
-
+    let thread_handle = OwnedWindowsHandle::from_raw(pi.hThread);
+    let assignment_error = assign_suspended(registry, &job, &proc_handle).err();
+    let assigned = assignment_error.is_none();
     let token = registry.allocate_token();
     let job_arc = Arc::new(job);
     registry.register_job(token, Arc::clone(&job_arc));
-
-    // SAFETY: 进程已绑定到 Job Object 且已登记至注册表，立即恢复主线程并释放线程句柄。
-    let resumed = unsafe { ResumeThread(thread_handle.raw()) };
-    drop(thread_handle);
-    if resumed == u32::MAX {
-        registry.unregister_job(token);
-        return Err(PlatformError::io(
-            "唤醒挂起的受管进程主线程",
-            std::io::Error::last_os_error(),
-        ));
-    }
+    let startup_error = if let Some(error) = assignment_error {
+        Some(PlatformError::io("绑定受管进程至 Job Object", error))
+    } else if let Some(thread) = thread_handle {
+        // SAFETY: 当前持有主线程句柄且作业已登记。
+        let resumed = unsafe { ResumeThread(thread.raw()) };
+        (resumed == u32::MAX)
+            .then(|| PlatformError::io("唤醒挂起的受管进程主线程", std::io::Error::last_os_error()))
+    } else {
+        Some(PlatformError::ProcessSpawnFailed {
+            reason: "无效主线程句柄".into(),
+        })
+    };
 
     Ok(SpawnedManagedProcess {
+        startup_error,
         group: ManagedProcessGroup {
             registry: Arc::clone(registry),
             token,
+            unassigned: !assigned,
             pid: pi.dwProcessId,
-            terminated: false,
+            pumps: Vec::new(),
+            state: ReapState::Active,
+            exit_code: 0,
+            #[cfg(test)]
+            fail_termination: false,
             job: job_arc,
             process: Some(proc_handle),
         },
@@ -1323,54 +1902,78 @@ fn is_unix_pipe_closed(read_file: &File) -> bool {
 }
 
 #[cfg(unix)]
-fn wait_pipe_eof(read_file: &File, timeout: Duration) -> bool {
-    use std::os::unix::io::AsRawFd;
+fn observe_leader(pid: u32) -> std::io::Result<Option<i32>> {
+    // SAFETY: 零初始化确保 WNOHANG 无事件时 si_pid 为零。仅观察，不消费退出状态。
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        if libc::waitid(
+            libc::P_PID,
+            pid,
+            &raw mut info,
+            libc::WNOHANG | libc::WEXITED | libc::WNOWAIT,
+        ) < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((info.si_pid() != 0).then(|| {
+            if info.si_code == libc::CLD_EXITED {
+                info.si_status()
+            } else {
+                -1
+            }
+        }))
+    }
+}
 
-    let fd = read_file.as_raw_fd();
-    let deadline = Instant::now() + timeout;
-    let mut buf = [0_u8; 64];
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return false;
-        }
-        let rem_ms = i32::try_from(
-            deadline
-                .saturating_duration_since(now)
-                .as_millis()
-                .min(i32::MAX as u128),
-        )
-        .unwrap_or(i32::MAX);
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN | libc::POLLHUP,
-            revents: 0,
+#[cfg(target_os = "linux")]
+fn group_has_no_live_members(pgid: i32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let mut leader_found = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let Ok(member) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
         };
-        // SAFETY: `pfd` 指向合法单元素栈结构，`fd` 来自存活的 `File`。
-        let rc = unsafe { libc::poll(&raw mut pfd, 1, rem_ms) };
-        if rc == 0 {
+        let stat = match std::fs::read(entry.path().join("stat")) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        };
+        // comm 可含括号、空白或非 UTF-8 字节。
+        let Some(i) = stat.iter().rposition(|b| *b == b')') else {
             return false;
-        }
-        if rc < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
+        };
+        let Ok(fields) = std::str::from_utf8(&stat[i + 1..]) else {
+            return false;
+        };
+        let mut parts = fields.split_ascii_whitespace();
+        let state = parts.next();
+        let Some(group) = parts.nth(1).and_then(|s| s.parse::<i32>().ok()) else {
+            return false;
+        };
+        if group == pgid {
+            if !matches!(state, Some("Z" | "X")) {
+                return false;
             }
-            return false;
-        }
-        // SAFETY: `buf` 有效且可写，`fd` 来自存活的 `File`。
-        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
-        if n == 0 {
-            return true;
-        }
-        if n < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return false;
+            leader_found |= member == pgid;
         }
     }
+    leader_found
+}
+
+#[cfg(target_os = "macos")]
+fn group_has_no_live_members(pgid: i32) -> bool {
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = [0_i32; 1024];
+    let size = i32::try_from(std::mem::size_of_val(&pids)).unwrap_or_default();
+    let Ok(group) = u32::try_from(pgid) else {
+        return false;
+    };
+    // SAFETY: 输出为固定长度的 pid_t 数组，长度按字节计算。截断或查询失败不确认。
+    let n = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group, pids.as_mut_ptr().cast(), size) };
+    n == 4 && pids[0] == pgid
 }
 
 #[cfg(unix)]
@@ -1426,15 +2029,24 @@ fn spawn_platform_process(
         });
     }
 
-    let mut state = registry
+    spec.check_neutral()?;
+    let token = registry.allocate_token();
+    registry
         .inner
         .lock()
-        .map_err(|_| PlatformError::ProcessSpawnFailed {
-            reason: "登记表不可用".into(),
-        })?;
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| PlatformError::io("拉起 Unix 受管进程", err))?;
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .creating
+        .insert(token);
+    let mut child = cmd.spawn().map_err(|err| {
+        registry
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .creating
+            .remove(&token);
+        registry.registration.notify_all();
+        PlatformError::io("拉起 Unix 受管进程", err)
+    })?;
 
     // 子进程已创建，立即关闭父侧探测管道写端，使得仅子孙进程树持有写端引用。
     drop(write_guard);
@@ -1444,7 +2056,6 @@ fn spawn_platform_process(
         reason: "Unix 子进程 PID 超出 i32 范围".to_owned(),
     })?;
 
-    let token = registry.allocate_token();
     #[cfg(test)]
     if let Some(test) = registry.admission_test.get() {
         let _ = test
@@ -1453,8 +2064,7 @@ fn spawn_platform_process(
             .unwrap()
             .recv_timeout(Duration::from_secs(5));
     }
-    state.pgids.insert(token, process_group_id);
-    drop(state);
+    registry.register_pgid(token, process_group_id);
 
     let stdin_file = child.stdin.take().map(|inn| {
         use std::os::unix::io::IntoRawFd;
@@ -1473,11 +2083,16 @@ fn spawn_platform_process(
     });
 
     Ok(SpawnedManagedProcess {
+        startup_error: None,
         group: ManagedProcessGroup {
             registry: Arc::clone(registry),
             token,
             pid,
-            terminated: false,
+            pumps: Vec::new(),
+            state: ReapState::Active,
+            exit_code: 0,
+            #[cfg(test)]
+            fail_termination: false,
             pgid: process_group_id,
             child: Some(child),
             liveness_read: Some(liveness_read),
@@ -1878,6 +2493,97 @@ mod tests {
             "inspect_console_only" => run_inspect_console_only(),
             _ => {}
         }
+    }
+
+    #[test]
+    fn closing_after_sync_creation_refuses_handoff() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let late = scope.spawn_inner(&spec).unwrap();
+        scope.close_scope();
+        assert!(scope.claim_sync(late).is_err());
+        assert!(scope.snapshot().drained());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn peer_waits_for_registration_and_rechecks_membership() {
+        let scope = ManagedProcessRegistry::new();
+        let pid = std::process::id();
+        // SAFETY: getpgrp 仅读取当前进程组。
+        let group = unsafe { libc::getpgrp() };
+        scope.inner.lock().unwrap().creating.insert(1);
+        assert_eq!(scope.peer_membership(pid), None);
+        for (pgid, expected) in [(group, true), (i32::MAX, false)] {
+            scope.inner.lock().unwrap().creating.insert(1);
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    scope.register_pgid(1, pgid);
+                });
+                assert_eq!(scope.peer_membership(pid), Some(expected));
+            });
+            scope.unregister_pgid(1);
+        }
+    }
+
+    #[test]
+    fn uncertain_scope_cannot_exclude_local_peer() {
+        let scope = ManagedProcessRegistry::new();
+        scope.inner.lock().unwrap().uncertain.insert(1);
+        assert_eq!(scope.peer_membership(std::process::id()), None);
+        assert_eq!(
+            ManagedProcessRegistry::new().peer_membership(std::process::id()),
+            Some(false)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plat_105_wait_and_drain_faults_never_unregister_the_group() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        FAIL_WAIT.set(true);
+        let poll = group.try_wait();
+        let timed = group.wait_timeout(Duration::ZERO);
+        FAIL_WAIT.set(false);
+        assert!(poll.is_err() && timed.is_err());
+        assert_eq!(scope.snapshot().registered, 1);
+        FAIL_DRAIN.set(true);
+        let leader = group.wait_timeout(Duration::from_secs(5));
+        let still_registered = scope.snapshot().registered;
+        let stop = group.terminate_and_wait(Duration::from_millis(50));
+        FAIL_DRAIN.set(false);
+        assert_eq!(leader.unwrap(), Some(0));
+        assert_eq!(still_registered, 1);
+        assert!(stop.is_err());
+        assert_eq!(group.reap_state(), ReapState::Failed);
+        assert_eq!(scope.snapshot().registered, 1);
+        group.terminate_and_wait(Duration::from_secs(3)).unwrap();
+        assert!(scope.snapshot().drained());
+    }
+
+    #[test]
+    fn termination_failure_must_not_complete() {
+        let registry = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("helper"));
+        spec.args = vec!["--exact".into(), "process::tests::helper_anchor".into()];
+        spec.env_overrides
+            .insert(HELPER_MODE_ENV.into(), "grandchild_sleep".into());
+        let mut group = registry.spawn(&spec).expect("spawn");
+        group.fail_termination = true;
+        assert!(group.terminate_and_wait(Duration::ZERO).is_err());
+        let failed_again = group.terminate_and_wait(Duration::ZERO).is_err();
+        group.fail_termination = false;
+        assert_eq!(group.reap_state(), ReapState::Failed);
+        assert!(registry.is_pid_managed(group.pid()));
+        group
+            .terminate_and_wait(Duration::from_secs(3))
+            .expect("cleanup");
+        group.terminate_and_wait(Duration::ZERO).expect("confirmed");
+        assert!(failed_again);
     }
 
     #[cfg(windows)]
@@ -2389,6 +3095,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn terminate_confirms_already_exited_unreaped_leader() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while group.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        group.terminate_and_wait(Duration::from_secs(1)).unwrap();
+        assert!(scope.snapshot().drained());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn unix_wait_timeout_keeps_pgid_until_grandchildren_exit() {
         let root = unique_temp_dir("wait-timeout-tree");
         assert!(fs::create_dir_all(&root).is_ok());
@@ -2499,6 +3221,31 @@ mod tests {
 
         drop(cmd);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unassigned_exit_requires_handle_evidence() {
+        let denied = || Err(std::io::Error::from_raw_os_error(5));
+        let deadline = Instant::now();
+        confirm_direct_exit(deadline, |_| Ok(true), || panic!("已退出不得再终止")).unwrap();
+        let mut race = [false, true].into_iter();
+        confirm_direct_exit(deadline, |_| Ok(race.next().unwrap()), denied).unwrap();
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|Ok(false),denied),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(5))
+        );
+        assert!(matches!(
+            confirm_direct_exit(deadline, |_| Ok(false), || Ok(())),
+            Err(PlatformError::ProcessTerminationTimeout { .. })
+        ));
+        let failed = || PlatformError::io("wait", std::io::Error::from_raw_os_error(6));
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|Err(failed()),||panic!("查询失败")),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(6))
+        );
+        let mut waits = [Ok(false), Err(failed())].into_iter();
+        assert!(
+            matches!(confirm_direct_exit(deadline,|_|waits.next().unwrap(),denied),Err(PlatformError::Io{source,..}) if source.raw_os_error()==Some(6))
+        );
     }
 
     #[cfg(windows)]

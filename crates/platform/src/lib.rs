@@ -23,6 +23,7 @@ pub mod ipc;
 pub mod keyvault;
 pub mod lock;
 pub mod net_watch;
+pub mod operation;
 pub mod paths;
 pub mod process;
 pub mod random;

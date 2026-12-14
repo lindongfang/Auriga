@@ -1,6 +1,57 @@
 //! 驱动声明与运行数据，不涉及客户端序列化或网络帧。
 use crate::DriverTrack;
 use std::fmt;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Range,
+    Redirect,
+    Type,
+    NotEmpty,
+    Identity,
+    Permission,
+    Restore,
+    Query,
+    Unsupported,
+    Occupied,
+    Missing,
+    Exists,
+    Budget,
+    Io,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Validate,
+    Create,
+    Write,
+    Flush,
+    Verify,
+    Enumerate,
+    Remove,
+    Restore,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    Created,
+    Possible,
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationFailure {
+    pub kind: Kind,
+    pub stage: Stage,
+    pub code: Option<i32>,
+    pub effect: Effect,
+    pub rollback: Option<Kind>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LaunchFault {
+    ScopeClosed,
+    RecoveryPending,
+    SupervisorUnavailable,
+    SpawnFailed { code: Option<i32> },
+    Directory(OperationFailure),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeltaMergeMode {
@@ -14,6 +65,8 @@ pub enum DeltaMergeMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DriverError {
+    Launch(LaunchFault),
+    Staging(OperationFailure),
     /// 原生协议版本不兼容。
     ProtocolIncompatible,
     /// 调用方未获授权。

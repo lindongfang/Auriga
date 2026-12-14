@@ -1,11 +1,14 @@
 //! 无头宿主结构化轮转日志与敏感信息全链路脱敏。
 //!
+//! ```compile_fail,E0277
+//! let _ = serde_json::to_string(&auriga_platform::redaction::Redacted::new("private"));
+//! ```
+//!
 //! - 严格仅使用纯 `std::fs` + `tracing_subscriber::filter::Targets` + `.with_ansi(false)`，
 //!   避免引入 `env-filter` / `ansi` 引起的历史 CVE 与多版本冲突；
 //! - 所有密钥载体使用 [`Redacted`] 包装，日志行写出前同步经过文本规则脱敏；
 //! - 支持按单文件字节上限自动滚动重命名，并清理超出保留天数的历史归档。
 
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -23,36 +26,7 @@ pub const DEFAULT_MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// 日志历史归档默认保留天数（7 天）。
 pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
 
-/// 敏感字符串或凭据载体脱敏包装类型：`Debug` 与 `Display` 一律只输出 `[REDACTED]`。
-#[derive(Clone, Eq, PartialEq)]
-pub struct Redacted<T>(pub T);
-
-impl<T> Redacted<T> {
-    /// 构造脱敏包装器。
-    #[must_use]
-    pub const fn new(inner: T) -> Self {
-        Self(inner)
-    }
-
-    /// 访问内部原始引用（仅限向授权子进程/加密库传参时使用，严禁格式化输出）。
-    #[must_use]
-    pub const fn expose_secret(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> fmt::Debug for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
-impl<T> fmt::Display for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
-    }
-}
-
+pub use auriga_platform::redaction::Redacted;
 pub use auriga_platform::redaction::redact_sensitive_text;
 
 /// 宿主轮转日志配置。

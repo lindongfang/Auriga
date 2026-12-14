@@ -54,7 +54,7 @@ use crate::desktop::client_config::{
     SavedRemoteNode, load_desktop_client_config, save_desktop_client_config_atomic,
 };
 use crate::keyvault_adapter::{build_keyvault_policy, map_key_protection_level};
-use crate::logging::{Redacted, redact_sensitive_text};
+use auriga_platform::redaction::{Redacted, redact_sensitive_text};
 
 const PAIRING_CODE_PREFIX: &str = "auriga-pair:v1:";
 const RECONNECT_BACKOFF_MS: &[u64] = &[200, 500, 1000, 2000, 5000];

@@ -41,6 +41,16 @@ jobs:
           cargo fetch --locked
           cargo build -p auriga-node --bin auri --locked
           npm run check:rust
+      - name: Vue 正式入口双内核负载、历史前插和滚动
+        timeout-minutes: 10
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          npm --prefix clients run bench:workbench
+      - name: Vue 正式入口原生窗口冷启动与热附着
+        timeout-minutes: 10
+        run: |
+          . ./testing/ci/windows-owner.ps1
+          node testing/suites/desktop-workbench/vue-startup.mjs
   rust-unix:
     name: Rust 工作区检查（${{ matrix.os }}）
     strategy:
@@ -72,6 +82,11 @@ jobs:
           npm ci
           npm ci --prefix clients
           npm run build:web
+      - name: macOS 正式入口与双内核回归
+        if: matrix.os == 'macos-latest'
+        run: |
+          npx --prefix clients playwright install chromium webkit
+          npm run check:web
       - name: 预取全目标 Rust 锁文件依赖
         run: cargo fetch --locked
       - name: 校验默认无头 auri 二进制零 GUI 依赖
@@ -111,6 +126,17 @@ jobs:
           target/debug/auri daemon stop \
             --data-dir "$RUNNER_TEMP/auri-smoke/data" \
             --log-dir "$RUNNER_TEMP/auri-smoke/logs"
+      - name: Vue 正式入口原生窗口冷启动与热附着
+        timeout-minutes: 10
+        env:
+          AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+        run: |
+          npm --prefix clients run build
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            WEBKIT_DISABLE_DMABUF_RENDERER=1 xvfb-run -a node testing/suites/desktop-workbench/vue-startup.mjs
+          else
+            node testing/suites/desktop-workbench/vue-startup.mjs
+          fi
       - name: 构建 Release 验收用例
         id: release-build
         timeout-minutes: 15

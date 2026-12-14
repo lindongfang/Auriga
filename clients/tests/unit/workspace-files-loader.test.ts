@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
 import type { WorkspaceFilesListResult } from "@auriga/contract-client";
-import { createWorkspaceFilesLoader } from "../../apps/desktop-workbench/src/workbench/workspace-files-loader.js";
+import { createWorkspaceFilesLoader } from "../../apps/desktop-workbench/vue/shared/workspace-files-loader.js";
 
 it.each(["node", "session", "revoke", "unmount", "refresh"])("WGIT-006 ignores late success and failure after %s", async (change) => {
   const scope = { nodeId: "a", sessionId: "one", readable: true };
   const events: unknown[] = [];
-  const loader = createWorkspaceFilesLoader(() => scope,
+  const loader = createWorkspaceFilesLoader<WorkspaceFilesListResult>(() => scope,
     (result, error) => events.push([result, error]), (busy) => events.push(busy));
   loader.sync();
   let resolve!: (value: WorkspaceFilesListResult) => void;
