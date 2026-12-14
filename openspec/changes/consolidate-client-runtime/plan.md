@@ -1,0 +1,69 @@
+# Plan
+
+## Execution Model
+
+基于本地 3b3f1af8 的独立工作树。独立 tester 起草用例，独立 reviewer 检查单一 Rust 客户端技术域，主执行者编码。集成交付时另用独立 tester 与 reviewer 同时核对干净受测提交。
+
+## Parallel Assessment
+
+传输和请求表共用 Client，串行改动。独立检视与验收可并行，使用隔离目标目录。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1、SC2 统一帧与错误 | none | coder | crates/client、crates/desktop、crates/node/tests、docs/architecture | 连接封装、错误阶段、手动及桌面消费者、回归测试 | PV2、PV3 |
+| WP2 | SC3 编号预算与恢复 | WP1 | coder | crates/client、testing/ci/client-consumers.mjs、docs/architecture、README.md | 预算、恢复预检、外部构建及迁移说明 | PV2、PV3 |
+| WP3 | SC1 至 SC3 集成交付 | WP2 | tester、reviewer、主执行者 | openspec/changes/consolidate-client-runtime/plan.md、openspec/changes/consolidate-client-runtime/tasks.md | 受测提交结论和问题闭环 | PV1 至 PV3 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 固定传输失败语义 | 超时、取消、错误分类 |
+| 2 | WP2 | 基于发送前检查引入预算 | 编号、恢复和最小构建 |
+| 3 | WP3 | 固定同一提交 | 全部用例 |
+
+## Project Verify
+
+在仓库根目录执行 [tests.md](tests.md) 中的用例。零命中不算通过。
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `node testing/suites/verify-suite.mjs --change consolidate-client-runtime`、`npm run check:spec` | 变更和全仓规范通过 |
+| PV2 | `cargo test --locked -p auriga-client --features native`、`node testing/ci/client-consumers.mjs` | CRT-001 至 CRT-007 的定向断言与六组构建通过 |
+| PV3 | `cargo test --locked -p auriga-desktop --test m4_desktop_multinode_and_remote_mode -- --test-threads=1`、`cargo test --locked -p auriga-node --test m5_remote_notifier_and_hpke cltr_007`、`npm run check`、`npm run build:rust`、`git diff --check` | CRT-001 至 CRT-007 的真实链路及三平台回归，无未解释失败 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立 reviewer | [Lens-Contract] 编号及失败语义 [Lens-Security] 撤权 [Lens-Governance] 验收覆盖 | PV1 通过，重大问题按两步规则闭环 | passed | 3b3f1af8 加六份产物，PV1 通过，独立 reviewer R1 0 findings |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | pending | 待验收 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+以隔离本机宿主及真实回环网关执行握手、命令、订阅、重连与撤权，桌面与独立 SDK 分开核对。检查退出后资源释放。
+
+## Risks
+
+受控对端不能替代实际准入。原始日志保存在 `testing/runs/consolidate-client-runtime/`，缺平台记 not-run。
+
+## Handoff
+
+本地分支保持干净，交接受测提交与证据，独立验收通过前保留 2.1 未勾选。上次解耦门禁不代签。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Verification Results
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| CRT-001 至 CRT-007 | 独立 tester | 无 | not-run | 待实施与独立验收 |
