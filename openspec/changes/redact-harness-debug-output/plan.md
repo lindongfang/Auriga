@@ -58,7 +58,7 @@ WP1 先建立反向验证与正向对照。WP2 和 WP3 分包独立，串行落�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、spec、r2_tech、r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 嵌套输出、实收对照、协议和执行前提 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | R1 -> R2。pre-code HDBG-v1 R1 tech 通过，spec 指出 HD-S01。HDBG-v2（设计 `28CDECF37B14`，用例 `CECAFA77B8FB`）两项结构校验及两人增量复核通过。两位新 R2 独立核对目标映射、内联原文及双格式断言，绑定风险未发现新增高危，均通过 |
-| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `b7e17a80281a80e2fda6474d082467c6959fe215`。两人核对 tester 逐例报告和 23 份日志哈希，确认两组验收缺口，未发现生产行为变化。修复后须原提出者复核、tester 增量复验和全新 R2 |
+| 集成交付门禁 | tech、spec、integration_r2_tech、integration_r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 -> R2。R1 `b7e17a80` 发现两组验收缺口。原提出者在 `fad65756` 和 `fd86034a` 分别关闭，复核实现通过。两位新 R2 在 `fd86034a04fbccdff6e9bfd7a4e0d974f04da34b` 核对修复上下游、绑定风险、tester 逐例报告和证据，独立实现检视均 passed。Linux、macOS 原生未执行，公告库在线更新失败，必验项未齐 |
 
 ## Main E2E
 
@@ -85,8 +85,8 @@ R2 另发现上游 `harness-api/src/model.rs` 与 `protocol/src/commands.rs` 的
 | HD-S01 | R1 spec | major | pre-code HDBG-v1 | 单独打印 `CodexReviewTarget` 会暴露分支、提交哈希与标题，须独立验证四类目标及父请求 | pre-code HDBG-v2 | closed | spec 复核设计与 HDBG-003 已覆盖双格式、嵌套、标题缺省及完整字节，tech 核对原生映射、编码顺序与内联交付无额外请求 |
 | HD-T01 | 集成 R1 tech | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 首个终态即返回，关闭时未排空，迟到事件可漏检 | fad65756e33217c76c8c1ae1348dae29f462d930 | closed | tech 核对 tester 新报告，确认有界排空、三项反例和两次独立故障对照通过 |
 | HD-S02 | 集成 R1 spec | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T01 同源。普通回复仅判断非空，未核对增量次序及唯一终态 | fad65756e33217c76c8c1ae1348dae29f462d930 | closed | spec 核实缺段、重复终态分别触发失败，四组对照均为 89 帧、回收 20 个进程 |
-| HD-T02 | 集成 R1 tech | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 复用的敏感断言失败时回显表达式或实收原值 | 待修复 | open | tester 以编译器和两个二进制验证失败路径，tech 复核。成功日志无泄漏 |
-| HD-S03 | 集成 R1 spec | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T02 同源。ACP-006、031、授权和 Codex 错误映射需固定断言消息 | 待修复 | open | spec 确认两份临时 Clippy 日志已去除 41、4 行命中内容，需补修复后的故障输出证据 |
+| HD-T02 | 集成 R1 tech | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 复用的敏感断言失败时回显表达式或实收原值 | fd86034a04fbccdff6e9bfd7a4e0d974f04da34b | closed | tech 复核三次增量，CMUX-004 公共读取函数的意外字段及真实超时现仅报类别，正常响应和恢复、审批字节检查保留，独立复算 11 项哈希一致 |
+| HD-S03 | 集成 R1 spec | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T02 同源。ACP-006、031、授权和 Codex 错误映射需固定断言消息 | fd86034a04fbccdff6e9bfd7a4e0d974f04da34b | closed | spec 核对原两份临时编译日志已去除 41、4 行命中内容。故障对照和二进制复核通过，授权拒绝与超长地址均无左右值 |
 
 ## Verification Results
 
@@ -170,3 +170,22 @@ Windows x86_64 MSVC，Rust 1.98.1，干净受测提交 `b7e17a80281a80e2fda6474d
 | HDBG-010 | tester | 9c0f72cf | not-run | Windows 两包默认及全特性各 63+116，集成三种特性各 14+6+7。全工作区严格 Clippy、格式、规格通过，复核旧版构建、双内核、Rust、独立消费者和供应链快照。保留在线拉取失败及两平台缺口 |
 
 开发者对照 `9c0f72cf` 和修复后隔离副本，以含意外 `jsonrpc` 字段的报文经过模拟桩读入、指定响应超时、反转授权拒绝类别和超长地址判定分别触发故障。原版前两项各输出标记一次，后两项各输出两行左右值。修复后四次均退出 101、固定类别各一次，标记及左右值均为零，见 `r1-wire-controls.txt`。同一测试文件的实收字段、审批、配置和增量断言一并使用固定提示。协议单测 63 和共享连接集成 6 通过，拆出恢复结果比对后严格 Clippy 通过，见 `r1-wire-check-final.txt`、`r1-wire-clippy-final.txt`。未改生产。
+
+### 集成 R1 第三次增量复验及 R2
+
+`fd86034a04fbccdff6e9bfd7a4e0d974f04da34b`，Windows x86_64 MSVC，Rust 1.98.1。tester 与两轮审查者共同核对 `r1-wire-retest-handoff.txt`、`r1-wire-retest-controls.txt` 和 `r1-wire-retest-binaries.txt`。两位原提出者各自关闭剩余问题。两名全新 R2 审查者复核事件核对、回收和诊断修复上下游，核对 23+17+6 份日志及完整 Rust 日志哈希，未发现新增有效高危。生产实现自 `b7e17a80` 未变。下表为 tester 独立结论，未变部分列出复用来源。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HDBG-001 | tester | fd86034a | passed | 复核 `9c0f72cf` 启动命令、注册表与嵌套断言 |
+| HDBG-002 | tester | fd86034a | passed | 重跑协议单测，ACP-006、运行库预览正反对照沿用 `9c0f72cf` |
+| HDBG-003 | tester | fd86034a | passed | 协议单测与共享连接重跑，原生条目、审查目标与审批断言保留 |
+| HDBG-004 | tester | fd86034a | passed | 授权拒绝、超长地址分别引入错误，两条均只印类别或样本序号。授权、提问、回退正常路径通过 |
+| HDBG-005 | tester | fd86034a | passed | 错误和诊断单测通过。ACP-031 及事件流沿用 `9c0f72cf` |
+| HDBG-006 | tester | fd86034a | passed | `fad65756` 实收参数、环境与输入，`9c0f72cf` 的 ACP-006 |
+| HDBG-007 | tester | fd86034a | passed | `fad65756` 恢复、能力拒绝、完整事件次序、终态唯一与关闭排空 |
+| HDBG-008 | tester | fd86034a | passed | 共享连接整组和 CMUX-004 单跑，意外字段、超时及正常编号匹配对照通过。`fad65756` 受管 10 项及事件负例 3 项，89 帧、回收 20 个进程 |
+| HDBG-009 | tester | fd86034a | passed | `b7e17a80` 五组 16 项，宿主路径无改动 |
+| HDBG-010 | tester | fd86034a | not-run | Windows 默认、全特性各 63+6，工作区全特性共享连接 6，五个程序旧模板零命中。复核 `b7e17a80` 的 PV4、PV5 与增量覆盖。Linux、macOS 原生未执行，在线 RustSec 更新失败 |
+
+两平台各自 HDBG-001 至 HDBG-010 均为 not-run。主执行者在此提交重跑三包两目标交叉静态检查通过，编译缓存无法硬链接时使用复制。已核快照 `65a1036c` 离线四类通过。保留在线失败与真实厂商专项 not-run。补齐环境后按原用例及受测版本独立补验，不勾选集成任务，不归档。下一批按独立调用路径推进共享连接归属，回退时与本批分开。
