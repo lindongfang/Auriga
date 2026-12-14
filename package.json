@@ -11,7 +11,7 @@
     "build:web": "npm --prefix clients run build",
     "check": "npm run check:spec && npm run check:web && npm run check:rust",
     "check:rust": "npm run build:web && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --lib --bins --all-features --locked && cargo test --workspace --tests --all-features --locked -- --test-threads=2 && cargo test --workspace --doc --locked",
-    "check:spec": "openspec validate --all --strict && openspec validate --archived --strict && openspec schema validate spec-driven && node testing/suites/verify-suite.mjs",
+    "check:spec": "node --test testing/suites/openspec-config.test.mjs && openspec validate --all --strict && openspec validate --archived --strict && openspec schema validate spec-driven && node testing/suites/verify-suite.mjs",
     "check:web": "npm --prefix clients run check",
     "lint:commits": "commitlint",
     "prepare": "husky"
@@ -20,7 +20,8 @@
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
     "@fission-ai/openspec": "2.2.0",
-    "husky": "9.1.7"
+    "husky": "9.1.7",
+    "yaml": "2.9.1"
   },
   "overrides": {
     "cross-spawn": "^7.1.2",

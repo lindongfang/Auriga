@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {configErrors} from './openspec-config.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CASE_HEADING_RE = /^### ([A-Z][A-Z0-9]*-[A-Z0-9-]*\d{2,3}) (.+)$/gm;
@@ -772,35 +773,8 @@ function validateOpenSpecConfig(check) {
 
   if (!exists(configPath)) return;
 
-  const lines = read(configPath).split('\n');
-  let blockIndent = null;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const indent = line.match(/^ */)?.[0].length ?? 0;
-
-    if (blockIndent !== null) {
-      if (indent > blockIndent) continue;
-      blockIndent = null;
-    }
-    if (/:\s*[|>][+-]?\s*$/.test(line)) {
-      blockIndent = indent;
-      continue;
-    }
-
-    const listMatch = line.match(/^\s*-\s+(.*)$/);
-    if (listMatch) {
-      const val = stripYamlInlineComment(listMatch[1]).trim();
-      const isQuoted =
-        (val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'));
-      if (!isQuoted && /:\s/.test(val)) {
-        check(
-          false,
-          `${configPath}:${i + 1}: 未加引号的 YAML 列表项包含 ": "（会导致 OpenSpec CLI 解析失败并静默忽略整个 config.yaml），请用单引号包裹该行`,
-        );
-      }
-    }
+  for (const message of configErrors(read(configPath))) {
+    check(false, `${configPath}: ${message}`);
   }
 }
 
@@ -1576,7 +1550,7 @@ function validateChange(changeName, explicitMode, check, stats, collisionContext
         } else if (fStatus === 'closed (invalid)' || fStatus === 'closed (by-design)') {
           check(
             fRetest.length > 0 && !PENDING_PLACEHOLDER_RE.test(fRetest),
-            `${planPath}: Finding "${fId}" 已标为 ${fStatus}，第 8 列 Retest / Re-review 必须记录原审阅者核实依据（不得为空或 pending）`,
+            `${planPath}: Finding "${fId}" 已标为 ${fStatus}，第 8 列 Retest / Re-review 必须记录原提出者或独立接替者的核实依据（不得为空或 pending）`,
           );
         }
 
