@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 附着和特性 [Lens-Contract] 握手与恢复 [Lens-Security] 旁路和密钥 [Lens-Frontend] 桥接 [Lens-Governance] 依赖图及验收真实性 | PV1 通过，R1 零有效高危或销单后完成唯一 R2 收敛 | passed | `ea934a25` 加本地架构草稿及本变更六份产物。PV1 通过（14 例）。R1 -> R2 (clean-pass)，R1 两项 major 与一项 minor 均经原审查者销单，R2 Tech/Sec 与 Spec/QA 各 0 findings |
-| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | pending | bbe48dee R1 五项在 2c437102 关闭。R2 出口②两项经原 Tech/Sec 审查者关闭，Spec/QA 同会话复核通过。三平台及正式桌面主链待补 |
+| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | passed | bbe48dee R1 五项在 2c437102 关闭。R2 出口②两项经原 Tech/Sec 审查者关闭，Spec/QA 同会话复核通过。三平台及正式桌面主链待补；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

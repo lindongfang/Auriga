@@ -141,7 +141,7 @@
 
 ### Requirement: 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离
 
-`auriga-control-plane` MUST 扩展 `HarnessPort`、`HarnessSessionHandle`、`HarnessStreamEvent` 与唯一根 `SessionActor`，在维持串行定序、`LocalOwner`/`RemoteClient` 写权限隔离及四层单向依赖的前提下支持：`SessionPrompt(effort)`/`ExternalSessionPrompt(effort)`；活跃期 `SessionSteer`（直发并发连接，持权威 `native_turn_id` 且 `activeTurnNotSteerable` 不破流）；空闲期 `SessionFork`（派生独立逻辑与原生会话）；空闲期 `SessionReview`（纳入现有回合与看门狗监管）；对于冷态未建连会话在执行 `effort`、`fork` 或 `review` 前 MUST 支持按需唤醒握手刷新 `HarnessCapabilities` 后再裁决。
+`auriga-node` 内的控制面 MUST 扩展 `HarnessPort`、`HarnessSessionHandle`、`HarnessStreamEvent` 与唯一根 `SessionActor`，在维持串行定序、`LocalOwner`/`RemoteClient` 写权限隔离及四层单向依赖的前提下支持：`SessionPrompt(effort)`/`ExternalSessionPrompt(effort)`；活跃期 `SessionSteer`（直发并发连接，持权威 `native_turn_id` 且 `activeTurnNotSteerable` 不破流）；空闲期 `SessionFork`（派生独立逻辑与原生会话）；空闲期 `SessionReview`（纳入现有回合与看门狗监管）；对于冷态未建连会话在执行 `effort`、`fork` 或 `review` 前 MUST 支持按需唤醒握手刷新 `HarnessCapabilities` 后再裁决。
 
 #### Scenario: 活跃 `steer`、空闲 `fork`/`review` 串行定序及越权/状态校验拒绝
 
@@ -168,40 +168,40 @@
 
 ### Requirement: 会话重命名持久幂等执行、标题归一化脱敏与摘要实时广播
 
-控制面 MUST 对 `session_rename` 强制校验 `SessionWriteToken` 并执行 `CommandDurability::Persistent` 持久级幂等（同一 `(clientId, requestId)` 与相同参数重放原结果而不重复写库，同键异参拒绝）；控制面 MUST 校验非空 `sessionId` 且拦截不存在或正在并发硬删除的会话，将 `None`、空串或纯空白标题归一化为 `None`（恢复默认路径派生展示），裁剪合法标题首尾空白并拒绝含控制字符或超长（超过 `200` 字符或 `1024` UTF-8 字节）标题；持久化更新 `control.db` 后 MUST 同步触发 `WatchTopic::SessionsSummary` 修订号递增广播并返回最新 `SessionSummary`，全程零 Harness 子进程拉起且错误响应、调试输出与日志均不得泄露用户标题原文。
+控制面 MUST 对 `session_rename` 强制校验 `SessionWriteToken` 并执行 `CommandDurability::Persistent` 持久级幂等（同一 `(clientId, requestId)` 与相同参数重放原结果而不重复写库，同键异参拒绝）；控制面 MUST 校验非空 `sessionId` 且拦截不存在或正在并发硬删除的会话，将 `None`、空串或纯空白标题归一化为 `None`（恢复默认路径派生展示），裁剪合法标题首尾空白并拒绝含控制字符或超长（超过 `200` 字符或 `1024` UTF-8 字节）标题；持久化更新 `control.db` 后 MUST 同步触发 `WatchTopic::SessionsSummary` 修订号递增广播并仅确认目标 `sessionId`，全程零 Harness 子进程拉起且错误响应、调试输出与日志均不得泄露用户标题原文。
 
 #### Scenario: `session_rename` 权限隔离、标题归一化脱敏、状态校验与零进程执行
 
 - **WHEN** 分别以 `LocalOwner`、`RemoteClient`、`LocalAdmin` 与 `RemoteNotifier` 调用控制面 `session_rename`（覆盖合法标题首尾裁剪、`title: None` 与纯空白恢复默认、含控制字符与超长 `> 200` 字符或 `> 1024` UTF-8 字节标题、空白或不存在 `sessionId`、正处于硬删除守卫中的 `sessionId` 以及冷态/已归档会话）时
-- **THEN** `LocalOwner` 与 `RemoteClient` 对合法请求 MUST 成功持久化更新并按规范化语义返回最新 `SessionSummary`（`None` / 空串 / 纯空白返回 `title: None`，`archived` 会话保持 `archived: true`），且全程 `HarnessPort::start_session` 与 `HarnessPort::resume_session` 调用次数 MUST 为 `0`；`LocalAdmin` 与 `RemoteNotifier` MUST 被拦截返回 `Unauthorized`；空白/不存在/硬删除中 `sessionId` 与超长或含控制字符标题 MUST 返回 `InvalidRequest` 且原会话标题保持不变；所有失败响应与 `SessionRenameParams`/`SessionSummary` `Debug` 输出 MUST 不含标题原文
+- **THEN** `LocalOwner` 与 `RemoteClient` 对合法请求 MUST 成功持久化更新并返回目标 `sessionId`，读取摘要反映规范化状态（`None` / 空串 / 纯空白返回 `title: None`，`archived` 会话保持 `archived: true`），且全程 `HarnessPort::start_session` 与 `HarnessPort::resume_session` 调用次数 MUST 为 `0`；`LocalAdmin` 与 `RemoteNotifier` MUST 被拦截返回 `Unauthorized`；空白/不存在/硬删除中 `sessionId` 与超长或含控制字符标题 MUST 返回 `InvalidRequest` 且原会话标题保持不变；所有失败响应与 `SessionRenameParams`/`SessionSummary` `Debug` 输出 MUST 不含标题原文
 
 #### Scenario: `session_rename` 跨连接 `SessionsSummary` 实时广播与持久幂等跨重启重放
 
 - **WHEN** 已授权客户端订阅 `WatchTopic::SessionsSummary` 期间，另一客户端先后通过 `ingress` 对活跃及冷态会话发送 `session_rename`（先重命名为自定义标题，再传 `title: None` 清空恢复），随后以同一 `(clientId, requestId)` 在同实例及共享持久化存储重建的新控制面实例上重放相同请求并对比同键异参请求时
-- **THEN** 观察订阅端 MUST 实时收到 `revision` 严格递增的 `WatchUpdate(SessionsSummary)` 快照并精确反映最新 `title` 及清空回 `None` 结果；同键同参在持久窗口内（含跨实例重建后）MUST 直接重放先前的 `SessionSummary` 且 `ControlStore::update_session_title` 写入次数不再递增；同键异参请求 MUST 返回 `InvalidRequest`（幂等冲突）且不覆盖既有标题
+- **THEN** 观察订阅端 MUST 实时收到 `revision` 严格递增的 `WatchUpdate(SessionsSummary)` 快照并精确反映最新 `title` 及清空回 `None` 结果；同键同参在持久窗口内（含跨实例重建后）MUST 直接重放原 `sessionId` 成功确认 且 `ControlStore::update_session_title` 写入次数不再递增；同键异参请求 MUST 返回 `InvalidRequest`（幂等冲突）且不覆盖既有标题
 
 ### Requirement: Git Worktree 隔离创建、原生 Fork 挂载与按需先排空回收
 
-控制面 MUST 通过窄端口支持在 `session_create` 与 `session_fork` 中按需创建绑定隔离的 Git Worktree（持久化元数据并脱敏路径，非法/空分支名与冲突报错，下游失败时补偿回滚）；`session_archive` 与 `session_delete_hard` 在 `cleanup_worktree == false` 或存在同工作区兄弟会话时 MUST 保留磁盘目录；仅当 `cleanup_worktree == true` 清理受管 Worktree 前 MUST 先加锁阻断并发重建与外部接管，等待全部绑定该路径的 `SessionActor` 受管进程组（含触发 `thread/unsubscribe` 解锁及临时目录清理）彻底退出后再移除并 `prune`。
+控制面 MUST 通过窄端口支持在 `session_create` 与 `session_fork` 中按需创建绑定隔离的 Git Worktree（持久化元数据并脱敏路径，非法/空分支名与冲突报错，下游失败时发起受归属核验约束的补偿）；`session_archive` 与 `session_delete_hard` 在 `cleanup_worktree == false` 或存在同工作区兄弟会话时 MUST 保留磁盘目录；仅当 `cleanup_worktree == true` 清理受管 Worktree 前 MUST 先加锁阻断并发重建与外部接管，等待全部绑定该路径的 `SessionActor` 受管进程组（含触发 `thread/unsubscribe` 解锁及临时目录清理）彻底退出后再对已验证目标执行移除与 `prune --dry-run` 只读检查，确认目标解绑且不得清理旁树登记。
 
 #### Scenario: 并发双 Worktree 隔离创建、原生 Fork 挂载、冲突报错与失败补偿回滚
 
-- **WHEN** 在同一 Git 仓库并发创建两个独立 Worktree 会话及一次启用 Worktree 的 `session_fork`，随后尝试以已被占用的分支名或空分支名创建 Worktree，并模拟驱动 `fork_thread` 失败时
-- **THEN** 两个并发会话与派生会话 MUST 各自绑定独立隔离目录并写入互不干扰的文件（主仓库工作区保持干净），`SessionSummary` 准确回填且跨重启保留 `gitBranch`、`isWorktree`、`worktreePath`（`Debug` 脱敏）与 `worktreeCleaned`；冲突分支与显式空分支名创建 MUST 返回 `InvalidRequest`；`fork_thread` 失败 MUST 自动补偿清理刚创建的 Worktree 目录不留孤儿残留
+- **WHEN** 在同一 Git 仓库并发创建两个独立 Worktree 会话及一次启用 Worktree 的 `session_fork`，随后尝试以已被占用的分支名或空分支名创建 Worktree，并分别在归属证据完整、丢失和清理受阻时模拟驱动 `fork_thread` 失败
+- **THEN** 两个并发会话与派生会话 MUST 各自绑定独立隔离目录并写入互不干扰的文件（主仓库工作区保持干净），`SessionSummary` 准确回填且跨重启保留 `gitBranch`、`isWorktree`、`worktreePath`（`Debug` 脱敏）与 `worktreeCleaned`；冲突分支与显式空分支名创建 MUST 返回 `InvalidRequest`；`fork_thread` 失败 MUST 自动发起补偿，证据充分且可移除时清理本次创建目录不留孤儿残留，缺证时保留目录，缺证或回收失败均须报告脱敏失败
 
 #### Scenario: `cleanupWorktree: false` 防误删保护与 `cleanupWorktree: true` 句柄先排空清理
 
 - **WHEN** 存在一个运行中或待卸载的受管 Worktree 会话时，先分别执行 `session_archive(cleanupWorktree: false)`、存在共享兄弟会话下的 `cleanupWorktree: true` 清理及针对非受管普通会话的 `session_delete_hard(cleanupWorktree: true)`，随后在无共享兄弟会话且活跃进程占锁窗口内执行 `session_archive(archived: true, cleanupWorktree: true)` 与 `session_delete_hard(cleanupWorktree: true)` 时
-- **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与在途停用卸载任务彻底排空归零，再无错误移除磁盘 Worktree 目录并清理 Git 元数据，同步将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）
+- **THEN** `cleanupWorktree: false`、共享兄弟会话场景与非受管工作区场景 MUST 完整保留磁盘目录（共享兄弟会话触发清理返回 `InvalidRequest`）；`cleanupWorktree: true` 清理受管 Worktree 前 MUST 先在工作区清理互斥守卫保护下将绑定该目录的活跃 `SessionActor` 受管进程组与在途停用卸载任务彻底排空归零，确认归属后移除磁盘 Worktree 目录并清理 Git 元数据，仅确认移除与解绑完成后将 `worktreeCleaned` 更新为 `true`（归档场景）或完成全链路硬删除清理（硬删除场景）。未完成绑定若目录消失且无法核实解绑，MUST 保留绑定并报错，已标记完成的重复清理保持幂等
 
 ### Requirement: 会话运行配置动态切换串行校验、权限拦截与摘要广播
 
-控制面 `session_config_update` MUST 强制校验 `SessionWriteToken` 与 `Persistent` 幂等，拒绝空白/空更新/归档会话；`SessionActor` 串行校验更新：对 `model` 仅检查安全语法且零本地白名单拦截，对 `permissionMode` 校验能力支持与枚举；仅将显式改动项记为覆写并在激活/唤醒时按单维 Delta 下发，失败不脏写且成功后实时广播 `SessionsSummary`。
+控制面 `session_config_update` MUST 强制校验 `SessionWriteToken` 与 `Persistent` 幂等，拒绝空白/空更新/归档会话；`SessionActor` 串行校验更新：对 `model` 仅检查安全语法且零本地白名单拦截，对 `permissionMode` 校验能力支持与枚举；仅将显式改动项记为覆写并在激活/唤醒时按单维 Delta 下发，失败不脏写且成功时仅返回 `sessionId` 并实时广播 `SessionsSummary`。
 
 #### Scenario: `session_config_update` 权限矩阵、能力与枚举校验、幂等重放及 `SessionsSummary` 实时广播
 
 - **WHEN** 在控制面分别执行：（1）以 `LocalAdmin` 与 `RemoteNotifier` 调用 `session_config_update`；（2）以合法写令牌向未声明 `permissionModes` 的驱动（如 `pi`）提交 `permissionMode`、向已声明能力会话提交越界 `permissionMode` 与非法控制字符 `model`、提交任意合法自定义模型名（如 `"custom/my-model-2026"`，包含空模型列表冷态驱动）、向已归档会话提交或全空字段；（3）先验证驱动下发失败时不脏写，再对冷会话与活跃会话成功切换合法自定义 `model` 或 `permissionMode` 并重放同幂等键请求时
-- **THEN** 场景（1）MUST 返回 `Unauthorized`；场景（2）不支持权限维度 MUST 返回 `CapabilityUnsupported`，越界 `permissionMode`/含控制字符 `model`/空参数/归档会话 MUST 返回 `InvalidRequest`，合法自定义模型名 MUST 无白名单阻断并成功转发至底层驱动（如 `turn/start` 或 `session/set_model`）；场景（3）失败时 `SessionSummary` 生效值保持原值，成功时同幂等键重放仅执行一次真实切换、`SessionsSummary` 广播最新状态且未修改维度保持零覆写
+- **THEN** 场景（1）MUST 返回 `Unauthorized`；场景（2）不支持权限维度 MUST 返回 `CapabilityUnsupported`，越界 `permissionMode`/含控制字符 `model`/空参数/归档会话 MUST 返回 `InvalidRequest`，合法自定义模型名 MUST 无白名单阻断并成功转发至底层驱动（如 `turn/start` 或 `session/set_model`）；场景（3）失败时 `SessionSummary` 生效值保持原值，成功时首次和重放仅确认 `sessionId`，同幂等键仅执行一次真实切换、`SessionsSummary` 广播最新状态且未修改维度保持零覆写
 
 ### Requirement: 控制面结构化提问单次裁决屏障、状态持久化与隐私脱敏
 
@@ -338,3 +338,24 @@
 
 - **WHEN** 同一驱动已通过新建会话确认权限候选或明确无模式，随后在原工作区、另一工作区、新工作树或配置换代后再次创建，含旧代结果迟到
 - **THEN** 同一有效范围内已确认无模式的请求 MUST 在创建前返回 `CapabilityUnsupported`，已知越界返回 `InvalidRequest`。工作区、驱动和配置世代间不得借用候选、默认项或空结论，缺少本次连接能力也不得借用目录或历史连接放行
+
+### Requirement: 受管工作树清理须具备可复核的归属证据
+
+受管清理和创建失败补偿 MUST 在控制面批准范围内核实物理路径与归属，仅凭目录布局、路径字符串或缺失的 Git 元数据 MUST NOT 删除现存目录。
+
+#### Scenario: 首次清理归属不足
+- **WHEN** 受管布局下已有目录但 Git 指针缺失、伪造、登记不匹配或归属查询失败
+- **THEN** 系统 MUST 保留目录和内容，返回脱敏失败，不得标记清理完成或执行影响其他工作树的清理
+
+#### Scenario: 已验证移除途中发生解绑或路径替换
+- **WHEN** 已核实登记的工作树移除时遇到短暂占用并丢失元数据，或重试前目标被替换
+- **THEN** 系统 MUST 仅对同次操作可证明仍为原对象且已解绑的残留执行有界清理，替换、无法核实或预算耗尽时停止并报告失败，其他工作树保持完整
+
+### Requirement: 持久和瞬态命令共享请求键
+
+同一节点 MUST 在授权后按同一客户端与请求号检查两个窗口。有效期与容量仍分别计算，瞬态命令只写内存，不争抢控制库写锁。
+
+#### Scenario: 跨窗口同键异参
+
+- **WHEN** 有效持久请求键被瞬态命令复用，或有效瞬态请求键被持久命令复用
+- **THEN** MUST 返回 InvalidRequest 且不执行第二条命令，跨重启仍识别有效持久键，已淘汰键和其他客户端的键不构成冲突。

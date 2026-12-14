@@ -1,32 +1,39 @@
 # session-transcript 长期验收套件
 
 - 对应长期规格：openspec/specs/session-transcript/spec.md
-- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md
+- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028, IMB-021, IMB-022, IMB-023, IMB-024, IMB-025, IMB-026
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md
 
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001、TRNS-008 |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2 无损升级 v3 与高版本库防降级保护 | TRNS-011 |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2/v3 无损升级 v4 与高版本库防降级保护 | TRNS-019 |
-| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 时间窗批量合并及 Append 与 Replace 语义保持 | TRNS-002 |
-| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | TRNS-003 |
-| openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | TRNS-004 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001、TRNS-008、IMB-023 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2 无损升级 v3 与高版本库防降级保护 | TRNS-011、IMB-023 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2/v3 无损升级 v4 与高版本库防降级保护 | TRNS-019、IMB-023 |
+| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 时间窗批量合并及 Append 与 Replace 语义保持 | TRNS-002、IMB-024 |
+| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | TRNS-003、IMB-021 |
+| openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | TRNS-004、IMB-021 |
 | openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、区间读取、路径防穿越与硬删除回收 | TRNS-005、TRNS-009 |
 | openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、路径防穿越、共享 CAS 引用安全硬删与空间回收 | TRNS-012 |
 | openspec/specs/session-transcript/spec.md | 上行临时 `Blob` 单附件硬上限、归属原子转正与孤儿清理 | 临时 Blob 超上限拒绝、防覆写冲突、原子转正与幂等清理边界 | TRNS-006、TRNS-007 |
 | openspec/specs/session-transcript/spec.md | `session_subagents` 侧表维护与主子隔离只读轮次分页 | 多次委派独立落表、主子隔离分页与嵌套子步骤 O(1) 检索 | TRNS-009 |
 | openspec/specs/session-transcript/spec.md | 展示快照恢复水位保留下一次轮次起始索引 | 干净排空会话重启后准确返回 `next_turn_index` 防止唤醒轮次碰撞 | TRNS-010 |
-| openspec/specs/session-transcript/spec.md | 单条目落盘硬上限与首尾窗口截断防爆 | 重型过程条目单批及跨批滑动截断与核心对话免截断 | TRNS-013 |
-| openspec/specs/session-transcript/spec.md | 下行重型文本 Zstd 透明外置与内联 Base64 媒体去重落盘 | 内联光栅图去重落盘、主动载荷拒绝提取与下行文本外置透明还原边界 | TRNS-014、TRNS-015、TRNS-016 |
+| openspec/specs/session-transcript/spec.md | 单条目落盘硬上限与首尾窗口截断防爆 | 重型过程条目单批及跨批滑动截断与核心对话免截断 | TRNS-013、IMB-025 |
+| openspec/specs/session-transcript/spec.md | 下行重型文本 Zstd 透明外置与内联 Base64 媒体去重落盘 | 内联光栅图去重落盘、主动载荷拒绝提取与下行文本外置透明还原边界 | TRNS-014、TRNS-015、TRNS-016、IMB-025 |
 | openspec/specs/session-transcript/spec.md | 空闲期有界微步物理自愈与大绑定语句非缓存防线 | 活跃写入期间安全跳过自愈、空闲期回收空闲页与截断 WAL 文件 | TRNS-017、TRNS-018 |
-| openspec/specs/session-transcript/spec.md | L1 冷态过程条目无损折叠与幂等空间回收 | 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等 | TRNS-020 |
+| openspec/specs/session-transcript/spec.md | L1 冷态过程条目无损折叠与幂等空间回收 | 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等 | TRNS-020、IMB-026 |
 | openspec/specs/session-transcript/spec.md | 展示快照存储账单统计与只读页级拆解 | 只读账单拆解精确统计页占用、分类 Blob 及空目录零副作用 | TRNS-021 |
-| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022、TRNS-025、TRNS-026、TRNS-028 |
+| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022、TRNS-025、TRNS-026、TRNS-028、IMB-023 |
 | openspec/specs/session-transcript/spec.md | 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪 | 保留前缀防抢占、`df-` Blob 登记及 `revert_session_turns` 原子裁剪与独占垃圾回收 | TRNS-023、TRNS-026、TRNS-027 |
-| openspec/specs/session-transcript/spec.md | 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容 | `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原 | TRNS-024 |
+| openspec/specs/session-transcript/spec.md | 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容 | `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原 | TRNS-024、IMB-024 |
+| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 分级拒收与异步失败 | IMB-021 |
+| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 排空和异常重启 | IMB-021 |
+| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 回退合并缺口和执行隔离 | IMB-022 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 执行事实及公开块往返 | IMB-024 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 分段追加与独立读取预算 | IMB-025 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 共享对象与失效引用 | IMB-026 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 旧数据与来源可信度 | IMB-023 |
 
 ## Cases
 
@@ -71,7 +78,6 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在隔离临时目录打开 `TranscriptStore`：① 客户端甲暂存临时 `blob-tmp-1`、`blob-tmp-2`、`blob-claimed-1` 与已过期 `blob-ttl-expired`，并将 `blob-claimed-1` 通过 `claim_for_session` 转正为会话 `sess-1` 的持久附件；② 由客户端乙尝试调用 `release_ephemeral("blob-tmp-1", "client-b")` 越权释放，再由甲对 `blob-tmp-1` 连续两次调用 `release_ephemeral("blob-tmp-1", "client-a")`；③ 甲尝试调用 `release_ephemeral("blob-claimed-1", "client-a")`；④ 调用 `release_owner_leases("client-a")` 模拟客户端甲断连清理，核对 `blob-tmp-2` 与持久 `blob-claimed-1` 的数据库行和磁盘文件；⑤ 推进逻辑时钟超过 `blob-ttl-expired` 过期时间并调用 `purge_expired_ephemeral_blobs(now_ms)`，最后停机清理临时目录。
 - 预期结果：① 乙越权释放 `blob-tmp-1` 被拒绝报错；甲首次释放成功删除 `blob-tmp-1` 库行与磁盘文件，第二次重复释放保持幂等（不报错）且无副作用；② 已转正的 `blob-claimed-1` 在显式释放（保护拒绝）与 `release_owner_leases("client-a")` 断连批量清理中均不得被误删；③ `blob-tmp-2` 在断连批量清理后库行与物理文件彻底消失；④ `purge_expired_ephemeral_blobs` 精确删除过期 `blob-ttl-expired` 库行与文件，持久附件与未过期项完整保留。
-
 
 ### TRNS-008 `transcript.db` v2 建库、v1→v2 单事务平滑迁移与高版本只读零字节拒启
 
@@ -198,3 +204,39 @@
 - 用例级别：L5
 - 操作步骤：每步执行 `cargo metadata --locked --format-version 1`、`cargo build --locked --workspace` 和 `cargo test --locked -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`。比较基准清单、锁文件、依赖图及扫描根实际命中的源码，核对当前文档命令和路径。
 - 预期结果：七包数量不变，宿主消费对应新包，已迁移包无旧别名或重复版本。存储包工作区依赖仅 protocol、platform，下行包工作区传递依赖仅 platform，远程网关仅 protocol。双库隔离和驱动护栏覆盖新目录，不因空扫描误过。无新增依赖、客户端协议或 TypeScript 变动。
+
+### IMB-021 两级拒收与崩溃
+
+- 用例级别：L5
+- 操作步骤：混排两个根主子事件、登记和排空，分别堵塞两级队列、阻断批提交、退出写线程、使排空或缺口登记失败和超时。A 活跃 B 已排空时异常退出，另测库缺失和损坏。
+- 预期结果：保序有界无旁路，首级微秒级非阻塞拒收，后续失败报告全部受影响根、代际与未确认范围，审批和实时流继续。接收不作提交。后续成功及正常关闭不消缺口，未确认不清脏。重启仅 A 脏，B 保持水位与代际，坏库返回不可用且控制面继续。
+
+### IMB-022 回退及代际隔离
+
+- 用例级别：L5
+- 操作步骤：封闭排空旧执行，保留轮 0、1，裁剪 2、3。将内存和库内缺口分别置于 2、1、两处及未知位置，注入前缀提交失败，比较立即分页和重启，再删除复用索引并送迟到和重复事件。
+- 预期结果：仅缺轮 2 可清，其他继承。水位、前缀和缺口同事务且提交后更新内存，失败不半切换。重启结果一致，旧事件不写入。
+
+### IMB-023 版本与来源保真
+
+- 用例级别：L5
+- 操作步骤：新建库、逐个迁移 v1 至 v6 副本，故障中断重开并对 v8 比较文件及旁日志。恢复含缺时间、来源、预览和未完成记录的备份，写入锚点、Diff、Usage 和重复时间戳，换代分页。
+- 预期结果：WAL、增量回收、v7 索引完整，迁移单事务保留子表、引用、折叠信息与历史，v8 字节不变无辅助文件。锚点、差异、用量及首次非空时间稳定，旧空值仍空。创建来源、首次纳管、外部继承分别表达，损失与未完成标识保留，预览不补成正本。
+
+### IMB-024 结构化历史及计划
+
+- 用例级别：L5
+- 操作步骤：同锚点同批和跨批追加、替换再追加。主子重复工具、测试、构建、审批、提问、公开推理和摘要分别写入。计划由完成改为待办再传超量多字节清单，冷折叠、回退和只读分页。
+- 预期结果：单锚点保留最终覆盖语义及最新序号，分次事实、状态、时间与观测值保真，裁决只读，推理文本、摘要与未知有别。计划各留最新，完成标记可回退，条数与字段有界，合法 UTF-8 且 JSON 至多 16 KiB，折叠和换代后仍可还原。读取零驱动拉起。
+
+### IMB-025 外置与预算
+
+- 用例级别：L5
+- 操作步骤：单批及跨批追加超长 UTF-8 工具输入输出、Unknown、消息、推理、差异和关键状态。跨会话重复内联 PNG、伪装 SVG 和错误魔数。测列表、分页与分段读取，破坏外置文件或压低解压限额，观察写入字节。
+- 预期结果：过程字段独立保留合法首尾和精确累计丢弃数。核心、公开推理与差异免普通截断，可完整还原，异常明示。PNG 单物理件各自引用，伪装不提取。Zstd 仅复用一致对象，行内紧凑预览，追加不反复重写全量。列表不解压，页预算不足给分段引用，损坏保留引用并标缺口，预览降级不阻断整页。
+
+### IMB-026 引用与冷态折叠
+
+- 用例级别：L5
+- 操作步骤：构造归档、活跃脏、未刷写根及截止前后已完结与运行中子域，混合共享和独享 tz-*、cm-* 与上行附件。两次折叠，分叉、回退、租约过期、硬删并模拟物理清理失败后重启。
+- 预期结果：仅目标重型过程折叠，跳过计数正确，时间、首尾和原字节量保留，二次零改写。核心、推理、子表、计划和图片不折叠。仅末引用解除才回收并推进空间回收。每次按节点、类别、归属、权限和租约或正式引用验证，转正附件仍可读，末引用解除立即拒读且重启重试清理。

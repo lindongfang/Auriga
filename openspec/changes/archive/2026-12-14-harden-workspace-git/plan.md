@@ -51,7 +51,7 @@ df95f36a 独立 Windows 增量验收见 tester/df95f36a/time.log。WGIT-R2-TS-07
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | passed | R1 -> R2 (clean-pass)；fcfb0c7d 四项经原审查者核销，2e99d03d 冷审 Tech/Sec 通过，Spec/QA 一项局部遗漏在 4114871e 同会话复核通过 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | pending | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。fd0bb68d 新增验收断言，8a680b8a、56300d77 和 f0a9d481 由原 R2 同会话复核。4a24dfa6、95c6fcd8 和 82453ef3 双视角增量复核通过。跨平台验收未齐，2.1 待定。 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 实际进程与句柄 [Lens-Security] 误删与越权 [Lens-Contract] 导出样本 [Lens-Frontend] 双内核 [Lens-Governance] 退化证据 | 固定提交独立验收通过且高危闭环 | passed | R1 -> R2 (clean-pass) 仅指检视。8e1638d8 两视角八单由原审查者在 4f2e7453 核销，独立 R2 双视角零新增，原 R2 在 d99b2cc6 和 12574195 复核测试增量通过。fd0bb68d 新增验收断言，8a680b8a、56300d77 和 f0a9d481 由原 R2 同会话复核。4a24dfa6、95c6fcd8 和 82453ef3 双视角增量复核通过。跨平台验收未齐；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

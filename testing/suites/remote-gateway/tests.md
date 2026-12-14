@@ -19,7 +19,7 @@
 | openspec/specs/remote-gateway/spec.md | 免配证书 Direct TLS 1.3 热插拔启停与 SPKI 指纹输出 | 默认关闭不绑定端口、TLS 1.3 自签与自定义证书 SPKI 固定及热关闭释放 | RMTG-001 |
 | openspec/specs/remote-gateway/spec.md | WSS 纯协议控制通道接入、资源硬上限与心跳保活 | WSS 单次首帧建连驱动完整会话、非协议路径零静态网页与心跳超时断开 | RMTG-002 |
 | openspec/specs/remote-gateway/spec.md | WSS 纯协议控制通道接入、资源硬上限与心跳保活 | 拒绝超 256 KiB 帧、握手超时、跨协议版本与自报本机形态 | RMTG-003 |
-| openspec/specs/remote-gateway/spec.md | 设备 JWS 鉴权的大载荷上下行旁路流 | `RemoteClient` 经设备 JWS 流式上传与区间下载大载荷及安全拦截 | RMTG-004 |
+| openspec/specs/remote-gateway/spec.md | 设备 JWS 鉴权的大载荷上下行旁路流 | `RemoteClient` 经设备 JWS 流式上传与区间下载大载荷及安全拦截 | RMTG-004、DCN-007 |
 | openspec/specs/remote-gateway/spec.md | 短期配对窗口在线提交待审与防刷限流 | 开窗提交待审、本机审批轮询与未开窗/错令牌/超限防刷拒绝 | RMTG-005 |
 
 ## Cases

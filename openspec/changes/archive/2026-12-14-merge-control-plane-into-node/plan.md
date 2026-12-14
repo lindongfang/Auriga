@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 用例和写范围 [Lens-Security] 签发与层级 | PV1 通过且问题闭环 | passed | 818a8562 加六产物，PV1 通过，独立 R1 零发现，归档来源同步范围增量核对通过 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 准入、签发和撤权 [Lens-Contract] 审批定序 [Lens-Platform] 生产特性与依赖 | 必需用例通过且问题闭环 | pending | 4c50c0d4 Windows 独立验收通过，R1 → R2 (clean-pass)，Linux 和 macOS 待验 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 准入、签发和撤权 [Lens-Contract] 审批定序 [Lens-Platform] 生产特性与依赖 | 必需用例通过且问题闭环 | passed | 4c50c0d4 Windows 独立验收通过，R1 → R2 (clean-pass)，Linux 和 macOS 待验；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 

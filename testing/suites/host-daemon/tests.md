@@ -1,8 +1,8 @@
 # host-daemon 长期验收套件
 
 - 对应长期规格：openspec/specs/host-daemon/spec.md
-- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038, DAEM-039, DAEM-040
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-protect-harness-config-startup/tests.md
+- Stable IDs: DAEM-001, DAEM-002, DAEM-003, DAEM-004, DAEM-005, DAEM-006, DAEM-007, DAEM-008, DAEM-009, DAEM-010, DAEM-011, DAEM-013, DAEM-014, DAEM-015, DAEM-016, DAEM-017, DAEM-018, DAEM-019, DAEM-020, DAEM-021, DAEM-022, DAEM-023, DAEM-024, DAEM-025, DAEM-026, DAEM-027, DAEM-028, DAEM-029, DAEM-030, DAEM-031, DAEM-032, DAEM-033, DAEM-034, DAEM-035, DAEM-036, DAEM-037, DAEM-038, DAEM-039, DAEM-040, WGIT-001, WGIT-002, WGIT-003, WGIT-004, IMB-003, IMB-006, IMB-028
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-codex-acp-interop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-agy-acp-runtime-guardrails/tests.md, openspec/changes/archive/2026-12-05-m4-remote-gateway-and-tls/tests.md, openspec/changes/archive/2026-12-05-m5-notifier-ui-and-schema-probe/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-host-workspace-fs-b07/tests.md, openspec/changes/archive/2026-12-06-workbench-integration-i01/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-harness-descriptor-ha01/tests.md, openspec/changes/archive/2026-12-08-host-create-directory-388/tests.md, openspec/changes/archive/2026-12-08-host-list-directories-356/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-protect-harness-config-startup/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -44,6 +44,11 @@
 | openspec/specs/host-daemon/spec.md | 宿主机受控单层目录创建、跨平台名称校验与安全错误映射 | 宿主受控单层目录创建、非法名与重名/只读拦截、四角色鉴权、联动建会话与日志零泄漏 | DAEM-037 |
 | openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 配置读取失败后修复重试 | DAEM-039 |
 | openspec/specs/host-daemon/spec.md | 驱动配置读取失败拒启与保存后启动失败隔离 | 保存成功后新实例启动失败 | DAEM-040 |
+| openspec/specs/host-daemon/spec.md | 工作区 Git 受管执行与故障降级 | 两类 Git 操作受管且有界退出 | WGIT-001、WGIT-002、WGIT-003、IMB-028 |
+| openspec/specs/host-daemon/spec.md | 工作区 Git 受管执行与故障降级 | 查询失败保留普通文件与独立行数降级 | WGIT-002、WGIT-004 |
+| openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 停机与提交及迟到结果竞争 | IMB-006 |
+| openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 运行中及停机期间的实例回收恢复 | IMB-006 |
+| openspec/specs/host-daemon/spec.md | 实例启动范围关闭与收束 | 共享启动池的独立宿主 | IMB-006 |
 
 ## Cases
 
@@ -280,3 +285,45 @@
 - 用例级别：L5
 - 操作步骤：运行 `cargo test -p auriga-node --test harness_governance_d1_d11_e2e --test driver_conformance --test standard_acp_interop --locked`。以配置 A 开启受控长回合，记录进程和实收参数。本机所有者通过 `harness_config_update` 提交可通过校验且触发换代的 B，核对成功回执、列表和文件。仅在首次按 B 创建新实例时让对端启动握手失败，核对失败归属，再放行 A 完成回合。停机重开同一目录，解除对端故障后核对列表与新进程实收参数。另按长期用例 ACP-081 执行双轨启动、恢复、取消和静态护栏回归。
 - 预期结果：B 已提交并被新启动采用，失败单独返回，不静默改用 A，不重放更新。旧进程按 A 完成原回合，失败后与重启后文件和列表仍为 B，新进程使用 B。默认 Codex 仅收 `app-server --stdio`，agy 仅收 `acp`，无额外参数或环境覆写。常规新建与 `turn/start` 未改项省略或为 `null`，`thread/resume`、`session/resume` 和 `session/load` 观测值不回填，不附加设置请求或无关探测，不重建无关进程或破坏缓存。取消不株连共享会话。
+
+### WGIT-001 统一查找与无 Shell 调用
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-workspace --locked` 与 `cargo test -p auriga-node --test workspace_dependency_rules --locked`。为两个宿主提供顺序相反的两套含空格目录和可识别 Git，检查文件探测、status、numstat、HEAD、分支、add、list、remove、prune 的实收参数、工作目录、环境与 stdin。逐一提交前导横杠、空白、控制符、连续点、.lock 后缀、元字符和非法路径段分支名。追踪两条生产调用链。
+- 预期结果：每宿主只按本次搜索路径直启绝对路径程序，参数分离，stdin 为 EOF，两个 GIT_TERMINAL_PROMPT 与 GIT_OPTIONAL_LOCKS 值均为 0，内部通道环境线索未传入。非法分支零启动。workspace 只有一处查找与执行入口，平台无 Git 领域规则，控制面保留授权与清理裁决。
+
+### WGIT-002 双流上限、截止与后代持管
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-platform -p auriga-workspace --locked`。两路径分别让进程挂起、非零退出、组长成功退出但孙进程持管、双流同时高速输出、读管报错。按 status 和 numstat 各 4 MiB、HEAD 512 KiB、工作树各流 1 MiB 构造恰好上限与多一字节，超限前缀本身合法。记录单调时间、保留字节、读任务数、组长及后代实际存活与注销顺序。交叉注入取消、状态查询失败与回收无法确认，分别核对执行原因和回收状态。
+- 预期结果：等限完整可用，超限机器结果整份拒用，HEAD 报大小超限，诊断流有界排空或丢弃且无明文。文件 5 秒、工作树 30 秒单命令截止生效，持管不无限等，双流共享 200 ms 排空宽限。读管、状态、超时、取消和溢出可区分，回收未确认时保留原执行原因并报告未确认，不得报成功。收尾后无残存进程、登记或读任务。Windows 先入 Job 再恢复，Unix 完成组清理前不消费组长退出状态。日志、错误及 Debug 不含路径、参数、正文或诊断哨兵。
+
+### WGIT-003 宿主真实准入与停机竞争
+
+- 用例级别：L6
+- 操作步骤：运行 `cargo test -p auriga-node --all-features --locked` 中宿主集成用例。通过真实本机连接驱动文件和工作树请求，令替身及其后代按夹具显式提供的地址分别连接同一 Owner 监听器，设非受管同用户客户端作对照。Unix 另在进程成功启动、身份登记尚未发布时卡住宿主，令进程立即连接并发送合法 Hello，等监听器确认已收到连接并进入身份核验后检查放行事件数，再解除屏障完成登记。用屏障卡住排队、启动前、运行、组长退出持管四个阶段，分别取消查询、断开写请求等待方及发起宿主停机。关闭准入后释放屏障再提交请求，记录启动计数、守卫和目录锁释放顺序。
+- 预期结果：两路径登记窗口内均无提前放行、授权或 Welcome，解除屏障后受管连接在 Hello 处理前拒绝，无关同用户对照正常握手。取消单次查询不影响并行查询或无关驱动。写结果仍由控制面接收，无重复写入。关闭后无新启动，排队守卫无遗漏，进程组、读管与在途守卫归零后才释放宿主资源，同目录重启无迟发命令。
+
+### WGIT-004 变更可用性与文件边界
+
+- 用例级别：L5
+- 操作步骤：运行 `cargo test -p auriga-node --test workspace_fs_sandbox --locked` 及 workspace 测试。对干净仓库、无 HEAD 新仓库、含改删增及二进制的嵌套目录、非 Git、缺 Git、探测失败执行两种 changedOnly。依次令 status 非零、超时、溢出、缺尾 NUL、重命名缺第二路径，再仅令 numstat 失败。组合路径前缀、重型目录、越界链接与未授权请求，读取普通文件。
+- 预期结果：成功空集为 true，前缀按目录段过滤，统计失败及无 HEAD 时保留有效状态和类型，未知行数不填零。清单不可用为 false，无部分变更，完整列表仍有有界普通文件且能读，仅变更为空。截断标志独立，重型目录跳过，越界和无权读取仍拒绝。
+
+### IMB-003 统一入口与隔离
+
+- 用例级别：L6
+- 操作步骤：启动两个临时宿主，CLI 与桌面发现同端点。经本机、远程、显式进程内连接验证缺首帧、合法 Hello、未授权、撤权和全过期配对。并发主子审批、重复决定、远程池断开重连，核查日志、指纹、密钥接口及远端数据目录。
+- 预期结果：每条连接只握手一次，授权只来自 TrustGate 和账本，拒绝非法首帧与撤权访问，过期窗口返回 404。每棵树单一 SessionActor 串行且审批只裁决一次，重连按已应用位置重订阅，节点、请求和订阅不串用。远端零会话落库，指纹稳定，日志无秘密。
+
+### IMB-006 双实例停机与故障恢复
+
+- 用例级别：L6
+- 操作步骤：共享创建池的 A、B 分别运行受管进程及暂存操作。关闭 A 同时提交、接管、迟投递并令文件和进程回收失败，放弃等待后解除故障。分别在运行中与停机中复测，观察锁与排空时间线。
+- 预期结果：第一步关闭 A 准入，唤醒并取消排队，已受理资源仍归 A。连接关已接管组，其余自动按实例限时退避分批恢复并记录两路结果，无身份不重试。第三步归零前保持锁且不排空存储，超时报未完成。B 可继续运行和新建，冷启动只清本实例确认孤儿。
+
+### IMB-028 受管 Git 与文件清单
+
+- 用例级别：L6
+- 操作步骤：按同一活动变更 host-daemon、client-protocol 增量，对工作树及文件查询注入挂起子孙、受管连接、截断输出、停机、清单或统计独立失败。新旧客户端交换 changesAvailable 为 true、false、缺省和非法 null 的空集、截断及长路径样本。
+- 预期结果：无 Shell，绝对路径参数数组，禁交互与可选锁。握手前拒绝受管连接，进程组与管道限时回收，执行错误和回收确认分报，停机后无迟发。截断数据不采信，清单失败保留有界普通列表或仅变更空集并标不可用，统计失败保留类别不造行数。新端区分三态、拒绝 null，仅成功未截断空集代表无变化，旧端可忽略字段。控制帧严格小于 256 KiB。

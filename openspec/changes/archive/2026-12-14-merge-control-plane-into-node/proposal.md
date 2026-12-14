@@ -33,4 +33,4 @@ Rust 工作区、节点、后端集成测试、长期用例执行路径和架构
 
 ## Exploration
 
-按[迁移计划](../../../docs/plans/backend-refactor/overview.md)第 4 步及 ADR-0042、0043 执行。已复核[术语表](../../../docs/architecture/glossary.md)，沿用现有裁决。
+按[迁移计划](../../../../docs/plans/backend-refactor/overview.md)第 4 步及 ADR-0042、0043 执行。已复核[术语表](../../../../docs/architecture/glossary.md)，沿用现有裁决。
