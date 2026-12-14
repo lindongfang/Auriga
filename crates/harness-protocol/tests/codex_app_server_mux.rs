@@ -161,14 +161,6 @@ fn spawn_grandchild_holder() -> Option<u32> {
     Some(child.id())
 }
 
-fn log_stdin_line(log_path: Option<&Path>, line: &str) {
-    if let Some(p) = log_path
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 fn write_json_line(stdout: &mut impl Write, val: &Value) {
     let s = serde_json::to_string(val).expect("serialize mock json");
     let _ = writeln!(stdout, "{s}");
@@ -176,23 +168,26 @@ fn write_json_line(stdout: &mut impl Write, val: &Value) {
 }
 
 fn read_next_json(reader: &mut impl BufRead, log_path: Option<&Path>) -> Option<Value> {
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).ok()?;
+        let n = reader.read_until(b'\n', &mut line).ok()?;
         if n == 0 {
             return None;
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        // 先保存实收字节，保留空行、非法输入和末帧是否有分隔符。
+        if let Some(path) = log_path {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut log| log.write_all(&line))
+                .expect("capture mock input");
+        }
+        if line == b"\n" || line == b"\r\n" {
             continue;
         }
-        log_stdin_line(log_path, trimmed);
-        let parsed: Value = serde_json::from_str(trimmed).ok()?;
-        if parsed.get("jsonrpc").is_some() {
-            log_stdin_line(log_path, "ERROR_UNEXPECTED_JSONRPC_HEADER");
-        }
-        return Some(parsed);
+        return serde_json::from_slice(&line).ok();
     }
 }
 
@@ -1206,14 +1201,15 @@ fn wait_until_pid_exited(pid: u32) {
 
 fn read_logged_stdin_values(path: &Path) -> Vec<Value> {
     let raw = fs::read_to_string(path).unwrap_or_default();
-    assert!(
-        !raw.contains("ERROR_UNEXPECTED_JSONRPC_HEADER"),
-        "出站报文出现意外的 jsonrpc 字段"
-    );
     raw.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| serde_json::from_str::<Value>(l).expect("valid logged json"))
+        .map(|l| {
+            let frame = serde_json::from_str::<Value>(l).expect("valid logged json");
+            assert!(
+                frame.get("jsonrpc").is_none(),
+                "出站报文出现意外的 jsonrpc 字段"
+            );
+            frame
+        })
         .collect()
 }
 

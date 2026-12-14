@@ -3,8 +3,8 @@ use super::{
     CodexMultiplexConfig, CodexServerNotification, CodexThreadRouteConfig, DriverError, Duration,
     ManagedProcessRegistry, Ordering, Path, PathBuf, TempTestDir, ThreadResumeParams,
     ThreadStartParams, Write, build_rt, complete_mock_handshake, connect_codex_multiplex_client,
-    json, mock_spec, read_logged_stdin_values, read_next_json, timeout,
-    wait_for_logged_response_id, wait_until_pid_exited, write_json_line,
+    json, mock_spec, read_next_json, timeout, wait_for_logged_response_id, wait_until_pid_exited,
+    write_json_line,
 };
 use auriga_harness_protocol::{
     CodexRoutedNotificationObserver, CodexThreadItem, CodexThreadRouteHandle,
@@ -245,60 +245,83 @@ pub(super) fn run() {
         assert!(!registry.is_pid_managed(pid));
         result.expect("routed lifecycle");
     });
-    let frames = read_logged_stdin_values(&log);
-    assert_eq!(frames.len(), 14);
-    assert!(
-        frames[0]
-            == json!({"id":1,"method":"initialize","params":{
-                "clientInfo":{"name":"auriga","title":"Auriga","version":env!("CARGO_PKG_VERSION")},
-                "capabilities":{"experimentalApi":false}
-            }})
-            && frames[1] == json!({"method":"initialized"}),
-        "handshake shape"
-    );
     let raw = std::fs::read_to_string(&log).expect("protocol capture");
-    let lines = raw.lines().filter(|line| !line.is_empty()).skip(2);
-    let mut requests = Vec::new();
-    let mut replies = std::collections::BTreeSet::new();
-    for (f, line) in frames[2..].iter().zip(lines) {
-        if let Some(method) = f["method"].as_str() {
-            let p = &f["params"];
-            let cwd = p["cwd"].as_str().expect("cwd");
-            let params = if method == "thread/resume" {
-                json!({"threadId":cwd,"cwd":cwd})
-            } else {
-                json!({"cwd":cwd})
-            };
-            assert!(
-                f == &json!({"id":requests.len()+2,"method":method,"params":params}),
-                "request identity or parameters"
-            );
-            requests.push((method, cwd));
+    let expected = expected_frames();
+    assert!(matches_wire(&raw, &expected), "routed frame bytes or order");
+    check_capture(&dir.path, &raw, &expected);
+}
+
+fn expected_frames() -> Vec<String> {
+    let mut frames = vec![
+        format!(
+            r#"{{"id":1,"method":"initialize","params":{{"clientInfo":{{"name":"auriga","title":"Auriga","version":"{}"}},"capabilities":{{"experimentalApi":false}}}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        ),
+        r#"{"method":"initialized"}"#.into(),
+    ];
+    // exercise 在下一次打开前已等到对应答复落盘，故可连同答复一起核对顺序。
+    for (id, method, cwd, approval) in [
+        (2, "thread/start", "legacy", true),
+        (3, "thread/start", "blank", false),
+        (4, "thread/start", "collision", false),
+        (5, "thread/start", "cancelled", false),
+        (6, "thread/resume", "timed-out", false),
+        (7, "thread/start", "new", true),
+        (8, "thread/resume", "resumed", true),
+        (9, "thread/resume", "old-resumed", true),
+    ] {
+        let params = if method == "thread/resume" {
+            format!(r#"{{"threadId":"{cwd}","cwd":"{cwd}"}}"#)
         } else {
-            let id = f["id"].as_str().expect("reply id");
-            assert!(replies.insert(id), "duplicate reply");
-            assert!(
-                line == format!(r#"{{"id":{},"result":{{"decision":"accept"}}}}"#, json!(id)),
-                "approval reply bytes"
-            );
+            format!(r#"{{"cwd":"{cwd}"}}"#)
+        };
+        frames.push(format!(
+            r#"{{"id":{id},"method":"{method}","params":{params}}}"#
+        ));
+        if approval {
+            frames.push(format!(
+                r#"{{"id":"sub-{cwd}","result":{{"decision":"accept"}}}}"#
+            ));
         }
     }
-    assert!(
-        replies == ["sub-legacy", "sub-new", "sub-resumed", "sub-old-resumed"].into(),
-        "reply identities"
-    );
-    assert!(
-        requests
-            == [
-                ("thread/start", "legacy"),
-                ("thread/start", "blank"),
-                ("thread/start", "collision"),
-                ("thread/start", "cancelled"),
-                ("thread/resume", "timed-out"),
-                ("thread/start", "new"),
-                ("thread/resume", "resumed"),
-                ("thread/resume", "old-resumed"),
-            ],
-        "unexpected request sequence"
-    );
+    frames
+}
+
+fn matches_wire(raw: &str, expected: &[String]) -> bool {
+    raw.ends_with('\n') && raw.lines().eq(expected.iter().map(String::as_str))
+}
+
+fn check_capture(dir: &Path, raw: &str, expected: &[String]) {
+    let reply = &expected[3];
+    let request = &expected[2];
+    let mut failures = 0;
+    for (index, (input, valid)) in [
+        (raw.to_owned(), true),
+        (raw.lines().collect::<Vec<_>>().join("\r\n") + "\r\n", true),
+        (raw.replacen(reply, &format!("\t{reply}"), 1), false),
+        (raw.replacen(reply, &format!("\u{a0}{reply}"), 1), false),
+        (raw.replacen(reply, &format!("{reply} "), 1), false),
+        (raw.replacen(reply, &format!("\n{reply}"), 1), false),
+        (raw.replacen(request, &format!(" {request}"), 1), false),
+        (raw.replacen("legacy", r"\u006cegacy", 1), false),
+        (raw.trim_end_matches('\n').to_owned(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.join(format!("capture-{index}"));
+        serve(&mut input.as_bytes(), &mut std::io::sink(), Some(&path));
+        let capture = std::fs::read_to_string(path).expect("routed capture");
+        // 非法 JSON 会终止读取。出错帧本身仍须完整采集。
+        let recorded = if input.contains('\u{a0}') {
+            input.split_inclusive('\n').take(4).collect::<String>()
+        } else {
+            input
+        };
+        if capture != recorded || matches_wire(&capture, expected) != valid {
+            failures += 1;
+        }
+    }
+    assert_eq!(failures, 0, "routed capture mismatches");
+    eprintln!("routed capture: 14 frames, 2 controls, 7 mutations rejected");
 }

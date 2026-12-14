@@ -45,7 +45,7 @@ WP1 先在旧实现复现。WP2 与 WP3 同属一次切换，按接口依赖先�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 routes_tech、routes_spec，R2 routes_pre_r2_tech、routes_pre_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 归属、回调与等待、旧入口和对照有效性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `c7caae43` 上 R1 -> R2。pre-code CDRT-v1 技术安全 blocked，规格验收 passed。CDRT-v2 两项结构校验通过，原两人复核 passed。全新独立 R2 核对修复上下游及四标签 P0 均 passed，无新增问题。见 `testing/runs/confirm-codex-delegation-routes/` 下两版 `snapshot`、`pre`、`spec` 记录 |
-| 集成交付门禁 | routes_tech、routes_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `722512c2` 独立验收与两视角检视均 blocked。两位审查者均核对 `tester-R1.md`、执行证据及 16 项文件哈希。问题须由原提出者复核，原轮通过后进行独立 R2 |
+| 集成交付门禁 | R1 routes_tech、routes_spec，R2 routes_integration_r2_tech、routes_integration_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `722512c2` 独立验收与两视角检视均 blocked。经 `030af6db`、`65ea8575` 原轮复核，问题均关闭。R1 -> R2 技术安全 passed，规格验收因 CR-S05 blocked。两平台原生必验仍缺 |
 
 ## Main E2E
 
@@ -74,8 +74,9 @@ mode: required
 | CR-T03 | R1 routes_tech | major | 722512c2 | 未知反向请求仅借用线程号，JSON 转义使探针解码失败，合法诊断遗漏 | 030af6db | closed | 同一记录中两组带制表符的 Y 诊断计数为 0，普通组通过 |
 | CR-S02 | R1 routes_spec | major | 722512c2 | 测试用默认断言消息回显敏感标记和旧回合样本文字 | 030af6db | closed | `spec-r1-wire-probe.txt` 故障对照命中，须用固定错误类别并核实失败输出 |
 | CR-S03 | R1 routes_spec | blocker | 722512c2 | 只比较部分字段且丢弃原始字节，未检出额外输入、错误目录、复用编号、额外答案和等价转义 | 030af6db | closed | `spec-r1-wire-win.txt` 和 `spec-r1-wire-probe.txt`。须把完整比较和故障对照纳入仓库 |
-| CR-T04 | R1 routes_tech | major | 030af6db | 结构体解码器也接受位置数组，首个字符串可能误作已绑定线程号，向无关树发诊断 | 待复核 | open | `tech-r1-shape-030af6db.txt` 无关字段通过，转义数组多一条诊断；同一转义样本在旧版未误投 |
-| CR-S04 | R1 routes_spec | major | 030af6db | 与 CR-T04 同因，未知请求缺少显式来源仍定位到 B | 待复核 | open | 同一受管对照，须同时保留合法转义对象和无来源时的原号拒绝 |
+| CR-T04 | R1 routes_tech | major | 030af6db | 结构体解码器也接受位置数组，首个字符串可能误作已绑定线程号，向无关树发诊断 | 65ea8575 | closed | `tech-r1-shape-030af6db.txt` 转义数组多一条诊断。原提出者复跑 `tech-r1-shape-65ea8575.txt` 的九组对照通过，进程归零 |
+| CR-S04 | R1 routes_spec | major | 030af6db | 与 CR-T04 同因，未知请求缺少显式来源仍定位到 B | 65ea8575 | closed | 原提出者核实两入口、原号拒绝、合法转义、七项差异与独立复验，确认关闭 |
+| CR-S05 | R2 routes_integration_r2_spec | blocker | 65ea8575 | CDRT-002 的对端在记录前裁剪整行，前置制表符和非法空白未被检出，影响 CDRT-008 的原文判断 | 待复核 | open | 三组输入哈希不同，实收记录相同。修复仅涉及协议测试采集与比对，交同轮复核 |
 
 ## Verification Results
 
@@ -136,3 +137,21 @@ R1 受测 `722512c2635421d7c6e70c29877b9918a4162cb8`，以下为 `routes_tester`
 | CDRT-009 | routes_tester | 030af6db | not-run | Windows 项完成。核对后对未影响的工作区、前端和供应链部分复用 722512c2。Linux 和 macOS 各九例原生仍缺，真实厂商专项另记 not-run |
 
 `r1-shape-red.txt` 在 `030af6db` 的生产实现加入两入口单测和三组新对照。两单测均失败，普通及转义数组各使 B 多收到一条诊断，无关对象对照通过。修复仅在共享探针入口限定对象，保留未知通知原值和反向请求编号。`r1-shape-green.txt` 中格式、Clippy、工作区构建通过，驱动两包 70 加 118、Node 11 加 2、协议自定义 7、驱动样本 13 和治理 14 项通过。`r1-shape-cross.txt` 两目标交叉检查通过。独立复验另记。
+
+### R1 补充复验与独立 R2
+
+受测 `65ea85755e5ed35c18b7ee101b8f3f2e6a70983f`。原 tester 的 `tester-R1-shape.md` 和 `tester-r1-shape-*.txt` 记录协议单测 11、Node 互操作 11、提问诊断 2、协议自定义 7 项，均通过。两位原审查者核对 19 项哈希、执行记录和复验摘要，R1 检视均通过。下表为本次 Windows 复验，未影响部分按报告限定范围沿用 `030af6db`、`722512c2`。两位全新 R2 审查者核对三次独立报告与修复上下游，技术安全通过，规格验收发现协议夹具的局部遗漏，暂停采信受影响的原始字节对照。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| CDRT-001 | routes_tester | 65ea8575 | passed | 分流 8 项，未知请求、未知通知和旧单会话各 1 |
+| CDRT-002 | routes_tester | 65ea8575 | passed | 当次运行七项通过。R2 追加实收字节反例失败，待复验 |
+| CDRT-003 | routes_tester | 65ea8575 | passed | 重入、重绑、队列边界、慢消费者和关闭 |
+| CDRT-004 | routes_tester | 65ea8575 | passed | 双树、仅状态表完成与去重，运行库及发布信号沿用前次 |
+| CDRT-005 | routes_tester | 65ea8575 | passed | 混合普通及空白四组各 14 帧，合法转义仅 B 有一次诊断 |
+| CDRT-006 | routes_tester | 65ea8575 | passed | 六组嵌套，新增两类数组与无关对象均只回一次原号错误，零误投 |
+| CDRT-007 | routes_tester | 65ea8575 | passed | 卸载、迟到未知请求与恢复，4 回合、1 中断、1 恢复、5 回复 |
+| CDRT-008 | routes_tester | 65ea8575 | passed | Node 两组各拒绝七种变异，另拒绝错误恢复目标。协议夹具另按 CR-S05 复验 |
+| CDRT-009 | routes_tester | 65ea8575 | not-run | Windows 消费者、分层和工程证据按报告复用，缺 Linux、macOS 各九例原生必验 |
+
+R2 审查者复现 `sub-legacy` 回复分别不加前缀、增加制表符、增加 U+00A0，三次 14 帧输入摘要不同，日志 SHA256 却均以 `1EDDAD0F` 开头。`r2-capture-red.txt` 在旧采集路径执行新断言，正常生产帧核对通过，重放采集出现 7 处不符，退出 101。修复先记录完整字节，再解码。逐帧核对完整请求、答复及顺序，允许 LF 或 CRLF 分隔，保留空行与末帧分隔符检查。两组正常输入和七组变异均通过同一对端读入。
