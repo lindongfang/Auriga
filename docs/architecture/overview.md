@@ -35,7 +35,7 @@ Auriga 是面向个人使用的单节点 Harness 控制面平台，支持 **Wind
 
 ### 三个模块的职责
 
-[ADR-0042](decisions.md#adr-0042-统一节点服务与入站传输) 按应用、访问能力和节点服务划分职责。三者是功能边界，允许各自使用多个工程包。`auriga-protocol` 继续定义共享通信契约。
+[ADR-0042](decisions.md#adr-0042-统一节点服务与入站传输) 按应用、访问能力和节点服务划分职责。三者是功能边界，允许各自使用多个工程包。`auriga-protocol` 继续定义共享通信契约。各包分工见[模块职责与依赖方向](backend/overview.md#41-模块职责与依赖方向)，驱动、业务扩展、独立客户端和工作台输入扩展的接入选择见[后端扩展边界](backend/overview.md#43-后端扩展边界)。
 
 Desktop 通过 Client 访问 Node 描述的是运行时通信方向。生产编译依赖中，Client 与 Node 各自依赖协议和必要的平台能力，互不链接。依赖闭包按[客户端解耦验收](../plans/backend-refactor/overview.md#客户端解耦验收)检查。
 
@@ -44,6 +44,8 @@ Desktop 通过 Client 访问 Node 描述的是运行时通信方向。生产编�
 | [Desktop](frontend/overview.md#2-两包边界与目录) | 工作台与 Tauri 原生壳共同管理窗口、系统集成、界面偏好、节点选择及本机守护进程拉起与附着 | 通过 Client 访问业务。退出释放桌面资源，独立节点和后台任务继续运行 |
 | [Client](backend/overview.md#客户端访问边界) | 为应用提供连接、认证交互、请求匹配、订阅恢复和附件传输，按节点隔离连接状态 | 不依赖界面、节点内部实现或业务数据库。提交身份凭据，不能授予权限或裁决业务 |
 | [Node](backend/overview.md#46-统一节点服务) | 统一准入、会话执行、审批和事件发布，决定所属节点的业务状态变化并协调持久化 | 可独立无头运行。通过授权接口服务各端，不持有窗口状态或第三方平台交互逻辑 |
+
+这三个模块对应[两种运行形态](backend/platform.md#交付与运行形态)。服务器可单独运行 Node。Windows 桌面一次安装，启动后由 Desktop 和 Node 两个主进程协作。Client 是应用内的库，无需单独部署。WebView 辅助进程和按需启动的 Harness 子进程不计入这两个主进程。
 
 按 [ADR-0043](decisions.md#adr-0043-控制库与展示库独立存储边界)，Node 在本机进程内装配两个独立存储包。`control-store` 保存信任账本、会话登记和命令回执，`transcript-store` 保存展示历史与大载荷。两者各自管理数据库，无需独立部署。Desktop 与 Client 只通过所属节点访问业务数据。
 
