@@ -62,6 +62,11 @@ async function load(id: string, next = false) {
       <small v-else-if="isRunningOrErrorTimelineItem(item)" class="warning"> · 可能失败</small>
       <small v-else>已完成</small>
     </summary>
+    <template v-if="item.display">
+      <p v-if="item.display.category || item.display.target">{{ item.display.category }} {{ item.display.target }}</p>
+      <pre v-if="item.display.input != null" aria-label="工具输入">{{ item.display.input }}</pre>
+      <pre v-if="item.display.output != null" aria-label="工具输出">{{ item.display.output }}</pre>
+    </template>
     <pre>{{ full ? item.text : display.summary.previewText }}</pre>
     <button v-if="display.summary.isTruncated" :aria-expanded="full" @click="full = !full">
       {{ full ? "收起原文" : "展开原文" }} · {{ display.summary.totalLines }} 行

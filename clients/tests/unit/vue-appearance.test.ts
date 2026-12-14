@@ -17,8 +17,10 @@ it("VAPP-001、VAPP-002 按应用隔离临时选择", () => {
 it("VAPP-003 主消息更新仅使用祖先待办汇总，无需读取万行子历史", () => {
   const index = new TimelineIndex("L", "s");
   let seq = 0;
+  const anchors = new Map<string, number>();
   function push(scope: string | null, key: string, kind: string, extra = {}) {
-    index.apply({ streamId: "s", mergeMode: "replace", stamp: { generation: "g", eventSeq: ++seq, anchorSeq: seq },
+    if (!anchors.has(key)) anchors.set(key, seq + 1);
+    index.apply({ streamId: "s", mergeMode: "replace", stamp: { generation: "g", eventSeq: ++seq, anchorSeq: anchors.get(key) },
       delta: { itemKey: key, kind, subagentSessionId: scope, textDelta: "sample", turnIndex: 1,
         isComplete: true, ...extra } } as never);
   }

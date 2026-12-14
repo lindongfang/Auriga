@@ -3,7 +3,7 @@ import type {
   TimelineDelta, TimelineGenerationToken,
 } from "./generated/contract.js";
 import {
-  applyHistoryPage, applySubagentsList, collectSessionTreePendingGates,
+  applyHistoryPage, applyInitialHistory, applySubagentsList, collectSessionTreePendingGates,
   compareProjectedItems, createEmptySessionTimeline, mergeProjectedItem,
   type ProjectedTimelineItem as Row, type SessionTimelineState, type SessionTreePendingGates,
   type SubagentTimelineState,
@@ -29,6 +29,7 @@ function relevant(row: Row) {
 /** 位置表只在内部可变。范围读取返回独立数组，已有条目始终替换引用。 */
 class OrderedRows {
   private readonly positions = new Map<string, number>();
+  private readonly anchors = new Map<string, number>();
   private readonly gateKeys = new Set<string>();
   private readonly rows: Row[];
   private inversions = 0;
@@ -37,13 +38,23 @@ class OrderedRows {
     this.rows = items.slice();
     this.rows.forEach((row, i) => {
       this.inversions += this.invertedAt(i);
-      this.positions.set(row.itemKey, i);
-      if (relevant(row)) this.gateKeys.add(row.itemKey);
+      this.locate(row, i);
+      if (relevant(row)) this.gateKeys.add(this.id(row.itemKey, row.anchorSeq));
     });
   }
 
   get size() { return this.rows.length; }
-  position(key: string) { return this.positions.get(key); }
+  private id(key: string, anchor: number) { return anchor + ":" + key; }
+
+  private locate(row: Row, i: number) {
+    this.anchors.set(this.id(row.itemKey, row.anchorSeq), i);
+    const prior = this.positions.get(row.itemKey);
+    if (prior === undefined || prior <= i) this.positions.set(row.itemKey, i);
+  }
+
+  position(key: string, anchor?: number) {
+    return anchor == null ? this.positions.get(key) : this.anchors.get(this.id(key, anchor));
+  }
 
   private invertedAt(right: number) {
     const a = this.rows[right - 1];
@@ -51,8 +62,8 @@ class OrderedRows {
     return a && b && compareProjectedItems(a, b) > 0 ? 1 : 0;
   }
 
-  read(key: string) {
-    const index = this.positions.get(key);
+  read(key: string, anchor?: number) {
+    const index = this.position(key, anchor);
     return index === undefined ? undefined : this.rows[index];
   }
 
@@ -61,19 +72,20 @@ class OrderedRows {
   }
 
   gateRows(): readonly Row[] {
-    return Array.from(this.gateKeys, key => this.positions.get(key)!)
+    return Array.from(this.gateKeys, key => this.anchors.get(key)!)
       .sort((a, b) => a - b).map(index => this.rows[index]!);
   }
 
   merge(frame: Frame, costs: Costs) {
     const key = frame.delta.itemKey;
-    const index = this.positions.get(key);
+    const id = this.id(key, frame.stamp.anchorSeq);
+    const index = this.anchors.get(id);
     const previous = index === undefined ? undefined : this.rows[index];
     const row = mergeProjectedItem(previous, frame);
     if (row === previous) return;
     costs.changedRows++;
-    const gatesChanged = this.gateKeys.delete(key) || relevant(row);
-    if (relevant(row)) this.gateKeys.add(key);
+    const gatesChanged = this.gateKeys.delete(id) || relevant(row);
+    if (relevant(row)) this.gateKeys.add(id);
     const scope = frame.delta.subagentSessionId ?? null;
     if (index !== undefined) {
       if (previous?.turnIndex === row.turnIndex) {
@@ -90,7 +102,8 @@ class OrderedRows {
     if (this.inversions > 0) {
       this.rows.push(row);
       this.rows.sort(compareProjectedItems);
-      this.rows.forEach((item, i) => this.positions.set(item.itemKey, i));
+      this.positions.clear();
+      this.rows.forEach((item, i) => this.locate(item, i));
       this.inversions = 0;
       costs.fullSorts++;
       costs.rebuilds++;
@@ -109,15 +122,15 @@ class OrderedRows {
       }
       this.rows.splice(at, 0, row);
       costs.shifted += this.rows.length - at - 1;
-      for (let i = at + 1; i < this.rows.length; i++) this.positions.set(this.rows[i]!.itemKey, i);
+      for (let i = at + 1; i < this.rows.length; i++) this.locate(this.rows[i]!, i);
     }
-    this.positions.set(key, at);
+    this.locate(row, at);
     return { change: { kind: "insert", scope, key, index: at } as const, gatesChanged };
   }
 }
 
 type Ticket = { readonly cancel: () => void };
-type Request = { readonly kind: "history"; readonly scope: Scope } | { readonly kind: "subagents" };
+type Request = { readonly kind: "history"; readonly scope: Scope; readonly historicalOnly?: boolean } | { readonly kind: "subagents" };
 
 export class TimelineIndex {
   private base: SessionTimelineState;
@@ -139,11 +152,11 @@ export class TimelineIndex {
   get generation() { return this.base.generation; }
   get gates() { return this.pending; }
   get delegations() { return this.delegates; }
-  position(scope: Scope, key: string) { return this.lists.get(scope)?.position(key); }
+  position(scope: Scope, key: string, anchor?: number) { return this.lists.get(scope)?.position(key, anchor); }
   get metrics() { return { ...this.costs }; }
 
-  read(scope: Scope, key: string) {
-    return { version: this.version, item: this.lists.get(scope)?.read(key) };
+  read(scope: Scope, key: string, anchor?: number) {
+    return { version: this.version, item: this.lists.get(scope)?.read(key, anchor) };
   }
 
   range(scope: Scope, start: number, count: number) {
@@ -258,10 +271,56 @@ export class TimelineIndex {
     if ("items" in page) {
       if (request.kind !== "history" || request.scope !== (page.subagentSessionId ?? null)) return false;
       this.costs.fullReads++;
-      this.replace(applyHistoryPage(this.materialize(false), page, { updateCursorTurn }));
+      this.replace(applyHistoryPage(this.materialize(false), page, { updateCursorTurn, historicalOnly: request.historicalOnly === true }));
     } else {
       if (request.kind !== "subagents") return false;
       this.replace(applySubagentsList(this.snapshot(), page));
+    }
+    return true;
+  }
+
+  /** 只提交已由协议协调器验证的整组补页，订阅者不会看到中间页或旧水位。 */
+  recover(result: Extract<import("./recovery.js").RecoverLaggedStreamResult, { outcome: "recovered" }>) {
+    this.assertWritable();
+    const side = result.subagentIndexResult;
+    const pages = [...result.pagesChronological, ...result.subagentPages];
+    const { generation, resumeEventSeq } = result;
+    if (!side || result.hasWriteGap || !result.pagesChronological.length ||
+        side.generation !== generation || side.sessionId !== this.base.sessionId ||
+        (this.base.generation && this.base.generation !== generation) ||
+        resumeEventSeq < this.base.lastEventSeq || pages.some(page => page.sessionId !== this.base.sessionId ||
+          page.generation !== generation || page.hasWriteGap || page.boundarySeq !== resumeEventSeq)) return false;
+    let state = this.snapshot();
+    for (const page of pages) state = applyHistoryPage(state, page, { updateCursorTurn: false });
+    const covered = new Set(result.subagentPages.map(page => page.subagentSessionId));
+    const subs = { ...state.subagentTimelines };
+    for (const [scope, sub] of Object.entries(subs)) {
+      if (!covered.has(scope)) subs[scope] = { ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null };
+    }
+    this.replace({ ...applySubagentsList(state, side), subagentTimelines: subs, lastEventSeq: resumeEventSeq });
+    return true;
+  }
+
+  initialize(pages: readonly SessionHistoryPageResult[]) {
+    this.assertWritable();
+    const next = applyInitialHistory(this.snapshot(), pages);
+    if (!next) return false;
+    this.replace(next);
+    return true;
+  }
+
+  /** 只废弃过期位置，已应用消息和实时游标保持不动。 */
+  expireContinuation(scope: Scope, position: string) {
+    this.assertWritable();
+    const state = this.snapshot();
+    if (scope === null) {
+      if (state.mainNextContinuation !== position) return false;
+      this.replace({ ...state, mainNextCursorTurn: null, mainNextContinuation: null });
+    } else {
+      const sub = state.subagentTimelines[scope];
+      if (sub?.nextContinuation !== position) return false;
+      this.replace({ ...state, subagentTimelines: { ...state.subagentTimelines,
+        [scope]: { ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null } } });
     }
     return true;
   }

@@ -4,11 +4,12 @@ import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
 import { runningParents } from "../../shared/cards";
 import { display } from "./display";
-import type { ToolOutput } from "../../actions/management";
+import type { ReadDetail, ToolOutput } from "../../actions/management";
+import MessageInspector from "./MessageInspector.vue";
 import MessageRow from "./MessageRow.vue";
 import { WINDOW_SIZE } from "./window";
 
-const props = defineProps<{ timeline: Timeline; readTool?: ToolOutput | undefined; scope: string }>();
+const props = defineProps<{ timeline: Timeline; readDetail: ReadDetail; readTool?: ToolOutput | undefined; scope: string }>();
 const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["fileDiff"]>["files"], index: number] }>();
 const index = props.timeline.index;
 const mode = ref(useAppearance().mode);
@@ -17,6 +18,11 @@ const running = computed(() => {
   const history = props.timeline.history;
   void gates.value;
   return runningParents([...(history?.subagentIndex ?? []), ...index.delegations], history?.sessionId ?? "");
+});
+const inspected = ref<{ key: string; anchor: number }>();
+const selected = computed(() => {
+  void items.value;
+  return inspected.value ? index.read(props.scope, inspected.value.key, inspected.value.anchor).item : undefined;
 });
 const message = ref("");
 const limit = ref(WINDOW_SIZE);
@@ -68,20 +74,24 @@ async function copy() {
   </div>
   <p v-if="message" role="status">{{ message }}</p>
   <aside v-if="pendingOutside.length" aria-label="更早的待办">
-    <MessageRow v-for="item in pendingOutside" :key="item.itemKey" :cell="cell(item)" readonly-detail
+    <MessageRow v-for="item in pendingOutside" :key="JSON.stringify([item.itemKey, item.anchorSeq])" @inspect="(key, _, anchor) => inspected = { key, anchor }" :cell="cell(item)" readonly-detail
                 :approvals="undefined" :gates="gates" />
   </aside>
   <button v-if="hidden" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
-  <section aria-label="子代理对话">
-    <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
+  <section aria-label="子代理对话" :data-testid="'subagent-modal-timeline-' + scope">
+    <template v-if="selected">
+      <button @click="inspected = undefined">关闭消息数据</button>
+      <MessageInspector :item="selected" :read="readDetail" />
+    </template>
+    <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key, entry.kind === 'item' ? entry.item.anchorSeq : null])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        <MessageRow :running="running" :read-tool="readTool" @inspect="(key, _, anchor) => inspected = { key, anchor }" :usage="entry.associatedTurnUsage" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>
       <details v-else :open="mode === 'expanded'">
         <summary>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</summary>
-        <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
+        <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" @inspect="(key, _, anchor) => inspected = { key, anchor }" :cell="cell(item)" readonly-detail
                     :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
       </details>
     </template>

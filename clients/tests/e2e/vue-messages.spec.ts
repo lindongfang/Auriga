@@ -62,7 +62,7 @@ async function setup(page: Page) {
           const data = action === "session_list" ? { sessions: payload.includeArchived
             ? [{ ...row, sessionId: "archive", title: "Stored", archived: true }] : [{ ...row }, second] }
             : action === "session_history_page" ? { sessionId, generation, items: generation === "g" ? items : [],
-              persistedWatermarkSeq: generation === "g" ? 4 : 0, nextCursorTurn: null, hasWriteGap: false }
+              persistedWatermarkSeq: generation === "g" ? 4 : 0, boundarySeq: generation === "g" ? 4 : 0, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId, generation, subagents: [] }
             : action === "session_revert" ? { sessionId, generation: "next", revertedToTurnIndex: 2, filesystemUnchanged: true }
             : { sessionId, runId: "run" };
@@ -198,7 +198,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       const calls = (await probe()).calls;
       const start = calls.findIndex(c => c.action === "session_revert");
       expect(calls.slice(start).map(c => c.action)).toEqual(["session_revert", "session_history_page",
-        "session_subagents_list", "session_list", "session_prompt"]);
+        "session_subagents_list", "session_list", "session_subagents_list", "session_prompt"]);
       expect(calls[start]?.payload).toEqual({ sessionId: "s", beforeTurnIndex: 2 });
       expect(calls.at(-1)?.payload).toEqual({ sessionId: "s", text: "edited", attachmentBlobIds: [] });
     }

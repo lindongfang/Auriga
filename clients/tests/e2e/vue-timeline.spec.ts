@@ -34,7 +34,7 @@ async function open(page: Page, large = false) {
         { ...item(4, "", "approval_card"), approvalCard: { approvalId: "p", toolName: "tool", status: "pending" } },
         { ...item(5, "", "elicitation_card"), elicitationCard: { elicitationId: "q", questions: [{}], status: "pending" } },
       ] : [item(1, "B-only")];
-      return { sessionId: id, generation: "g", items, persistedWatermarkSeq: seq, hasWriteGap: false,
+      return { sessionId: id, generation: "g", items, persistedWatermarkSeq: seq, boundarySeq: seq, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false,
         nextCursorTurn: big && !older ? 31 : null };
     }
     function deliver(frame: object) { emit("remote-server-frame", { nodeId: "R", frame }); }

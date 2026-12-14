@@ -80,7 +80,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
             ? [{ ...row, archived: true, title: node === "R" ? "Remote archive" : "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
                ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
             : [node === "R" ? { ...row, gitBranch: "remote/feat", isRunning: false } : row, { ...row, title: "Other", sessionId: "b" }] }
-            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: prompts.length + 1,
+            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: prompts.length + 1, boundarySeq: prompts.length + 1, firstTurnComplete: true, lastTurnComplete: true,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
                 turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
                 fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } },

@@ -634,7 +634,7 @@ impl AcpSessionPump {
                 permit = events_tx.reserve(), if pending.iter().any(Option::is_some) => {
                     let Ok(permit) = permit else { return Ok(()); };
                     if let Some(event) = pending.iter_mut().find_map(Option::take) {
-                        self.route.publish_event(permit, event).await;
+                        self.route.publish_event(permit, background(event)).await;
                     }
                 }
                 prompt = prompts.recv() => match prompt {
@@ -751,7 +751,7 @@ impl AcpSessionPump {
 
     async fn forward_preceding(&self, preceding: Vec<HarnessStreamEvent>) -> bool {
         for event in preceding {
-            if !self.send_event(event).await {
+            if !self.send_event(background(event)).await {
                 return false;
             }
         }
@@ -812,7 +812,7 @@ impl AcpSessionPump {
                         return Ok(false);
                     }
                     for event in mapped.events.into_iter().flatten() {
-                        if !self.send_event(event).await {
+                        if !self.send_event(background(event)).await {
                             return Ok(false);
                         }
                     }
@@ -1223,6 +1223,14 @@ impl AcpSessionPump {
         });
         [Some(delegation), terminal]
     }
+}
+
+// 等待旧活动结束时，下一条本地输入可能已经在 Actor 中准入。保留来源，不改写原生请求。
+fn background(mut event: HarnessStreamEvent) -> HarnessStreamEvent {
+    if let HarnessStreamEvent::Delta { background, .. } = &mut event {
+        *background = true;
+    }
+    event
 }
 
 #[cfg(test)]

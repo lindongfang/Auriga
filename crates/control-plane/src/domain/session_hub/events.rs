@@ -9,6 +9,23 @@ use super::{
 impl ActorContext {
     #[allow(clippy::too_many_lines)]
     pub(super) async fn handle_harness_event(&mut self, event: HarnessStreamEvent) {
+        if self.active_run_id.is_none()
+            && matches!(
+                &event,
+                HarnessStreamEvent::Delta {
+                    background: false,
+                    ..
+                } | HarnessStreamEvent::TurnStarted { .. }
+                    | HarnessStreamEvent::TurnFinished { .. }
+                    | HarnessStreamEvent::FileDiff { .. }
+                    | HarnessStreamEvent::TurnUsage { .. }
+                    | HarnessStreamEvent::PlanChecklist { .. }
+                    | HarnessStreamEvent::SubagentDelegated { .. }
+                    | HarnessStreamEvent::SubagentTurnFinished { .. }
+            )
+        {
+            return;
+        }
         match event {
             HarnessStreamEvent::TurnStarted { native_turn_id } => {
                 if !native_turn_id.trim().is_empty() {
@@ -27,6 +44,8 @@ impl ActorContext {
                 }
             }
             HarnessStreamEvent::Delta {
+                background,
+                display,
                 item_key,
                 subagent_session_id,
                 kind,
@@ -35,6 +54,8 @@ impl ActorContext {
                 text_delta,
             } => {
                 self.handle_stream_delta(
+                    !background && self.active_run_id.is_some(),
+                    display,
                     &item_key,
                     subagent_session_id,
                     kind,
@@ -64,6 +85,7 @@ impl ActorContext {
                 self.emit_delta(
                     Some(&scoped_key),
                     TimelineDelta {
+                        display: None,
                         item_key: scoped_key.clone(),
                         kind: TimelineItemKind::TurnUsage,
                         turn_index,
@@ -107,6 +129,7 @@ impl ActorContext {
                 self.emit_delta(
                     Some(&scoped_key),
                     TimelineDelta {
+                        display: None,
                         item_key: scoped_key.clone(),
                         kind: TimelineItemKind::PlanChecklist,
                         turn_index,
@@ -308,6 +331,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&scoped_key),
             TimelineDelta {
+                display: None,
                 item_key: scoped_key.clone(),
                 kind: TimelineItemKind::FileDiff,
                 turn_index,
@@ -337,6 +361,7 @@ impl ActorContext {
         self.emit_with_notification(
             Some(&end_key),
             TimelineDelta {
+                display: None,
                 item_key: end_key.clone(),
                 kind: TimelineItemKind::AssistantMessage,
                 turn_index,
@@ -392,14 +417,20 @@ impl ActorContext {
                 self.attention.transition_session_failed(&self.session_id);
             }
         } else if self.is_dirty {
-            self.snapshot_sink.flush_session_clean(&self.session_id);
-            self.is_dirty = false;
+            self.is_dirty = !self.snapshot_sink.try_flush_clean(
+                &self.session_id,
+                self.sequencer.generation(),
+                self.sequencer.current_watermark().last_event_seq(),
+            );
         }
         self.sync_live_state_and_bump_watch();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_stream_delta(
         &mut self,
+        attached: bool,
+        display: Option<Box<auriga_protocol::DisplayFacts>>,
         item_key: &str,
         subagent_session_id: Option<String>,
         kind: TimelineItemKind,
@@ -415,9 +446,16 @@ impl ActorContext {
             let root_turn = self.turn_index;
             (root_turn, format!("t{root_turn}:{item_key}"))
         };
-        self.emit_delta(
+        // 标准 ACP 在本地提示词之外也可能有自主活动。允许实时观察，不能把无运行身份的片段写入下一轮。
+        let scoped_key = if attached {
+            scoped_key
+        } else {
+            format!("background:{scoped_key}")
+        };
+        self.emit_projection(
             Some(&scoped_key),
             TimelineDelta {
+                display,
                 item_key: scoped_key.clone(),
                 kind,
                 turn_index,
@@ -435,6 +473,8 @@ impl ActorContext {
                 created_at_ms: None,
             },
             merge_mode,
+            None,
+            attached,
         );
     }
 
@@ -477,6 +517,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&item_key),
             TimelineDelta {
+                display: None,
                 item_key: item_key.clone(),
                 kind: TimelineItemKind::SubagentDelegation,
                 turn_index: scope_turn,
@@ -515,6 +556,7 @@ impl ActorContext {
         self.emit_delta(
             Some(&end_key),
             TimelineDelta {
+                display: None,
                 item_key: end_key.clone(),
                 kind: TimelineItemKind::AssistantMessage,
                 turn_index: sub_turn,
@@ -556,6 +598,7 @@ impl ActorContext {
         self.emit_with_notification(
             Some(&err_key),
             TimelineDelta {
+                display: None,
                 item_key: err_key.clone(),
                 kind: TimelineItemKind::AssistantMessage,
                 turn_index,

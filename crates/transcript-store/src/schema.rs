@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::TranscriptError;
 
 /// 当前 `transcript.db` 支持的结构版本号。
-pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_TRANSCRIPT_SCHEMA_VERSION: u32 = 7;
 
 /// 对已存在且非空的 `transcript.db` 执行纯只读版本预检，高版本立即拒绝且零字节改写。
 pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), TranscriptError> {
@@ -36,7 +36,7 @@ pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), Transcr
     Ok(())
 }
 
-/// 在读写连接上配置增量回收、WAL、初始化完整 v6 表结构或从 v1/v2/v3/v4/v5 单事务无损迁移至 v6。
+/// 在读写连接上配置增量回收、WAL、初始化完整 v7 表结构或从 v1–v6 单事务无损迁移至 v7。
 pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
     let existing_ver: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -62,62 +62,36 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<(), TranscriptE
     )
     .map_err(|err| map_open_or_corrupt("配置 WAL 与连接属性", err))?;
 
-    match existing_ver {
-        0 => apply_v6_fresh_schema(conn)?,
-        1 => {
-            let tx = conn
-                .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v1->v6 迁移事务", err))?;
-            migrate_v1_to_v2_in_tx(&tx)?;
-            migrate_v2_to_v3_in_tx(&tx)?;
-            migrate_v3_to_v4_in_tx(&tx)?;
-            migrate_v4_to_v5_in_tx(&tx)?;
-            migrate_v5_to_v6_in_tx(&tx)?;
-            tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v1->v6 迁移事务", err))?;
-        }
-        2 => {
-            let tx = conn
-                .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v2->v6 迁移事务", err))?;
-            migrate_v2_to_v3_in_tx(&tx)?;
-            migrate_v3_to_v4_in_tx(&tx)?;
-            migrate_v4_to_v5_in_tx(&tx)?;
-            migrate_v5_to_v6_in_tx(&tx)?;
-            tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v2->v6 迁移事务", err))?;
-        }
-        3 => {
-            let tx = conn
-                .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v3->v6 迁移事务", err))?;
-            migrate_v3_to_v4_in_tx(&tx)?;
-            migrate_v4_to_v5_in_tx(&tx)?;
-            migrate_v5_to_v6_in_tx(&tx)?;
-            tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v3->v6 迁移事务", err))?;
-        }
-        4 => {
-            let tx = conn
-                .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v4->v6 迁移事务", err))?;
-            migrate_v4_to_v5_in_tx(&tx)?;
-            migrate_v5_to_v6_in_tx(&tx)?;
-            tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v4->v6 迁移事务", err))?;
-        }
-        5 => {
-            let tx = conn
-                .transaction()
-                .map_err(|err| TranscriptError::sqlite("开启 v5->v6 迁移事务", err))?;
-            migrate_v5_to_v6_in_tx(&tx)?;
-            tx.commit()
-                .map_err(|err| TranscriptError::sqlite("提交 v5->v6 迁移事务", err))?;
-        }
-        _ => ensure_v6_schema_complete(conn)?,
+    if existing_ver == CURRENT_TRANSCRIPT_SCHEMA_VERSION {
+        return ensure_v6_schema_complete(conn);
     }
-
-    Ok(())
+    let tx = conn
+        .transaction()
+        .map_err(|err| TranscriptError::sqlite("开启展示库迁移", err))?;
+    if existing_ver == 0 {
+        apply_v6_fresh_schema(&tx)?;
+    } else {
+        if existing_ver < 2 {
+            migrate_v1_to_v2_in_tx(&tx)?;
+        }
+        if existing_ver < 3 {
+            migrate_v2_to_v3_in_tx(&tx)?;
+        }
+        if existing_ver < 4 {
+            migrate_v3_to_v4_in_tx(&tx)?;
+        }
+        if existing_ver < 5 {
+            migrate_v4_to_v5_in_tx(&tx)?;
+        }
+        if existing_ver < 6 {
+            migrate_v5_to_v6_in_tx(&tx)?;
+        }
+        ensure_v6_schema_complete(&tx)?;
+    }
+    tx.execute_batch(include_str!("v7.sql"))
+        .map_err(|err| TranscriptError::sqlite("迁移展示库至 v7", err))?;
+    tx.commit()
+        .map_err(|err| TranscriptError::sqlite("提交展示库迁移", err))
 }
 
 fn ensure_v6_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
@@ -207,10 +181,7 @@ fn ensure_v3_schema_complete(conn: &Connection) -> Result<(), TranscriptError> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn apply_v6_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
-    let tx = conn
-        .transaction()
-        .map_err(|err| TranscriptError::sqlite("开启建表事务", err))?;
+fn apply_v6_fresh_schema(tx: &Connection) -> Result<(), TranscriptError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS transcript_sessions (
            root_session_id TEXT PRIMARY KEY,
@@ -330,8 +301,6 @@ fn apply_v6_fresh_schema(conn: &mut Connection) -> Result<(), TranscriptError> {
          PRAGMA user_version = 6;",
     )
     .map_err(|err| TranscriptError::sqlite("创建 transcript v6 核心表结构", err))?;
-    tx.commit()
-        .map_err(|err| TranscriptError::sqlite("提交建表事务", err))?;
     Ok(())
 }
 
@@ -521,4 +490,101 @@ pub(crate) fn map_open_or_corrupt(context: &'static str, err: rusqlite::Error) -
         };
     }
     TranscriptError::sqlite(context, err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trns_026_v6_reopen_in_place_preserves_attachment() -> Result<(), Box<dyn std::error::Error>>
+    {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "auri-trns026-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir)?;
+        let fixture = Fixture(dir);
+        let db_path = fixture.0.join("transcript.db");
+        let blobs = fixture.0.join("blobs");
+        let id = "abcd012345678912";
+        let (hash, len) = crate::blob::write_blob_atomic(&blobs, id, b"old attachment")?;
+        let legacy = Connection::open(&db_path)?;
+        apply_v6_fresh_schema(&legacy)?;
+        legacy.execute("INSERT INTO blobs(blob_id,root_session_id,media_type,byte_len,sha256_hex,created_at_ms) VALUES(?1,'root','text/plain',?2,?3,1)",rusqlite::params![id,i64::try_from(len)?,hash])?;
+        legacy.execute("INSERT INTO session_blob_refs VALUES('root',?1,1)", [id])?;
+        drop(legacy);
+        let backup = fixture.0.join("legacy-backup.db");
+        std::fs::copy(&db_path, &backup)?;
+        for path in [&db_path, &db_path, &backup] {
+            let store = crate::TranscriptStore::open(
+                path,
+                &blobs,
+                crate::TranscriptStoreConfig::default(),
+            )?;
+            assert!(store.is_claimed_session_attachment("root", id)?);
+            assert_eq!(store.read_blob_range(id, 0, 32)?, b"old attachment");
+            store.shutdown()?;
+            assert_eq!(
+                Connection::open(path)?
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+                7
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trns_037_v6_failure_rolls_back_and_legacy_gap_stays_unknown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut db = Connection::open_in_memory()?;
+        apply_v6_fresh_schema(&db)?;
+        db.execute_batch(
+            r#"
+            INSERT INTO transcript_sessions VALUES('s','g',3,1,10);
+            INSERT INTO active_dirty_sessions VALUES('s',11);
+            INSERT INTO transcript_events(root_session_id,generation,anchor_seq,event_seq,
+                turn_index,item_kind,merge_mode,payload_json,truncated_bytes)
+            VALUES ('s','g',1,2,0,'tool_call','replace','{"itemKey":"same"}',9),
+                   ('s','g',3,3,0,'tool_call','replace','{"itemKey":"same"}',0);
+            CREATE TABLE pending_blob_gc(conflict);
+        "#,
+        )?;
+        assert!(initialize_schema(&mut db).is_err());
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+            6
+        );
+        assert!(!db.table_exists(None, "execution_records")?);
+        db.execute_batch("DROP TABLE pending_blob_gc;")?;
+        initialize_schema(&mut db)?;
+        initialize_schema(&mut db)?;
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
+            7
+        );
+        for (sql, n) in [
+            (
+                "SELECT count(*) FROM gap_ranges WHERE stage='legacy' AND first_turn IS NULL AND last_turn IS NULL",
+                1,
+            ),
+            ("SELECT count(*) FROM active_dirty_sessions", 1),
+            (
+                "SELECT count(*) FROM execution_records WHERE item_key='same' AND is_complete=0 AND created_at_ms IS NULL",
+                2,
+            ),
+            ("SELECT sum(truncated_bytes) FROM transcript_events", 9),
+        ] {
+            assert_eq!(db.query_row(sql, [], |r| r.get::<_, u32>(0))?, n);
+        }
+        Ok(())
+    }
 }

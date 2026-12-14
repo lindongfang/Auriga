@@ -7,25 +7,26 @@ import { agentStatus, diffStats, progress, stepStatus, type OpenCard } from "../
 import type { Cell } from "./window";
 import MarkdownText from "../../ui/MarkdownText.vue";
 import type { ApprovalActions } from "../../actions/approval";
-import type { Timeline } from "../../models";
+import type { Message, Timeline } from "../../models";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import MessageActions from "./MessageActions.vue";
 import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 
-const props = defineProps<{ cell: Cell; running?: ReadonlySet<string>; openCard?: OpenCard | undefined; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; usage?: Message["turnUsage"] | undefined; running?: ReadonlySet<string>; openCard?: OpenCard | undefined; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
+const usage = computed(() => props.usage ?? item.value.turnUsage);
 const agent = computed(() => item.value.delegation);
 const scope = computed(() => agent.value?.subagentSessionId ?? "");
 const stats = computed(() => diffStats(item.value.fileDiff?.files ?? []));
 const references = computed(() => props.canLocate && item.value.kind === "user_prompt" &&
   item.value.subagentSessionId == null ? messageReferences(item.value.text) : []);
-const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
+const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement, anchor: number] }>();
 const source = ref<HTMLElement>();
 const menu = ref<HTMLButtonElement>();
 const open = ref(false);
 function showMenu() {
-  if (props.readonlyDetail) return;
+  if (props.readonlyDetail && !item.value.details?.length) return;
   open.value = true;
   void nextTick(() => menu.value?.focus());
 }
@@ -34,7 +35,7 @@ function closeMenu() {
   source.value?.focus();
 }
 function inspect() {
-  if (source.value) emit("inspect", item.value.itemKey, source.value);
+  if (source.value) emit("inspect", item.value.itemKey, source.value, item.value.anchorSeq);
   open.value = false;
 }
 const kinds: Record<string, string> = {
@@ -45,9 +46,10 @@ const kinds: Record<string, string> = {
 </script>
 
 <template>
-  <article ref="source" :aria-posinset="position === undefined ? undefined : position + 1" tabindex="0" :class="{ mine: item.kind === 'user_prompt' }"
+  <article :data-testid="'timeline-item-' + item.itemKey" ref="source" :aria-posinset="position === undefined ? undefined : position + 1" tabindex="0" :class="{ mine: item.kind === 'user_prompt' }"
            @contextmenu.prevent="showMenu" @keydown.shift.f10.self.prevent="showMenu" @keydown.context-menu.self.prevent="showMenu">
-    <button v-if="open" ref="menu" class="inspect" @mousedown.prevent @click="inspect" @blur="open = false"
+    <small v-if="item.details?.length">正文预览 · 右键检查消息数据可读取详情</small>
+    <button :data-testid="'inspect-raw-' + item.itemKey" v-if="open" ref="menu" class="inspect" @mousedown.prevent @click="inspect" @blur="open = false"
             @keydown.esc.stop.prevent="closeMenu">检查消息数据</button>
     <template v-if="item.kind === 'diagnostic_notice' || item.diagnosticNotice">
       <small>诊断</small><div class="body">{{ item.diagnosticNotice?.summary || "暂无诊断摘要" }}</div>
@@ -56,7 +58,10 @@ const kinds: Record<string, string> = {
               :open-card="openCard" :key="item.lastItemEventSeq" :item="item" :actions="approvals" :gates="gates" />
     <ToolCard v-else-if="item.kind === 'tool_call'" :item="item" :read="readTool" :expanded="expanded" />
     <details :open="expanded" v-else-if="item.kind === 'reasoning_block'">
-      <summary>{{ kinds[item.kind] }}<span v-if="item.isComplete === false"> · 进行中</span>
+      <summary>{{ kinds[item.kind] }}
+        <span v-if="item.display?.reasoningSource"> · {{ item.display.reasoningSource === "summary" ? "公开摘要" :
+          item.display.reasoningSource === "text" ? "公开文本" : "来源未知" }}</span>
+        <span v-if="item.isComplete === false"> · 进行中</span>
         <span v-else-if="isRunningOrErrorTimelineItem(item)" class="gate"> · 可能失败</span></summary>
       <MarkdownText :text="item.text" />
     </details>
@@ -82,7 +87,7 @@ const kinds: Record<string, string> = {
         <span v-if="gates.pendingElicitationCountBySubagent[scope]" class="gate"> · 待回答 {{ gates.pendingElicitationCountBySubagent[scope] }}</span>
       </summary>
       <small v-if="!scope.trim() || !agent.delegationId?.trim()">标识不可用</small>
-      <button v-else-if="openCard" class="jump" @click="openCard({ kind: 'agent', scope, delegation: agent.delegationId }, $event.currentTarget)">查看子代理</button>
+      <button :data-testid="'subagent-toggle-' + scope" v-else-if="openCard" class="jump" @click="openCard({ kind: 'agent', scope, delegation: agent.delegationId }, $event.currentTarget)">查看子代理</button>
       <div class="body">{{ item.text }}</div>
     </details>
     <template v-else>
@@ -96,6 +101,8 @@ const kinds: Record<string, string> = {
       <MarkdownText v-if="item.kind === 'assistant_message'" :text="item.text" />
       <div v-else class="body">{{ item.text }}</div>
     </template>
+    <small v-if="usage?.last" aria-label="本轮用量">本轮输入 {{ usage.last.inputTokens }} · 缓存命中 {{ usage.last.cachedInputTokens }}
+      · 输出 {{ usage.last.outputTokens }} · 推理 {{ usage.last.reasoningOutputTokens }}</small>
     <MessageActions v-if="item.kind === 'user_prompt' || (item.kind === 'assistant_message' && item.isComplete)"
                     :item="item" :turn="turn" :revision-block="revisionBlock" :model="model"
                     :forkable="forkable" @fork="emit('fork', $event)" />

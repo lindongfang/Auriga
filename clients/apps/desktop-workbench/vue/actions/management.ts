@@ -10,6 +10,7 @@ import { createFeed, type Feed } from "./streams";
 import type { Turn } from "./turn";
 import { approvalActions, approvalsFor, type ApprovalActions } from "./approval";
 
+export type ReadDetail = ReturnType<typeof sessionActions>["review"]["detail"];
 export type ToolOutput = ReturnType<typeof sessionActions>["review"]["toolOutput"];
 
 export interface FormValues extends Selection { title: string; path: string; driver: string;
@@ -94,7 +95,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       if (row) state.selected = row;
       else {
         // 同连接的摘要与流重置独立到达，旧编辑失效，跟随重建由流负责。
-        const next = !state.archived && (selected?.following || turn?.state.pending) &&
+        const next = !state.archived && (selected?.following || selected?.model.mode === "interrupted" || turn?.state.pending) &&
           activeRows().find(r => r.sessionId === selected?.row.sessionId);
         if (!next) return clear();
         state.editor = null;
@@ -134,6 +135,11 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     }
     clear();
     state.selected = row;
+    const prior = feeds.get(row.sessionId);
+    if (prior && !prior.following && prior.model.index.generation !== row.generation) {
+      prior.dispose();
+      feeds.delete(row.sessionId);
+    }
     const cached = !state.archived && feeds.get(row.sessionId);
     selected = cached || createFeed(nodeId, row, api);
     if (!state.archived) turn = bindTurn?.(selected);
@@ -374,7 +380,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     const active = () => !signal.aborted && !disposed && api.valid() && target && !target.disposed &&
       selection === version && selected === target && row && current(row) &&
       target.model.displayGeneration === row.generation &&
-      target.model.index.read(item.subagentSessionId ?? null, item.itemKey).item === item;
+      target.model.index.read(item.subagentSessionId ?? null, item.itemKey, item.anchorSeq).item === item;
     if (item.kind !== "tool_call" || !active() || !toolDisplay(item.text).resources.includes(resource)) return;
     const pages = api.toolPages(resource, signal);
     while (active()) {
@@ -386,6 +392,28 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   const review = {
     toolOutput,
+    async detail(item: Message, field: NonNullable<Message["details"]>[number], offset: number) {
+      const target = selected;
+      const row = state.selected;
+      const version = selection;
+      const index = target?.model.index;
+      const generation = index?.generation;
+      const active = () => !disposed && target && !target.disposed && selected === target &&
+        version === selection && api.valid() && row && current(row) && index === target.model.index &&
+        index?.generation === generation && index.read(item.subagentSessionId, item.itemKey, item.anchorSeq).item?.anchorSeq === item.anchorSeq &&
+        index.read(item.subagentSessionId, item.itemKey, item.anchorSeq).item?.details?.some(d =>
+          d.field === field.field && d.revision === field.revision);
+      if (!generation || !row || !active()) throw Error("详情已失效");
+      const result = await api.detail({ sessionId: row.sessionId, generation,
+        subagentSessionId: item.subagentSessionId, itemKey: item.itemKey, field: field.field, revision: field.revision, offset });
+      if (!active()) throw Error("详情已失效");
+      return result;
+    },
+    expand(scope: string) {
+      const model = selected?.model;
+      model?.expanded.add(scope);
+      return () => model?.expanded.delete(scope);
+    },
     child(scope: string, signal: AbortSignal) {
       if (!selected || disposed || !state.selected || !current(state.selected)) return Promise.resolve(false);
       const version = selection;

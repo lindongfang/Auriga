@@ -308,6 +308,10 @@ fn run_mock_codex_app_server(args: &[String]) {
     }
 
     let mode = env::var("AURIGA_MOCK_CODEX_MODE").unwrap_or_else(|_| "normal".to_owned());
+    if mode == "browser_transcript" {
+        let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("test gate"));
+        append_log(Some(&gate.join("drivers")), &std::process::id().to_string());
+    }
     let delete_mode = env::var("AURIGA_MOCK_DELETE_MODE").unwrap_or_else(|_| "delete".to_owned());
     let unsubscribe_mode =
         env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
@@ -907,6 +911,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
 
                 match mode.as_str() {
+                    "browser_transcript" => browser_turn(&stdout, &tid, &turn_id, &prompt_text),
                     "staged_attachment_lifecycle" => {
                         run_staged_attachment_turn(&stdout, tid, turn_seq, &prompt_text);
                     }
@@ -1313,6 +1318,14 @@ fn run_mock_codex_app_server(args: &[String]) {
                     }
                     "subagent_diagnostics" => send_subagent_diagnostics(&stdout, &tid, &turn_id),
                     "collab_subagent" => {
+                        // TRNS-033：同根前一轮通知迟到。子线程随后有独立的有效 turnId。
+                        write_frame(
+                            &stdout,
+                            &json!({
+                                "method":"item/agentMessage/delta",
+                                "params":{"threadId":tid,"turnId":"stale-old-turn","itemId":"late-item","delta":"stale-old-delta"}
+                            }),
+                        );
                         let child_id = "codex-child-thread-1";
                         write_frame(
                             &stdout,
@@ -2045,7 +2058,14 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
             }
             "thread/revert" => {
-                if mode == "revert_unsupported"
+                let mut browser_reject = false;
+                if mode == "browser_transcript" {
+                    let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("gate"));
+                    append_log(Some(&gate.join("calls")), "revert");
+                    browser_reject = gate.join("reject").exists();
+                }
+                if browser_reject
+                    || mode == "revert_unsupported"
                     || env::var("AURIGA_MOCK_REVERT_UNSUPPORTED").as_deref() == Ok("1")
                 {
                     write_frame(
@@ -2415,4 +2435,115 @@ fn run_mock_codex_app_server(args: &[String]) {
             }
         }
     }
+}
+
+fn browser_delta(stdout: &StdoutWriter, tid: &str, turn: &str, text: &str) {
+    write_frame(
+        stdout,
+        &json!({
+            "method":"item/agentMessage/delta",
+            "params":{"threadId":tid,"turnId":turn,"itemId":format!("msg-{tid}"),"delta":text}
+        }),
+    );
+}
+
+fn browser_turn(stdout: &StdoutWriter, tid: &str, turn: &str, prompt: &str) {
+    use sha2::{Digest, Sha256};
+    let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("isolated gate"));
+    append_log(
+        Some(&gate.join("calls")),
+        &format!("turn {:x}", Sha256::digest(prompt.as_bytes())),
+    );
+    if prompt == "browser-transcript-stream" {
+        let child = "codex-child-thread-1";
+        write_frame(
+            stdout,
+            &json!({
+                "method":"item/started","params":{"threadId":tid,"turnId":turn,
+                "item":{"type":"collabAgentToolCall","id":"collab-1","tool":"spawnAgent",
+                "status":"inProgress","senderThreadId":tid,"receiverThreadIds":[child],
+                "prompt":"child","agentsStates":{child:{"status":"running","message":"working"}}}}
+            }),
+        );
+        let scopes = [
+            (tid, turn, "main", b'A'),
+            (child, "child-turn-1", "child", b'B'),
+        ];
+        for (thread, turn_id, scope, ch) in scopes {
+            let mut bytes = vec![ch; 2_097_151];
+            bytes[65535..65538].copy_from_slice("海".as_bytes());
+            let marker = format!("middle-{scope}");
+            bytes[1_048_576..1_048_576 + marker.len()].copy_from_slice(marker.as_bytes());
+            for chunk in bytes.chunks(131_072) {
+                browser_delta(
+                    stdout,
+                    thread,
+                    turn_id,
+                    std::str::from_utf8(chunk).expect("fixture"),
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        for n in 0..=4 {
+            std::fs::write(gate.join(format!("ready-{n}")), []).expect("notify");
+            let started = Instant::now();
+            while !gate.join(format!("go-{n}")).exists() {
+                if started.elapsed() > Duration::from_secs(120) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if n == 0 {
+                for (thread, turn_id, _, ch) in scopes {
+                    browser_delta(stdout, thread, turn_id, &char::from(ch).to_string());
+                }
+            } else if n < 4 {
+                for (thread, turn_id, scope, _) in scopes {
+                    if n == 2 && gate.join("replace").exists() {
+                        write_frame(
+                            stdout,
+                            &json!({
+                                "method":"item/completed","params":{"threadId":thread,"turnId":turn_id,
+                                "item":{"type":"agentMessage","id":format!("msg-{thread}"),"text":format!("replacement-{scope}")}}
+                            }),
+                        );
+                    } else {
+                        browser_delta(stdout, thread, turn_id, &format!("-{scope}-part-{n}"));
+                    }
+                    if n == 1 && gate.join("replace").exists() {
+                        for text in [format!("short-{scope}"), "-tail".to_owned()] {
+                            write_frame(
+                                stdout,
+                                &json!({"method":"item/agentMessage/delta",
+                            "params":{"threadId":thread,"turnId":turn_id,"itemId":format!("short-{thread}"),"delta":text}}),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    } else if gate.join("staged").exists() && prompt.len() > 100_000 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !gate.join("during").exists() {
+            if Instant::now() > deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        browser_delta(stdout, tid, turn, "marker-during");
+        let started = Instant::now();
+        while !gate.join("after").exists() {
+            if started.elapsed() > Duration::from_secs(60) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        browser_delta(stdout, tid, turn, "marker-after");
+    } else {
+        browser_delta(stdout, tid, turn, "accepted");
+    }
+    write_frame(
+        stdout,
+        &json!({"method":"turn/completed","params":{"threadId":tid,"turn":{"id":turn,"status":"completed"}}}),
+    );
 }

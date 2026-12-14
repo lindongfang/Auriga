@@ -1111,6 +1111,11 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     let CommandResponse::SessionHistoryPage(hist_plan) = local_client
         .send_command(
             CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: local_main.session_id.clone(),
                 generation: None,
                 cursor_turn: None,

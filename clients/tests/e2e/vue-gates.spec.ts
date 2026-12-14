@@ -44,7 +44,7 @@ async function open(page: Page) {
             ({ sessionId: id, generation: "g", title: "Test " + id, isRunning: id === "s" })) }
             : action === "session_history_page" ? { sessionId, generation: "g",
               items: sessionId === "s" ? items.filter(i => i.itemKey !== "b") : [],
-              persistedWatermarkSeq: 10, nextCursorTurn: null, hasWriteGap: false }
+              persistedWatermarkSeq: 10, boundarySeq: 10, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
             : action === "approval_decide" ? { sessionId, approvalId, applied: true }
             : action === "elicitation_open_url" ? { sessionId, elicitationId, opened: true }

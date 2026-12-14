@@ -11,108 +11,83 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
+use auriga_platform::ipc::LocalOwnerStream;
 use auriga_protocol::sideband::is_valid_blob_id;
 
 /// 单次下行响应硬上限（`2 MiB`）。
 pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 共享 `Blob` 区间读取结果（与传输协议解耦）。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BlobReadOutcome {
-    /// 读取成功（`200 OK` 或 `206 Partial Content`）。
-    Found {
-        /// `200` 或 `206`。
-        status: u16,
-        /// 经魔数探测与安全降级后的 MIME 类型。
-        content_type: String,
-        /// 仅 `206` 时携带的 `bytes <start>-<end>/<total>`。
-        content_range: Option<String>,
-        /// 响应正文字节。
-        body: Vec<u8>,
-    },
-    /// 非法 `blob_id`（路径穿越或格式错误）。
-    InvalidId,
-    /// `Blob` 文件不存在。
-    NotFound,
-    /// `Range` 请求无法满足（含总长度与探测类型用于回送 `416`）。
-    RangeNotSatisfiable {
-        /// 文件总字节数。
-        len: u64,
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-    /// 未带 `Range` 且文件体积超过 [`MAX_BLOB_RESPONSE_BYTES`]。
-    PayloadTooLarge {
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-}
+pub use auriga_protocol::sideband::BlobReadOutcome;
 
-/// 从 `blobs_dir` 读取指定 `blob_id` 的完整内容或单字节区间。
-///
+/// 通过已核验进程身份的本机旁路向宿主逐段申请。客户端不打开宿主对象文件。
 /// # Errors
-///
-/// 底层文件元数据查询或读取遇到非 `NotFound` I/O 异常时返回 [`io::Error`]。
+/// 连接、限长编解码或读取失败时返回 I/O 错误。
 pub fn read_blob_range_from_dir(
     blobs_dir: &Path,
     raw_blob_id: &str,
     range: Option<&str>,
 ) -> io::Result<BlobReadOutcome> {
+    use crate::blob_ingress::{
+        DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES, blob_ingress_endpoint_for_data_dir,
+        read_exact_with_timeout,
+    };
+    use auriga_protocol::{
+        ClientKind, HelloFrame,
+        sideband::{BlobRangeHeader, BlobRangeQuery},
+    };
+    use std::io::Write;
+    use std::sync::atomic::AtomicBool;
     if !is_valid_blob_id(raw_blob_id) {
         return Ok(BlobReadOutcome::InvalidId);
     }
-    // 严禁经外部下行端点（auriga-blob:// 与远程 /blobs）读取内部 Zstd 压缩正文外置帧。
     if raw_blob_id.starts_with("tz-") {
         return Ok(BlobReadOutcome::NotFound);
     }
-
-    let target_path = blobs_dir.join(&raw_blob_id[..2]).join(raw_blob_id);
-    let mut file = match open_readonly_share_delete(&target_path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(BlobReadOutcome::NotFound);
-        }
-        Err(err) => return Err(err),
+    let data_dir = blobs_dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let ep =
+        blob_ingress_endpoint_for_data_dir(data_dir).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let request = BlobRangeQuery {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        blob_id: raw_blob_id.to_owned(),
+        range: range.map(str::to_owned),
     };
-
-    let len = file.metadata()?.len();
-    let content_type = sniff_safe_content_type(&mut file)?;
-
-    let (status, offset, count, content_range) = match range {
-        Some(raw_range) => {
-            let Some((start, end)) = parse_byte_range(raw_range, len) else {
-                return Ok(BlobReadOutcome::RangeNotSatisfiable {
-                    len,
-                    content_type: content_type.to_owned(),
-                });
-            };
-            (
-                206,
-                start,
-                end - start + 1,
-                Some(format!("bytes {start}-{end}/{len}")),
-            )
-        }
-        None if len <= MAX_BLOB_RESPONSE_BYTES => (200, 0, len, None),
-        None => {
-            return Ok(BlobReadOutcome::PayloadTooLarge {
-                content_type: content_type.to_owned(),
-            });
-        }
+    let bytes = serde_json::to_vec(&request)?;
+    if bytes.len() > MAX_INGRESS_METADATA_BYTES {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut stream =
+        LocalOwnerStream::connect(&ep).map_err(|_| io::ErrorKind::ConnectionRefused)?;
+    stream.write_all(
+        &u32::try_from(bytes.len())
+            .map_err(io::Error::other)?
+            .to_be_bytes(),
+    )?;
+    stream.write_all(&bytes)?;
+    stream.flush()?;
+    let stop = AtomicBool::new(false);
+    let mut read = |buf: &mut [u8]| {
+        read_exact_with_timeout(&mut stream, buf, DEFAULT_INGRESS_IO_TIMEOUT, &stop)
     };
-
-    let count_usize = usize::try_from(count).map_err(io::Error::other)?;
-    file.seek(SeekFrom::Start(offset))?;
-    let mut body = vec![0_u8; count_usize];
-    file.read_exact(&mut body)?;
-
-    Ok(BlobReadOutcome::Found {
-        status,
-        content_type: content_type.to_owned(),
-        content_range,
-        body,
-    })
+    let mut hdr = [0; 4];
+    read(&mut hdr)?;
+    let len = usize::try_from(u32::from_be_bytes(hdr)).map_err(io::Error::other)?;
+    if !(1..=MAX_INGRESS_METADATA_BYTES).contains(&len) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut raw = vec![0; len];
+    read(&mut raw)?;
+    let BlobRangeHeader {
+        mut outcome,
+        byte_len,
+    } = serde_json::from_slice(&raw)?;
+    if byte_len as u64 > MAX_BLOB_RESPONSE_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if let BlobReadOutcome::Found { body, .. } = &mut outcome {
+        body.resize(byte_len, 0);
+        read(body)?;
+    }
+    Ok(outcome)
 }
 
 /// 基于文件开头魔数安全白名单判定响应 `Content-Type`（绝不信任文件名或盲目放行 SVG/HTML/XML）。

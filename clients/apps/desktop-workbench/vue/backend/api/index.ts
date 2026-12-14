@@ -1,3 +1,4 @@
+import { bindMessageEdit, type EditTarget } from "./message-edit";
 import { folders } from "./folders";
 import type { TreeRequest } from "../../shared/worktree";
 import type { NativeRow } from "../../shared/external";
@@ -8,8 +9,13 @@ import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
-  PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
+  HistoryDetailParams, PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
 } from "@auriga/contract-client";
+
+function expiredHistoryPosition(error: unknown) {
+  return error instanceof ContractCommandError && error.action === "session_history_page" &&
+    error.category === "internal_unavailable" && error.publicMessage === "history_restart_required";
+}
 
 function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
   if (!c) return;
@@ -22,7 +28,7 @@ function options(c: SessionSummary["capabilities"], permission?: string | null):
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
   localOwner: boolean, stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
-  function id() {
+  function id(): string {
     if (!valid()) throw new Error("连接已变更");
     return crypto.randomUUID();
   }
@@ -40,10 +46,24 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   return {
     toolPages: (resource: string, signal: AbortSignal) => toolPages(nodeId, resource, signal),
     refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
-    async revert(sessionId: string, beforeTurnIndex: number, previous: string) {
+    editMessage(item: EditTarget["items"][number], sessionId: string, generation: TimelineGenerationToken,
+      current: () => boolean, effort: () => string | null) {
+      const transport = manager.getTransport(nodeId);
+      if (!transport) throw Error("连接已失效");
+      const edit = bindMessageEdit(item, {
+        target: () => valid() && current() && manager.getTransport(nodeId) === transport ?
+          { nodeId, sessionId, generation, transport, load: 0, items: [item] } : null,
+        requestId: id, effort,
+      });
+      return edit;
+    },
+    detail(params: HistoryDetailParams) {
+      return manager.sendCommand(nodeId, id(), "history_detail", params);
+    },
+    async revert(sessionId: string, beforeTurnIndex: number, previous: string, requestId = id()) {
       let generation: TimelineGenerationToken | undefined;
       const result = await confirm(async () => {
-        const ack = await manager.sendCommand(nodeId, id(), "session_revert", { sessionId, beforeTurnIndex });
+        const ack = await manager.sendCommand(nodeId, requestId, "session_revert", { sessionId, beforeTurnIndex });
         generation = ack.generation;
         return ack.sessionId === sessionId && ack.filesystemUnchanged === true &&
           ack.revertedToTurnIndex === beforeTurnIndex && typeof generation === "string" &&
@@ -129,11 +149,11 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         return ack.sessionId === sessionId;
       });
     },
-    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null):
+    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null, requestId = id()):
       Promise<{ result: "accepted" | "rejected" | "unknown"; notice?: string }> {
       try {
         if (content) {
-          const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
+          const result = await manager.sendCommand(nodeId, requestId, "session_prompt", { sessionId, ...content });
           if (result.sessionId !== sessionId || !result.runId) return { result: "unknown" };
         } else {
           const result = await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
@@ -152,11 +172,11 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       }
     },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
-      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
+      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onLagged" | "onGap" | "onRecoveryProgress" | "onRecovered" | "onError" | "onClose">) {
       if (!valid()) throw new Error("连接已变更");
       let stopped = false;
       const subscription = manager.subscribeStreamWithRecovery(nodeId, {
-        ...handlers, sessionId, includeSubagentIndex: true,
+        ...handlers, sessionId, includeSubagentIndex: true, maxPages: 3,
         // 节点释放传输时也会关闭流。此时由目录事件保留跟随意图，不当作服务端拒绝。
         onClose(reason) { if (valid() && !stopped) handlers.onClose?.(reason); },
         onError(error) { if (valid() && !stopped) handlers.onError?.(error); },
@@ -166,10 +186,10 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         },
       });
       if (!subscription) throw new Error("连接不可用");
-      return () => {
+      return Object.assign(() => {
         stopped = true;
         subscription.stop();
-      };
+      }, { initialSend: subscription.initialSend });
     },
     async archived() {
       const result = await manager.sendCommand(nodeId, id(), "session_list", { includeArchived: true });
@@ -229,9 +249,11 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     remove(sessionId: string, cleanupWorktree = false) {
       return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree });
     },
-    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null) {
+    expiredHistoryPosition,
+    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null, continuation?: string | null) {
       return manager.sendCommand(nodeId, id(), "session_history_page", {
-        sessionId, generation, subagentSessionId, direction: "backward_from_latest", cursorTurn, turnsPerPage: 10,
+        sessionId, generation, subagentSessionId, direction: subagentSessionId == null ? "backward_from_latest" : "forward_from_first",
+        ...(continuation ? { continuation } : { cursorTurn }), turnsPerPage: 10,
       });
     },
     children(sessionId: string, generation: TimelineGenerationToken | null) {

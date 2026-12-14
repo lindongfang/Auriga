@@ -3,15 +3,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 
 import { X } from "@lucide/vue";
 import type { Timeline } from "../../models";
 import type { Management } from "../sessions";
+import { MessageInspector } from "../timeline";
 import AgentBrowser from "./AgentBrowser.vue";
 import FileBrowser from "./FileBrowser.vue";
 import type { Snapshot } from "./files";
 import { diffStats, progress, stepStatus, type CardTarget } from "../../shared/cards";
 import { projectStage } from "./projection";
 
-const props = defineProps<{ card?: CardTarget | undefined; timeline: Timeline; page: string; blocked: string | null; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: string | undefined }>();
+const props = defineProps<{ card?: CardTarget | undefined; timeline: Timeline; page: string; blocked: string | null; session: string; actions: Management; target?: string | { path: string } | undefined; inspect?: { key: string; anchor: number } | undefined }>();
 const emit = defineEmits<{ close: []; cited: []; review: [origin: EventTarget | null]; select: [page: string] }>();
-const { view, dispose } = projectStage(props.timeline.index, props.inspect);
+const { view, dispose } = projectStage(props.timeline.index, props.inspect?.key, props.inspect?.anchor);
 const browser = ref<InstanceType<typeof FileBrowser>>();
 const agents = ref<InstanceType<typeof AgentBrowser>>();
 defineExpose({ escape: () => browser.value ? browser.value.escape() : agents.value?.escape() });
@@ -45,7 +46,7 @@ onBeforeUnmount(dispose);
     </header>
     <template v-if="inspect !== undefined">
       <p>仅显示已投影字段，未提供完整原始载荷。</p>
-      <pre v-if="view.item"><code>{{ JSON.stringify(view.item, null, 2) }}</code></pre>
+      <MessageInspector v-if="view.item" :item="view.item" :read="actions.review.detail" />
       <p v-else>当前记录不可用</p>
     </template>
     <p v-else-if="card?.kind === 'file' && !snapshot" role="alert">原文件变更已更新，请返回消息重新打开</p>

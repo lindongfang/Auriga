@@ -59,7 +59,7 @@ async function setup(page: Page, width = 1280) {
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "custom", enabled: true,
               capabilities: { supportsExternalSessions: true, supportsExternalPreview: true } }] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
-            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
+            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1, boundarySeq: 1, firstTurnComplete: true, lastTurnComplete: true,
               nextCursorTurn: null, hasWriteGap: false, items: sessionId === "0-0" ? [{
                 itemKey: "q", stamp: { generation: "g", anchorSeq: 1, eventSeq: 1 }, kind: "elicitation_card",
                 text: "", turnIndex: 1, elicitationCard: { elicitationId: "q", status: "pending", questions: [] },

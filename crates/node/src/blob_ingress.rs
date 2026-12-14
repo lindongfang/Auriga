@@ -100,10 +100,14 @@ fn run_blob_ingress_accept_loop(
     }
 }
 
+enum Request {
+    Upload(BlobIngressRequestMeta),
+    Read(auriga_protocol::sideband::BlobRangeQuery),
+}
 fn read_validated_ingress_meta(
     stream: &mut LocalOwnerStream,
     stop_flag: &AtomicBool,
-) -> Option<BlobIngressRequestMeta> {
+) -> Option<Request> {
     let mut len_buf = [0_u8; 4];
     read_exact_with_timeout(stream, &mut len_buf, DEFAULT_INGRESS_IO_TIMEOUT, stop_flag).ok()?;
     let meta_len = usize::try_from(u32::from_be_bytes(len_buf)).unwrap_or(usize::MAX);
@@ -127,6 +131,11 @@ fn read_validated_ingress_meta(
         stop_flag,
     )
     .ok()?;
+    if let Ok(query) =
+        serde_json::from_slice::<auriga_protocol::sideband::BlobRangeQuery>(&meta_bytes)
+    {
+        return Some(Request::Read(query));
+    }
     let Ok(meta) = serde_json::from_slice::<BlobIngressRequestMeta>(&meta_bytes) else {
         let _ = write_ingress_response(
             stream,
@@ -161,7 +170,7 @@ fn read_validated_ingress_meta(
         );
         return None;
     }
-    Some(meta)
+    Some(Request::Upload(meta))
 }
 
 fn handle_blob_ingress_connection(
@@ -200,8 +209,34 @@ fn handle_blob_ingress_connection(
     };
 
     // 第二步：带超时校验并解析请求元数据及大小上限（先校验再分配）。
-    let Some(meta) = read_validated_ingress_meta(&mut stream, stop_flag) else {
-        return;
+    let meta = match read_validated_ingress_meta(&mut stream, stop_flag) {
+        Some(Request::Upload(meta)) => meta,
+        Some(Request::Read(query)) => {
+            use auriga_protocol::sideband::{BlobRangeHeader, BlobReadOutcome};
+            if query.hello.client_kind != ClientKind::LocalWorkbench {
+                return;
+            }
+            let Ok(read_grant) = app.trust().admit_local(&query.hello, &evidence) else {
+                return;
+            };
+            let Ok(outcome) =
+                rt_handle.block_on(app.read_blob_range(&read_grant, query.blob_id, query.range))
+            else {
+                return;
+            };
+            let byte_len = match &outcome {
+                BlobReadOutcome::Found { body, .. } => body.len(),
+                _ => 0,
+            };
+            let response = BlobRangeHeader { outcome, byte_len };
+            if auriga_protocol::write_frame(&mut stream, &response).is_ok()
+                && let BlobReadOutcome::Found { body, .. } = response.outcome
+            {
+                let _ = stream.write_all(&body).and_then(|()| stream.flush());
+            }
+            return;
+        }
+        None => return,
     };
 
     let mut body = vec![0_u8; meta.byte_len];

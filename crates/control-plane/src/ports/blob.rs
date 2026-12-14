@@ -18,6 +18,18 @@ pub use auriga_protocol::sideband::StagedBlobInfo;
 
 /// 控制面访问临时 `Blob` 租约的依赖反转窄端口。
 pub trait BlobLeasePort: Send + Sync {
+    /// 仅由已核验读权限的服务调用。
+    /// # Errors
+    /// 无授权时拒绝，未装配端口时返回不可用。
+    fn read_range(
+        &self,
+        _owner: &str,
+        _id: &str,
+        _range: Option<&str>,
+    ) -> Result<auriga_protocol::sideband::BlobReadOutcome, ContractErrorCategory> {
+        Err(ContractErrorCategory::InternalUnavailable)
+    }
+
     /// 暂存归属于指定权威客户端的临时附件（执行标识格式、单附件字节上限与防覆写冲突拦截）。
     ///
     /// # Errors

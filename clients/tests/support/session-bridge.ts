@@ -9,7 +9,7 @@ const row = { sessionId: "s", generation: "g", isRunning: false, title: "same" }
 const second = { ...row, sessionId: "b" };
 const values = { path: "/sample", title: "Name", driver: "custom" };
 const history = (key = "second", cursor: number | null = 8) => ({
-  sessionId: "s", generation: "g", nextCursorTurn: cursor, persistedWatermarkSeq: 11, hasWriteGap: false,
+  sessionId: "s", generation: "g", nextCursorTurn: cursor, persistedWatermarkSeq: 11, boundarySeq: 11, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false,
   items: [{ itemKey: key, kind: "tool_call", text: key, turnIndex: 1,
     stamp: { anchorSeq: key === "second" ? 2 : 1, eventSeq: 2, generation: "g" },
     approvalCard: { raw: { extra: 1 } }, payloadRawBytes: 10 }],

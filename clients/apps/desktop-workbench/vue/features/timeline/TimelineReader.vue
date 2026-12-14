@@ -11,7 +11,7 @@ import type { Turn } from "../../actions/turn";
 import type { ApprovalActions } from "../../actions/approval";
 
 const props = defineProps<{ timeline: Timeline; openCard?: OpenCard; readTool?: ToolOutput | undefined; canLocate?: boolean; turn?: Turn | undefined; model?: string | null | undefined; revisionBlock?: string | null; forkable?: boolean; approvals: ApprovalActions | undefined }>();
-const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement] }>();
+const emit = defineEmits<{ locate: [path: string, origin: EventTarget | null]; earlier: []; fork: [origin: EventTarget | null]; inspect: [key: string, origin: HTMLElement, anchor: number] }>();
 const box = ref<HTMLElement>();
 const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
@@ -25,13 +25,14 @@ const running = computed(() => {
 const entries = computed(() => {
   const state = bound.value?.state;
   if (!state) return [];
-  const positions = new Map(state.cells.map((cell, i) => [cell.key, i]));
+  const positions = new Map(state.cells.map((cell, i) => [cell.item.value, i]));
   return display(state.cells.map(cell => cell.item.value), appearance.mode, state.gates)
     .map(entry => ({
-      key: JSON.stringify([entry.kind, entry.key]),
+      key: JSON.stringify([entry.kind, entry.key, entry.kind === "item" ? entry.item.anchorSeq : null]),
       kind: entry.kind,
+      usage: entry.kind === "item" ? entry.associatedTurnUsage : undefined,
       rows: (entry.kind === "item" ? [entry.item] : entry.items).map(item => {
-        const i = positions.get(item.itemKey)!;
+        const i = positions.get(item)!;
         return { cell: state.cells[i]!, i };
       }),
     }));
@@ -168,21 +169,21 @@ onBeforeUnmount(() => {
     <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
       <div ref="content">
         <button v-if="bound.state.start" @click="jump(bound.state.start - WINDOW_SIZE)">上一组消息</button>
-        <button v-else-if="timeline.history && timeline.history.mainNextCursorTurn !== null"
+        <button v-else-if="timeline.history && (timeline.restartEarlier || timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation)"
                 :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">加载更早消息</button>
         <p v-if="timeline.reading && !timeline.history" role="status">正在读取历史…</p>
         <p v-else-if="timeline.history && !bound.state.total">暂无历史消息</p>
         <template v-for="entry in entries" :key="entry.key">
-          <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
+          <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-if="entry.kind === 'item'" :usage="entry.usage" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
                       :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
                       :forkable="forkable" @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock" :expanded="appearance.mode === 'expanded'"
                       :approvals="approvals" :gates="bound.state.gates"
-                      @inspect="(key, origin) => emit('inspect', key, origin)" />
+                      @inspect="(key, origin, anchor) => emit('inspect', key, origin, anchor)" />
           <details v-else class="group">
             <summary :aria-posinset="entry.rows[0]!.i + 1">{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.rows.length + " 步工作流" : "只读探索 · " + entry.rows.length }}</summary>
-            <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
+            <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-for="{ cell, i } in entry.rows" :key="JSON.stringify([cell.key, cell.item.value.anchorSeq])" :cell="cell" :position="i"
                         :approvals="approvals" :gates="bound.state.gates"
-                        @inspect="(key, origin) => emit('inspect', key, origin)" />
+                        @inspect="(key, origin, anchor) => emit('inspect', key, origin, anchor)" />
           </details>
         </template>
         <button v-if="bound.state.start + WINDOW_SIZE < bound.state.total" @click="jump(bound.state.start + WINDOW_SIZE)">下一组消息</button>

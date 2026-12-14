@@ -7,67 +7,36 @@
 //! - 基于文件魔数与合法 UTF-8 前缀的 `Content-Type` 安全降级（绝不盲信 SVG/HTML/XML）；
 //! - HTTP 单区间 `Range` 解析与 `2 MiB` 单次响应硬上限控制。
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
-use auriga_transcript_store::blob_file_path;
+use auriga_platform::fs::open_sharded_file;
+use auriga_transcript_store::validate_blob_id;
 
 /// 单次下行响应硬上限（`2 MiB`）。
 pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 共享 `Blob` 区间读取结果（与传输协议解耦）。
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum BlobReadOutcome {
-    /// 读取成功（`200 OK` 或 `206 Partial Content`）。
-    Found {
-        /// `200` 或 `206`。
-        status: u16,
-        /// 经魔数探测与安全降级后的 MIME 类型。
-        content_type: String,
-        /// 仅 `206` 时携带的 `bytes <start>-<end>/<total>`。
-        content_range: Option<String>,
-        /// 响应正文字节。
-        body: Vec<u8>,
-    },
-    /// 非法 `blob_id`（路径穿越或格式错误）。
-    InvalidId,
-    /// `Blob` 文件不存在。
-    NotFound,
-    /// `Range` 请求无法满足（含总长度与探测类型用于回送 `416`）。
-    RangeNotSatisfiable {
-        /// 文件总字节数。
-        len: u64,
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-    /// 未带 `Range` 且文件体积超过 [`MAX_BLOB_RESPONSE_BYTES`]。
-    PayloadTooLarge {
-        /// 探测后的安全 MIME 类型。
-        content_type: String,
-    },
-}
+pub use auriga_protocol::sideband::BlobReadOutcome;
 
 /// 从 `blobs_dir` 读取指定 `blob_id` 的完整内容或单字节区间。
 ///
 /// # Errors
 ///
 /// 底层文件元数据查询或读取遇到非 `NotFound` I/O 异常时返回 [`io::Error`]。
-pub fn read_blob_range_from_dir(
+pub(crate) fn read_verified_range(
     blobs_dir: &Path,
     raw_blob_id: &str,
     range: Option<&str>,
 ) -> io::Result<BlobReadOutcome> {
-    let Ok(target_path) = blob_file_path(blobs_dir, raw_blob_id) else {
+    if validate_blob_id(raw_blob_id).is_err() {
         return Ok(BlobReadOutcome::InvalidId);
-    };
+    }
     // 严禁经外部下行端点（auriga-blob:// 与远程 /blobs）读取内部 Zstd 压缩正文外置帧。
     if raw_blob_id.starts_with("tz-") {
         return Ok(BlobReadOutcome::NotFound);
     }
 
-    let mut file = match open_readonly_share_delete(&target_path) {
+    let mut file = match open_sharded_file(blobs_dir, &raw_blob_id[..2], raw_blob_id) {
         Ok(f) => f,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(BlobReadOutcome::NotFound);
@@ -114,84 +83,18 @@ pub fn read_blob_range_from_dir(
     })
 }
 
-/// 基于文件开头魔数安全白名单判定响应 `Content-Type`（绝不信任文件名或盲目放行 SVG/HTML/XML）。
-///
+pub use auriga_client::blob_read::{parse_byte_range, sniff_safe_content_type};
+#[cfg(feature = "test-support")]
+pub use read_test_fixture_range as read_blob_range_from_dir;
+
+/// 仅供既有 MIME 和 Range 夹具使用。
 /// # Errors
-///
-/// 文件定位或前缀读取失败时返回 [`io::Error`]。
-pub fn sniff_safe_content_type(file: &mut File) -> io::Result<&'static str> {
-    file.seek(SeekFrom::Start(0))?;
-    let mut head = [0_u8; 4096];
-    let n = file.read(&mut head)?;
-    Ok(sniff_safe_content_type_bytes(&head[..n]))
-}
-
-/// 基于内存字节样本魔数安全白名单判定响应 `Content-Type`（可供本地读取与远端 `auriga-blob` 代理共用）。
-#[must_use]
-pub fn sniff_safe_content_type_bytes(sample: &[u8]) -> &'static str {
-    let sample = &sample[..sample.len().min(4096)];
-
-    if sample.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png";
-    }
-    if sample.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return "image/jpeg";
-    }
-    if sample.starts_with(b"GIF87a") || sample.starts_with(b"GIF89a") {
-        return "image/gif";
-    }
-    if sample.len() >= 12 && &sample[0..4] == b"RIFF" && &sample[8..12] == b"WEBP" {
-        return "image/webp";
-    }
-
-    if is_valid_utf8_prefix(sample) {
-        return "text/plain; charset=utf-8";
-    }
-
-    "application/octet-stream"
-}
-
-/// 判断字节样本是否为合法 UTF-8 文本前缀。
-#[must_use]
-pub fn is_valid_utf8_prefix(sample: &[u8]) -> bool {
-    if sample.is_empty() {
-        return false;
-    }
-    match std::str::from_utf8(sample) {
-        Ok(_) => true,
-        // 若恰好在 4 KiB 边界截断了一个多字节 UTF-8 字符，只要有效前缀存在且剩余尾部 <= 3 字节视为 UTF-8 文本。
-        Err(err) => err.error_len().is_none() && sample.len() - err.valid_up_to() <= 3,
-    }
-}
-
-/// 解析 HTTP 单字节范围头 `bytes=...` 并钳制单次最多 [`MAX_BLOB_RESPONSE_BYTES`] 字节。
-#[must_use]
-pub fn parse_byte_range(raw: &str, len: u64) -> Option<(u64, u64)> {
-    let (start_raw, end_raw) = raw.strip_prefix("bytes=")?.split_once('-')?;
-    let last = len.checked_sub(1)?;
-    let (start, end) = if start_raw.is_empty() {
-        let suffix = end_raw.parse::<u64>().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        (len.saturating_sub(suffix), last)
-    } else {
-        let start = start_raw.parse::<u64>().ok()?;
-        if start > last {
-            return None;
-        }
-        let end = if end_raw.is_empty() {
-            last
-        } else {
-            end_raw.parse::<u64>().ok()?.min(last)
-        };
-        (start, end)
-    };
-    if start > end {
-        return None;
-    }
-    Some((
-        start,
-        end.min(start.saturating_add(MAX_BLOB_RESPONSE_BYTES - 1)),
-    ))
+/// 读取失败时返回 I/O 错误。
+#[cfg(feature = "test-support")]
+pub fn read_test_fixture_range(
+    dir: &Path,
+    id: &str,
+    range: Option<&str>,
+) -> io::Result<BlobReadOutcome> {
+    read_verified_range(dir, id, range)
 }

@@ -85,13 +85,13 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
           calls.push(action + "/" + (scope ?? ""));
           const body = scenario ? (scope ? scenario.children[scope] ?? [] : scenario.root) : !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }, ...cards]
             : scope === "child-b" ? [{ kind: "assistant_message", text: "other-only" }]
-            : cursorTurn ? [{ kind: "user_prompt", text: "earlier" }] : child;
-          const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 1 : i + 3), itemKey: cursorTurn ? "before" : (scenario && scope ? scope : "k") + i,
+            : cursorTurn ? [{ kind: "user_prompt", text: "next-child-row", turnIndex: 3 }] : child;
+          const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 130 : i + 3), itemKey: cursorTurn ? "next-child-row" : (scenario && scope ? scope : "k") + i,
             text: "", isComplete: true, turnIndex: 2, subagentSessionId: scope, ...row }));
           const data = action === "session_list" ? { sessions: [
             { sessionId: "root", title: "Atlas", generation: "g", isRunning: true }] }
             : action === "session_history_page" ? { sessionId, generation: "g", subagentSessionId: scope, items,
-              nextCursorTurn: !cursorTurn && scope === "child-a" ? 1 : null, persistedWatermarkSeq: 20, hasWriteGap: scope === "child-b" }
+              nextCursorTurn: !cursorTurn && scope === "child-a" ? 3 : null, persistedWatermarkSeq: scope ? 130 : 20, boundarySeq: scope ? 130 : 20, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: scope === "child-b" }
             : { sessionId, generation: "g", subagents: scenario?.agents ?? [a, { ...a, delegationId: "no", subagentSessionId: "" }] };
           const reply = () => emit({ type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action, data } } });
