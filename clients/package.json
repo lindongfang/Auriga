@@ -14,7 +14,7 @@
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
     "check:static": "tsc --build tsconfig.json --pretty false && tsc --noEmit -p tests/tsconfig.json && npm run lint && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs tests/vue-boundaries.test.mjs && npm run typecheck:vue",
-    "check": "npm run check:static && npm run test:unit && npm run build && node --test tests/production-build.test.mjs && npm run test:e2e",
+    "check": "npm run check:static && npm run test:unit && npm --workspace=@auriga/desktop-workbench run build && node --test tests/production-build.test.mjs && npm run test:e2e",
     "test": "npm run build && npm run test:unit && node --test tests/workspace-boundaries.test.mjs tests/security-boundaries.test.mjs",
     "typecheck:vue": "vue-tsc -p apps/desktop-workbench/tsconfig.vue.json",
     "bench:timeline": "tsc --build packages/contract-client && node tests/bench-timeline.mjs",
