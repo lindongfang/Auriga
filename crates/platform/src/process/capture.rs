@@ -159,7 +159,24 @@ impl SpawnedManagedProcess {
         #[cfg(windows)]
         let timeout = Duration::from_secs(2);
         // 回收状态由进程组记录，不能用回收错误覆盖执行原因。
-        let _ = self.group.terminate_and_wait(timeout);
+        let reap = self.group.terminate_and_wait(timeout);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = reap;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Err(error) = reap {
+            match error {
+                super::PlatformError::Io { context, source } => {
+                    eprintln!(
+                        "capture reap stage={context} os={:?}",
+                        source.raw_os_error()
+                    );
+                }
+                super::PlatformError::ProcessTerminationTimeout { .. } => {
+                    eprintln!("capture reap unconfirmed within budget");
+                }
+                _ => eprintln!("capture reap failed"),
+            }
+        }
         let exit_code = finish_capture(result, self.group.reap_state())?;
         Ok(CaptureResult {
             exit_code,

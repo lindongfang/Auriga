@@ -939,6 +939,23 @@ impl ManagedProcessGroup {
 
     #[cfg(unix)]
     fn terminate_unix(&mut self, timeout: Duration, retry: bool) -> Result<(), PlatformError> {
+        self.terminate_unix_with(timeout, retry, |pgid, signal| {
+            // SAFETY: 持有未收割组长，pgid 来自该子进程。
+            if unsafe { libc::kill(-pgid, signal) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    fn terminate_unix_with(
+        &mut self,
+        timeout: Duration,
+        retry: bool,
+        mut send: impl FnMut(i32, i32) -> std::io::Result<()>,
+    ) -> Result<(), PlatformError> {
         {
             if self.child.is_none() {
                 return Err(PlatformError::ProcessTerminationTimeout {
@@ -960,12 +977,16 @@ impl ManagedProcessGroup {
                 if self.try_wait()?.is_some() && self.finish_unix()? {
                     return Ok(());
                 }
-                // SAFETY: 持有未收割组长，pgid 来自该子进程。
-                if unsafe { libc::kill(-self.pgid, signal) } != 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() != Some(libc::ESRCH) {
-                        // 在观察与发信号之间退出时仍须核对整组，不以信号错误推断排空。
-                        if self.try_wait()?.is_some() && self.finish_unix()? {
+                if let Err(err) = send(self.pgid, signal)
+                    && err.raw_os_error() != Some(libc::ESRCH)
+                {
+                    // Darwin 可能在组长退出、管道或子孙尚未排空时返回 EPERM。
+                    // 只在仍持有退出凭据时继续原期限内的整组核验。
+                    if self.try_wait()?.is_none() {
+                        return Err(PlatformError::io("终止进程组", err));
+                    }
+                    if err.raw_os_error() != Some(libc::EPERM) {
+                        if self.finish_unix()? {
                             return Ok(());
                         }
                         return Err(PlatformError::io("终止进程组", err));
@@ -3162,6 +3183,34 @@ mod tests {
             "EOF 投递等待耗时过长：{:?}",
             start.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_leader_permission_denied_waits_for_pipe_drain() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args.push("--list".into());
+        let mut group = scope.spawn(&spec).unwrap();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while group.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (reader, writer) = create_cloexec_pipe().unwrap();
+        let mut held = Some(OwnedFdGuard(writer));
+        group.liveness_read = Some(reader);
+        group
+            .terminate_unix_with(Duration::ZERO, false, |_, signal| {
+                assert_eq!(scope.snapshot().registered, 1);
+                if signal == libc::SIGKILL {
+                    drop(held.take());
+                }
+                Err(std::io::Error::from_raw_os_error(libc::EPERM))
+            })
+            .unwrap();
+        assert!(held.is_none());
+        assert!(scope.snapshot().drained());
     }
 
     #[cfg(unix)]
