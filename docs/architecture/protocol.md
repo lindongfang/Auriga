@@ -147,6 +147,8 @@
 
 `remote::connect` 完成握手。独立使用时将结果传给 `Client::from`，由 Client 匹配请求和订阅。桌面通过 `into_parts` 取走握手结果及 `RemoteConnection` 交给连接泵，不重复握手。原名 `Socket` 作为别名保留。直接调用底层网络库的消费者应改用连接的 `send`、`receive` 和 `close`。固定证书的 TLS 建连函数仅供内部使用。独立连接在接收期间应答心跳，空闲时无后台任务。
 
+桌面 Rust 调用方须等待 `send_frame` 或 `send_frame_for_generation` 完成。连接泵通过 `NodeCommandControl::send` 在入队前校验帧，写完才通知成功，命令执行结果由服务端回执另行确认。排队失败或超限时明确未发送，写入中断时结果未知。
+
 命令提交返回 `Denied`、`Duplicate`、`BudgetExceeded` 或 `NotSent` 时本次操作未发送。写入中断返回 `WriteInterrupted`，已发送后等待期间的 `Closed`、`Protocol` 或 `Goodbye` 不说明命令是否已执行。不要自动重发。取消读写会释放该连接，`cancel_wait` 只移除本地等待。穷举匹配错误的调用方需处理新增分支。
 
 独立客户端可在首次操作前用 `set_identifier_budget` 设置 `IdentifierBudget`。通过 `identifier_usage` 查看已用条数与 UTF-8 文本字节数。请求和订阅分别判重并合并计量。未设上限时已用编号会随连接存续积累。配置上限后恰好达到上限仍可用，超过任一上限时拒绝新增，仍可接收、取消等待或退订。完成和退订不会释放编号。需要换连接时先核实未确认命令，再按新连接预算恢复获准订阅。预算不足时整批拒绝恢复。

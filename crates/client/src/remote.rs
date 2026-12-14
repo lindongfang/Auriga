@@ -21,7 +21,15 @@ use std::{
 use tokio::net::TcpStream;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_ROUTE_PATH: &str = "/api/access/v1/ws";
-type Wire = tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>;
+#[cfg(not(test))]
+type TransportIo = TlsStream<TcpStream>;
+#[cfg(test)]
+trait TestIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin {}
+#[cfg(test)]
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin> TestIo for T {}
+#[cfg(test)]
+type TransportIo = Box<dyn TestIo>;
+type Wire = tokio_tungstenite::WebSocketStream<TransportIo>;
 
 /// 已握手的远程控制通道。读写中断后不得复用底层流。
 pub struct RemoteConnection {
@@ -297,10 +305,11 @@ pub async fn connect(
     ws_cfg.max_frame_size = Some(MAX_CONTROL_FRAME_BYTES);
     ws_cfg.max_message_size = Some(MAX_CONTROL_FRAME_BYTES);
 
-    let (mut ws, _resp) = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_cfg)),
-    )
+    let (mut ws, _resp) = tokio::time::timeout(CONNECT_TIMEOUT, {
+        #[cfg(test)]
+        let tls_stream = Box::new(tls_stream) as TransportIo;
+        tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_cfg))
+    })
     .await
     .map_err(|_| ConnectFailure::Network("WS 升级握手超时".to_owned()))?
     .map_err(|err| match err {
@@ -527,45 +536,68 @@ pub fn inspect_certificate(
     Ok(spki_fingerprint_hex)
 }
 #[cfg(test)]
+fn test_command() -> ClientFrame {
+    ClientFrame::Command {
+        request_id: "partial".into(),
+        command: auriga_protocol::CommandPayload::SessionList(auriga_protocol::SessionListParams {
+            include_archived: false,
+        }),
+    }
+}
+
+#[cfg(test)]
 mod wire_tests {
     use super::*;
     use tokio::io::AsyncReadExt as _;
     use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
-    #[tokio::test]
-    async fn partial_control_writes_stop_at_deadline_or_cancellation() {
-        for cancel in [false, true] {
-            let (stream, mut peer) = tokio::io::duplex(1);
-            let mut ws = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
-            let msg = encode(&ClientFrame::Unsubscribe {
-                subscription_id: "probe".into(),
-            })
-            .expect("encode");
-            let deadline = tokio::time::Instant::now()
-                + if cancel {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::from_millis(100)
-                };
-            let task = tokio::spawn(async move { write_message(&mut ws, msg, deadline).await });
-            tokio::time::timeout(Duration::from_secs(1), peer.read_u8())
-                .await
-                .expect("started")
-                .expect("header");
-            if cancel {
-                task.abort();
+    async fn pair() -> (RemoteConnection, tokio::io::DuplexStream) {
+        let (stream, peer) = tokio::io::duplex(1);
+        let ws =
+            WebSocketStream::from_raw_socket(Box::new(stream) as TransportIo, Role::Client, None)
+                .await;
+        (RemoteConnection { inner: Some(ws) }, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_commands_release_the_original_connection() {
+        for mode in ["cancel", "disconnect", "timeout"] {
+            let (mut conn, mut peer) = pair().await;
+            let frame = test_command();
+            let start = tokio::time::Instant::now();
+            {
+                let mut send = Box::pin(conn.send(&frame));
+                tokio::select! {
+                    result=&mut send=>panic!("early result {result:?}"),
+                    header=peer.read_u8()=>assert_eq!(header.expect("partial")&15,1),
+                }
+                if mode == "disconnect" {
+                    drop(peer);
+                }
+                if mode != "cancel" {
+                    assert_eq!(send.await, Err(crate::Error::WriteInterrupted));
+                    if mode == "timeout" {
+                        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+                    }
+                }
             }
-            let result = tokio::time::timeout(Duration::from_secs(1), task)
-                .await
-                .expect("stalled");
-            if cancel {
-                assert!(result.expect_err("abort").is_cancelled());
-            } else {
-                assert!(matches!(result, Ok(Err(ConnectFailure::Network(_)))));
-            }
-            let mut rest = Vec::new();
-            peer.read_to_end(&mut rest).await.expect("released");
-            assert!(rest.len() <= 1);
+            assert_eq!(conn.send(&frame).await, Err(crate::Error::Closed));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_close_is_bounded_and_idle_sdk_does_not_probe() {
+        let (conn, mut peer) = pair().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(120), peer.read_u8())
+                .await
+                .is_err()
+        );
+        let start = tokio::time::Instant::now();
+        conn.close().await;
+        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).await.expect("released");
+        assert_eq!(bytes[0] & 15, 8);
     }
 }

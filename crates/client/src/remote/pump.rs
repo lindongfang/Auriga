@@ -15,10 +15,46 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 /// 仅作用于当前已握手连接。
-#[derive(Debug)]
 pub enum NodeCommandControl {
-    SendFrame(Box<ClientFrame>),
+    SendFrame(PendingWrite),
     ProbeNow,
+}
+
+/// 只能由 send 在编码和校验成功后创建。
+pub struct PendingWrite {
+    message: Message,
+    receipt: Receipt,
+    deadline: tokio::time::Instant,
+}
+
+struct Receipt {
+    tx: Option<tokio::sync::oneshot::Sender<Result<(), crate::Error>>>,
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Err(crate::Error::NotSent));
+        }
+    }
+}
+
+impl NodeCommandControl {
+    /// 等待本帧写入完成。服务端命令回执另由接收路径分发。
+    /// # Errors
+    /// 入队失败或排队过期时未发送。写入中断时结果未知。
+    pub async fn send(tx: &mpsc::Sender<Self>, frame: &ClientFrame) -> Result<(), crate::Error> {
+        let message = super::encode(frame).map_err(|_| crate::Error::NotSent)?;
+        let (notify, rx) = tokio::sync::oneshot::channel();
+        let pending = PendingWrite {
+            message,
+            receipt: Receipt { tx: Some(notify) },
+            deadline: tokio::time::Instant::now() + super::CONNECT_TIMEOUT,
+        };
+        tx.try_send(Self::SendFrame(pending))
+            .map_err(|_| crate::Error::NotSent)?;
+        rx.await.unwrap_or(Err(crate::Error::WriteInterrupted))
+    }
 }
 
 /// 驱动当前连接。主动停止返回 None，其余断开由调用方按原因决定是否重连。
@@ -77,6 +113,7 @@ async fn drive(
     let mut probe_deadline: Option<tokio::time::Instant> = None;
     let result = async {
         loop {
+            let mut current = None;
             let outgoing = tokio::select! {
                 biased;
                 () = async {
@@ -90,11 +127,9 @@ async fn drive(
                 cmd = cmd_rx.recv() => match cmd {
                     None => return None,
                     Some(NodeCommandControl::ProbeNow) => Message::Ping(Bytes::new()),
-                    Some(NodeCommandControl::SendFrame(frame)) => {
-                        match super::encode(&frame) {
-                            Ok(message) => message,
-                            Err(failure) => return Some(failure),
-                        }
+                    Some(NodeCommandControl::SendFrame(pending)) => {
+                        current=Some((pending.receipt,pending.deadline));
+                        pending.message
                     }
                 },
                 incoming = ws.next() => {
@@ -131,7 +166,25 @@ async fn drive(
                 probe_deadline = Some(deadline);
                 probe_in_flight.store(true, Ordering::Release);
             }
-            if let Err(failure) = super::write_message(&mut ws, outgoing, deadline).await {
+            if let Some((mut receipt, end)) = current {
+                let limit = deadline.min(end);
+                if tokio::time::Instant::now() >= limit {
+                    continue;
+                }
+                // 取走通知端后，写入被中止会关闭通道，调用方据此判定结果未知。
+                let mut tx = receipt.tx.take()?;
+                if tx.is_closed() {
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    ()=tx.closed()=>return Some(ConnectFailure::Network("控制帧写入取消".into())),
+                    result=super::write_message(&mut ws,outgoing,limit)=>{
+                        if let Err(failure)=result{return Some(failure);}
+                        let _=tx.send(Ok(()));
+                    }
+                }
+            } else if let Err(failure) = super::write_message(&mut ws, outgoing, deadline).await {
                 return Some(failure);
             }
             if ping {
@@ -160,6 +213,77 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
+    #[tokio::test(start_paused = true)]
+    async fn command_and_pong_failures_close_the_pump() {
+        use tokio::io::AsyncWriteExt as _;
+        use tokio::time::Instant;
+        for mode in ["cancel", "caller", "disconnect", "timeout", "probe", "pong"] {
+            let (stream, mut peer) = tokio::io::duplex(8);
+            let ws = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+            let (tx, rx) = mpsc::channel(4);
+            let stop = CancellationToken::new();
+            let start = Instant::now();
+            let pump = tokio::spawn(drive(
+                |_| {},
+                || 0,
+                ws,
+                rx,
+                CancellationToken::new(),
+                stop.clone(),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+                Duration::from_secs(60),
+                Duration::from_secs(2),
+            ));
+            if mode == "pong" {
+                peer.write_all(&[0x89, 5, 1, 2, 3, 4, 5])
+                    .await
+                    .expect("ping");
+                assert_eq!(peer.read_u8().await.expect("pong") & 15, 10);
+                assert!(pump.await.expect("end").is_some());
+                assert_eq!(start.elapsed(), Duration::from_secs(2));
+                continue;
+            }
+            if mode == "probe" {
+                tx.try_send(NodeCommandControl::ProbeNow).expect("probe");
+                peer.read_exact(&mut [0; 6]).await.expect("ping");
+                tokio::time::advance(Duration::from_millis(1500)).await;
+            }
+            let sender = tx.clone();
+            let first = tokio::spawn(async move {
+                NodeCommandControl::send(&sender, &super::super::test_command()).await
+            });
+            assert_eq!(peer.read_u8().await.expect("partial") & 15, 1);
+            let frame = super::super::test_command();
+            let mut queued = Box::pin(NodeCommandControl::send(&tx, &frame));
+            tokio::select! {biased; result=&mut queued=>panic!("early {result:?}"), ()=tokio::task::yield_now()=>{}}
+            match mode {
+                "cancel" => stop.cancel(),
+                "caller" => first.abort(),
+                "disconnect" => drop(peer),
+                _ => {}
+            }
+            assert_eq!(pump.await.expect("end").is_none(), mode == "cancel");
+            if matches!(mode, "probe" | "timeout") {
+                assert_eq!(start.elapsed(), Duration::from_secs(2));
+            }
+            if mode == "caller" {
+                assert!(first.await.expect_err("abort").is_cancelled());
+                assert_eq!(start.elapsed(), Duration::ZERO);
+            } else {
+                assert_eq!(
+                    first.await.expect("first"),
+                    Err(crate::Error::WriteInterrupted)
+                );
+            }
+            assert_eq!(queued.await, Err(crate::Error::NotSent));
+            assert_eq!(
+                NodeCommandControl::send(&tx, &frame).await,
+                Err(crate::Error::NotSent)
+            );
+        }
+    }
     #[tokio::test]
     async fn blocked_ping_obeys_timeout_and_cancellation() {
         for cancel in [false, true] {

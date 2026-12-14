@@ -360,13 +360,13 @@ async fn reconnect_without_replay(
 #[tokio::test]
 async fn oversized_command_is_rejected_before_writing() {
     let (mut c, mut server) = pair("a", AccessScope::LocalOwner);
-    assert!(
+    assert_eq!(
         c.command(
             "x".repeat(auriga_protocol::MAX_CONTROL_FRAME_BYTES),
             command()
         )
-        .await
-        .is_err()
+        .await,
+        Err(Error::NotSent)
     );
     assert!(
         c.welcome().is_some(),
@@ -455,4 +455,43 @@ async fn reconnect_preflights_all_authorized_subscriptions() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn malformed_reply_while_waiting_is_protocol_failure() {
+    let (mut c, mut peer) = pair("a", AccessScope::LocalOwner);
+    c.command("q".into(), command()).await.expect("sent");
+    recv(&mut peer);
+    peer.write_all(&[0, 0, 0, 1, b'{']).expect("invalid");
+    assert_eq!(c.next().await, Err(Error::Protocol));
+    assert!(c.welcome().is_none());
+}
+
+#[tokio::test]
+async fn reduced_scope_only_charges_the_remaining_watch() {
+    let (mut old, mut peer) = pair("a", AccessScope::LocalOwner);
+    let host = SubscriptionTarget::Watch {
+        topic: WatchTopic::HostStatus,
+    };
+    for (id, target) in [("x", watch()), ("y", host.clone())] {
+        old.subscribe(id.into(), target).await.expect("subscribe");
+        recv(&mut peer);
+    }
+    let (mut fresh, mut server) = pair("a", AccessScope::LocalAdmin);
+    fresh
+        .set_identifier_budget(crate::IdentifierBudget {
+            max_count: Some(1),
+            max_bytes: Some(1),
+        })
+        .expect("budget");
+    let c = old.reconnect(fresh).await.expect("resume");
+    assert_eq!(c.identifier_usage().count, 1);
+    assert_eq!(c.sent_frames(), 1);
+    assert_eq!(
+        recv(&mut server),
+        ClientFrame::Subscribe {
+            subscription_id: "y".into(),
+            target: host
+        }
+    );
 }

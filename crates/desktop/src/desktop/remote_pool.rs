@@ -1433,24 +1433,24 @@ impl RemoteNodePool {
     /// # Errors
     ///
     /// 节点未就绪、未知或发送队列关闭时返回脱敏错误。
-    pub fn send_frame(&self, node_id: &str, frame: ClientFrame) -> Result<(), String> {
-        self.enqueue_frame(node_id, None, frame)
+    pub async fn send_frame(&self, node_id: &str, frame: ClientFrame) -> Result<(), String> {
+        self.enqueue_frame(node_id, None, frame).await
     }
 
     /// 向桌面桥接绑定的连接发送帧。
     ///
     /// # Errors
     /// 旧连接、节点不可用或队列已满时拒绝。
-    pub fn send_frame_for_generation(
+    pub async fn send_frame_for_generation(
         &self,
         node_id: &str,
         generation: u64,
         frame: ClientFrame,
     ) -> Result<(), String> {
-        self.enqueue_frame(node_id, Some(generation), frame)
+        self.enqueue_frame(node_id, Some(generation), frame).await
     }
 
-    fn enqueue_frame(
+    async fn enqueue_frame(
         &self,
         node_id: &str,
         generation: Option<u64>,
@@ -1462,22 +1462,26 @@ impl RemoteNodePool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = nodes.get(node_id) else {
-                return Err(format!("未知远程节点：{node_id}"));
+                return Err("未发送：未知远程节点".into());
             };
             if generation.is_some_and(|g| g != entry.connection_generation) {
-                return Err("远程连接已更换".into());
+                return Err("未发送：远程连接已更换".into());
             }
             if entry.status != RemoteNodeConnectionStatus::Connected {
-                return Err(format!("远程节点 {node_id} 当前未连接"));
+                return Err(format!("未发送：远程节点 {node_id} 当前未连接"));
             }
             entry
                 .active
                 .as_ref()
                 .map(|a| a.cmd_tx.clone())
-                .ok_or_else(|| format!("远程节点 {node_id} 通道不可用"))?
+                .ok_or_else(|| format!("未发送：远程节点 {node_id} 通道不可用"))?
         };
-        tx.try_send(NodeCommandControl::SendFrame(Box::new(frame)))
-            .map_err(|err| format!("发送远程控制帧失败：{err}"))
+        NodeCommandControl::send(&tx, &frame)
+            .await
+            .map_err(|err| match err {
+                auriga_client::Error::NotSent => "未发送：控制帧无效或发送队列不可用".to_owned(),
+                _ => "写入中断，命令执行结果未知".to_owned(),
+            })
     }
 
     /// 方案 A+ 四源合一单飞探活：对全部处于 `Connected` 的远程连接发起短超时 `2s` Ping 探测。

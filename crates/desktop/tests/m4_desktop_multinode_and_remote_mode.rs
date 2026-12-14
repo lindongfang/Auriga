@@ -581,6 +581,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
             }),
         },
     )
+    .await
     .expect("send frame A");
     pool.send_frame(
         &node_b_id,
@@ -599,6 +600,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
             }),
         },
     )
+    .await
     .expect("send frame B");
 
     let dl = Instant::now() + Duration::from_secs(4);
@@ -1356,6 +1358,7 @@ async fn desk_013_scheme_a_plus_single_flight_probe_and_fallback() {
                 subscription_id: "stale".into()
             }
         )
+        .await
         .is_err()
     );
     // 2. 连续 5 次调用 probe_all_connections 严格受 single-flight 钳制（对节点 B 仅增发 1 次 Ping）
@@ -1869,6 +1872,18 @@ async fn assert_same_ids_isolated(
         .node_snapshot(remote)
         .expect("connected")
         .connection_generation;
+    let oversized = ClientFrame::Command {
+        request_id: "x".repeat(auriga_protocol::MAX_CONTROL_FRAME_BYTES),
+        command: CommandPayload::SessionList(SessionListParams {
+            include_archived: false,
+        }),
+    };
+    assert!(
+        pool.send_frame_for_generation(remote, generation, oversized)
+            .await
+            .expect_err("oversized")
+            .contains("未发送")
+    );
     for frame in [
         ClientFrame::Subscribe {
             subscription_id: "same-watch".into(),
@@ -1885,6 +1900,7 @@ async fn assert_same_ids_isolated(
     ] {
         local.send_frame(frame.clone()).expect("local");
         pool.send_frame_for_generation(remote, generation, frame)
+            .await
             .expect("remote");
     }
     let complete = |frames: &[ServerFrame], count: usize| {
@@ -1930,6 +1946,7 @@ async fn assert_same_ids_isolated(
     };
     local.send_frame(cancel.clone()).expect("cancel local");
     pool.send_frame_for_generation(remote, generation, cancel)
+        .await
         .expect("cancel remote");
 }
 

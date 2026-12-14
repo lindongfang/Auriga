@@ -382,8 +382,7 @@ fn desktop_reconnect_host(
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-fn desktop_remote_send_frame(
+async fn desktop_remote_send_frame(
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
     node_id: String,
@@ -396,6 +395,7 @@ fn desktop_remote_send_frame(
     state
         .remote_pool
         .send_frame_for_generation(&node_id, connection_generation, frame)
+        .await
 }
 
 #[tauri::command]

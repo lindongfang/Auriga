@@ -292,6 +292,7 @@ async fn remote_send_command(
             command,
         },
     )
+    .await
     .expect("pool.send_frame");
 
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 编号及失败语义 [Lens-Security] 撤权 [Lens-Governance] 验收覆盖 | PV1 通过，重大问题按两步规则闭环 | passed | 3b3f1af8 加六份产物，PV1 通过，独立 reviewer R1 0 findings |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | pending | 待验收 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | blocked | 25d22814 首轮发现需修复问题 |
 
 ## Main E2E
 
@@ -61,6 +61,10 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| CRT-R1-01 | reviewer | major | 25d22814 | 桌面超限帧入队成功且写入失败阶段不可辨 | 待提交 | open | redpump.log 复现，待复核 |
+| CRT-R1-02 | reviewer | major | 25d22814 | 两路径半写与关闭缺少直接验证 | 待提交 | open | 双工流和可控时钟，待复核 |
+| CRT-T01 | tester | major | 25d22814 | 命令写入故障与受阻控制帧覆盖不足 | 待提交 | open | 关联 CRT-R1-02 |
+| CRT-T02 | tester | minor | 25d22814 | 协议错误、超限分类及缩权后单条恢复缺少断言 | 待提交 | open | 待重测 |
 
 ## Verification Results
 
