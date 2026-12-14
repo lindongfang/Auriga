@@ -817,6 +817,21 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     else {
         panic!("expected SessionRename");
     };
+    assert_eq!(renamed.session_id, local_main.session_id);
+    let CommandResponse::SessionList(rows) = local_client
+        .send_command(
+            CommandPayload::SessionList(SessionListParams::default()),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+    else {
+        panic!("expected list")
+    };
+    let renamed = rows
+        .sessions
+        .iter()
+        .find(|row| row.session_id == local_main.session_id)
+        .unwrap();
     assert_eq!(renamed.title.as_deref(), Some("LocalMain-Renamed"));
 
     let CommandResponse::SessionRename(renamed_blank) = local_client
@@ -831,10 +846,7 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     else {
         panic!("expected SessionRename blank reset");
     };
-    assert!(
-        renamed_blank.title.is_none(),
-        "全空白标题应还原为默认未命名 (None)"
-    );
+    assert_eq!(renamed_blank.session_id, local_main.session_id);
     let CommandResponse::SessionList(list_after_blank) = local_client
         .send_command(
             CommandPayload::SessionList(SessionListParams::default()),
@@ -1017,6 +1029,21 @@ async fn daem_033_workbench_full_stack_multinode_workbench_closed_loops() {
     else {
         panic!("expected SessionConfigUpdate");
     };
+    assert_eq!(cfg_res.session_id, local_main.session_id);
+    let CommandResponse::SessionList(rows) = local_client
+        .send_command(
+            CommandPayload::SessionList(SessionListParams::default()),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+    else {
+        panic!("expected list")
+    };
+    let cfg_res = rows
+        .sessions
+        .iter()
+        .find(|row| row.session_id == local_main.session_id)
+        .unwrap();
     assert_eq!(cfg_res.model.as_deref(), Some("gpt-5.4-codex"));
     assert_eq!(
         cfg_res.permission_mode.as_deref(),

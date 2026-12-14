@@ -327,6 +327,22 @@ impl InProcessProtocolClient {
         self.tx.send(decoded).await.map_err(|_| "发送通道已关闭")
     }
 
+    pub async fn read_summary(&mut self, sid: &str) -> auriga_protocol::SessionSummary {
+        let CommandResponse::SessionList(list) = self
+            .send_command(CommandPayload::SessionList(
+                auriga_protocol::SessionListParams::default(),
+            ))
+            .await
+            .expect("session list")
+        else {
+            panic!("expected session list")
+        };
+        list.sessions
+            .into_iter()
+            .find(|row| row.session_id == sid)
+            .expect("session summary")
+    }
+
     pub async fn send_command_with_id(
         &mut self,
         req_id: &str,

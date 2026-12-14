@@ -57,6 +57,15 @@ impl std::error::Error for SnapshotError {}
 /// # Errors
 /// 拒绝不可读、版本不兼容或完整性检查失败的文件。
 pub fn validate_staged_sqlite_readonly(sqlite_path: &Path) -> Result<u32, SnapshotError> {
+    inspect_staged_sqlite_readonly(sqlite_path).map(|(version, _)| version)
+}
+
+/// 同一次只读检查返回版本和载荷内的身份，旧库可能尚未登记身份。
+/// # Errors
+/// 拒绝损坏或版本不兼容的数据库。
+pub fn inspect_staged_sqlite_readonly(
+    sqlite_path: &Path,
+) -> Result<(u32, Option<crate::NodeIdentityRecord>), SnapshotError> {
     let conn = Connection::open_with_flags(
         sqlite_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -76,5 +85,10 @@ pub fn validate_staged_sqlite_readonly(sqlite_path: &Path) -> Result<u32, Snapsh
     if integrity != "ok" {
         return Err(SnapshotError::Corrupt);
     }
-    Ok(ver)
+    let identity = if ver >= 4 {
+        crate::query_node_identity(&conn).map_err(|_| SnapshotError::Corrupt)?
+    } else {
+        None
+    };
+    Ok((ver, identity))
 }

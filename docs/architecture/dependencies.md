@@ -20,7 +20,7 @@
 | 依赖 | 允许范围 | 特性与隔离要求 |
 |---|---|---|
 | `serde` | `auriga-protocol`（及需序列化的后端模块） | 关闭默认特性，仅启用 `derive` 和 `std`。线上格式见[客户端协议](protocol.md)。 |
-| `serde_json` | `auriga-desktop`、`auriga-harness-runtime`、`auriga-client`、`auriga-protocol`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-node` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
+| `serde_json` | `auriga-desktop`、`auriga-harness-runtime`、`auriga-client`、`auriga-protocol`、`auriga-harness-protocol`、`auriga-transcript-store`、`auriga-control-store`（仅库内回执及旧库转换）、`auriga-node` 及 JSON-RPC / 传输适配模块 | 显式启用 `std`、`raw_value`，保留原始扩展和大数词法。 |
 | `ts-rs` | `auriga-protocol`（仅 `dev-dependencies`） | 仅启用 `serde-compat`，仅测试时生成并校验 TypeScript 契约。 |
 | `schemars` | `auriga-protocol`（仅 `dev-dependencies`） | 关闭默认特性，仅启用 `derive` 和 `std`。仅测试时生成 JSON Schema，避免进入产品依赖闭包。 |
 | `tokio`（仅 `sync`） | `auriga-harness-api` | 为独立驱动提供有界事件通道与一次性应答。独立消费不启用执行器、网络、信号或计时器。 |

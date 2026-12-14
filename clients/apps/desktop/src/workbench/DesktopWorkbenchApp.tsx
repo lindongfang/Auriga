@@ -10,6 +10,7 @@
  * - 100% 贯通 `CloseGuard`、断连显式重连、`RawInspectorDrawer` 与 `RemoteNotifier` 受限分流。
  */
 
+import { nextRequestId } from "./request-id.js";
 import { promptFailure, recoveryNotice } from "./session-recovery.js";
 import {
   Show,
@@ -310,7 +311,6 @@ export function DesktopWorkbenchApp() {
       ? parseMockBootOptionsFromSearch(window.location.search)
       : {};
 
-  let reqCounter = 0;
   let blobCounter = 0;
   let sessionLoadSeq = 0;
   let filesLoadSeq = 0;
@@ -323,11 +323,6 @@ export function DesktopWorkbenchApp() {
   let snapshotLoadController: AbortController | null = null;
   const [canvasShowScrollBottom, setCanvasShowScrollBottom] = createSignal(false);
   const [composerDockHeight, setComposerDockHeight] = createSignal(0);
-
-  const nextRequestId = () => {
-    reqCounter += 1;
-    return `wb-${reqCounter}`;
-  };
 
   const [localTransport, setLocalTransport] = createSignal<SessionTransportPort | null>(null);
   const [remoteTransportVersion, setRemoteTransportVersion] = createSignal(0);
@@ -2007,16 +2002,13 @@ export function DesktopWorkbenchApp() {
     const nid = store.state.nodeId;
     if (!t || !sid || !nid || !canWrite()) return;
     try {
-      const updated = await t.sendCommand(nextRequestId(), "session_config_update", {
+      await t.sendCommand(nextRequestId(), "session_config_update", {
         sessionId: sid,
         model: patch.model ?? null,
         permissionMode: patch.permissionMode ?? null,
       });
       if (!mounted) return;
       await refreshSessionsForNode(nid, store.state.includeArchived);
-      if (updated.sessionId === sid) {
-        // Summary watch will reconcile; explicit list refresh ensures immediate sync.
-      }
     } catch (err) {
       if (mounted) {
         store.setStatusBanner(err instanceof Error ? err.message : String(err));

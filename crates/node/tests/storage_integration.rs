@@ -34,6 +34,222 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("auriga-cstr-{label}-{}-{id:x}", std::process::id()))
 }
 
+#[test]
+fn cstr_011_receipt_and_error_diagnostics_are_redacted() {
+    use auriga_node::test_support::control_port::{PairedDeviceWrite, Receipt};
+    let sentinel = "PRIVATE-/Users/alice/token";
+    let device = PairedDeviceWrite {
+        device_id: "client".into(),
+        public_key_b64: sentinel.into(),
+        push_target_id: Some(sentinel.into()),
+        updated_at_ms: 1,
+        role: "client".into(),
+    };
+    let row = PersistentIdempotencyEntry {
+        client_id: sentinel.into(),
+        request_id: sentinel.into(),
+        fingerprint: sentinel.into(),
+        created_at_ms: 1,
+        receipt: Receipt::SessionRename(auriga_protocol::SessionMutationAck {
+            session_id: sentinel.into(),
+        }),
+    };
+    let workspace = sample_workspace("ws", sentinel, sentinel, 1);
+    let error = ControlStoreError::Unavailable(sentinel.into());
+    let init = ControlStoreInitError::Sqlite(sentinel.into());
+    let lookup = PersistentIdempotencyLookup::Replay(row.receipt.clone());
+    let diagnostic =
+        format!("{device:?} {row:?} {lookup:?} {workspace:?} {error} {error:?} {init} {init:?}");
+    assert!(!diagnostic.contains(sentinel));
+}
+
+#[test]
+fn cstr_014_v7_receipts_are_projected_or_the_whole_migration_rolls_back() {
+    use auriga_node::test_support::control_port::Receipt;
+    for broken in [true, false] {
+        let dir = unique_temp_dir("receipt-v7");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("PRAGMA user_version=7;
+            CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,outcome_json TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));").unwrap();
+            let legacy = r#"{"status":"ok","response":{"action":"session_rename","data":{"sessionId":"s","title":"PRIVATE","workspacePath":"SECRET","idleWarning":{"triggeredAtMs":12,"idleSecs":34}}}}"#;
+            for (id, raw) in [
+                ("a", legacy),
+                (
+                    "b",
+                    if broken {
+                        "SECRET-invalid"
+                    } else {
+                        r#"{"status":"err","category":"invalid_request","message":"PRIVATE"}"#
+                    },
+                ),
+            ] {
+                db.execute(
+                    "INSERT INTO command_idempotency VALUES('local:owner',?1,'same',?2,100)",
+                    [id, raw],
+                )
+                .unwrap();
+            }
+        }
+        let opened = SqliteControlStore::open(&path, ControlStoreConfig::default());
+        let backups = collect_backup_files(&dir.join("backups"));
+        assert_eq!(backups.len(), 1);
+        let backup =
+            Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(backup.query_row("SELECT count(*) FROM command_idempotency WHERE outcome_json LIKE '%idleWarning%'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(backup);
+        if broken {
+            assert!(matches!(
+                opened,
+                Err(ControlStoreInitError::MigrationFailed {
+                    target_version: 9,
+                    ..
+                })
+            ));
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(
+                db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                7
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(outcome_json) FROM command_idempotency",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                2
+            );
+        } else {
+            let store = opened.unwrap();
+            assert!(
+                matches!(store.check_persistent_idempotency("local:owner","a","same",101,100).unwrap(),PersistentIdempotencyLookup::Replay(Receipt::SessionRename(ack)) if ack.session_id=="s")
+            );
+            assert_eq!(
+                store
+                    .check_persistent_idempotency("local:owner", "b", "same", 101, 100)
+                    .unwrap(),
+                PersistentIdempotencyLookup::Replay(Receipt::Unavailable)
+            );
+            store.shutdown().unwrap();
+            let db = Connection::open(&path).unwrap();
+            assert_eq!(db.query_row("SELECT count(*) FROM command_idempotency WHERE payload LIKE '%PRIVATE%' OR payload LIKE '%SECRET%' OR payload LIKE '%idleWarning%'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn cstr_012_corrupt_receipt_does_not_become_a_miss() {
+    use auriga_node::test_support::control_port::Receipt;
+    let dir = unique_temp_dir("receipt-damage");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.db");
+    SqliteControlStore::open(&path, ControlStoreConfig::default())
+        .unwrap()
+        .shutdown()
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    let valid = r#"{"SessionRename":{"session_id":"s"}}"#;
+    for (key, kind, version, data) in [
+        ("version", "SessionRename", 2, valid),
+        ("kind", "SessionCreate", 1, valid),
+        ("corrupt", "SessionRename", 1, "{"),
+        (
+            "extra",
+            "SessionRename",
+            1,
+            r#"{"SessionRename":{"session_id":"s","title":"PRIVATE"}}"#,
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO command_idempotency VALUES('local:owner',?1,'same',?2,?3,?4,100)",
+            rusqlite::params![key, kind, version, data],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
+    for key in ["version", "kind", "corrupt", "extra"] {
+        assert_eq!(
+            store
+                .check_persistent_idempotency("local:owner", key, "same", 101, 100)
+                .unwrap(),
+            PersistentIdempotencyLookup::Replay(Receipt::Unavailable)
+        );
+        assert_eq!(
+            store
+                .check_persistent_idempotency("local:owner", key, "different", 101, 100)
+                .unwrap(),
+            PersistentIdempotencyLookup::Conflict
+        );
+    }
+    store.shutdown().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cstr_015_016_same_local_key_is_node_scoped_and_survives_delete() {
+    use auriga_node::test_support::control_port::Receipt;
+    let root = unique_temp_dir("receipt-nodes");
+    fs::create_dir_all(&root).unwrap();
+    for sid in ["alpha", "beta"] {
+        let path = root.join(sid);
+        let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
+        let key = ("local:owner", "create", "fp");
+        assert_eq!(
+            store
+                .check_persistent_idempotency(key.0, key.1, key.2, 100, 100)
+                .unwrap(),
+            PersistentIdempotencyLookup::Fresh
+        );
+        store
+            .register_workspace(sample_workspace("ws", "/fixture", "local", 1))
+            .unwrap();
+        store
+            .create_session(sample_session(sid, "ws", None, true, 10, 10))
+            .unwrap();
+        let receipt = Receipt::SessionCreate(auriga_protocol::SessionCreatedResult {
+            session_id: sid.into(),
+            generation: TimelineGeneration::new(1, 2),
+        });
+        store
+            .record_persistent_idempotency(
+                PersistentIdempotencyEntry {
+                    client_id: key.0.into(),
+                    request_id: key.1.into(),
+                    fingerprint: key.2.into(),
+                    created_at_ms: 100,
+                    receipt: receipt.clone(),
+                },
+                512,
+                0,
+            )
+            .unwrap();
+        assert!(store.delete_session_hard(sid).unwrap());
+        store.shutdown().unwrap();
+        let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
+        assert_eq!(
+            store
+                .check_persistent_idempotency(key.0, key.1, key.2, 199, 100)
+                .unwrap(),
+            PersistentIdempotencyLookup::Replay(receipt)
+        );
+        assert!(store.get_session(sid).unwrap().is_none());
+        assert_eq!(
+            store
+                .check_persistent_idempotency(key.0, key.1, key.2, 200, 100)
+                .unwrap(),
+            PersistentIdempotencyLookup::Fresh
+        );
+        store.shutdown().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn sha256_file(path: &Path) -> String {
     let bytes = fs::read(path).unwrap_or_else(|e| panic!("读取文件失败：{e}"));
     let mut h = Sha256::new();
@@ -812,7 +1028,9 @@ fn exercise_m2_parity<S: ControlStore>(store: &S) -> M2ParityTrace {
 fn exercise_idempotency_parity<S: ControlStore>(store: &S) -> IdempotencyParityTrace {
     let window_ms: i64 = 86_400_000;
     let t0: i64 = 1_000_000_000;
-    let outcome_a = r#"{"ok":true,"val":"a"}"#.to_owned();
+    let outcome_a = auriga_node::test_support::control_port::Receipt::SessionCancel(
+        auriga_protocol::EmptyCommandAck { accepted: true },
+    );
 
     assert_eq!(
         store.check_persistent_idempotency("client-a", "req-1", "fp-a", t0, window_ms),
@@ -824,7 +1042,7 @@ fn exercise_idempotency_parity<S: ControlStore>(store: &S) -> IdempotencyParityT
                 client_id: "client-a".to_owned(),
                 request_id: "req-1".to_owned(),
                 fingerprint: "fp-a".to_owned(),
-                outcome_json: outcome_a.clone(),
+                receipt: outcome_a.clone(),
                 created_at_ms: t0,
             },
             512,
@@ -841,7 +1059,7 @@ fn exercise_idempotency_parity<S: ControlStore>(store: &S) -> IdempotencyParityT
             client_id: "client-a".to_owned(),
             request_id: "req-1".to_owned(),
             fingerprint: "fp-b".to_owned(),
-            outcome_json: outcome_a,
+            receipt: outcome_a,
             created_at_ms: t0 + 500,
         },
         512,
@@ -882,7 +1100,9 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                 client_id: "client-b".to_owned(),
                 request_id: "req-b1".to_owned(),
                 fingerprint: "fp-b1".to_owned(),
-                outcome_json: r#"{"client":"b"}"#.to_owned(),
+                receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
+                    auriga_protocol::EmptyCommandAck { accepted: true },
+                ),
                 created_at_ms: t_base + 1,
             },
             512,
@@ -895,7 +1115,9 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                 client_id: "client-a".to_owned(),
                 request_id: "req-old".to_owned(),
                 fingerprint: "fp-old".to_owned(),
-                outcome_json: r#"{"old":true}"#.to_owned(),
+                receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
+                    auriga_protocol::EmptyCommandAck { accepted: true },
+                ),
                 created_at_ms: t_base - window_ms - 10,
             },
             512,
@@ -911,7 +1133,9 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                     client_id: "client-a".to_owned(),
                     request_id: format!("req-{i:03}"),
                     fingerprint: format!("fp-{i:03}"),
-                    outcome_json: format!(r#"{{"seq":{i}}}"#),
+                    receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
+                        auriga_protocol::EmptyCommandAck { accepted: true },
+                    ),
                     created_at_ms: ts,
                 },
                 512,
@@ -1103,6 +1327,115 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sess_073_074_ephemeral_keys_do_not_wait_for_sqlite_writer() {
+    use auriga_node::test_support::{TwoTierIdempotencyService, control_port::PairedDeviceWrite};
+    use auriga_protocol::{
+        CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, SessionListParams,
+        SessionListResult,
+    };
+    let dir = unique_temp_dir("key-index");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.db");
+    let open = || Arc::new(SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap());
+    let store = open();
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    seed_receipt_keys(&store, now);
+    store.shutdown().unwrap();
+    let store = open();
+    let svc = TwoTierIdempotencyService::new(store.clone());
+    let (start, blocked) = std::sync::mpsc::sync_channel(1);
+    let (release, resume) = std::sync::mpsc::sync_channel(1);
+    let writer = store.clone();
+    let task = std::thread::spawn(move || {
+        writer.approve_or_repair_device_record(
+            PairedDeviceWrite {
+                device_id: "device".into(),
+                role: "client".into(),
+                public_key_b64: "pk".into(),
+                push_target_id: None,
+                updated_at_ms: now,
+            },
+            Box::new(move |n| {
+                start.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(15)).unwrap();
+                Ok(format!("signed-{n}"))
+            }),
+        )
+    });
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    let query = CommandPayload::SessionList(SessionListParams {
+        include_archived: false,
+    });
+    let ok = CommandOutcome::Ok {
+        response: CommandResponse::SessionList(SessionListResult { sessions: vec![] }),
+    };
+    let checked = tokio::time::timeout(Duration::from_secs(2), async {
+        assert_eq!(
+            svc.execute("owner", "a", &query, || async { ok.clone() })
+                .await,
+            ok
+        );
+        assert_eq!(
+            svc.execute("owner", "a", &query, || async { panic!("duplicate") })
+                .await,
+            ok
+        );
+        assert!(matches!(
+            svc.execute("owner", "b", &query, || async { panic!("conflict") })
+                .await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+    })
+    .await;
+    release.send(()).unwrap();
+    task.join().unwrap().unwrap();
+    checked.expect("ephemeral commands bypass writer queue");
+    assert!(!store.has_persistent_key("owner", "a", now, 100).unwrap());
+    assert!(store.has_persistent_key("owner", "c", now, 100).unwrap());
+    store
+        .rotate_node_identity_and_clear_paired_devices("rotated", "fingerprint", now)
+        .unwrap();
+    assert!(!store.has_persistent_key("owner", "c", now, 100).unwrap());
+    store.shutdown().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn seed_receipt_keys(store: &SqliteControlStore, now: i64) {
+    use auriga_node::test_support::control_port::Receipt;
+    use auriga_protocol::SessionMutationAck;
+    let row = |key: &str| PersistentIdempotencyEntry {
+        client_id: "owner".into(),
+        request_id: key.into(),
+        created_at_ms: now,
+        fingerprint: "fp".into(),
+        receipt: Receipt::SessionRename(SessionMutationAck {
+            session_id: "s".into(),
+        }),
+    };
+    for key in ["b", "c", "a"] {
+        store
+            .record_persistent_idempotency(row(key), 2, now - 1)
+            .unwrap();
+    }
+    assert!(!store.has_persistent_key("owner", "a", now, 100).unwrap());
+    assert!(store.has_persistent_key("owner", "b", now, 100).unwrap());
+    assert!(
+        !store
+            .has_persistent_key("owner", "b", now + 100, 100)
+            .unwrap()
+    );
 }
 
 fn assert_unconfirmed_first_delta(store: &TranscriptStore) {

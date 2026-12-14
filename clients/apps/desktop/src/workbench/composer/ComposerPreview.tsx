@@ -515,27 +515,33 @@ export function ComposerPreview() {
     return chip;
   };
 
+  const refreshAfterConfigChange = async () => {
+    const list = await mock.transport.sendCommand(nextRequestId(), "session_list", { includeArchived: true });
+    setBaseSessions(list.sessions);
+    store.setSessions(list.sessions);
+  };
+
   const handleChangeModel = async (nextModel: string) => {
     const sid = untrack(() => activeSession()?.sessionId);
     if (!sid) return;
-    const updated = await mock.transport.sendCommand(
+    await mock.transport.sendCommand(
       nextRequestId(),
       "session_config_update",
       { sessionId: sid, model: nextModel, permissionMode: null },
     );
-    updateLocalSession(sid, () => updated);
+    await refreshAfterConfigChange();
     appendLog("session_config_update", { sessionId: sid, model: nextModel });
   };
 
   const handleChangePermissionMode = async (nextPermId: string) => {
     const sid = untrack(() => activeSession()?.sessionId);
     if (!sid) return;
-    const updated = await mock.transport.sendCommand(
+    await mock.transport.sendCommand(
       nextRequestId(),
       "session_config_update",
       { sessionId: sid, model: null, permissionMode: nextPermId },
     );
-    updateLocalSession(sid, () => updated);
+    await refreshAfterConfigChange();
     appendLog("session_config_update", { sessionId: sid, permissionMode: nextPermId });
   };
 

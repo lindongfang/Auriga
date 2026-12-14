@@ -7,6 +7,7 @@
  * - 不可变历史轮次快照模型完全独立于实时工作区文件树，不受后续还原或覆写影响。
  */
 
+import { nextRequestId } from "../request-id.js";
 import {
   WORKSPACE_READ_FILE_MAX_BYTES,
   collectSessionTreePendingGates,
@@ -438,8 +439,6 @@ export function buildLiveCodeDocument(options: {
   };
 }
 
-let liveReadCounter = 0;
-
 /**
  * 实时工作区透明双源加载：
  * - 先经 `workspace_read_file` 获取内联文本或只读 Blob 指针；
@@ -460,7 +459,7 @@ export async function loadLiveWorkspaceFile(options: {
     throw createAbortError();
   }
   const includeBase = options.includeBase ?? true;
-  const reqId = `ws-read-${++liveReadCounter}`;
+  const reqId = nextRequestId();
   const result = await options.transport.sendCommand(
     reqId,
     "workspace_read_file",

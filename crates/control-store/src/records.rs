@@ -1,6 +1,28 @@
 //! 控制库持久化记录、事务输入与存储约束。
+pub use crate::receipt::Receipt;
 use auriga_protocol::ContractErrorCategory;
 use std::fmt;
+
+impl fmt::Debug for WorkspaceRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WorkspaceRecord(..)")
+    }
+}
+impl fmt::Debug for PairedDeviceWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairedDeviceWrite(..)")
+    }
+}
+impl fmt::Debug for PairedDeviceRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairedDeviceRecord(..)")
+    }
+}
+impl fmt::Debug for PersistentIdempotencyEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PersistentIdempotencyEntry(..)")
+    }
+}
 
 /// 控制面持久存储健康与迁移就绪状态。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,7 +45,7 @@ pub struct NodeIdentityRecord {
 }
 
 /// 信任账本设备配对或重配对写入请求（落盘前原子分配代际并回调签名）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PairedDeviceWrite {
     /// 设备标识。
     pub device_id: String,
@@ -77,7 +99,7 @@ pub(crate) fn validate_paired_device_write(
 }
 
 /// 信任账本中持久化的已配对设备记录（`control.db` `paired_devices` 表）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PairedDeviceRecord {
     /// 设备标识。
     pub device_id: String,
@@ -172,7 +194,7 @@ pub struct ControlBackupMetadata {
 }
 
 /// 已登记的工作区实体记录。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct WorkspaceRecord {
     /// 工作区稳定唯一标识。
     pub workspace_id: String,
@@ -240,14 +262,14 @@ impl fmt::Debug for SessionRecord {
 pub enum PersistentIdempotencyLookup {
     /// 目标 `(client_id, request_id)` 不存在或已过期淘汰，允许作为新请求执行。
     Fresh,
-    /// 同键同参数命中，返回已持久化的 `CommandOutcome` JSON。
-    Replay(String),
+    /// 同键同参数命中，返回已持久化的精简回执。
+    Replay(Receipt),
     /// 同键异参冲突，必须拒绝。
     Conflict,
 }
 
 /// 持久级指令幂等存储条目。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PersistentIdempotencyEntry {
     /// 权威客户端标识。
     pub client_id: String,
@@ -255,8 +277,8 @@ pub struct PersistentIdempotencyEntry {
     pub request_id: String,
     /// 规范化载荷 SHA-256 十六进制指纹。
     pub fingerprint: String,
-    /// 序列化后的 `CommandOutcome` JSON 文本。
-    pub outcome_json: String,
+    /// 封闭的命令结果。
+    pub receipt: Receipt,
     /// 写入时间戳（Unix 毫秒）。
     pub created_at_ms: i64,
 }
@@ -351,7 +373,7 @@ pub struct ApprovalAuditRecord {
 }
 
 /// 控制面持久化端口统一错误语义（`InMemoryControlStore` 与宿主 `SqliteControlStore` 必须完全一致）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum ControlStoreError {
     /// 主键或唯一约束冲突（如同 `workspace_id` 绑定不同路径或重复 `session_id`）。
     AlreadyExists(String),
@@ -363,13 +385,18 @@ pub enum ControlStoreError {
     Unavailable(String),
 }
 
+impl fmt::Debug for ControlStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
 impl fmt::Display for ControlStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlreadyExists(msg) => write!(f, "控制面记录冲突：{msg}"),
-            Self::NotFound(msg) => write!(f, "控制面记录不存在：{msg}"),
-            Self::InvalidInput(msg) => write!(f, "控制面存储参数无效：{msg}"),
-            Self::Unavailable(msg) => write!(f, "控制面存储不可用：{msg}"),
+            Self::AlreadyExists(_) => f.write_str("控制面记录冲突"),
+            Self::NotFound(_) => f.write_str("控制面记录不存在"),
+            Self::InvalidInput(_) => f.write_str("控制面存储参数无效"),
+            Self::Unavailable(_) => f.write_str("控制面存储不可用"),
         }
     }
 }
@@ -445,7 +472,7 @@ pub(crate) fn validate_session_record(record: &SessionRecord) -> Result<(), Cont
 ///
 /// # Errors
 ///
-/// 当 `client_id`、`request_id`、`fingerprint` 或 `outcome_json` 为空白时返回 [`ControlStoreError::InvalidInput`]。
+/// 当 `client_id`、`request_id` 或 `fingerprint` 为空白时返回 [`ControlStoreError::InvalidInput`]。
 pub(crate) fn validate_persistent_idempotency_entry(
     entry: &PersistentIdempotencyEntry,
 ) -> Result<(), ControlStoreError> {
@@ -462,11 +489,6 @@ pub(crate) fn validate_persistent_idempotency_entry(
     if entry.fingerprint.trim().is_empty() {
         return Err(ControlStoreError::InvalidInput(
             "fingerprint 不能为空".to_owned(),
-        ));
-    }
-    if entry.outcome_json.trim().is_empty() {
-        return Err(ControlStoreError::InvalidInput(
-            "outcome_json 不能为空".to_owned(),
         ));
     }
     Ok(())

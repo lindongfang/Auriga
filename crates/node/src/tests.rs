@@ -896,7 +896,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -5261,6 +5261,17 @@ mod superset_control_tests {
         else {
             panic!("session_create must succeed");
         };
+        let created = app
+            .session_list(
+                owner.read_token().unwrap(),
+                auriga_protocol::SessionListParams::default(),
+            )
+            .await
+            .unwrap()
+            .sessions
+            .into_iter()
+            .find(|row| row.session_id == created.session_id)
+            .unwrap();
         assert!(created.capabilities.supports_steer);
         assert!(created.capabilities.supports_fork);
 
@@ -7080,6 +7091,19 @@ mod b01_session_rename_tests {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionRename(summary),
             } => {
+                let summary = app
+                    .session_list(
+                        owner_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
                 assert_eq!(summary.session_id, hot_sid);
                 assert_eq!(summary.title.as_deref(), Some("中文标题_SENTINEL_B01"));
                 assert!(summary.capabilities.supports_fork);
@@ -7107,6 +7131,19 @@ mod b01_session_rename_tests {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionRename(summary),
             } => {
+                let summary = app
+                    .session_list(
+                        owner_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
                 assert_eq!(summary.title.as_deref(), Some(boundary_200.as_str()));
                 assert!(!summary.is_running);
             }
@@ -7125,7 +7162,22 @@ mod b01_session_rename_tests {
         {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionRename(summary),
-            } => assert_eq!(summary.title, None),
+            } => {
+                let summary = app
+                    .session_list(
+                        owner_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
+                assert_eq!(summary.title, None);
+            }
             other => panic!("expected blank reset Ok, got {other:?}"),
         }
         match app
@@ -7141,7 +7193,22 @@ mod b01_session_rename_tests {
         {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionRename(summary),
-            } => assert_eq!(summary.title, None),
+            } => {
+                let summary = app
+                    .session_list(
+                        owner_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
+                assert_eq!(summary.title, None);
+            }
             other => panic!("expected null reset Ok, got {other:?}"),
         }
 
@@ -7305,6 +7372,19 @@ mod b01_session_rename_tests {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionRename(summary),
             } => {
+                let summary = app
+                    .session_list(
+                        owner_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
                 assert!(summary.archived);
                 assert_eq!(summary.title.as_deref(), Some("已归档新名"));
             }
@@ -9020,6 +9100,19 @@ mod sess_025_026_config_update_tests {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionConfigUpdate(summary),
             } => {
+                let summary = app
+                    .session_list(
+                        remote_grant.read_token().unwrap(),
+                        auriga_protocol::SessionListParams {
+                            include_archived: true,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .sessions
+                    .into_iter()
+                    .find(|row| row.session_id == summary.session_id)
+                    .unwrap();
                 assert_eq!(summary.model.as_deref(), Some("gpt-5.4"));
                 assert_eq!(
                     summary.permission_mode.as_deref(),
@@ -11146,6 +11239,15 @@ mod cp01_session_init_config_tests {
             bind()
         }
 
+        fn has_persistent_key(
+            &self,
+            client: &str,
+            request: &str,
+            now: i64,
+            window: i64,
+        ) -> Result<bool, ControlStoreError> {
+            self.inner.has_persistent_key(client, request, now, window)
+        }
         fn check_persistent_idempotency(
             &self,
             client_id: &str,
@@ -13607,6 +13709,23 @@ mod cp01_session_init_config_tests {
             CommandOutcome::Ok {
                 response: CommandResponse::SessionConfigUpdate(sum),
             } => {
+                assert_eq!(sum.session_id, badmodel_sid);
+                let CommandOutcome::Ok {
+                    response: CommandResponse::SessionList(rows),
+                } = owner
+                    .command(
+                        "read-after-fix",
+                        CommandPayload::SessionList(auriga_protocol::SessionListParams::default()),
+                    )
+                    .await
+                else {
+                    panic!("expected list")
+                };
+                let sum = rows
+                    .sessions
+                    .iter()
+                    .find(|row| row.session_id == badmodel_sid)
+                    .unwrap();
                 assert_eq!(sum.model.as_deref(), Some("gemini-2.5-pro"));
                 assert_eq!(sum.permission_mode.as_deref(), Some("ask"));
             }
@@ -14068,6 +14187,15 @@ mod cp01_session_init_config_tests {
             ) -> Result<SessionRecord, ControlStoreError> {
                 self.inner
                     .bind_native_session_id(session_id, native_session_id, updated_at_ms)
+            }
+            fn has_persistent_key(
+                &self,
+                client: &str,
+                request: &str,
+                now: i64,
+                window: i64,
+            ) -> Result<bool, ControlStoreError> {
+                self.inner.has_persistent_key(client, request, now, window)
             }
             fn check_persistent_idempotency(
                 &self,

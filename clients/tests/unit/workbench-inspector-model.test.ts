@@ -578,3 +578,23 @@ describe("workbench/inspector-model — 不可变快照、目录树与子代理�
     });
   });
 });
+
+test("workspace reads use new request IDs across desktop restarts", async () => {
+  const requests: string[] = [];
+  for (let launch = 0; launch < 2; launch += 1) {
+    vi.resetModules();
+    const inspector = await import("../../apps/desktop/src/workbench/inspector/inspector-model.js");
+    await expect(inspector.loadLiveWorkspaceFile({
+      nodeId: "node", sessionId: "session", path: "same.txt",
+      transport: {
+        sendCommand: async (id: string) => {
+          requests.push(id);
+          throw new Error("unknown outcome");
+        },
+      },
+      loadBlobText: async () => { throw new Error("unexpected blob"); },
+    })).rejects.toThrow("unknown outcome");
+  }
+  expect(requests).toHaveLength(2);
+  expect(new Set(requests).size).toBe(2);
+});

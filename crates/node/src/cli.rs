@@ -1712,12 +1712,10 @@ fn run_device_approve(opts: &CliOptions) -> ExitCode {
                 }
             } else {
                 println!(
-                    "device_approved device_id={} role={} auth_generation={} revoked={} fingerprint={}",
+                    "device_approved device_id={} role={} auth_generation={}",
                     summary.device_id,
                     format_role(summary.role),
-                    summary.auth_generation,
-                    summary.revoked,
-                    summary.public_key_fingerprint.as_deref().unwrap_or("-")
+                    summary.auth_generation
                 );
             }
             ExitCode::SUCCESS
@@ -1803,12 +1801,11 @@ fn run_device_approve_pending(opts: &CliOptions) -> ExitCode {
                 }
             } else if let Some(dev) = res.approved_device {
                 println!(
-                    "device_approved request_id={} device_id={} role={} auth_generation={} fingerprint={}",
+                    "device_approved request_id={} device_id={} role={} auth_generation={}",
                     res.request_id,
                     dev.device_id,
                     format_role(dev.role),
-                    dev.auth_generation,
-                    dev.public_key_fingerprint.as_deref().unwrap_or("-")
+                    dev.auth_generation
                 );
             } else {
                 println!(

@@ -650,6 +650,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     else {
         panic!("expected SessionConfigUpdate");
     };
+    let upd1 = client.read_summary(&upd1.session_id).await;
     assert_eq!(upd1.model.as_deref(), Some("gpt-5.4-mini"));
     assert_eq!(upd1.permission_mode.as_deref(), Some("read-only"));
     wait_sessions_summary(
@@ -688,6 +689,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     else {
         panic!("expected SessionConfigUpdate");
     };
+    let upd2 = client.read_summary(&upd2.session_id).await;
     assert_eq!(upd2.model.as_deref(), Some("codex-b03-preview"));
     assert_eq!(upd2.permission_mode.as_deref(), Some("danger-full-access"));
     wait_sessions_summary(
@@ -949,6 +951,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     else {
         panic!("expected SessionConfigUpdate");
     };
+    let agy_upd = client.read_summary(&agy_upd.session_id).await;
     assert_eq!(agy_upd.model.as_deref(), Some("gemini-3.1-flash"));
     assert_eq!(agy_upd.permission_mode.as_deref(), Some("bypass-all"));
     let agy_wire = std::fs::read_to_string(&agy_log).expect("read agy wire log");
@@ -1104,6 +1107,7 @@ async fn acp_043_and_sess_026_cross_driver_runtime_switch_wire_watch_and_errors(
     else {
         panic!("expected SessionConfigUpdate");
     };
+    let pi_ok = client.read_summary(&pi_ok.session_id).await;
     assert_eq!(pi_ok.model.as_deref(), Some("claude-opus-4"));
     let pi_wire = std::fs::read_to_string(&pi_log).expect("read pi wire log");
     assert!(

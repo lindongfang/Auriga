@@ -845,7 +845,14 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
       permissionMode: "remote-read-only",
       useWorktree: false,
     });
-    expect(gpuCreatedOk.capabilities.models).toEqual(["gpu-codex-v2", "gpu-codex-mini"]);
+    const readSummary = async (transport: typeof gpuRemoteTransport, requestId: string, sessionId: string) => {
+      const list = await transport.sendCommand(requestId, "session_list", { includeArchived: true });
+      const summary = list.sessions.find(item => item.sessionId === sessionId);
+      if (!summary) throw new Error("missing session after receipt");
+      return summary;
+    };
+    expect(gpuCreatedOk).not.toHaveProperty("capabilities");
+    expect((await readSummary(gpuRemoteTransport, "gpu-created-list", gpuCreatedOk.sessionId)).capabilities.models).toEqual(["gpu-codex-v2", "gpu-codex-mini"]);
 
     // 2. 会话与工作区新契约：local_owner & remote_client (含 remote-gpu-1) 放行，local_admin & remote_notifier (含 remote-notify-2) 拦截
     for (const badTransport of [
@@ -912,12 +919,14 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
       sessionId: "sess-alpha",
       title: "  重命名后 Alpha  ",
     });
-    expect(renamed.title).toBe("重命名后 Alpha");
+    expect(renamed).toEqual({ sessionId: "sess-alpha" });
+    expect((await readSummary(ownerMock.transport, "renamed-list", renamed.sessionId)).title).toBe("重命名后 Alpha");
     const resetTitle = await ownerMock.transport.sendCommand("ow-ren-null", "session_rename", {
       sessionId: "sess-alpha",
       title: "   ",
     });
-    expect(resetTitle.title).toBeNull();
+    expect(resetTitle).toEqual({ sessionId: "sess-alpha" });
+    expect((await readSummary(ownerMock.transport, "resetTitle-list", resetTitle.sessionId)).title).toBeNull();
 
     const updatedCfg = await ownerMock.transport.sendCommand(
       "ow-cfg-ok",
@@ -928,8 +937,10 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
         permissionMode: "read-only",
       },
     );
-    expect(updatedCfg.model).toBe("o3");
-    expect(updatedCfg.permissionMode).toBe("read-only");
+    expect(updatedCfg).toEqual({ sessionId: "sess-alpha" });
+    const latest = await readSummary(ownerMock.transport, "cfg-list", updatedCfg.sessionId);
+    expect(latest.model).toBe("o3");
+    expect(latest.permissionMode).toBe("read-only");
     await expect(
       ownerMock.transport.sendCommand("ow-cfg-pi-perm", "session_config_update", {
         sessionId: "sess-beta",
@@ -996,13 +1007,15 @@ describe("WKBN-022: 状态机闭环、筛选防跳台、复合键草稿/租约�
       sessionId: "sess-alpha",
       title: "Remote Renamed",
     });
-    expect(rcRenamed.title).toBe("Remote Renamed");
+    expect(rcRenamed).toEqual({ sessionId: "sess-alpha" });
+    expect((await readSummary(remoteClientMock.transport, "rcRenamed-list", rcRenamed.sessionId)).title).toBe("Remote Renamed");
 
     const gpuRenamed = await gpuRemoteTransport.sendCommand("gpu-ren", "session_rename", {
       sessionId: "sess-gpu-1",
       title: "GPU Renamed",
     });
-    expect(gpuRenamed.title).toBe("GPU Renamed");
+    expect(gpuRenamed).toEqual({ sessionId: "sess-gpu-1" });
+    expect((await readSummary(gpuRemoteTransport, "gpuRenamed-list", gpuRenamed.sessionId)).title).toBe("GPU Renamed");
 
     await gpuRemoteTransport.sendCommand("gpu-blob-rel", "blob_lease_release", {
       blobId: "blob-gpu-temp-1",

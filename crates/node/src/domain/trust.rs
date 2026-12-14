@@ -1806,6 +1806,22 @@ impl TrustGate {
         self.check_device_invalidation(device_id, grant.auth_generation())
     }
 
+    /// 从同一份已验证账本快照派生请求主体，禁止重配后混用旧结果。
+    pub(crate) fn receipt_subject(&self, grant: &ConnectionGrant) -> Option<String> {
+        let Some(id) = grant.device_id() else {
+            return Some(String::new());
+        };
+        let devices = self.devices.read().ok()?;
+        let entry = devices.get(id)?;
+        if entry.revoked
+            || entry.auth_generation != grant.auth_generation()
+            || Some(entry.kind.role()) != grant.remote_role()
+        {
+            return None;
+        }
+        Some(format!("{:x}", Sha256::digest(&entry.public_key)))
+    }
+
     /// 处理每个请求前复核连接授权仍然有效（设备撤销或重新配对后，既有远程连接立即失效）。
     ///
     /// 信任账本不可用时按失败关闭处理，返回 `false`。

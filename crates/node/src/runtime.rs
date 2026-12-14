@@ -1678,6 +1678,7 @@ fn assemble_control_plane_runtime(
         registry.spawn_invalidation_listener(Arc::clone(&trust), shutdown_token.child_token());
     let purge_task = spawn_ephemeral_blob_purge_task(
         Arc::clone(&blob_lease_adapter),
+        Arc::clone(&control_store),
         inputs.purge_interval,
         shutdown_token.child_token(),
     );
@@ -1826,6 +1827,7 @@ fn spawn_ipc_accept_thread(
 
 fn spawn_ephemeral_blob_purge_task(
     blob_lease: Arc<HostBlobLeaseAdapter>,
+    control: Arc<SqliteControlStore>,
     interval: Duration,
     shutdown: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
@@ -1837,7 +1839,8 @@ fn spawn_ephemeral_blob_purge_task(
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(tick_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // 消耗 tokio::time::interval 首次立即触发的空 tick，等待实际周期后才开始清理。
+        let mut receipts = tokio::time::interval(Duration::from_secs(60));
+        receipts.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
             tokio::select! {
@@ -1847,6 +1850,11 @@ fn spawn_ephemeral_blob_purge_task(
                     let lease = Arc::clone(&blob_lease);
                     let now_ms = current_unix_ms();
                     let _ = tokio::task::spawn_blocking(move || lease.purge_expired(now_ms)).await;
+                }
+                _ = receipts.tick() => {
+                    let store=Arc::clone(&control);
+                    let cutoff=current_unix_ms().saturating_sub(crate::domain::ops::DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS);
+                    let _=tokio::task::spawn_blocking(move||store.0.purge_receipts(cutoff)).await;
                 }
             }
         }

@@ -227,6 +227,19 @@ mod tests {
             auriga_platform::paths::canonicalize_workspace_path(&exe).unwrap_or(exe),
         ]);
         let host = HeadlessHost::start(config).expect("host");
+        check_registered_ranges(&host, &root);
+        host.shutdown().await;
+        drop(host);
+        fs::remove_dir_all(temp).expect("fixture cleanup");
+    }
+
+    fn check_registered_ranges(
+        host: &auriga_node::test_support::HeadlessHost,
+        root: &std::path::Path,
+    ) {
+        use super::BlobReadOutcome as D;
+        use server::BlobReadOutcome as N;
+        use std::fs;
         let register = |id: &str, bytes: &[u8]| {
             host.transcript_store()
                 .expect("store")
@@ -241,8 +254,8 @@ mod tests {
         };
         let read = |id: &str, range| {
             (
-                super::read_blob_range_from_dir(&root, id, range).expect("desktop"),
-                server::read_blob_range_from_dir(&root, id, range).expect("node"),
+                super::read_blob_range_from_dir(root, id, range).expect("desktop"),
+                server::read_blob_range_from_dir(root, id, range).expect("node"),
             )
         };
         register("entry-blob-00001", b"");
@@ -288,7 +301,7 @@ mod tests {
         let large = vec![b'a'; 2_097_153];
         let id = "entry-blob-00003";
         register(id, &large);
-        let path = auriga_node::test_support::blob_file_path(&root, id).expect("path");
+        let path = auriga_node::test_support::blob_file_path(root, id).expect("path");
         assert!(matches!(
             read(id, None),
             (D::PayloadTooLarge { .. }, N::PayloadTooLarge { .. })
@@ -314,9 +327,6 @@ mod tests {
         assert_eq!(dr, nr);
         assert!(d == large[..2_097_152] && n == d);
         assert_eq!(fs::read(&path).expect("unchanged"), large);
-        host.shutdown().await;
-        drop(host);
-        fs::remove_dir_all(temp).expect("fixture cleanup");
     }
 
     fn compare_content_types() {

@@ -3049,6 +3049,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     else {
         panic!("expected SessionCreate");
     };
+    let created = client.read_summary(&created.session_id).await;
     assert_eq!(created.capabilities, codex_cfg.capabilities);
     let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);
     assert!(
@@ -3917,6 +3918,7 @@ async fn acp_041_real_codex_superset_host_e2e_probe() {
     else {
         panic!("expected SessionCreate");
     };
+    let created = client.read_summary(&created.session_id).await;
     assert!(created.capabilities.supports_fork);
     assert!(created.capabilities.supports_revert);
     let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);

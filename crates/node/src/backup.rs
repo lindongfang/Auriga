@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ports::control_store::{ControlStore, HostBackupPort};
-use auriga_control_store::validate_staged_sqlite_readonly;
+use auriga_control_store::inspect_staged_sqlite_readonly;
 use auriga_platform::keyvault::{KeyVaultPolicy, load_node_key_if_exists, rotate_node_key};
 use auriga_platform::lock::DirectoryLock;
 use auriga_platform::random::generate_host_boot_id;
@@ -599,7 +599,7 @@ pub fn create_offline_backup(
 fn read_and_unpack_to_staging(
     input_path: &Path,
     staging_sqlite_path: &Path,
-) -> Result<(BackupManifest, u64), String> {
+) -> Result<(BackupManifest, u64, bool), String> {
     let mut file = File::open(input_path)
         .map_err(|err| redact_error(&format!("无法打开备份封包文件：{err}")))?;
 
@@ -683,15 +683,21 @@ fn read_and_unpack_to_staging(
         return Err("备份封包 SHA-256 摘要校验失败：载荷可能已遭篡改或损坏".to_owned());
     }
 
-    let payload_ver =
-        validate_staged_sqlite_readonly(staging_sqlite_path).map_err(|err| err.to_string())?;
+    let (payload_ver, identity) =
+        inspect_staged_sqlite_readonly(staging_sqlite_path).map_err(|err| err.to_string())?;
     if payload_ver != manifest.control_schema_version {
         return Err(format!(
             "备份 Manifest 版本（v{}）与实际 SQLite 载荷版本（v{payload_ver}）不一致",
             manifest.control_schema_version
         ));
     }
-    Ok((manifest, total_payload))
+    if let Some(id) = &identity
+        && (id.node_id != manifest.node_id
+            || id.identity_fingerprint != manifest.identity_fingerprint)
+    {
+        return Err("备份清单与载荷中的节点身份不一致".to_owned());
+    }
+    Ok((manifest, total_payload, identity.is_some()))
 }
 
 /// 校验备份封包的魔数、防 OOM Manifest、SHA-256 摘要以及内部 SQLite 完整性与版本兼容性。
@@ -706,7 +712,7 @@ fn read_and_unpack_to_staging(
 pub fn verify_backup(input_path: &Path) -> Result<VerifiedBackup, String> {
     let work = TempWorkspaceGuard::create(None, "verify")?;
     let staged = work.path().join("verify.sqlite");
-    let (manifest, payload_byte_len) = read_and_unpack_to_staging(input_path, &staged)?;
+    let (manifest, payload_byte_len, _) = read_and_unpack_to_staging(input_path, &staged)?;
     Ok(VerifiedBackup {
         manifest,
         payload_byte_len,
@@ -882,6 +888,7 @@ fn detect_restore_identity_mode(
     data_dir: &Path,
     keyvault_policy: &KeyVaultPolicy,
     manifest: &BackupManifest,
+    has_identity: bool,
 ) -> Result<StagedRestoreIdentity, String> {
     let existing_key = load_node_key_if_exists(keyvault_policy)
         .map_err(|err| redact_error(&format!("检查本机节点密钥保管失败：{err}")))?;
@@ -900,7 +907,7 @@ fn detect_restore_identity_mode(
                 && anchor.fingerprint == manifest.identity_fingerprint
         })
     };
-    let mode = if is_same_machine {
+    let mode = if has_identity && is_same_machine {
         RestoreIdentityMode::SameMachinePreserved
     } else {
         RestoreIdentityMode::CrossMachineRotated
@@ -999,7 +1006,7 @@ pub fn restore_backup_with_policy_and_terminal(
 
     let work = TempWorkspaceGuard::create(None, "restore")?;
     let staged_raw_db = work.path().join("staged_control.db");
-    let (manifest, _) = read_and_unpack_to_staging(input_path, &staged_raw_db)?;
+    let (manifest, _, has_identity) = read_and_unpack_to_staging(input_path, &staged_raw_db)?;
 
     let staged_store = SqliteControlStore::open(
         &staged_raw_db,
@@ -1010,13 +1017,14 @@ pub fn restore_backup_with_policy_and_terminal(
     )
     .map_err(|err| map_init_error("在隔离工作区打开并迁移备份库失败", &err))?;
 
-    let detected = match detect_restore_identity_mode(data_dir, keyvault_policy, &manifest) {
-        Ok(res) => res,
-        Err(err) => {
-            let _ = staged_store.shutdown();
-            return Err(err);
-        }
-    };
+    let detected =
+        match detect_restore_identity_mode(data_dir, keyvault_policy, &manifest, has_identity) {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = staged_store.shutdown();
+                return Err(err);
+            }
+        };
 
     if let Err(err) = prompt_restore_confirmation(&manifest, detected.mode, reader, writer) {
         let _ = staged_store.shutdown();
@@ -1117,7 +1125,18 @@ mod tests {
                     request_id: "backup-test".into(),
                     fingerprint: "fp".into(),
                     created_at_ms: 1,
-                    outcome_json: r#"{"response":{"action":"read_only_extension"}}"#.into(),
+                    receipt: auriga_control_store::Receipt::ReadOnlyExtension {
+                        extension_id: "counter".into(),
+                        revision: Some(1),
+                        version: "1".into(),
+                        subscriptions: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                        enabled: true,
+                        grants: vec![auriga_protocol::ExtensionKind::TurnCompleted],
+                        pending: 0,
+                        failures: 0,
+                        received: 0,
+                        enqueue_errors: 0,
+                    },
                 },
                 max_per_client: 512,
                 prune_before_ms: 0,
@@ -1132,12 +1151,46 @@ mod tests {
             1
         );
     }
-    fn assert_no_extensions(dir: &Path) {
+    fn assert_no_extensions(dir: &Path, same_identity: bool) {
+        use auriga_control_store::{PersistentIdempotencyLookup as Hit, Receipt};
         let store = SqliteControlStore::open(dir.join("control.db"), ControlStoreConfig::default())
             .unwrap();
         assert_eq!(
             store.0.extension_policy("counter".into()).unwrap(),
             auriga_control_store::extensions::Policy::default()
+        );
+        assert_eq!(
+            store
+                .0
+                .check_persistent_idempotency("local:owner", "backup-test", "fp", 3, 100)
+                .unwrap(),
+            Hit::Fresh
+        );
+        assert_eq!(
+            store
+                .0
+                .check_persistent_idempotency("local:owner", "ordinary", "same", 3, 100)
+                .unwrap(),
+            if same_identity {
+                Hit::Replay(Receipt::SessionRename {
+                    session_id: "before-backup".into(),
+                })
+            } else {
+                Hit::Fresh
+            }
+        );
+        assert!(
+            !store
+                .0
+                .has_persistent_key("local:owner", "backup-test", 3, 100)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .0
+                .has_persistent_key("local:owner", "ordinary", 3, 100)
+                .unwrap(),
+            same_identity
         );
         store.shutdown().unwrap();
     }
@@ -1194,6 +1247,22 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("{e}"));
         seed_extension(&store);
+        store
+            .0
+            .record_persistent_idempotency(
+                auriga_control_store::PersistentIdempotencyEntry {
+                    client_id: "local:owner".into(),
+                    request_id: "ordinary".into(),
+                    fingerprint: "same".into(),
+                    created_at_ms: 2,
+                    receipt: auriga_control_store::Receipt::SessionRename {
+                        session_id: "before-backup".into(),
+                    },
+                },
+                512,
+                0,
+            )
+            .unwrap();
         let transcript_marker = data_dir.join("transcript.db");
         std::fs::write(&transcript_marker, b"KEEP-TRANSCRIPT").unwrap_or_else(|e| panic!("{e}"));
 
@@ -1238,6 +1307,19 @@ mod tests {
         assert!(verified.manifest.excludes_transcript_db);
         assert_eq!(verified.manifest.node_id, orig_node_id);
 
+        for field in [&orig_node_id, &orig_fp] {
+            let mut bytes = std::fs::read(&bak_path).expect("fixture");
+            let offset = bytes
+                .windows(field.len())
+                .position(|s| s == field.as_bytes())
+                .expect("manifest field");
+            bytes[offset] = if bytes[offset] == b'a' { b'b' } else { b'a' };
+            let mismatched = dir.0.join("mismatched.aurigabk");
+            std::fs::write(&mismatched, bytes).expect("fixture");
+            let err = verify_backup(&mismatched).expect_err("mismatched identity");
+            assert!(err.contains("节点身份不一致"));
+        }
+
         // 65537 字节长度头防 OOM：
         let oom_path = dir.0.join("oom.aurigabk");
         let mut oom_bytes = std::fs::read(&bak_path).unwrap_or_else(|e| panic!("{e}"));
@@ -1272,7 +1354,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_no_extensions(&data_dir);
+        assert_no_extensions(&data_dir, true);
         assert_eq!(same_res.mode, RestoreIdentityMode::SameMachinePreserved);
         assert_eq!(same_res.node_id, orig_node_id);
         assert_eq!(same_res.identity_fingerprint, orig_fp);
@@ -1297,7 +1379,7 @@ mod tests {
             &mut sink_out,
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_no_extensions(&cross_dir);
+        assert_no_extensions(&cross_dir, false);
         assert_eq!(cross_res.mode, RestoreIdentityMode::CrossMachineRotated);
         assert_ne!(cross_res.node_id, orig_node_id);
         assert_ne!(cross_res.identity_fingerprint, orig_fp);

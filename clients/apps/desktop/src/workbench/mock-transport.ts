@@ -3405,7 +3405,7 @@ export function createMockWorkbenchTransport(
         ch.setHistoryPages(newId, [[]]);
         ch.respondOk(requestId, {
           action: "session_create",
-          data: { sessionId: newId, generation: newGen, capabilities: createdCaps },
+          data: { sessionId: newId, generation: newGen },
         });
         ch.broadcastSessionsSummary();
         return true;
@@ -3433,7 +3433,7 @@ export function createMockWorkbenchTransport(
         ch.broadcastSessionsSummary();
         ch.respondOk(requestId, {
           action: "session_rename",
-          data: updated,
+          data: { sessionId: updated.sessionId },
         });
         return true;
       }
@@ -3500,7 +3500,7 @@ export function createMockWorkbenchTransport(
         ch.broadcastSessionsSummary();
         ch.respondOk(requestId, {
           action: "session_config_update",
-          data: updated,
+          data: { sessionId: updated.sessionId },
         });
         return true;
       }

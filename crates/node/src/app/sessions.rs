@@ -1,16 +1,15 @@
 use super::{
     ApprovalDecideParams, ApprovalDecidedResult, Arc, ClientReadToken, ConnectionGrant,
-    ContractErrorCategory, ControlPlaneApp, ControlStoreError, CursorSubscription, Duration,
-    ElicitationRespondParams, ElicitationRespondedResult, EmptyCommandAck, HarnessLaunchSpec,
-    PromptError, SessionArchiveParams, SessionArchivedResult, SessionCancelParams,
-    SessionConfigUpdateParams, SessionCreateError, SessionCreateParams, SessionCreatedResult,
-    SessionDeleteHardParams, SessionDeletedResult, SessionForkParams, SessionForkedResult,
-    SessionHistoryPageParams, SessionHistoryPageResult, SessionListParams, SessionListResult,
-    SessionPromptAcceptedResult, SessionPromptParams, SessionRenameParams, SessionRevertParams,
-    SessionRevertedResult, SessionReviewParams, SessionReviewStartedResult, SessionSteerParams,
-    SessionSteeredResult, SessionSubagentsListParams, SessionSubagentsListResult, SessionSummary,
-    SessionWriteToken, StreamResumeCursor, TimelineGeneration, TurnPageDirectionWire,
-    TurnPromptOptions, build_session_summary, current_unix_ms, normalize_session_title,
+    ContractErrorCategory, ControlPlaneApp, CursorSubscription, Duration, ElicitationRespondParams,
+    ElicitationRespondedResult, EmptyCommandAck, HarnessLaunchSpec, PromptError,
+    SessionArchiveParams, SessionArchivedResult, SessionCancelParams, SessionConfigUpdateParams,
+    SessionCreateError, SessionCreateParams, SessionCreatedResult, SessionDeleteHardParams,
+    SessionDeletedResult, SessionForkParams, SessionForkedResult, SessionHistoryPageParams,
+    SessionHistoryPageResult, SessionListParams, SessionListResult, SessionPromptAcceptedResult,
+    SessionPromptParams, SessionRenameParams, SessionRevertParams, SessionRevertedResult,
+    SessionReviewParams, SessionReviewStartedResult, SessionSteerParams, SessionSteeredResult,
+    SessionSubagentsListParams, SessionSubagentsListResult, SessionWriteToken, StreamResumeCursor,
+    TurnPageDirectionWire, TurnPromptOptions, current_unix_ms, normalize_session_title,
     spawn_blocking,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -68,7 +67,7 @@ impl ControlPlaneApp {
         &self,
         _write: &SessionWriteToken,
         params: SessionRenameParams,
-    ) -> Result<SessionSummary, ContractErrorCategory> {
+    ) -> Result<auriga_protocol::SessionMutationAck, ContractErrorCategory> {
         if params.session_id.trim().is_empty()
             || self.session_hub.is_deleting_session(&params.session_id)?
         {
@@ -78,34 +77,18 @@ impl ControlPlaneApp {
         let sid = params.session_id;
         let store = Arc::clone(&self.control_store);
         let now_ms = current_unix_ms();
-        let bridge = spawn_blocking(move || {
-            let updated = store.update_session_title(&sid, normalized_title, now_ms)?;
-            let ws_path = store
-                .get_workspace(&updated.workspace_id)?
-                .map_or_else(String::new, |w| w.canonical_path);
-            Ok::<_, ControlStoreError>((updated, ws_path))
-        });
-        let (updated, ws_path) = tokio::time::timeout(Duration::from_secs(5), bridge)
+        let bridge =
+            spawn_blocking(move || store.update_session_title(&sid, normalized_title, now_ms));
+        let updated = tokio::time::timeout(Duration::from_secs(5), bridge)
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?
             .map_err(|err| ContractErrorCategory::from(&err))?;
 
         self.session_hub.notify_watch_updated();
-        let live_map = self.session_hub.live_summaries();
-        let live = live_map.get(&updated.session_id);
-        let cfg_map = self.session_hub.session_configs();
-        let cfg_snap = cfg_map.get(&updated.session_id);
-        let capabilities = self.harness_port.capabilities(&updated.harness_id).await;
-        let fallback_gen = TimelineGeneration::new(self.trust.host_boot_id(), 0);
-        Ok(build_session_summary(
-            updated,
-            ws_path,
-            live,
-            cfg_snap,
-            fallback_gen,
-            Some(&capabilities),
-        ))
+        Ok(auriga_protocol::SessionMutationAck {
+            session_id: updated.session_id,
+        })
     }
 
     /// 运行期动态更新会话模型或受控权限模式（需持 [`SessionWriteToken`]，走 `Persistent` 幂等）。
@@ -118,14 +101,10 @@ impl ControlPlaneApp {
         &self,
         _write: &SessionWriteToken,
         params: SessionConfigUpdateParams,
-    ) -> Result<SessionSummary, ContractErrorCategory> {
+    ) -> Result<auriga_protocol::SessionMutationAck, ContractErrorCategory> {
         let sid = params.session_id.clone();
         self.session_hub.update_session_config(params).await?;
-        let summaries = self.load_session_summaries(true).await?;
-        summaries
-            .into_iter()
-            .find(|item| item.session_id == sid)
-            .ok_or(ContractErrorCategory::InvalidRequest)
+        Ok(auriga_protocol::SessionMutationAck { session_id: sid })
     }
 
     /// 向目标会话提交用户输入并校验转正携带的临时附件（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。

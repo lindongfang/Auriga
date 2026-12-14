@@ -82,6 +82,7 @@ struct FaultyControlStore {
     workspace_reads: recovery_tests::ReadProbe,
     fail_session_read: AtomicBool,
     lifecycle: recovery_lifecycle::LifecycleHooks,
+    corrupt_approval: AtomicUsize,
     fail_idempotency_check: AtomicBool,
     fail_idempotency_write_once: AtomicBool,
     fail_approval_audit: AtomicBool,
@@ -102,6 +103,7 @@ impl FaultyControlStore {
             workspace_reads: recovery_tests::ReadProbe::default(),
             fail_session_read: AtomicBool::new(false),
             lifecycle: recovery_lifecycle::LifecycleHooks::default(),
+            corrupt_approval: AtomicUsize::new(0),
             fail_idempotency_check: AtomicBool::new(false),
             fail_idempotency_write_once: AtomicBool::new(false),
             fail_approval_audit: AtomicBool::new(false),
@@ -199,6 +201,18 @@ impl ControlStore for FaultyControlStore {
             .bind_native_session_id(session_id, native_session_id, updated_at_ms)
     }
 
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        if self.fail_idempotency_check.load(Ordering::SeqCst) {
+            return Err(ControlStoreError::Unavailable("index".into()));
+        }
+        self.inner.has_persistent_key(client, request, now, window)
+    }
     fn check_persistent_idempotency(
         &self,
         client_id: &str,
@@ -207,6 +221,16 @@ impl ControlStore for FaultyControlStore {
         now_ms: i64,
         window_ms: i64,
     ) -> Result<PersistentIdempotencyLookup, ControlStoreError> {
+        let fault = self.corrupt_approval.load(Ordering::SeqCst);
+        if request_id == "dec-ok" && fault != 0 {
+            return Ok(PersistentIdempotencyLookup::Replay(
+                crate::ports::control_store::Receipt::ApprovalDecide(ApprovalDecidedResult {
+                    session_id: self.list_sessions(false).unwrap()[0].session_id.clone(),
+                    approval_id: if fault == 1 { "other" } else { "appr-audit-1" }.into(),
+                    applied: fault == 1,
+                }),
+            ));
+        }
         if self.fail_idempotency_check.load(Ordering::SeqCst) {
             return Err(ControlStoreError::Unavailable(
                 "injected idempotency failure".to_owned(),
@@ -1080,7 +1104,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -1093,7 +1117,9 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
         client_id: "client-a".to_owned(),
         request_id: "req-1".to_owned(),
         fingerprint: "fp-a".to_owned(),
-        outcome_json: r#"{"status":"ok"}"#.to_owned(),
+        receipt: crate::ports::control_store::Receipt::SessionCancel(
+            auriga_protocol::EmptyCommandAck { accepted: true },
+        ),
         created_at_ms: t0,
     };
     assert_eq!(
@@ -1103,7 +1129,9 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     assert_eq!(
         store.check_persistent_idempotency("client-a", "req-1", "fp-a", t0 + 1000, window),
         Ok(PersistentIdempotencyLookup::Replay(
-            r#"{"status":"ok"}"#.to_owned()
+            crate::ports::control_store::Receipt::SessionCancel(auriga_protocol::EmptyCommandAck {
+                accepted: true
+            })
         ))
     );
     assert_eq!(
@@ -1124,7 +1152,9 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
             client_id: "client-bulk".to_owned(),
             request_id: format!("r-{idx:04}"),
             fingerprint: format!("fp-{idx}"),
-            outcome_json: "{}".to_owned(),
+            receipt: crate::ports::control_store::Receipt::SessionCancel(
+                auriga_protocol::EmptyCommandAck { accepted: true },
+            ),
             created_at_ms: base_t + i64::try_from(idx).unwrap_or(0),
         };
         assert_eq!(
@@ -1138,7 +1168,11 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     );
     assert_eq!(
         store.check_persistent_idempotency("client-bulk", "r-0519", "fp-519", base_t + 600, window),
-        Ok(PersistentIdempotencyLookup::Replay("{}".to_owned()))
+        Ok(PersistentIdempotencyLookup::Replay(
+            crate::ports::control_store::Receipt::SessionCancel(auriga_protocol::EmptyCommandAck {
+                accepted: true
+            })
+        ))
     );
 
     // 审批最小审计唯一性校验、空白子身份拒绝与查询。
@@ -1175,6 +1209,26 @@ fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
         Err(ControlStoreError::AlreadyExists(_))
     ));
     assert_eq!(store.list_approval_audits("sess-1"), Ok(vec![bad_sub, rec]));
+}
+
+#[tokio::test]
+async fn sess_074_index_failure_does_not_dispatch() {
+    let store = Arc::new(FaultyControlStore::new());
+    store.fail_idempotency_check.store(true, Ordering::SeqCst);
+    let svc = crate::domain::ops::TwoTierIdempotencyService::new(store);
+    let cmd = CommandPayload::HostStatus(EmptyCommandParams {});
+    let result = svc
+        .execute("client", "key", &cmd, || async {
+            panic!("unexpected dispatch")
+        })
+        .await;
+    assert!(matches!(
+        result,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::InternalUnavailable,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -1362,6 +1416,106 @@ async fn sess_007_two_tier_idempotency_concurrent_coalescing_and_client_isolatio
         CommandOutcome::Ok { .. }
     ));
 
+    env.shutdown.cancel();
+    env.app.shutdown_sessions().await;
+}
+
+#[tokio::test]
+async fn cstr_015_repair_checks_current_permission_and_public_key_before_replay() {
+    let env = build_env(
+        InteractiveScript::Immediate,
+        SessionResourcePolicy::standard(),
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+    );
+    let cmd = CommandPayload::SessionCreate(SessionCreateParams {
+        workspace_path: "D:/receipt-fixture".into(),
+        harness_id: "codex".into(),
+        title: None,
+        model: None,
+        permission_mode: None,
+        use_worktree: None,
+        base_branch: None,
+        new_branch: None,
+        session_options: std::collections::BTreeMap::new(),
+    });
+    let original = pair_and_admit_remote(&env, "client", PairedDeviceKind::Client);
+    let first = env
+        .app
+        .execute_idempotent_command(&original, "create", cmd.clone())
+        .await;
+    assert!(matches!(first, CommandOutcome::Ok { .. }));
+    let renewed = pair_and_admit_remote(&env, "client", PairedDeviceKind::Client);
+    assert!(matches!(
+        env.app
+            .execute_idempotent_command(&original, "create", cmd.clone())
+            .await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::Unauthorized,
+            ..
+        }
+    ));
+    assert_eq!(
+        env.app
+            .execute_idempotent_command(&renewed, "create", cmd.clone())
+            .await,
+        first
+    );
+    let owner = env
+        .app
+        .trust()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap();
+    env.app
+        .trust()
+        .approve_pairing(
+            owner.admin_token().unwrap(),
+            PairedDevice {
+                device_id: "client".into(),
+                kind: PairedDeviceKind::Client,
+                public_key: vec![9, 8, 7],
+            },
+        )
+        .unwrap();
+    let replacement = env
+        .app
+        .trust()
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &DeviceAssertion {
+                device_id: "client".into(),
+                compact_jws: "valid-jws".into(),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        env.app
+            .execute_idempotent_command(&replacement, "create", cmd.clone())
+            .await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::ReceiptUnavailable,
+            ..
+        }
+    ));
+    let notifier = pair_and_admit_remote(
+        &env,
+        "client",
+        PairedDeviceKind::Notifier {
+            notifier_scope_id: 1,
+        },
+    );
+    assert!(matches!(
+        env.app
+            .execute_idempotent_command(&notifier, "create", cmd)
+            .await,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::Unauthorized,
+            ..
+        }
+    ));
+    assert_eq!(env.store.list_sessions(false).unwrap().len(), 1);
     env.shutdown.cancel();
     env.app.shutdown_sessions().await;
 }
@@ -2518,6 +2672,24 @@ async fn assert_applied_approval_replays_after_store_write_failure(
         response: CommandResponse::ApprovalDecide(result)
     } if result.applied));
     assert!(!env.store.fail_idempotency_write_once.load(Ordering::SeqCst));
+    for corrupt in [1, 2] {
+        env.store.corrupt_approval.store(corrupt, Ordering::SeqCst);
+        let writes = env.store.persistent_record_calls.load(Ordering::SeqCst);
+        rem.send(request.clone()).await;
+        let result = rem.recv_cmd_outcome("dec-ok").await;
+        assert!(matches!(
+            result,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::ReceiptUnavailable,
+                ..
+            }
+        ));
+        assert_eq!(
+            env.store.persistent_record_calls.load(Ordering::SeqCst),
+            writes
+        );
+    }
+    env.store.corrupt_approval.store(0, Ordering::SeqCst);
 
     env.store
         .fail_idempotency_check
@@ -4818,7 +4990,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
         store
             .register_workspace(WorkspaceRecord {
@@ -6349,7 +6521,6 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
             response: CommandResponse::SessionRename(summary),
         } => {
             assert_eq!(summary.session_id, cold_sid);
-            assert_eq!(summary.title.as_deref(), Some("项目进度_A"));
         }
         other => panic!("expected rename cold Ok, got {other:?}"),
     }
@@ -6377,7 +6548,7 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
         owner.recv_cmd_outcome("req-hot-name").await,
         CommandOutcome::Ok {
             response: CommandResponse::SessionRename(ref s),
-        } if s.title.as_deref() == Some("活跃会话新名")
+        } if s.session_id == hot_sid
     ));
     let (rev_hot_named, _) = observer
         .wait_for_session_summary(&hot_sid, rev_cold_named + 1, |s| {
@@ -6398,7 +6569,7 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
         owner.recv_cmd_outcome("req-hot-clear").await,
         CommandOutcome::Ok {
             response: CommandResponse::SessionRename(ref s),
-        } if s.title.is_none()
+        } if s.session_id == hot_sid
     ));
     let (rev_hot_cleared, summary_hot_cleared) = observer
         .wait_for_session_summary(&hot_sid, rev_hot_named + 1, |s| s.title.is_none())
@@ -6450,7 +6621,7 @@ async fn sess_026_rename_watch_broadcast_and_persistent_idempotency_across_resta
         owner.recv_cmd_outcome("req-arch-rename").await,
         CommandOutcome::Ok {
             response: CommandResponse::SessionRename(ref s),
-        } if s.archived && s.title.as_deref() == Some("归档后新名")
+        } if s.session_id == hot_sid
     ));
     assert!(
         tokio::time::timeout(Duration::from_millis(120), observer.rx.recv())

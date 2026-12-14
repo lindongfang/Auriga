@@ -40,6 +40,7 @@ use internal::{
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::domain::ops::TwoTierIdempotencyService;
     pub use crate::domain::trust::{
         ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, OsUserId,
         SessionWriteToken,

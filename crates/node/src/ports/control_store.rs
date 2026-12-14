@@ -4,9 +4,31 @@
 //! - 生产环境由 `auriga-node` 绑定专用单写线程与独占锁的 `SqliteControlStore` 实现注入；
 //! - 控制面领域单测使用零磁盘 I/O 的 [`InMemoryControlStore`] 验证状态转换与语义一致性。
 
+pub use super::receipt::Receipt;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 use std::fmt;
+
+impl fmt::Debug for WorkspaceRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WorkspaceRecord(..)")
+    }
+}
+impl fmt::Debug for PairedDeviceWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairedDeviceWrite(..)")
+    }
+}
+impl fmt::Debug for PairedDeviceRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairedDeviceRecord(..)")
+    }
+}
+impl fmt::Debug for PersistentIdempotencyEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PersistentIdempotencyEntry(..)")
+    }
+}
 use std::path::Path;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
@@ -36,7 +58,7 @@ pub struct NodeIdentityRecord {
 }
 
 /// 信任账本设备配对或重配对写入请求（落盘前原子分配代际并回调签名）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PairedDeviceWrite {
     /// 设备标识。
     pub device_id: String,
@@ -89,7 +111,7 @@ pub fn validate_paired_device_write(write: &PairedDeviceWrite) -> Result<(), Con
 }
 
 /// 信任账本中持久化的已配对设备记录（`control.db` `paired_devices` 表）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PairedDeviceRecord {
     /// 设备标识。
     pub device_id: String,
@@ -183,7 +205,7 @@ pub struct ControlBackupMetadata {
 }
 
 /// 已登记的工作区实体记录。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct WorkspaceRecord {
     /// 工作区稳定唯一标识。
     pub workspace_id: String,
@@ -251,14 +273,14 @@ impl fmt::Debug for SessionRecord {
 pub enum PersistentIdempotencyLookup {
     /// 目标 `(client_id, request_id)` 不存在或已过期淘汰，允许作为新请求执行。
     Fresh,
-    /// 同键同参数命中，返回已持久化的 `CommandOutcome` JSON。
-    Replay(String),
+    /// 同键同参数命中，返回已持久化的精简回执。
+    Replay(Receipt),
     /// 同键异参冲突，必须拒绝。
     Conflict,
 }
 
 /// 持久级指令幂等存储条目。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct PersistentIdempotencyEntry {
     /// 权威客户端标识。
     pub client_id: String,
@@ -266,8 +288,8 @@ pub struct PersistentIdempotencyEntry {
     pub request_id: String,
     /// 规范化载荷 SHA-256 十六进制指纹。
     pub fingerprint: String,
-    /// 序列化后的 `CommandOutcome` JSON 文本。
-    pub outcome_json: String,
+    /// 封闭的命令结果。
+    pub receipt: Receipt,
     /// 写入时间戳（Unix 毫秒）。
     pub created_at_ms: i64,
 }
@@ -374,7 +396,7 @@ pub struct ApprovalAuditRecord {
 }
 
 /// 控制面持久化端口统一错误语义（[`InMemoryControlStore`] 与宿主 `SqliteControlStore` 必须完全一致）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum ControlStoreError {
     /// 主键或唯一约束冲突（如同 `workspace_id` 绑定不同路径或重复 `session_id`）。
     AlreadyExists(String),
@@ -386,13 +408,18 @@ pub enum ControlStoreError {
     Unavailable(String),
 }
 
+impl fmt::Debug for ControlStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
 impl fmt::Display for ControlStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlreadyExists(msg) => write!(f, "控制面记录冲突：{msg}"),
-            Self::NotFound(msg) => write!(f, "控制面记录不存在：{msg}"),
-            Self::InvalidInput(msg) => write!(f, "控制面存储参数无效：{msg}"),
-            Self::Unavailable(msg) => write!(f, "控制面存储不可用：{msg}"),
+            Self::AlreadyExists(_) => f.write_str("控制面记录冲突"),
+            Self::NotFound(_) => f.write_str("控制面记录不存在"),
+            Self::InvalidInput(_) => f.write_str("控制面存储参数无效"),
+            Self::Unavailable(_) => f.write_str("控制面存储不可用"),
         }
     }
 }
@@ -470,7 +497,7 @@ pub fn validate_session_record(record: &SessionRecord) -> Result<(), ControlStor
 ///
 /// # Errors
 ///
-/// 当 `client_id`、`request_id`、`fingerprint` 或 `outcome_json` 为空白时返回 [`ControlStoreError::InvalidInput`]。
+/// 当 `client_id`、`request_id` 或 `fingerprint` 为空白时返回 [`ControlStoreError::InvalidInput`]。
 #[cfg(any(test, feature = "test-support"))]
 pub fn validate_persistent_idempotency_entry(
     entry: &PersistentIdempotencyEntry,
@@ -488,11 +515,6 @@ pub fn validate_persistent_idempotency_entry(
     if entry.fingerprint.trim().is_empty() {
         return Err(ControlStoreError::InvalidInput(
             "fingerprint 不能为空".to_owned(),
-        ));
-    }
-    if entry.outcome_json.trim().is_empty() {
-        return Err(ControlStoreError::InvalidInput(
-            "outcome_json 不能为空".to_owned(),
         ));
     }
     Ok(())
@@ -671,6 +693,17 @@ pub trait ControlStore: Send + Sync {
         native_session_id: &str,
         updated_at_ms: i64,
     ) -> Result<SessionRecord, ControlStoreError>;
+
+    /// 只读检查有效持久键，不等待控制库写线程。
+    /// # Errors
+    /// 键索引不可用时拒绝执行。
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError>;
 
     /// 在指定窗口内查询持久级命令幂等状态（超出 `window_ms` 的过期条目视作已淘汰并返回 `Fresh`）。
     ///
@@ -949,10 +982,10 @@ impl Default for InMemoryControlStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl InMemoryControlStore {
-    /// 构造默认结构版本为 `8` 的纯内存控制面存储（与 `control.db` v8 契约对齐）。
+    /// 构造与当前控制库结构版本一致的内存存储。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(8)
+        Self::with_schema_version(9)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。
@@ -1193,6 +1226,22 @@ impl ControlStore for InMemoryControlStore {
         Ok(row.clone())
     }
 
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| ControlStoreError::Unavailable("内存存储锁不可用".into()))?;
+        Ok(state
+            .idempotency
+            .get(&(client.into(), request.into()))
+            .is_some_and(|r| now.saturating_sub(r.created_at_ms) < window))
+    }
     fn check_persistent_idempotency(
         &self,
         client_id: &str,
@@ -1227,7 +1276,9 @@ impl ControlStore for InMemoryControlStore {
             return Ok(PersistentIdempotencyLookup::Fresh);
         }
         if existing.fingerprint == fingerprint {
-            Ok(PersistentIdempotencyLookup::Replay(existing.outcome_json))
+            Ok(PersistentIdempotencyLookup::Replay(existing.receipt))
+        } else if existing.fingerprint.split(':').next() == fingerprint.split(':').next() {
+            Ok(PersistentIdempotencyLookup::Replay(Receipt::Unavailable))
         } else {
             Ok(PersistentIdempotencyLookup::Conflict)
         }
@@ -1252,13 +1303,11 @@ impl ControlStore for InMemoryControlStore {
 
         // 2. 若窗口内已存在同键记录，同指纹幂等覆盖，异指纹拒绝冲突。
         let key = (entry.client_id.clone(), entry.request_id.clone());
-        if let Some(existing) = guard.idempotency.get(&key)
-            && existing.fingerprint != entry.fingerprint
-        {
-            return Err(ControlStoreError::AlreadyExists(format!(
-                "client_id={} request_id={} 指纹冲突",
-                entry.client_id, entry.request_id
-            )));
+        if let Some(existing) = guard.idempotency.get(&key) {
+            if existing.fingerprint == entry.fingerprint && existing.receipt == entry.receipt {
+                return Ok(());
+            }
+            return Err(ControlStoreError::AlreadyExists("回执冲突".into()));
         }
 
         let client_id = entry.client_id.clone();
@@ -1514,6 +1563,7 @@ impl ControlStore for InMemoryControlStore {
         };
         guard.node_identity = Some(updated.clone());
         guard.paired_devices.clear();
+        guard.idempotency.clear();
         guard.push_targets.clear();
         Ok(updated)
     }

@@ -553,8 +553,12 @@ async fn sess_045_archive_during_assembly_discards_initial_override_before_publi
             let created = creator.join_next().await.unwrap().unwrap().unwrap();
             assert_eq!(created.session_id, *sid);
             assert_eq!(
-                created.capabilities.default_model.as_deref(),
-                Some("native-default")
+                serde_json::to_value(&created)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                2
             );
             let expected = (!archive).then_some("chosen");
             let configs = f.hub.session_configs();
