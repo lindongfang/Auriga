@@ -264,7 +264,7 @@ pwsh -NoProfile -File testing/suites/desktop-workbench/vue-upgrade.ps1 -RealCode
 - 历史前插使用两页各 10 条不同高度的 Markdown。对比前插前后同一条消息相对阅读区的顶部偏移，超过 1 CSS 像素视为回归。再用 120 个动画帧往返滚动，记录帧间隔。此处 1 像素是测试容差。
 - 运行 `npm --prefix clients run test:unit -- vue-timeline`，核对 4096 个已完成段落在 100 次尾部追加时保持节点引用，并统计进入块解析器的文本长度。此项不统计前缀比较或数组复制。
 
-各轮分别输出毫秒统计。Windows CI 每次运行一轮，比例对照采用本地三轮。对照[候选采样记录](../evidence/vue-cutover.md)时保持构建、平台、视口和轮数一致。测试失败表示功能断言或运行环境需要调查，耗时尚无发布阈值。
+各轮分别输出毫秒统计。Windows CI 在主干推送与定时回归中运行一轮，比例对照采用本地三轮。对照[候选采样记录](../evidence/vue-cutover.md)时保持构建、平台、视口和轮数一致。测试失败表示功能断言或运行环境需要调查，耗时尚无发布阈值。
 
 **长时间运行与回收**
 
