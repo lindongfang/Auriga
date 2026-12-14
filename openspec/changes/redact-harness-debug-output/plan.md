@@ -82,8 +82,8 @@ R2 另发现上游 `harness-api/src/model.rs` 与 `protocol/src/commands.rs` 的
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | HD-S01 | R1 spec | major | pre-code HDBG-v1 | 单独打印 `CodexReviewTarget` 会暴露分支、提交哈希与标题，须独立验证四类目标及父请求 | pre-code HDBG-v2 | closed | spec 复核设计与 HDBG-003 已覆盖双格式、嵌套、标题缺省及完整字节，tech 核对原生映射、编码顺序与内联交付无额外请求 |
-| HD-T01 | 集成 R1 tech | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 首个终态即返回，关闭时未排空，迟到事件可漏检 | 待修复 | open | tester 和 tech 确认。独立副本注入缺失中段和重复终态后旧用例仍通过 |
-| HD-S02 | 集成 R1 spec | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T01 同源。普通回复仅判断非空，未核对增量次序及唯一终态 | 待修复 | open | spec 复核 `r1-events-negative-before.txt` 后确认假阳性，须分别验证两种错误 |
+| HD-T01 | 集成 R1 tech | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 首个终态即返回，关闭时未排空，迟到事件可漏检 | fad65756e33217c76c8c1ae1348dae29f462d930 | closed | tech 核对 tester 新报告，确认有界排空、三项反例和两次独立故障对照通过 |
+| HD-S02 | 集成 R1 spec | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T01 同源。普通回复仅判断非空，未核对增量次序及唯一终态 | fad65756e33217c76c8c1ae1348dae29f462d930 | closed | spec 核实缺段、重复终态分别触发失败，四组对照均为 89 帧、回收 20 个进程 |
 | HD-T02 | 集成 R1 tech | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 复用的敏感断言失败时回显表达式或实收原值 | 待修复 | open | tester 以编译器和两个二进制验证失败路径，tech 复核。成功日志无泄漏 |
 | HD-S03 | 集成 R1 spec | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T02 同源。ACP-006、031、授权和 Codex 错误映射需固定断言消息 | 待修复 | open | spec 确认两份临时 Clippy 日志已去除 41、4 行命中内容，需补修复后的故障输出证据 |
 
@@ -131,3 +131,22 @@ Windows x86_64 MSVC，Rust 1.98.1，干净受测提交 `b7e17a80281a80e2fda6474d
 - HD-T01、HD-S02。用 `git archive` 在 `target/hdbg-reference/` 隔离 `bd324c76` 的生产代码，配 `b7e17a80` 的测试。按 `r1-event-reference.txt` 逐类确认宿主事件。仅在对照副本去掉 ACP 默认回复第二段、在宿主转发后追加重复终态，旧恢复测试仍报 1 通过，见 `r1-events-negative-before.txt`。入库修复逐事件比对，并在释放句柄后有界排空。新断言在两版本均通过 10 项受管测试和 3 项负例，13 条进程摘要一致，见 `r1-fix-events*.txt`。再分别注入缺段和重复终态，各退出 101，分别命中增量顺序和尾随事件断言，见 `r1-fix-negative-missing.txt`、`r1-fix-negative-duplicate.txt`。
 - HD-T02、HD-S03。仅调整测试断言。隔离副本将 ACP-006 扩展大整数的期望值替换为错误标记，实际退出 101。输出中固定错误类别 1 次、合成标记及左右值 0 次，见 `r1-fix-negative-diagnostic.txt`。协议单测 63、三个自定义入口 14+6+7 通过，含 ACP-006、ACP-031。格式、两条受影响的 Clippy 及驱动包双目标交叉静态检查通过。见 `r1-fix-pv1-final.txt`、`r1-fix-clippy-*` 和 `r1-fix-cross.txt`。
 - 本次修复相对 `b7e17a80` 仅涉及测试、方案与验证记录，未改生产代码。集成任务保持未完成，独立复验时核对原提交证据适用范围。
+
+### 集成 R1 第一次增量复验
+
+`fad65756e33217c76c8c1ae1348dae29f462d930`，Windows，tester 独立复验，tech、spec 已核对 `r1-retest-handoff.txt`、`r1-retest-binaries.txt` 和 `r1-retest-diagnostic-controls.txt`。结论仍为 blocked。两位原提出者分别关闭 HD-T01、HD-S02。48 处断言独立故障对照全部通过，但默认及全特性二进制仍有三处带样本的失败消息，HD-T02、HD-S03 保持 open。Linux、macOS 各例仍为 not-run。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HDBG-001 | tester | fad65756 | passed | 两包 `redact` 26+4，修复前 17 个失败项均命中 |
+| HDBG-002 | tester | fad65756 | failed | 运行库 ACP 预览的正文和合成凭据两项遗漏 |
+| HDBG-003 | tester | fad65756 | failed | Codex 审批理由原文仍在一处失败表达式中 |
+| HDBG-004 | tester | fad65756 | passed | 授权展示、提问、链接和原有标记对照通过 |
+| HDBG-005 | tester | fad65756 | passed | ACP-031、错误映射及诊断故障对照通过 |
+| HDBG-006 | tester | fad65756 | passed | 参数、环境、原始输入及 ACP-006 通过 |
+| HDBG-007 | tester | fad65756 | passed | 恢复、拒绝、完整事件顺序、终态唯一和关闭排空通过 |
+| HDBG-008 | tester | fad65756 | passed | 审批、取消、兄弟隔离、回收、三项反例和 CMUX-004 通过 |
+| HDBG-009 | tester | fad65756 | passed | 未改生产和宿主目标，核对旧证据哈希后复用 `b7e17a80` 的 16 项 |
+| HDBG-010 | tester | fad65756 | not-run | Windows 工程项通过。补核 `b7e17a80` 全量 Rust 1751 次标准通过、40 次忽略、另 27 个自定义用例通过。前端、构建与 PV4 未受影响。新提交全特性 Clippy、两包单测、关联集成测试、规格与已核公告快照离线检查通过。保留在线 Git 失败与两平台原生缺口 |
+
+依原问题继续修复三处遗漏和相关授权地址、原文比较、协议集成断言。`r1-label-tests.txt` 两包单测 63+116、协议集成 14+6+7 通过，`r1-label-clippy.txt` 两包严格静态检查通过。隔离副本分别反转审批理由、授权域名、预览正文及合成凭据断言，四处均按预期失败，固定类别合计 4 次、标记和左右值均为 0，见 `r1-label-controls.txt`。以上为开发对照，等待独立复验。

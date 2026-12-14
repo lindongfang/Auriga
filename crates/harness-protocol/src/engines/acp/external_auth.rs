@@ -261,26 +261,41 @@ mod tests {
 
         let custom_port = validate_external_auth_url("https://sso.corp.test:8443")
             .expect("valid https custom port");
-        assert_eq!(custom_port.display_host(), "sso.corp.test:8443");
-        assert_eq!(custom_port.display_origin(), "https://sso.corp.test:8443");
-        assert_eq!(custom_port.display_path(), "/");
+        assert!(
+            custom_port.display_host() == "sso.corp.test:8443"
+                && custom_port.display_origin() == "https://sso.corp.test:8443"
+                && custom_port.display_path() == "/",
+            "自定义端口授权地址展示异常"
+        );
         assert!(!custom_port.has_query_params());
 
         let localhost = validate_external_auth_url("http://localhost:8080/callback?token=abc")
             .expect("http localhost");
         assert_eq!(localhost.scheme(), "http");
-        assert_eq!(localhost.display_origin(), "http://localhost:8080");
+        assert!(
+            localhost.display_origin() == "http://localhost:8080",
+            "本机授权来源展示异常"
+        );
 
         let v4_loopback = validate_external_auth_url("http://127.0.0.1/cb").expect("127.0.0.1");
-        assert_eq!(v4_loopback.display_origin(), "http://127.0.0.1");
+        assert!(
+            v4_loopback.display_origin() == "http://127.0.0.1",
+            "IPv4 回环授权来源展示异常"
+        );
 
         let v6_loopback =
             validate_external_auth_url("http://[::1]:3000/auth").expect("ipv6 loopback");
-        assert_eq!(v6_loopback.display_origin(), "http://[::1]:3000");
+        assert!(
+            v6_loopback.display_origin() == "http://[::1]:3000",
+            "IPv6 回环授权来源展示异常"
+        );
 
         let punycode = validate_external_auth_url("https://xn--bcher-kva.example/login")
             .expect("punycode ascii host");
-        assert_eq!(punycode.display_host(), "xn--bcher-kva.example");
+        assert!(
+            punycode.display_host() == "xn--bcher-kva.example",
+            "国际化域名展示异常"
+        );
     }
 
     #[test]
@@ -377,11 +392,11 @@ mod tests {
             ),
         ];
 
-        for (raw, expected) in cases {
+        for (index, (raw, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
                 validate_external_auth_url(raw).err(),
                 Some(expected),
-                "unexpected result for {raw:?}"
+                "授权地址校验类别错误，样本序号 {index}"
             );
         }
 

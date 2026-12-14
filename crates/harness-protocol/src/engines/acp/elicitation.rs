@@ -981,7 +981,10 @@ mod tests {
         else {
             panic!("expected UrlAuth");
         };
-        assert_eq!(validated_url.display_host(), "example.com");
+        assert!(
+            validated_url.display_host() == "example.com",
+            "授权主机展示异常"
+        );
         assert!(validated_url.has_query_params());
         assert!(
             message.as_deref() == Some("ELICIT_URL_MSG_SENTINEL")

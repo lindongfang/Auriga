@@ -308,9 +308,12 @@ mod tests {
             translate_update_to_preview(&ev, &mut tracker, &mut seq).expect("preview entry");
         assert_eq!(preview.kind, TimelineItemKind::PlanChecklist);
         assert!(!preview.is_complete);
-        assert!(preview.text.contains("[x] "));
-        assert!(preview.text.contains("[~] 检查配置"));
-        assert!(!preview.text.contains("sk-1234567890abcdef"));
+        assert!(preview.text.contains("[x] "), "预览缺少已完成项");
+        assert!(preview.text.contains("[~] 检查配置"), "预览缺少进行中条目");
+        assert!(
+            !preview.text.contains("sk-1234567890abcdef"),
+            "预览含敏感内容"
+        );
     }
 
     #[test]

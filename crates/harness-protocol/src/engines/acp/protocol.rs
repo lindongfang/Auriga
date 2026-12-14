@@ -1559,10 +1559,16 @@ mod tests {
 
         // 原 extra 与超 53 位大整数字面量必须 100% 原样保留。
         let re_encoded = serde_json::to_string(&created).expect("encode");
-        assert!(re_encoded.contains("900719925474099312345"));
+        assert!(
+            re_encoded.contains("900719925474099312345"),
+            "会话配置丢失大整数"
+        );
         let re_val: serde_json::Value =
             serde_json::from_str(&re_encoded).expect("parse re-encoded");
-        assert_eq!(re_val["unknownNested"], serde_json::json!({"keep": true}));
+        assert!(
+            re_val["unknownNested"] == serde_json::json!({"keep": true}),
+            "未知嵌套配置改变"
+        );
         assert!(created.extra.contains_key("modes"));
         assert!(created.extra.contains_key("models"));
 

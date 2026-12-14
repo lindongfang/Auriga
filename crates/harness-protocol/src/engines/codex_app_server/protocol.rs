@@ -2842,8 +2842,10 @@ mod tests {
                 explanation,
                 plan,
             } => {
-                assert_eq!(thread_id, "thr-1");
-                assert_eq!(turn_id, "turn-1");
+                assert!(
+                    thread_id == "thr-1" && turn_id == "turn-1",
+                    "计划通知归属异常"
+                );
                 assert!(
                     explanation.as_deref() == Some("PLAN_TITLE_SENTINEL"),
                     "计划说明解析异常"
@@ -2853,7 +2855,7 @@ mod tests {
                 assert_eq!(plan[1].status, CodexTurnPlanStepStatus::InProgress);
                 assert_eq!(plan[2].status, CodexTurnPlanStepStatus::InProgress);
                 assert_eq!(plan[3].status, CodexTurnPlanStepStatus::Unknown);
-                assert_eq!(plan[4].step, "");
+                assert!(plan[4].step.is_empty(), "计划缺省步骤异常");
                 assert_eq!(plan[4].status, CodexTurnPlanStepStatus::Pending);
             }
             other => panic!("unexpected variant: {other:?}"),
@@ -2911,9 +2913,12 @@ mod tests {
         .expect("serialize thread/unsubscribe request");
         assert!(!wire_req.contains("\"jsonrpc\""));
         let wire_val: serde_json::Value = serde_json::from_str(&wire_req).expect("valid json");
-        assert_eq!(wire_val["id"], 42);
-        assert_eq!(wire_val["method"], "thread/unsubscribe");
-        assert_eq!(wire_val["params"]["threadId"], "thr_unsub_1");
+        assert!(
+            wire_val["id"] == 42
+                && wire_val["method"] == "thread/unsubscribe"
+                && wire_val["params"]["threadId"] == "thr_unsub_1",
+            "取消订阅请求编号、方法或归属异常"
+        );
         assert!(
             wire_req.contains("900719925474099312345"),
             "取消订阅请求丢失大整数"
@@ -2942,7 +2947,10 @@ mod tests {
                 re_encoded.contains("900719925474099312345"),
                 "取消订阅重编码丢失大整数"
             );
-            assert!(re_encoded.contains("\"xMeta\":{\"v\":2}"));
+            assert!(
+                re_encoded.contains("\"xMeta\":{\"v\":2}"),
+                "取消订阅重编码丢失扩展"
+            );
         }
 
         // 缺失必填 status 字段必须拒绝反序列化。
@@ -3139,10 +3147,13 @@ mod tests {
             (CodexApprovalDecision::Decline, "decline", "\"decline\""),
             (CodexApprovalDecision::Cancel, "cancel", "\"cancel\""),
         ] {
-            assert_eq!(variant.as_wire_str(), Some(expected_wire));
-            assert_eq!(variant.as_raw_json_literal(), expected_lit);
+            assert!(
+                variant.as_wire_str() == Some(expected_wire)
+                    && variant.as_raw_json_literal() == expected_lit,
+                "标准审批决策原文异常"
+            );
             let encoded = serde_json::to_string(&variant).expect("encode four-state");
-            assert_eq!(encoded, expected_lit);
+            assert!(encoded == expected_lit, "标准审批决策编码异常");
             let decoded: CodexApprovalDecision =
                 serde_json::from_str(&encoded).expect("decode four-state");
             assert_eq!(decoded, variant);
@@ -3191,7 +3202,10 @@ mod tests {
         let future_str: CodexApprovalDecision =
             serde_json::from_str(r#""allowForProject""#).expect("decode future string");
         assert!(matches!(future_str, CodexApprovalDecision::RawJson(_)));
-        assert_eq!(future_str.as_raw_json_literal(), r#""allowForProject""#);
+        assert!(
+            future_str.as_raw_json_literal() == r#""allowForProject""#,
+            "未知审批决策未原样保留"
+        );
 
         // CodexApprovalMeta / CodexApprovalRequest Debug 脱敏零命令/域名泄漏
         let meta = CodexApprovalMeta {
@@ -3221,7 +3235,10 @@ mod tests {
                 "审批请求调试输出含域名"
             );
             assert!(!text.contains("curl"), "审批请求调试输出含命令");
-            assert!(!text.contains("命令执行权限审批"));
+            assert!(
+                !text.contains("命令执行权限审批"),
+                "审批请求调试输出含审批理由"
+            );
             assert!(text.contains("[REDACTED; count=2]"));
         }
     }

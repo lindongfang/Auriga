@@ -311,8 +311,10 @@ mod tests {
             parse_codex_user_input_params(&raw).expect("parse codex");
         assert!(allow_custom);
         assert_eq!(questions.len(), 2);
-        assert_eq!(questions[0].options[0].id, "opt_1");
-        assert_eq!(questions[0].options[1].id, "opt_2");
+        assert!(
+            questions[0].options[0].id == "opt_1" && questions[0].options[1].id == "opt_2",
+            "提问选项编号异常"
+        );
 
         // 显式重复 id 时确定性生成 `#2` 后缀
         let dup_id_raw = RawValue::from_string(
@@ -331,8 +333,10 @@ mod tests {
         )
         .expect("raw dup");
         let (_, dup_q, _) = parse_codex_user_input_params(&dup_id_raw).expect("parse dup");
-        assert_eq!(dup_q[0].options[0].id, "same_id");
-        assert_eq!(dup_q[0].options[1].id, "same_id#2");
+        assert!(
+            dup_q[0].options[0].id == "same_id" && dup_q[0].options[1].id == "same_id#2",
+            "重复选项编号异常"
+        );
 
         let decision = DriverElicitationDecision::Submit {
             answers: vec![DriverElicitationAnswer {

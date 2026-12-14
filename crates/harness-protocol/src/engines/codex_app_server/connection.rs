@@ -1388,18 +1388,24 @@ mod tests {
             extra: BTreeMap::new(),
         };
         let steer_json = serde_json::to_value(&steer_req).expect("steer req json");
-        assert_eq!(steer_json["expectedTurnId"], "turn-1");
-        assert_eq!(steer_json["clientUserMessageId"], "msg-9");
+        assert!(
+            steer_json["expectedTurnId"] == "turn-1"
+                && steer_json["clientUserMessageId"] == "msg-9",
+            "插话请求编号异常"
+        );
 
         let fork_res: ThreadForkResult =
             serde_json::from_str(r#"{"thread":{"id":"thr-fork-2","turns":[]}}"#).expect("fork res");
-        assert_eq!(fork_res.thread.id, "thr-fork-2");
+        assert!(fork_res.thread.id == "thr-fork-2", "派生线程编号异常");
 
         let revert_res: ThreadRevertResult = serde_json::from_str(
             r#"{"thread":{"id":"thr-1","turns":[]},"turnsBackwardsCursor":"cur-1"}"#,
         )
         .expect("revert res");
-        assert_eq!(revert_res.turns_backwards_cursor.as_deref(), Some("cur-1"));
+        assert!(
+            revert_res.turns_backwards_cursor.as_deref() == Some("cur-1"),
+            "回退游标异常"
+        );
 
         let custom_target = CodexReviewTarget::Custom {
             instructions: "secret-review-instructions".to_owned(),
@@ -1419,9 +1425,9 @@ mod tests {
             delivery: Some("inline".to_owned()),
             extra: BTreeMap::new(),
         };
-        assert_eq!(
-            serde_json::to_value(&rev_req).expect("rev")["target"]["type"],
-            "baseBranch"
+        assert!(
+            serde_json::to_value(&rev_req).expect("rev")["target"]["type"] == "baseBranch",
+            "审查目标类型异常"
         );
 
         // 2. 四类增量通知解析 + 脱敏 Debug + cacheWriteInputTokens 省略兼容 + 负值钳位
@@ -1437,10 +1443,10 @@ mod tests {
             ),
         )
         .expect("turn/diff/updated");
-        assert!(matches!(
-            diff_notif,
-            CodexServerNotification::TurnDiffUpdated { ref diff, .. } if diff.contains("+new")
-        ));
+        assert!(
+            matches!(diff_notif, CodexServerNotification::TurnDiffUpdated { ref diff, .. } if diff.contains("+new")),
+            "回合差异原文异常"
+        );
 
         let patch_notif = CodexServerNotification::parse(
             "item/fileChange/patchUpdated",
@@ -1560,28 +1566,30 @@ mod tests {
             extra: std::collections::BTreeMap::new(),
         };
         let ts_json = serde_json::to_value(&ts_full).expect("serialize TurnStartParams");
-        assert_eq!(ts_json["model"], "gpt-5.4");
-        assert_eq!(ts_json["approvalPolicy"], "on-request");
-        assert_eq!(
-            ts_json["sandboxPolicy"],
-            serde_json::json!({"type": "workspaceWrite"})
+        assert!(
+            ts_json["model"] == "gpt-5.4"
+                && ts_json["approvalPolicy"] == "on-request"
+                && ts_json["sandboxPolicy"] == serde_json::json!({"type": "workspaceWrite"}),
+            "回合配置编码异常"
         );
         let ts_ro = TurnStartParams {
             sandbox_policy: Some(CodexSandboxPolicy::ReadOnly),
             ..ts_full.clone()
         };
-        assert_eq!(
-            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"],
-            serde_json::json!({"type": "readOnly"})
+        assert!(
+            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"]
+                == serde_json::json!({"type": "readOnly"}),
+            "只读沙箱编码异常"
         );
         let ts_danger = TurnStartParams {
             approval_policy: Some("never".to_owned()),
             sandbox_policy: Some(CodexSandboxPolicy::DangerFullAccess),
             ..ts_full
         };
-        assert_eq!(
-            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"],
-            serde_json::json!({"type": "dangerFullAccess"})
+        assert!(
+            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"]
+                == serde_json::json!({"type": "dangerFullAccess"}),
+            "全访问沙箱编码异常"
         );
 
         let ts_min = TurnStartParams {
@@ -1626,8 +1634,11 @@ mod tests {
         )
         .expect("parse ModelListResult");
         assert_eq!(ml_res.data.len(), 2);
-        assert_eq!(ml_res.data[0].canonical_model_id(), Some("gpt-5.4"));
-        assert_eq!(ml_res.data[1].canonical_model_id(), Some("internal-hidden"));
+        assert!(
+            ml_res.data[0].canonical_model_id() == Some("gpt-5.4")
+                && ml_res.data[1].canonical_model_id() == Some("internal-hidden"),
+            "模型标识解析异常"
+        );
         assert!(
             ml_res.data[0].extra["futureField"].get() == "900719925474099312345",
             "模型扩展大整数异常"

@@ -1268,8 +1268,14 @@ fn test_cmux_001_backward_compat_single_session() {
         );
 
         let dumped_env = fs::read_to_string(&env_dump).unwrap_or_default();
-        assert!(!dumped_env.contains("AURIGA_LOCAL_IPC_TOKEN"));
-        assert!(!dumped_env.contains("AURIGA_OWNER_CHANNEL"));
+        assert!(
+            !dumped_env.contains("AURIGA_LOCAL_IPC_TOKEN"),
+            "子进程收到本机通信令牌"
+        );
+        assert!(
+            !dumped_env.contains("AURIGA_OWNER_CHANNEL"),
+            "子进程收到内部通道"
+        );
 
         let started = conn
             .thread_start(&ThreadStartParams::default())
@@ -1395,9 +1401,13 @@ fn test_cmux_002_thread_unsubscribe_cross_process() {
                 .expect_err("must fail with sanitized error");
             assert_eq!(err.risk_hint(), expected_hint);
             let rendered = format!("{err} {err:?}");
-            assert!(!rendered.contains("sk-secret-unsub-9981"));
-            assert!(!rendered.contains("/Users/alice"));
-            assert!(!rendered.contains("SECRET_UNSUB_PROMPT"));
+            for marker in [
+                "sk-secret-unsub-9981",
+                "/Users/alice",
+                "SECRET_UNSUB_PROMPT",
+            ] {
+                assert!(!rendered.contains(marker), "取消订阅错误含敏感内容");
+            }
             assert!(!rendered.contains('\u{0007}'));
         }
 
@@ -1811,20 +1821,20 @@ fn test_cmux_004_multi_session_routing_and_isolated_counts() {
             .expect("c rx");
         assert!(c_comm_rx.await.expect("c committed"));
 
-        assert_eq!(
+        assert!(
             wait_for_logged_response_id(&stdin_log, &json!("b-app-accept-session"))["result"]
-                ["decision"],
-            "acceptForSession"
+                ["decision"] == "acceptForSession",
+            "会话审批结果异常"
         );
-        assert_eq!(
-            wait_for_logged_response_id(&stdin_log, &json!(6001))["result"]["decision"],
-            "decline"
+        assert!(
+            wait_for_logged_response_id(&stdin_log, &json!(6001))["result"]["decision"] == "decline",
+            "拒绝审批结果异常"
         );
 
         // 核验越权、畸形、无回调、重复 id 与未知方法即时回包
         for cancel_app_id in [json!("rogue-app-1"), json!("malformed-app-1"), json!(5001)] {
             let r = wait_for_logged_response_id(&stdin_log, &cancel_app_id);
-            assert_eq!(r["result"]["decision"], "cancel");
+            assert!(r["result"]["decision"] == "cancel", "审批未取消");
         }
         for cancel_ui_id in [
             json!("rogue-ui-1"),
@@ -1832,7 +1842,7 @@ fn test_cmux_004_multi_session_routing_and_isolated_counts() {
             json!("nohandler-ui-c"),
         ] {
             let r = wait_for_logged_response_id(&stdin_log, &cancel_ui_id);
-            assert_eq!(r["result"]["answers"], json!({}));
+            assert!(r["result"]["answers"] == json!({}), "取消提问回复非空");
         }
         let unknown_srv = wait_for_logged_response_id(&stdin_log, &json!("unknown-srv-1"));
         assert_eq!(unknown_srv["error"]["code"], -32601);
@@ -1872,9 +1882,9 @@ fn test_cmux_004_multi_session_routing_and_isolated_counts() {
         let deltas_a = collect_n_deltas(&mut rx_a, 2).await;
         let deltas_b = collect_n_deltas(&mut rx_b, 3).await;
         let deltas_c = collect_n_deltas(&mut rx_c, 2).await;
-        assert_eq!(deltas_a, vec!["A-root", "A-grandchild"]);
-        assert_eq!(deltas_b, vec!["B-child", "B-root", "forged-sent"]);
-        assert_eq!(deltas_c, vec!["C-root", "C-child"]);
+        assert!(deltas_a == ["A-root", "A-grandchild"], "会话 A 增量归属异常");
+        assert!(deltas_b == ["B-child", "B-root", "forged-sent"], "会话 B 增量归属异常");
+        assert!(deltas_c == ["C-root", "C-child"], "会话 C 增量归属异常");
         assert!(handle_a.owns_subagent("sub_a1"));
         assert!(handle_a.owns_subagent("sub_a1_1"));
         assert!(!handle_b.owns_subagent("sub_a1"));
@@ -1920,9 +1930,9 @@ fn test_cmux_004_multi_session_routing_and_isolated_counts() {
             .expect("session A count must drop 1 -> 0");
         assert!(a_ui_comm_rx.await.expect("ui comm true"));
         let ui_reply = wait_for_logged_response_id(&stdin_log, &json!(5002));
-        assert_eq!(
-            ui_reply["result"]["answers"]["q_env"]["answers"],
-            json!(["Staging"])
+        assert!(
+            ui_reply["result"]["answers"]["q_env"]["answers"] == json!(["Staging"]),
+            "提问回复内容异常"
         );
 
         // 核验 id=5001 仅因前面重复 id 拒收写过 1 次响应，合法 serverRequest/resolved 未二次写响应！
@@ -2502,7 +2512,10 @@ async fn verify_p3hd1_multiplex_roundtrip(
 fn assert_p3hd1_mux_stdin_log(stdin_log: &Path) {
     let raw_stdin = fs::read_to_string(stdin_log).expect("read mux stdin log");
     assert!(!raw_stdin.contains("\"jsonrpc\""));
-    assert!(raw_stdin.contains("900719925474099312345"));
+    assert!(
+        raw_stdin.contains("900719925474099312345"),
+        "共享连接实收内容丢失大整数"
+    );
 
     let logged = read_logged_stdin_values(stdin_log);
     let starts: Vec<&Value> = logged
@@ -2510,9 +2523,12 @@ fn assert_p3hd1_mux_stdin_log(stdin_log: &Path) {
         .filter(|v| v["method"] == "thread/start")
         .collect();
     assert_eq!(starts.len(), 2);
-    assert_eq!(starts[0]["params"]["model"], "gpt-5.4-codex");
-    assert_eq!(starts[0]["params"]["sandbox"], "workspace-write");
-    assert_eq!(starts[0]["params"]["approvalPolicy"], "on-request");
+    assert!(
+        starts[0]["params"]["model"] == "gpt-5.4-codex"
+            && starts[0]["params"]["sandbox"] == "workspace-write"
+            && starts[0]["params"]["approvalPolicy"] == "on-request",
+        "共享连接实收初始配置异常"
+    );
     assert!(starts[1]["params"].get("model").is_none());
     assert!(starts[1]["params"].get("sandbox").is_none());
     assert!(starts[1]["params"].get("approvalPolicy").is_none());
@@ -2522,7 +2538,10 @@ fn assert_p3hd1_mux_stdin_log(stdin_log: &Path) {
         .filter(|v| v["method"] == "thread/resume")
         .collect();
     assert_eq!(resume_reqs.len(), 1);
-    assert_eq!(resume_reqs[0]["params"]["threadId"], "thr_existing_423");
+    assert!(
+        resume_reqs[0]["params"]["threadId"] == "thr_existing_423",
+        "恢复的线程编号异常"
+    );
     assert!(resume_reqs[0]["params"].get("model").is_none());
     assert!(resume_reqs[0]["params"].get("sandbox").is_none());
 }
@@ -2534,9 +2553,9 @@ fn build_p3hd1_mux_route_cfg() -> CodexThreadRouteConfig {
                 let dbg_req = format!("{req:?}");
                 let dbg_meta = format!("{:?}", req.meta);
                 for text in [&dbg_req, &dbg_meta] {
-                    assert!(!text.contains("secret.internal.corp"));
-                    assert!(!text.contains("tok123"));
-                    assert!(!text.contains("internal.corp.pem"));
+                    for marker in ["secret.internal.corp", "tok123", "internal.corp.pem"] {
+                        assert!(!text.contains(marker), "共享审批调试输出含敏感内容");
+                    }
                 }
                 let decision = match req.meta.correlation_id {
                     RpcCorrelationId::U64(9001) => {
@@ -2569,7 +2588,7 @@ fn build_p3hd1_mux_route_cfg() -> CodexThreadRouteConfig {
                     other => panic!("unexpected approval id: {other:?}"),
                 };
                 let dbg_dec = format!("{decision:?}");
-                assert!(!dbg_dec.contains("internal.corp"));
+                assert!(!dbg_dec.contains("internal.corp"), "审批决策调试输出含域名");
                 let committed = req.response_committed;
                 tokio::spawn(async move {
                     assert!(committed.await.expect("response_committed"));
@@ -2594,7 +2613,7 @@ async fn verify_p3hd1_single_session_roundtrip(
     cfg.approval_handler = Some(Arc::new(move |req: CodexApprovalRequest| {
         Box::pin(async move {
             let dbg = format!("{req:?}");
-            assert!(!dbg.contains("secret.sh"));
+            assert!(!dbg.contains("secret.sh"), "单会话审批调试输出含路径");
             let list = req
                 .meta
                 .available_decisions
@@ -2602,7 +2621,10 @@ async fn verify_p3hd1_single_session_roundtrip(
                 .expect("single session available_decisions");
             assert_eq!(list.len(), 3);
             let decision = CodexApprovalDecision::RawJson(list[1].clone());
-            assert!(!format!("{decision:?}").contains("futureSingleRule"));
+            assert!(
+                !format!("{decision:?}").contains("futureSingleRule"),
+                "审批决策泄漏未知字段"
+            );
             let committed = req.response_committed;
             tokio::spawn(async move {
                 assert!(committed.await.expect("single committed"));
@@ -2647,7 +2669,10 @@ async fn verify_p3hd1_single_session_roundtrip(
     );
     let raw_stdin = fs::read_to_string(stdin_log).expect("read single stdin log");
     assert!(!raw_stdin.contains("\"jsonrpc\""));
-    assert!(raw_stdin.contains("900719925474099312345"));
+    assert!(
+        raw_stdin.contains("900719925474099312345"),
+        "单连接实收内容丢失大整数"
+    );
 
     conn.shutdown().await.expect("shutdown single");
     assert!(!registry.is_pid_managed(pid));
