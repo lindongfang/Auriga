@@ -200,6 +200,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
 ]
@@ -285,6 +286,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "tungstenite",

@@ -49,22 +49,12 @@ mod tests {
     use auriga_client::local::LocalOwnerEndpoint;
     use auriga_node::test_support::host_paths::HostPaths;
 
-    #[test]
-    fn keyvault_entry_points_agree() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::keyvault_adapter as desktop;
-        use auriga_node::test_support::keyvault_adapter as node;
-        use auriga_platform::keyvault::KeyProtectionLevel as Platform;
-        use auriga_protocol::KeyProtectionLevel as Wire;
+    type PolicyCase = (bool, Option<&'static str>, Option<&'static str>, bool);
 
-        let root = std::env::temp_dir().join(format!(
-            "auriga-policy-{:x}",
-            auriga_platform::random::generate_host_boot_id()?
-        ));
+    fn policy_cases() -> [PolicyCase; 21] {
         let allow = "[security] # opt in\nallow_linux_keyfile_fallback = true # explicit";
         let deny = "[security]\nallow_linux_keyfile_fallback=false";
-        let file = root.join("auriga.toml");
-        std::fs::create_dir(&root)?;
-        for (cli, env, config, expected) in [
+        [
             (false, None, None, false),
             (true, Some("false"), Some(deny), true),
             (false, Some(" 1 "), Some(deny), true),
@@ -86,7 +76,87 @@ mod tests {
                 Some("[security]\nallow_linux_keyfile_fallback=\"true\""),
                 false,
             ),
-        ] {
+            (
+                false,
+                None,
+                Some(
+                    "[security]\nallow_linux_keyfile_fallback=false\n[\"other#section\"]\nallow_linux_keyfile_fallback=true",
+                ),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\n['other#section'] # comment\nallow_linux_keyfile_fallback=true"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some(
+                    "[security]\n[\"other\\\"#section\"] # comment\nallow_linux_keyfile_fallback=true",
+                ),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("note='''\n[security]\nallow_linux_keyfile_fallback=true\n'''"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\nnote=\"\"\"\nallow_linux_keyfile_fallback=true\n\"\"\""),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\nnote='''\n[other]\n'''\nallow_linux_keyfile_fallback=true"),
+                true,
+            ),
+            (
+                false,
+                None,
+                Some("security.allow_linux_keyfile_fallback=true"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[\"security\"]\nallow_linux_keyfile_fallback=true"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\n'allow_linux_keyfile_fallback'=true"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\nallow_linux_keyfile_fallback=true\ninvalid"),
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn keyvault_entry_points_agree() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::keyvault_adapter as desktop;
+        use auriga_node::test_support::keyvault_adapter as node;
+        use auriga_platform::keyvault::KeyProtectionLevel as Platform;
+        use auriga_protocol::KeyProtectionLevel as Wire;
+
+        let root = std::env::temp_dir().join(format!(
+            "auriga-policy-{:x}",
+            auriga_platform::random::generate_host_boot_id()?
+        ));
+        let file = root.join("auriga.toml");
+        std::fs::create_dir(&root)?;
+        for (cli, env, config, expected) in policy_cases() {
             if let Some(config) = config {
                 std::fs::write(&file, config)?;
             }

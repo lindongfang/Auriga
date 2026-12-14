@@ -65,66 +65,28 @@ pub fn resolve_allow_linux_keyfile_fallback_with_env(
 }
 
 fn parse_auriga_toml_linux_keyfile_fallback(content: &str) -> bool {
-    let mut in_security_section = false;
-    let mut allowed = false;
-    for raw_line in content.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            let section = line[1..line.len() - 1].trim();
-            in_security_section = section == "security";
-            continue;
-        }
-        if !in_security_section {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == "allow_linux_keyfile_fallback"
-        {
-            let val = value.trim();
-            if val == "true" {
-                allowed = true;
-            } else if val == "false" {
-                allowed = false;
-            }
-        }
-    }
-    allowed
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '#' => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
+    // 解析完整文档，避免把多行字符串或其他分区里的文本当成授权。
+    let Ok(doc) = toml_edit::Document::parse(content) else {
+        return false;
+    };
+    let root = doc.as_table();
+    let Some(section) = root.get("security").and_then(toml_edit::Item::as_table) else {
+        return false;
+    };
+    // 保留原有显式 [security] 和裸键语法，不扩展到点键、引号键或内联表。
+    let bare = |table: &toml_edit::Table, name: &str| {
+        table
+            .key(name)
+            .and_then(toml_edit::Key::span)
+            .and_then(|span| content.get(span))
+            == Some(name)
+    };
+    let key = "allow_linux_keyfile_fallback";
+    !section.is_implicit()
+        && !section.is_dotted()
+        && bare(root, "security")
+        && bare(section, key)
+        && section.get(key).and_then(toml_edit::Item::as_bool) == Some(true)
 }
 
 /// 构造统一 [`KeyVaultPolicy`]。

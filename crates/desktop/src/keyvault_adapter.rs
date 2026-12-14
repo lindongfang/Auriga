@@ -56,21 +56,28 @@ pub(crate) fn resolve_allow_linux_keyfile_fallback_with_env(
 
 // 与节点只认同一分区中的未加引号布尔字面量。
 fn parse_auriga_toml_linux_keyfile_fallback(content: &str) -> bool {
-    let mut security = false;
-    let mut allowed = false;
-    for raw in content.lines() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
-        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            security = section.trim() == "security";
-        } else if security
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "allow_linux_keyfile_fallback"
-            && let Ok(v) = value.trim().parse::<bool>()
-        {
-            allowed = v;
-        }
-    }
-    allowed
+    // 解析完整文档，避免把多行字符串或其他分区里的文本当成授权。
+    let Ok(doc) = toml_edit::Document::parse(content) else {
+        return false;
+    };
+    let root = doc.as_table();
+    let Some(section) = root.get("security").and_then(toml_edit::Item::as_table) else {
+        return false;
+    };
+    // 保留原有显式 [security] 和裸键语法，不扩展到点键、引号键或内联表。
+    let bare = |table: &toml_edit::Table, name: &str| {
+        table
+            .key(name)
+            .and_then(toml_edit::Key::span)
+            .and_then(|span| content.get(span))
+            == Some(name)
+    };
+    let key = "allow_linux_keyfile_fallback";
+    !section.is_implicit()
+        && !section.is_dotted()
+        && bare(root, "security")
+        && bare(section, key)
+        && section.get(key).and_then(toml_edit::Item::as_bool) == Some(true)
 }
 
 /// 构造统一 [`KeyVaultPolicy`]。

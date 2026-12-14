@@ -31,6 +31,7 @@
 | `hpke` | `auriga-control-plane`、`auriga-node`（`dev-dependencies` 解密验证） | 关闭默认特性，仅启用 `alloc`、`getrandom`、`nistp`、`chacha`。宿主仅测试解密，禁止契约与网关引入。 |
 | `rustls`、`tokio-rustls`、`rustls-pki-types`、`rcgen`、`der`、`ring` | `auriga-client`、`auriga-remote-gateway`、`auriga-desktop`、`auriga-node`（仅测试） | 仅 TLS 1.3，固定 `ring`，关闭 `tls12` 和 `aws-lc-rs`。桌面仅在测试中直连 TLS，生产经 Client 传输。 |
 | `hyper`、`hyper-util`、`http`、`http-body-util`、`bytes`、`futures-util`、`tokio-tungstenite`、`tungstenite` | `auriga-harness-runtime`、`auriga-client`、`auriga-remote-gateway`、`auriga-desktop`、`auriga-node`（仅测试） | 限制于网关、独立客户端传输及宿主桌面客户端和测试。帧与载荷限制见[协议](protocol.md)。 |
+| `toml_edit` | `auriga-node`、`auriga-desktop` | 直接依赖关闭默认特性，仅打开 `parse`。复用锁定的 toml-rs 跨平台解析器（MIT 或 Apache-2.0），避免手写逐行扫描误读授权。不得将配置正文和解析错误写入日志。 |
 | `tracing`、`tracing-subscriber` | `auriga-harness-runtime`、后端运行时各模块（节点命令与桌面入口各自初始化日志，嵌入库不接管全局订阅器，Client 各传输组合均不引入 `tracing-subscriber`） | `tracing-subscriber` 关闭默认特性，仅启用 `std`、`fmt`。禁用 `env-filter` 和 `ansi`，风险依据见 `RUSTSEC-2025-0055`。 |
 | `getrandom` | `auriga-platform`、`auriga-control-plane` | 仅启用 `std`，使用系统安全熵源。传递依赖的版本例外见 [deny.toml](../../deny.toml) 的 `bans.skip`。 |
 
