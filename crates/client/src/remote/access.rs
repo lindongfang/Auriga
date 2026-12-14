@@ -22,7 +22,7 @@ mod address;
 pub use address::{ParsedPairingCode, parse_and_normalize_remote_url, parse_pairing_code};
 
 const MAX_RECEIPT: usize = 64 * 1024;
-const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
+use sideband::MAX_BLOB_RESPONSE_BYTES as MAX_DOWNLOAD;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]

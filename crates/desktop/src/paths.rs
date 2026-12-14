@@ -50,43 +50,76 @@ mod tests {
     use auriga_node::test_support::host_paths::HostPaths;
 
     #[test]
-    fn entry_points_agree_on_key_policy_and_logging() -> Result<(), PlatformError> {
-        use auriga_node::test_support as node;
+    fn keyvault_entry_points_agree() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::keyvault_adapter as desktop;
+        use auriga_node::test_support::keyvault_adapter as node;
+        use auriga_platform::keyvault::KeyProtectionLevel as Platform;
+        use auriga_protocol::KeyProtectionLevel as Wire;
+
         let root = std::env::temp_dir().join(format!(
             "auriga-policy-{:x}",
             auriga_platform::random::generate_host_boot_id()?
         ));
-        for (cli, env, expected) in [
-            (false, None, false),
-            (false, Some(" true "), true),
-            (false, Some("0"), false),
-            (true, Some("false"), true),
+        let allow = "[security] # opt in\nallow_linux_keyfile_fallback = true # explicit";
+        let deny = "[security]\nallow_linux_keyfile_fallback=false";
+        let file = root.join("auriga.toml");
+        std::fs::create_dir(&root)?;
+        for (cli, env, config, expected) in [
+            (false, None, None, false),
+            (true, Some("false"), Some(deny), true),
+            (false, Some(" 1 "), Some(deny), true),
+            (false, Some("TrUe"), Some(deny), true),
+            (false, Some("0"), Some(allow), false),
+            (false, Some(" FaLsE "), Some(allow), false),
+            (false, Some("  "), Some(allow), true),
+            (false, Some("invalid"), Some(allow), true),
+            (false, None, Some(allow), true),
+            (
+                false,
+                None,
+                Some("[other]\nallow_linux_keyfile_fallback=true"),
+                false,
+            ),
+            (
+                false,
+                None,
+                Some("[security]\nallow_linux_keyfile_fallback=\"true\""),
+                false,
+            ),
         ] {
-            assert_eq!(
-                crate::keyvault_adapter::resolve_allow_linux_keyfile_fallback_with_env(
-                    &root, cli, env
-                ),
-                expected
-            );
-            assert_eq!(
-                node::keyvault_adapter::resolve_allow_linux_keyfile_fallback_with_env(
-                    &root, cli, env
-                ),
-                expected
-            );
+            if let Some(config) = config {
+                std::fs::write(&file, config)?;
+            }
+            let d = desktop::resolve_allow_linux_keyfile_fallback_with_env(&root, cli, env);
+            let n = node::resolve_allow_linux_keyfile_fallback_with_env(&root, cli, env);
+            for policy in [
+                desktop::build_keyvault_policy(&root, false, d, Some("test".into())),
+                node::build_keyvault_policy(&root, false, n, Some("test".into())),
+            ] {
+                assert_eq!(policy.allow_linux_keyfile_fallback, expected);
+                assert!(!policy.prefer_hardware);
+                assert_eq!(policy.isolated_namespace.as_deref(), Some("test"));
+            }
         }
-        for filter in [
-            None,
-            Some("warn"),
-            Some("info,auriga_node=debug"),
-            Some("trace"),
+        std::fs::remove_file(file)?;
+        std::fs::remove_dir(root)?;
+        for (level, wire, available) in [
+            (
+                Platform::HardwareNonExportable,
+                Wire::HardwareNonExportable,
+                true,
+            ),
+            (
+                Platform::OsProtectedUserStore,
+                Wire::OsProtectedUserStore,
+                true,
+            ),
+            (Platform::DegradedKeyFile, Wire::DegradedKeyFile, false),
         ] {
-            let (_, desktop) = crate::logging::parse_targets_with_summary(filter);
-            let (_, host) = node::logging::parse_targets_with_summary(filter);
-            assert_eq!(desktop.effective_log_level, host.effective_log_level);
-            assert_eq!(desktop.log_level_elevated, host.log_level_elevated);
+            assert_eq!(desktop::map_key_protection_level(level), wire);
+            assert_eq!(node::map_key_protection_level(level), wire);
+            assert_eq!(node::is_keyring_available(wire), available);
         }
-        assert!(!root.exists());
         Ok(())
     }
 

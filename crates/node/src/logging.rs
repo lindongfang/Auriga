@@ -5,13 +5,14 @@
 //! - 所有密钥载体使用 [`Redacted`] 包装，日志行写出前同步经过文本规则脱敏；
 //! - 支持按单文件字节上限自动滚动重命名，并清理超出保留天数的历史归档。
 
+use auriga_platform::rotation::{RotatingFile, Rotation};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+#[cfg(test)]
+use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use auriga_protocol::HostLogLevel;
 use tracing::metadata::LevelFilter;
@@ -85,103 +86,16 @@ impl RotatingLogConfig {
 }
 
 struct WriterInner {
-    config: RotatingLogConfig,
+    file: RotatingFile,
     mirror_stderr: bool,
-    current_file: Option<File>,
-    current_bytes: u64,
-    rotation_seq: u64,
-    closed: bool,
 }
 
 impl WriterInner {
-    fn active_path(&self) -> PathBuf {
-        self.config.dir.join(&self.config.file_name)
-    }
-
-    fn ensure_open(&mut self) -> io::Result<&mut File> {
-        if self.current_file.is_none() {
-            fs::create_dir_all(&self.config.dir)?;
-            let path = self.active_path();
-            let file = OpenOptions::new().create(true).append(true).open(&path)?;
-            self.current_bytes = file.metadata().map_or(0, |m| m.len());
-            self.current_file = Some(file);
-        }
-        self.current_file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("日志文件未打开"))
-    }
-
-    fn rotate_if_needed(&mut self, incoming_bytes: u64) {
-        let limit = self.config.max_file_bytes.max(1);
-        if self.current_bytes > 0 && self.current_bytes.saturating_add(incoming_bytes) > limit {
-            self.current_file.take();
-            self.rotation_seq = self.rotation_seq.wrapping_add(1);
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let rotated = self.config.dir.join(format!(
-                "{}.{ts}.{}",
-                self.config.file_name, self.rotation_seq
-            ));
-            let active = self.active_path();
-            if active.exists() {
-                let _ = fs::rename(&active, rotated);
-            }
-            self.current_bytes = 0;
-            self.purge_expired_archives();
-        }
-    }
-
-    fn purge_expired_archives(&self) {
-        let Ok(entries) = fs::read_dir(&self.config.dir) else {
-            return;
-        };
-        let prefix = format!("{}.", self.config.file_name);
-        let cutoff = SystemTime::now()
-            .checked_sub(Duration::from_secs(
-                u64::from(self.config.retention_days) * 86_400,
-            ))
-            .unwrap_or(UNIX_EPOCH);
-
-        let mut archives: Vec<(SystemTime, PathBuf)> = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if !name_str.starts_with(&prefix) || name_str == self.config.file_name {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::now());
-            if modified < cutoff {
-                let _ = fs::remove_file(entry.path());
-            } else {
-                archives.push((modified, entry.path()));
-            }
-        }
-        if archives.len() > self.config.max_rotated_files {
-            archives.sort_by_key(|(ts, _)| *ts);
-            let drop_count = archives.len() - self.config.max_rotated_files;
-            for (_, path) in archives.into_iter().take(drop_count) {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-
     fn write_sanitized(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
         let safe = redact_sensitive_text(&text);
         let safe_bytes = safe.as_bytes();
-        if !self.closed {
-            self.rotate_if_needed(u64::try_from(safe_bytes.len()).unwrap_or(u64::MAX));
-            let file = self.ensure_open()?;
-            file.write_all(safe_bytes)?;
-            file.flush()?;
-            self.current_bytes = self
-                .current_bytes
-                .saturating_add(u64::try_from(safe_bytes.len()).unwrap_or(0));
-        }
+        self.file.append(safe_bytes)?;
         if self.mirror_stderr {
             let mut stderr = io::stderr().lock();
             let _ = stderr.write_all(safe_bytes);
@@ -342,12 +256,14 @@ impl RotatingLogWriter {
     ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(WriterInner {
-                config,
+                file: RotatingFile::new(Rotation {
+                    dir: config.dir,
+                    file_name: config.file_name,
+                    max_file_bytes: config.max_file_bytes,
+                    retention_days: config.retention_days,
+                    max_rotated_files: config.max_rotated_files,
+                }),
                 mirror_stderr,
-                current_file: None,
-                current_bytes: 0,
-                rotation_seq: 0,
-                closed: false,
             })),
             log_level_summary,
         }
@@ -362,17 +278,14 @@ impl RotatingLogWriter {
     /// 显式执行一次过期历史归档清理。
     pub fn purge_expired(&self) {
         if let Ok(guard) = self.inner.lock() {
-            guard.purge_expired_archives();
+            guard.file.purge_expired_archives();
         }
     }
 
     /// 关闭并禁用后续文件写入，释放日志目录占用的文件句柄以便安全删除临时目录（Windows 兼容）。
     pub fn close_and_disable(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            guard.closed = true;
-            if let Some(mut file) = guard.current_file.take() {
-                let _ = file.flush();
-            }
+            guard.file.close();
         }
     }
 }
@@ -396,10 +309,7 @@ impl Write for RotatingLogGuard {
             .inner
             .lock()
             .map_err(|_| io::Error::other("日志锁中毒"))?;
-        if let Some(file) = guard.current_file.as_mut() {
-            file.flush()?;
-        }
-        Ok(())
+        guard.file.flush()
     }
 }
 

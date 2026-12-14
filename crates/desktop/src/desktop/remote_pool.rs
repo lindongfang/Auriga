@@ -43,7 +43,8 @@ use crate::desktop::client_config::{
     SavedRemoteNode, load_desktop_client_config, save_desktop_client_config_atomic,
 };
 use crate::keyvault_adapter::{build_keyvault_policy, map_key_protection_level};
-use crate::logging::{Redacted, redact_sensitive_text};
+use auriga_platform::redaction::redact_sensitive_text;
+use auriga_protocol::sideband::RemotePairingSubmitOutcome;
 
 pub use auriga_client::remote::access::{
     ParsedPairingCode, parse_and_normalize_remote_url, parse_pairing_code,
@@ -201,8 +202,7 @@ pub struct PairingPollView {
 }
 
 struct PairingSessionEntry {
-    request_id: String,
-    poll_token: Redacted<String>,
+    receipt: RemotePairingSubmitOutcome,
     node_id: String,
     label: String,
     url: String,
@@ -698,8 +698,7 @@ impl RemoteNodePool {
         };
 
         let entry = PairingSessionEntry {
-            request_id: outcome.request_id,
-            poll_token: Redacted::new(outcome.poll_token),
+            receipt: outcome,
             node_id: parsed.node_id,
             label: clean_label,
             url: parsed.url,
@@ -745,8 +744,8 @@ impl RemoteNodePool {
                 return Err("未找到对应的配对轮询会话（可能已失效或已结束）".to_owned());
             };
             (
-                entry.request_id.clone(),
-                entry.poll_token.expose_secret().clone(),
+                entry.receipt.request_id.clone(),
+                entry.receipt.poll_token.clone(),
                 entry.node_id.clone(),
                 entry.label.clone(),
                 entry.url.clone(),

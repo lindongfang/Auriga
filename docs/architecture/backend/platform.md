@@ -8,6 +8,8 @@ Auriga 的控制面与存储收敛于当前操作系统用户的单一宿主进�
 
 [系统目录解析](../../../crates/platform/src/paths.rs)提供各平台的默认数据和日志目录。[本机布局](../../../crates/node/src/host_paths.rs)在非特权身份下确定双库、锁与载荷路径，选择排除目标。平台只对传入路径执行排除操作。桌面与 CLI 基于相同根目录计算附着端点。桌面探锁后立即释放，运行期独占锁由节点持有。下表列出组合后的宿主行为。
 
+[节点](../../../crates/node/src/keyvault.rs)和[桌面](../../../crates/desktop/src/keyvault_adapter.rs)在各自入口解析 Linux 密钥文件降级授权。显式开启参数优先，其次为 `AURIGA_ALLOW_LINUX_KEYFILE_FALLBACK` 的有效布尔值，再读取数据目录中 `auriga.toml` 的 `[security]` 下 `allow_linux_keyfile_fallback`。未取得有效授权时默认拒绝降级。平台只执行传入的策略。
+
 | 平台能力 | Windows | macOS | Linux |
 |---|---|---|---|
 | **宿主本地应用数据目录（双库物理分置）** | `%LOCALAPPDATA%\Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与隔离运行态目录 `runtime/staged-attachments/`，排除漫游配置） | `~/Library/Application Support/Auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`；`transcript.db` 与 `blobs/` 标记 `com.apple.metadata:com_apple_backup_excludeItem` 排除系统云同步） | `$XDG_DATA_HOME/auriga`（存放 `control.db`、`transcript.db`、`blobs/` 与 `runtime/staged-attachments/`） |

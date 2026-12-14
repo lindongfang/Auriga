@@ -26,6 +26,7 @@ pub mod net_watch;
 pub mod paths;
 pub mod process;
 pub mod random;
+pub mod rotation;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 

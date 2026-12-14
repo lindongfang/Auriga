@@ -68,3 +68,7 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | ELP-001 至 ELP-006  | 独立 tester | 无 | not-run | 待实施 |
+
+Windows 开发自测通过。原始记录在 `testing/runs/isolate-entry-logging-key-policy/`。red.log 确认旧 native 引入订阅器，consumer.log 六组构建和模块反例通过。red-retention.log 复现旧清理逻辑误删同前缀的合成文件，retention.log 确认两端不再误删。checks3.log 包含桌面 7 项、依赖规则 17 项、Client 21 项和编译失败测试、平台 42 项及节点日志 6 项，含四槽重载、共享删除及读写对照。
+
+targeted.log 中 desk_005、桌面 M4 9 项及节点信任 4 项通过。工程检查分组件执行，前端静态检查、190 项单测、双内核 114 项（3 workers）、全仓 Rust 检查和构建通过。Linux 策略输入在 Windows 注入，未执行 Linux 密钥环、macOS、真实硬件密钥及标记忽略的真实驱动用例。

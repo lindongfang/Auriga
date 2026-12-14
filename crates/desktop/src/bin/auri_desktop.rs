@@ -32,7 +32,8 @@ use auriga_desktop::desktop::remote_pool::{
     RemoteEventEmitter, RemoteNodePool, RemotePoolOptions,
 };
 use auriga_desktop::desktop::security::is_allowed_navigation_url;
-use auriga_desktop::logging::{RotatingLogConfig, init_host_logging, redact_sensitive_text};
+use auriga_desktop::logging::init_desktop_logging;
+use auriga_platform::redaction::redact_sensitive_text;
 use auriga_protocol::sideband::StagedBlobInfo;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use serde::Serialize;
@@ -629,7 +630,7 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let _log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), false, None);
+    let _log_writer = init_desktop_logging(&paths.log_dir);
 
     let client_cfg = match load_desktop_client_config(&paths.data_dir) {
         Ok(cfg) => cfg,

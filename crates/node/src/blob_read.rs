@@ -15,7 +15,7 @@ use auriga_platform::open_readonly_share_delete;
 use auriga_transcript_store::blob_file_path;
 
 /// 单次下行响应硬上限（`2 MiB`）。
-pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_BLOB_RESPONSE_BYTES: u64 = auriga_protocol::sideband::MAX_BLOB_RESPONSE_BYTES as u64;
 
 /// 共享 `Blob` 区间读取结果（与传输协议解耦）。
 #[derive(Clone, Debug, Eq, PartialEq)]

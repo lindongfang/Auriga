@@ -120,6 +120,9 @@ pub struct BlobIngressResponse {
 /// 旁路单附件默认字节上限。存储实例可另设更低上限。
 pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
+/// 单次附件读取的响应正文上限。更大内容须分段获取。
+pub const MAX_BLOB_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 #[must_use]
 pub fn is_valid_blob_id(id: &str) -> bool {
     (16..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b,b'a'..=b'z'|b'0'..=b'9'|b'-'))

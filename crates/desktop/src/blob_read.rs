@@ -15,7 +15,7 @@ use auriga_platform::open_readonly_share_delete;
 use auriga_protocol::sideband::is_valid_blob_id;
 
 /// 单次下行响应硬上限（`2 MiB`）。
-pub const MAX_BLOB_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_BLOB_RESPONSE_BYTES: u64 = auriga_protocol::sideband::MAX_BLOB_RESPONSE_BYTES as u64;
 
 /// 共享 `Blob` 区间读取结果（与传输协议解耦）。
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -221,16 +221,116 @@ mod tests {
                 );
             }
         }
-        for sample in [
-            b"<svg>".as_slice(),
-            b"<html>",
-            b"\x89PNG\r\n\x1a\n",
-            b"\0\xff",
+        compare_file_reads();
+        compare_content_types();
+    }
+
+    fn compare_file_reads() {
+        use super::BlobReadOutcome as D;
+        use server::BlobReadOutcome as N;
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "auriga-read-{:x}",
+            auriga_platform::random::generate_host_boot_id().expect("id")
+        ));
+        let id = "entry-blob-00001";
+        let path = root.join("en").join(id);
+        assert!(matches!(
+            super::read_blob_range_from_dir(&root, "../bad", None),
+            Ok(D::InvalidId)
+        ));
+        assert!(matches!(
+            server::read_blob_range_from_dir(&root, "../bad", None),
+            Ok(N::InvalidId)
+        ));
+        assert!(!root.exists());
+        fs::create_dir(&root).expect("root");
+        fs::create_dir(root.join("en")).expect("shard");
+        let read = |range| {
+            (
+                super::read_blob_range_from_dir(&root, id, range).expect("desktop"),
+                server::read_blob_range_from_dir(&root, id, range).expect("node"),
+            )
+        };
+        fs::write(&path, b"").expect("empty");
+        assert!(matches!(
+            read(Some("bytes=0-")),
+            (
+                D::RangeNotSatisfiable { len: 0, .. },
+                N::RangeNotSatisfiable { len: 0, .. }
+            )
+        ));
+        fs::write(&path, b"abcdefgh").expect("fixture");
+        for (range, expected) in [("bytes=-3", b"fgh".as_slice()), ("bytes=7-", b"h")] {
+            let (
+                D::Found {
+                    status: 206,
+                    body: d,
+                    content_range: dr,
+                    ..
+                },
+                N::Found {
+                    status: 206,
+                    body: n,
+                    content_range: nr,
+                    ..
+                },
+            ) = read(Some(range))
+            else {
+                panic!("expected partial")
+            };
+            assert_eq!(d, expected);
+            assert_eq!(n, expected);
+            assert_eq!(dr, nr);
+        }
+        for bad in ["bytes=9-2", "bytes=0-1,3-5", "bytes=8-"] {
+            assert!(matches!(
+                read(Some(bad)),
+                (
+                    D::RangeNotSatisfiable { len: 8, .. },
+                    N::RangeNotSatisfiable { len: 8, .. }
+                )
+            ));
+        }
+        let large = vec![b'a'; 2_097_153];
+        fs::write(&path, &large).expect("oversize");
+        assert!(matches!(
+            read(None),
+            (D::PayloadTooLarge { .. }, N::PayloadTooLarge { .. })
+        ));
+        let (
+            D::Found {
+                status: 206,
+                body: d,
+                content_range: dr,
+                ..
+            },
+            N::Found {
+                status: 206,
+                body: n,
+                content_range: nr,
+                ..
+            },
+        ) = read(Some("bytes=0-9999999"))
+        else {
+            panic!("limit")
+        };
+        assert_eq!(dr.as_deref(), Some("bytes 0-2097151/2097153"));
+        assert_eq!(dr, nr);
+        assert!(d == large[..2_097_152] && n == d);
+        assert_eq!(fs::read(&path).expect("unchanged"), large);
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    fn compare_content_types() {
+        for (sample, expected) in [
+            (b"<svg>".as_slice(), "text/plain; charset=utf-8"),
+            (b"<html>", "text/plain; charset=utf-8"),
+            (b"\x89PNG\r\n\x1a\n", "image/png"),
+            (b"\0\xff", "application/octet-stream"),
         ] {
-            assert_eq!(
-                super::sniff_safe_content_type_bytes(sample),
-                server::sniff_safe_content_type_bytes(sample)
-            );
+            assert_eq!(super::sniff_safe_content_type_bytes(sample), expected);
+            assert_eq!(server::sniff_safe_content_type_bytes(sample), expected);
         }
     }
 }

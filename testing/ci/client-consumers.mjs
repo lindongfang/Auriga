@@ -69,15 +69,15 @@ fn main() {
             }
         }
     }` : ''}
-    ${name === 'native' ? 'let _ = auriga_client::logging::init_host_logging; let _ = auriga_client::keyvault::build_keyvault_policy;' : ''}
 }
 `)
     cargo(cwd, ['build'])
     const tree = cargo(cwd, ['tree', '-e', 'normal', '--prefix', 'none', '--locked'])
+    assert.doesNotMatch(tree, /^tracing-subscriber /m)
     assert.doesNotMatch(tree, /^auriga-(node|desktop|control-store|transcript-store) /m)
     if (!remote) assert.doesNotMatch(tree, /^(tokio-)?(rustls|tungstenite) /m)
     if (!local) assert.doesNotMatch(tree, /^auriga-platform /m)
-    for (const mod of ['host_paths', 'blob_read', ...(!local ? ['local','blob_ingress'] : []), ...(!remote ? ['remote'] : [])]) {
+    for (const mod of ['logging', 'keyvault', 'host_paths', 'blob_read', ...(!local ? ['local','blob_ingress'] : []), ...(!remote ? ['remote'] : [])]) {
       writeFileSync(main, 'use auriga_client::' + mod + '; fn main() {}\n')
       cargo(cwd, ['check', '--locked'], mod)
     }

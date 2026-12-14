@@ -66,7 +66,3 @@ mod tests;
 
 #[cfg(feature = "local")]
 pub mod blob_ingress;
-#[cfg(feature = "local")]
-pub mod keyvault;
-#[cfg(feature = "native")]
-pub mod logging;
