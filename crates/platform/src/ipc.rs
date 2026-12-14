@@ -1527,7 +1527,11 @@ mod tests {
             .insert(HELPER_MODE_ENV.into(), "managed_connect".into());
         spec.env_overrides
             .insert(HELPER_ENDPOINT_ENV.into(), endpoint.as_display_path());
-        let child = std::thread::spawn(move || registry.spawn(&spec).unwrap());
+        // Linux 的父线程退出信号绑定创建线程，必须让该线程存活到辅助进程退出。
+        let child = std::thread::spawn(move || {
+            let mut group = registry.spawn(&spec).unwrap();
+            group.wait_timeout(Duration::from_secs(3)).unwrap()
+        });
         let (result, received) = mpsc::channel();
         let accept = std::thread::spawn(move || {
             let _ = result.send(matches!(
@@ -1543,8 +1547,7 @@ mod tests {
         release.send(()).unwrap();
         assert!(received.recv_timeout(Duration::from_secs(3)).unwrap());
         accept.join().unwrap();
-        let mut group = child.join().unwrap();
-        assert_eq!(group.wait_timeout(Duration::from_secs(3)).unwrap(), Some(0));
+        assert_eq!(child.join().unwrap(), Some(0));
     }
     #[test]
     fn rejects_cross_user_and_managed_process_tree_connections() {
