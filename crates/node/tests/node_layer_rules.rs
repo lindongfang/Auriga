@@ -656,3 +656,69 @@ fn sdk_keeps_implementation_private() {
     }
     assert!(checked);
 }
+
+// 清单只说明每条边直接请求的特性。通过 normal 图核对转发和统一后的实际生产特性。
+fn production_feature_errors(tree: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    for line in tree.lines() {
+        let (features, package) = line.split_once('|').expect("cargo tree format");
+        let name = package.split_whitespace().next().expect("package name");
+        let network = NETWORK.contains(&name.replace('-', "_").as_str());
+        for feature in features.split(',') {
+            if (name.starts_with("auriga-") && feature == "test-support")
+                || (network && matches!(feature, "client" | "connect" | "full"))
+            {
+                errors.push(format!("{name}/{feature}"));
+            }
+        }
+    }
+    errors
+}
+
+#[test]
+fn forwarded_features_stay_out_of_the_production_graph() {
+    let output = std::process::Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--locked",
+            "-p",
+            "auriga-node",
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{f}|{p}",
+        ])
+        .output()
+        .expect("cargo tree");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).expect("UTF-8 cargo tree");
+    for required in [
+        "auriga-node",
+        "auriga-remote-gateway",
+        "hyper",
+        "tokio-tungstenite",
+    ] {
+        assert!(
+            tree.contains(&format!("|{required} v")),
+            "missing {required}"
+        );
+    }
+    let errors = production_feature_errors(&tree);
+    assert!(errors.is_empty(), "{errors:?}");
+    // 即使由上游 default 转发，实际图也会列出 client。
+    let forwarded = "client,http1,server|hyper v1.0.0\nconnect,handshake|tokio-tungstenite v0.30.0\ntest-support|auriga-remote-gateway v0.1.0 (path with spaces)";
+    assert_eq!(
+        production_feature_errors(forwarded),
+        [
+            "hyper/client",
+            "tokio-tungstenite/connect",
+            "auriga-remote-gateway/test-support"
+        ]
+    );
+}
