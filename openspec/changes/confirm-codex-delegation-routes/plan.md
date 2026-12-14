@@ -45,7 +45,7 @@ WP1 先在旧实现复现。WP2 与 WP3 同属一次切换，按接口依赖先�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 routes_tech、routes_spec，R2 routes_pre_r2_tech、routes_pre_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 归属、回调与等待、旧入口和对照有效性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `c7caae43` 上 R1 -> R2。pre-code CDRT-v1 技术安全 blocked，规格验收 passed。CDRT-v2 两项结构校验通过，原两人复核 passed。全新独立 R2 核对修复上下游及四标签 P0 均 passed，无新增问题。见 `testing/runs/confirm-codex-delegation-routes/` 下两版 `snapshot`、`pre`、`spec` 记录 |
-| 集成交付门禁 | R1 routes_tech、routes_spec，R2 routes_integration_r2_tech、routes_integration_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `722512c2` 独立验收与两视角检视均 blocked。经 `030af6db`、`65ea8575` 原轮复核，问题均关闭。R1 -> R2 技术安全 passed，规格验收因 CR-S05 blocked。两平台原生必验仍缺 |
+| 集成交付门禁 | R1 routes_tech、routes_spec，R2 routes_integration_r2_tech、routes_integration_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `722512c2` 独立验收与两视角检视均 blocked。经 `030af6db`、`65ea8575` 原轮复核，问题均关闭。R1 -> R2 技术安全 passed，规格验收因 CR-S05 blocked，经 `74b4adde` 同轮复核两位均 passed。仍缺 Linux、macOS 原生必验 |
 
 ## Main E2E
 
@@ -76,7 +76,7 @@ mode: required
 | CR-S03 | R1 routes_spec | blocker | 722512c2 | 只比较部分字段且丢弃原始字节，未检出额外输入、错误目录、复用编号、额外答案和等价转义 | 030af6db | closed | `spec-r1-wire-win.txt` 和 `spec-r1-wire-probe.txt`。须把完整比较和故障对照纳入仓库 |
 | CR-T04 | R1 routes_tech | major | 030af6db | 结构体解码器也接受位置数组，首个字符串可能误作已绑定线程号，向无关树发诊断 | 65ea8575 | closed | `tech-r1-shape-030af6db.txt` 转义数组多一条诊断。原提出者复跑 `tech-r1-shape-65ea8575.txt` 的九组对照通过，进程归零 |
 | CR-S04 | R1 routes_spec | major | 030af6db | 与 CR-T04 同因，未知请求缺少显式来源仍定位到 B | 65ea8575 | closed | 原提出者核实两入口、原号拒绝、合法转义、七项差异与独立复验，确认关闭 |
-| CR-S05 | R2 routes_integration_r2_spec | blocker | 65ea8575 | CDRT-002 的对端在记录前裁剪整行，前置制表符和非法空白未被检出，影响 CDRT-008 的原文判断 | 待复核 | open | 三组输入哈希不同，实收记录相同。修复仅涉及协议测试采集与比对，交同轮复核 |
+| CR-S05 | R2 routes_integration_r2_spec | blocker | 65ea8575 | CDRT-002 的对端在记录前裁剪整行，前置制表符和非法空白未被检出，影响 CDRT-008 的原文判断 | 74b4adde | closed | 原提出者在实际夹具重放两组正常、七组变异，核对独立 tester 的十二组采集和入库比较器，恢复采信两例证据 |
 
 ## Verification Results
 
@@ -155,3 +155,21 @@ R1 受测 `722512c2635421d7c6e70c29877b9918a4162cb8`，以下为 `routes_tester`
 | CDRT-009 | routes_tester | 65ea8575 | not-run | Windows 消费者、分层和工程证据按报告复用，缺 Linux、macOS 各九例原生必验 |
 
 R2 审查者复现 `sub-legacy` 回复分别不加前缀、增加制表符、增加 U+00A0，三次 14 帧输入摘要不同，日志 SHA256 却均以 `1EDDAD0F` 开头。`r2-capture-red.txt` 在旧采集路径执行新断言，正常生产帧核对通过，重放采集出现 7 处不符，退出 101。修复先记录完整字节，再解码。逐帧核对完整请求、答复及顺序，允许 LF 或 CRLF 分隔，保留空行与末帧分隔符检查。两组正常输入和七组变异均通过同一对端读入。
+
+### R2 同轮增量复验
+
+干净受测 `74b4addef24fdb0eda7e46bd0ec1f72f069fe431`。相对 `65ea8575` 仅协议测试两文件及本记录。`r2-capture-green.txt` 的格式、Clippy、协议七项、Node 11 加 2、两目标编译通过，`r2-capture-suite.txt`、`r2-capture-spec.txt` 两项结构检查通过。原 tester 独立报告 `tester-R2-capture.md`，命令与实绩 `tester-r2-capture-*.txt`。两位 R2 审查者核对报告、哈希及修复影响，均通过。Spec 独立重放九组，原始字节摘要与 tester 一致，无新增问题。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| CDRT-001 | routes_tester | 74b4adde | passed | 单测及生产分流未变，沿用 65ea8575 的 11 项 |
+| CDRT-002 | routes_tester | 74b4adde | passed | 两种特性各七项，另定向核对新旧路由、回滚、相邻交互和 14 帧顺序。两组正常通过，七种变异被拒绝 |
+| CDRT-003 | routes_tester | 74b4adde | passed | 复跑 CMUX-003 至 005 的重入、挂起、慢消费者、关闭及释放 |
+| CDRT-004 | routes_tester | 74b4adde | passed | 仅状态表与去重重跑，运行库及发布回执沿用 030af6db |
+| CDRT-005 | routes_tester | 74b4adde | passed | Node 11 加 2 项，四组各 14 帧，无越界委派与查询结果 |
+| CDRT-006 | routes_tester | 74b4adde | passed | 六组嵌套各 3 键、2 子终态、3 份未绑定答复，SESS-011 沿用 030af6db |
+| CDRT-007 | routes_tester | 74b4adde | passed | 卸载恢复重跑，4 回合、1 中断、1 恢复、5 回复。换代与超时沿用 030af6db |
+| CDRT-008 | routes_tester | 74b4adde | passed | 另送十二组实收字节，摘要互异，非法帧完整，进程及临时项归零。Node 变异和恢复目标反例通过 |
+| CDRT-009 | routes_tester | 74b4adde | not-run | Windows 治理 14 项复跑，未改动工程、客户端、前端和供应链按报告沿用 722512c2，Linux、macOS 各九例原生必验未执行 |
+
+交付保持 blocked，5.1 未勾选，待对应平台在受测版本补验。交叉检查仅供编译参考。真实厂商专项另记 not-run，不能推断真实缓存命中。未遗留本批有效审查问题。保持本批产品、测试及消费者为同一回退范围，下一批独立验证配置回执和恢复，不改变本批验收范围。
