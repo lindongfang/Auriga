@@ -45,7 +45,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | Tech/Sec 与 Spec/QA | [Lens-Platform] 监督与 Git 归属 [Lens-Security] 权威与隔离 [Lens-Contract] 线格式与两库 [Lens-Harness] 零覆写 [Lens-Frontend] 旧入口兼容 [Lens-Governance] 来源与验收 | PV1 及两视角审查收敛 | passed | 0603e4e4 加本变更。PV1 通过，IMB-QA-01 已关闭，Tech/Sec 与 Spec/QA 均 R1 → R2 (clean-pass) |
-| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | R1 三项复核关闭，R2 两项局部修复待复核 |
+| 集成交付门禁 | 独立 tester 和双视角 reviewer | [Lens-Platform] 回收 [Lens-Contract] 重放与恢复 [Lens-Security] 准入 [Lens-Harness] 线缆 [Lens-Frontend] 双内核 [Lens-Governance] CI 与排除项 | 同一干净提交验收和审查闭环 | pending | 双视角审查 passed，R1 三项及 R2 出口②两项均由原审查人复核关闭，最终受测 84d38893。独立验收仍有未覆盖项 |
 
 ## Main E2E
 
@@ -77,7 +77,7 @@ WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检�
 
 ## Handoff
 
-保持 2.1 未勾选，干净本地提交交独立测试与审查，提供逐提交源与例外清单，不推送。
+受测提交 84d38893e411a2d924339cccbfe9f1f79c39abd6，开发基线 0603e4e4。交付门禁待补独立实测，2.1 保持未勾选，不归档、不推送。
 
 ## Findings
 
@@ -87,11 +87,30 @@ WP1 在 Windows 通过平台及两项 Harness 库测试、全目标全特性检�
 | IMB-TECH-01 | Tech/Sec R1 | major | 2cb77a21 | 附件停读阻塞退出 | 8a0c0fa2 | closed | redtech.log 超时，greenTech.log 中断与超时均通过 |
 | IMB-QA-02 | Spec/QA R1 | major | 2cb77a21 | 工作台同名执行误写 | 8a0c0fa2 | closed | redqa.log 错写，greenQA.log 双锚点通过 |
 | IMB-QA-03 | Spec/QA R1 | major | 2cb77a21 | 同轮续读位置丢失 | 8a0c0fa2 | closed | redqa.log 未保存，greenQA.log 主子独立续读通过 |
-| IMB-TECH-02 | Tech/Sec R2 | major | 8a0c0fa2 | 预览拼接不连续正文 | 本次修复 | open | red2.log 复现 previewtail，green2.log 通过 |
-| IMB-QA-04 | Spec/QA R2 | major | 8a0c0fa2 | 换代后子页位置未清 | 本次修复 | open | red2.log 复现，green2.log 验证换代与迟到主子页 |
+| IMB-TECH-02 | Tech/Sec R2 | major | 8a0c0fa2 | 预览拼接不连续正文 | 84d38893 | closed | red2.log 复现 previewtail，green2.log 通过 |
+| IMB-QA-04 | Spec/QA R2 | major | 8a0c0fa2 | 换代后子页位置未清 | 84d38893 | closed | red2.log 复现，green2.log 验证换代与迟到主子页 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | SC1 至 SC4 | 独立 tester | 2cb77a21 | partial | Windows 独立执行 247 项通过，完整 11、部分 16、未执行 1。开发全仓 npm run check 通过，见 testing/runs/integrate-main-backend/all4.log。修复后另做增量复验 |
+| IMB-012、018 | 独立 tester | 8a0c0fa2 | passed | 三项修复定向通过，tester-r2-{node,desktop,unit}.log 共 206 项，含主子续读和附件停读。原审查人复核销单，不扩大完整场景覆盖 |
+| PV1 至 PV5 增量 | 开发 | 8a0c0fa2 | passed | greenQA.log 204 单测与 114 双内核，greenTech.log 附件及 Clippy，delta8.log 网关、分层、文件沙箱和 Desktop 共 67 通过、3 忽略及 Rust 构建。格式、规格、基线差异检查通过 |
+| IMB-018、019、022 增量 | 独立 tester | 84d38893 | passed | tester-84d38893-web.log，静态 14 项、单测 206 项及双内核 114 项，复验正文修订、换代与旧页拒绝。其余范围继承前轮证据，未再全跑 Rust |
+
+### 独立验收范围
+
+Windows 首轮以 tester-rust.log、tester-unit.log、tester-tsref007.log、tester-isolated.log 和全仓日志交叉核对。增量复验与首轮有重叠，不相加计数。归档来源和 harden-workspace-git 原记录不作为本分支实测。
+
+| IMB 编号 | 结果 | 已有证据与剩余范围 |
+| --- | --- | --- |
+| 013、015、018、021 至 028 | Windows 范围完整 | 48 种请求和响应，重放隔离、主子万项与双锚点、展示库拒收与恢复、归属清理、受管 Git 和文件清单三态 |
+| 001 至 003 | 部分 | 六来源和排除项、六消费者、分层、双宿主签名恢复已核。缺全冲突逐块独立核查、三入口双实例竞态和跨平台 CI |
+| 004 至 008 | 部分 | 进程池饱和、回收和权限覆盖。缺首等待取消、大量已接管实例、双宿主复合故障、Unix 权限和迟到副作用全矩阵 |
+| 009、010、012 | 部分 | 脱敏、受控驱动、附件和停读已核。缺全程环境与出站组合、桌面轮询和跨实例持锁重启 |
+| 011 | not-run | 未使用真实外部 Codex 或 ACP 账户发起模型请求 |
+| 014、016、017 | 部分 | 回执、改名、控制库升级已有自动化。缺真实双窗口重启加迟到确认、多主体并发及隔离旧样本全矩阵 |
+| 019、020 | 部分 | 详情分段、撤权、单订阅及双宿主签名恢复已核。缺错位错误子码全矩阵、真实帧界限叠加迟到与超时 |
+
+未执行 Linux、macOS、远程 CI、独立供应链审计和重型性能验证。待专用环境补测，原生窗口端到端与浏览器双内核分开取证。Vue 适配、#579 独有审批及退避另项。
