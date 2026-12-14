@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use auriga_platform::fs::is_transient_remove_io_error;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
@@ -92,6 +93,18 @@ impl RetryBackoffBudget {
         }
     }
 
+    fn cleanup_budget(&self) -> auriga_platform::fs::controlled::Budget {
+        use auriga_platform::fs::controlled::Budget;
+        if self.max_total_wait.is_zero() {
+            let mut budget = Budget::default();
+            budget.disable_retries();
+            return budget;
+        }
+        Budget::until(
+            self.deadline
+                .unwrap_or_else(|| Instant::now() + self.max_total_wait),
+        )
+    }
     fn next_sleep_duration(&mut self) -> Option<Duration> {
         self.next_sleep_duration_at(Instant::now())
     }
@@ -992,20 +1005,31 @@ fn remove_verified(
         let listed = registered(&repo, wt, opts)?;
         if !listed {
             if !missing(wt)? {
-                loop {
-                    if !same()
-                        || !missing(&wt.join(".git"))?
-                        || registered(&repo, wt, opts)?
-                        || !same()
-                        || !missing(&wt.join(".git"))?
-                    {
-                        return Err(unproven());
-                    }
-                    match original.remove_child_tree(&parent_id, wt) {
-                        Ok(()) => break,
-                        Err(err) if is_transient_remove_io_error(&err) => retry(budget)?,
-                        Err(_) => return Err(unproven()),
-                    }
+                if !same()
+                    || !missing(&wt.join(".git"))?
+                    || registered(&repo, wt, opts)?
+                    || !same()
+                    || !missing(&wt.join(".git"))?
+                {
+                    return Err(unproven());
+                }
+                let mut cleanup = budget.cleanup_budget();
+                #[cfg(all(test, windows))]
+                cleanup.release_on_retry(budget.release_on_retry.take());
+                let grant =
+                    auriga_platform::fs::TreeCleanup::bind(&parent_id, &original, wt, &mut cleanup)
+                        .map_err(|_| unproven())?;
+                let report = grant.remove();
+                budget.retries_performed += cleanup.retries_performed();
+                REMOVE_RETRY_COUNTER.fetch_add(cleanup.retries_performed(), Ordering::Relaxed);
+                if report.incomplete != 0 || report.unknown_total {
+                    return Err(WorktreeOpError::CommandFailed {
+                        op: "worktree_remove",
+                        detail: format!(
+                            "残留清理未完成（已删除 {}，未完成 {}，失败 {}）",
+                            report.deleted, report.incomplete, report.failed
+                        ),
+                    });
                 }
             }
             break;
@@ -1266,7 +1290,10 @@ fn run_git_os_args(
             #[cfg(any(test, feature = "test-support"))]
             eprintln!("Git capture failed: {err:?}");
             match err {
-                auriga_platform::process::CaptureError::Timeout => WorktreeOpError::Timeout,
+                auriga_platform::process::CaptureError {
+                    cause: Some(auriga_platform::process::CaptureCause::Timeout),
+                    reap: Some(auriga_platform::process::ReapState::Confirmed),
+                } => WorktreeOpError::Timeout,
                 _ => WorktreeOpError::CommandFailed {
                     op: "git",
                     detail: "执行失败或输出不完整".into(),
@@ -1680,7 +1707,10 @@ fn main() {{
                 spec.base_env.insert("SIZE".into(), n.to_string());
                 assert!(matches!(
                     cancelled.run(spec.clone(), &tmp, Duration::from_secs(5), limit, false),
-                    Err(auriga_platform::process::CaptureError::Cancelled)
+                    Err(auriga_platform::process::CaptureError {
+                        cause: Some(auriga_platform::process::CaptureCause::Cancelled),
+                        reap: None
+                    })
                 ));
                 let result = live.run(spec, &tmp, Duration::from_secs(5), limit, false);
                 if n == limit {
@@ -1688,7 +1718,10 @@ fn main() {{
                 } else {
                     assert!(matches!(
                         result,
-                        Err(auriga_platform::process::CaptureError::Overflow)
+                        Err(auriga_platform::process::CaptureError {
+                            cause: Some(auriga_platform::process::CaptureCause::Overflow),
+                            reap: Some(auriga_platform::process::ReapState::Confirmed)
+                        })
                     ));
                 }
             }

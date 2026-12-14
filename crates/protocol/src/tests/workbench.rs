@@ -689,6 +689,13 @@ fn wgit_changes_available_contract() {
                 .truncated
         );
     }
+    let nullable: crate::SessionCreateParams = serde_json::from_value(serde_json::json!({
+        "workspacePath":"example","harnessId":"example","useWorktree":null
+    }))
+    .unwrap();
+    assert_eq!(nullable.use_worktree, None);
+    sample["changesAvailable"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample.clone()).is_err());
     sample["changesAvailable"] = "false".into();
     assert!(serde_json::from_value::<WorkspaceFilesListResult>(sample).is_err());
 }

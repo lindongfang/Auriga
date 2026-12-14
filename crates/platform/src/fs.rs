@@ -258,167 +258,71 @@ fn classify_unix_delete_errors() {
     ));
 }
 
-/// 持有打开的目录，防止重试期间文件 ID 被回收复用。
-pub struct DirectoryIdentity {
-    file: File,
-    id: (u64, u64),
-}
-impl DirectoryIdentity {
-    /// # Errors
-    /// 非目录、链接、重解析点和不可核验的对象均拒绝。
-    pub fn open(path: &Path) -> io::Result<Self> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            };
-            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
-        }
-        let file = options.open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        #[cfg(unix)]
-        let id = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        };
-        #[cfg(windows)]
-        let id = {
-            use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
-            };
-            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            let mut info = std::mem::MaybeUninit::uninit();
-            // SAFETY: 文件句柄在调用期间有效，仅在成功后读取输出结构。
-            unsafe {
-                if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let info = info.assume_init();
-                (
-                    u64::from(info.dwVolumeSerialNumber),
-                    u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
-                )
-            }
-        };
-        if id.1 == 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(Self { file, id })
-    }
-
-    /// 从已固定的父目录移除本对象。目录名只用于枚举，禁止跟随链接。
-    /// # Errors
-    /// 父目录或目标被替换、子目录被占用或无法核实身份时返回错误。
-    pub fn remove_child_tree(&self, parent: &Self, path: &Path) -> io::Result<()> {
-        let base = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        if !parent.matches(base) || !self.matches(path) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        self.remove_contents(parent, path)
-    }
-    #[cfg(unix)]
-    fn remove_contents(&self, parent: &Self, path: &Path) -> io::Result<()> {
-        use std::ffi::CString;
-        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-        // 所有删除相对于固定的父目录句柄。替换后的路径最多提供一份无效的名称清单。
-        let unlink = |dir: &File, name: &std::ffi::OsStr, flags| {
-            let name = CString::new(name.as_bytes())?;
-            // SAFETY: 名称为单个分量，目录句柄与名称在调用期间存活。
-            if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        };
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            if !self.matches(path) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            if entry.file_type()?.is_dir() {
-                let child = Self::open(&entry.path())?;
-                child.remove_child_tree(self, &entry.path())?;
-            } else {
-                unlink(&self.file, &entry.file_name(), 0)?;
-            }
-        }
-        if !self.matches(path) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        unlink(
-            &parent.file,
-            path.file_name().ok_or(io::ErrorKind::InvalidInput)?,
-            libc::AT_REMOVEDIR,
-        )
-    }
-    #[cfg(windows)]
-    fn remove_contents(&self, parent: &Self, path: &Path) -> io::Result<()> {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows_sys::Win32::Storage::FileSystem::{
-            DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
-            SetFileInformationByHandle,
-        };
-        let base = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut lock = OpenOptions::new();
-        lock.read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-        // 遍历期间禁止父目录与目标改名，最终通过同一个句柄标记目标删除。
-        let _held = lock.open(base)?;
-        let target = lock.access_mode(DELETE).open(path)?;
-        if !parent.matches(base) || !self.matches(path) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-        // SAFETY: 使用已核实目录的 DELETE 句柄，输入结构和长度与信息类匹配。
-        let ok = unsafe {
-            SetFileInformationByHandle(
-                target.as_raw_handle(),
-                FileDispositionInfo,
-                (&raw const disposition).cast(),
-                u32::try_from(std::mem::size_of_val(&disposition))
-                    .map_err(|_| io::ErrorKind::InvalidInput)?,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn matches(&self, path: &Path) -> bool {
-        self.file.metadata().is_ok() && Self::open(path).is_ok_and(|other| other.id == self.id)
-    }
-}
+pub use controlled::{DirectoryIdentity, TreeCleanup};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn wgit_expired_cleanup_preserves_target() {
+        let root = controlled::Directory::temporary("auri-b").unwrap();
+        let fixture = root.directory().path().to_owned();
+        drop(root);
+        let base = &fixture.join("base");
+        std::fs::create_dir(base).unwrap();
+        let path = base.join("target");
+        std::fs::create_dir(&path).unwrap();
+        let parent = DirectoryIdentity::open(base).unwrap();
+        let target = DirectoryIdentity::open(&path).unwrap();
+        let mut budget = controlled::Budget::until(std::time::Instant::now());
+        assert!(budget.check().is_err());
+        assert_eq!(
+            TreeCleanup::bind(&parent, &target, &path, &mut budget)
+                .err()
+                .unwrap()
+                .kind,
+            controlled::Kind::Budget
+        );
+        drop(target);
+        drop(parent);
+        let preserved = path.exists();
+        if preserved {
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::remove_dir(base).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+        assert!(preserved);
+    }
+    #[test]
+    fn wgit_ordinary_depth_budget() {
+        let root = controlled::Directory::temporary("auri-depth").unwrap();
+        let fixture = root.directory().path().to_owned();
+        drop(root);
+        let base = &fixture.join("base");
+        std::fs::create_dir(base).unwrap();
+        let path = base.join("ordinary");
+        let deep = (0..34).fold(path.clone(), |p, _| p.join("d"));
+        std::fs::create_dir_all(&deep).unwrap();
+        let parent = DirectoryIdentity::open(base).unwrap();
+        let target = DirectoryIdentity::open(&path).unwrap();
+        let mut budget = controlled::Budget::default();
+        let report = TreeCleanup::bind(&parent, &target, &path, &mut budget)
+            .unwrap()
+            .remove();
+        let stopped =
+            report.unknown_total && report.by_kind.contains_key(&controlled::Kind::Budget);
+        drop(target);
+        drop(parent);
+        let preserved = deep.exists();
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        std::fs::remove_dir(base).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+        assert!(stopped && preserved);
+    }
 
     #[test]
     fn open_readonly_share_delete_supports_reading_after_unlink_and_reports_not_found() {

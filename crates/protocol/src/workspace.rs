@@ -81,7 +81,11 @@ impl fmt::Debug for WorkspaceFileEntryWire {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFilesListResult {
     /// 是否成功取得变更清单。旧宿主缺省时保持未知。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, ts(optional), schemars(with = "bool"))]
     pub changes_available: Option<bool>,
     /// 目标会话标识。
@@ -305,4 +309,8 @@ impl fmt::Debug for WorkspaceReadFileResult {
             .field("base_byte_len", &self.base_byte_len)
             .finish()
     }
+}
+
+fn present_bool<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(decoder).map(Some)
 }

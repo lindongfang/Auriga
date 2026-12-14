@@ -2935,6 +2935,39 @@ mod tests {
         drop(writer);
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn wgit_capture_preserves_cause_and_pending_reap() {
+        for cancel in [false, true] {
+            let registry = ManagedProcessRegistry::new();
+            let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+            spec.args = vec!["--exact".into(), "process::tests::helper_anchor".into()];
+            spec.env_overrides
+                .insert(HELPER_MODE_ENV.into(), "grandchild_sleep".into());
+            spec.stdout = ProcessStdio::Piped;
+            spec.stderr = ProcessStdio::Piped;
+            let child = registry.spawn_captured(&spec).unwrap();
+            let pid = child.group.pid();
+            registry.inject_termination_failure(true);
+            let result = child.capture(std::time::Instant::now(), Duration::ZERO, 1024, || cancel);
+            let tracked = registry.is_pid_managed(pid);
+            registry.inject_termination_failure(false);
+            registry.retry_pending(1, Duration::from_secs(3));
+            assert!(tracked && !registry.is_pid_managed(pid) && !is_os_pid_alive(pid));
+            assert_eq!(
+                result.err(),
+                Some(super::CaptureError {
+                    cause: Some(if cancel {
+                        super::CaptureCause::Cancelled
+                    } else {
+                        super::CaptureCause::Timeout
+                    }),
+                    reap: Some(super::ReapState::Failed)
+                })
+            );
+        }
+    }
+
     #[test]
     fn wgit_read_failure_reaps_process_without_returning_partial_data() {
         for stderr in [false, true] {
@@ -2968,7 +3001,13 @@ mod tests {
                 || false,
             );
             std::fs::remove_file(path).unwrap();
-            assert!(matches!(result, Err(super::CaptureError::Failed)));
+            assert_eq!(
+                result.err(),
+                Some(super::CaptureError {
+                    cause: Some(super::CaptureCause::PipeRead),
+                    reap: Some(super::ReapState::Confirmed)
+                })
+            );
             assert!(!registry.is_pid_managed(pid) && !is_os_pid_alive(pid));
         }
     }
@@ -3339,4 +3378,4 @@ mod tests {
 }
 
 mod capture;
-pub use capture::{CaptureError, CaptureResult};
+pub use capture::{CaptureCause, CaptureError, CaptureResult};

@@ -1,14 +1,32 @@
 //! 短命令同步捕获。单线程交替读两条管道，避免取消时遗留阻塞读线程。
-use super::SpawnedManagedProcess;
+use super::{ReapState, SpawnedManagedProcess};
 use std::{
     fs::File,
     io::{self, Read},
     time::{Duration, Instant},
 };
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum CaptureError {
-    Failed,
+/// 捕获结束时的结果。尚未启动时没有进程组，单独回收失败时没有执行错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureError {
+    pub cause: Option<CaptureCause>,
+    pub reap: Option<ReapState>,
+}
+impl CaptureError {
+    #[must_use]
+    pub const fn not_started(cause: CaptureCause) -> Self {
+        Self {
+            cause: Some(cause),
+            reap: None,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureCause {
+    Admission,
+    Spawn,
+    PipeRead,
+    Status,
     Timeout,
     Overflow,
     Cancelled,
@@ -64,10 +82,10 @@ fn poll_read(file: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
         _ => file.read(buf).map(Some),
     }
 }
-fn drain(pipe: &mut Option<File>, bytes: &mut Vec<u8>, limit: usize) -> Result<bool, CaptureError> {
+fn drain(pipe: &mut Option<File>, bytes: &mut Vec<u8>, limit: usize) -> Result<bool, CaptureCause> {
     let Some(file) = pipe else { return Ok(false) };
     let mut buf = [0; 16384];
-    match poll_read(file, &mut buf).map_err(|_| CaptureError::Failed)? {
+    match poll_read(file, &mut buf).map_err(|_| CaptureCause::PipeRead)? {
         None => Ok(false),
         Some(0) => {
             *pipe = None;
@@ -97,19 +115,19 @@ impl SpawnedManagedProcess {
         let mut writers_exited = false;
         let result = (|| loop {
             if cancel() {
-                return Err(CaptureError::Cancelled);
+                return Err(CaptureCause::Cancelled);
             }
             let progress = drain(&mut self.stdout, &mut stdout, limit)?
                 | drain(&mut self.stderr, &mut stderr, limit)?;
             if stdout.len() > limit {
-                return Err(CaptureError::Overflow);
+                return Err(CaptureCause::Overflow);
             }
             let now = Instant::now();
             if exit.is_none() {
                 exit = self
                     .group
                     .try_wait()
-                    .map_err(|_| CaptureError::Failed)?
+                    .map_err(|_| CaptureCause::Status)?
                     .map(|code| (code, now + grace));
             }
             if let Some((code, end)) = exit {
@@ -126,10 +144,10 @@ impl SpawnedManagedProcess {
                     writers_exited = super::is_windows_job_empty(&self.group.job);
                 }
                 if now >= end {
-                    return Err(CaptureError::Timeout);
+                    return Err(CaptureCause::Timeout);
                 }
             } else if now >= deadline {
-                return Err(CaptureError::Timeout);
+                return Err(CaptureCause::Timeout);
             }
             if !progress {
                 std::thread::sleep(Duration::from_millis(1));
@@ -140,13 +158,51 @@ impl SpawnedManagedProcess {
         let timeout = Duration::ZERO;
         #[cfg(windows)]
         let timeout = Duration::from_secs(2);
-        self.group
-            .terminate_and_wait(timeout)
-            .map_err(|_| CaptureError::Failed)?;
+        // 回收状态由进程组记录，不能用回收错误覆盖执行原因。
+        let _ = self.group.terminate_and_wait(timeout);
+        let exit_code = finish_capture(result, self.group.reap_state())?;
         Ok(CaptureResult {
-            exit_code: result?,
+            exit_code,
             stdout,
             stderr: (stderr.len() <= limit).then_some(stderr),
         })
+    }
+}
+
+fn finish_capture(result: Result<i32, CaptureCause>, reap: ReapState) -> Result<i32, CaptureError> {
+    match (result, reap) {
+        (Ok(code), ReapState::Confirmed) => Ok(code),
+        (execution, state) => Err(CaptureError {
+            cause: execution.err(),
+            reap: Some(state),
+        }),
+    }
+}
+#[test]
+fn wgit_execution_and_reap_are_independent() {
+    for state in [
+        ReapState::Failed,
+        ReapState::Unconfirmed,
+        ReapState::Confirmed,
+    ] {
+        for cause in [
+            CaptureCause::Timeout,
+            CaptureCause::Cancelled,
+            CaptureCause::Status,
+            CaptureCause::PipeRead,
+            CaptureCause::Overflow,
+        ] {
+            assert_eq!(
+                finish_capture(Err(cause), state),
+                Err(CaptureError {
+                    cause: Some(cause),
+                    reap: Some(state)
+                })
+            );
+        }
+        assert_eq!(
+            finish_capture(Ok(0), state).is_ok(),
+            state == ReapState::Confirmed
+        );
     }
 }

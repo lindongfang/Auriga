@@ -40,6 +40,12 @@ WP1 和 WP2 共用平台与工作区文件，WP3 同时涉及宿主装配，依�
 
 ## Code Review
 
+合并后 1.5 编码前增量复核 passed。独立 Tech/Sec 与 Spec/QA 已核对共享身份、清理预算及授权、捕获回收、帧长度和字段兼容，tester 更新 WGIT-002、005、008 与 PLAT-023。Vue 旧单 WGIT-IQA-R2-01 单列待处理。
+
+1.5 Windows 开发验证见 testing/runs/harden-workspace-git/backend-six/。red.log 与 red-cleanup.log 记录旧实现的读管错误合并、显式 null 被接受、过期及超深目标仍被删除。pv23.log 四包 356 通过、5 忽略，recovery.log 真实进程取消与超时叠加回收失败通过，node.log 节点隔离、文件沙箱与依赖规则 25 通过。lint3.log、spec3.log 通过。ts-rs 无法解析字段的自定义反序列化属性，显式类型及两项生成物核对通过。未执行前端交互与非 Windows 运行验证。
+
+
+
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 身份与回收 [Lens-Security] 删除证明 [Lens-Contract] 三态与帧预算 [Lens-Frontend] 过期响应 [Lens-Governance] 验收真伪 | PV1 通过且六产物无未闭环高危 | passed | R1 -> R2 (clean-pass)；fcfb0c7d 四项经原审查者核销，2e99d03d 冷审 Tech/Sec 通过，Spec/QA 一项局部遗漏在 4114871e 同会话复核通过 |

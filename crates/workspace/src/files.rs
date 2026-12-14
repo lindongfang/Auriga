@@ -4,7 +4,7 @@ use auriga_platform::open_readonly_share_delete;
 use auriga_platform::paths::{
     canonicalize_workspace_path, list_host_root_dirs, resolve_user_home_dir,
 };
-use auriga_platform::process::{CaptureError, ManagedProcessRegistry, ManagedProcessSpec};
+use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
@@ -171,8 +171,14 @@ impl WorkspaceFiles {
         ) {
             Ok(out) if out.exit_code == 0 => Ok(out.stdout),
             Ok(_) => Err(GitRunError::NonZeroExit),
-            Err(CaptureError::Overflow) => Err(GitRunError::OutputTooLarge),
-            Err(CaptureError::Timeout) => Err(GitRunError::TimedOut),
+            Err(auriga_platform::process::CaptureError {
+                cause: Some(auriga_platform::process::CaptureCause::Overflow),
+                reap: Some(auriga_platform::process::ReapState::Confirmed),
+            }) => Err(GitRunError::OutputTooLarge),
+            Err(auriga_platform::process::CaptureError {
+                cause: Some(auriga_platform::process::CaptureCause::Timeout),
+                reap: Some(auriga_platform::process::ReapState::Confirmed),
+            }) => Err(GitRunError::TimedOut),
             Err(_) => Err(GitRunError::Failed),
         }
     }

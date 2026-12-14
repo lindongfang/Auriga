@@ -157,7 +157,7 @@ fn last_query(code: u32) -> Fault {
     }
 }
 pub(super) fn mkdir(parent: &Directory, name: &str) -> Result<(), Fault> {
-    trust_parent(&parent.handle)?;
+    trust_parent(&parent.pin.handle)?;
     let sd = descriptor(true)?;
     // SAFETY: 有效路径与存活的访问控制描述符。
     if unsafe { CreateDirectoryW(wide(&parent.path.join(name)).as_ptr(), &attrs(&sd)) } == 0 {
@@ -166,6 +166,33 @@ pub(super) fn mkdir(parent: &Directory, name: &str) -> Result<(), Fault> {
     Ok(())
 }
 pub(super) fn open(path: &Path, dir: bool, remove: bool) -> Result<File, Fault> {
+    open_with_share(path, dir, remove, !dir)
+}
+pub(super) fn pin_ancestors(
+    path: &Path,
+    check: impl Fn() -> Result<(), Fault>,
+) -> Result<Vec<File>, Fault> {
+    let mut files = Vec::new();
+    if let Some(parent) = path.parent() {
+        for segment in parent.ancestors() {
+            check()?;
+            if files.len() >= 32 {
+                return Err(Fault::new(Kind::Budget));
+            }
+            files.push(open(segment, true, false)?);
+        }
+    }
+    Ok(files)
+}
+pub(super) fn observe(path: &Path) -> Result<File, Fault> {
+    open_with_share(path, true, false, true)
+}
+fn open_with_share(
+    path: &Path,
+    dir: bool,
+    remove: bool,
+    share_delete: bool,
+) -> Result<File, Fault> {
     let access = FILE_READ_ATTRIBUTES
         | READ_CONTROL
         | if dir { FILE_LIST_DIRECTORY } else { 0 }
@@ -174,7 +201,8 @@ pub(super) fn open(path: &Path, dir: bool, remove: bool) -> Result<File, Fault> 
         } else {
             0
         };
-    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | if dir { 0 } else { FILE_SHARE_DELETE };
+    let share =
+        FILE_SHARE_READ | FILE_SHARE_WRITE | if share_delete { FILE_SHARE_DELETE } else { 0 };
     // SAFETY: 只打开对象自身，不跟随重解析点，返回值交给 File。
     let raw = unsafe {
         CreateFileW(
@@ -221,7 +249,7 @@ pub(super) fn identity(file: &File) -> Result<Identity, Fault> {
     ))
 }
 pub(super) fn create(parent: &Directory, name: &str) -> Result<File, Fault> {
-    trust_parent(&parent.handle)?;
+    trust_parent(&parent.pin.handle)?;
     let sd = descriptor(false)?;
     // SAFETY: 独占创建，授权在首次打开时生效。
     let raw = unsafe {
@@ -421,7 +449,7 @@ mod tests {
         let root = Directory::temporary("auri-restore").unwrap();
         let child = root.directory().exclusive("dir").unwrap();
         let entry = child.copy("keep", &mut &b"keep"[..]).unwrap();
-        let dir = &child.directory().handle;
+        let dir = &child.directory().pin.handle;
         let mut permissions = dir.metadata().unwrap().permissions();
         permissions.set_readonly(true);
         dir.set_permissions(permissions).unwrap();
@@ -528,11 +556,11 @@ mod tests {
         use std::io::{Read, Seek, Write};
         let root = Directory::temporary("auri-matrix").unwrap();
         let dir = root.directory();
-        verify(&dir.handle, true).unwrap();
+        verify(&dir.pin.handle, true).unwrap();
         let nested = dir.exclusive("nested").unwrap();
         let child = nested.directory();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        verify(&child.handle, true).unwrap();
+        verify(&child.pin.handle, true).unwrap();
         let path = child.path().join("owner");
         let mut writer = create(child, "owner").unwrap();
         verify(&writer, false).unwrap();

@@ -1,6 +1,7 @@
 use crate::worktree::WorktreeOpError;
 use auriga_platform::process::{
-    CaptureError, CaptureResult, ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio,
+    CaptureCause, CaptureError, CaptureResult, ManagedProcessRegistry, ManagedProcessSpec,
+    ProcessStdio,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -185,14 +186,18 @@ impl GitOperation {
         };
         let deadline = Instant::now() + timeout;
         let child = {
-            let _guard = self.host.active.lock().map_err(|_| CaptureError::Failed)?;
+            let _guard = self
+                .host
+                .active
+                .lock()
+                .map_err(|_| CaptureError::not_started(CaptureCause::Admission))?;
             if self.stopped() {
-                return Err(CaptureError::Cancelled);
+                return Err(CaptureError::not_started(CaptureCause::Cancelled));
             }
             self.host
                 .registry
                 .spawn_captured(&spec)
-                .map_err(|_| CaptureError::Failed)?
+                .map_err(|_| CaptureError::not_started(CaptureCause::Spawn))?
         };
         child.capture(deadline, Duration::from_millis(200), limit, || {
             self.stopped()

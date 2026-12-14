@@ -583,7 +583,9 @@ fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandO
         request_id: request_id.into(),
         outcome,
     };
-    let mut length = serde_json::to_vec(&frame).map_or(usize::MAX, |b| b.len() + 4);
+    let Ok(mut length) = auriga_protocol::codec::encoded_frame_len(&frame) else {
+        return err_outcome(ContractErrorCategory::InternalUnavailable, "响应编码失败");
+    };
     let ServerFrame::CommandResult {
         outcome:
             CommandOutcome::Ok {
@@ -607,7 +609,7 @@ fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandO
             );
         };
         length = length.saturating_sub(
-            serde_json::to_vec(&entry).map_or(0, |b| b.len())
+            auriga_protocol::codec::encoded_payload_len(&entry).unwrap_or(0)
                 + usize::from(!list.files.is_empty())
                 + usize::from(!list.truncated),
         );
@@ -615,6 +617,10 @@ fn bound_workspace_result(request_id: &str, outcome: CommandOutcome) -> CommandO
     }
     if oversized {
         list.files.sort_by(|a, b| a.path.cmp(&b.path));
+        if !matches!(auriga_protocol::codec::encoded_frame_len(&frame), Ok(n) if n < MAX_CONTROL_FRAME_BYTES)
+        {
+            return err_outcome(ContractErrorCategory::InvalidRequest, "响应超出帧预算");
+        }
     }
     let ServerFrame::CommandResult {
         outcome: bounded, ..
@@ -695,13 +701,12 @@ fn wgit_frame_prefers_changed_file_over_earlier_path() {
         }),
     };
     let size = |request_id, outcome| {
-        serde_json::to_vec(&ServerFrame::CommandResult {
+        auriga_protocol::codec::encode_frame_bytes(&ServerFrame::CommandResult {
             request_id,
             outcome,
         })
         .unwrap()
         .len()
-            + 4
     };
     let budget = size(String::new(), wrap(vec![changed.clone()], true));
     let id = "r".repeat(MAX_CONTROL_FRAME_BYTES - budget - 1);
@@ -711,4 +716,47 @@ fn wgit_frame_prefers_changed_file_over_earlier_path() {
     );
     assert!(size(id, result.clone()) < MAX_CONTROL_FRAME_BYTES);
     assert_eq!(result, wrap(vec![changed], true));
+}
+
+#[test]
+fn wgit_complete_frame_boundary() {
+    use auriga_protocol::{
+        MAX_CONTROL_FRAME_BYTES as LIMIT, ServerFrame, WorkspaceFileEntryWire,
+        WorkspaceFilesListResult,
+        codec::{encode_frame_bytes, encoded_frame_len},
+    };
+    let outcome = CommandOutcome::Ok {
+        response: CommandResponse::WorkspaceFilesList(WorkspaceFilesListResult {
+            session_id: "会话".into(),
+            files: vec![WorkspaceFileEntryWire {
+                path: "转义\"".into(),
+                change_kind: None,
+                additions: None,
+                deletions: None,
+            }],
+            truncated: false,
+            total_count: Some(1),
+            changes_available: Some(true),
+        }),
+    };
+    let frame = |request_id: String, outcome| ServerFrame::CommandResult {
+        request_id,
+        outcome,
+    };
+    let base = encoded_frame_len(&frame(String::new(), outcome.clone())).unwrap();
+    for size in [LIMIT - 1, LIMIT, LIMIT + 1] {
+        let id = "r".repeat(size - base);
+        let candidate = frame(id.clone(), outcome.clone());
+        assert_eq!(encoded_frame_len(&candidate).unwrap(), size);
+        assert_eq!(encode_frame_bytes(&candidate).unwrap().len(), size);
+        let result = bound_workspace_result(&id, outcome.clone());
+        assert_eq!(result == outcome, size < LIMIT);
+        assert!(
+            matches!(&result,CommandOutcome::Ok{response:CommandResponse::WorkspaceFilesList(list)} if list.truncated==(size>=LIMIT))
+        );
+        assert!(encode_frame_bytes(&frame(id, result)).unwrap().len() < LIMIT);
+    }
+    let huge = "x".repeat(LIMIT);
+    assert!(encoded_frame_len(&huge).unwrap() > LIMIT);
+    assert!(encode_frame_bytes(&huge).is_err());
 }
