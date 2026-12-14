@@ -24,6 +24,57 @@ export async function open(page: Page, review = false, context = false) {
         deliver({ type: "watch_update", subscriptionId: watch, revision: ++revision,
           state: { topic: "sessions_summary", snapshot: [{ ...row, ...change }] } });
       },
+      telemetryEvent() {
+        const baseSeq = items.length;
+        const deltas = [
+          {
+            itemKey: "usage-1",
+            kind: "turn_usage",
+            turnIndex: 1,
+            isComplete: true,
+            createdAtMs: 1_700_000_000_000,
+            turnUsage: {
+              last: { inputTokens: 20_000, cachedInputTokens: 0, outputTokens: 400 },
+              total: { inputTokens: 20_000, cachedInputTokens: 0, outputTokens: 400 },
+              modelContextWindow: 200_000,
+            },
+          },
+          {
+            itemKey: "usage-2",
+            kind: "turn_usage",
+            turnIndex: 2,
+            isComplete: true,
+            createdAtMs: 1_700_000_030_000,
+            turnUsage: {
+              last: { inputTokens: 25_000, cachedInputTokens: 20_000, outputTokens: 500 },
+              total: { inputTokens: 45_000, cachedInputTokens: 20_000, outputTokens: 900 },
+              modelContextWindow: 200_000,
+            },
+          },
+          {
+            itemKey: "diff-1",
+            kind: "file_diff",
+            turnIndex: 2,
+            isComplete: true,
+            fileDiff: {
+              files: [{ path: "src/app.ts", preview: "@@ -1,1 +1,2 @@\n-old\n+new1\n+new2", truncated: false }],
+            },
+          },
+        ];
+        deltas.forEach((delta, idx) => {
+          const seq = baseSeq + idx + 1;
+          deliver({
+            type: "stream_delta",
+            subscriptionId: stream,
+            frame: {
+              streamId: "s",
+              mergeMode: "replace",
+              stamp: { generation: "g", eventSeq: seq, anchorSeq: seq },
+              delta,
+            },
+          });
+        });
+      },
       reviewEvent(event: string) {
         if (event === "confirm" || event === "reject") {
           deliver({ type: "command_result", requestId: ack, outcome: event === "confirm"
@@ -95,10 +146,9 @@ export async function open(page: Page, review = false, context = false) {
       uploads: string[] } }).prompts(k), n);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await page.goto("http://127.0.0.1:4175");
-  await button("管理会话").click();
   await button("Test").click();
   const input = page.getByRole("textbox", { name: "消息正文" });
-  await expect(button("跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   const signal = (event: string) => page.evaluate(value =>
     (window as Window & { reviewEvent(s: string): void }).reviewEvent(value), event);
   return { input, button, probe, errors, signal };

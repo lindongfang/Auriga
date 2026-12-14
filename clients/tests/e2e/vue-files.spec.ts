@@ -31,16 +31,23 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
 
   test("VFIL-002 快照与实时差异导航", async ({ page }) => {
     const { open, button, probe, errors, stage } = await candidate(page);
-    await open("变更");
-    await stage.locator("summary").click();
-    await button("审阅快照").click();
+    const timelineDiff = page.locator(".reader details").first();
+    await timelineDiff.locator("summary").click();
+    const snapTrigger = button("审阅快照 · src/a.ts");
+    await snapTrigger.click();
     await expect(stage).toContainText("历史轮次快照");
     await expect(stage.locator(".code")).toContainText("past");
     expect((await probe()).calls.some(c => c.startsWith("workspace_"))).toBe(false);
     await page.keyboard.press("Escape");
-    await expect(button("审阅快照")).toBeFocused();
-    await button("关闭协作区").click();
+    await expect(snapTrigger).toBeFocused();
     await open();
+    await stage.getByRole("tab", { name: "变更" }).click();
+    await stage.locator("summary").click();
+    await button("审阅快照").click();
+    await expect(stage).toContainText("历史轮次快照");
+    await page.keyboard.press("Escape");
+    await expect(button("审阅快照")).toBeFocused();
+    await stage.getByRole("tab", { name: "全部" }).click();
     await button("src/a.ts").click();
     await button("Split").click();
     await button("下一处变更").click();
@@ -61,6 +68,20 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(errors).toEqual([]);
   });
 
+  test("输入区的整文件引用可预览并单独移除", async ({ page }) => {
+    const { button, stage, errors } = await candidate(page);
+    const input = page.getByLabel("消息正文");
+    await input.fill("draft @src/a.ts");
+    await page.locator(".choices").getByText("src/a.ts", { exact: true }).click();
+    await button("@src/a.ts").click();
+    await expect(stage.locator(".code")).toContainText("file-marker");
+    await button("关闭协作区").click();
+    await expect(input).toHaveValue("draft ");
+    await button("移除引用 @src/a.ts").click();
+    await expect(button("@src/a.ts")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("VFIL-003 文件名保留首个 @，归档只能查看", async ({ page }) => {
     const { open, button, stage, errors } = await candidate(page);
     await open();
@@ -76,7 +97,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByLabel("消息正文")).toHaveValue("");
     await expect(button("@@scope/a.ts:L2")).toHaveCount(0);
     await button("返回列表").click();
-    await button("已归档").click();
+    await button("归档").click();
     await button("Stored").click();
     await open();
     await button("src/a.ts").click();

@@ -6,6 +6,7 @@ import { runningParents } from "../../shared/cards";
 import { display } from "./display";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
+import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 import { WINDOW_SIZE } from "./window";
 
 const props = defineProps<{ timeline: Timeline; readTool?: ToolOutput | undefined; scope: string }>();
@@ -63,36 +64,168 @@ async function copy() {
 
 <template>
   <div class="toolbar">
-    <button v-for="[id, title] in modes" :key="id" :aria-pressed="mode === id" @click="mode = id">{{ title }}</button>
-    <button :disabled="!items.length" @click="copy">复制已载入对话</button>
+    <div class="st-seg compact-modes">
+      <button v-for="[id, title] in modes" :key="id" type="button" class="st-seg-btn" :aria-pressed="mode === id" @click="mode = id">{{ title }}</button>
+    </div>
+    <button type="button" class="copy-all" aria-label="复制已载入对话" title="复制已载入对话" :disabled="!items.length" @click="copy">
+      <WorkbenchIcon name="copy" :size="12" />
+    </button>
   </div>
-  <p v-if="message" role="status">{{ message }}</p>
-  <aside v-if="pendingOutside.length" aria-label="更早的待办">
+  <p v-if="message" class="copy-status" role="status">{{ message }}</p>
+  <aside v-if="pendingOutside.length" class="outside-gates" aria-label="更早的待办">
     <MessageRow v-for="item in pendingOutside" :key="item.itemKey" :cell="cell(item)" readonly-detail
                 :approvals="undefined" :gates="gates" />
   </aside>
-  <button v-if="hidden" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
+  <button v-if="hidden" class="earlier-btn" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
       <template v-if="entry.kind === 'item'">
         <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
-        <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file"
+        <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file mono"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>
-      <details v-else :open="mode === 'expanded'">
-        <summary>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</summary>
-        <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
-                    :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+      <details v-else :open="mode === 'expanded'" class="child-fold">
+        <summary>
+          <span class="fold-spark">
+            <WorkbenchIcon :name="entry.kind === 'compact_work_fold' ? 'layers' : 'search'" :size="12" />
+          </span>
+          <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</span>
+          <WorkbenchIcon name="chevron-right" :size="11" class="fold-caret" />
+        </summary>
+        <div class="child-fold-body">
+          <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
+                      :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        </div>
       </details>
     </template>
   </section>
 </template>
 
 <style scoped>
-.toolbar { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 10px; }
-button, summary { padding: 6px 9px; border-radius: 7px; background: var(--bg-input); cursor: pointer; }
-button[aria-pressed=true], .file { background: var(--accent-soft); color: var(--accent); }
-button:disabled { opacity: .55; }
-.file { max-width: 100%; overflow-wrap: anywhere; margin: 0 6px 6px 0; }
-section { min-width: 0; user-select: text; }
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 2px 6px;
+}
+
+.compact-modes {
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 0;
+}
+
+.compact-modes .st-seg-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.copy-all {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: background 110ms ease, color 110ms ease;
+}
+.copy-all:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.copy-status {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--emerald-text);
+}
+
+.earlier-btn {
+  width: 100%;
+  height: 28px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+}
+.earlier-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.file {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin: 0 6px 6px 0;
+}
+.file:hover {
+  background: var(--bg-surface-hover);
+}
+
+.child-fold {
+  margin-block: 4px;
+}
+.child-fold > summary {
+  list-style: none;
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.child-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.child-fold > summary:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.fold-spark {
+  color: var(--accent-text);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.fold-caret {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+.child-fold[open] > summary .fold-caret {
+  transform: rotate(90deg);
+}
+.child-fold-body {
+  margin: 2px 0 4px 12px;
+  padding: 2px 0 4px 10px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+section {
+  min-width: 0;
+  user-select: text;
+}
 </style>

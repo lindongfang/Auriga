@@ -59,7 +59,7 @@ async function candidate(page: Page, admin = false) {
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
-  const trigger = page.getByRole("region", { name: "本机" }).getByRole("button", { name: "设置" });
+  const trigger = button("设置");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
@@ -78,7 +78,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { button, calls, dialog, finish, trigger } = await candidate(page);
     const nav = dialog.getByRole("navigation");
     await expect(nav.locator("h3")).toHaveText(["工作台", "运行环境", "远程接入", "系统"]);
-    await expect(dialog).toContainText("全局用量不可用");
+    await expect(dialog).not.toContainText("全局用量");
     await expect(nav.getByRole("button")).toHaveCount(12);
     for (const tab of await nav.getByRole("button").all()) {
       await tab.click();

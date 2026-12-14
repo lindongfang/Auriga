@@ -194,6 +194,7 @@ fn desktop_bootstrap_state(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许访问 desktop_bootstrap_state".to_owned());
     }
+    state.local_slot.current().reset_active_subscriptions();
     attach_local_frame_callback(&app, &state);
     let snapshot = state.build_bootstrap_state();
     if state.smoke_exit_after_ready && !state.smoke_exit_triggered.swap(true, Ordering::AcqRel) {

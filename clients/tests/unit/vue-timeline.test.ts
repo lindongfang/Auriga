@@ -342,6 +342,27 @@ it("连续第三次重置中断跟随并立即移除旧检查来源", async () =
   f.dispose();
 });
 
+it("冷历史会话落盘代际与控制面启动占位代际不同时仍绑定本次摘要代际，并在实时流到达后切回流代际", async () => {
+  const f = await setup(true);
+  const api = f.directory.sessions("R", f.node().epoch)!;
+  const coldRow = { ...row, generation: "tg1_boot2_0", isRunning: false };
+  const feed = createFeed("R", coldRow, api);
+  const loading = feed.load(false);
+  f.reply("session_history_page", page(1, 3, "tg1_boot1_1"));
+  f.reply("session_subagents_list", { sessionId: "s", generation: "tg1_boot1_1", subagents: [] });
+  await loading;
+  expect(feed.model.index.generation).toBe("tg1_boot1_1");
+  expect(feed.model.displayGeneration).toBe("tg1_boot2_0");
+  feed.start();
+  const sub = f.frames.filter(x => x.id === "R").map(x => x.frame)
+    .findLast(x => x.type === "subscribe" && x.target.kind === "cursor_stream")!;
+  expect(sub.target.resumeCursor).toEqual({ generation: "tg1_boot1_1", lastEventSeq: 3 });
+  f.deliver({ type: "stream_delta", subscriptionId: sub.subscriptionId, frame: delta(4, 3, "tg1_boot1_1") });
+  expect(feed.model.displayGeneration).toBe("tg1_boot1_1");
+  feed.dispose();
+  f.dispose();
+});
+
 it("VTLM-006 一万行局部刷新和即时插入", () => {
   const index = new TimelineIndex("R", "s");
   index.complete(index.begin({ kind: "history", scope: null }), page(1, 10000) as never);

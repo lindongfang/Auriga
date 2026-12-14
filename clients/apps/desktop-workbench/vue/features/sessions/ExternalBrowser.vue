@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { Management } from "../../actions/management";
+import HarnessIcon from "../../ui/HarnessIcon.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
 const { actions } = defineProps<{ actions: Management["external"] }>();
@@ -19,86 +20,370 @@ function paste(event: ClipboardEvent) {
 </script>
 
 <template>
-  <ModalFrame v-if="!s.selected" title="浏览外部会话" @cancel="actions.close">
-    <p>{{ s.directory }}</p>
-    <div class="buttons">
-      <button v-for="d in s.drivers" :key="d.id" :aria-pressed="d === s.driver" @click="actions.query(d.id)">
-        {{ d.name }}
-      </button>
+  <ModalFrame v-if="!s.selected" medium title="浏览外部会话" @cancel="actions.close">
+    <div class="ext-modal">
+      <p class="dir-pill mono">{{ s.directory }}</p>
+
+      <div class="buttons driver-tabs">
+        <button v-for="d in s.drivers" :key="d.id" class="drv-pill" :aria-pressed="d === s.driver" @click="actions.query(d.id)">
+          <HarnessIcon :harness="d.id" :size="13" />{{ d.name }}
+        </button>
+      </div>
+
+      <small v-if="s.driver" class="cap-hint">
+        列举{{ s.driver.list ? "已支持" : "未声明" }} · 预览{{ s.driver.preview ? "已支持" : "未声明" }}
+        · 恢复{{ s.driver.resume ? "已支持" : "未声明" }}
+      </small>
+
+      <p v-if="s.notice" class="ext-alert" role="alert">{{ s.notice }}</p>
+      <p v-if="s.loading" class="ext-status" role="status">正在读取…</p>
+      <p v-else-if="!s.notice && !choices.length" class="ext-empty">暂无可接管的外部会话</p>
+
+      <div v-if="choices.length" class="native-list">
+        <button v-for="row in choices" :key="row.nativeSessionId" class="native" @click="actions.preview(row)">
+          <span class="native-title">{{ row.title || row.nativeSessionId }}</span>
+          <small class="st-badge muted">只读预览</small>
+        </button>
+      </div>
+
+      <button v-if="s.cursor" class="btn-secondary more-btn" :disabled="s.loading" @click="actions.query(s.driver!.id, true)">加载更多</button>
+
+      <div v-if="registered.length" class="reg-list">
+        <p v-for="item in registered" :key="item.nativeSessionId" class="mono">已登记 · {{ item.registeredSessionId }}</p>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn-secondary" @click="actions.close">关闭</button>
+      </div>
     </div>
-    <small v-if="s.driver">
-      列举{{ s.driver.list ? "已支持" : "未声明" }} · 预览{{ s.driver.preview ? "已支持" : "未声明" }}
-      · 恢复{{ s.driver.resume ? "已支持" : "未声明" }}
-    </small>
-    <p v-if="s.notice" role="alert">{{ s.notice }}</p>
-    <p v-if="s.loading" role="status">正在读取…</p>
-    <p v-else-if="!s.notice && !choices.length">暂无可接管的外部会话</p>
-    <button v-for="row in choices" :key="row.nativeSessionId" class="native" @click="actions.preview(row)">
-      {{ row.title || row.nativeSessionId }}<small>只读预览</small>
-    </button>
-    <button v-if="s.cursor" :disabled="s.loading" @click="actions.query(s.driver!.id, true)">加载更多</button>
-    <p v-for="item in registered" :key="item.nativeSessionId">已登记 · {{ item.registeredSessionId }}</p>
-    <button @click="actions.close">关闭</button>
   </ModalFrame>
+
   <div v-else class="preview">
-    <div class="buttons">
-      <button @click="actions.close">返回列表</button>
+    <header class="ext-header">
+      <button class="btn-secondary" @click="actions.close">返回列表</button>
       <strong>外部会话 · 只读预览</strong>
-      <span>{{ s.driver?.name }}</span>
+      <span v-if="s.driver" class="st-badge accent">{{ s.driver.name }}</span>
+    </header>
+
+    <div class="ext-subbar">
+      <span class="ext-session-title">{{ s.selected.title || s.selected.nativeSessionId }}</span>
+      <span v-if="s.preview?.truncated" class="st-badge warn">内容已截断，仅显示部分历史。</span>
     </div>
-    <p>{{ s.selected.title || s.selected.nativeSessionId }}</p>
-    <p v-if="s.loading">正在读取预览…</p>
-    <p v-if="s.preview?.truncated">内容已截断，仅显示部分历史。</p>
+
+    <p v-if="s.loading" class="ext-loading">正在读取预览…</p>
+
     <div class="history" tabindex="0">
-      <article v-for="(item, i) in s.preview?.items" :key="i">
+      <article v-for="(item, i) in s.preview?.items" :key="i" :class="{ mine: item.kind === 'user_prompt' }">
         <small>{{ item.kind === "user_prompt" ? "你" : item.kind === "assistant_message" ? "助手" : item.kind }}</small>
         <p>{{ item.text }}</p>
       </article>
     </div>
-    <p v-if="s.notice" role="alert">{{ s.notice }}</p>
-    <template v-if="s.needsCheck">
-      <p v-if="!s.uncertain" role="alert">上次接管结果未知，请核对后再提交。</p>
-      <button @click="actions.checked">已核对会话列表</button>
-    </template>
-    <template v-if="s.preview">
-      <div class="buttons">
-        <button v-for="a in s.attachments" :key="a.blobId" :disabled="s.locked" @click="actions.remove(a.blobId)">
-          {{ a.name }} · 移除
-        </button>
-        <small v-if="s.uploading">正在上传…</small>
+
+    <div class="adopt-area">
+      <div class="adopt-box">
+        <p v-if="s.notice" class="ext-alert" role="alert">{{ s.notice }}</p>
+        <div v-if="s.needsCheck" class="check-bar">
+          <p v-if="!s.uncertain" class="ext-alert" role="alert">上次接管结果未知，请核对后再提交。</p>
+          <button class="btn-secondary" @click="actions.checked">已核对会话列表</button>
+        </div>
+
+        <template v-if="s.preview">
+          <div v-if="s.attachments.length || s.uploading" class="buttons attach-row">
+            <button v-for="a in s.attachments" :key="a.blobId" class="att-chip" :disabled="s.locked" @click="actions.remove(a.blobId)">
+              {{ a.name }} · 移除
+            </button>
+            <small v-if="s.uploading">正在上传…</small>
+          </div>
+          <textarea v-model="s.text" class="adopt-input" rows="2" aria-label="接管消息正文" placeholder="输入消息后发送并接管"
+                    :disabled="s.locked" @paste="paste" />
+          <p v-if="s.attachments.length && !s.text.trim()" class="adopt-hint">请补充消息正文后再接管</p>
+          <div class="buttons adopt-tools">
+            <input ref="picker" type="file" multiple hidden aria-label="选择接管附件"
+                   @change="add(picker?.files); picker!.value = ''" />
+            <button class="btn-secondary" :disabled="s.locked" @click="picker?.click()">添加附件</button>
+            <button v-for="effort in s.driver?.options?.efforts" :key="effort" class="effort-pill mono" :disabled="s.locked"
+                    :aria-pressed="s.effort === effort" @click="s.effort = s.effort === effort ? '' : effort">
+              推理 · {{ effort }}
+            </button>
+            <div class="adopt-submit">
+              <button class="btn-secondary" :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort"
+                      @click="actions.adopt(false)">登记并接管</button>
+              <button class="btn-primary" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
+            </div>
+          </div>
+        </template>
       </div>
-      <textarea v-model="s.text" rows="2" aria-label="接管消息正文" placeholder="输入消息后发送并接管"
-                :disabled="s.locked" @paste="paste" />
-      <p v-if="s.attachments.length && !s.text.trim()">请补充消息正文后再接管</p>
-      <div class="buttons">
-        <input ref="picker" type="file" multiple hidden aria-label="选择接管附件"
-               @change="add(picker?.files); picker!.value = ''" />
-        <button :disabled="s.locked" @click="picker?.click()">添加附件</button>
-        <button v-for="effort in s.driver?.options?.efforts" :key="effort" :disabled="s.locked"
-                :aria-pressed="s.effort === effort" @click="s.effort = s.effort === effort ? '' : effort">
-          推理 · {{ effort }}
-        </button>
-        <button :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort"
-                @click="actions.adopt(false)">登记并接管</button>
-        <button class="send" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
-      </div>
-    </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.preview { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; flex: 1; }
-.history { flex: 1; overflow: auto; min-height: 100px; user-select: text; }
-article { margin-block: 14px; }
-article p { white-space: pre-wrap; }
-.buttons, .native { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.native { width: 100%; justify-content: space-between; text-align: left; margin-block: 8px; }
-small { color: var(--text-muted); }
-p { margin-block: 6px; }
-button, textarea { max-width: 100%; overflow-wrap: anywhere; border-radius: 8px; padding: 8px 10px; background: var(--bg-input); }
-button:hover { background: var(--row-hover); }
-button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); }
-button:disabled { opacity: .55; }
-.send { background: var(--accent); color: var(--on-accent); }
-[role=alert] { color: var(--warning); }
+.ext-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dir-pill {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drv-pill,
+.effort-pill {
+  height: 29px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-default);
+}
+.drv-pill:hover,
+.effort-pill:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.drv-pill[aria-pressed="true"],
+.effort-pill[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  font-weight: 620;
+}
+
+.cap-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ext-alert,
+.ext-status {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.ext-alert {
+  color: var(--amber-text);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+.ext-status {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.ext-empty {
+  margin: 0;
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.native-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 36dvh;
+  overflow: auto;
+}
+
+.native {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-default);
+}
+.native:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--accent-border);
+}
+.native-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.more-btn {
+  width: 100%;
+}
+
+.reg-list {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+.reg-list p {
+  margin: 2px 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ==================== 外部会话只读预览面板 ==================== */
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  flex: 1;
+}
+
+.ext-header {
+  min-height: 48px;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.ext-header strong {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.ext-subbar {
+  padding: 6px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--bg-surface-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.ext-loading {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.history {
+  flex: 1;
+  overflow: auto;
+  min-height: 100px;
+  padding: 16px clamp(12px, 4vw, 52px);
+  user-select: text;
+}
+
+article {
+  max-width: var(--reading-width);
+  margin: 12px auto;
+}
+article small {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+article p {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+article.mine p {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--msg-user-bg);
+  border: 1px solid var(--msg-user-border);
+}
+
+.adopt-area {
+  padding: 8px clamp(12px, 4vw, 52px) 14px;
+  flex-shrink: 0;
+}
+
+.adopt-box {
+  max-width: var(--reading-width);
+  margin: 0 auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-composer);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-composer);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.check-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.att-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.adopt-input {
+  width: 100%;
+  resize: none;
+  padding: 4px 2px;
+  background: transparent;
+  border: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  outline: none;
+}
+
+.adopt-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--amber-text);
+}
+
+.adopt-tools {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.adopt-submit {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
 </style>

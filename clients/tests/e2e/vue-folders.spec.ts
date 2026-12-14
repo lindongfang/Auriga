@@ -84,11 +84,17 @@ async function setup(page: Page) {
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (key: string) => page.evaluate(k => (window as Window & { folderProbe(key: string): object[] }).folderProbe(k), key);
-  const manage = (name: string) => page.getByRole("region", { name, exact: true }).getByRole("button", { name: "管理会话" });
+  const pop = page.locator(".node-popover");
+  const openNodes = async () => {
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    return pop;
+  };
+  const manage = (name: string) => pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true });
   const path = page.getByLabel("工作目录");
   const title = page.getByLabel("会话标题");
   const browse = button("浏览文件夹");
   const open = async (node: string, initial = "") => {
+    await openNodes();
     await manage(node).click();
     await button("新建会话").click();
     await title.fill("draft");
@@ -112,7 +118,7 @@ async function setup(page: Page) {
     await button("创建").click();
   };
   const esc = () => page.keyboard.press("Escape");
-  return { button, probe, manage, path, title, browse, open, check, field, start, write, esc };
+  return { button, probe, openNodes, manage, path, title, browse, open, check, field, start, write, esc };
 }
 
 for (const width of [1280, 390]) test.describe(String(width), () => {
@@ -141,21 +147,23 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await query.fill("none");
     await expect(page.getByText("没有匹配的目录")).toBeVisible();
     await query.clear();
-    await button("选中 · with-space").click();
+    await button("with-space").click();
+    await button("选中").click();
     await expect(page.getByRole("alert")).toContainText("无法准确");
-    await button("app Git").click();
+    await button("app Git").dblclick();
     await button("上级").click();
-    await button("app Git").click();
+    await button("app Git").dblclick();
     await button(local ? "work" : "dev").click();
     await check();
-    await button("选中 · app").click();
+    await button("app Git").click();
+    await button("选中").click();
     await expect(path).toHaveValue(home + sep + "app");
     await expect(title).toHaveValue("draft");
     const target = local ? "\\\\server\\share\\work" : "/home/dev/app";
     await path.fill(target);
     await browse.click();
     await expect(page.getByRole("navigation", { name: "目录路径" })).toContainText(local ? "\\\\server\\share" : "/");
-    await button("选择当前目录").click();
+    await button("选中").click();
     await expect(path).toHaveValue(target);
     expect(await probe(list)).toContainEqual({ node: local ? "L" : "R", path: target });
     expect(await probe(create)).toEqual([]);
@@ -184,7 +192,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await field.press("Enter");
     expect(await probe(create)).toHaveLength(4);
     await probe("release");
-    await expect(button("选中 · delay")).toBeVisible();
+    await expect(button("delay")).toBeVisible();
     await check();
     await button("直接选中").click();
     await expect(path).toHaveValue(home + sep + "delay");
@@ -193,7 +201,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await start();
     await write("next");
     await button("进入目录").click();
-    await button("选择当前目录").click();
+    await button("选中").click();
     await expect(path).toHaveValue(home + sep + "next");
     expect(await probe(create)).toEqual(["exists", "denied", "refresh", "delay", "next"].map(name =>
       ({ node: local ? "L" : "R", parentPath: home, name })));
@@ -204,7 +212,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   });
 
   test("VFLD-003 分层退出、重开、迟到与失权", async ({ page }) => {
-    const { open, button, start, esc, check, path, title, browse, probe, manage } = await setup(page);
+    const { open, openNodes, button, start, esc, check, path, title, browse, probe, manage } = await setup(page);
+    await openNodes();
     await expect(manage("仅通知")).toHaveCount(0);
     await open("本机");
     await start();
@@ -241,7 +250,6 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(button("新建文件夹")).toBeFocused();
     await esc();
     await esc();
-    await button("返回摘要").click();
     await open("远端");
     await expect(button("新建文件夹")).toBeEnabled();
     await probe("release");
@@ -249,7 +257,9 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(await probe(list)).toHaveLength(4);
     await probe("revoke");
     await expect(page.getByRole("dialog")).toHaveCount(0);
+    await openNodes();
     await expect(manage("远端")).toHaveCount(0);
+    await button("切换节点").click();
     expect(await probe(create)).toHaveLength(1);
     await check();
   });

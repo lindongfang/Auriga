@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { Message } from "../../models";
 import { answer, defaults } from "../../shared/questions";
+import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
 const props = defineProps<{ card: NonNullable<Message["elicitationCard"]>; editable: boolean; locked: boolean }>();
 const emit = defineEmits<{ answer: [string[][], string]; skip: [] }>();
@@ -28,55 +29,213 @@ function labels(i: number) {
 </script>
 
 <template>
-  <div class="bar">
-    <strong v-if="editable">已确认 {{ confirmed.size }}/{{ card.questions.length }}</strong>
-    <strong v-else>{{ card.status === "submitted" ? "已回答" : card.status === "cancelled" ? "已跳过" : "当前只读" }}</strong>
-    <button v-if="!editable && card.questions.length > 1" @click="all = !all">{{ all ? "逐题查看" : "全部对照" }}</button>
-    <template v-if="!all">
-      <button v-for="(q, i) in card.questions" :key="q.id" :aria-pressed="current === i"
+  <div class="bar top-bar">
+    <strong v-if="editable" class="q-progress">已确认 {{ confirmed.size }}/{{ card.questions.length }}</strong>
+    <strong v-else class="q-progress">{{ card.status === "submitted" ? "已回答" : card.status === "cancelled" ? "已跳过" : "当前只读" }}</strong>
+    <button v-if="!editable && card.questions.length > 1" class="step-toggle" @click="all = !all">{{ all ? "逐题查看" : "全部对照" }}</button>
+    <div v-if="!all" class="q-steps">
+      <button v-for="(q, i) in card.questions" :key="q.id" class="step-btn mono" :aria-pressed="current === i"
               :aria-label="'第 ' + (i + 1) + ' 题'" @click="current = i">{{ i + 1 }}</button>
-    </template>
+    </div>
   </div>
+
   <template v-for="(q, i) in card.questions" :key="q.id">
-    <template v-if="all || current === i">
-      <strong>{{ q.prompt }}</strong>
+    <div v-if="all || current === i" class="q-section">
+      <strong class="q-prompt">{{ q.prompt }}</strong>
       <template v-if="editable">
-        <small>{{ q.multiSelect ? "可多选" : "单选" }} · 再次点击取消选择</small>
-        <button v-for="o in q.options" :key="o.id" class="option" :disabled="locked"
-                :aria-pressed="selected(o.id)" @click="toggle(o.id)">
-          {{ o.label }} <span v-if="o.recommended">推荐</span>
-          <small v-if="o.description">{{ o.description }}</small>
-        </button>
+        <small class="q-hint">{{ q.multiSelect ? "可多选" : "单选" }} · 再次点击取消选择</small>
+        <div class="q-options">
+          <button v-for="o in q.options" :key="o.id" class="option" :disabled="locked"
+                  :aria-pressed="selected(o.id)" @click="toggle(o.id)">
+            {{ o.label }} <span v-if="o.recommended" class="rec-pill">推荐</span>
+            <WorkbenchIcon v-if="selected(o.id)" name="check" :size="14" class="opt-check" />
+            <small v-if="o.description" class="opt-desc">{{ o.description }}</small>
+          </button>
+        </div>
       </template>
-      <p v-else-if="card.status === 'submitted'">{{ labels(i) }}</p>
-    </template>
+      <p v-else-if="card.status === 'submitted'" class="q-answer">{{ labels(i) }}</p>
+    </div>
   </template>
+
   <template v-if="editable && card.allowCustomInput === true">
     <textarea v-model="note" aria-label="补充说明" placeholder="补充说明（整组问题共用）" rows="2" :disabled="locked" />
-    <small v-if="note.trim() && !ready">补充说明不能超过 16 KiB</small>
+    <small v-if="note.trim() && !ready" class="note-err">补充说明不能超过 16 KiB</small>
   </template>
-  <p v-else-if="card.status === 'submitted' && card.allowCustomInput && card.submittedAnswer?.customNote">补充说明 · {{ card.submittedAnswer.customNote }}</p>
-  <div class="bar">
+  <p v-else-if="card.status === 'submitted' && card.allowCustomInput && card.submittedAnswer?.customNote" class="q-answer">
+    补充说明 · {{ card.submittedAnswer.customNote }}
+  </p>
+
+  <div class="bar foot-bar">
     <template v-if="!all && card.questions.length > 1">
-      <button :disabled="!current" @click="current--">上一题</button>
-      <button :disabled="current + 1 >= card.questions.length" @click="current++">下一题</button>
+      <button class="btn-secondary" :disabled="!current" @click="current--">上一题</button>
+      <button class="btn-secondary" :disabled="current + 1 >= card.questions.length" @click="current++">下一题</button>
     </template>
-    <template v-if="editable">
-      <button :disabled="locked" @click="emit('skip')">跳过</button>
-      <button class="primary" :disabled="locked || !ready" @click="emit('answer', choices, note)">提交回答</button>
-    </template>
+    <div v-if="editable" class="foot-submit">
+      <button class="btn-secondary" :disabled="locked" @click="emit('skip')">跳过</button>
+      <button class="btn-primary" :disabled="locked || !ready" @click="emit('answer', choices, note)">提交回答</button>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-button, textarea { max-width: 100%; padding: 7px 10px; border-radius: 8px; background: var(--bg-input); }
-textarea { width: 100%; resize: vertical; }
-button:hover { background: var(--row-hover); }
-button:disabled { opacity: .6; cursor: default; }
-.option { text-align: left; }
-small { display: block; }
-button[aria-pressed=true] { background: var(--row-selected); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.primary { background: var(--accent); color: var(--on-accent); margin-left: auto; }
-p { white-space: pre-wrap; user-select: text; }
+.bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.top-bar {
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.q-progress {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.q-steps {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.step-btn,
+.step-toggle {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-hairline);
+}
+.step-btn:hover,
+.step-toggle:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.step-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.q-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.q-prompt {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.q-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.q-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option {
+  position: relative;
+  width: 100%;
+  padding: 8px 30px 8px 11px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-primary);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  transition: background 110ms ease, border-color 110ms ease;
+}
+.option:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+.option[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.opt-check {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  color: var(--accent-text);
+}
+
+.rec-pill {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.opt-desc {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.note-err {
+  font-size: 11.5px;
+  color: var(--danger-text);
+}
+
+.q-answer {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.foot-bar {
+  padding-top: 4px;
+}
+
+.foot-submit {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 7px;
+}
 </style>

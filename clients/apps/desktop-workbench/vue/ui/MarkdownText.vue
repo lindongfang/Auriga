@@ -36,18 +36,93 @@ const blocks = computed(() => parse(props.text));
 </template>
 
 <style scoped>
-.prose { line-height: 1.75; overflow-wrap: anywhere; }
-.prose > * + * { margin-top: 12px; }
-p, blockquote, span { white-space: pre-wrap; }
-h1, h2, h3, h4, h5, h6, th { font-weight: 600; }
-h1 { font-size: 1.4em; }
-h2 { font-size: 1.2em; }
-blockquote { border-left: 3px solid var(--divider); color: var(--text-muted); padding-left: 14px; }
-ul, ol { padding-left: 22px; list-style: disc; }
-ol { list-style: decimal; }
-.table-wrap { overflow: auto; }
-td, th { border: 1px solid var(--divider); padding: 6px 12px; }
-.left { text-align: left; }
-.center { text-align: center; }
-.right { text-align: right; }
+.prose {
+  font-size: 14px;
+  line-height: 1.66;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.prose > * {
+  margin: 0;
+}
+.prose > * + * {
+  margin-top: 10px;
+}
+p,
+blockquote,
+span {
+  white-space: pre-wrap;
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+th {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+h1 {
+  font-size: 1.32em;
+}
+h2 {
+  font-size: 1.18em;
+}
+h3 {
+  font-size: 1.06em;
+}
+blockquote {
+  border-left: 3px solid var(--accent-border);
+  color: var(--text-muted);
+  background: var(--bg-surface-subtle);
+  padding: 6px 12px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+ul,
+ol {
+  padding-left: 20px;
+  list-style: disc;
+}
+ol {
+  list-style: decimal;
+}
+li + li {
+  margin-top: 3px;
+}
+.table-wrap {
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--divider);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+th {
+  background: var(--bg-chrome);
+}
+td,
+th {
+  border-bottom: 1px solid var(--border-hairline);
+  border-right: 1px solid var(--border-hairline);
+  padding: 6px 10px;
+}
+td:last-child,
+th:last-child {
+  border-right: 0;
+}
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+.left {
+  text-align: left;
+}
+.center {
+  text-align: center;
+}
+.right {
+  text-align: right;
+}
 </style>

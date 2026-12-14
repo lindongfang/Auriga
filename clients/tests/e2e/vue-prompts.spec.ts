@@ -9,9 +9,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
         .every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))).toBe(true);
     });
 
+    test("草稿输入框随内容伸缩，长文本在框内滚动", async ({ page }) => {
+      const { input } = await open(page);
+      await expect(input).toHaveCSS("height", "42px");
+      await input.fill("一行\n二行");
+      expect((await input.boundingBox())!.height).toBeGreaterThan(42);
+      await input.fill("多行文本\n".repeat(15));
+      await expect(input).toHaveCSS("height", "148px");
+      expect(await input.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+      await input.clear();
+      await expect(input).toHaveCSS("height", "42px");
+    });
+
     test("VPRM-005 输入、排队和停止", async ({ page }) => {
       const { button, input, probe, errors } = await open(page);
+      await button("工作区详情").click();
       await button("跟随").click();
+      await page.keyboard.press("Escape");
       await input.fill("草稿");
       await probe(-2);
       await expect(page.locator("article")).toContainText("x".repeat(100));
@@ -49,6 +63,30 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       expect(errors).toEqual([]);
     });
 
+    test("附件预览限制长文本并保留无法显示的附件", async ({ page }) => {
+      const { button, input, probe, errors } = await open(page);
+      await input.fill("保留草稿");
+      await page.getByLabel("选择附件").setInputFiles([
+        { name: "long.txt", mimeType: "text/plain", buffer: Buffer.from("行\n".repeat(33000) + "正文末尾") },
+        { name: "sample.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2]) },
+      ]);
+      const dialog = page.getByRole("dialog", { name: "附件预览" });
+      await button("预览附件 long.txt").click();
+      await expect(dialog).toContainText("仅预览前 128 KiB");
+      await expect(dialog.locator("pre")).not.toContainText("正文末尾");
+      await page.keyboard.press("Escape");
+      await button("预览附件 sample.bin").click();
+      await expect(dialog).toContainText("暂不支持预览此二进制文件");
+      await button("关闭附件预览").click();
+      await expect(button("预览附件 sample.bin")).toBeFocused();
+      await expect(input).toHaveValue("保留草稿");
+      await expect(page.locator(".chips .chip-pair")).toHaveCount(2);
+      const { commands, uploads } = await probe();
+      expect(uploads).toHaveLength(2);
+      expect(commands.filter(c => ["session_prompt", "blob_lease_release"].includes(c.action))).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
     test("VPRM-006 文件、图片与长名称", async ({ page }) => {
       const { button, input, probe, errors } = await open(page);
       await input.fill("@");
@@ -56,7 +94,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await input.press("Escape");
       await expect(page.locator(".choices")).toHaveCount(0);
       await input.fill("");
-      await button("引用文件").click();
+      await expect(button("引用文件")).toHaveCount(0);
+      await input.pressSequentially("@");
       await input.press("Enter");
       await expect(page.locator(".chips")).toContainText("folder/");
       await button("发送").click();
@@ -67,15 +106,26 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await expect(page.locator(".dock img")).toHaveCount(0);
       await expect(button("发送")).toBeInViewport({ ratio: 1 });
       expect(await page.locator(".dock").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      await page.locator(".chips button").click();
+      await page.getByRole("button", { name: /^预览附件 / }).click();
+      const dialog = page.getByRole("dialog", { name: "附件预览" });
+      await expect(dialog.locator("pre")).toHaveText("a");
+      await expect(dialog.locator("img")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await page.getByRole("button", { name: / 移除附件$/ }).click();
       await input.evaluate(el => {
         const data = new DataTransfer();
-        data.items.add(new File(["image"], "paste.png", { type: "image/png" }));
+        const png = document.createElement("canvas").toDataURL().split(",")[1]!;
+        data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], "paste.png", { type: "image/png" }));
         const event = new Event("paste", { bubbles: true, cancelable: true });
         Object.defineProperty(event, "clipboardData", { value: data });
         el.dispatchEvent(event);
       });
       await expect(page.locator(".chips")).toContainText("paste.png");
+      await button("预览附件 paste.png").click();
+      await expect(dialog.getByRole("img", { name: "paste.png" })).toBeVisible();
+      await button("关闭附件预览").click();
+      await expect(button("预览附件 paste.png")).toBeVisible();
       await button("发送").click();
       await expect(page.locator(".chips")).toHaveCount(0);
       const { commands, uploads } = await probe();

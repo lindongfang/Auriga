@@ -26,7 +26,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await row.getByLabel("复制消息").click();
     expect((await probe()).copied).toBe(source);
     await button("返回列表").click();
-    await button("已归档").click();
+    await button("归档").click();
     await button("Stored").click();
     await expect(page.getByText(/引用工作区文件/)).toBeVisible();
     await expect(links).toHaveCount(0);
@@ -77,8 +77,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("关闭协作区").click();
     await expect(input).toHaveValue("local");
     await button("返回列表").click();
-    await button("返回摘要").click();
-    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await button("切换节点").click();
+    await page.locator(".node-popover").getByRole("region", { name: "远端", exact: true }).getByRole("button", { name: "远端", exact: true }).click();
     await button("Atlas").click();
     await input.fill("remote");
     await probe(true);

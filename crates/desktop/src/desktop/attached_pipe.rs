@@ -1,7 +1,7 @@
 //! `AttachedOwnerPipe` 自动拉起、有界退避附着、异常失联监听与活跃任务关窗守卫。
 
 use auriga_client::local::{read_server_frame_poll, write_client_frame};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -301,6 +301,7 @@ pub struct AttachedOwnerClient {
     accepted_features: Vec<String>,
     outbound_tx: mpsc::Sender<ClientFrame>,
     pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>>,
+    active_subscriptions: Arc<Mutex<BTreeSet<String>>>,
     inbound_state: Arc<Mutex<InboundDispatchState>>,
     req_prefix: String,
     req_seq: AtomicU64,
@@ -336,12 +337,15 @@ impl AttachedOwnerClient {
         let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>();
         let pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>> =
             Arc::new(Mutex::new(BTreeMap::new()));
+        let active_subscriptions: Arc<Mutex<BTreeSet<String>>> =
+            Arc::new(Mutex::new(BTreeSet::new()));
         let inbound_state = Arc::new(Mutex::new(InboundDispatchState::default()));
         let disconnected = Arc::new(AtomicBool::new(false));
         let disconnect_reason = Arc::new(Mutex::new(None));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let io_pending = Arc::clone(&pending_commands);
+        let io_subs = Arc::clone(&active_subscriptions);
         let io_inbound = Arc::clone(&inbound_state);
         let io_disc = Arc::clone(&disconnected);
         let io_reason = Arc::clone(&disconnect_reason);
@@ -353,6 +357,7 @@ impl AttachedOwnerClient {
                     stream,
                     &outbound_rx,
                     &io_pending,
+                    &io_subs,
                     &io_inbound,
                     &io_disc,
                     &io_reason,
@@ -377,6 +382,7 @@ impl AttachedOwnerClient {
             accepted_features: welcome.accepted_features,
             outbound_tx,
             pending_commands,
+            active_subscriptions,
             inbound_state,
             req_prefix,
             req_seq: AtomicU64::new(1),
@@ -468,9 +474,41 @@ impl AttachedOwnerClient {
                 .disconnect_notice()
                 .unwrap_or_else(|| "宿主连接已断开".to_owned()));
         }
+        match &frame {
+            ClientFrame::Subscribe {
+                subscription_id, ..
+            } => {
+                if let Ok(mut guard) = self.active_subscriptions.lock() {
+                    guard.insert(subscription_id.clone());
+                }
+            }
+            ClientFrame::Unsubscribe { subscription_id } => {
+                if let Ok(mut guard) = self.active_subscriptions.lock() {
+                    guard.remove(subscription_id);
+                }
+            }
+            _ => {}
+        }
         self.outbound_tx
             .send(frame)
             .map_err(|_| "桌面管道发送通道已关闭".to_owned())
+    }
+
+    /// 清理前端页面重载（F5 / Ctrl+R）前遗留在本连接上的未退订订阅，避免累积触及单连接订阅上限。
+    pub fn reset_active_subscriptions(&self) {
+        if self.disconnected.load(Ordering::Acquire) {
+            return;
+        }
+        let stale: Vec<String> = self
+            .active_subscriptions
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g).into_iter().collect())
+            .unwrap_or_default();
+        for subscription_id in stale {
+            let _ = self
+                .outbound_tx
+                .send(ClientFrame::Unsubscribe { subscription_id });
+        }
     }
 
     /// 发送同步控制指令并等待对应 `CommandOutcome`。
@@ -864,6 +902,7 @@ fn run_attached_io_loop(
     mut stream: LocalOwnerStream,
     outbound_rx: &mpsc::Receiver<ClientFrame>,
     pending_commands: &Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>,
+    active_subscriptions: &Mutex<BTreeSet<String>>,
     inbound_state: &Mutex<InboundDispatchState>,
     disconnected: &AtomicBool,
     disconnect_reason: &Mutex<Option<String>>,
@@ -892,6 +931,18 @@ fn run_attached_io_loop(
         match read_server_frame_poll(&mut stream, Duration::from_millis(20), stop_flag) {
             Ok(Some(frame)) => {
                 let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
+                if let ServerFrame::SubscriptionRejected {
+                    ref subscription_id,
+                    ..
+                }
+                | ServerFrame::SubscriptionClosed {
+                    ref subscription_id,
+                    ..
+                } = frame
+                    && let Ok(mut guard) = active_subscriptions.lock()
+                {
+                    guard.remove(subscription_id);
+                }
                 if let ServerFrame::CommandResult {
                     ref request_id,
                     ref outcome,

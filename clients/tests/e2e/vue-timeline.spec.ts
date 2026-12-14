@@ -96,9 +96,9 @@ async function open(page: Page, large = false) {
     (window as Window & { timelineProbe?: (mode: string, key: number, text: string) =>
       { calls: string[]; copied: string } }).timelineProbe!(String(m), Number(k), String(t)), [mode, key, text]);
   await page.goto("http://127.0.0.1:4175");
-  await button("管理会话").click();
+  await button("切换至 远程").click();
   await button("A").click();
-  await expect(button("停止跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   return { button, probe, errors };
 }
 
@@ -143,10 +143,12 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       const { button, probe, errors } = await open(page);
       if (viewport.width === 390) await button("返回列表").click();
       await button("B").click();
+      await button("工作区详情").click();
       await expect(button("跟随")).toBeVisible();
       expect((await probe("replace", 1, "background")).calls).not.toContain("follow-B");
       await expect(page.locator("article")).toHaveText(/B-only/);
       await button("跟随").click();
+      await page.keyboard.press("Escape");
       if (viewport.width === 390) await button("返回列表").click();
       await button("A").click();
       await expect(page.getByText("background")).toBeVisible();
@@ -158,11 +160,12 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await probe("ready");
       await expect.poll(async () => (await probe()).calls.filter(c => c.startsWith("follow")).length).toBe(4);
       expect(before.filter(c => c.startsWith("follow"))).toEqual(["follow-A", "follow-B"]);
-      await button("管理会话").click();
       await button("A").click();
       await probe("replace", 1, "current");
       await expect(page.getByText("current")).toBeVisible();
+      await button("工作区详情").click();
       await button("停止跟随").click();
+      await page.keyboard.press("Escape");
       await probe("replace", 1, "obsolete");
       await expect(page.getByText("current")).toBeVisible();
       expect((await probe()).calls.at(-1)).toBe("stop");

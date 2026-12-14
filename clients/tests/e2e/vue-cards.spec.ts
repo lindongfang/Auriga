@@ -52,7 +52,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(main.getByText("Current-1 · 进行中")).toBeVisible();
     await open();
     await expect(stage).toContainText("Child · 0/2");
-    await stage.getByRole("button", { name: "任务", exact: true }).click();
+    await button("任务").click();
     await expect(stage).toContainText("完成 1/3");
     await update(1, plan("New", ["completed", "completed", "completed"]));
     await expect(stage).toContainText("完成 3/3");

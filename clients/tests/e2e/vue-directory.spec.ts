@@ -80,24 +80,40 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
     (window as Window & { directoryProbe?: (stage: string) => string[] }).directoryProbe!(s), stage);
   await page.setViewportSize({ width: 390, height: 600 });
   await page.goto(url);
-  const local = page.getByRole("region", { name: "本机" });
-  const a = page.getByRole("region", { name: "A" });
+  const switcher = page.getByRole("button", { name: "切换节点", exact: true });
+  const pop = page.locator(".node-popover");
+  const openNodes = async () => {
+    if (!(await pop.isVisible())) await switcher.click();
+  };
+  await openNodes();
+  const local = pop.getByRole("region", { name: "本机", exact: true });
+  const a = pop.getByRole("region", { name: "A", exact: true });
+  const b = pop.getByRole("region", { name: "B", exact: true });
   await expect(local).toContainText("正在加载会话");
   await expect(a).toContainText("正在加载会话");
-  await expect(page.getByRole("region", { name: "B" })).toContainText("无会话读取权限");
+  await expect(b).toContainText("无会话读取权限");
+  await expect(b.locator("button")).toHaveCount(1);
+  await expect(b.getByRole("button", { name: "设置", exact: true })).toBeVisible();
+
   await probe("list");
-  await expect(local).toContainText("暂无会话");
+  await expect(page.locator(".sidebar-list")).toContainText("暂无会话");
+  await openNodes();
   await expect(a).toContainText("会话同步失败");
+
   await probe("push");
-  await expect(a).toContainText("A<img src=x>");
-  await expect(local).toContainText("L<img src=x>");
-  await expect(page.locator("img, input, textarea, select")).toHaveCount(0);
-  await expect(page.locator("button")).toHaveText(["设置", "管理会话", "设置", "管理会话", "设置"]);
-  await expect(page.getByRole("region", { name: "B" }).locator("button")).toHaveText(["设置"]);
+  await expect(page.locator(".sidebar-list")).toContainText("L<img src=x>");
+  await expect(page.locator("img, select")).toHaveCount(0);
+  await openNodes();
+  await a.getByRole("button", { name: "A", exact: true }).click();
+  await expect(page.locator(".sidebar-list")).toContainText("A<img src=x>");
+  await expect(page.locator("img, select")).toHaveCount(0);
+
   expect((await probe("disconnect")).sort()).toEqual(["A:session_list", "A:subscribe", "L:session_list", "L:subscribe", "L:subscribe"]);
-  await expect(a).toContainText("已断开");
-  await expect(a.locator("li")).toHaveCount(0);
-  await expect(local.locator("li")).toHaveCount(1);
+  await expect(page.getByRole("region", { name: "A", exact: true })).toContainText("已断开");
+  await expect(page.locator("aside .row")).toHaveCount(0);
+  await page.getByRole("button", { name: "切换至 本机", exact: true }).click();
+  await expect(page.locator("aside .row")).toHaveCount(1);
+  await expect(page.locator(".sidebar-list")).toContainText("L<img src=x>");
   await expect(page.locator("body")).not.toContainText("private-marker");
   expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);

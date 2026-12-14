@@ -43,7 +43,7 @@ features/
     plan/  subagents/  raw-inspector/
   settings/
     workbench/  environment/  remote/  system/
-  command-center/  usage/
+  command-center/
 actions/
   session/  turn/  approval/  attachment/
   workspace/  node/  settings/

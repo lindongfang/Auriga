@@ -65,9 +65,19 @@ export async function setup(page: Page, extraRemote = false) {
   const probe = (mode = "") => page.evaluate(key => (window as Window & { settingsProbe(mode: string): {
     calls: { node: string; action: string; payload: object }[]; writes: string[]; storage: number } }).settingsProbe(key), mode);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const region = (name: string) => page.getByRole("region", { name, exact: true });
-  const enter = (name: string) => region(name).getByRole("button", { name: "管理会话" }).click();
-  const settings = (name: string) => region(name).getByRole("button", { name: "设置" }).click();
+  const openNodes = async () => {
+    const pop = page.locator(".node-popover");
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    return pop;
+  };
+  const enter = async (name: string) => {
+    const pop = await openNodes();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
+  const settings = async (name: string) => {
+    const pop = await openNodes();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name: "设置", exact: true }).click();
+  };
   const checkErrors = () => expect(errors).toEqual([]);
   const check = async () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&

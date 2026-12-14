@@ -7,30 +7,184 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 </script>
 
 <template>
-  <p>阅读宽度保存在本机。主题和对话过程仅在当前窗口生效。</p>
-  <p v-if="preferences.notice" role="alert">{{ preferences.notice }}</p>
-  <fieldset>
+  <p class="app-hint">阅读宽度保存在本机。主题和对话过程仅在当前窗口生效。</p>
+  <p v-if="preferences.notice" class="app-alert" role="alert">{{ preferences.notice }}</p>
+
+  <fieldset class="app-card">
     <legend>主题</legend>
-    <button v-for="id in themes" :key="id" :aria-pressed="appearance.theme === id"
-            @click="appearance.selectTheme(id)">{{ labels[id] }}</button>
+    <div class="theme-grid">
+      <button v-for="id in themes" :key="id" class="theme-card" :class="'swatch-' + id" :aria-pressed="appearance.theme === id"
+              @click="appearance.selectTheme(id)">
+        <span class="swatch-preview" aria-hidden="true">
+          <span class="sw-rail" />
+          <span class="sw-canvas">
+            <span class="sw-bar" />
+            <span class="sw-pill" />
+          </span>
+        </span>
+        <span class="theme-name">{{ labels[id] }}</span>
+      </button>
+    </div>
   </fieldset>
-  <fieldset>
-    <legend>阅读宽度</legend>
-    <button v-for="size in widths" :key="size" :aria-pressed="appearance.width === size"
-            @click="appearance.selectWidth(size)">{{ size }} px</button>
+
+  <fieldset class="app-card row-card">
+    <div class="row-info">
+      <legend>阅读宽度</legend>
+      <span class="row-sub">限制主对话流与底部输入坞的最大阅读列宽</span>
+    </div>
+    <div class="st-seg">
+      <button v-for="size in widths" :key="size" class="st-seg-btn mono" :aria-pressed="appearance.width === size"
+              @click="appearance.selectWidth(size)">{{ size }} px</button>
+    </div>
   </fieldset>
-  <fieldset>
-    <legend>对话过程</legend>
-    <button v-for="[id, title] in modes" :key="id" :aria-pressed="appearance.mode === id"
-            @click="appearance.selectMode(id)">{{ title }}</button>
+
+  <fieldset class="app-card row-card">
+    <div class="row-info">
+      <legend>对话过程</legend>
+      <span class="row-sub">控制思考块、只读探索与工作流步骤的默认折叠密度</span>
+    </div>
+    <div class="st-seg">
+      <button v-for="[id, title] in modes" :key="id" class="st-seg-btn" :aria-pressed="appearance.mode === id"
+              @click="appearance.selectMode(id)">{{ title }}</button>
+    </div>
   </fieldset>
 </template>
 
 <style scoped>
-p { color: var(--text-muted); }
-fieldset { margin-top: 24px; min-width: 0; }
-legend { font-weight: 600; margin-bottom: 8px; }
-button { margin: 0 6px 6px 0; padding: 7px 12px; border-radius: 8px; background: var(--bg-sidebar); }
-button:hover { background: var(--row-hover); }
-button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.app-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.app-alert {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--amber-text);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+
+.app-card {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-default);
+}
+
+legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.theme-grid {
+  clear: both;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.theme-card {
+  padding: 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.theme-card:hover {
+  border-color: var(--accent-border);
+}
+.theme-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.swatch-preview {
+  height: 52px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 24% 1fr;
+}
+
+.sw-canvas {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.sw-bar {
+  display: block;
+  width: 65%;
+  height: 5px;
+  border-radius: 9999px;
+  opacity: 0.35;
+  background: currentColor;
+}
+.sw-pill {
+  align-self: flex-end;
+  display: block;
+  width: 42%;
+  height: 9px;
+  border-radius: 4px;
+}
+
+.theme-card.swatch-daylight .sw-rail { background: var(--swatch-daylight-rail); }
+.theme-card.swatch-daylight .sw-canvas { background: var(--swatch-daylight-canvas); color: var(--swatch-obsidian-rail); }
+.theme-card.swatch-daylight .sw-pill { background: var(--swatch-daylight-accent); }
+
+.theme-card.swatch-obsidian .sw-rail { background: var(--swatch-obsidian-rail); }
+.theme-card.swatch-obsidian .sw-canvas { background: var(--swatch-obsidian-canvas); color: var(--swatch-daylight-canvas); }
+.theme-card.swatch-obsidian .sw-pill { background: var(--swatch-obsidian-accent); }
+
+.theme-card.swatch-slate .sw-rail { background: var(--swatch-slate-rail); }
+.theme-card.swatch-slate .sw-canvas { background: var(--swatch-slate-canvas); color: var(--swatch-daylight-canvas); }
+.theme-card.swatch-slate .sw-pill { background: var(--swatch-slate-accent); }
+
+.theme-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: center;
+}
+.theme-card[aria-pressed="true"] .theme-name {
+  color: var(--accent-text);
+}
+
+.row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.row-info legend {
+  float: none;
+  margin-bottom: 0;
+}
+.row-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
 </style>

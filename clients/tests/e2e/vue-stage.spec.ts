@@ -13,6 +13,7 @@ async function candidate(page: Page) {
     const rows = [
       { sessionId: "a", title: "Atlas", generation: "g", isRunning: true },
       { sessionId: "b", title: "Paper", generation: "g", isRunning: false, pendingApprovals: 1 },
+      { sessionId: "c", title: "Cold", generation: "tg1_boot2_0", isRunning: false },
     ];
     let generation = "g";
     let watch = "", stream = "", seq = 4, starts = 0;
@@ -75,7 +76,10 @@ async function candidate(page: Page) {
           const { action, payload } = f.command;
           calls.push(action);
           const sessionId = payload.sessionId;
-          const gen = sessionId === "a" ? generation : null;
+          const gen = sessionId === "a" ? generation : (sessionId === "c" ? "tg1_boot1_1" : null);
+          const coldItems = [{ itemKey: "ck1", turnIndex: 1, text: "", kind: "plan_checklist",
+            planChecklist: plan("cold-task"),
+            stamp: { anchorSeq: 1, eventSeq: 1, generation: "tg1_boot1_1" } }];
           const current = generation === "g" ? items : [
             { itemKey: "k1", text: "", kind: "plan_checklist", planChecklist: plan("replacement"),
               turnIndex: 1, stamp: { anchorSeq: 2, eventSeq: 2, generation } },
@@ -83,8 +87,11 @@ async function candidate(page: Page) {
               turnIndex: 1, stamp: { anchorSeq: 4, eventSeq: 4, generation } },
           ];
           const data = action === "session_list" ? { sessions: rows }
-            : action === "session_history_page" ? { sessionId, generation: gen, items: sessionId === "a" ? current : [],
-              persistedWatermarkSeq: gen ? seq : 0, nextCursorTurn: null, hasWriteGap: false }
+            : action === "workspace_files_list" ? { sessionId, files: [], truncated: false }
+            : action === "session_history_page" ? { sessionId, generation: gen,
+              items: sessionId === "a" ? current : (sessionId === "c" ? coldItems : []),
+              persistedWatermarkSeq: sessionId === "a" ? seq : (sessionId === "c" ? 1 : 0),
+              nextCursorTurn: null, hasWriteGap: false }
             : { sessionId, generation: gen, subagents: sessionId === "a" && generation === "g" ? [
               { delegationId: "child", title: "Research", status: "running", parentAnchorSeq: 1 }] : [] };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
@@ -96,13 +103,12 @@ async function candidate(page: Page) {
   });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "管理会话" }).click();
   const probe = (mode = "") => page.evaluate(key => (window as Window & {
     stageProbe(value: string): { starts: number; calls: string[] }
   }).stageProbe(key), mode);
   const stage = page.getByRole("complementary", { name: "协作区" });
   const show = async () => {
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await button(page.viewportSize()!.width < 640 ? "打开协作区" : "任务").click();
     await expect(stage).toBeVisible();
   };
@@ -133,6 +139,9 @@ test("VSTG-001 五区主题、断点与草稿", async ({ page }) => {
     await button("切换主题 · " + name).click();
   }
   expect(colors.size).toBe(3);
+  const rightRailBtns = page.getByRole("navigation", { name: "右侧协作导航轨" }).getByRole("button");
+  await expect(rightRailBtns).toHaveCount(3);
+  expect(await rightRailBtns.evaluateAll(els => els.map(el => el.getAttribute("aria-label")))).toEqual(["文件", "任务", "子代理"]);
   await show();
   for (const name of ["调整会话栏", "调整协作区"]) {
     const divider = page.getByRole("separator", { name });
@@ -161,6 +170,27 @@ test("VSTG-001 五区主题、断点与草稿", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("VSTG-001 未选会话与跨启动冷历史会话均可点击右侧三标签", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { button, stage, errors } = await candidate(page);
+  for (const label of ["文件", "任务", "子代理"]) {
+    await button(label).click();
+    await expect(stage).toBeVisible();
+    await expect(stage).toContainText("尚未选择会话");
+  }
+  await button("子代理").click();
+  await expect(stage).toHaveCount(0);
+  await button("Cold").click();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
+  await button("任务").click();
+  await expect(stage).toContainText("cold-task");
+  await button("文件").click();
+  await expect(stage).toContainText("没有匹配的文件");
+  await button("子代理").click();
+  await expect(stage).toContainText("暂无子代理");
+  expect(errors).toEqual([]);
+});
+
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
   test("VSTG-002 协作数据随主会话更新", async ({ page }) => {
@@ -170,11 +200,12 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(stage).toContainText("current");
     await probe("change");
     await expect(stage).toContainText("updated-5");
-    await stage.getByText("变更", { exact: true }).click();
+    await button("文件").click();
+    await stage.getByRole("tab", { name: "变更" }).click();
     await expect(stage).toContainText("预览已截断");
     await stage.locator("summary").click();
     await expect(stage).toContainText("+ note");
-    await stage.getByText("子代理", { exact: true }).click();
+    await button("子代理").click();
     await expect(stage).toContainText("Research");
     await button("关闭协作区").click();
     await probe("change");
@@ -183,18 +214,18 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("关闭协作区").click();
     await button("返回列表").click();
     await button("Paper").click();
-    await expect(button("跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await button(width === 390 ? "打开协作区" : "任务").click();
     await probe("change");
     await expect(stage).toContainText("暂无任务清单");
-    expect((await probe()).calls.every(a => ["session_list", "session_history_page", "session_subagents_list"].includes(a))).toBe(true);
+    expect((await probe()).calls.every(a => ["session_list", "session_history_page", "session_subagents_list", "workspace_files_list"].includes(a))).toBe(true);
     expect(errors).toEqual([]);
   });
 
   test("VSTG-002/003 流先换代后复用同键", async ({ page }) => {
     const { button, stage, probe, show, errors } = await candidate(page);
     await button("Atlas").click();
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await page.locator("article").filter({ hasText: "stage-marker" }).press("Shift+F10");
     await button("检查消息数据").press("Enter");
     await expect(stage).toContainText("stage-marker");
@@ -216,7 +247,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   test("VSTG-003 来源卸载后返回当前详情", async ({ page }) => {
     const { button, stage, probe } = await candidate(page);
     await button("Atlas").click();
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     const article = page.locator("article").filter({ hasText: "stage-marker" });
     await article.press("Shift+F10");
     await button("检查消息数据").press("Enter");

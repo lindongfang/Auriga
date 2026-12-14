@@ -84,7 +84,7 @@ async function candidate(page: Page, admin = false, disconnect = "") {
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
-  const trigger = page.getByRole("region", { name: "本机" }).getByRole("button", { name: "设置" });
+  const trigger = button("设置");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();

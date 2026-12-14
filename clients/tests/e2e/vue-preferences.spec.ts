@@ -2,20 +2,17 @@ import { test, expect } from "@playwright/test";
 import { setup } from "../support/settings-session";
 
 test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", async ({ page }) => {
-  const { button, enter, settings, checkErrors } = await setup(page);
+  const { button, settings, checkErrors } = await setup(page);
   await page.evaluate(() => {
     localStorage.setItem("auriga.workbench.readingWidthPx", "920");
     localStorage.setItem("auriga.workbench.sidebarViewMode", "priority");
   });
   await page.reload();
-  await enter("本机");
-  await expect(button("状态优先级")).toHaveAttribute("aria-pressed", "true");
-  await button("层级树").click();
-  await button("已归档").click();
+  await expect(button("会话")).toHaveAttribute("aria-pressed", "true");
+  await button("目录").click();
+  await button("归档").click();
   await page.reload();
-  await enter("本机");
-  await expect(button("层级树")).toHaveAttribute("aria-pressed", "true");
-  await button("返回摘要").click();
+  await expect(button("目录")).toHaveAttribute("aria-pressed", "true");
   await settings("本机");
   await button("外观").click();
   await expect(button("920 px")).toHaveAttribute("aria-pressed", "true");
@@ -59,7 +56,6 @@ test("VPREF-002 目录选择、取消、失败、重连与成功回执", async (
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual(seed);
   await open(["/local"]);
   await submit("/saved");
-  await button("返回摘要").click();
   await enter("远端");
   await open();
   await submit("/one");
@@ -69,11 +65,9 @@ test("VPREF-002 目录选择、取消、失败、重连与成功回执", async (
     await submit("/" + n);
     expected.splice(0, expected.length, ...[...new Set(["/" + n, ...expected])].slice(0, 6));
   }
-  await button("返回摘要").click();
   await enter("远端二");
   await open();
   await submit("/second");
-  await button("返回摘要").click();
   await enter("远端");
   await open(expected);
   const before = await probe();
@@ -96,14 +90,12 @@ test("VPREF-002 目录选择、取消、失败、重连与成功回执", async (
   await enter("远端");
   await open();
   await button("取消").click();
-  await button("返回摘要").click();
   await enter("远端二");
   await open(["/second"]);
   await page.reload();
   await enter("远端二");
   await open();
   await button("取消").click();
-  await button("返回摘要").click();
   await enter("本机");
   await open(["/saved", "/local"]);
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({

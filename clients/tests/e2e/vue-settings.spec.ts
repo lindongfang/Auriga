@@ -15,7 +15,6 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("新建会话").click();
     await expect(selected).not.toBeChecked();
     await button("取消").click();
-    await button("返回摘要").click();
     await settings("远端");
     const before = await probe();
     await policy.click();
@@ -48,15 +47,16 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(calls.map(c => [c.node, c.payload])).toEqual([["R", base], ["R", { ...base,
       useWorktree: true, newBranch: "work/topic", baseBranch: null }]]);
     await button("Alpha").click();
+    await button("工作区详情").click();
     await button("派生会话").click();
     await expect(selected).toHaveCount(0);
     await expect(page.getByLabel("新分支")).toBeVisible();
     await button("取消").click();
-    await button("归档").click();
+    await button("返回列表").click();
+    await page.locator(".tree-leaf").filter({ hasText: "Alpha" }).locator(".row-more-btn").click();
+    await page.locator(".session-popover").getByRole("button", { name: "归档", exact: true }).click();
     await expect(page.getByRole("checkbox")).not.toBeChecked();
     await button("取消").click();
-    await button("返回列表").click();
-    await button("返回摘要").click();
     await probe("replace");
     await settings("远端");
     await expect(policy).not.toBeChecked();
@@ -91,7 +91,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const side = page.locator(".sidebar");
     const stage = page.locator(".stage");
     await input.fill("draft");
-    await expect(button("跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     for (const flags of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
       for (const key of ["j", "b"]) await input.dispatchEvent("keydown", { key, ctrlKey: true, ...flags });
     }
@@ -126,7 +126,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { button, settings, probe, check } = await setup(page);
     await settings("本机");
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("全局用量不可用");
+    await expect(dialog).not.toContainText("全局用量");
+    await expect(page.getByRole("button", { name: "用量统计" })).toHaveCount(0);
     await expect(dialog).toContainText("防休眠");
     await button("通知").click();
     await expect(dialog).toContainText("无法读取");

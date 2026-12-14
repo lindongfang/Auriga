@@ -7,14 +7,13 @@ function stats(values: number[]) {
   return { samples: values.length, p50: percentile(.5), p95: percentile(.95) };
 }
 
-test("Vue candidate workload", async ({ page, browser }) => {
+test("Vue workbench workload", async ({ page, browser }) => {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.name));
   page.on("console", e => { if (e.type() === "error") errors.push(e.type()); });
   await page.addInitScript(install);
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await button("管理会话").click();
   const counts = () => page.evaluate(() => [window.bench.active(), window.bench.histories, window.bench.follows]);
   async function visit(i: number, warm: boolean) {
     return button("Bench" + i).evaluate(async (el, marker) => {
@@ -80,7 +79,9 @@ test("Vue candidate workload", async ({ page, browser }) => {
   expect(await counts()).toEqual([20, 20, 20]);
   for (let i = 0; i < 20; i++) {
     await button("Bench" + i).click();
+    await button("工作区详情").click();
     await button("停止跟随").click();
+    await page.keyboard.press("Escape");
   }
   expect(await counts()).toEqual([0, 20, 20]);
   expect(errors).toEqual([]);
@@ -95,9 +96,8 @@ test("Vue file index and diff", async ({ page, browser }) => {
   await page.addInitScript(install);
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await button("管理会话").click();
   await button("Bench0").click();
-  await expect(button("停止跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   const result = await button("文件").evaluate(async el => {
     const tasks: number[] = [];
     const observer = PerformanceObserver.supportedEntryTypes.includes("longtask")
@@ -146,7 +146,6 @@ test("Vue history prepend and scroll", async ({ page, browser }) => {
   await page.goto("/");
   await page.evaluate(() => { window.bench.paged = true; });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await button("管理会话").click();
   await button("Bench0").click();
   const rows = page.locator(".reader article");
   await expect(rows).toHaveCount(10);

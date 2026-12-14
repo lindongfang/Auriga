@@ -114,9 +114,8 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
     agentProbe(value: string): { calls: string[]; copied: string }
   }).agentProbe(key), mode);
   const stage = page.locator(".stage");
-  await button("管理会话").click();
   await button("Atlas").click();
-  await expect(button("停止跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   for (const current of ["daylight", "obsidian", "slate"]) {
     if (current === theme) break;
     await button("切换主题 · " + current).click();

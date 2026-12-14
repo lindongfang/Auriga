@@ -103,12 +103,17 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     }
   }
 
-  async function list(archived: boolean) {
+  async function list(archived: boolean, keepSelection = false) {
     if (disposed || state.submitting) return;
     const ticket = ++listing;
-    clear();
-    state.archived = archived;
-    state.archives = [];
+    const switching = !keepSelection || state.archived !== archived;
+    if (switching) {
+      clear();
+      state.archived = archived;
+      state.archives = [];
+    } else {
+      state.editor = null;
+    }
     state.listing = true;
     state.warning = "";
     try {
@@ -118,7 +123,10 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           state.archives = rows;
           reconcile();
         }
-      } else await api.refresh();
+      } else {
+        await api.refresh();
+        if (ticket === listing) reconcile();
+      }
     } catch {
       if (ticket === listing) state.warning = "列表读取失败，请刷新。";
     } finally {
@@ -166,11 +174,12 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return selected.load(feeds.get(selected.row.sessionId) === selected);
   }
 
-  async function edit(kind: Operation, directory = "") {
+  async function edit(kind: Operation, directory = "", explicitTarget?: SessionRow | null) {
     if (disposed || state.editor || state.submitting || state.listing || (kind !== "create" && turn?.state.reverting)) return;
-    if (kind === "fork" && (external.state.directory || !canFork(state.selected, state.archived))) return;
+    const candidate = kind === "create" ? null : (explicitTarget ?? state.selected);
+    if (kind === "fork" && (external.state.directory || !canFork(candidate, state.archived))) return;
     if (external.state.directory) clear();
-    const target = kind === "create" ? null : state.selected;
+    const target = kind === "create" ? null : candidate;
     if (kind !== "create" && (!target || !current(target))) return;
     state.feedback = "";
     const editor = { kind, directory, target, drivers: null, error: "" };

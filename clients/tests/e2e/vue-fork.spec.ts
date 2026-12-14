@@ -67,7 +67,8 @@ async function setup(page: Page) {
   });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+  await button("切换节点").click();
+  await page.locator(".node-popover").getByRole("region", { name: "远端", exact: true }).getByRole("button", { name: "远端", exact: true }).click();
   const calls = (action: string) => page.evaluate(name => (window as Window & {
     calls: { action: string; payload: object }[];
   }).calls.filter(c => c.action === name).map(c => c.payload), action);
@@ -91,6 +92,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByText(/原生派生/)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(button("派生当前会话")).toBeFocused();
+    await button("工作区详情").click();
     await button("派生会话").click();
     await button("other").click();
     await expect(page.getByText(/不继承历史/)).toBeVisible();
@@ -132,6 +134,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(await calls("session_create")).toEqual([{ workspacePath: "/project", harnessId: "first", title: null,
       useWorktree: true, baseBranch: null, newBranch: "feature/work" }]);
     await button("Alpha").click();
+    await button("工作区详情").click();
     await button("派生会话").click();
     await button("other").click();
     await page.getByLabel("新分支").fill("fork/other");
@@ -143,13 +146,15 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   });
   for (const label of ["归档", "彻底删除"]) test("VFRK-003 清理默认与复核 " + label, async ({ page }) => {
     const { button, calls, check } = await setup(page);
-    await button("Alpha").click();
     const cleanup = page.getByLabel("同时清理受管工作树");
-    await button(label).click();
+    const moreBtn = page.locator(".tree-leaf").filter({ hasText: "Alpha" }).locator(".row-more-btn");
+    await moreBtn.click();
+    await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
     await cleanup.check();
     await expect(page.getByRole("dialog")).toContainText("不可撤销");
     await page.keyboard.press("Escape");
-    await button(label).click();
+    await moreBtn.click();
+    await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
     await expect(cleanup).not.toBeChecked();
     await cleanup.check();
     await check();
@@ -159,7 +164,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       { sessionId: "a", cleanupWorktree: true, ...(label === "归档" && { archived: true }) },
     ]);
     if (label === "归档") {
-      await button("已归档").click();
+      await button("归档").click();
       await button("Alpha").click();
       await expect(button("派生会话")).toHaveCount(0);
       await button("恢复会话").click();
@@ -171,6 +176,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   test("VFRK-001 失权后弹窗关闭", async ({ page }) => {
     const { button, calls } = await setup(page);
     await button("Alpha").click();
+    await button("工作区详情").click();
     await button("派生会话").click();
     await page.getByLabel("新分支").fill("fork/new");
     await page.evaluate(() => (window as Window & { revoke(): void }).revoke());

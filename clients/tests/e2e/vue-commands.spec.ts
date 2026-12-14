@@ -47,17 +47,19 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await input.press("Escape");
     await expect(editor).toBeFocused();
     await expect(editor).toHaveValue("draft\n@src");
+    if (width === 390) await button("返回列表").click();
     await button("命令中心").click();
     await expect(input).toBeFocused();
     await check();
     await input.press("Escape");
     await expect(button("命令中心")).toBeFocused();
+    if (width === 390) await button("Atlas").click();
     await command("打开设置：快捷键", "Meta+k");
     await expect(page.getByRole("heading", { name: "快捷键" })).toBeVisible();
     await page.keyboard.press("Control+k");
     await expect(input).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await check();
   });
 
@@ -87,7 +89,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await input.fill("feat/sessions");
     await expect(page.getByRole("option")).toHaveCount(2);
     await input.press("Enter");
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await check();
   });
 
@@ -100,7 +102,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await mode("");
     await button("返回列表").click();
     await button("Other").click();
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     await page.keyboard.press("Control+k");
     await input.fill("only-b.ts");
     await expect(page.getByRole("option")).toHaveCount(1);
@@ -113,17 +115,18 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByText(/正在读取归档/)).toBeVisible();
     await input.press("Escape");
     await button("返回列表").click();
-    await button("返回摘要").click();
-    const restricted = page.getByRole("region", { name: "通知端" });
+    await button("切换节点").click();
+    const pop = page.locator(".node-popover");
+    const restricted = pop.getByRole("region", { name: "通知端", exact: true });
     await expect(restricted).toContainText("无会话读取权限");
-    await expect(restricted.getByRole("button", { name: "管理会话" })).toHaveCount(0);
+    await expect(restricted.getByRole("button", { name: "通知端", exact: true })).toHaveCount(0);
     const before = (await probe()).targets;
     await page.keyboard.press("Control+k");
     await expect(input).toHaveCount(0);
     expect((await probe()).targets).toEqual(before);
     expect(before.some(s => s.startsWith("N/"))).toBe(false);
     await mode("");
-    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await pop.getByRole("region", { name: "远端", exact: true }).getByRole("button", { name: "远端", exact: true }).click();
     await page.keyboard.press("Control+k");
     await input.fill("Remote archive");
     await expect(page.getByRole("option")).toHaveCount(1);

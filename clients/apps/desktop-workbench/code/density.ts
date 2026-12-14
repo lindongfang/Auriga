@@ -1,7 +1,5 @@
 /**
- * 4 档对话过程展示密度纯逻辑过滤器与同轮用量归并引擎。
- *
- * 严格遵守 `styles -> components -> workbench` 单向分层：零 `workbench/*` 引用、零 DOM 依赖。
+ * 4 档对话过程展示密度纯逻辑过滤器（零框架与零 DOM 依赖）。
  */
 
 import {
@@ -10,7 +8,6 @@ import {
   type SessionTreePendingGates,
   type SubagentTimelineState,
   type TimelineRenderBlock,
-  type TurnUsagePayload,
 } from "@auriga/contract-client";
 
 /** 四档过程展示密度枚举。 */
@@ -22,7 +19,6 @@ export type TimelineDisplayEntry =
       readonly kind: "item";
       readonly key: string;
       readonly item: ProjectedTimelineItem;
-      readonly associatedTurnUsage?: TurnUsagePayload | undefined;
     }
   | {
       readonly kind: "readonly_tool_group";
@@ -62,7 +58,7 @@ export function isRunningOrErrorTimelineItem(
 }
 
 /** 判定时间线内某个子代理是否处于运行中或携带有待决门禁（支持递归兜底）。 */
-export function hasSubagentPendingOrRunningWork(
+function hasSubagentPendingOrRunningWork(
   item: ProjectedTimelineItem,
   options?: BuildTimelineDisplayOptions,
 ): boolean {
@@ -152,15 +148,9 @@ function isPendingGateItem(item: ProjectedTimelineItem): boolean {
   return false;
 }
 
-interface TurnUsageAssociationResult {
-  readonly usageByAssistantKey: ReadonlyMap<string, TurnUsagePayload>;
-  readonly consumedUsageKeys: ReadonlySet<string>;
-}
-
 /**
  * 判定是否为后端回合结束时发出的空正文 `turn_end` 哨兵（`assistant_message` + `isComplete` + 空正文），
- * 避免时间线多出空正文 `Codex` 行或误将 `turn_usage` 归并到空哨兵上。
- * 未完成的流式占位（`isComplete === false`）绝不过滤。
+ * 避免时间线渲染空正文助手行。未完成的流式占位（`isComplete === false`）绝不过滤。
  */
 export function isEmptyTurnEndSentinel(item: ProjectedTimelineItem): boolean {
   if (item.kind !== "assistant_message" || !item.isComplete) {
@@ -170,72 +160,6 @@ export function isEmptyTurnEndSentinel(item: ProjectedTimelineItem): boolean {
     return false;
   }
   return item.itemKey.endsWith(":turn_end") || item.turnUsage === null;
-}
-
-/**
- * 为时间线中的 `turn_usage` 关联所属的已完成 `assistant_message`：
- * 1. 优先精确绑定同 `turnIndex` 的最后一条非空已完成助手消息；
- * 2. 若同 `turnIndex` 无非空已完成助手，则仅在当前交互段（不跨 `user_prompt` 边界）内就近回退到尚未绑定精确用量的最近一条非空已完成助手消息；
- * 3. 均未命中时保留独立 `turn_usage` 条目由时间线降级为轻量内联脚注条展示。
- */
-function associateTurnUsageToAssistants(
-  items: readonly ProjectedTimelineItem[],
-): TurnUsageAssociationResult {
-  const lastCompleteAssistantByTurn = new Map<number, string>();
-  for (const item of items) {
-    if (
-      item.kind === "assistant_message" &&
-      item.isComplete &&
-      !isEmptyTurnEndSentinel(item)
-    ) {
-      lastCompleteAssistantByTurn.set(item.turnIndex, item.itemKey);
-    }
-  }
-
-  const usageByAssistantKey = new Map<string, TurnUsagePayload>();
-  const exactBoundAssistants = new Set<string>();
-  const consumedUsageKeys = new Set<string>();
-  let latestSegmentAssistantKey: string | null = null;
-
-  for (const item of items) {
-    if (item.kind === "user_prompt") {
-      latestSegmentAssistantKey = null;
-      continue;
-    }
-    if (
-      item.kind === "assistant_message" &&
-      item.isComplete &&
-      !isEmptyTurnEndSentinel(item)
-    ) {
-      latestSegmentAssistantKey = item.itemKey;
-      continue;
-    }
-    if (item.kind !== "turn_usage") {
-      continue;
-    }
-
-    const exactTarget = lastCompleteAssistantByTurn.get(item.turnIndex);
-    if (exactTarget) {
-      if (item.turnUsage !== null) {
-        usageByAssistantKey.set(exactTarget, item.turnUsage);
-        exactBoundAssistants.add(exactTarget);
-      }
-      consumedUsageKeys.add(item.itemKey);
-      continue;
-    }
-
-    if (
-      latestSegmentAssistantKey &&
-      !exactBoundAssistants.has(latestSegmentAssistantKey)
-    ) {
-      if (item.turnUsage !== null) {
-        usageByAssistantKey.set(latestSegmentAssistantKey, item.turnUsage);
-      }
-      consumedUsageKeys.add(item.itemKey);
-    }
-  }
-
-  return { usageByAssistantKey, consumedUsageKeys };
 }
 
 function collectZenKeptAssistantKeys(
@@ -276,7 +200,6 @@ function collectZenKeptAssistantKeys(
 function appendRenderBlocks(
   target: TimelineDisplayEntry[],
   blocks: readonly TimelineRenderBlock[],
-  usageMap: ReadonlyMap<string, TurnUsagePayload> | null,
 ): void {
   for (const block of blocks) {
     if (block.kind === "readonly_tool_group") {
@@ -286,50 +209,35 @@ function appendRenderBlocks(
         items: block.items,
       });
     } else {
-      const usage = usageMap?.get(block.item.itemKey);
       target.push({
         kind: "item",
         key: block.key,
         item: block.item,
-        associatedTurnUsage: usage,
       });
     }
   }
 }
 
 /**
- * 按指定过程展示密度过滤并分组时间线条目。
- * - `expanded` / `all`：保留全量（同轮 `turn_usage` 归并至助手气泡，无对应助手气泡时保留原条目）；
+ * 按指定过程展示密度过滤并分组时间线条目（直接剔除空正文 `turn_end` 哨兵与 `turn_usage` 条目）。
+ * - `expanded` / `all`：保留全量对话与过程条目；
  * - `compact`：将连续可折叠中间活动折叠为 `compact_work_fold`（点击可局部展开）；
- * - `zen`：隐藏可折叠过程、`file_diff`、`turn_usage` 与中间过渡助手消息，绝不隐藏待决门禁/含门禁子代理/运行与错误条目。
+ * - `zen`：隐藏可折叠过程、`file_diff` 与中间过渡助手消息，绝不隐藏待决门禁/含门禁子代理/运行与错误条目。
  */
 export function buildTimelineDisplayEntries(
   items: readonly ProjectedTimelineItem[],
   mode: ChatDisplayMode,
   options?: BuildTimelineDisplayOptions,
 ): readonly TimelineDisplayEntry[] {
-  const cleanedItems = items.filter((it) => !isEmptyTurnEndSentinel(it));
-  const association =
-    mode === "zen" ? null : associateTurnUsageToAssistants(cleanedItems);
-  const usageMap = association ? association.usageByAssistantKey : null;
-  const consumedUsageKeys = association ? association.consumedUsageKeys : null;
-
-  const filterStandaloneUsage = (source: readonly ProjectedTimelineItem[]) =>
-    source.filter((it) => {
-      if (it.kind !== "turn_usage") {
-        return true;
-      }
-      if (mode === "zen") {
-        return false;
-      }
-      return !consumedUsageKeys?.has(it.itemKey);
-    });
+  const visibleItems = items.filter(
+    (it) => !isEmptyTurnEndSentinel(it) && it.kind !== "turn_usage",
+  );
 
   if (mode === "zen") {
-    const keptAssistants = collectZenKeptAssistantKeys(cleanedItems, options);
+    const keptAssistants = collectZenKeptAssistantKeys(visibleItems, options);
     const zenEntries: TimelineDisplayEntry[] = [];
-    for (const item of cleanedItems) {
-      if (item.kind === "file_diff" || item.kind === "turn_usage") {
+    for (const item of visibleItems) {
+      if (item.kind === "file_diff") {
         continue;
       }
       if (isFoldableActivityItem(item, options)) {
@@ -347,22 +255,21 @@ export function buildTimelineDisplayEntries(
     return zenEntries;
   }
 
-  const effectiveItems = filterStandaloneUsage(cleanedItems);
   const out: TimelineDisplayEntry[] = [];
 
   if (mode === "compact") {
     const expandedFolds = options?.expandedWorkFolds ?? {};
     let i = 0;
-    while (i < effectiveItems.length) {
-      const cur = effectiveItems[i]!;
+    while (i < visibleItems.length) {
+      const cur = visibleItems[i]!;
       if (isFoldableActivityItem(cur, options)) {
         const foldBatch: ProjectedTimelineItem[] = [cur];
         let j = i + 1;
         while (
-          j < effectiveItems.length &&
-          isFoldableActivityItem(effectiveItems[j]!, options)
+          j < visibleItems.length &&
+          isFoldableActivityItem(visibleItems[j]!, options)
         ) {
-          foldBatch.push(effectiveItems[j]!);
+          foldBatch.push(visibleItems[j]!);
           j += 1;
         }
         const foldKey = `wf:${cur.itemKey}`;
@@ -374,7 +281,7 @@ export function buildTimelineDisplayEntries(
           expanded: isExpanded,
         });
         if (isExpanded) {
-          appendRenderBlocks(out, buildRenderBlocks(foldBatch), usageMap);
+          appendRenderBlocks(out, buildRenderBlocks(foldBatch));
         }
         i = j;
         continue;
@@ -383,13 +290,12 @@ export function buildTimelineDisplayEntries(
         kind: "item",
         key: cur.itemKey,
         item: cur,
-        associatedTurnUsage: usageMap?.get(cur.itemKey),
       });
       i += 1;
     }
     return out;
   }
 
-  appendRenderBlocks(out, buildRenderBlocks(effectiveItems), usageMap);
+  appendRenderBlocks(out, buildRenderBlocks(visibleItems));
   return out;
 }

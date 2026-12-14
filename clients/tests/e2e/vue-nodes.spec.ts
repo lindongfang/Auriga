@@ -75,7 +75,7 @@ async function setup(page: Page) {
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const open = async () => {
-    await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "设置" }).click();
+    await button("设置").click();
     await button("节点连接").click();
   };
   const probe = (stage = "") => page.evaluate(s => (window as Window & { nodeTest(s: string): string[] }).nodeTest(s), stage);
@@ -109,13 +109,18 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("确认配对").click();
     await expect(page.getByText("等待远端批准")).toBeVisible();
     await button("关闭设置").click();
-    await expect(page.getByRole("region", { name: "P" })).toHaveCount(0);
+    await button("切换节点").click();
+    await expect(page.locator(".node-popover").getByRole("region", { name: "P" })).toHaveCount(0);
+    await button("切换节点").click();
     await open();
     await expect(page.getByText("等待远端批准")).toBeVisible();
     await probe("approve");
     await expect(page.getByText(/配对已批准/)).toBeVisible();
     await button("关闭设置").click();
-    await expect(page.getByRole("region", { name: "P" })).toContainText("在线");
+    await button("切换节点").click();
+    await expect(page.locator(".node-popover").getByRole("region", { name: "P" })
+      .getByRole("status", { name: "在线" })).toBeVisible();
+    await button("切换节点").click();
     expect((await probe()).filter(c => ["submitted", "invalid", "P/session_list"].includes(c))).toEqual(["submitted", "P/session_list"]);
     await check();
   });

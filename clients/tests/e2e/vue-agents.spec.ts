@@ -5,8 +5,7 @@ async function candidate(page: Page, theme = "daylight") {
   const { errors, probe, button, stage } = await openAgentSession(page, theme);
   await probe("delegate");
   if (page.viewportSize()!.width < 640) await button("打开协作区").click();
-  if (await stage.isVisible()) await stage.getByRole("button", { name: "子代理", exact: true }).click();
-  else await button("子代理").click();
+  await button("子代理").click();
   await expect(stage).toContainText("标识不可用");
   await expect(stage).toContainText("Review");
   expect((await probe()).calls.filter(s => s.includes("child-"))).toEqual([]);

@@ -79,8 +79,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("加载输出 1").click();
     await expect(page.getByText("正在读取…", { exact: true })).toBeVisible();
     await button("返回列表").click();
-    await button("返回摘要").click();
-    await page.getByRole("region", { name: "远端" }).getByRole("button", { name: "管理会话" }).click();
+    await button("切换节点").click();
+    await page.locator(".node-popover").getByRole("region", { name: "远端", exact: true }).getByRole("button", { name: "远端", exact: true }).click();
     await button("Atlas").click();
     await summary.click();
     await button("加载输出 1").click();

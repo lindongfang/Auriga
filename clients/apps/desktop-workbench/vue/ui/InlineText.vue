@@ -14,6 +14,17 @@ defineProps<{ nodes: readonly MarkdownInlineNode[] }>();
 </template>
 
 <style scoped>
-a { color: var(--accent); text-decoration: underline; }
-code { background: var(--bg-code); font: .92em var(--font-mono); padding: 2px 4px; border-radius: 4px; }
+a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+code {
+  background: var(--bg-code);
+  border: 1px solid var(--border-hairline);
+  font: 0.91em var(--font-mono);
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  color: var(--text-primary);
+}
 </style>

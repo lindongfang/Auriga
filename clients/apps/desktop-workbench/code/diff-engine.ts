@@ -1,5 +1,5 @@
 /**
- * 双入口共享的纯 TypeScript 代码差异与行号工具，不依赖 DOM。
+ * 桌面工作台纯 TypeScript 代码差异与行号工具，不依赖 DOM。
  *
  * 包含：
  * - CRLF 归一化与 `WorkspaceFileChangeKind` / `FileDiffChangeKind` 枚举统一；

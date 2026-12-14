@@ -100,11 +100,17 @@ async function candidate(page: Page) {
     });
   });
   await page.goto("http://127.0.0.1:4175");
-  await expect(page.getByRole("button", { name: "管理会话" })).toHaveCount(2);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const pop = page.locator(".node-popover");
+  await button("切换节点").click();
+  await expect(pop.locator("button.node-pick")).toHaveCount(2);
+  await button("切换节点").click();
   const probe = (mode: string) => page.evaluate(m =>
     (window as Window & { manageProbe?: (value: string) => string[] }).manageProbe!(m), mode);
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const enter = (name: string) => page.getByRole("region", { name, exact: true }).getByRole("button", { name: "管理会话" }).click();
+  const enter = async (name: string) => {
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
   const check = async () => {
     expect(errors).toEqual([]);
     expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight)).toBe(true);
@@ -117,6 +123,7 @@ for (const outcome of ["release", "reject"]) {
     const { button, enter, probe, check } = await candidate(page);
     await enter("远端");
     await button("测试对话").click();
+    await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
     await button("重命名").click();
     await page.getByLabel("会话标题").fill("旧操作");
     await probe("write");
@@ -128,6 +135,7 @@ for (const outcome of ["release", "reject"]) {
     await probe("reconnect");
     await enter("远端");
     await button("测试对话").click();
+    await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
     await button("重命名").click();
     const field = page.getByLabel("会话标题");
     await field.fill("新连接草稿");
@@ -149,9 +157,8 @@ test("VSMS-003 取消配置和切换节点后交付旧归档列表", async ({ pa
   await button("新建会话").click();
   await expect(page.getByText("正在读取配置…")).toBeVisible();
   await button("取消").click();
-  await button("已归档").click();
+  await button("归档").click();
   await expect(page.getByText("正在读取列表…")).toBeVisible();
-  await button("返回摘要").click();
   await enter("本机");
   await probe("");
   await button("新建会话").click();
@@ -177,34 +184,37 @@ for (const width of [1280, 390]) {
     await probe("hold");
     await button("确认新建会话").dblclick();
     await probe("release");
-    await button("新增").click();
+    const rowMore = (title: string) => page.locator(".tree-leaf").filter({ hasText: title }).locator(".row-more-btn");
+    await rowMore("新增").click();
     await button("重命名").click();
     await page.getByLabel("会话标题").fill("修改后");
     await button("确认重命名").click();
-    await button("修改后").click();
     for (const label of ["归档", "彻底删除"]) {
-      await button(label).click();
+      const moreBtn = rowMore("修改后");
+      await moreBtn.click();
+      await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
       await expect(dialog).toContainText("修改后");
       if (label === "彻底删除") await expect(dialog).toContainText("不可撤销");
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
-      await expect(button(label)).toBeFocused();
-      await button(label).click();
+      await expect(moreBtn).toBeFocused();
+      await moreBtn.click();
+      await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
       await button(label === "归档" ? "确认归档会话" : "确认彻底删除").click();
       await expect(button("修改后")).toHaveCount(0);
       if (label === "归档") {
-        await button("已归档").click();
+        await button("归档").click();
         await button("修改后").click();
         await button("恢复会话").click();
         await button("确认恢复会话").click();
-        await button("修改后").click();
       }
     }
     await check();
-    await button("返回摘要").click();
     await enter("远端");
     await button("测试对话").click();
-    await button("彻底删除").click();
+    if (width === 390) await button("返回列表").click();
+    await rowMore("测试对话").click();
+    await page.locator(".session-popover").getByRole("button", { name: "彻底删除", exact: true }).click();
     const calls = await probe("revoke");
     await expect(dialog).toHaveCount(0);
     await expect(page.getByRole("region", { name: "远端" })).toContainText("无会话读取权限");
@@ -221,7 +231,9 @@ for (const width of [1280, 390]) {
     await probe("gap");
     await button("测试对话").click();
     await expect(page.getByRole("alert")).toContainText("缺口");
-    await expect(page.getByText("历史快照 · 子会话 1")).toBeVisible();
+    await button("工作区详情").click();
+    await expect(page.getByRole("dialog", { name: "工作区详情" })).toContainText("历史快照");
+    await page.keyboard.press("Escape");
     await expect(page.getByText("工具调用")).toBeVisible();
     await expect(page.locator("img")).toHaveCount(0);
     const first = page.locator("article").filter({ hasText: "L10<img" });
@@ -230,16 +242,19 @@ for (const width of [1280, 390]) {
     await expect(page.locator("article")).toHaveCount(20);
     expect(Math.abs((await first.boundingBox())!.y - y)).toBeLessThan(2);
     await probe("fail");
+    await button("工作区详情").click();
     await button("重新读取").click();
+    await page.keyboard.press("Escape");
     await expect(page.getByRole("alert")).toContainText("读取失败");
     await probe("");
     await button("重新读取").click();
     await expect(first).toBeVisible();
     await check();
     await probe("hold");
+    await button("工作区详情").click();
     await button("重新读取").click();
+    await page.keyboard.press("Escape");
     await button("返回列表").click();
-    await button("返回摘要").click();
     await enter("远端");
     await probe("");
     await button("测试对话").click();

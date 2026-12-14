@@ -67,7 +67,6 @@ async function candidate(page: Page) {
   const calls = (name: string) => page.evaluate(action => (window as Window & {
     calls: { action: string; payload: { text?: string | null; attachmentBlobIds?: string[] } }[]
   }).calls.filter(c => c.action === action).map(c => c.payload), name);
-  await button("管理会话").click();
   const more = button("目录更多 · /project");
   const browse = async (right = false) => {
     await more.click({ button: right ? "right" : "left" });
@@ -97,7 +96,9 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
   test("VEXT-001 懒加载、分页、降级和还焦", async ({ page }) => {
     const { button, browse, calls, more, errors } = await candidate(page);
-    await button("刷新列表").click();
+    await expect(button("刷新列表")).toHaveCount(0);
+    await button("切换节点").click();
+    await page.keyboard.press("Escape");
     await more.click();
     await page.keyboard.press("Escape");
     await expect(more).toBeFocused();
@@ -163,7 +164,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       await page.getByLabel("接管消息正文").fill("continue");
     }
     await button(send ? "发送并接管" : "登记并接管").click();
-    await expect(button("停止跟随")).toBeVisible();
+    await expect(page.locator(".chat-resume-hint")).toBeVisible();
     const result = await calls("external_session_prompt");
     expect(result).toHaveLength(1);
     expect(result[0]?.text).toBe(send ? "continue" : null);

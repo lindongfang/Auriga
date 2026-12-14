@@ -58,15 +58,14 @@ async function fixture(page: Page, admin = false) {
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (stage = "") => page.evaluate(s => (window as Window & { lifecycle(s: string): string[] }).lifecycle(s), stage);
-  const local = page.getByRole("region", { name: "本机" });
-  const open = local.getByRole("button", { name: "设置" });
+  const open = button("设置");
   await expect(open).toBeVisible();
   const check = async () => {
     await expect(page.locator("body")).not.toContainText("private-marker");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   };
-  return { open, button, probe, check, local };
+  return { open, button, probe, check };
 }
 
 for (const width of [390, 1280]) test.describe(String(width), () => {
@@ -96,16 +95,19 @@ for (const width of [390, 1280]) test.describe(String(width), () => {
     await check();
   });
   test("VWIN-002 本机重连与状态恢复", async ({ page }) => {
-    const { local, open, button, probe, check } = await fixture(page);
-    await expect(local).toContainText("L会话");
+    const { open, button, probe, check } = await fixture(page);
+    await expect(page.locator(".sidebar")).toContainText("L会话");
     await probe("lost");
-    await expect(local).not.toContainText("L会话");
+    await expect(page.locator(".sidebar")).not.toContainText("L会话");
+    await button("切换至 R").click();
     await expect(page.getByText("R会话")).toBeVisible();
     expect(await probe()).not.toContain("desktop_reconnect_host");
     await button("重新连接宿主").click();
     await expect(page.getByText(/本机重连失败/)).toBeVisible();
     await button("重新连接宿主").click();
-    await expect(local).toContainText("L会话");
+    await button("切换节点").click();
+    await page.locator(".node-popover").getByRole("region", { name: "本机", exact: true }).getByRole("button", { name: "本机", exact: true }).click();
+    await expect(page.locator(".sidebar")).toContainText("L会话");
     const calls = await probe("status");
     expect(calls.filter(c => c.startsWith("L/"))).toEqual(
       [...Array(2).fill(["L/host_status", "L/sessions_summary", "L/session_list"])].flat());
@@ -115,7 +117,8 @@ for (const width of [390, 1280]) test.describe(String(width), () => {
     await check();
   });
   test("VWIN-003 显式停机与真实断开分离", async ({ page }) => {
-    const { local, open, button, probe, check } = await fixture(page, width === 390);
+    const { open, button, probe, check } = await fixture(page, width === 390);
+    const local = page.getByRole("region", { name: "本机", exact: true });
     await open.click();
     await button("节点连接").click();
     await button("停止本机宿主").click();

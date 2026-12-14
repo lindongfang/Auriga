@@ -72,7 +72,9 @@ async function open(page: Page) {
     (window as Window & { gates: (k: string, p: object) => object[] }).gates(String(id), Object(patch)), [key, change]);
   await page.goto("http://127.0.0.1:4175");
   const enter = async (node: string) => {
-    await page.getByRole("region", { name: node, exact: true }).getByRole("button", { name: "管理会话" }).click();
+    const pop = page.locator(".node-popover");
+    if (!(await pop.isVisible())) await page.getByRole("button", { name: "切换节点", exact: true }).click();
+    await pop.getByRole("region", { name: node, exact: true }).getByRole("button", { name: node, exact: true }).click();
     await page.getByRole("button", { name: "Test s" }).click();
     await expect(page.locator(".decision")).toHaveCount(8);
   };
@@ -99,7 +101,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       await button("返回列表").click();
       await button("Test s").click();
       await expect(card(0)).toContainText("echo demo");
-      await expect(button("停止跟随")).toBeVisible();
+      await expect(page.locator(".chat-resume-hint")).toBeVisible();
       await probe("b", { status: "pending" });
       await expect(page.locator(".notice")).toContainText("待审批 2");
       await expect(card(1)).toContainText("子会话 · child");
@@ -189,7 +191,6 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       expect(await probe()).toEqual(expected);
       await verify();
       await button("返回列表").click();
-      await button("返回摘要").click();
       await enter("远程");
       await expect(card(4)).toContainText("请在宿主本机");
       await expect(card(4).locator("button")).toHaveCount(0);

@@ -113,44 +113,165 @@ function keydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <ModalFrame title="命令中心" @cancel="emit('cancel')">
-    <label><Search :size="17" />
+  <ModalFrame medium flush title="命令中心" @cancel="emit('cancel')">
+    <label class="cmd-search">
+      <Search :size="16" class="cmd-icon" />
       <input v-model="query" aria-label="搜索命令" role="combobox" aria-expanded="true" aria-controls="commands"
              :aria-activedescendant="index >= 0 ? 'cmd-' + index : undefined"
-             placeholder="搜索会话、分支、文件或设置" autocomplete="off" @keydown="keydown" />
+             placeholder="搜索会话、分支、文件或设置…" autocomplete="off" @keydown="keydown" />
     </label>
-    <p v-if="warning" role="alert">{{ warning }}</p>
-    <p v-if="archiveNote || fileNote" role="status">{{ archiveNote }} {{ fileNote }}</p>
-    <div id="commands" ref="list" role="listbox" aria-label="命令结果">
+
+    <p v-if="warning" class="cmd-alert" role="alert">{{ warning }}</p>
+    <p v-if="archiveNote || fileNote" class="cmd-status" role="status">{{ archiveNote }} {{ fileNote }}</p>
+
+    <div id="commands" ref="list" role="listbox" aria-label="命令结果" class="cmd-list">
       <button v-for="(item, i) in matches.slice(start, start + size)" :id="'cmd-' + (i + start)" :key="item.id"
-              role="option" tabindex="-1" :aria-selected="i + start === index" :disabled="busy || (item.id === 'review' && !!blocked)"
+              class="cmd-item" role="option" tabindex="-1" :aria-selected="i + start === index"
+              :disabled="busy || (item.id === 'review' && !!blocked)"
               @mousedown.prevent @click="execute(item.id)">
-        <span>{{ item.label }}</span><small>{{ item.hint }}</small>
+        <span class="cmd-label">{{ item.label }}</span>
+        <small class="cmd-hint">{{ item.hint }}</small>
       </button>
     </div>
+
     <div v-if="matches.length > size" class="pages">
       <button :disabled="start === 0" @mousedown.prevent @click="select(start - size)">上一页</button>
-      <span>{{ start + 1 }} – {{ Math.min(matches.length, start + size) }}</span>
+      <span class="mono">{{ start + 1 }} – {{ Math.min(matches.length, start + size) }}</span>
       <button :disabled="start + size >= matches.length" @mousedown.prevent @click="select(start + size)">下一页</button>
     </div>
-    <p v-if="!matches.length">没有匹配的命令</p>
+
+    <p v-if="!matches.length" class="cmd-empty">没有匹配的命令</p>
+
     <footer>{{ busy ? "正在核对会话…" : matches.length + " 项" }} · ↑ ↓ 选择 · Enter 确认 · Esc 关闭</footer>
   </ModalFrame>
 </template>
 
 <style scoped>
-label, button { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; }
-label { border: 1px solid var(--divider); }
-input { flex: 1; min-width: 0; }
-[role="listbox"] { max-height: 45dvh; overflow-y: auto; margin-block: 10px; }
-button { text-align: left; width: 100%; font-size: 14px; }
-button:hover { background: var(--row-hover); }
-button[aria-selected="true"] { color: var(--accent); background: var(--accent-soft); }
-span { flex: 1; min-width: 0; }
-.pages { display: flex; align-items: center; text-align: center; font-size: 13px; }
-.pages button { width: auto; color: var(--accent); }
-.pages button:disabled { opacity: .45; }
-small { max-width: 48%; }
-small, footer, p { font-size: 12px; color: var(--text-muted); }
-p { margin-top: 8px; }
+.cmd-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.cmd-icon {
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+input::placeholder {
+  color: var(--text-muted);
+}
+
+.cmd-alert,
+.cmd-status {
+  margin: 0;
+  padding: 6px 16px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.cmd-alert {
+  color: var(--amber-text);
+  background: var(--amber-soft);
+}
+.cmd-status {
+  color: var(--text-muted);
+  background: var(--bg-surface-subtle);
+}
+
+.cmd-list {
+  max-height: min(46dvh, 380px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+}
+
+.cmd-item {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  position: relative;
+  transition: background 100ms ease, color 100ms ease;
+}
+.cmd-item:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+.cmd-item[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.cmd-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 530;
+}
+
+.cmd-hint {
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-chrome);
+}
+.cmd-item[aria-selected="true"] .cmd-hint {
+  color: var(--accent-text);
+}
+
+.pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pages button {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: var(--accent-text);
+}
+.pages button:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.cmd-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+footer {
+  padding: 8px 16px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--bg-surface-subtle);
+  border-top: 1px solid var(--border-hairline);
+}
 </style>

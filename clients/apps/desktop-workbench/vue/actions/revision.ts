@@ -14,7 +14,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     const { history, index, mode, reading, readError } = target.model;
     if (!row.supportsRevert || !api.valid() || state.disposed || target.disposed) return "当前会话无法回退";
     if (!history || history.hasWriteGap || reading || readError || !["snapshot", "following"].includes(mode) ||
-        !row.generation || row.generation !== index.generation) return "请先重新读取完整历史";
+        !row.generation || row.generation !== target.model.displayGeneration) return "请先重新读取完整历史";
     if (row.isRunning || row.queuedInputs) return "请等待运行和排队消息处理完成";
     if (row.pendingApprovals || index.gates.pendingApprovals.length || index.gates.pendingElicitations.length) {
       return "请先处理待审批或待回答事项";

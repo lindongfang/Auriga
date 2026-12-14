@@ -19,8 +19,8 @@ async function copy() {
 <template>
   <div class="fence">
     <header>
-      <span>{{ block.language || "代码" }}</span>
-      <span v-if="block.unclosed">输出中…</span>
+      <span class="lang mono">{{ block.language || "代码" }}</span>
+      <span v-if="block.unclosed" class="streaming">输出中…</span>
       <button type="button" aria-live="polite" @click="copy">{{ label }}</button>
     </header>
     <pre><code><template v-for="(line, i) in block.tokenizedLines" :key="i"><template v-if="i">{{ "\n" }}</template><span v-for="(token, j) in line" :key="j" :class="'tok-' + token.kind">{{ token.text }}</span></template></code></pre>
@@ -28,13 +28,74 @@ async function copy() {
 </template>
 
 <style scoped>
-.fence { background: var(--bg-code); border-radius: 10px; overflow: hidden; }
-header { display: flex; gap: 10px; align-items: center; color: var(--text-muted); font-size: 12px; padding: 6px 12px; border-bottom: 1px solid var(--divider); }
-header span:first-child { min-width: 0; overflow-wrap: anywhere; }
-button { margin-left: auto; color: var(--accent); padding: 4px; }
-pre { overflow: auto; padding: 14px; font: 13px/1.65 var(--font-mono); white-space: pre; }
-.tok-kw, .tok-prop { color: var(--accent); }
-.tok-str { color: var(--positive); }
-.tok-cmt { color: var(--text-muted); font-style: italic; }
-.tok-fn, .tok-typ, .tok-num { color: var(--warning); }
+.fence {
+  background: var(--bg-code);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--text-muted);
+  background: var(--bg-chrome);
+  font-size: 11.5px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.lang {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.streaming {
+  color: var(--accent-text);
+}
+
+button {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+button:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+pre {
+  margin: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  font: 12.5px/1.65 var(--font-mono);
+  white-space: pre;
+  color: var(--text-primary);
+}
+
+.tok-kw,
+.tok-prop {
+  color: var(--tok-kw);
+}
+.tok-str {
+  color: var(--tok-str);
+}
+.tok-cmt {
+  color: var(--tok-cmt);
+  font-style: italic;
+}
+.tok-fn,
+.tok-typ {
+  color: var(--tok-typ);
+}
+.tok-num {
+  color: var(--tok-num);
+}
 </style>

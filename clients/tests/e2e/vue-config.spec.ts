@@ -66,8 +66,12 @@ async function candidate(page: Page) {
     });
   });
   await page.goto("http://127.0.0.1:4175");
-  const enter = (name: string) => page.getByRole("region", { name, exact: true }).getByRole("button", { name: "管理会话" }).click();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const enter = async (name: string) => {
+    const pop = page.locator(".node-popover");
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
   const commands = (action: string) => page.evaluate(key =>
     (window as Window & { configCommands: { node: string; action: string; payload: object }[] }).configCommands
       .filter(c => c.action === key).map(c => ({ node: c.node, ...c.payload })), action);
@@ -96,7 +100,6 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(button("remote")).toHaveAttribute("aria-pressed", "false");
     await expect(button("extra")).toHaveCount(0);
     await button("取消").click();
-    await button("返回摘要").click();
     await enter("本机");
     await button("新建会话").click();
     await button("custom").click();
@@ -120,15 +123,23 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { enter, button, commands, errors } = await candidate(page);
     await enter("本机");
     await button("测试对话").click();
-    await page.locator("summary").click();
+    await expect(page.locator(".dock .selector")).toHaveText(["extra", "默认", "询问"]);
+    await button("模型 · extra").click();
+    const menu = page.getByRole("dialog").filter({ has: button("extra") });
+    await expect(menu).toBeVisible({ timeout: 15000 });
+    await expect(menu.locator(".select-menu")).toHaveCSS("border-radius", "10px");
+    await page.keyboard.press("Escape");
+    await expect(button("模型 · extra")).toBeFocused();
+    await button("模型 · extra").click();
     await expect(button("extra")).toHaveAttribute("aria-pressed", "true");
     expect(await commands("session_config_update")).toEqual([]);
     await button("base").click();
-    await expect(button("base")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("模型 · base")).toBeVisible();
+    await button("权限模式 · 询问").click();
     await button("完整（高危）").click();
-    await expect(page.locator("summary")).toContainText("高危");
+    await button("权限模式 · 完整（高危）").click();
     await button("询问").click();
-    await expect(button("询问")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("权限模式 · 询问")).toBeVisible();
     expect(await commands("session_config_update")).toEqual([
       { node: "L", sessionId: "s", model: "base" }, { node: "L", sessionId: "s", permissionMode: "all" },
       { node: "L", sessionId: "s", permissionMode: "ask" }]);
@@ -139,15 +150,15 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { enter, button, commands, errors } = await candidate(page);
     await enter("本机");
     await button("测试对话").click();
-    await page.locator("summary").click();
     await page.getByLabel("消息正文").fill("draft");
     await page.evaluate(() => (window as Window & { holdConfig(): void }).holdConfig());
+    await button("模型 · extra").click();
     await button("base").click();
-    await expect(button("完整（高危）")).toBeDisabled();
+    await expect(button("权限模式 · 询问")).toBeDisabled();
     await expect(button("发送")).toBeDisabled();
     await button("返回列表").click();
     await button("其他会话").click();
-    await expect(page.locator("summary")).toContainText("extra");
+    await expect(button("模型 · extra")).toBeVisible();
     await page.evaluate(() => (window as Window & { releaseConfig(): void }).releaseConfig());
     await expect(page.locator("body")).not.toContainText("配置未获批准");
     await button("返回列表").click();
@@ -162,16 +173,18 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { enter, button, commands, errors } = await candidate(page);
     await enter("本机");
     await button("测试对话").click();
-    await page.locator("summary").click();
     const send = async () => {
       await page.getByLabel("消息正文").fill("text");
       await button("发送").click();
       await expect(page.getByLabel("消息正文")).toHaveValue("");
     };
+    await button("推理强度 · 默认").click();
     await button("deep").click();
     await send();
+    await button("推理强度 · deep").click();
     await button("默认").click();
     await send();
+    await button("推理强度 · 默认").click();
     await button("deep").click();
     await button("返回列表").click();
     await button("其他会话").click();

@@ -55,7 +55,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     try {
       const blobId = await api.upload(file);
       if (state.disposed) return release(blobId);
-      state.attachments = [...state.attachments, { blobId, name: file.name, image }];
+      state.attachments = [...state.attachments, { blobId, name: file.name, image, file }];
     } catch {
       if (!state.disposed) state.notice = "附件上传失败，请重新选择。";
     } finally { state.uploading--; }

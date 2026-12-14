@@ -82,7 +82,11 @@ async function setup(page: Page) {
   const probe = (mode = "") => page.evaluate(m => (window as Window & { messages(mode: string): {
     calls: { action: string; payload: object }[]; copied: string } }).messages(m), mode);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const enter = (name: string) => page.getByRole("region", { name }).getByRole("button", { name: "管理会话" }).click();
+  const enter = async (name: string) => {
+    const pop = page.locator(".node-popover");
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
   await page.goto("http://127.0.0.1:4175");
   await enter("远端");
   await button("Atlas").click();
@@ -139,7 +143,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
   test("VMSG-002 归档会话只能复制", async ({ page }) => {
     const { button, edit, check } = await setup(page);
     await button("返回列表").click();
-    await button("已归档").click();
+    await button("归档").click();
     await button("Stored").click();
     await expect(button("复制消息").first()).toBeVisible();
     await expect(edit).toHaveCount(0);
@@ -177,7 +181,6 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect.poll(async () => (await probe()).calls.filter(c => c.action === "session_revert").length).toBe(1);
     if (mode === "leave") {
       await button("返回列表").click();
-      await button("返回摘要").click();
       await enter("本机");
       await button("Atlas").click();
       await input.fill("other");
@@ -188,7 +191,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       await expect(button("重新编辑")).toBeEnabled();
       expect((await probe()).calls.some(c => c.action === "session_prompt")).toBe(false);
     } else {
-      if (mode === "success") await expect(button("停止跟随")).toBeVisible();
+      if (mode === "success") await expect(page.locator(".chat-resume-hint")).toBeVisible();
       else {
         await expect(page.getByText(/重新发送被拒绝/)).toBeVisible();
         await page.getByText("查看上次编辑的正文").click();

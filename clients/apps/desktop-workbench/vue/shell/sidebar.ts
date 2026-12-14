@@ -1,6 +1,6 @@
 import { computed, nextTick, onScopeDispose, ref, shallowReactive, watch, watchEffect, type Ref } from "vue";
 import { useSidebar, type Timeline } from "../models";
-import { activity, directoryLabels, groupSessions, type Filter } from "../shared/sidebar";
+import { activity, directoryLabels, filters, formatStreamTime, groupSessions, type Filter } from "../shared/sidebar";
 import type { DirectoryNode } from "../shared/directory";
 import type { Management } from "../features/sessions";
 
@@ -13,60 +13,134 @@ export function sidebar(node: () => DirectoryNode, actions: Management, search: 
   const source = computed(() => s.archived ? s.archives : node().sessions);
   type Index = Timeline["index"];
   const subscriptions = new Map<string, { index: Index; stop: () => void }>();
-  const pending = shallowReactive(new Map<string, { generation: string | null; questions: number; approvals: number }>());
+  const pending = shallowReactive(new Map<string, {
+    generation: string | null;
+    questions: number;
+    approvals: number;
+    unstarted: boolean;
+    lastAtMs: number | null;
+  }>());
+
   watchEffect(() => {
-    const active = new Map<string, Index>();
+    const active = new Map<string, { index: Index; watermark: number; displayGen: () => string | null }>();
     for (const row of source.value) {
       const timeline = actions.timelineFor(row.sessionId);
       if (timeline?.history && (timeline.mode === "following" || timeline.mode === "snapshot")) {
-        active.set(row.sessionId, timeline.index);
+        active.set(row.sessionId, {
+          index: timeline.index,
+          watermark: timeline.history.lastEventSeq,
+          displayGen: () => timeline.displayGeneration,
+        });
       }
     }
     for (const [id, link] of subscriptions) {
-      if (active.get(id) === link.index) continue;
+      if (active.get(id)?.index === link.index) continue;
       link.stop();
       pending.delete(id);
       subscriptions.delete(id);
     }
-    for (const [id, index] of active) {
+    for (const [id, { index, watermark, displayGen }] of active) {
       if (subscriptions.has(id)) continue;
       let gates: Index["gates"] | undefined;
       let generation: string | null = null;
-      const stop = index.subscribe(() => {
-        if (index.gates === gates && generation === index.generation) return;
+      let unstarted: boolean | undefined;
+      let lastAtMs: number | null | undefined;
+      const sync = () => {
+        const currentGen = displayGen();
+        const total = index.range(null, 0, 0).total;
+        const nextUnstarted = watermark === 0 && total === 0;
+        const nextLastAtMs = total > 0 ? (index.range(null, total - 1, 1).items[0]?.createdAtMs ?? null) : null;
+        if (index.gates === gates && generation === currentGen && unstarted === nextUnstarted && lastAtMs === nextLastAtMs) return;
         gates = index.gates;
-        generation = index.generation;
-        pending.set(id, { generation, questions: gates.pendingElicitations.length, approvals: gates.pendingApprovals.length });
-      });
+        generation = currentGen;
+        unstarted = nextUnstarted;
+        lastAtMs = nextLastAtMs;
+        pending.set(id, {
+          generation,
+          questions: gates.pendingElicitations.length,
+          approvals: gates.pendingApprovals.length,
+          unstarted: nextUnstarted,
+          lastAtMs: nextLastAtMs,
+        });
+      };
+      const stop = index.subscribe(sync);
+      sync();
       subscriptions.set(id, { index, stop });
     }
   });
   onScopeDispose(() => { for (const link of subscriptions.values()) link.stop(); });
 
   const labels = computed(() => directoryLabels(source.value.map(row => row.workspacePath ?? "")));
-  const rows = computed(() => {
+  function rowState(row: DirectoryNode["sessions"][number]) {
+    const gates = pending.get(row.sessionId);
+    return gates && gates.generation === row.generation
+      ? activity(row, gates.questions, gates.approvals)
+      : activity(row);
+  }
+
+  function badgeTextFor(row: DirectoryNode["sessions"][number], state: ReturnType<typeof activity>): string {
+    if (s.archived) return "";
+    if (state.group === "待处理" || state.group === "运行中") return state.text;
+    if (node().status !== "ready") return "离线";
+    if (!priority.value && (filter.value === "运行中" || filter.value === "待处理")) return state.text;
+    const gates = pending.get(row.sessionId);
+    if (gates && gates.generation === row.generation && gates.unstarted) return "未开始";
+    return "";
+  }
+
+  function timeTextFor(row: DirectoryNode["sessions"][number]): string {
+    if (s.archived) return "";
+    const gates = pending.get(row.sessionId);
+    if (!gates || gates.generation !== row.generation) return "";
+    return formatStreamTime(gates.lastAtMs);
+  }
+
+  // 搜索匹配后的基础池，用于实时计算各状态筛选标签数字计数
+  const matchedRows = computed(() => {
     const word = search.value.trim().toLowerCase();
     return source.value.flatMap(row => {
       if (word && ![row.title || "未命名会话", row.gitBranch, row.workspacePath, row.harnessId]
         .some(text => text?.toLowerCase().includes(word))) return [];
-      const gates = pending.get(row.sessionId);
-      const state = gates?.generation === row.generation ? activity(row, gates.questions, gates.approvals) : activity(row);
-      if (!s.archived && filter.value !== "全部" && state.group !== filter.value &&
-          !(keep.value === row.sessionId && s.selected?.sessionId === row.sessionId)) return [];
-      return [{ ...row, activity: state }];
+      const state = rowState(row);
+      return [{ ...row, activity: state, badgeText: badgeTextFor(row, state), timeText: timeTextFor(row) }];
     });
   });
+
+  const counts = computed<Record<Filter, number>>(() => {
+    const totals: Record<Filter, number> = { 全部: matchedRows.value.length, 待处理: 0, 运行中: 0, 空闲: 0 };
+    for (const row of matchedRows.value) totals[row.activity.group]++;
+    return totals;
+  });
+
+  const rows = computed(() => matchedRows.value.filter(row =>
+    s.archived || priority.value || filter.value === "全部" || row.activity.group === filter.value ||
+    (keep.value === row.sessionId && s.selected?.sessionId === row.sessionId)));
+
   const groups = computed(() => groupSessions(rows.value, priority.value, prefs.pinned.has).map(({ name, entries }) => {
     const flat = priority.value || !name || !!search.value.trim();
     const folded = !flat && prefs.folded.has(name);
     const expanded = flat || prefs.expanded.has(name);
+    const attention = entries.filter(item => item.activity.group === "待处理").length;
     return {
-      name, label: priority.value ? name : labels.value.get(name), folded, expanded,
+      name, label: priority.value ? name : labels.value.get(name), folded, expanded, attention,
       total: entries.length, visible: folded ? [] : expanded ? entries : entries.slice(0, 3),
     };
   }));
+
+  // 左轨「会话」图标实时待处理数与运行态统计
+  const railStats = computed(() => {
+    let attention = 0;
+    let running = 0;
+    for (const row of node().sessions) {
+      const state = rowState(row);
+      if (state.group === "待处理") attention++;
+      else if (state.group === "运行中") running++;
+    }
+    return { attention, running };
+  });
+
   const directories = computed(() => Array.from(labels.value.keys()).filter(Boolean));
-  const collapsed = computed(() => directories.value.every(prefs.folded.has));
+  const collapsed = computed(() => directories.value.length > 0 && directories.value.every(prefs.folded.has));
   function toggleAll() {
     const fold = !collapsed.value;
     for (const path of directories.value) prefs.folded.set(path, fold);
@@ -75,7 +149,6 @@ export function sidebar(node: () => DirectoryNode, actions: Management, search: 
     if (s.submitting || s.listing) return;
     search.value = "";
     filter.value = "全部";
-    if (next === "archive" && s.archived) return void actions.list(false);
     if (next !== "archive") prefs.choose(next === "priority");
     if (s.archived !== (next === "archive")) void actions.list(next === "archive");
   }
@@ -107,10 +180,19 @@ export function sidebar(node: () => DirectoryNode, actions: Management, search: 
       }
     }
   }
+  const filteredOut = computed(() => {
+    const id = s.selected?.sessionId;
+    if (!id) return false;
+    if (!search.value.trim() && (priority.value || filter.value === "全部")) return false;
+    return source.value.some(row => row.sessionId === id) &&
+      !groups.value.some(group => group.visible.some(row => row.sessionId === id));
+  });
+
   watch(() => s.selected?.sessionId, id => { keep.value = id ?? ""; }, { flush: "sync" });
   watch(() => s.archived, () => { filter.value = "全部"; search.value = ""; });
   function showCurrent(container: HTMLElement | undefined) {
     void nextTick(() => container?.querySelector('.row[aria-current="true"]')?.scrollIntoView({ block: "nearest" }));
   }
-  return { prefs, priority, filter, labels, groups, collapsed, directories, toggleAll, view, choose, select, reveal, showCurrent };
+  void filters;
+  return { prefs, priority, filter, counts, railStats, labels, groups, collapsed, directories, filteredOut, toggleAll, view, choose, select, reveal, showCurrent };
 }

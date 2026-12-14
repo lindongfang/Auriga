@@ -13,8 +13,8 @@ export function timeline(nodeId: string, sessionId: string) {
   return shallowReactive({
     index: new TimelineIndex(nodeId, sessionId),
     history: null as History | null,
-    emptyFor: null as string | null,
-    get displayGeneration(): string | null { return this.index.generation ?? this.emptyFor; },
+    summaryFor: null as string | null,
+    get displayGeneration(): string | null { return this.summaryFor ?? this.index.generation; },
     childEpoch: 0,
     reading: false,
     readError: false,

@@ -73,14 +73,29 @@ async function setup(page: Page, width = 1280) {
     });
   }, paths);
   await page.goto("http://127.0.0.1:4175");
-  const manage = (name: string) => page.getByRole("region", { name }).getByRole("button", { name: "管理会话" });
-  await expect(manage("通知端")).toHaveCount(0);
-  await manage("本机").click();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("切换节点").click();
+  const pop = page.locator(".node-popover");
+  await expect(pop.getByText("筛选运行环境节点")).toBeVisible();
+  await expect(pop.locator(".node-local-tag")).toHaveText("本地");
+  await expect(pop.locator(".node-entry.current .node-state")).toHaveText(/^\d+$/);
+  await expect(button("刷新列表")).toHaveCount(0);
+  expect(await page.evaluate(() => {
+    const side = document.querySelector("aside.sidebar")!.getBoundingClientRect();
+    const box = document.querySelector(".node-popover")!.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.right - 12, box.top + 24);
+    return box.left >= side.left && box.right <= side.right && !!hit && document.querySelector(".node-popover")!.contains(hit);
+  })).toBe(true);
+  await expect(pop.getByRole("region", { name: "通知端", exact: true }).getByRole("button", { name: "通知端", exact: true })).toHaveCount(0);
+  await button("切换节点").click();
+  const switchNode = async (name: string) => {
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
   const probe = (finish = false) => page.evaluate(value => (window as Window & {
     sidebarProbe(finish: boolean): string[]
   }).sidebarProbe(value), finish);
-  return { check, manage, button, probe, search: page.getByLabel("搜索当前节点"), folders: page.locator(".folder") };
+  return { check, switchNode, button, probe, search: page.getByLabel("搜索当前节点"), folders: page.locator(".folder") };
 }
 
 test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
@@ -104,6 +119,10 @@ test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
   await search.clear();
   await expect(page.locator("aside .row")).toHaveCount(0);
   await button("全部展开").click();
+  await page.locator("aside .tree-leaf").first().getByRole("button", { name: "会话行快捷菜单", exact: true }).click();
+  await expect(page.locator(".session-popover .pop-item")).toHaveText(["重命名", "Fork", "归档", "彻底删除"]);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".session-popover")).toHaveCount(0);
   await button("在此新建会话 · " + paths[1]).click();
   await expect(page.getByLabel("工作目录")).toHaveValue(paths[1]!);
   await button("取消").click();
@@ -116,55 +135,62 @@ test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
 
 test("VSBR-002 当前和后台状态，摘要更新不切换", async ({ page }) => {
   const { check, button, probe } = await setup(page);
-  await button("状态优先级").click();
-  await expect(page.locator("aside h3")).toHaveText(["待介入 · 1", "运行 · 3", "已完成 · 6"]);
+  await button("会话").click();
+  await expect(page.getByRole("navigation", { name: "会话筛选" })).toHaveCount(0);
+  await expect(page.locator("aside h3")).toHaveText(["待处理 · 1", "运行中 · 3", "空闲 · 6"]);
   expect((await probe()).filter(c => c.startsWith("session_history"))).toEqual([]);
   await button("Demo00").click();
+  await expect(page.locator("aside h3")).toHaveText(["待处理 · 2", "运行中 · 2", "空闲 · 6"]);
   await expect(button("Demo00")).toContainText("待回答 1");
   await expect(button("Demo01")).toContainText("运行中");
-  await expect(button("Demo01")).toContainText("custom");
-  await expect(button("Demo01")).toContainText("本机 · C:/work/app");
-  await button("待介入").click();
+  await expect(button("Demo01")).toContainText("C:/work/app");
+  await expect(button("Demo01")).not.toContainText("custom");
+  await page.locator(".stream-section-head").first().click();
+  await expect(button("Demo00")).toHaveCount(0);
+  await button("定位当前会话").click();
+  await expect(button("Demo00")).toBeVisible();
+  await button("目录").click();
+  await button("待处理").click();
   await expect(page.locator("aside .row")).toHaveCount(2);
-  await button("运行").click();
+  await button("运行中").click();
   await button("Demo02").click();
   await probe(true);
-  await expect(button("Demo02")).toContainText("已完成");
+  await expect(button("Demo02")).toContainText("空闲");
   await expect(button("Demo02")).toHaveAttribute("aria-current", "true");
   await expect(button("Demo01")).toBeVisible();
-  await button("待介入").click();
+  await button("待处理").click();
   await expect(button("Demo00")).toHaveAttribute("aria-current", "true");
-  await button("已完成").click();
+  await button("空闲").click();
   await expect(page.locator("aside .row")).toHaveCount(7);
   await button("全部").click();
+  await expect(page.locator("aside .row")).toHaveCount(9);
+  await button("再显示 1 条").click();
   await expect(page.locator("aside .row")).toHaveCount(10);
   await check();
 });
 
 for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + width, async ({ page }) => {
-  const { check, button, folders, manage, search, probe } = await setup(page, width);
+  const { check, button, folders, switchNode, search, probe } = await setup(page, width);
   await check();
   const pin = button("置顶目录 · " + paths[0]);
   await pin.click();
   await folders.first().click();
-  await button("返回摘要").click();
-  await manage("远端").click();
+  await switchNode("远端");
   await expect(pin).toHaveAttribute("aria-pressed", "false");
   await expect(button("Demo00")).toBeVisible();
-  await button("返回摘要").click();
-  await manage("本机").click();
+  await switchNode("本机");
   await expect(pin).toHaveAttribute("aria-pressed", "true");
   await expect(button("Demo00")).toHaveCount(0);
-  for (const view of ["层级树", "状态优先级"]) {
+  for (const view of ["目录", "会话"]) {
     await button(view).click();
-    await button("已归档").click();
+    await button("归档").click();
     await expect(button("全部")).toHaveCount(0);
-    await button("已归档").click();
+    await button(view).click();
     await expect(button(view)).toHaveAttribute("aria-pressed", "true");
     await check();
   }
-  await button("层级树").click();
-  await button("运行").click();
+  await button("目录").click();
+  await button("运行中").click();
   await search.fill("missing");
   for (const title of ["Demo03", "Stored"]) {
     await page.keyboard.press("Control+k");
@@ -181,7 +207,6 @@ for (const width of [1280, 390]) test("VSBR-003 节点、归档和命令 " + wid
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length,
     localStorage.getItem("auriga.vue.sidebarViewMode.v1")])).toEqual([1, 0, "hierarchy"]);
   await page.reload();
-  await manage("本机").click();
   await expect(pin).toHaveAttribute("aria-pressed", "false");
   await check();
 });

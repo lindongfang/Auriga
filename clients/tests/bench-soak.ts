@@ -14,7 +14,6 @@ test("Vue long-running history and collection", async ({ page, browser, browserN
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const rows = page.locator(".reader article");
   const pending = page.getByText("待审批 2 · 待回答 0", { exact: false });
-  await button("管理会话").click();
   await button("Bench0").click();
   await expect(rows).toHaveCount(80);
   const bridge = await page.evaluate(() => window.bench.bridge());
@@ -69,13 +68,17 @@ test("Vue long-running history and collection", async ({ page, browser, browserN
       expect(drift).toBeLessThan(2);
       await expect(rows.last()).toContainText("s0-step-" + n);
       await expect(pending).toBeVisible();
+      await button("工作区详情").click();
       await button("停止跟随").click();
       await button("跟随").click();
+      await page.keyboard.press("Escape");
       expect(await page.evaluate(() => window.bench.cursor)).toBe(10000 + n);
       await button("Bench1").click();
       await expect(rows.last()).toContainText("s1-row-9999");
       await page.evaluate(() => window.bench.retired.push(new WeakRef(document.querySelector(".reader")!)));
+      await button("工作区详情").click();
       await button("停止跟随").click();
+      await page.keyboard.press("Escape");
       await button("Bench0").click();
       await expect(rows.last()).toContainText("s0-step-" + n);
       await expect(pending).toBeVisible();
@@ -115,7 +118,9 @@ test("Vue long-running history and collection", async ({ page, browser, browserN
     expect(sample.live).toBe(0);
     expect([...errors]).toEqual([]);
   }
+  await button("工作区详情").click();
   await button("停止跟随").click();
+  await page.keyboard.press("Escape");
   expect(await page.evaluate(() => window.bench.active())).toBe(0);
 });
 
@@ -131,21 +136,24 @@ test("Vue history retains followed approvals and releases retired ones", async (
       return [b.active(), ...["s0", "s1"].map(id => !!b.cards.get(id)?.deref())];
     });
   };
-  await button("管理会话").click();
   await button("Bench0").click();
-  await expect(button("停止跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   for (let i = 1; i <= 20; i++) {
     await button("Bench1").click();
     await expect(page.locator(".reader article").last()).toContainText("s1-row-9999");
     // 两份投影都应持有各自的卡片，防止只测到桥接入参被提前回收。
     expect(await collect()).toEqual([2, true, true]);
+    await button("工作区详情").click();
     await button("停止跟随").click();
+    await page.keyboard.press("Escape");
     await button("Bench0").click();
     await expect(page.locator(".reader article").last()).toContainText("s0-row-9999");
     expect(await collect()).toEqual([1, true, false]);
     expect(await page.evaluate(() => window.bench.histories)).toBe(i + 1);
   }
+  await button("工作区详情").click();
   await button("停止跟随").click();
+  await page.keyboard.press("Escape");
   await button("返回列表").click();
   await expect(page.locator(".reader")).toHaveCount(0);
   expect(await collect()).toEqual([0, false, false]);

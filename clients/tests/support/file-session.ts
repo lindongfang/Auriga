@@ -106,9 +106,8 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
   }, { rich: commands, prompts });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await page.getByRole("region", { name: "本机" }).getByRole("button", { name: "管理会话" }).click();
   await button("Atlas").click();
-  await expect(button(commands ? "停止跟随" : "跟随")).toBeVisible();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
   const probe = (release = false) => page.evaluate(r => (window as Window & {
     fileProbe(release: boolean): { calls: string[]; copied: string; targets: string[] }
   }).fileProbe(r), release);

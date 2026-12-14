@@ -52,6 +52,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
         onDelta(frame) {
           if (!valid()) return;
           resetCount = 0;
+          if (model.summaryFor !== null && model.summaryFor !== frame.stamp.generation) model.summaryFor = null;
           model.index.apply(frame);
           resume = { generation: frame.stamp.generation, lastEventSeq: frame.stamp.eventSeq };
         },
@@ -60,7 +61,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           if (++resetCount > 2) {
             interrupt();
             resume = null;
-            model.emptyFor = null;
+            model.summaryFor = null;
             model.history = null;
             model.index = freshIndex(nodeId, id);
             return;
@@ -117,6 +118,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
             }
           }
           if (!index.complete(index.begin({ kind: "subagents" }), side)) return interrupt(true);
+          model.summaryFor = null;
           model.history = index.snapshot();
           resume = { generation: gen, lastEventSeq: result.resumeEventSeq };
           model.mode = "following";
@@ -136,7 +138,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     stop();
     following = live;
     const version = epoch;
-    model.emptyFor = null;
+    model.summaryFor = null;
     const requestedFor = row.generation;
     model.index = freshIndex(nodeId, id);
     model.history = null;
@@ -153,8 +155,11 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           (side.generation ?? null) !== expected || (!empty && (!expected || !matches(page, id, expected))) ||
           !index.complete(index.begin({ kind: "history", scope: null }), page) ||
           !index.complete(index.begin({ kind: "subagents" }), side)) throw new Error("历史不一致");
-      // 无持久化水位的空页没有代际。只为展示和运行配置关联发起读取时的摘要，不构造恢复游标。
-      if (empty && !page.hasWriteGap && page.persistedWatermarkSeq === 0) model.emptyFor = requestedFor;
+      // 冷历史会话与空会话的控制面摘要代际可能为当前宿主启动期占位符，与 transcript 落盘代际不同；
+      // 初次按当前摘要读取（generation === null）成功时绑定发起读取时的摘要代际，直至实时流接管或摘要换代。
+      if (generation === null && (!empty || (!page.hasWriteGap && page.persistedWatermarkSeq === 0))) {
+        model.summaryFor = requestedFor;
+      }
       model.history = index.snapshot();
       resume = expected ? { generation: expected, lastEventSeq: page.persistedWatermarkSeq } : null;
       model.reading = false;

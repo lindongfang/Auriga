@@ -109,7 +109,7 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - **接口覆盖**。从[客户端合同](../../../clients/packages/contract-client/src/generated/contract.ts)提取 46 个命令名，分别核对旧端源码（排除 mock 和 preview）与[候选桥](../../../clients/apps/desktop-workbench/vue/backend/)中的字符串引用。旧端命中 43 个，候选命中 42 个。仅旧端引用的 `session_steer` 已按[输入差异](differences.md)退出。两端均未直接引用 `device_approve`、`push_target_register`、`push_target_unregister`。命令名核对不能证明权限、数据、交互或实际派发等价。
 - **会话上下文**。[VCTX-001 至 004](../../../clients/tests/e2e/vue-context.spec.ts)与[状态测试](../../../clients/tests/unit/vue-context.test.ts)覆盖[原生恢复](../../../openspec/specs/desktop-workbench/spec.md#L407)、静默提醒、顶栏详情与取消排队后的正文回填。
 - **消息引用**。[前缀解析](../../../clients/apps/desktop-workbench/vue/shared/messageReferences.ts)与[实时定位回归](../../../clients/tests/e2e/vue-references.spec.ts)覆盖普通主会话用户消息、精确路径、行号与返回路径。[Windows 实机](../../../testing/evidence/vue-cutover.md#Windows-文件引用审查与工作树)已核对改动后的实时内容和行号，远端断连仍待实测。
-- **设置**。[工作台页](../../../clients/apps/desktop-workbench/vue/features/settings/WorkbenchPanel.vue)已承接旧会话策略、快捷键及候选版本摘要。[VSET-001 至 003](../../../clients/tests/e2e/vue-settings.spec.ts)验证当前窗口内新建预选、面板切换与受限角色。桌面通知、免打扰、系统授权、防休眠尚无宿主控制接口，全局用量没有完整来源。网关的通知角色与推送绑定摘要不代表本机可弹出系统通知。
+- **设置**。[工作台页](../../../clients/apps/desktop-workbench/vue/features/settings/WorkbenchPanel.vue)已承接旧会话策略、快捷键及候选版本摘要。[VSET-001 至 003](../../../clients/tests/e2e/vue-settings.spec.ts)验证当前窗口内新建预选、面板切换与受限角色。桌面通知、免打扰、系统授权、防休眠尚无宿主控制接口。网关的通知角色与推送绑定摘要不代表本机可弹出系统通知。
 - **切换条件**。保留 SolidJS 生产入口与旧回归。[候选采样记录](../../../testing/evidence/vue-cutover.md)覆盖双内核合成负载、缓存回收与 Windows 兼容版本回退。[真实驱动复验](../../../testing/evidence/harness-verification.md#Vue-候选真实驱动复验)覆盖指定模型回复、重启恢复和停止。[真实交互验收](../../../testing/evidence/harness-verification.md#Vue-真实工具审批与附件)在 Windows 上验证了文件选择发送，以及同进程和跨宿主重启的命令审批。还需补三平台原生窗口完整验收、性能预算和发布安装包回退证据，再逐模块清退旧代码。
 
 ## 跨功能检查与新增范围
@@ -119,5 +119,5 @@ Vue 候选的普通会话已接入[输入坞](../../../clients/apps/desktop-work
 - 2026-12-14 用户决定由前端管理偏好。按 [ADR-0042](../../architecture/decisions.md#adr-0042-桌面界面偏好由前端本地保存) 继承同源旧键，原生安装包跨版本恢复需单独验收。
 - 阅读宽度、侧栏视图、本机最近工作目录（远端仅在当前连接内复用）按[偏好迁移验收](overview.md#偏好迁移验收)验证。[设置导航与系统运维](../../../testing/guides/vue-workbench.md#设置与系统运维)已在候选按四组十二页组织。保留原有字段、权限与数据来源。主题、密度和工作树预选仅限当前窗口。
 - 已确认审阅、原始载荷和任务进入协作区，Esc 逐层返回并还焦。外部会话接管必须补充正文，普通会话仍允许纯附件。参见[外部会话验证说明](../../../testing/guides/vue-workbench.md#外部会话)。
-- 协作区任务页沿用已载入的最新主会话清单，见[卡片与协作区验收](../../../testing/guides/vue-workbench.md#卡片与协作区)。全局用量缺少完整来源时标为不可用，不得用局部历史估算全局结果。
+- 协作区任务页沿用已载入的最新主会话清单，见[卡片与协作区验收](../../../testing/guides/vue-workbench.md#卡片与协作区)。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。
