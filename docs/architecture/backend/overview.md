@@ -587,7 +587,7 @@ sequenceDiagram
 
 **编译依赖**　同包管理命令使用本机平台流和协议，Node 仅在测试和示例中引用 Client。两包生产依赖互不可达。Node 管理数据库、锁和大载荷路径，平台提供系统目录、密钥存取与本机通信原语。客户端仅解析附着所需的端点，不掌握宿主数据库布局。协议层只共享消息和纯契约定义。
 
-**传输组合**　Client 核心提供请求匹配和事件处理，默认启用 `local` 和 `remote`。设置 `default-features = false` 后，`local` 提供本机通信、上传与平台密钥工具，`remote` 提供 TLS、WSS 与 HTTPS，纯远程应用自行提供签名断言。兼容特性 `native` 启用两种传输和原生日志。远程连接的读写和心跳由 [Client](../../../crates/client/src/remote/pump.rs) 执行，桌面负责节点选择、回调和重连调度。
+**传输组合**　Client 核心提供请求匹配和事件处理，默认启用 `local` 和 `remote`。设置 `default-features = false` 后，`local` 提供本机通信、上传与平台密钥工具，`remote` 提供 TLS、WSS 与 HTTPS，纯远程应用只需提供签名回调。[节点访问操作](../../../crates/client/src/remote/access.rs)负责配对、断言构造和远程附件读写。桌面保管密钥、管理配对会话，并按当前节点和连接代际处理结果。兼容特性 `native` 启用两种传输和原生日志。远程连接的读写和心跳由 [Client](../../../crates/client/src/remote/pump.rs) 执行，桌面负责节点选择、回调和重连调度。
 
 Client 面向调用节点的应用，节点 SDK 面向创建和管理节点实例的宿主。前者通过[客户端协议](../protocol.md)访问业务，后者只提供实例创建、启动、打开未握手通道与停机等操作，不能取得内部业务、存储或授权对象。
 

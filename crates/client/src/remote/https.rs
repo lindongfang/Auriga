@@ -61,6 +61,36 @@ pub async fn send_https_request_detailed(
     body: Bytes,
     max_resp_bytes: usize,
 ) -> Result<RemoteHttpsResponse, RemoteHttpsError> {
+    request(
+        authority,
+        server_host,
+        spki_sha256,
+        method,
+        path,
+        extra_headers,
+        body,
+        ResponseBody::All(max_resp_bytes),
+    )
+    .await
+}
+
+/// 兼容原始 HTTPS 接口。节点操作只读取成功正文，拒绝状态优先于正文大小。
+pub(super) enum ResponseBody {
+    All(usize),
+    Success(usize),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn request(
+    authority: &str,
+    server_host: &str,
+    spki_sha256: &str,
+    method: Method,
+    path: &str,
+    extra_headers: Vec<(String, String)>,
+    body: Bytes,
+    policy: ResponseBody,
+) -> Result<RemoteHttpsResponse, RemoteHttpsError> {
     let tls_stream = connect_tls13_pinned(authority, server_host, spki_sha256)
         .await
         .map_err(RemoteHttpsError::Connect)?;
@@ -107,6 +137,22 @@ pub async fn send_https_request_detailed(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
+    let bounded = matches!(policy, ResponseBody::Success(_));
+    let max_resp_bytes = match policy {
+        ResponseBody::Success(_) if !status.is_success() => {
+            return Ok(RemoteHttpsResponse {
+                status,
+                content_type: None,
+                content_range: if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                    content_range
+                } else {
+                    None
+                },
+                body: Vec::new(),
+            });
+        }
+        ResponseBody::All(n) | ResponseBody::Success(n) => n,
+    };
     if let Some(cl_val) = resp.headers().get(header::CONTENT_LENGTH)
         && let Ok(cl_str) = cl_val.to_str()
         && let Ok(cl) = cl_str.trim().parse::<usize>()
@@ -117,7 +163,16 @@ pub async fn send_https_request_detailed(
 
     let mut incoming = resp.into_body();
     let mut out = Vec::new();
-    while let Some(frame_res) = incoming.frame().await {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Some(frame_res) = if bounded {
+        tokio::time::timeout_at(deadline, incoming.frame())
+            .await
+            .map_err(|_| {
+                RemoteHttpsError::Connect(ConnectFailure::Network("HTTPS 响应体超时".into()))
+            })?
+    } else {
+        incoming.frame().await
+    } {
         let frame = frame_res.map_err(|err| {
             RemoteHttpsError::Connect(ConnectFailure::Network(format!("读取响应体失败：{err}")))
         })?;

@@ -8,7 +8,6 @@
 //! - 仅对 `network_unreachable` 执行有界退避重连，对 `tls_spki_mismatch`、`auth_rejected`、`self_loopback`、`protocol_incompatible` 停止重连计数恒为 `0`。
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,35 +16,26 @@ use crate::validate_blob_id;
 use auriga_client::device_auth::format_fingerprint_grouped;
 use auriga_client::remote::{
     ConnectFailure, RemoteConnection,
-    https::{
-        RemoteHttpsError, RemoteHttpsResponse, send_https_request, send_https_request_detailed,
-    },
+    access::{self, AccessError, BlobAccess, Scope},
+    https::RemoteHttpsResponse,
     pump::{NodeCommandControl, run_ws_pump_loop},
 };
 use auriga_platform::PlatformError;
 use auriga_platform::keyvault::{KeyPurpose, KeyVaultPolicy, PlatformSigningKey, load_or_init_key};
 use auriga_platform::net_watch::{NetworkChangeSink, NetworkChangeWatcher};
-use auriga_protocol::BLOB_HTTP_PREFIX as BLOB_ROUTE_PREFIX;
 use auriga_protocol::sideband::DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
 use auriga_protocol::sideband::StagedBlobInfo;
-use auriga_protocol::sideband::{
-    PAIR_ROUTE_PATH, PAIR_ROUTE_PREFIX, RemoteBlobStagedOutcome, RemotePairingPollOutcome,
-    RemotePairingSubmitOutcome,
-};
 use auriga_protocol::{
     ClientFrame, ClientKind, ContractErrorCategory, DeviceAssertion, PairingRequestStatusWire,
     ServerFrame,
 };
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
-use http::{Method, StatusCode, header};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use http::StatusCode;
+use serde::Serialize;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::blob_read::{MAX_BLOB_RESPONSE_BYTES, sniff_safe_content_type_bytes};
+use crate::blob_read::sniff_safe_content_type_bytes;
 use crate::desktop::attached_pipe::DesktopClientSlot;
 use crate::desktop::blob_protocol::BlobProtocolResponse;
 use crate::desktop::client_config::{
@@ -55,7 +45,9 @@ use crate::desktop::client_config::{
 use crate::keyvault_adapter::{build_keyvault_policy, map_key_protection_level};
 use crate::logging::{Redacted, redact_sensitive_text};
 
-const PAIRING_CODE_PREFIX: &str = "auriga-pair:v1:";
+pub use auriga_client::remote::access::{
+    ParsedPairingCode, parse_and_normalize_remote_url, parse_pairing_code,
+};
 const RECONNECT_BACKOFF_MS: &[u64] = &[200, 500, 1000, 2000, 5000];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_RECENT_INBOUND_SKIP: Duration = Duration::from_secs(1);
@@ -157,38 +149,6 @@ pub struct DesktopDeviceIdentity {
     pub protection_level: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawPairingCodePayload {
-    v: u32,
-    url: String,
-    node_id: String,
-    spki_sha256: String,
-    pairing_token: String,
-    expires_at_ms: i64,
-}
-
-/// 解析且校验通过的 `auriga-pair:v1:` 配对码内部载体（含脱敏 `pairing_token`）。
-#[derive(Clone, Debug)]
-pub struct ParsedPairingCode {
-    /// 目标宿主权威 `nodeId`。
-    pub node_id: String,
-    /// 规范化后的基础 `https://` / `wss://` 访问地址。
-    pub url: String,
-    /// 规范化 `HOST:PORT` authority（保留 IPv6 方括号形式如 `[::1]:9443`）。
-    pub authority: String,
-    /// TLS SNI / 校验用 `ServerName` 主机字符串（IPv6 已剥离方括号）。
-    pub server_host: String,
-    /// 64 位小写十六进制 SPKI SHA-256 指纹。
-    pub spki_sha256: String,
-    /// 4 字符分组展示 SPKI 指纹。
-    pub spki_grouped_fingerprint: String,
-    /// 短期高熵配对令牌（`Debug`/`Display` 恒打印 `[REDACTED]`）。
-    pub pairing_token: Redacted<String>,
-    /// 到期 Unix 毫秒时间戳。
-    pub expires_at_ms: i64,
-}
-
 /// 返回给前端的脱敏配对码预览（物理不含 `pairingToken`）。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,151 +200,6 @@ pub struct PairingPollView {
     pub node: Option<RemoteNodeSnapshot>,
 }
 
-/// 解析并严格校验 `auriga-pair:v1:` 配对码（支持 `https://` 主协议与 `wss://` 兼容，拒绝明文与非法格式）。
-///
-/// # Errors
-///
-/// 前缀、Base64、JSON 结构、协议方案（非 `https://`/`wss://`）、SPKI 格式或必要字段非法时返回脱敏错误。
-pub fn parse_pairing_code(raw: &str) -> Result<ParsedPairingCode, String> {
-    let trimmed = raw.trim();
-    let Some(b64) = trimmed.strip_prefix(PAIRING_CODE_PREFIX) else {
-        return Err("配对码前缀非法：必须以 `auriga-pair:v1:` 开头".to_owned());
-    };
-    if b64.is_empty() || b64.chars().any(char::is_whitespace) {
-        return Err("配对码载荷为空或包含非法空白".to_owned());
-    }
-    let b64_clean = b64.trim_end_matches('=');
-    let json_bytes = URL_SAFE_NO_PAD
-        .decode(b64_clean)
-        .map_err(|_| "配对码 Base64URL 解码失败".to_owned())?;
-    let payload: RawPairingCodePayload =
-        serde_json::from_slice(&json_bytes).map_err(|_| "配对码 JSON 结构非法".to_owned())?;
-
-    if payload.v != 1 {
-        return Err(format!("不支持的配对码版本：{}", payload.v));
-    }
-    let node_id = payload.node_id.trim().to_owned();
-    if node_id.is_empty()
-        || node_id.contains('/')
-        || node_id.contains("..")
-        || node_id.chars().any(char::is_whitespace)
-    {
-        return Err("配对码中的 nodeId 非法".to_owned());
-    }
-    let pairing_token = payload.pairing_token.trim().to_owned();
-    if pairing_token.is_empty() {
-        return Err("配对码缺少有效 pairingToken".to_owned());
-    }
-    let spki_sha256 = payload.spki_sha256.trim().to_ascii_lowercase();
-    if spki_sha256.len() != 64 || !spki_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("配对码 SPKI 指纹必须为 64 位十六进制 SHA-256".to_owned());
-    }
-
-    let (canonical_url, authority, server_host) = parse_and_normalize_remote_url(&payload.url)?;
-    let spki_grouped_fingerprint = format_fingerprint_grouped(&spki_sha256);
-
-    Ok(ParsedPairingCode {
-        node_id,
-        url: canonical_url,
-        authority,
-        server_host,
-        spki_sha256,
-        spki_grouped_fingerprint,
-        pairing_token: Redacted::new(pairing_token),
-        expires_at_ms: payload.expires_at_ms,
-    })
-}
-
-/// 校验并规范化远程节点访问 URL（仅接受 `https://` 与 `wss://`，拒绝明文、userinfo、query/fragment 与多余路径）。
-///
-/// 返回 `(canonical_https_url, authority_with_port, tls_server_host_without_brackets)`。
-///
-/// # Errors
-///
-/// URL 不符合上述安全要求时返回可读原因说明。
-pub fn parse_and_normalize_remote_url(raw: &str) -> Result<(String, String, String), String> {
-    let trimmed = raw.trim();
-    let rest = if let Some(after) = trimmed.strip_prefix("https://") {
-        after
-    } else if let Some(after) = trimmed.strip_prefix("wss://") {
-        after
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("ws://") {
-        return Err("安全策略拒绝明文协议（仅允许 https:// 或 wss://）".to_owned());
-    } else {
-        return Err("远程地址必须以 https:// 或 wss:// 开头".to_owned());
-    };
-
-    if rest.contains('?') || rest.contains('#') {
-        return Err("远程地址禁止包含 query 或 fragment".to_owned());
-    }
-    let authority_raw = match rest.find('/') {
-        Some(idx) => {
-            let trailing = &rest[idx..];
-            if trailing != "/" {
-                return Err("远程基础地址禁止包含额外子路径".to_owned());
-            }
-            &rest[..idx]
-        }
-        None => rest,
-    };
-    if authority_raw.is_empty()
-        || authority_raw.contains('@')
-        || authority_raw.chars().any(char::is_whitespace)
-    {
-        return Err("远程地址主机部分为空或包含禁止的认证信息/空白".to_owned());
-    }
-
-    let (host_bracketed, server_host, port) = split_authority(authority_raw)?;
-    let canonical_authority = format!("{host_bracketed}:{port}");
-    let canonical_url = format!("https://{canonical_authority}");
-    Ok((canonical_url, canonical_authority, server_host))
-}
-
-fn split_authority(authority: &str) -> Result<(String, String, u16), String> {
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some(close_idx) = after_open.find(']') else {
-            return Err("IPv6 地址缺少闭合方括号".to_owned());
-        };
-        let ipv6_inner = &after_open[..close_idx];
-        let _: IpAddr = ipv6_inner
-            .parse::<std::net::Ipv6Addr>()
-            .map(IpAddr::V6)
-            .map_err(|_| "非法的 IPv6 地址字面量".to_owned())?;
-        let remainder = &after_open[close_idx + 1..];
-        let port = if remainder.is_empty() {
-            443
-        } else if let Some(raw_port) = remainder.strip_prefix(':') {
-            parse_valid_port(raw_port)?
-        } else {
-            return Err("IPv6 主机端口格式非法".to_owned());
-        };
-        return Ok((format!("[{ipv6_inner}]"), ipv6_inner.to_owned(), port));
-    }
-
-    if let Some((host_raw, port_raw)) = authority.rsplit_once(':') {
-        if host_raw.contains(':') {
-            return Err("未加方括号的 IPv6 地址格式非法".to_owned());
-        }
-        if host_raw.is_empty() {
-            return Err("远程主机名不能为空".to_owned());
-        }
-        let port = parse_valid_port(port_raw)?;
-        return Ok((host_raw.to_owned(), host_raw.to_owned(), port));
-    }
-
-    Ok((authority.to_owned(), authority.to_owned(), 443))
-}
-
-fn parse_valid_port(raw: &str) -> Result<u16, String> {
-    let port = raw
-        .parse::<u16>()
-        .map_err(|_| format!("非法的端口号：`{raw}`"))?;
-    if port == 0 {
-        return Err("端口号不能为 0".to_owned());
-    }
-    Ok(port)
-}
-
 struct PairingSessionEntry {
     request_id: String,
     poll_token: Redacted<String>,
@@ -408,8 +223,7 @@ struct BlobProxyTarget {
     authority: String,
     server_host: String,
     spki_sha256: String,
-    jws: String,
-    device_id: String,
+    assertion: DeviceAssertion,
     generation: u64,
 }
 
@@ -860,41 +674,10 @@ impl RemoteNodePool {
         let device_id = key.metadata().derived_node_id.clone();
         let public_key_b64 = key.metadata().spki_b64.clone();
 
-        let body_json = serde_json::json!({
-            "pairingToken": parsed.pairing_token.expose_secret(),
-            "deviceId": device_id,
-            "role": "client",
-            "publicKeyB64": public_key_b64,
-        });
-        let body_bytes =
-            serde_json::to_vec(&body_json).map_err(|err| format!("序列化配对请求失败：{err}"))?;
-
-        let (status, resp_bytes) = send_https_request(
-            &parsed.authority,
-            &parsed.server_host,
-            &parsed.spki_sha256,
-            Method::POST,
-            PAIR_ROUTE_PATH,
-            vec![(
-                header::CONTENT_TYPE.as_str().to_owned(),
-                "application/json".to_owned(),
-            )],
-            Bytes::from(body_bytes),
-            1024 * 64,
-        )
-        .await
-        .map_err(|err| connect_failure_message(&err))?;
-
-        if status != StatusCode::ACCEPTED {
-            return Err(format_remote_http_error(
-                "提交配对请求被远端拒绝",
-                status,
-                &resp_bytes,
-            ));
-        }
-
-        let outcome: RemotePairingSubmitOutcome = serde_json::from_slice(&resp_bytes)
-            .map_err(|err| format!("解析远端配对响应失败：{err}"))?;
+        let outcome = parsed
+            .submit(&device_id, &public_key_b64)
+            .await
+            .map_err(|e| access_message("提交配对请求失败", &e))?;
 
         let pairing_session_id = format!(
             "pair-{}-{}",
@@ -973,36 +756,26 @@ impl RemoteNodePool {
             )
         };
 
-        let path = format!("{PAIR_ROUTE_PREFIX}{request_id}");
-        let (status, resp_bytes) = send_https_request(
+        let poll_res = access::poll_pairing(
             &authority,
             &server_host,
             &spki_sha256,
-            Method::GET,
-            &path,
-            vec![("x-auriga-poll-token".to_owned(), poll_token)],
-            Bytes::new(),
-            64 * 1024,
+            &request_id,
+            &poll_token,
         )
         .await
-        .map_err(|err| connect_failure_message(&err))?;
-
-        if status != StatusCode::OK {
-            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND) {
+        .map_err(|e| {
+            if matches!(
+                e,
+                AccessError::Http(StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND)
+            ) {
                 self.pairing_sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(pairing_session_id);
             }
-            return Err(format_remote_http_error(
-                "查询配对审批状态失败",
-                status,
-                &resp_bytes,
-            ));
-        }
-
-        let poll_res: RemotePairingPollOutcome = serde_json::from_slice(&resp_bytes)
-            .map_err(|err| format!("解析配对轮询响应失败：{err}"))?;
+            access_message("查询配对审批状态失败", &e)
+        })?;
 
         if poll_res.status == PairingRequestStatusWire::Pending {
             return Ok(PairingPollView {
@@ -1543,43 +1316,27 @@ impl RemoteNodePool {
             authority,
             server_host,
             spki_sha256,
-            jws,
-            device_id,
+            assertion,
             generation,
         } = match self.prepare_blob_proxy_target(node_id, blob_id, headers.clone()) {
             Ok(target) => target,
             Err(early) => return early,
         };
 
-        let mut req_headers = vec![
-            (
-                header::AUTHORIZATION.as_str().to_owned(),
-                format!("Bearer {jws}"),
-            ),
-            ("x-auriga-device-id".to_owned(), device_id),
-        ];
-        if let Some(r) = range {
-            req_headers.push((header::RANGE.as_str().to_owned(), r.to_owned()));
-        }
-        let path = format!("{BLOB_ROUTE_PREFIX}/{blob_id}");
-
-        let resp = match send_https_request_detailed(
-            &authority,
-            &server_host,
-            &spki_sha256,
-            Method::GET,
-            &path,
-            req_headers,
-            Bytes::new(),
-            usize::try_from(MAX_BLOB_RESPONSE_BYTES).unwrap_or(2 * 1024 * 1024),
-        )
+        let resp = match (BlobAccess {
+            authority: &authority,
+            server_host: &server_host,
+            spki_sha256: &spki_sha256,
+            assertion,
+        })
+        .download(blob_id, range)
         .await
         {
             Ok(r) => r,
-            Err(RemoteHttpsError::PayloadTooLarge) => {
+            Err(AccessError::TooLarge) => {
                 return empty_blob_response(413, headers);
             }
-            Err(RemoteHttpsError::Connect(ConnectFailure::SpkiMismatch(msg))) => {
+            Err(AccessError::Transport(ConnectFailure::SpkiMismatch(msg))) => {
                 self.mark_disconnected_with_category(
                     node_id,
                     generation,
@@ -1589,7 +1346,7 @@ impl RemoteNodePool {
                 );
                 return empty_blob_response(503, headers);
             }
-            Err(RemoteHttpsError::Connect(_)) => {
+            Err(_) => {
                 return empty_blob_response(503, headers);
             }
         };
@@ -1635,16 +1392,14 @@ impl RemoteNodePool {
         let Ok(key) = self.ensure_device_key() else {
             return Err(empty_blob_response(403, headers));
         };
-        let device_id = key.metadata().derived_node_id.clone();
-        let Ok(jws) = sign_scoped_jws(&key, &device_id, node_id, &spki_sha256, "blob") else {
+        let Ok(assertion) = sign_assertion(&key, node_id, &spki_sha256, Scope::Blob) else {
             return Err(empty_blob_response(500, headers));
         };
         Ok(BlobProxyTarget {
             authority,
             server_host,
             spki_sha256,
-            jws,
-            device_id,
+            assertion,
             generation,
         })
     }
@@ -1763,41 +1518,20 @@ impl RemoteNodePool {
         }
 
         let key = self.ensure_device_key()?;
-        let device_id = key.metadata().derived_node_id.clone();
-        let jws = sign_scoped_jws(&key, &device_id, node_id, &spki_sha256, "blob")?;
-
-        let mut sha = Sha256::new();
-        sha.update(&bytes);
-        let sha256_hex_str = hex_lower(&sha.finalize());
-
-        let (resp_status, resp_bytes) = send_https_request(
-            &authority,
-            &server_host,
-            &spki_sha256,
-            Method::POST,
-            BLOB_ROUTE_PREFIX,
-            vec![
-                (
-                    header::AUTHORIZATION.as_str().to_owned(),
-                    format!("Bearer {jws}"),
-                ),
-                ("x-auriga-device-id".to_owned(), device_id.clone()),
-                ("x-auriga-blob-id".to_owned(), blob_id.to_owned()),
-                (
-                    header::CONTENT_TYPE.as_str().to_owned(),
-                    media_type.to_owned(),
-                ),
-            ],
-            bytes,
-            64 * 1024,
-        )
+        let assertion = sign_assertion(&key, node_id, &spki_sha256, Scope::Blob)
+            .map_err(|e| access_message("附件签名失败", &e))?;
+        let staged = BlobAccess {
+            authority: &authority,
+            server_host: &server_host,
+            spki_sha256: &spki_sha256,
+            assertion,
+        }
+        .stage(blob_id, media_type, bytes)
         .await
-        .map_err(|err| connect_failure_message(&err))?;
-
-        if resp_status != StatusCode::CREATED {
+        .map_err(|e| {
             if matches!(
-                resp_status,
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+                e,
+                AccessError::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
             ) {
                 self.mark_disconnected_with_category(
                     node_id,
@@ -1807,29 +1541,13 @@ impl RemoteNodePool {
                     false,
                 );
             }
-            return Err(format_remote_http_error(
-                "远端暂存临时附件失败",
-                resp_status,
-                &resp_bytes,
-            ));
-        }
+            access_message("远端暂存临时附件失败", &e)
+        })?;
 
         if !self.still_connected(node_id, generation) {
             return Err("上传期间远程连接已更换，暂存结果未知".into());
         }
-        let staged: RemoteBlobStagedOutcome = serde_json::from_slice(&resp_bytes)
-            .map_err(|err| format!("解析远端暂存响应失败：{err}"))?;
-
-        Ok(StagedBlobInfo {
-            blob_id: staged.blob_id,
-            owner_client_id: format!("remote:{device_id}"),
-            media_type: media_type.to_owned(),
-            byte_len: staged.byte_len,
-            sha256_hex: sha256_hex_str,
-            is_ephemeral: true,
-            expires_at_ms: Some(staged.expires_at_ms),
-            root_session_id: None,
-        })
+        Ok(staged)
     }
 
     /// 同步优雅停机：先撤销全部节点连接、停止网络监听器等待在途回调完成、最后关闭线程池。
@@ -1908,16 +1626,7 @@ impl RemoteNodePool {
             &saved.spki_sha256,
             &saved.node_id,
             ClientKind::RemoteSessionClient,
-            || {
-                let device_id = &key.metadata().derived_node_id;
-                let compact_jws =
-                    sign_scoped_jws(key, device_id, &saved.node_id, &saved.spki_sha256, "ws")
-                        .ok()?;
-                Some(DeviceAssertion {
-                    device_id: device_id.clone(),
-                    compact_jws,
-                })
-            },
+            || sign_assertion(key, &saved.node_id, &saved.spki_sha256, Scope::Ws).ok(),
         )
         .await?
         .into_parts();
@@ -2139,34 +1848,20 @@ fn identity_from_key(key: &PlatformSigningKey) -> DesktopDeviceIdentity {
     }
 }
 
-fn sign_scoped_jws(
+fn sign_assertion(
     key: &PlatformSigningKey,
-    device_id: &str,
-    audience_node_id: &str,
-    spki_hex: &str,
-    scope: &str,
-) -> Result<String, String> {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let seq = SEQ_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let jti = format!("jti-{}-{seq:08x}-{nanos:08x}", std::process::id());
-    auriga_client::device_auth::sign_jws_es256(
-        key,
-        device_id,
-        audience_node_id,
-        spki_hex,
+    node_id: &str,
+    pin: &str,
+    scope: Scope,
+) -> Result<DeviceAssertion, AccessError> {
+    access::assertion(
+        &key.metadata().derived_node_id,
+        node_id,
+        pin,
         scope,
-        now_secs,
-        now_secs.saturating_add(60),
-        &jti,
+        |input| key.sign_es256(input),
     )
-    .map_err(|err| redact_sensitive_text(&err.to_string()))
 }
-
 fn access_scope_to_str(scope: auriga_protocol::AccessScope) -> &'static str {
     match scope {
         auriga_protocol::AccessScope::LocalOwner => "local_owner",
@@ -2188,11 +1883,6 @@ fn map_connect_failure(fail: &ConnectFailure) -> (RemoteDisconnectCategory, Stri
     }
 }
 
-fn connect_failure_message(fail: &ConnectFailure) -> String {
-    let (_, msg) = map_connect_failure(fail);
-    redact_sensitive_text(&msg)
-}
-
 struct OpenedWsConnection {
     ws: RemoteConnection,
     welcome: auriga_protocol::WelcomeFrame,
@@ -2212,20 +1902,17 @@ fn empty_blob_response(status: u16, headers: Vec<(&'static str, String)>) -> Blo
     }
 }
 
-fn format_remote_http_error(prefix: &str, status: StatusCode, body: &[u8]) -> String {
-    #[derive(Deserialize)]
-    struct ErrBody {
-        error: Option<String>,
-    }
-    let detail = serde_json::from_slice::<ErrBody>(body)
-        .ok()
-        .and_then(|e| e.error)
-        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
-    let clean = redact_sensitive_text(&detail);
-    if clean.is_empty() {
-        format!("{prefix} (HTTP {})", status.as_u16())
-    } else {
-        format!("{prefix} (HTTP {}): {clean}", status.as_u16())
+fn access_message(prefix: &str, err: &AccessError) -> String {
+    match err {
+        AccessError::Http(status) => format!("{prefix} (HTTP {})", status.as_u16()),
+        AccessError::Transport(failure) => format!(
+            "{prefix}：{}",
+            redact_sensitive_text(&map_connect_failure(failure).1)
+        ),
+        AccessError::InvalidResponse => format!("{prefix}：回执无效"),
+        AccessError::InvalidInput => format!("{prefix}：请求无效"),
+        AccessError::Signing => format!("{prefix}：设备签名失败"),
+        AccessError::TooLarge => format!("{prefix}：超过大小限制"),
     }
 }
 
@@ -2288,15 +1975,6 @@ pub fn sanitize_proxied_blob_mime(
     }
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 fn current_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2312,6 +1990,7 @@ pub const fn is_auth_category(cat: ContractErrorCategory) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
     #[test]
     fn pairing_code_accepts_https_wss_and_ipv6_and_rejects_plaintext_or_malformed() {
@@ -2331,6 +2010,9 @@ mod tests {
             )
         };
 
+        let malformed = mk_code("https://localhost:private-marker", &spki);
+        let error = parse_pairing_code(&malformed).expect_err("invalid port");
+        assert!(!error.contains("private-marker"));
         let parsed_https =
             parse_pairing_code(&mk_code("https://[::1]:9443", &spki)).expect("https ipv6");
         assert_eq!(parsed_https.authority, "[::1]:9443");

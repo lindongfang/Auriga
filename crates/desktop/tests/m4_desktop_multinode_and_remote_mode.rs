@@ -1439,6 +1439,9 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     #[derive(Default)]
     struct Delays {
         requests: std::sync::atomic::AtomicUsize,
+        status: std::sync::atomic::AtomicU16,
+        polls: std::sync::atomic::AtomicUsize,
+        blobs: std::sync::atomic::AtomicUsize,
         close_first: tokio::sync::Notify,
         received: tokio::sync::Notify,
         deny: tokio::sync::Notify,
@@ -1600,17 +1603,19 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
     let lis2 = TcpListener::bind("127.0.0.1:0").await.expect("bind2");
     let addr2 = lis2.local_addr().expect("addr2");
     let nid2 = "node_blob_413_server".to_owned();
+    let lis_b = TcpListener::bind("127.0.0.1:0").await.expect("bind B");
+    let addr_b = lis_b.local_addr().expect("B");
     let nid2_srv = nid2.clone();
 
     let delays = Arc::new(Delays::default());
     let server_delays = Arc::clone(&delays);
     let srv2 = tokio::spawn(async move {
         loop {
-            let Ok((tcp, _)) = lis2.accept().await else {
-                break;
+            let (tcp, nid) = tokio::select! {
+                r=lis2.accept()=>(r.expect("A").0,nid2_srv.clone()),
+                r=lis_b.accept()=>(r.expect("B").0,"node-b".to_owned()),
             };
             let acc = acc2.clone();
-            let nid = nid2_srv.clone();
             let delays = Arc::clone(&server_delays);
             tokio::spawn(async move {
                 let Ok(tls) = acc.accept(tcp).await else {
@@ -1678,6 +1683,38 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
                                     )))
                                     .unwrap(),
                             );
+                        }
+                        if path == "/api/access/v1/pair" {
+                            return Ok(HttpResp::builder().status(202).body(http_body_util::Either::Left(Full::new(bytes::Bytes::from_static(br#"{"requestId":"pending-1","pollToken":"test-poll","status":"pending","expiresAtMs":1900000000000}"#)))).unwrap());
+                        }
+                        if path == "/api/access/v1/pair/pending-1" {
+                            delays.polls.fetch_add(1, Ordering::SeqCst);
+                            return Ok(HttpResp::builder()
+                                .status(delays.status.load(Ordering::SeqCst))
+                                .body(http_body_util::Either::Left(Full::new(
+                                    bytes::Bytes::from_static(b"private-marker"),
+                                )))
+                                .unwrap());
+                        }
+                        if path == "/api/access/v1/blobs"
+                            || path == "/api/access/v1/blobs/delayed-blob-001"
+                        {
+                            let upload = path == "/api/access/v1/blobs";
+                            delays.blobs.fetch_add(1, Ordering::SeqCst);
+                            delays.received.notify_one();
+                            delays.deny.notified().await;
+                            let status = delays.status.load(Ordering::SeqCst);
+                            let body: &'static [u8] = if upload {
+                                br#"{"blobId":"delayed-blob-001","byteLen":1,"expiresAtMs":1900000000000}"#
+                            } else {
+                                b"x"
+                            };
+                            return Ok(HttpResp::builder()
+                                .status(status)
+                                .body(http_body_util::Either::Left(Full::new(
+                                    bytes::Bytes::from_static(body),
+                                )))
+                                .unwrap());
                         }
                         if path == "/api/access/v1/blobs/late-auth-0000001" {
                             delays.received.notify_one();
@@ -1758,7 +1795,7 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
             node_id: nid2.clone(),
             label: "Blob413".to_owned(),
             url: format!("https://{addr2}"),
-            spki_sha256: spki2_hex,
+            spki_sha256: spki2_hex.clone(),
             added_at_ms: 1_700_000_000_000,
         })
         .expect("upsert2");
@@ -1825,8 +1862,112 @@ async fn desk_011_012_wss_256k_frame_limit_and_blob_2mib_stream_413_bounds() {
         current.connection_generation,
         manual.expect("manual").connection_generation
     );
+    // 申请端只查询一次。失效会话必须在本地清除。
+    let code = format!(
+        "auriga-pair:v1:{}",
+        URL_SAFE_NO_PAD.encode(
+            serde_json::json!({
+                "v":1,"url":format!("https://{addr2}"),"nodeId":nid2,"spkiSha256":spki2_hex,
+                "pairingToken":"test-submit","expiresAtMs":1_900_000_000_000_i64,
+            })
+            .to_string()
+        )
+    );
+    for status in [401, 404] {
+        delays.status.store(status, Ordering::SeqCst);
+        let id = pool2
+            .submit_pairing_async(&code, None)
+            .await
+            .expect("submit")
+            .pairing_session_id;
+        let before = delays.polls.load(Ordering::SeqCst);
+        let error = pool2.poll_pairing_async(&id).await.expect_err("rejected");
+        assert!(error.contains(&status.to_string()) && !error.contains("private-marker"));
+        assert!(pool2.poll_pairing_async(&id).await.is_err());
+        assert_eq!(delays.polls.load(Ordering::SeqCst), before + 1);
+    }
+
+    // 独立监听第二个节点，确认 A 的授权失败不影响 B。
+    pool2
+        .upsert_saved_node(&SavedRemoteNode {
+            node_id: "node-b".into(),
+            label: "B".into(),
+            url: format!("https://{addr_b}"),
+            spki_sha256: spki2_hex,
+            added_at_ms: 1_700_000_000_000,
+        })
+        .expect("node B");
+    let b = pool2.connect_node_async("node-b").await.expect("B");
+    for upload in [false, true] {
+        for (replace, status) in [
+            (true, if upload { 201 } else { 200 }),
+            (true, 401),
+            (true, 403),
+            (false, 401),
+            (false, 403),
+        ] {
+            delays.status.store(status, Ordering::SeqCst);
+            let before = delays.blobs.load(Ordering::SeqCst);
+            let old = pool2
+                .node_snapshot(&nid2)
+                .expect("old")
+                .connection_generation;
+            let request = async {
+                if upload {
+                    let error = pool2
+                        .stage_remote_blob_async(
+                            &nid2,
+                            "delayed-blob-001",
+                            "text/plain",
+                            bytes::Bytes::from_static(b"x"),
+                        )
+                        .await
+                        .expect_err("not accepted");
+                    if status == 201 {
+                        assert!(error.contains("连接已更换"));
+                    } else {
+                        assert!(error.contains(&status.to_string()));
+                    }
+                } else {
+                    let response = pool2
+                        .fetch_blob_proxy_async(&nid2, "delayed-blob-001", None, MAIN_ORIGIN)
+                        .await;
+                    assert_eq!(response.status, if status == 200 { 503 } else { 403 });
+                    assert!(response.body.is_empty());
+                }
+            };
+            let transition = async {
+                tokio::time::timeout(Duration::from_secs(3), delays.received.notified())
+                    .await
+                    .expect("started");
+                if replace {
+                    pool2.disconnect_node(&nid2);
+                    let new = pool2.connect_node_async(&nid2).await.expect("reconnect");
+                    assert_ne!(new.connection_generation, old);
+                }
+                delays.deny.notify_one();
+            };
+            tokio::join!(request, transition);
+            let a = pool2.node_snapshot(&nid2).expect("A");
+            if replace {
+                assert_eq!(a.status, RemoteNodeConnectionStatus::Connected);
+            } else {
+                assert_eq!(a.status, RemoteNodeConnectionStatus::Disconnected);
+                assert_eq!(
+                    a.disconnect_category,
+                    Some(RemoteDisconnectCategory::AuthRejected)
+                );
+                pool2.connect_node_async(&nid2).await.expect("restore");
+            }
+            let other = pool2.node_snapshot("node-b").expect("B");
+            assert_eq!(other.connection_generation, b.connection_generation);
+            assert_eq!(other.status, RemoteNodeConnectionStatus::Connected);
+            assert_eq!(delays.blobs.load(Ordering::SeqCst), before + 1);
+        }
+    }
     pool2.shutdown();
     srv2.abort();
+    let _ = srv2.await;
 }
 
 #[test]

@@ -67,3 +67,7 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | CNO-001 至 CNO-006 | 独立 tester | 无 | not-run | 待实施 |
+
+Windows 开发自测记录位于 `testing/runs/extract-client-node-access/`。red.log 复现非法端口回显，redbody.log 复现下载拒绝正文外露。修复后纯远程 8 项、原生 27 项及各自编译失败测试通过，M4 9 项通过，含真实审批和附件往返、受控迟到结果及失效查询清理。六组外部消费者通过。受控 TLS 服务使用临时证书和测试签名，不能代替真实硬件验证。
+
+工程检查按组件串行执行。前端静态检查、190 项单测、双内核 114 项（3 workers）、全仓 Rust 检查与构建通过。Windows 页面文件不足后限制 Cargo 并发为 2。临时目录放入仓库导致 Git 非仓库探针失败，恢复系统临时目录后单例与全仓通过。一次双节点响应超时后多次复跑通过，首次超时原因未确定。未运行 macOS、Linux 或忽略的真实驱动探针。

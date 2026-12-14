@@ -145,6 +145,10 @@
 
 ## Rust 客户端控制通道
 
+仅开启 `auriga-client` 的 `remote` 特性即可使用 [remote::access](../../crates/client/src/remote/access.rs)，无需本机平台密钥库。用 `parse_pairing_code` 读取地址和公钥指纹，调用 `ParsedPairingCode::submit` 提交客户端申请。每次 `poll_pairing` 只查询一次，调用方保管轮询令牌，沿用同一节点地址和指纹，决定何时再次查询。令牌不得交给前端或写入日志。
+
+每次请求使用 `assertion` 构造新的设备断言。应用保管私钥，签名回调只接收待签字节并返回 64 字节 ES256 签名。控制握手选择 `Scope::Ws`，附件请求选择 `Scope::Blob`。使用 `BlobAccess::download` 检查 HTTP 状态后读取正文和区间信息，`BlobAccess::stage` 成功时返回已核对标识与长度的租约信息和本地摘要。节点访问操作在收到成功响应头后最多等待 10 秒读完正文。非成功状态不返回错误正文，416 保留区间信息。提交、查询和暂存的 HTTP 拒绝通过 `AccessError::Http` 返回。调用方不得将迟到结果用于新连接，不自动重发。
+
 `remote::connect` 完成握手。独立使用时将结果传给 `Client::from`，由 Client 匹配请求和订阅。桌面通过 `into_parts` 取走握手结果及 `RemoteConnection` 交给连接泵，不重复握手。原名 `Socket` 作为别名保留。直接调用底层网络库的消费者应改用连接的 `send`、`receive` 和 `close`。固定证书的 TLS 建连函数仅供内部使用。独立连接在接收期间应答心跳，空闲时无后台任务。
 
 桌面 Rust 调用方须等待 `send_frame` 或 `send_frame_for_generation` 完成。连接泵通过 `NodeCommandControl::send` 在入队前校验帧，写完才通知成功，命令执行结果由服务端回执另行确认。排队失败或超限时明确未发送，写入中断时结果未知。

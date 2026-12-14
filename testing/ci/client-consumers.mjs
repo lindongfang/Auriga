@@ -53,6 +53,22 @@ fn main() {
     let _ = Client::identifier_usage;
     ${local ? 'let _ = auriga_client::local::handshake; let _ = auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress;' : ''}
     ${remote ? 'use auriga_client::remote::{RemoteConnection,Socket}; let _: fn(Socket)->RemoteConnection = |s| s; let _ = RemoteConnection::send; let _ = RemoteConnection::receive; let _ = RemoteConnection::close; let _ = auriga_client::Connected::<Socket>::into_parts; drop(auriga_client::remote::connect("", "", "", "", auriga_client::protocol::ClientKind::RemoteSessionClient, || None)); let _ = auriga_client::remote::https::send_https_request;' : ''}
+    ${remote ? `use auriga_client::remote::access::{self, BlobAccess, Scope};
+    let _ = access::parse_and_normalize_remote_url("https://localhost");
+    if let Ok(code) = access::parse_pairing_code("") {
+        drop(code.submit("device", "public"));
+    }
+    drop(access::poll_pairing("localhost:443", "localhost", "pin", "request", "token"));
+    let _ = Scope::Ws;
+    for download in [true, false] {
+        if let Ok(assertion) = access::assertion("device","node","pin",Scope::Blob, |_| Err::<[u8;64],_>(())) {
+            let blob = BlobAccess {authority:"localhost:443", server_host:"localhost", spki_sha256:"pin", assertion};
+            match download {
+                true => drop(blob.download("example-blob-0001",None)),
+                false => drop(blob.stage("example-blob-0001","text/plain",Default::default())),
+            }
+        }
+    }` : ''}
     ${name === 'native' ? 'let _ = auriga_client::logging::init_host_logging; let _ = auriga_client::keyvault::build_keyvault_policy;' : ''}
 }
 `)

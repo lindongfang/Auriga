@@ -1,7 +1,9 @@
 //! 远程设备认证断言与公开指纹展示。
+#[cfg(feature = "local")]
 use auriga_platform::{PlatformError, keyvault::PlatformSigningKey};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
+#[cfg(feature = "local")]
 /// 按已定案的 `1A` 紧凑型 JWS 规范签发远程设备认证断言。
 ///
 /// # Errors
@@ -18,6 +20,29 @@ pub fn sign_jws_es256(
     exp: i64,
     jti: &str,
 ) -> Result<String, PlatformError> {
+    encode_jws(
+        device_id,
+        audience_node_id,
+        target_spki_hex,
+        scope,
+        iat,
+        exp,
+        jti,
+        |input| key.sign_es256(input),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_jws<E>(
+    device_id: &str,
+    audience_node_id: &str,
+    target_spki_hex: &str,
+    scope: &str,
+    iat: i64,
+    exp: i64,
+    jti: &str,
+    sign: impl FnOnce(&[u8]) -> Result<[u8; 64], E>,
+) -> Result<String, E> {
     let header_json = r#"{"alg":"ES256","typ":"auriga-device+jwt"}"#;
     let header_b64 = URL_SAFE_NO_PAD.encode(header_json.as_bytes());
     let payload_json = format!(
@@ -30,7 +55,7 @@ pub fn sign_jws_es256(
     );
     let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
     let signing_input = format!("{header_b64}.{payload_b64}");
-    let sig = key.sign_es256(signing_input.as_bytes())?;
+    let sig = sign(signing_input.as_bytes())?;
     let sig_b64 = URL_SAFE_NO_PAD.encode(sig);
     Ok(format!("{signing_input}.{sig_b64}"))
 }
@@ -70,7 +95,7 @@ pub fn format_fingerprint_grouped(fingerprint_sha256: &str) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests {
     use super::*;
     use auriga_platform::keyvault::{KeyPurpose, KeyVaultPolicy, load_or_init_key};
