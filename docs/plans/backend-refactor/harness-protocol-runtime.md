@@ -119,9 +119,12 @@
 
 ### 5.1 配置报告校验（P0）
 
-**创建与更新分开处理**　创建沿用[初始化消费契约](../../../openspec/specs/acp-driver/spec.md#L485)。旧 `open` 只接受空配置，非空配置走 `open_reported`。全量生效不补发，全量延迟只处理未消费的显式项一次。空补丁成功不清除主动暂存项。非空消费结果不明时明确失败，不尝试第二次创建。
+**创建与更新分开处理**　创建沿用[初始化消费契约](../../../openspec/specs/acp-driver/spec.md#L485)。通过[注册表](../../../crates/harness-runtime/src/harness_adapter/factory.rs)直接打开独立驱动时，旧 `open` 只接受空配置，非空配置走 `open_reported`。内置驱动沿用各自的启动与恢复入口。全量生效不补发，全量延迟只处理未消费的显式项一次。空补丁成功不清除主动暂存项。非空消费结果不明时明确失败，不尝试第二次创建。
 
-**校验位置**　在运行库提供同一份无副作用的回执校验逻辑。[独立驱动的 BoundSession](../../../crates/harness-runtime/src/harness_adapter/factory/session.rs) 在驱动返回后调用，内置适配器在构造或转交部分成功结果时复用。按本次实际交付的 `SessionOptionPatch` 核对 `model`、`permission_mode` 和每个 `session_options` 键值。若适配器有原生参数规范化规则，在交付前确定用于比对的值，不能事后放宽比较。[节点桥接](../../../crates/node/src/harness_adapter/bridge.rs)只转换结果。
+**校验位置**　运行库按本次实际交付的 `SessionOptionPatch` 核对 `model`、`permission_mode` 和每个 `session_options` 键值。若适配器有原生参数规范化规则，在交付前确定用于比对的值，不能事后放宽比较。[节点桥接](../../../crates/node/src/harness_adapter/bridge.rs)只转换结果。
+
+- 独立工厂的创建和恢复都经过 [`accept_open`](../../../crates/harness-runtime/src/harness_adapter/factory/effective.rs)。旧工厂未提供声明（`None`）时会在构造 [`BoundSession`](../../../crates/harness-runtime/src/harness_adapter/factory/session.rs) 前返回。新旧分支成功交出的句柄都要在配置调用返回时执行同一校验。保留旧工厂的能力、结构化输入和配置恢复语义，不把未声明当作显式空声明。
+- 内置 ACP 与 Codex 适配器在构造或转交部分成功结果时复用同一份无副作用的校验逻辑。
 
 | 驱动返回 | 运行库处理 | Node 在活跃会话中的动作 |
 |---|---|---|
@@ -171,15 +174,28 @@
 | 批次 | 复用入口 | 要补的对照和清退证据 |
 |---|---|---|
 | 1　脱敏 | [HAPI-012](../../../testing/suites/acp-driver/tests.md#hapi-012-附件选项及脱敏)、[接口隐私测试](../../../crates/harness-api/tests/privacy.rs) | 在两个目标包各测单体与嵌套输出。断言标记不出现，受控进程实收字段与基线一致。去掉泄露原值的格式化路径 |
-| 2　分流 | [分流器单测](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs#L1550)、[事件观察单测](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs#L1918)、[共享连接集成测试](../../../crates/harness-protocol/tests/codex_app_server_mux.rs) | 同一输入贯穿分流、观察、消费和审批。对照合法委派与冲突项，检查运行库无按原始接收者列表登记归属的分支 |
-| 3　回执与恢复 | [独立工厂测试](../../../crates/harness-runtime/src/harness_adapter/factory/tests.rs)、[节点恢复测试](../../../crates/node/src/tests.rs#L12339)、[ACP 部分成功](../../../crates/node/tests/driver_model_permission_switch.rs#L4497)、[Codex 易失配置](../../../crates/node/tests/codex_app_server_interop.rs#L6360) | 用同一组回执走工厂直调、运行期更新与建连后补发。核对实际原生请求、快照、Watch 和会话摘要。恢复时同时验证必须保留和必须清除的键 |
+| 2　分流 | [分流器单测](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs#L1550)、[事件观察单测](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs#L1918)、[共享连接测试](../../../crates/harness-protocol/tests/codex_app_server_mux.rs)、[Node 联调](../../../crates/node/tests/codex_app_server_interop.rs) | 协议包验证确认的接收者集合。另在 Node 用[受控服务](../../../crates/node/tests/mock_codex_app_server.rs)让同一混合委派贯穿分流、观察、消费和审批。分别核对 A、B 两棵树的委派与审批归属、顺序和次数，检查注销后迟到消息不会串入新绑定 |
+| 3　回执与恢复 | [独立工厂测试](../../../crates/harness-runtime/src/harness_adapter/factory/tests.rs)、[节点恢复测试](../../../crates/node/src/tests.rs#L12339)、[ACP 部分成功](../../../crates/node/tests/driver_model_permission_switch.rs#L4497)、[Codex 易失配置](../../../crates/node/tests/codex_app_server_interop.rs#L6360) | 对新旧工厂分别验证合法和越界回执，另测显式空声明的能力边界。覆盖注册表直调、节点运行期更新与建连后补发。核对原生请求、快照、Watch、会话摘要和恢复时保留与清除的键 |
 | 4　编解码 | [ACP 集成](../../../crates/harness-protocol/tests/acp_driver_integration.rs)、[驱动一致性](../../../crates/node/tests/driver_conformance.rs) | 同一合成报文离线对照新旧结果。生产路径只发送一次。按消息类型核对编码长度、输入字节、统一事件、交互回写及预览截断，清退对应旧实现 |
 | 5　能力与实例 | [绑定与换代用例](../../../crates/harness-runtime/src/harness_adapter/factory/tests/revision.rs)、[独立驱动示例](../../../crates/harness-runtime/examples/registered.rs) | 交换驱动名称和绑定，区分不支持、未知、参数失败及过期否定。分别统计工厂构造、进程启动、握手、恢复和目标调用次数 |
 | 6　整体验收 | [总计划专项验证](overview.md#专项验证)与[平台资源复核](#3-平台原语与资源归属) | 复跑受影响的两种进程模型、旧消费者和 Node 接入。核对公开签名、依赖、内存与队列上限，记录兼容保留项和未执行环境 |
 
 ### 执行入口
 
-实施前按 [OpenSpec 配置](../../../openspec/config.yaml)核对变更流程。以下命令在仓库根目录执行，受管测试程序与测试使用同一构建目录。迁移静态检查时同步覆盖新路径，不放宽原来的禁止项。
+按[分批验证](#分批验证)选择定向检查。以下命令从仓库根目录执行，受管测试程序与测试使用同一构建目录。
+
+- 第 1 步先跑接口隐私和既有脱敏用例。新增用例按实际名称运行，核对两个目标包的输出和受控进程实收数据，避免只验证接口包。
+- 第 2 步可用 `CMUX-004` 复核现有共享连接场景。协议包的 [三个自定义测试入口](../../../crates/harness-protocol/Cargo.toml) 都设置了 `harness = false`。新增用例须登记到相应 `main` 的 `tests` 列表。首个参数按名称子串筛选，传 `--exact` 或 `--list` 会运行整组。检查实际名称和执行数量。
+- 单独运行平台监督测试须显式启用 `test-support`，否则不会发现用例。
+
+```sh
+cargo test --locked -p auriga-harness-api --test privacy
+cargo test --locked -p auriga-harness-protocol -p auriga-harness-runtime --lib redact
+cargo test --locked -p auriga-harness-protocol --test codex_app_server_mux -- CMUX-004
+cargo test --locked -p auriga-platform --features test-support --test supervision
+```
+
+跨包回归与整体验收按[变更流程](../../../openspec/config.yaml)和受影响范围选用下列命令。迁移静态检查时同步覆盖新路径，不放宽原来的禁止项。
 
 ```sh
 cargo test --locked -p auriga-platform -p auriga-harness-protocol -p auriga-harness-runtime -p auriga-harness-api
