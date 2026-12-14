@@ -24,7 +24,7 @@
 - **`[Lens-Security]`（控制面准入与会话定序）**：首帧 `Hello` 准入、`ConnectionGrant` 编译期防伪造可见性（`pub(in crate::domain::trust)`）、远程权限仅取自信任账本、主子会话共享唯一 `SessionActor` 串行裁决、密钥/凭据/敏感正文零泄漏（对照 [AGENTS.md](../../AGENTS.md)）。
 - **`[Lens-Frontend]`（桌面工作台与跨内核视图）**：按变更覆盖的入口审查。核对生效规格和取代范围，保留 Chromium 与 WebKit 的样式、交互及 API 兼容验证。禁止用 `innerHTML` 或 `v-html` 渲染不可信内容，维持严格 CSP 与最小窗口 Capabilities 白名单。
   - Vue 入口按[前端编码规范](../../docs/architecture/frontend/coding.md#工程门禁与反例)核对单文件组件扫描、模块依赖、状态写入、订阅粒度、过期结果和资源释放。检查合法与违规样例，确认预览、模拟传输和旧框架无法通过间接依赖进入 Vue 生产产物。
-  - 核对[生产构建和回退证据](../../testing/guides/vue-workbench.md#旧前端清退与版本回退)。确保 dist/web 仅启动 Vue，旧入口、模拟桥与预览依赖不得进入生产模块图。
+  - [双入口期间](../../docs/plans/frontend-refactor/overview.md#双入口期间的约束)保留旧入口的 SolidJS 响应式检查，验证两个入口独立构建且产物互不覆盖。正式切换时核对[清退与回退证据](../../testing/guides/vue-workbench.md#旧前端清退与版本回退)，检查旧框架专属检查随旧入口退出，仍有效的场景继续覆盖。
 - **`[Lens-Governance]`（工程治理与规范脚本）**：规范校验器、CI 流水线或治理文档的规则自洽性、边界覆盖与存量资产向后兼容性。
 - **`[Lens-Harness]`（Harness 原生纯净与缓存保护）**：对照 [Harness 管控原则](../../docs/architecture/backend/harness.md) 核查零干预原生流程、启动参数纯洁性（无私加 `-c`/调优标志）、Observed/Override 物理分离与常规建会话/`turn/start` 未改项零覆写（含 `resume`/`load` 恢复不回环）、零静态假模型名单与静态绝对二分选路（无暗中滑轨）、审批 JSON 原文盲透传、长静默内存态软提示不强杀及 `SharedServer` 取消零株连。
 

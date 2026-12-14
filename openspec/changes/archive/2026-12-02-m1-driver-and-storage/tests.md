@@ -84,7 +84,7 @@
 
 - 用例级别：L1/L3/L5
 - 操作步骤：执行两项核验：① 拉起 `v2_full` 模拟桩发送与回显同时携带未知嵌套扩展属性（如 `"x_vendor_meta": {"nested": true}`）以及超出 IEEE 754 `2^53 - 1` 精度的大整数字面量（如 `900719925474099312345`）的 ACP 请求/更新/权限载荷；随后向模拟桩注入包含敏感正文（如 `"PROMPT_SECRET_DO_NOT_LEAK"`、凭据 token）的提示词并诱导其向 `stderr` 输出超长含控制字符错误日志及返回协议错误，检查返回 `AcpDriverError` 的 `Display`/`Debug` 字符串与脱敏摘要；② 执行 `cargo test -p auriga-node --test workspace_dependency_rules` 与 `cargo deny check`。
-- 预期结果：返回载荷原样保留所有未知扩展键值与 `900719925474099312345` 原始大整数词法（未失真舍入为 `900719925474099300000`）；`AcpDriverError` 的 `Display`、`Debug` 与 `stderr` 摘要长度严格有界、无控制字符注入且绝不包含提示词正文、工具参数或环境变量凭据；`workspace_dependency_rules` 与 `cargo deny check` 全部通过，证实 `auriga-harness-protocol` 传递闭包零 `auriga-protocol`（完整 7-Crate 依赖图生效）且新增依赖全量合规。
+- 预期结果：返回载荷原样保留所有未知扩展键值与 `900719925474099312345` 原始大整数词法（未失真舍入为 `900719925474099300000`）；`AcpDriverError` 的 `Display`、`Debug` 与 `stderr` 摘要长度严格有界、无控制字符注入且绝不包含提示词正文、工具参数或环境变量凭据；`workspace_dependency_rules` 与 `cargo deny check` 全部通过，证实 `auriga-harness-protocol` 传递闭包零 `auriga-protocol`（完整 工作区依赖图生效）且新增依赖全量合规。
 
 ### TRNS-001 增量回收模式建库与高版本库防降级保护
 

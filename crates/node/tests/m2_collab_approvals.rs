@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter, init_host_logging};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_protocol::{

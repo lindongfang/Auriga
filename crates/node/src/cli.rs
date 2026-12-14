@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::host_paths::HostPaths;
 use crate::{
     CLI_NAME, DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, LocalAdminRpcError,
     backup::{self, RestoreIdentityMode},
@@ -35,7 +36,6 @@ use crate::{
         collect_storage_stats_readonly, compact_offline_locked, load_storage_ops_config,
     },
 };
-use auriga_client::host_paths::HostPaths;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::ipc::{LocalOwnerEndpoint, LocalOwnerStream};
 use auriga_platform::keyvault::load_node_key_if_exists;

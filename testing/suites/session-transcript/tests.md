@@ -1,39 +1,32 @@
 # session-transcript 长期验收套件
 
 - 对应长期规格：openspec/specs/session-transcript/spec.md
-- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028, TRNS-029, TRNS-030, TRNS-031, TRNS-032, TRNS-033, TRNS-034, TRNS-035, TRNS-036, TRNS-037, TRNS-039, TRNS-040, TSREF-005, TSREF-007
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md, openspec/changes/archive/2026-12-14-refactor-transcript-store/tests.md
+- Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md
 
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001、TRNS-008、TRNS-025、TRNS-037 |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2 无损升级 v3 与高版本库防降级保护 | TRNS-011、TRNS-025、TRNS-037 |
-| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2/v3 无损升级 v4 与高版本库防降级保护 | TRNS-019、TRNS-025、TRNS-037 |
-| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 时间窗批量合并及 Append 与 Replace 语义保持 | TRNS-002、TRNS-029 |
-| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | TRNS-003、TRNS-030、TRNS-031 |
-| openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | TRNS-004、TRNS-031 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库与高版本库防降级保护 | TRNS-001、TRNS-008 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2 无损升级 v3 与高版本库防降级保护 | TRNS-011 |
+| openspec/specs/session-transcript/spec.md | 独立展示快照库初始化、永久保留与版本防降级 | 增量回收模式建库、v1/v2/v3 无损升级 v4 与高版本库防降级保护 | TRNS-019 |
+| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 时间窗批量合并及 Append 与 Replace 语义保持 | TRNS-002 |
+| openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | TRNS-003 |
+| openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | TRNS-004 |
 | openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、区间读取、路径防穿越与硬删除回收 | TRNS-005、TRNS-009 |
 | openspec/specs/session-transcript/spec.md | 大载荷原子存储、路径安全校验与硬删除空间回收 | 合法大载荷原子写入、路径防穿越、共享 CAS 引用安全硬删与空间回收 | TRNS-012 |
 | openspec/specs/session-transcript/spec.md | 上行临时 `Blob` 单附件硬上限、归属原子转正与孤儿清理 | 临时 Blob 超上限拒绝、防覆写冲突、原子转正与幂等清理边界 | TRNS-006、TRNS-007 |
 | openspec/specs/session-transcript/spec.md | `session_subagents` 侧表维护与主子隔离只读轮次分页 | 多次委派独立落表、主子隔离分页与嵌套子步骤 O(1) 检索 | TRNS-009 |
 | openspec/specs/session-transcript/spec.md | 展示快照恢复水位保留下一次轮次起始索引 | 干净排空会话重启后准确返回 `next_turn_index` 防止唤醒轮次碰撞 | TRNS-010 |
-| openspec/specs/session-transcript/spec.md | 单条目落盘硬上限与首尾窗口截断防爆 | 重型过程条目单批及跨批滑动截断与核心对话免截断 | TRNS-013、TRNS-034 |
-| openspec/specs/session-transcript/spec.md | 下行重型文本 Zstd 透明外置与内联 Base64 媒体去重落盘 | 内联光栅图去重落盘、主动载荷拒绝提取与下行文本外置透明还原边界 | TRNS-014、TRNS-015、TRNS-016、TRNS-035、TRNS-036 |
+| openspec/specs/session-transcript/spec.md | 单条目落盘硬上限与首尾窗口截断防爆 | 重型过程条目单批及跨批滑动截断与核心对话免截断 | TRNS-013 |
+| openspec/specs/session-transcript/spec.md | 下行重型文本 Zstd 透明外置与内联 Base64 媒体去重落盘 | 内联光栅图去重落盘、主动载荷拒绝提取与下行文本外置透明还原边界 | TRNS-014、TRNS-015、TRNS-016 |
 | openspec/specs/session-transcript/spec.md | 空闲期有界微步物理自愈与大绑定语句非缓存防线 | 活跃写入期间安全跳过自愈、空闲期回收空闲页与截断 WAL 文件 | TRNS-017、TRNS-018 |
-| openspec/specs/session-transcript/spec.md | L1 冷态过程条目无损折叠与幂等空间回收 | 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等 | TRNS-020、TRNS-034 |
+| openspec/specs/session-transcript/spec.md | L1 冷态过程条目无损折叠与幂等空间回收 | 冷态折叠仅压缩目标过程条目、豁免 L0 与图像、安全清理独占 `tz-*` 并保持幂等 | TRNS-020 |
 | openspec/specs/session-transcript/spec.md | 展示快照存储账单统计与只读页级拆解 | 只读账单拆解精确统计页占用、分类 Blob 及空目录零副作用 | TRNS-021 |
-| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022、TRNS-025、TRNS-026、TRNS-028、TRNS-037、TRNS-039 |
+| openspec/specs/session-transcript/spec.md | `transcript.db` v5 架构无损迁移与回合锚点/Diff/Usage 持久化 | v5 建库、v1–v4 单事务无损迁移、高版本只读拒启与 Anchors/Diff/Usage 存取 | TRNS-022、TRNS-025、TRNS-026、TRNS-028 |
 | openspec/specs/session-transcript/spec.md | 受管只读 `df-` Diff Blob 写入与原子 `revert_session_turns` 换代裁剪 | 保留前缀防抢占、`df-` Blob 登记及 `revert_session_turns` 原子裁剪与独占垃圾回收 | TRNS-023、TRNS-026、TRNS-027 |
-| openspec/specs/session-transcript/spec.md | 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容 | `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原 | TRNS-024、TRNS-039 |
-| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 分级拒收与异步失败 | TRNS-029、TRNS-030、TSREF-005 |
-| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 排空和异常重启 | TRNS-031、TSREF-007 |
-| openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 回退合并缺口和执行隔离 | TRNS-032、TRNS-033、TRNS-023 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 执行事实及公开块往返 | TRNS-034、TRNS-020、TRNS-024、TRNS-039、TSREF-005 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 分段追加与独立读取预算 | TRNS-013、TRNS-035、TSREF-001 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 共享对象与失效引用 | TRNS-023、TRNS-036、TRNS-040、TSREF-007 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 旧数据与来源可信度 | TRNS-037、TRNS-025、TSREF-007 |
+| openspec/specs/session-transcript/spec.md | 单向只读 `PlanChecklist` 快照原位持久化、抗膨胀预算与冷态压缩兼容 | `PlanChecklist` 写入、同锚点同批/跨批 `Replace` 原位合并、抗膨胀裁剪、冷态豁免与回退分页还原 | TRNS-024 |
 
 ## Cases
 
@@ -79,11 +72,12 @@
 - 操作步骤：在隔离临时目录打开 `TranscriptStore`：① 客户端甲暂存临时 `blob-tmp-1`、`blob-tmp-2`、`blob-claimed-1` 与已过期 `blob-ttl-expired`，并将 `blob-claimed-1` 通过 `claim_for_session` 转正为会话 `sess-1` 的持久附件；② 由客户端乙尝试调用 `release_ephemeral("blob-tmp-1", "client-b")` 越权释放，再由甲对 `blob-tmp-1` 连续两次调用 `release_ephemeral("blob-tmp-1", "client-a")`；③ 甲尝试调用 `release_ephemeral("blob-claimed-1", "client-a")`；④ 调用 `release_owner_leases("client-a")` 模拟客户端甲断连清理，核对 `blob-tmp-2` 与持久 `blob-claimed-1` 的数据库行和磁盘文件；⑤ 推进逻辑时钟超过 `blob-ttl-expired` 过期时间并调用 `purge_expired_ephemeral_blobs(now_ms)`，最后停机清理临时目录。
 - 预期结果：① 乙越权释放 `blob-tmp-1` 被拒绝报错；甲首次释放成功删除 `blob-tmp-1` 库行与磁盘文件，第二次重复释放保持幂等（不报错）且无副作用；② 已转正的 `blob-claimed-1` 在显式释放（保护拒绝）与 `release_owner_leases("client-a")` 断连批量清理中均不得被误删；③ `blob-tmp-2` 在断连批量清理后库行与物理文件彻底消失；④ `purge_expired_ephemeral_blobs` 精确删除过期 `blob-ttl-expired` 库行与文件，持久附件与未过期项完整保留。
 
-### TRNS-008 v1 至当前版迁移
 
-- 用例级别：L5
-- 操作步骤：用含消息与 Blob的 v1 适用样本与空库分别打开，另以 v8 做拒启对照。
-- 预期结果：空库及旧库为 v7，逐行比对消息与 Blob，既有值不变，缺项不伪造。未来库拒启且文件与侧车零变化。
+### TRNS-008 `transcript.db` v2 建库、v1→v2 单事务平滑迁移与高版本只读零字节拒启
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录中执行三组校验：① **全新 v2 建库**：调用 `TranscriptStore::open` 创建新库，检查 `PRAGMA auto_vacuum`、`PRAGMA journal_mode`、`PRAGMA user_version`、`session_subagents` 侧表及其索引（`idx_session_subagents_parent`、`idx_session_subagents_sub`）、`transcript_events` 新增列（`subagent_session_id`、`delegation_json`）与作用域复合索引（`idx_transcript_events_scope_turn`）；② **v1 → v2 单事务迁移**：用显式 SQLite DDL 构建真实 `v1`（`PRAGMA user_version = 1`）`transcript.db` 并写入多条历史 `transcript_sessions`、`transcript_events`、`active_dirty_sessions` 与 `blobs` 数据，调用 `TranscriptStore::open` 升级后查询 `PRAGMA user_version`、表结构完整性、历史明细与 `Blob` 保留情况（另测当某些目标列已存在时的 `ensure_column_exists` 幂等防御）；③ **高版本防降级保护**：准备包含数据的 `transcript.db` 并将 `PRAGMA user_version` 设为 `99` 后关闭连接，记录迁移前字节级 SHA-256 与目录文件列表，调用 `TranscriptStore::open` 后再次计算 SHA-256 并检查目录辅助文件，结束后停机清理临时目录。
+- 预期结果：① 全新库 `auto_vacuum = 2`（`INCREMENTAL`）、`journal_mode = wal`、`user_version == 2` 且全部 v2 表、列与索引完整；② `v1` 库在单事务内无损升至 `user_version == 2`，既有历史时间线与 `Blob` 记录零丢失（`subagent_session_id` 回填为空串 `""`），重复字段防御无报错；③ 高版本库打开立即返回 `TranscriptError::IncompatibleNewerSchema`，原库文件 SHA-256 与打开前完全一致（零字节改写），且目录中未新生成 `-wal` 或 `-shm` 文件。
 
 ### TRNS-009 `session_subagents` 同事务维护、主子隔离分页、嵌套检索与硬删除回收
 
@@ -97,11 +91,11 @@
 - 操作步骤：在隔离临时目录打开 `TranscriptStore`（v2，`cargo test -p auriga-transcript-store --locked`）：① 向根会话 `sess-resume`（代际 `gen-1`）写入 `turn_index = 0` 与 `turn_index = 1` 的根主条目（`subagent_session_id = ""`），同时在同一根会话与代际下写入一条来自子会话 `sub-1` 的较高轮次条目（`turn_index = 9`、`subagent_session_id = "sub-1"`），调用 `flush_session_clean("sess-resume")` 干净排空后执行 `shutdown()`；② 重新打开同一 `transcript.db` 并调用 `recovery_snapshot("sess-resume")`；③ 对尚未写入任何根条目的全新空白会话 `sess-empty`、以及仅存在子会话条目或切换新代际的无根条目会话调用 `recovery_snapshot`；④ 测试结束关闭存储实例，检查未拉起任何外部子进程并清理临时目录。
 - 预期结果：① 已执行 2 轮（`0`、`1`）并干净排空的会话重启后，`TranscriptWatermark.next_turn_index` 精确等于 `2`（仅统计 `subagent_session_id == ""` 的根主条目最大轮次加 `1`，绝不被子会话 `turn_index = 9` 污染，且 `dirty_state == Clean`）；② 空白会话与无根条目新代际准确返回 `next_turn_index == 0`（无整数下溢或错误偏移）；③ 全过程零拉起外部子进程。
 
-### TRNS-011 v1–2 至当前版迁移
+### TRNS-011 `transcript.db` v3 全新建库、v1/v2 单事务无损迁移回填与高版本只读零字节拒启
 
-- 用例级别：L5
-- 操作步骤：用含子代理与共享引用回填的 v1–2 适用样本与空库分别打开，另以 v8 做拒启对照。
-- 预期结果：空库及旧库为 v7，逐行比对子代理与共享引用回填，既有值不变，缺项不伪造。未来库拒启且文件与侧车零变化。
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录中执行四组校验：① **全新 v3 建库**：调用 `TranscriptStore::open` 创建全新 `transcript.db`，检查 `PRAGMA auto_vacuum`、`PRAGMA journal_mode`、`PRAGMA user_version`、`session_blob_refs` 表及 `idx_session_blob_refs_blob` 索引、`blobs` 新增列（`compression`、`raw_byte_len`、`storage_kind`）与 `transcript_events` 新增列（`payload_blob_id`、`payload_raw_bytes`、`truncated_bytes`、`extracted_blobs_json`），并写入携带上游签发 `TimelineGeneration` 与 `event_seq` 的测试记录核对原样消费；② **v1 → v3 单事务迁移**：用显式 SQLite DDL 构造 `user_version = 1` 的旧库并写入多条 `transcript_sessions`、`transcript_events`、`active_dirty_sessions` 与持久/临时 `blobs` 记录，调用 `TranscriptStore::open` 升级后检查表列索引、历史行完整性、`blobs.raw_byte_len` 回填与 `session_blob_refs` 仅对 `is_ephemeral = 0` 持久行回填（另测缺失部分列或重复迁移时的 `ensure_column_exists` 幂等性）；③ **v2 → v3 单事务迁移**：构造 `user_version = 2` 且含 `session_subagents`、主子时间线事件及 `blobs` 持久/临时记录的旧库，调用 `TranscriptStore::open` 升级后校验 `session_subagents` 零丢失、`user_version == 3` 与 `session_blob_refs` 精确回填；④ **高版本 `> 3` 防降级保护**：准备包含历史行且 `PRAGMA user_version = 99`（及边界 `user_version = 4`）的只读测试库，记录打开前字节级 SHA-256 与目录文件列表，调用 `TranscriptStore::open` 后再次计算 SHA-256 并核查目录，停机后清理临时目录。
+- 预期结果：① 全新库 `auto_vacuum == 2`（`INCREMENTAL`）、`journal_mode == "wal"`、`user_version == 3` 且全部 v3 表、列与索引创建完整；② `v1` 与 `v2` 库均在单事务内无损升至 `user_version == 3`，原有时间线、`session_subagents` 与 `blobs` 零丢失，`blobs.raw_byte_len` 按既有 `byte_len` 回填，且仅非临时且关联会话的持久 `Blob` 回填至 `session_blob_refs`；③ 高版本库打开立即返回 `TranscriptError::IncompatibleNewerSchema { found, supported: 3 }`，原文件字节级 SHA-256 与打开前严格一致且目录中未新生成 `-wal` 或 `-shm` 文件。
 
 ### TRNS-012 合法大载荷原子写入、路径防穿越、多会话共享 CAS 引用安全硬删至归零回收
 
@@ -109,11 +103,11 @@
 - 操作步骤：在隔离临时目录打开 v3 `TranscriptStore`：① 执行合法 `put_blob` 原子写入与 `read_blob_range` 切片校验、传参 `../escape`、`a/b`、`a\b`、`C:\evil`、含 `\0` 空字节及过短/超长非法 `blob_id` 调用读写接口、以及预设过期 `ephemeral` 临时 `Blob` 与超宽限 `.tmp-orphan` 文件并调用 `purge_expired_ephemeral_blobs(now_ms)`；② 让会话甲与会话乙通过同一共享 CAS `Blob`（如相同提取图像 `cm-*` 或共享 `tz-*` 正文）各自登记 `session_blob_refs` 引用，同时为会话甲额外写入其独享持久 `Blob`（`blob-only-a`）、多条 `session_subagents` 委派侧表记录与跨越多个 SQLite 数据库页（`>= 64 KiB`）的会话甲事件，同时通过直接构造或旧列方式验证 `blobs.root_session_id = "甲"` 与 `session_blob_refs` 共存场景；③ 调用 `delete_session_hard("甲")` 删除会话甲，核对会话甲的 `transcript_events`、`session_subagents`、`transcript_sessions`、`active_dirty_sessions`、`session_blob_refs`、独享 `blob-only-a` 库行与磁盘文件、`PRAGMA freelist_count` 增量回收状态，以及共享 `Blob` 元数据、磁盘文件与会话乙数据及引用完整性；④ 随后调用 `delete_session_hard("乙")` 彻底删除会话乙，核查共享 `Blob` 库行、物理文件及 `blobs/` 目录残留与 `PRAGMA freelist_count`，最后停机清理临时目录。
 - 预期结果：① 合法 `Blob` 原子写盘且区间读取与 `sha256_hex` 精确匹配，非法 `blob_id` 立即返回 `TranscriptError::InvalidBlobId` 且零触及文件系统，过期临时文件与孤儿 `.tmp-*` 被清除；② 彻底删除会话甲后，甲在全表记录、`session_blob_refs` 行与独享 `blob-only-a` 库行和磁盘文件均彻底移除并触发 `PRAGMA incremental_vacuum` 回收空闲页，**而被会话乙引用的共享 `Blob` 的 `blobs` 主表行、会话乙 `session_blob_refs` 行及物理磁盘文件必须完整留存且可正常读取**；③ 仅当彻底删除会话乙使全局引用归零后，共享 `Blob` 才从 `blobs` 表与 `blobs/` 磁盘文件物理清除，释放空闲页并再次回收。
 
-### TRNS-013 工具双预算与核心条目豁免
+### TRNS-013 `TranscriptStoreConfig` 下限校验、过程条目单批及跨批滑动 UTF-8 安全 Head+Tail 截断与 L0 免截断
 
-- 用例级别：L5
-- 操作步骤：校验低于配置下限的值。对输入、输出分别用 256 KiB 减一、相等、加一字节做九格组合，单批和多批交错追加中文及表情，另测 Unknown 的配置阈值与超长用户、助手、中间说明、公开推理、审批及委派。
-- 预期结果：下限保护生效。工具各字段与 Unknown 独立限长，仅超限者有标记，头尾为合法 UTF-8，末尾随追加更新。逐字段用原始长度减保留原文字节校验累计丢弃及区间，调用元数据完整。豁免条目无普通截断，详情可逐字节复原。
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录执行配置边界与截断回归：① **配置上下限防御**：分别传入 `max_item_persist_bytes = 0`、`max_item_persist_bytes = 4095`、`inline_offload_threshold_bytes = 511`、`zstd_compression_level = 0` / `20`、`max_decompress_bytes < max_item_persist_bytes` 与 `max_decompress_bytes > HARD_MAX_DECOMPRESS_BYTES`（如 `64 MiB + 1`）调用 `TranscriptStore::open`；② **单批 UTF-8 安全 Head+Tail 截断**：以 `max_item_persist_bytes = 4096`（`inline_offload_threshold_bytes = 512` 与 `>= 4096` 两组边界）打开实例，向 `ToolCall`、`ReasoningBlock` 与 `Unknown` 分别写入远超 `4096` 字节且在 `40%` 与 `60%` 切点附近布满 2/3/4 字节中文和 Emoji（如 `🦀`）的单批正文，排空后调用 `query_turns_page_scoped` 读回；③ **跨批滑动截断（含已截断外置 `tz-*` 还原与损坏降级）及 `Replace` 重置**：在 `max_item_persist_bytes = 4096, inline_offload_threshold_bytes = 512` 下，针对同一 `ToolCall` 锚点连续跨 3 个刷新批次以 `DeltaMergeMode::Append` 追加载荷，覆盖：（a）“先走 `tz-*` 外置未超限、随后跨批超越 `4096 B` 触发首次截断”；（b）“已截断且已外置 `tz-*`（行内仅存约 `450 B` 首尾预览，完整头部约 `1600 B` 存在 `tz-*`）后，再跨批 `Append` 新增量”；（c）“另立对照锚点在已截断外置 `tz-*` 后手动删除或损坏其磁盘 `tz-*` 文件再跨批 `Append`”（核查 `recovery_snapshot` 是否误标缺口）；另对一已截断锚点以 `DeltaMergeMode::Replace` 写入短正文与新超限正文；④ **L0 核心对话跨批超限免截断保真**：在 `max_item_persist_bytes = 4096, max_decompress_bytes = 4096, inline_offload_threshold_bytes = 512` 配置下，向 `AssistantMessage` 跨多批 `Append` 写入累计超过 `8192` 字节（已走 `tz-*` 外置且超出 `max_decompress_bytes`、处于 `HARD_MAX_DECOMPRESS_BYTES` 内）的正文，同时向主/子对话的 `UserPrompt`、`SubagentDelegation` 与 `ApprovalCard` 写入超过 `8192` 字节的多字节长正文并排空读回，最后停机清理临时目录。
+- 预期结果：① 所有越界配置（含 `0` 绕过与超 `HARD_MAX_DECOMPRESS_BYTES` 上限）均在 `open` 阶段立即返回 `TranscriptError::InvalidArgument`；② 超限的 `ToolCall`、`ReasoningBlock`、`Unknown` 落盘后 `text.len() <= 4096`、全部字符串均可通过合法 UTF-8 校验（无乱码截断或 panic）、包含头部约 `40%` 内容与尾部约 `60%` 内容及截断标记，且 `truncated_bytes` 精确等于被丢弃总字节数；③ 已截断且已外置 `tz-*` 的锚点在后续跨批 `Append` 时，写线程先从旧 `tz-*` 限长流式解码还原完整正文再做滑动截断，原约 `1600 B`（`40%`）头部窗口必须完整保留（绝不退化为约 `450 B` 行内预览头）、尾部更新并累加 `truncated_bytes` 且旧外置 `tz-*` 按需同步清理；当旧 `tz-*` 文件意外缺失或损坏时，后续跨批 `Append` 保守降级回退使用行内预览继续拼接落盘而不阻断写入，且 `recovery_snapshot` 保持 `has_write_gap == false`；`Replace` 后按新正文重新计算 `truncated_bytes`；④ 跨多批 `Append` 累计超过 `8192 B` 且超 `max_decompress_bytes` 的 `AssistantMessage`（L0）跨批拼接绝不被降级销毁，与其余核心条目（`UserPrompt`、`SubagentDelegation`、`ApprovalCard`）均在只读分页查询时完整无损还原全部内容且 `truncated_bytes == 0`。
 
 ### TRNS-014 下行内联光栅图像 Base64 提取校验、CAS 去重落盘、主动载荷拒绝与保留前缀防占用
 
@@ -145,17 +139,17 @@
 - 操作步骤：在仓库根目录及 `crates/transcript-store` 集成测试中执行三项检查：① **静态源码守卫**：扫描 `crates/transcript-store/src/`、`crates/control-store/src/` 全部 `.rs` 文件与 `crates/node/src/control_store.rs` 全部非 `#[cfg(test)]` 生产代码行，断言零出现 `prepare_cached` 调用；检查根 `Cargo.toml` 与 `crates/transcript-store/Cargo.toml` 中 `zstd` 依赖禁用默认特性且未开启 `pkg-config` / `zstdmt`；② **大参数绑定连续写入回归**：在隔离临时目录打开 `TranscriptStore`，连续执行至少 `32` 轮单次载荷超过 `64 KiB` 的写入（覆盖行内外置 `tz-*`、`put_blob` 与控制面 `SqliteControlStore` 大字段写入场景），随后执行只读分页与停机重启重读；③ 运行工作区单向依赖门禁 `cargo test -p auriga-node --test workspace_dependency_rules --locked` 与许可证合规检查 `cargo deny check`（若本机已安装 `cargo-deny`；缺工具时记 `not-run`），最后清理临时目录。
 - 预期结果：① 全部受检写路径生产源码中 `prepare_cached` 出现次数严格等于 `0`，`zstd` 配置严格关闭 `pkg-config`；② 连续多轮 `> 64 KiB` 大参数写入、查询与重启重读全部稳定成功，无 SQLite 语句绑定滞留报错、连接失效或数据截断；③ 工作区依赖门禁通过且 `zstd`/`zstd-sys` 静态编译及许可证满足项目合规要求。
 
-### TRNS-019 v1–3 至当前版迁移
+### TRNS-019 `transcript.db` v4 全新建库、v1/v2/v3 单事务无损迁移与 `user_version > 4` 纯只读零字节拒启
 
-- 用例级别：L5
-- 操作步骤：用含引用索引与折叠时间列的 v1–3 适用样本与空库分别打开，另以 v8 做拒启对照。
-- 预期结果：空库及旧库为 v7，逐行比对引用索引与折叠时间列，既有值不变，缺项不伪造。未来库拒启且文件与侧车零变化。
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录中执行五组验证：① **全新 v4 建库**：调用 `TranscriptStore::open` 创建全新 `transcript.db`，核查 `PRAGMA auto_vacuum`、`PRAGMA journal_mode`、`PRAGMA user_version`、`transcript_events.compacted_at_ms` 列及 `idx_transcript_events_compacted` 索引，并写入携带上游签发 `TimelineGeneration` 与 `event_seq` 的测试事件（同时核查无按时间或容量自动淘汰逻辑）；② **v1 / v2 / v3 → v4 单事务无损只前进迁移**：分别使用显式 SQLite DDL 构造真实 `user_version = 1`、`2` 与 `3` 的历史 `transcript.db`（填入既有 `transcript_sessions`、`transcript_events`、`active_dirty_sessions`、持久与临时 `blobs` 记录，v2/v3 附带 `session_subagents` 委派记录，v3 附带 `session_blob_refs`、`payload_blob_id`、`payload_raw_bytes` 与 `extracted_blobs_json`），分别调用 `TranscriptStore::open` 升级后查询 `PRAGMA user_version`、列索引完整性、历史明细、`session_subagents` 与持久大载荷引用保留状态及旧条目 `compacted_at_ms` 默认空值；另测列已存在时幂等补齐；③ **`user_version > 4` 纯只读零字节拒启（覆盖边界 `5` 与 `99`）**：准备写入了历史记录且将 `PRAGMA user_version` 分别设为 `5` 与 `99` 后关闭的只读样本库，记录打开前的字节级 SHA-256 哈希、文件修改时间戳 `mtime` 与目录文件清单，随后尝试调用 `TranscriptStore::open`（并同步测试静态只读账单探测），再次计算文件 SHA-256、核对 `mtime` 并检查目录文件；④ **静态非缓存写守卫与进程零启动核查**：确认全过程零拉起外部子进程且 `crates/transcript-store/src/` 新增写路径无 `prepare_cached` 调用，最后关闭实例并清理临时目录。
+- 预期结果：① 全新库 `PRAGMA auto_vacuum == 2`（`INCREMENTAL`）、`PRAGMA journal_mode == "wal"`、`PRAGMA user_version == 4`、`transcript_events.compacted_at_ms` 列与 `idx_transcript_events_compacted` 索引完整且原样消费上游定序戳；② v1、v2 与 v3 历史库均在单事务内无损升级至 `user_version == 4`，既有历史时间线、`session_subagents`、`blobs` 与 `session_blob_refs` 引用关系零丢失且原有条目 `compacted_at_ms IS NULL`；③ 对 `user_version` 为 `5` 及 `99` 的高版本库，`TranscriptStore::open` 与只读探测均立即返回 `TranscriptError::IncompatibleNewerSchema { found, supported: 4 }`，原库字节级 SHA-256 与文件 `mtime` 在操作前后严格一致，目录中零新生成 `-wal` 或 `-shm` 辅助文件，原有历史记录丝毫不损；④ 零外部子进程且零新增 `prepare_cached` 调用。
 
-### TRNS-020 冷态精简与公开块保护
+### TRNS-020 L1 冷态过程条目无损折叠、L0 与图像附件豁免、活跃/运行中跳过、共享 `tz-*` 引用保护与严格幂等
 
-- 用例级别：L5
-- 操作步骤：对归档根、过期已完成子、运行子、活跃或待刷新根执行两次授权精简。数据含共享和独占外置工具、未知项、各来源长推理块、核心消息、委派、审批、计划、附件与提取图像。
-- 预期结果：仅符合条件的工具和未知项转首尾预览并标明精简、时间与原始大小，跳过项计数准确。各推理块与其他豁免内容、侧表和媒体可原样读取。仅无引用旧件回收并推进空间回收，重复精简零修改。
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录打开 v4 `TranscriptStore`（`inline_offload_threshold_bytes = 512`、`max_item_persist_bytes = 65536`、`cold_compact_min_inline_bytes = 1024`），构造并落盘覆盖以下场景的数据集：① **已归档根会话 `sess-arch-1`**：写入超 `1024 B` 的 L0 核心对话（`UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`）、超 `1024 B` 的内联重型过程条目（`ToolCall`、`ReasoningBlock`、`Unknown`）、小于 `1024 B` 的短 `ToolCall`、携带已提取 `cm-*` 内联光栅图像的 `ToolCall`（含超长正文触发外置）、上行经 `claim_for_session` 转正的持久附件，以及独享超阈值文本外置 `tz-only-1` 与与未归档对照会话 `sess-active-ref` 共享同一内容哈希的共享外置 `tz-shared`；② **未归档根会话 `sess-open-sub` 下的三类子代理**：`sub-done`（在 `session_subagents` 记为 `completed` / `failed` / `cancelled` 且 `updated_at_ms <= subagent_cutoff_ms`，写入重型内联/外置 `tz-only-sub` 过程条目及 L0 对话）、`sub-fresh`（已完结但 `updated_at_ms > subagent_cutoff_ms`）与 `sub-running`（`status = 'running'` 且包含重型过程条目）；③ **仍处于活跃脏态的已归档根会话 `sess-arch-dirty`**：先写入超阈值的 `ToolCall` 与 `tz-dirty` 并故意将其保持在 `active_dirty_sessions` 中（另立对照 `sess-arch-buffered` 保持内存待刷批次未排空）；④ 在预造多页释放产生非零 `PRAGMA freelist_count` 后执行首次 `compact_cold_history`（传 `archived_session_ids: ["sess-arch-1", "sess-arch-dirty", "sess-arch-buffered"]`、`subagent_cutoff_ms: Some(cutoff)`、`max_vacuum_pages: 64`）；⑤ 记录首次报告、直连只读 SQLite 核查各表行/`blobs/` 磁盘文件后，以完全相同参数与新 `now_ms` 执行第二次 `compact_cold_history`；⑥ 对 `sess-arch-1`、`sub-done` 与 `sess-active-ref` 执行 `query_turns_page_scoped` 只读分页读取（并验证跳过对已折叠条目尝试读取/解压已删 `tz-*`），最后停机清理临时目录。
+- 预期结果：① **活跃跳过**：`sess-arch-dirty` 与 `sess-arch-buffered` 均被完整跳过且 `skipped_active_sessions >= 2`，其过程条目、`tz-dirty` 与脏表状态保持未折叠零改动；`sub-running` 与未超期 `sub-fresh` 的全部过程条目保持未折叠；② **L0 与图像/附件绝对豁免**：全部 `UserPrompt`、`AssistantMessage`、`SubagentDelegation`、`ApprovalCard`（含超 `1024 B` 条目）、`session_subagents` 侧表元数据、上行转正附件与全部 `cm-*` 光栅图像（`blobs` 行、`session_blob_refs` 行与物理文件）及 `< 1024 B` 短过程条目均 `100%` 保留零修改零删盘；③ **精确 L1 折叠与安全 `tz-*` 清理**：`sess-arch-1` 与 `sub-done` 的重型 `ToolCall`/`ReasoningBlock`/`Unknown` 原地更新为含 `COLD_COMPACT_MARKER` 的合法 UTF-8 紧凑首尾预览、`payload_blob_id = NULL`、登记 `compacted_at_ms == Some(first_now_ms)` 与准确非零 `payload_raw_bytes`（对原外置 `tz-*` 行绝不触发全量回读解压）；独享 `tz-only-1` 与 `tz-only-sub` 被从 `session_blob_refs`、`blobs` 表及磁盘物理删除（`freed_blob_files == 2`、`freed_blob_bytes > 0`、`freed_logical_bytes > 0`），**仍被 `sess-active-ref` 引用的共享 `tz-shared` 仅删除 `sess-arch-1` 引用行而完整保留 `blobs` 主表行、`sess-active-ref` 引用及磁盘文件**；同时推进有界 `incremental_vacuum`（`vacuum_reclaimed_pages > 0` 且不大于 `64`）；④ **严格幂等与分页读取**：第二次重复折叠返回 `compacted_items == 0`、`compacted_sessions == 0`、`compacted_subagents == 0`、`freed_logical_bytes == 0`、`freed_blob_bytes == 0`、`freed_blob_files == 0`，且首次记录的 `compacted_at_ms` 与 `payload_raw_bytes` 保持原值不被覆写或清零；分页查询对已折叠条目直接返回紧凑预览（`compacted_at_ms.is_some()`、`payload_raw_bytes > 0`）不触发磁盘缺失报错，`sess-active-ref` 的 `tz-shared` 仍能无损还原原文。
 
 ### TRNS-021 只读存储账单拆解精确统计页占用、分类 Blob 及空目录零副作用
 
@@ -163,35 +157,35 @@
 - 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）中建立两组隔离临时目录校验静态只读统计与实例统计接口：① **空目录零副作用**：在全新空目录调用 `TranscriptStore::query_storage_stats_readonly(&empty_dir, &[], None, 1024)`，检查返回的 `TranscriptStorageStats` 与目录内全部条目；② **高版本只读拒绝保护**：对 `user_version > 4` 样本库调用 `query_storage_stats_readonly` 验证报错且零改写文件；③ **真实复杂数据集与 Freelist 精准拆解**：在另一隔离目录打开 `TranscriptStore`，写入已归档根会话（含超 `1024 B` 未折叠 `ToolCall` 与 1 条已折叠条目）、未归档根会话、超期已完结子代理（含 1 条未折叠超阈值过程条目与 1 条运行中子代理条目）、上行持久附件、未转正临时 `ephemeral` 附件、内联光栅图 `cm-*`、外置压缩文本 `tz-*`，随后硬删除一个大载荷对照会话以刻意制造非零 `PRAGMA freelist_count` 与非零 `transcript.db-wal` 体积；记录查询前 `transcript.db`、`transcript.db-wal` 字节大小与修改时间戳及直连只读 SQLite 查得的 `page_size`、`page_count`、`freelist_count`、子代理逻辑总字节与各分类 `blobs` 表字节和，调用 `query_storage_stats_readonly`（以及在线 `store.storage_stats`）并再次核对文件字节大小、修改时间与 WAL 状态，最后停机清理临时目录。
 - 预期结果：① 空目录调用返回全零 `TranscriptStorageStats`（全部字节数与计数均为 `0`），且执行后空目录中零创建 `transcript.db`、`transcript.db-wal`、`transcript.db-shm` 或 `blobs/`；② 高版本库只读探测返回 `IncompatibleNewerSchema` 且零改写；③ 真实复杂快照库统计精确吻合只读 SQLite 基准：`transcript_db_bytes` 与 `transcript_wal_bytes` 匹配物理文件大小，`transcript_page_size * transcript_page_count`、`transcript_freelist_bytes == transcript_freelist_pages * transcript_page_size` 与 `transcript_used_bytes == (transcript_page_count - transcript_freelist_pages) * transcript_page_size` 精确一致；`subagent_events_bytes` 与 `subagent_share_bps`（`0..=10000`）精确匹配子代理事件逻辑体积及万分比；`blobs_attachments_bytes`、`blobs_inline_media_bytes`、`blobs_offloaded_text_bytes`、`blobs_ephemeral_bytes` 及其和 `blobs_total_bytes` 与 `blobs` 表分类统计严格一致；`eligible_archived_sessions`、`eligible_settled_subagents` 与 `already_compacted_items` 准确无误；且查询全程不触发任何写入事务或修改文件状态。
 
-### TRNS-022 锚点、差异、用量及创建时间
+### TRNS-022 `transcript.db` v5 建库、v1–v4 单事务无损迁移、`user_version > 5` 纯只读拒启与 Anchors/Diff/Usage 存取
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录中执行五组验证：① **全新 v5 建库**：调用 `TranscriptStore::open` 初始化空库，检查 `PRAGMA auto_vacuum == 2`（`INCREMENTAL`）、`PRAGMA journal_mode == "wal"`、`PRAGMA user_version == 5`、`session_turn_anchors` 建表及主键 `(root_session_id, generation, turn_index)`、`transcript_events` 新增列 `file_diff_json` 与 `usage_json`；② **v1 / v2 / v3 / v4 → v5 单事务无损升级**：分别使用显式 SQLite DDL 构造真实 `user_version = 1`、`2`、`3`、`4` 样本库（填入历史 `transcript_sessions`、`transcript_events`、`active_dirty_sessions`、`blobs`、v2+ 的 `session_subagents`、v3+ 的 `session_blob_refs` 与外置索引、v4 的 `compacted_at_ms`），调用 `TranscriptStore::open` 升级后验证 `user_version == 5`、全部既有数据零丢失且新列默认值正常，并验证列已存在时的幂等重入；③ **`user_version > 5` 纯只读零字节拒启（覆盖 `6` 与 `99`）**：准备含历史行且 `PRAGMA user_version` 设为 `6` 与 `99` 的只读样本库，记录打开前字节级 SHA-256、文件 `mtime` 与目录文件列表，调用 `TranscriptStore::open` 与 `query_storage_stats_readonly`，再比对 SHA-256、`mtime` 与目录辅助文件；④ **`record_turn_anchor`、`file_diff` / `turn_usage` 读写、冷恢复与级联硬删**：写入多轮 `session_turn_anchors` 及带完整 `FileDiffPayload` 和 `TurnUsagePayload` 的 `TimelineDelta` 并排空，分别执行 `query_turns_page_scoped`、停机重开调用 `recovery_snapshot` 校验还原出的 `turn_anchors` 与 `next_turn_index`，随后调用 `delete_session_hard` 验证 `session_turn_anchors` 一并清理；⑤ **写路径零 `prepare_cached` 静态检查**：核查 `crates/transcript-store/src/` 新增写路径无 `prepare_cached` 调用且全过程零拉起外部子进程，清理临时目录。
+- 预期结果：① 全新库严格建为 v5（`auto_vacuum == 2`、`journal_mode == "wal"`、`user_version == 5`），全部表、列、主键完整；② v1、v2、v3、v4 样本库均在单一 SQLite 事务内平滑升至 `user_version == 5` 且旧历史、子代理与 Blob 引用关系零丢失；③ 对 `user_version` 为 `6` 与 `99` 的未来库，`open` 与只读探测均立即返回 `TranscriptError::IncompatibleNewerSchema { found, supported: 5 }`，文件 SHA-256 与 `mtime` 零变化且不生成 `-wal`/`-shm`；④ `record_turn_anchor`、`file_diff` 与 `turn_usage` 经 `query_turns_page_scoped` 与重启 `recovery_snapshot` 100% 无损还原（`turn_anchors` 映射完整），`delete_session_hard` 单事务清空对应 `session_turn_anchors`；⑤ 零新增 `prepare_cached` 调用且零外部进程启动。
+
+### TRNS-023 `df-` 保留前缀防抢占、只读 Diff Blob 登记、`revert_session_turns` 原子裁剪与独占垃圾回收及 `storage_stats`
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在 `crates/transcript-store` 集成测试（`cargo test -p auriga-transcript-store --locked`）的隔离临时目录打开 v5 `TranscriptStore`：① **保留前缀防抢占校验**：验证 `is_reserved_internal_blob_id("df-...") == true`，分别通过外部 `stage_ephemeral_blob` 与带过期时间的 `put_blob` 提交合法长度但前缀为 `df-`（如 `df-0123456789abcdef0123456789abcdef`）的抢占请求，另预置同 `blob_id` 的 `is_ephemeral = 1` 记录再调用 `put_session_readonly_blob` 验证碰撞拒绝；② **多轮异构数据、共享 CAS（`root_session_id = NULL`）与会话级用户附件构造**：为会话 `sess-rev`（当前代际 `gen-1`）先认领一笔不直接写入事件正文的会话级用户附件 `att-keep`（`blobs.storage_kind = "attachment"`, `is_ephemeral = 0`, `root_session_id = "sess-rev"`），再写入第 `0` 轮（含 `session_turn_anchors(0->"nat-0")`、第 `0` 轮子代理 `sub-keep` 与独占 `df-turn0`、`cm-turn0`）与第 `1`、`2` 轮（含 `session_turn_anchors(1->"nat-1", 2->"nat-2")`、第 `1` 轮子代理 `sub-drop`、仅第 `1` 轮独占的 `df-only-1` 与 `tz-only-1`，以及同时被对照会话 `sess-other` 写入的共享 CAS `df-shared` 与 `cm-shared`），确认 `put_session_readonly_blob` 写入 `blobs.root_session_id == NULL`、`storage_kind = "diff"`, `is_ephemeral = 0`（对 `sess-other` 幂等补写 `session_blob_refs` 而不覆盖属主）；③ **执行原子 `revert_session_turns("sess-rev", "gen-2", 1)` 与内存缺口清理验证**：先人为记录 `sess-rev` 旧代际写入缺口与脏标，再调用 `revert_session_turns` 将 `sess-rev` 回退至 `before_turn_index = 1`（新代际 `gen-2`），直连只读 SQLite 查询 `transcript_sessions`、`transcript_events`、`session_subagents`、`session_turn_anchors`、`active_dirty_sessions`、`session_blob_refs`、`blobs` 与 `blobs/` 物理目录，并重启前再写一次新代际增量检查是否误带入旧 `gap_sessions` 缺口标记；④ **`storage_stats` 账单归属核验**：在 `revert_session_turns` 前后分别调用 `query_storage_stats_readonly` / `store.storage_stats`，核对 `df-` 只读 Diff Blob 计入 `blobs_offloaded_text_bytes` 且绝不计入 `blobs_ephemeral_bytes`；⑤ 检查过程零拉起外部子进程后停机清理临时目录。
+- 预期结果：① 外部 `stage_ephemeral_blob`（及临时态 `put_blob`）提交 `df-` 前缀请求立即返回 `TranscriptError::InvalidBlobId` 且零写盘、零入库；`put_session_readonly_blob` 遇到 `is_ephemeral = 1` 碰撞报错拒绝；② `put_session_readonly_blob` 精确写入 `blobs.root_session_id == NULL`、`storage_kind = "diff"`、`is_ephemeral = 0` 并绑定 `session_blob_refs`（两会话共享同一 `df-shared` 互不覆写）；③ `revert_session_turns` 单一 SQLite 事务将第 `0` 轮 `transcript_events`、`session_subagents`（`sub-keep`）、`session_turn_anchors`（仅 `0->"nat-0"`）迁移至 `gen-2`，更新 `transcript_sessions`（`generation = "gen-2"`, `next_turn_index = 1`, `has_write_gap = 0`）、清除 `active_dirty_sessions` 与内存 `gap_sessions` 缺口标记并彻底移除第 `1`、`2` 轮与 `gen-1` 残余；仅被第 `1`/`2` 轮独占的 `df-only-1` 与 `tz-only-1` 从 `session_blob_refs`、`blobs` 表与磁盘物理删除归零，**会话级用户附件 `att-keep`（虽不在事件行内）、第 `0` 轮 `df-turn0`/`cm-turn0` 与跨会话共享 `df-shared`/`cm-shared` 均完整保留且可正常读取**；④ `storage_stats` 将保留的 `df-` Blob 字节准确计入 `blobs_offloaded_text_bytes` 而绝不误算为孤儿/临时占用；⑤ 全过程零外部子进程残留。
+
+### TRNS-024 `PlanChecklist` v5 持久化、同批/跨批 `Replace` 原位覆盖、抗膨胀裁剪、L1 冷态豁免与回退分页还原
+
+- 用例级别：L4/L5（Windows/macOS/Linux）
+- 操作步骤：在隔离临时目录打开 `TranscriptStore`（`cargo test -p auriga-transcript-store --locked` 与 `cargo test -p auriga-node --locked`，保持 `CURRENT_TRANSCRIPT_SCHEMA_VERSION == 5` 且核验 `user_version = 6` 未来库仍只读拒启）：① **同锚点同批与跨批 `Replace` 及 `is_complete` 状态精确覆写（含退回未完成与显式清空）**：向同一 `(root_session_id, generation, anchor_seq)` 先在单个批合并窗内连续投递多次 `DeltaMergeMode::Replace` 的 `TimelineItemKind::PlanChecklist` 增量（其中一次全部条目为 `Completed` 且 `is_complete = true`），待刷新落盘后跨批次再向同一 `anchor_seq` 投递一次新增 `Pending` 条目且 `is_complete = false` 的 `Replace` 更新，以及另立锚点验证跨批 `Replace` 显式清空（`items: []`、`is_complete = false`）且对照验证非 `PlanChecklist` 条目维持既有 `is_complete` 粘滞语义；直连只读 SQLite 核查 `transcript_events` 行数、`is_complete` 与 `payload_json`；② **超大清单多字节 UTF-8 裁剪与 `<= 16 KiB` 抗膨胀上限（含低外置阈值保留）**：构造超过 `64` 条且包含超长多字节 UTF-8 中文/Emoji 标题（`> 512 B`）、超长 `id`（`> 64 B`）与超长条目 `text`（`> 512 B`）以及整体序列化体积超过 `16 KiB`（含 JSON 转义膨胀边界）的 `PlanChecklistPayload` 写入落盘（另测试配置较小 `inline_offload_threshold_bytes` 时 `plan_checklist` 留存完整性）；③ **L1 冷态折叠豁免、`revert_session_turns` 换代前缀保留与 `HostSnapshotReadAdapter::query_history_page` 只读分页回读**：为已干净排空的归档会话写入上述 `PlanChecklist`（涵盖长短不同载荷）及对照过程条目（`ToolCall`/`ReasoningBlock`），调用 `compact_cold_history` 执行 L1 冷态折叠；随后向活跃会话多轮写入后调用 `revert_session_turns` 裁剪保留含 `PlanChecklist` 的早期轮次并迁移至新代际，再通过 `HostSnapshotReadAdapter::query_history_page`（与 `TranscriptStore::query_turns_page_scoped`）分页读回并核对全程未拉起任何外部子进程、写路径零新增 `prepare_cached`，最后停机清理临时目录。
+- 预期结果：① `transcript.db` 保持 `PRAGMA user_version == 5`；同批与跨批多次 `Replace` 更新在 `transcript_events` 中均仅保留单条锚点记录、`plan_checklist` 精确为最后一次快照（绝不堆叠重复条目）；当计划从全部 `Completed`（`is_complete = true`）更新为新增 `Pending` 项（`is_complete = false`）或显式清空时，批合并状态机与数据库 `is_complete` 均精确回落为 `0`（不被旧 `true` 锁死），且其余条目粘滞语义不受影响；② 超大清单经裁剪后条目数 `<= 64`、标题 `<= 512 B`、条目 `id <= 64 B`、条目 `text <= 512 B`，所有字符串均为合法 UTF-8（无切半乱码或 panic），且整个 `PlanChecklistPayload` 的 JSON 序列化字节严格 `<= 16 * 1024`（`16 KiB`）；③ `compact_cold_history` 仅折叠合规冷态过程条目，`PlanChecklist` 条目 `is_truncatable_kind == false` 且完全豁免冷态压缩（`compacted_at_ms IS NULL`、结构化 `plan_checklist` 完整无损）；④ `revert_session_turns` 原子迁移保留轮次的 `PlanChecklist` 至新代际，`HostSnapshotReadAdapter::query_history_page`（`session_history_page`）完整还原最新 `PlanChecklistPayload` 字段与条目状态，全过程零拉起外部子进程且无新增 `prepare_cached`。
+
+### TRNS-025 空库、历史版本和未来版本的打开边界
 
 - 用例级别：L5
-- 操作步骤：在新库和逐版迁至 v7 的库写锚点、差异、用量。首次非空时间后改为空和其他值，回退保留该轮并冷启。
-- 预期结果：页、恢复与锚点索引一致，差异和用量可读，既有时间锁定，旧空值未补造。
+- 操作步骤：运行 `cargo test --locked -p auriga-transcript-store`，核对空库、v1 至 v5 各版带历史库和 v7 拒启用例。对照迁移事务边界及拒启前后文件字节。新库写入锚点、Diff、Usage 和首次非空创建时间，再以空值和不同时间更新，分页并关闭重开。
+- 预期结果：空库建为 v6，各旧版在单事务内升到 v6，旧历史完整且旧行创建时间为空。分页与冷恢复保留锚点、Diff、Usage 和首次非空时间。v7 明确拒启且文件字节不变。
 
-### TRNS-023 差异对象回退与账单
+### TRNS-026 更名前写入的历史与附件原位读取
 
-- 用例级别：L5
-- 操作步骤：写入 0、1、2 轮委派、独占和跨根共享 df-/cm-/tz-，认领会话级附件。回退至 1，分别预置仅第 2 轮缺口与未知缺口，重写新一轮并查询存储账单。
-- 预期结果：只保留第 0 轮及依然有效的引用和附件，独占垃圾释放，共享项仍读得到，差异计为持久占用。仅第 2 轮缺口可清，未知缺口跨新写入仍在。
-
-### TRNS-024 旧计划升级与最新快照
-
-- 用例级别：L5
-- 操作步骤：从 v5 迁至 v7。同锚点同窗、跨窗 Replace 完成、再待办和清空，另锚点独立。以多字节和转义测试条数 64、标题和正文 512 B、标识 64 B、序列化 16 KiB 各上下及等值，低外置阈值下精简、回退后分页。
-- 预期结果：每计划单条且完成态随最后快照回落，其他条目状态不受影响。各限额内保真，超限标记且 UTF-8 合法，整份不超 16 KiB。精简豁免，保留轮仍完整。
-
-### TRNS-025 历史版本矩阵与拒启
-
-- 用例级别：L5
-- 操作步骤：对空库和 v1–6 样本逐一打开并冷重启，核查结构、索引、未完成标记、时间和原定序戳。用 v8 与更高版比对拒启前后文件摘要与目录清单。
-- 预期结果：新库 WAL 和增量回收启用，历史单事务至 v7，保留可用字段和原戳，不以迁移时间填空。未来库零改动且不生成侧车。
-
-### TRNS-026 旧目录就地升级
-
-- 用例级别：L5
-- 操作步骤：用更名前写入的 v6 测试目录及附件原位打开两次，按旧引用读回。
-- 预期结果：仅原库升级 v7，无替代库，顺序、标识、正文和附件字节一致。
+- 用例级别：L6
+- 操作步骤：从基准提交 `757d6903` 导出旧源码，用临时消费者调用旧存储包，在空目录写入有唯一标记的历史和关联二进制附件，排空写线程后退出。记录会话、代际、条目标识、附件标识、内容及相对位置。另起仅使用新存储实现的消费者打开同一目录，按原标识分页、恢复并读取附件。禁止重新导入或补写数据。
+- 预期结果：原 `transcript.db` 仍为 v6，原 `blobs/` 下的附件按原引用逐字节可读，历史顺序、标识和正文一致，未另建替代库。任一读取失败即停止后续更名。
 
 ### TRNS-027 Diff 附件归属和回退事务
 
@@ -204,81 +198,3 @@
 - 用例级别：L5
 - 操作步骤：每步执行 `cargo metadata --locked --format-version 1`、`cargo build --locked --workspace` 和 `cargo test --locked -p auriga-node --test workspace_dependency_rules --test harness_governance_rules`。比较基准清单、锁文件、依赖图及扫描根实际命中的源码，核对当前文档命令和路径。
 - 预期结果：七包数量不变，宿主消费对应新包，已迁移包无旧别名或重复版本。存储包工作区依赖仅 protocol、platform，下行包工作区传递依赖仅 platform，远程网关仅 protocol。双库隔离和驱动护栏覆盖新目录，不因空扫描误过。无新增依赖、客户端协议或 TypeScript 变动。
-
-### TRNS-029 同根串行与满队列保序
-
-- 用例级别：L5
-- 操作步骤：先暂停控制库执行准入事务，检查驱动派发次数。提交准入并核实未确认关闭态后，单独暂停展示库 dirty 与起始水位登记。此时在根和两个子作用域交错追加 A、B，处理审批，记录普通提交返回、实时帧与裁决。用独立连接检查展示库。分别放行登记和注入登记失败，失败组继续输入与审批再重启。成功组对根同锚点替换 X 再追加 Y，同窗和跨窗各跑一次。停适配器消费填满普通槽，追加 Z，再投排空，另测控制预留耗尽。比对 Actor、两级队列、事务与分页序列。
-- 预期结果：控制库准入提交前零派发。仅展示登记暂停时，解除屏障前普通调用已返回、主子实时输出已送达、审批已唯一生效，同根展示提交不得越过登记。展示登记失败显式反馈受影响的根、代际和缺口，实时运行与审批继续，重启后恢复水位与历史页均不得报完整。成功组根仅 XY 且保持 Replace，子各自 AB，沿用上游序号，委派侧表同事务。Z 立即拒收且下级无直投，控制按序执行或显式失败，队列和在途数不越界。
-
-### TRNS-030 分级拒收与共享批次反馈（T5）
-
-- 用例级别：L5
-- 操作步骤：同守护 A、B 和干净 C。分别卡住适配器、卡住存储队列、两级接收后暂停提交并令 A/B 混合批次磁盘写入或 COMMIT 失败、杀死写线程。另填满通知通道与范围槽。每次在释放屏障前核对普通调用返回、继续实时输出和审批，记录 Release 提交延迟，排空前检查反馈。
-- 预期结果：普通提交不等待下一级或磁盘，记录微秒分布并核对微秒级返回。首级拒收同步可见，次级拒收在适配器获知时可见，事务成功前无持久确认。失败或退出逐根报告阶段、代际与全部受影响序号，已确认和 C 不误报。通知满仍能读取失败状态，范围溢出转未知。审批唯一生效，健康路由继续。
-
-### TRNS-031 排空、迟到确认与独立恢复
-
-- 用例级别：L5
-- 操作步骤：在最后一次接收和确认之间发排空。分别正常提交、拒收后登记缺口再写成功、已接收批失败、缺口标记失败、线程退出、关机超时后放行迟到确认、强杀宿主。重开核对 A 与已排空 B，再分别替换一库为旧备份、移走或损坏测试展示库。在展示清脏提交中失联及提交后控制库确认前分别中断，对照双库关闭凭据。
-- 预期结果：屏障覆盖此前全部写入和缺口标记。全部确认才清 dirty，已登记拒收可正常关闭但页与水位重启仍报缺口。其余失败返回未完成范围，迟到确认不得清脏，崩溃残留触发保守换代，干净 B 保持原代及水位。恢复点不符不宣称完整，缺库或损坏返回不可用且控制面继续，无法修复时留副本告警。关闭凭据缺失或不匹配即未知。
-
-### TRNS-032 回退缺口并集与四组重启对照
-
-- 用例级别：L5
-- 操作步骤：扩展 superset_v5_and_revert。写 0–3 轮含主子、委派、引用和锚点，每轮留成功事件，再分别制造仅 2、仅 1、1 和 2、位置未知四组缺失。互换内存和库内来源，第三组另测跨界单区间。回退至 2，在事务提交前后、立即分页及重启核对内存、表、恢复水位和页，再测提交失败。把子第 0 轮挂根第 2 轮、子第 3 轮挂根第 1 轮，并测试断链。
-- 预期结果：提交前及回滚后无部分迁移或提前切代。成功仅留 0、1 的前缀、执行、委派和有效引用，水位等于保留最大序号，下一轮为 2。四组新代 has_write_gap 依次为假、真、真、真，跨界留交集，未知保留，各读面重启一致。子按委派根轮裁剪，断链归未知。
-
-### TRNS-033 旧执行、原生回退与删除竞态
-
-- 用例级别：L5
-- 操作步骤：空闲有锚点时挂起原生回退，分别返回失败、超时、成功后排空失败、成功后库事务失败及成功。另试忙碌、无锚点和越权。成功复用第 2 轮，注入旧 runId、重复序号、无归属通知。删除中断后重启补清，重投旧帧。
-- 预期结果：不满足前提不派发。先封旧执行并持久记意图，明确失败解封，结果不明或本地失败保留恢复依据，不假成功、不自动重发。提交后才切代并先发 StreamReset，新轮身份独立，迟到无写入，删除后无复活或隐藏版本。工作区不变，最小审批审计依旧。
-
-### TRNS-034 执行记录与公开来源（T1、T6）
-
-- 用例级别：L5
-- 操作步骤：通过真实编解码送入根、子和孙委派，重复委派同一子身份。单轮两次请求、同命令两次调用各经历开始更新结束，含文本型工具、测试失败、构建、路径及差异、问答审批、公开 text 和 summary 同原生项及仅摘要、未知和未提供组。送未知扩展、9007199254740993、授权参数与合成敏感标记，重开对照实时帧、两库、历史和日志。
-- 预期结果：逐作用域核对委派父锚点、任务成果，消息格式顺序和完成态，调用身份、类别目标、输入输出、状态、退出码、大小指纹、失败项统计、变更类型行数、选项回答裁决、模型强度及并发起止、首输出和等待时间。缺失不猜，公开块独立且异常损失明示。历史卡无裁决权。仅历史副本有预算裁剪，实时扩展与审批语义不变，需持久大整数十进制精确。未知仅白名单有界，用户正文不改，原帧、隐藏内容、凭据、提示模板、环境、授权秘密、心跳及草稿不入库，日志错误摘要无敏感标记、路径或正文。
-
-### TRNS-035 跨批长文与损坏保护
-
-- 用例级别：L5
-- 操作步骤：在 64 KiB 前后各一字节及恰好边界拆批追加消息、推理、工具和差异，另测旧整块首次更新。跨会话重复 PNG Base64，混入伪 SVG 和魔数不符样本。对旧正文分别移走文件、损坏压缩流、超解压预算后读页并追加，比较原链和引用。
-- 预期结果：合法图像单份原字节、两边独立持有，伪造内容不提取。长文仅行内预览，预算足还原，不足按引用分段拼回，替换仅回收无引用旧件。损坏显式读失败且邻项可读，追加无法还原时保留旧数据和引用并报缺口，不把预览覆盖为正文。列表与元数据读取解压计数为零。
-
-### TRNS-036 引用撤销和回收重试
-
-- 用例级别：L5
-- 操作步骤：写共享差异、媒体和独占正文，分叉后分别回退和硬删。附件转正后改原文件，另仅发路径。模拟发布后事务失败、末引用删除文件失败、重启前同内容复用，分别重启。
-- 预期结果：正式附件仍为发送原件，回退保留，不扫描路径。分叉各有边，删除一边不影响其他合法读取。硬删同步清记录、索引与边，末引用消失立即拒读，即使残件仍在。孤儿及失败项重启复核归零才删除，复用不误删，统计无虚假孤儿。
-
-### TRNS-037 双库迁移失败与来源表达
-
-- 用例级别：L5
-- 操作步骤：独立备份控制 v7 和展示 v1–6 数据，用 SQLite 在线备份控制库。逐库在升级中注入失败再恢复备份重试，另试未来版本。登记样本组合未知、内部创建继承外部、外部已纳管和纯内部，交换驱动名、ID 和历史长度。
-- 预期结果：失败单库回滚拒启并留备份，未来版只读拒启。成功控制 v9、展示 v7，各自单事务，无跨库依赖。创建与历史来源、首次纳管时间独立往返，未知仍空，旧缺口及推理来源未知，预览保留原损失。无导入、回填、分析入口。
-
-### TRNS-039 时间线卡片按轮裁剪
-
-- 用例级别：L5
-- 操作步骤：同轮多次 Replace TurnUsage，另轮重复，和两份独立计划一起重启、回退、复用轮号。检查表、查询接口、页和冷态统计。
-- 预期结果：每轮仅最新卡，随轮裁剪且不污染复用轮。无独立用量记录、统计接口或汇总留存。归档、断开、卸载和时间推进超过 90 天不淘汰有效历史。
-
-### TRNS-040 逐段授权与安全句柄
-
-- 用例级别：L5
-- 操作步骤：本机旁路、远程签名 Range 和详情分别读两段。中间撤权、换代、过租约，替换节点、会话、子域、类别、属主或引用。试路径穿越、符号链接、Windows 重解析点、打开后换路径、保留前缀 cm-/df-/tz- 抢占、同名覆盖、内部压缩段直读。
-- 预期结果：合法分段校验一致。每次先查权再查引用或租约，拒绝无权者且不泄露存在性。无效请求无内容、不覆盖原件，无目录直读和外部文件读取，合法路径只用已核验句柄。临时附件批量转正有一项无效则整体回滚，重复释放不误删。
-
-### TSREF-005 受控进程与原生缓存保护（T1–T7）
-
-- 用例级别：L5
-- 操作步骤：使用真实宿主和可控 stdio 进程逐帧核对启动、建连、普通输入、仅改一项、恢复后下一轮。制造历史值与新握手冲突、仅摘要、仅支持 load、无恢复能力和超时。共享守护下注入拥塞与静默，取消 A 并观察 B。休眠后缺模型历史反复翻页、展开、读附件、压缩去重与授权清理。
-- 预期结果：Codex 仅 app-server --stdio，ACP 仅约定入口与显式参数，无暗改环境。建连只含必要工作区和显式配置，turn/start、session/prompt 未改项 null 或省略。resume 优先，仅明确不支持且支持 load 才用后者，观测不回环。无模板、补采、摘要回灌、自动替代会话、重发或重跑。能力只认本次声明。静默提示不落两库，B 继续。历史与维护启动、握手、探测、恢复、退订、重载计数增量均零，空闲期限、热序、世代及能力缓存不变。
-
-### TSREF-007 双节点真实宿主恢复闭环
-
-- 用例级别：L6
-- 操作步骤：两个真实隔离宿主用受控驱动，经本机与远程签名通道执行 Hello 和授权，使用真实协议客户端触发同名会话主子流、慢流退订补页、续订、回退、重启和撤权。另查未登记外部列表及预览，对比两库与文件。
-- 预期结果：实际经过 ingress、Actor、两级队列、SQLite、旁路与客户端投影。主子与节点不串读，续订无重漏，缺口跨重启可见，撤权下一段拒绝。远程数据不落访问端，外部列表预览无新增登记、历史或对象，不触发接管。

@@ -121,7 +121,7 @@ export function resetSessionGeneration(
   };
 }
 
-export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
   if (a.anchorSeq !== b.anchorSeq) {
     return a.anchorSeq - b.anchorSeq;
   }
@@ -162,17 +162,18 @@ function mergeSnapshotItems(
   existingItems: readonly ProjectedTimelineItem[],
   incomingItems: readonly TimelineHistoryItem[],
 ): ProjectedTimelineItem[] {
-  const byKey = new Map<number, ProjectedTimelineItem>();
+  const identity = (item: ProjectedTimelineItem) => `${item.anchorSeq}:${item.itemKey}`;
+  const byKey = new Map<string, ProjectedTimelineItem>();
   for (const item of existingItems) {
-    byKey.set(item.anchorSeq, item);
+    byKey.set(identity(item), item);
   }
   for (const raw of incomingItems) {
     const candidate = historyItemToProjected(raw);
-    const current = byKey.get(candidate.anchorSeq);
+    const current = byKey.get(identity(candidate));
     if (!current || candidate.lastItemEventSeq >= current.lastItemEventSeq) {
       // 同一稳定锚点只使用最新快照；业务键可跨执行复用。
       byKey.set(
-        candidate.anchorSeq,
+        identity(candidate),
         current
           ? {
               ...candidate,
@@ -348,21 +349,9 @@ function mergeDeltaIntoList(
   items: readonly ProjectedTimelineItem[],
   frame: CursorStreamFrame<TimelineDelta>,
 ): ProjectedTimelineItem[] {
-  const idx = items.findIndex((it) => it.itemKey === frame.delta.itemKey && it.anchorSeq === frame.stamp.anchorSeq);
-  const item = mergeProjectedItem(items[idx], frame);
-  if (idx === -1) return [...items, item].sort(compareProjectedItems);
-  const next = [...items];
-  next[idx] = item;
-  return next;
-}
-
-/** 共享条目语义，调用者负责作用域、代际和顺序。 */
-export function mergeProjectedItem(
-  current: ProjectedTimelineItem | undefined,
-  frame: CursorStreamFrame<TimelineDelta>,
-): ProjectedTimelineItem {
   const { delta, stamp, mergeMode } = frame;
-  if (!current) {
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
+  if (idx === -1) {
     const created: ProjectedTimelineItem = {
       display: delta.display,
       itemKey: delta.itemKey,
@@ -385,10 +374,13 @@ export function mergeProjectedItem(
       elicitationCard: delta.elicitationCard ?? null,
       diagnosticNotice: delta.diagnosticNotice ?? null,
     };
-    return created;
+    return [...items, created].sort(compareProjectedItems);
   }
 
-  if (stamp.eventSeq <= current.lastItemEventSeq) return current;
+  const current = items[idx];
+  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
+    return [...items];
+  }
 
   const updated: ProjectedTimelineItem = {
     display: delta.display ?? current.display,
@@ -420,7 +412,9 @@ export function mergeProjectedItem(
       delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
 
-  return updated;
+  const next = [...items];
+  next[idx] = updated;
+  return next;
 }
 
 /**
@@ -1112,7 +1106,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
+  const pendingApprovalCountBySubagent: Record<string, number> = {};
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1120,7 +1114,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
+  const pendingElicitationCountBySubagent: Record<string, number> = {};
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

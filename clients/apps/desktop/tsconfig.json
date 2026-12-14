@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "references": [
+    { "path": "../../packages/contract-client" }
+  ],
+  "exclude": ["src-tauri"],
+  "include": [
+    "src/main.ts",
+    "src/styles/**/*.ts",
+    "src/components/harness-presentation.ts",
+    "src/components/timeline/*.ts",
+    "src/components/ui/icon-paths.ts",
+    "src/workbench/shell.ts",
+    "src/workbench/layout/escape-stack.ts",
+    "src/workbench/layout/layout-model.ts"
+  ]
+}

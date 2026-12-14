@@ -17,8 +17,8 @@
 ### PROT-048 工作区依赖与远程网关隔离
 
 - 用例级别：L1
-- 操作步骤：运行 `cargo metadata --locked --format-version 1 --no-deps`，对照基线成员、依赖声明与锁文件。对 auriga-protocol 和 auriga-remote-gateway 分别执行 `cargo tree --locked -e normal -p <包名>`，再加 `--all-features` 重跑。执行 `npm run check:rust`、`npm run build:rust` 和 `cargo deny check`，核实 workspace_dependency_rules 和 harness_governance_rules 实际执行。
-- 预期结果：七包中仅协议包改名，路径为 crates/protocol，无兼容别名，host、control-plane、transcript 和 remote-gateway 四条直接消费边保持。两种配置下网关仅传递依赖一个其他工作区包 auriga-protocol，后者无工作区依赖，生产直接依赖仅 serde 和 serde_json，schemars 与 ts-rs 仅作开发依赖。构建、护栏及许可证检查全部通过。
+- 操作步骤：运行 `cargo metadata --locked --format-version 1 --no-deps`，对照基线成员、依赖声明与锁文件。对 auriga-protocol 和 auriga-node 分别执行 `cargo tree --locked -e normal -p <包名>`，再加 `--all-features` 重跑。执行 `npm run check:rust`、`npm run build:rust` 和 `cargo deny check`，核实 workspace_dependency_rules 和 harness_governance_rules 实际执行。
+- 预期结果：七包中仅协议包改名，路径为 crates/protocol，无兼容别名，node 与 transcript-store 直接消费边保持。两种配置下远程传输工作区导入仅含 auriga-protocol，后者无工作区依赖，生产直接依赖仅 serde 和 serde_json，schemars 与 ts-rs 仅作开发依赖。构建、护栏及许可证检查全部通过。
 
 ### PROT-049 基线资产比对与默认生成器校验
 

@@ -7,34 +7,39 @@
 //! 确保活跃连接送出 `Goodbye`、全部 `SessionActor` 与受管子进程树归零、双轨 SQLite 安全排空并释放目录锁。
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
-use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
-use auriga_control_plane::domain::trust::{
+use super::transport::remote::RemoteGatewayConfig;
+use super::transport::{
+    embedded,
+    local::{pump_local_owner_stream, write_contract_frame},
+};
+use crate::app::{AppConfig, ControlPlaneApp};
+use crate::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
+use crate::domain::trust::{
     DeviceSignatureVerifier, LocalPeerEvidence, NodeKeySigner, OsUserId,
     P256DeviceSignatureVerifier, TrustGate,
 };
-use auriga_control_plane::ingress::{
+use crate::ingress::{
     ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection,
 };
-use auriga_control_plane::ports::blob::BlobLeasePort;
-use auriga_control_plane::ports::browser::ExternalBrowserPort;
-use auriga_control_plane::ports::control_store::{ControlStore, HostBackupPort};
-use auriga_control_plane::ports::harness::HarnessPort;
-use auriga_control_plane::ports::remote_gateway::RemoteGatewayPort;
-use auriga_control_plane::ports::snapshot::{
+use crate::internal::host_paths::HostPaths;
+use crate::ports::blob::BlobLeasePort;
+use crate::ports::browser::ExternalBrowserPort;
+use crate::ports::control_store::{ControlStore, HostBackupPort};
+use crate::ports::harness::HarnessPort;
+use crate::ports::remote_gateway::RemoteGatewayPort;
+use crate::ports::snapshot::{
     SnapshotReadSource, SnapshotRecoverySource, SnapshotWriteSink, StorageMaintenancePort,
 };
-use auriga_control_plane::ports::workspace::WorkspaceFsPort;
+use crate::ports::workspace::WorkspaceFsPort;
 #[cfg(feature = "test-support")]
-use auriga_control_plane::{domain::trust::ConnectionGrant, ports::blob::StagedBlobInfo};
+use crate::{domain::trust::ConnectionGrant, ports::blob::StagedBlobInfo};
 use auriga_harness_protocol::engines::acp::external_auth::validate_external_auth_url;
 use auriga_platform::browser::open_external_url;
 use auriga_platform::error::PlatformError;
@@ -47,12 +52,10 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
-use auriga_protocol::codec::{FrameCodecError, encode_frame_bytes};
 use auriga_protocol::{
     ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
 };
-use auriga_remote_gateway::RemoteGatewayConfig;
 use auriga_transcript_store::{ColdCompactionRequest, TranscriptStore, TranscriptStoreConfig};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -579,7 +582,7 @@ impl HeadlessHost {
 
     /// 返回远程纯协议网关热插拔控制器引用。
     #[must_use]
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn remote_gateway(&self) -> &Arc<HostRemoteGatewayController> {
         &self.remote_gateway
     }
@@ -589,16 +592,13 @@ impl HeadlessHost {
     pub fn open_in_process_channel(
         &self,
     ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
-        if self.shutdown_started.load(Ordering::Acquire) {
-            let (tx, _) = mpsc::channel(1);
-            let (_, rx) = mpsc::channel(1);
-            return (tx, rx);
-        }
-        open_in_process_channel(
-            Arc::clone(&self.app),
-            Arc::clone(&self.registry),
-            self.shutdown_token.child_token(),
-        )
+        embedded::open(self.shutdown_started.load(Ordering::Acquire), || {
+            open_in_process_channel(
+                Arc::clone(&self.app),
+                Arc::clone(&self.registry),
+                self.shutdown_token.child_token(),
+            )
+        })
     }
 
     /// 以已由 `TrustGate` 预授权的不可伪造 [`ConnectionGrant`] 开启受控协议通道（测试多客户端协同专用）。
@@ -1576,11 +1576,8 @@ fn assemble_host_control_plane(
     harness_adapter: &Arc<HostHarnessAdapter>,
     probe_harness: Option<Arc<dyn HarnessPort>>,
 ) -> (AssembledControlPlane, Arc<HostRemoteGatewayController>) {
-    let remote_gateway = Arc::new(HostRemoteGatewayController::new(
-        Arc::clone(&persist.signing_key),
-        inputs.blobs_dir,
-        remote_gateway_config,
-    ));
+    let (remote_gateway, requests) = HostRemoteGatewayController::channel();
+    let blobs_dir = inputs.blobs_dir.to_path_buf();
     let remote_gateway_port: Arc<dyn RemoteGatewayPort> =
         Arc::clone(&remote_gateway) as Arc<dyn RemoteGatewayPort>;
     let assembled = assemble_control_plane_runtime(
@@ -1603,11 +1600,18 @@ fn assemble_host_control_plane(
         ),
         probe_harness,
     );
-    remote_gateway.bind_runtime(
-        Arc::downgrade(&assembled.app),
+    let backend = crate::remote_gateway_adapter::HostRemoteBackend::new(
         Arc::clone(trust),
+        &assembled.app,
         Arc::clone(&assembled.registry),
+        blobs_dir,
         assembled.shutdown_token.child_token(),
+    );
+    remote_gateway.start(
+        requests,
+        Arc::clone(&persist.signing_key),
+        remote_gateway_config,
+        Arc::new(backend),
     );
     harness_adapter.bind_runtime_controls(assembled.shutdown_token.child_token());
     (assembled, remote_gateway)
@@ -1658,7 +1662,7 @@ fn assemble_control_plane_runtime(
     let storage_maintenance_port =
         build_storage_maintenance_port(&inputs, transcript_store.clone());
     let git_host = crate::worktree_adapter::git_host(process_registry.clone());
-    let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
+    let worktree_port: Arc<dyn crate::ports::worktree::WorktreePort> =
         Arc::new(HostWorktreeAdapter::new(
             git_host.clone(),
             inputs.data_dir.join(DEFAULT_MANAGED_WORKTREES_DIR_NAME),
@@ -1872,7 +1876,7 @@ fn spawn_ephemeral_blob_purge_task(
                 }
                 _ = receipts.tick() => {
                     let store=Arc::clone(&control);
-                    let cutoff=current_unix_ms().saturating_sub(auriga_control_plane::domain::ops::DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS);
+                    let cutoff=current_unix_ms().saturating_sub(crate::domain::ops::DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS);
                     let _=tokio::task::spawn_blocking(move||store.0.purge_receipts(cutoff)).await;
                 }
             }
@@ -2014,103 +2018,6 @@ fn open_transcript_adapters(
             )
         }
     }
-}
-
-fn pump_local_owner_stream(
-    mut stream: LocalOwnerStream,
-    in_tx: &mpsc::Sender<ClientFrame>,
-    mut out_rx: mpsc::Receiver<ServerFrame>,
-    cancel: &CancellationToken,
-) {
-    let mut cancel_deadline: Option<Instant> = None;
-    loop {
-        let mut channel_disconnected = false;
-        let mut goodbye_sent = false;
-        loop {
-            match out_rx.try_recv() {
-                Ok(frame) => {
-                    let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
-                    if write_contract_frame(&mut stream, &frame).is_err() {
-                        return;
-                    }
-                    if is_goodbye {
-                        goodbye_sent = true;
-                        break;
-                    }
-                }
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    channel_disconnected = true;
-                    break;
-                }
-            }
-        }
-        if goodbye_sent || channel_disconnected {
-            break;
-        }
-        if cancel.is_cancelled() {
-            let deadline =
-                cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
-            if Instant::now() >= *deadline {
-                break;
-            }
-        }
-        match read_client_frame_poll(&mut stream, Duration::from_millis(20)) {
-            Ok(Some(client_frame)) => {
-                if in_tx.blocking_send(client_frame).is_err() {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(PollReadOutcome::Eof | PollReadOutcome::ProtocolError) => break,
-        }
-    }
-}
-
-enum PollReadOutcome {
-    Eof,
-    ProtocolError,
-}
-
-fn read_client_frame_poll(
-    stream: &mut LocalOwnerStream,
-    timeout: Duration,
-) -> Result<Option<ClientFrame>, PollReadOutcome> {
-    let mut first = [0u8; 1];
-    match stream.read_with_timeout(&mut first, timeout) {
-        Ok(Some(0)) => return Err(PollReadOutcome::Eof),
-        Ok(Some(_)) => {}
-        Ok(None) => return Ok(None),
-        Err(_) => return Err(PollReadOutcome::ProtocolError),
-    }
-
-    let mut hdr = [0u8; 4];
-    hdr[0] = first[0];
-    if stream.read_exact(&mut hdr[1..]).is_err() {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    let len = usize::try_from(u32::from_be_bytes(hdr)).unwrap_or(usize::MAX);
-    // 分配载荷缓冲前严格按契约硬上限检查（防恶意长度头 OOM）。
-    if len == 0 || len > MAX_CONTROL_FRAME_BYTES {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    let mut payload = vec![0u8; len];
-    if stream.read_exact(&mut payload).is_err() {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    serde_json::from_slice::<ClientFrame>(&payload)
-        .map(Some)
-        .map_err(|_| PollReadOutcome::ProtocolError)
-}
-
-fn write_contract_frame<T: serde::Serialize>(
-    stream: &mut LocalOwnerStream,
-    frame: &T,
-) -> Result<(), FrameCodecError> {
-    let bytes = encode_frame_bytes(frame)?;
-    stream.write_all(&bytes).map_err(FrameCodecError::Io)?;
-    stream.flush().map_err(FrameCodecError::Io)?;
-    Ok(())
 }
 
 /// 同步通过本机 Owner 通道完成 `LocalAdminCli` 握手并发送一条单发控制指令，随后等待并关闭连接。
@@ -2306,8 +2213,8 @@ fn map_io_error_to_workspace_path_error(err: &std::io::Error) -> WorkspacePathEr
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use auriga_client::host_paths::HostPaths;
-    use auriga_control_plane::domain::session_hub::WorkspacePathError;
+    use crate::domain::session_hub::WorkspacePathError;
+    use crate::internal::host_paths::HostPaths;
     use auriga_platform::ipc::LocalOwnerStream;
     use auriga_platform::lock::DirectoryLock;
 

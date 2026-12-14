@@ -258,8 +258,7 @@ async fn independent_applied_positions() {
     }
     assert!(c.applied("x", stamp(g, 5)));
     assert!(!c.applied("y", stamp(g, 5)));
-    let (fresh, mut peer) = pair("a", AccessScope::LocalOwner);
-    let mut c = c.reconnect(fresh).await.expect("resume");
+    let (mut c, mut peer) = reconnect_without_replay(c, s).await;
     let pos = |generation, last_event_seq| {
         Some(StreamResumeCursor {
             generation,
@@ -334,4 +333,165 @@ async fn independent_applied_positions() {
     assert_eq!(c.command("no".into(), command()).await, Err(Error::Closed));
     let (fresh, _peer) = pair("a", AccessScope::LocalOwner);
     assert_eq!(c.reconnect(fresh).await.expect("resume").sent_frames(), 0);
+}
+
+async fn reconnect_without_replay(
+    mut c: Client,
+    mut s: LocalOwnerStream,
+) -> (Client, LocalOwnerStream) {
+    c.command("unconfirmed".into(), command())
+        .await
+        .expect("command");
+    assert!(
+        matches!(recv(&mut s),ClientFrame::Command{request_id,..} if request_id=="unconfirmed")
+    );
+    drop(s);
+    assert_eq!(c.next().await, Err(Error::Closed));
+    let (fresh, peer) = pair("a", AccessScope::LocalOwner);
+    let c = c.reconnect(fresh).await.expect("resume");
+    assert_eq!(
+        c.sent_frames(),
+        2,
+        "only the two subscriptions may be replayed"
+    );
+    (c, peer)
+}
+
+#[tokio::test]
+async fn oversized_command_is_rejected_before_writing() {
+    let (mut c, mut server) = pair("a", AccessScope::LocalOwner);
+    assert_eq!(
+        c.command(
+            "x".repeat(auriga_protocol::MAX_CONTROL_FRAME_BYTES),
+            command()
+        )
+        .await,
+        Err(Error::NotSent)
+    );
+    assert!(
+        c.welcome().is_some(),
+        "local rejection must preserve the connection"
+    );
+    assert_eq!(c.identifier_usage().count, 0);
+    c.command("next".into(), command()).await.expect("valid");
+    assert!(matches!(recv(&mut server),ClientFrame::Command{request_id,..} if request_id=="next"));
+}
+#[tokio::test]
+async fn shared_budget_keeps_history_but_allows_finishing() {
+    use crate::{IdentifierBudget, IdentifierUsage};
+    for (count, bytes) in [(Some(2), Some(6)), (Some(2), None), (None, Some(6))] {
+        let (mut c, mut s) = pair("a", AccessScope::LocalOwner);
+        c.set_identifier_budget(IdentifierBudget {
+            max_count: count,
+            max_bytes: bytes,
+        })
+        .expect("budget");
+        c.command("甲".into(), command()).await.expect("command");
+        c.subscribe("甲".into(), watch()).await.expect("watch");
+        assert!(matches!(recv(&mut s), ClientFrame::Command { .. }));
+        assert!(matches!(recv(&mut s), ClientFrame::Subscribe { .. }));
+        assert_eq!(
+            c.command("x".into(), command()).await,
+            Err(Error::BudgetExceeded)
+        );
+        assert_eq!(
+            c.subscribe("x".into(), watch()).await,
+            Err(Error::BudgetExceeded)
+        );
+        send(&mut s, &outcome("甲"));
+        assert_eq!(next(&mut c).await, outcome("甲"));
+        c.unsubscribe("甲").await.expect("unsubscribe");
+        assert!(matches!(recv(&mut s), ClientFrame::Unsubscribe { .. }));
+        assert_eq!(
+            c.command("甲".into(), command()).await,
+            Err(Error::Duplicate)
+        );
+        assert_eq!(
+            c.subscribe("甲".into(), watch()).await,
+            Err(Error::Duplicate)
+        );
+        assert_eq!(c.identifier_usage(), IdentifierUsage { count: 2, bytes: 6 });
+        assert_eq!(c.sent_frames(), 3);
+    }
+}
+
+#[tokio::test]
+async fn reconnect_preflights_all_authorized_subscriptions() {
+    use crate::IdentifierBudget;
+    for (count, bytes) in [(0, 0), (1, 6), (2, 5), (2, 6), (3, 7)] {
+        let (mut old, mut peer) = pair("a", AccessScope::LocalOwner);
+        old.command("a".into(), command()).await.expect("command");
+        recv(&mut peer);
+        assert!(old.cancel_wait("a"));
+        assert_eq!(
+            old.command("a".into(), command()).await,
+            Err(Error::Duplicate)
+        );
+        for id in ["甲", "乙"] {
+            old.subscribe(id.into(), watch()).await.expect("watch");
+            recv(&mut peer);
+        }
+        let (mut fresh, mut server) = pair("a", AccessScope::LocalOwner);
+        fresh
+            .set_identifier_budget(IdentifierBudget {
+                max_count: Some(count),
+                max_bytes: Some(bytes),
+            })
+            .expect("budget");
+        let result = old.reconnect(fresh).await;
+        if count < 2 || bytes < 6 {
+            assert!(matches!(result, Err(Error::BudgetExceeded)));
+            let mut buf = [0u8; 4];
+            assert!(matches!(
+                server.read_with_timeout(&mut buf, Duration::from_secs(1)),
+                Ok(Some(0)) | Err(_)
+            ));
+        } else {
+            let mut c = result.expect("resume");
+            assert_eq!(c.identifier_usage().bytes, 6);
+            assert_eq!(c.sent_frames(), 2);
+            if count > 2 {
+                c.command("a".into(), command()).await.expect("fresh id");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_reply_while_waiting_is_protocol_failure() {
+    let (mut c, mut peer) = pair("a", AccessScope::LocalOwner);
+    c.command("q".into(), command()).await.expect("sent");
+    recv(&mut peer);
+    peer.write_all(&[0, 0, 0, 1, b'{']).expect("invalid");
+    assert_eq!(c.next().await, Err(Error::Protocol));
+    assert!(c.welcome().is_none());
+}
+
+#[tokio::test]
+async fn reduced_scope_only_charges_the_remaining_watch() {
+    let (mut old, mut peer) = pair("a", AccessScope::LocalOwner);
+    let host = SubscriptionTarget::Watch {
+        topic: WatchTopic::HostStatus,
+    };
+    for (id, target) in [("x", watch()), ("y", host.clone())] {
+        old.subscribe(id.into(), target).await.expect("subscribe");
+        recv(&mut peer);
+    }
+    let (mut fresh, mut server) = pair("a", AccessScope::LocalAdmin);
+    fresh
+        .set_identifier_budget(crate::IdentifierBudget {
+            max_count: Some(1),
+            max_bytes: Some(1),
+        })
+        .expect("budget");
+    let c = old.reconnect(fresh).await.expect("resume");
+    assert_eq!(c.identifier_usage().count, 1);
+    assert_eq!(c.sent_frames(), 1);
+    assert_eq!(
+        recv(&mut server),
+        ClientFrame::Subscribe {
+            subscription_id: "y".into(),
+            target: host
+        }
+    );
 }

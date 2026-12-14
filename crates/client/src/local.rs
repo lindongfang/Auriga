@@ -47,7 +47,8 @@ pub fn handshake(
         end,
         end,
         &AtomicBool::new(false),
-    )?
+    )
+    .map_err(|e| e.message().to_owned())?
     else {
         return Err("本机宿主未接受握手".into());
     };
@@ -60,6 +61,34 @@ pub fn read_server_frame_poll(
     timeout: Duration,
     stop: &AtomicBool,
 ) -> Result<Option<ServerFrame>, String> {
+    poll(stream, timeout, stop).map_err(|e| e.message().to_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReadFailure {
+    Closed(&'static str),
+    Protocol(&'static str),
+}
+
+impl From<&'static str> for ReadFailure {
+    fn from(reason: &'static str) -> Self {
+        Self::Closed(reason)
+    }
+}
+
+impl ReadFailure {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Closed(reason) | Self::Protocol(reason) => reason,
+        }
+    }
+}
+
+pub(crate) fn poll(
+    stream: &mut LocalOwnerStream,
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> Result<Option<ServerFrame>, ReadFailure> {
     let now = Instant::now();
     let idle = now.checked_add(timeout).ok_or("期限无效")?;
     read_frame(
@@ -79,9 +108,9 @@ pub(crate) fn read_frame(
     idle: Instant,
     end: Instant,
     stop: &AtomicBool,
-) -> Result<Option<ServerFrame>, String> {
+) -> Result<Option<ServerFrame>, ReadFailure> {
     let mut started = false;
-    let mut fill = |mut bytes: &mut [u8]| -> Result<bool, String> {
+    let mut fill = |mut bytes: &mut [u8]| -> Result<bool, ReadFailure> {
         while !bytes.is_empty() {
             if stop.load(Ordering::Acquire) {
                 return Err("已取消".into());
@@ -118,13 +147,13 @@ pub(crate) fn read_frame(
     }
     let len = u32::from_be_bytes(hdr) as usize;
     if !(1..=MAX_CONTROL_FRAME_BYTES).contains(&len) {
-        return Err("非法服务端帧长度".into());
+        return Err(ReadFailure::Protocol("非法服务端帧长度"));
     }
     let mut payload = vec![0; len];
     fill(&mut payload)?;
     serde_json::from_slice(&payload)
         .map(Some)
-        .map_err(|_| "非法服务端控制帧".into())
+        .map_err(|_| ReadFailure::Protocol("非法服务端控制帧"))
 }
 /// # Errors
 /// 帧编码或写入失败时须丢弃连接。

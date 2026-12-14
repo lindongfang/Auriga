@@ -1,6 +1,6 @@
 //! 节点内可信接收者及存储适配器。无动态加载或网络发送入口。
 use super::control_store::{SqliteControlStore, db_persistent_idempotency_entry};
-use auriga_control_plane::{
+use crate::{
     app::ControlPlaneApp,
     domain::{
         extensions::{Broadcast, Recipient},
@@ -235,7 +235,7 @@ impl Subscriber for Counter {
         Box::pin(std::future::ready(Receipt::Accepted))
     }
 }
-pub(super) fn prepare(
+pub(in crate::internal) fn prepare(
     app: &ControlPlaneApp,
     db: Arc<SqliteControlStore>,
     stop: &CancellationToken,

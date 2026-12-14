@@ -1,6 +1,6 @@
 # Auriga 桌面工作台前端 AI 探索与视觉验收指南
 
-本文档用于指导在本地以**模式 A（Web Mock 预览）**快速拉起 `clients/apps/desktop-workbench`，并驱动挂载 Playwright MCP 的独立 QA Agent 执行探索性交互测试与极简留白视觉验收。
+本文档用于指导在本地以**模式 A（Web Mock 预览）**快速拉起 `clients/apps/desktop`，并驱动挂载 Playwright MCP 的独立 QA Agent 执行探索性交互测试与极简留白视觉验收。
 
 > **核心原则**：AI 负责发现传统脚本漏掉的交互竞态与视觉破损并产出客观证据；人工确认后的 `P0`/`P1` 缺陷须在修复 PR 中固化为 `clients/tests/e2e/` 下的确定性 Playwright 用例，不让非确定性 LLM 调用阻塞主干 CI。
 
@@ -45,7 +45,7 @@
 
 ## 3. 拉起模式 A（Web Mock 预览服务）
 
-`clients/playwright.config.ts` 默认通过 `vite preview` 在 `4173` 端口（`--strictPort`）托管 `clients/apps/desktop-workbench/dist/web`。为避免与并行 `test:e2e` 或其他 worktree 抢占 `4173` 端口，**AI 探索验收建议固定使用独立端口 `4174`**。
+`clients/playwright.config.ts` 默认通过 `vite preview` 在 `4173` 端口（`--strictPort`）托管 `clients/apps/desktop/dist/web`。为避免与并行 `test:e2e` 或其他 worktree 抢占 `4173` 端口，**AI 探索验收建议固定使用独立端口 `4174`**。
 
 非 Tauri 浏览器运行时下，`platform-port.ts` 会自动切入内存 `createMockWorkbenchTransport`，无需启动 Rust 后端即可覆盖多节点与全模块交互。
 
@@ -55,7 +55,7 @@
 
 ```bash
 npm run build:web
-npx --prefix clients vite preview clients/apps/desktop-workbench --host localhost --port 4174 --strictPort
+npx --prefix clients vite preview clients/apps/desktop --host localhost --port 4174 --strictPort
 ```
 
 ### 方式二：热更新开发态（边测边修免重复构建）
@@ -63,7 +63,7 @@ npx --prefix clients vite preview clients/apps/desktop-workbench --host localhos
 在仓库根目录执行：
 
 ```bash
-npx --prefix clients vite clients/apps/desktop-workbench --host localhost --port 4174 --strictPort
+npx --prefix clients vite clients/apps/desktop --host localhost --port 4174 --strictPort
 ```
 
 ### 就绪校验
@@ -85,7 +85,7 @@ npx --prefix clients vite clients/apps/desktop-workbench --host localhost --port
 
 ### 单模块隔离预览路由（定向排查用）
 
-当只需深度排查单个模块（如各类极端状态、离线横幅、归档锁等）时，可直接访问 `clients/apps/desktop-workbench/src/app.tsx` 保留的 7 个独立预览入口：
+当只需深度排查单个模块（如各类极端状态、离线横幅、归档锁等）时，可直接访问 `clients/apps/desktop/src/app.tsx` 保留的 7 个独立预览入口：
 
 - `/?shell-preview=1`：三栏壳层、拖拽钳位与三主题
 - `/?sidebar-preview=1`：左侧三级导航树与四类会话生命周期弹窗

@@ -36,4 +36,6 @@ assert.equal(current.files.length, wire.outcome.response.data.files.length);
 reply = JSON.parse(bytes.subarray(4).toString("utf8"));
 delete reply.outcome.response.data.changesAvailable;
 assert.equal((await request()).changesAvailable, undefined);
+reply.outcome.response.data.changesAvailable = null;
+await assert.rejects(request(), { category: "protocol_incompatible" });
 transport.dispose();

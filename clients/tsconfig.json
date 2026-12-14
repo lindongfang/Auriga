@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/contract-client" }
+    { "path": "./packages/contract-client" },
+    { "path": "./apps/desktop" }
   ]
 }

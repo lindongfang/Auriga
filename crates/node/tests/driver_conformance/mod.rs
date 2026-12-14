@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_control_plane::ports::harness::{
+use auriga_node::test_support::harness::{
     HarnessLaunchSpec, HarnessNativeLifecycle, HarnessPermissionDecision, HarnessPort,
     HarnessSessionHandle, HarnessStreamEvent, OpenedHarnessSession,
 };

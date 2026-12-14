@@ -2,8 +2,8 @@
 //!
 //! 规则：
 //! - 每个工作区成员只能直接依赖白名单内的工作区成员；
-//! - `auriga-remote-gateway` 的工作区传递闭包只能是 `auriga-protocol`；
-//! - `auriga-control-plane` 与 `auriga-transcript-store` 互不依赖；
+//! - 远程传输仅在 Node 私有模块中，导入方向由 `node_layer_rules` 守护。
+//! - 控制面通过 `node_layer_rules` 隔离，两库互不依赖且不能依赖 Node；
 //! - `auriga-platform` 与 `auriga-protocol` 保持零 `tokio`、`rusqlite`、`tracing` 传递依赖；
 //! - 除 `auriga-platform` 外，其余工作区成员严禁直接依赖系统调用库 `windows-sys` 或 `libc`。
 
@@ -44,12 +44,8 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-transcript-store",
         &["auriga-protocol", "auriga-platform"],
     ),
-    (
-        "auriga-control-store",
-        &["auriga-protocol", "auriga-platform"],
-    ),
-    ("auriga-control-plane", &["auriga-protocol"]),
-    ("auriga-remote-gateway", &["auriga-protocol"]),
+    // ADR-0043：控制库不直接依赖平台、宿主或展示库。
+    ("auriga-control-store", &["auriga-protocol"]),
     (
         "auriga-node",
         &[
@@ -58,13 +54,10 @@ const RULES: &[(&str, &[&str])] = &[
             "auriga-platform",
             "auriga-harness-api",
             "auriga-harness-runtime",
-            "auriga-client",
             "auriga-workspace",
             "auriga-control-store",
             "auriga-harness-protocol",
             "auriga-transcript-store",
-            "auriga-control-plane",
-            "auriga-remote-gateway",
         ],
     ),
 ];
@@ -90,7 +83,9 @@ struct MetadataGraphs {
     id_to_name: BTreeMap<String, String>,
     /// 工作区成员名 → 包 ID。
     member_name_to_id: BTreeMap<String, String>,
-    /// 包 ID → 解析后的直接依赖包 ID 集合（含普通、开发与构建依赖）。
+    /// 按 `dep_kinds` 过滤后的普通依赖边，同一包同时用于开发和运行时仍计入。
+    normal: BTreeMap<String, BTreeSet<String>>,
+    /// 含普通、开发与构建依赖的原始图。
     resolve_edges: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -129,6 +124,7 @@ fn compute_metadata_graphs() -> MetadataGraphs {
     let output = Command::new(env!("CARGO"))
         .args([
             "metadata",
+            "--all-features",
             "--format-version",
             "1",
             "--locked",
@@ -195,6 +191,14 @@ fn compute_metadata_graphs() -> MetadataGraphs {
             let Some(dep_name) = dep["name"].as_str() else {
                 continue;
             };
+            if name == "auriga-node" && dep_name == "auriga-client" {
+                assert_eq!(dep["kind"], "dev", "auri 和节点库只允许测试依赖 Client");
+                continue;
+            }
+            check_desktop_transport(name, dep_name, dep);
+            if name == "auriga-node" && dep_name == "rusqlite" {
+                assert_eq!(dep["kind"], "dev", "SQLite only in tests");
+            }
             if dep_name == name && dep["kind"] == "dev" {
                 assert_eq!(name, "auriga-node");
                 assert_eq!(dep["features"], serde_json::json!(["test-support"]));
@@ -217,6 +221,7 @@ fn compute_metadata_graphs() -> MetadataGraphs {
         external_direct,
         id_to_name,
         member_name_to_id,
+        normal: normal_edges(&metadata),
         resolve_edges,
     }
 }
@@ -263,16 +268,14 @@ fn closure(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> BTreeSet<S
     seen
 }
 
-#[test]
-fn every_workspace_member_follows_declared_dependency_direction() {
-    let graphs = load_metadata_graphs();
+fn workspace_violations(direct: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
     let rules: BTreeMap<&str, BTreeSet<&str>> = RULES
         .iter()
         .map(|(name, allowed)| (*name, allowed.iter().copied().collect()))
         .collect();
 
     let mut violations = Vec::new();
-    for (member, deps) in &graphs.workspace_direct {
+    for (member, deps) in direct {
         let Some(allowed) = rules.get(member.as_str()) else {
             violations.push(format!(
                 "工作区成员 {member} 未在依赖方向规则中登记，请先在 RULES 中声明其允许的依赖"
@@ -286,10 +289,30 @@ fn every_workspace_member_follows_declared_dependency_direction() {
         }
     }
     for name in rules.keys() {
-        if !graphs.workspace_direct.contains_key(*name) {
+        if !direct.contains_key(*name) {
             violations.push(format!("规则中的 {name} 已不是工作区成员，请清理过期规则"));
         }
     }
+    violations
+}
+
+#[test]
+fn nsa_001_control_store_rejects_platform() {
+    let mut direct = load_metadata_graphs().workspace_direct.clone();
+    let deps = direct
+        .get_mut("auriga-control-store")
+        .expect("控制库工作区成员");
+    assert_eq!(deps, &BTreeSet::from([String::from("auriga-protocol")]));
+    deps.insert("auriga-platform".to_owned());
+    assert_eq!(
+        workspace_violations(&direct),
+        ["auriga-control-store 不得依赖工作区成员 auriga-platform"]
+    );
+}
+
+#[test]
+fn every_workspace_member_follows_declared_dependency_direction() {
+    let violations = workspace_violations(&load_metadata_graphs().workspace_direct);
     assert!(
         violations.is_empty(),
         "工作区依赖方向违规：\n{}",
@@ -300,9 +323,13 @@ fn every_workspace_member_follows_declared_dependency_direction() {
 #[test]
 fn control_store_is_independent_of_business_and_transcript_storage() {
     let graphs = load_metadata_graphs();
-    for name in ["auriga-control-plane", "auriga-transcript-store"] {
-        assert!(!closure(&graphs.workspace_direct, name).contains("auriga-control-store"));
-        assert!(!closure(&graphs.workspace_direct, "auriga-control-store").contains(name));
+    for (store, other) in [
+        ("auriga-control-store", "auriga-transcript-store"),
+        ("auriga-transcript-store", "auriga-control-store"),
+    ] {
+        let deps = closure(&graphs.workspace_direct, store);
+        assert!(!deps.contains(other));
+        assert!(!deps.contains("auriga-node"));
     }
 }
 
@@ -324,37 +351,22 @@ fn workspace_operations_only_depend_on_platform() {
 }
 
 #[test]
-fn remote_gateway_transitively_depends_only_on_protocol() {
+fn remote_gateway_is_private_to_node() {
     let graphs = load_metadata_graphs();
-    let reachable = closure(&graphs.workspace_direct, "auriga-remote-gateway");
-    assert_eq!(
-        reachable,
-        BTreeSet::from(["auriga-protocol".to_owned()]),
-        "auriga-remote-gateway 的工作区传递依赖只能是 auriga-protocol"
+    assert!(
+        !graphs
+            .workspace_direct
+            .contains_key("auriga-remote-gateway")
     );
+    assert!(!include_str!("../../../Cargo.lock").contains("name = \"auriga-remote-gateway\""));
 }
 
 #[test]
-fn control_plane_and_transcript_store_never_depend_on_each_other() {
+fn node_owns_control_layers_without_a_legacy_package() {
     let graphs = load_metadata_graphs();
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-control-plane")
-            .contains("auriga-transcript-store")
-    );
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-control-plane")
-            .contains("auriga-harness-protocol")
-    );
-    assert!(
-        !closure(&graphs.workspace_direct, "auriga-transcript-store")
-            .contains("auriga-control-plane")
-    );
-    for upper in ["auriga-node", "auriga-remote-gateway"] {
-        assert!(
-            !closure(&graphs.workspace_direct, "auriga-control-plane").contains(upper),
-            "auriga-control-plane 不得依赖上层 {upper}"
-        );
-    }
+    assert!(!graphs.workspace_direct.contains_key("auriga-control-plane"));
+
+    assert!(graphs.external_direct["auriga-node"].contains("hpke"));
 }
 
 #[test]
@@ -634,5 +646,98 @@ fn platform_sources_keep_host_and_protocol_policy_out() {
                 );
             }
         }
+    }
+}
+
+fn normal_edges(metadata: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("resolved packages")
+        .iter()
+        .map(|node| {
+            let id = node["id"].as_str().expect("package ID");
+            let edges = node["deps"]
+                .as_array()
+                .expect("resolved edges")
+                .iter()
+                .filter(|dep| {
+                    dep["dep_kinds"]
+                        .as_array()
+                        .expect("edge kinds")
+                        .iter()
+                        .any(|k| k["kind"].is_null())
+                })
+                .map(|dep| dep["pkg"].as_str().expect("target ID").to_owned())
+                .collect();
+            (id.to_owned(), edges)
+        })
+        .collect()
+}
+
+#[test]
+fn production_client_and_node_are_independent() {
+    let g = load_metadata_graphs();
+    for (from, deny) in [
+        ("auriga-node", &["auriga-client"][..]),
+        (
+            "auriga-client",
+            &[
+                "auriga-node",
+                "auriga-control-store",
+                "auriga-transcript-store",
+            ][..],
+        ),
+    ] {
+        let reachable = closure(&g.normal, &g.member_name_to_id[from]);
+        for target in deny {
+            assert!(
+                !reachable.contains(&g.member_name_to_id[*target]),
+                "{from} → {target} via normal dependencies"
+            );
+        }
+    }
+}
+
+#[test]
+fn production_graph_keeps_normal_edges_under_aliases_and_feature_unification() {
+    for (from, to) in [
+        ("auriga-node", "auriga-client"),
+        ("auriga-client", "auriga-node"),
+        ("auriga-client", "auriga-control-store"),
+        ("auriga-client", "auriga-transcript-store"),
+    ] {
+        for direct in [false, true] {
+            let first = if direct { to } else { "intermediate" };
+            let graph = normal_edges(&serde_json::json!({"resolve":{"nodes":[
+                {"id":from,"deps":[
+                  {"name":"renamed","pkg":first,"dep_kinds":[{"kind":"dev"},{"kind":null,"target":"cfg(windows)"}]},
+                  {"name":"fixture","pkg":"dev-only","dep_kinds":[{"kind":"dev"}]},
+                  {"name":"build","pkg":"build-only","dep_kinds":[{"kind":"build"}]}
+                ]},
+                {"id":"intermediate","deps":[{"pkg":to,"dep_kinds":[{"kind":null}]}]}
+            ]}}));
+            let reachable = closure(&graph, from);
+            assert!(reachable.contains(to));
+            assert!(!reachable.contains("dev-only") && !reachable.contains("build-only"));
+        }
+    }
+}
+
+fn check_desktop_transport(name: &str, dep_name: &str, dep: &Value) {
+    if name == "auriga-desktop"
+        && matches!(
+            dep_name,
+            "hyper"
+                | "hyper-util"
+                | "http-body-util"
+                | "rustls"
+                | "tokio-rustls"
+                | "tokio-tungstenite"
+                | "tungstenite"
+                | "rustls-pki-types"
+                | "ring"
+        )
+    {
+        assert_eq!(dep["kind"], "dev", "桌面须经 Client 访问远程传输");
     }
 }

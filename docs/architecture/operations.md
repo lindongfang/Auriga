@@ -26,6 +26,8 @@
 
 ### 2.1 日志
 
+节点命令和桌面入口分别管理本进程的过滤规则与写入器。平台按调用参数轮转文件，清理仅匹配以时间戳和序号为后缀的普通归档文件，关闭后迟到的事件不重新打开文件。独立应用自行配置日志。
+
 - 使用 `tracing` 输出结构化日志（时间、级别、模块、会话或连接标识等结构化字段）。
 - 日志目录：Windows `%LOCALAPPDATA%\Auriga\logs`，macOS `~/Library/Logs/Auriga`，Linux `$XDG_STATE_HOME/auriga/logs`（未设置时回退 `~/.local/state/auriga/logs`）。
 - 按单文件大小与保留天数轮转；无头模式同时输出到标准错误，便于服务管理器收集。

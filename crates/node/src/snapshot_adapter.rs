@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_control_plane::ports::snapshot::{
+use crate::ports::snapshot::{
     RevertSnapshotResult, SessionDirtyState, SnapshotReadSource, SnapshotRecoverySource,
     SnapshotRecoveryState, SnapshotWatermark, SnapshotWriteSink,
 };
@@ -214,7 +214,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         owner: std::sync::Weak<()>,
         command: &auriga_protocol::CommandPayload,
         result: &mut auriga_protocol::CommandResponse,
-    ) -> Result<(), auriga_control_plane::ports::snapshot::HistoryError> {
+    ) -> Result<(), crate::ports::snapshot::HistoryError> {
         self.verify(&owner, command, result)
     }
 
@@ -222,7 +222,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         &self,
         owner: std::sync::Weak<()>,
         p: &auriga_protocol::SessionHistoryPageParams,
-    ) -> Result<SessionHistoryPageResult, auriga_control_plane::ports::snapshot::HistoryError> {
+    ) -> Result<SessionHistoryPageResult, crate::ports::snapshot::HistoryError> {
         let result = self.bounded(&owner, p);
         #[cfg(feature = "test-support")]
         self.delivery_gate();
@@ -232,10 +232,7 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         &self,
         owner: std::sync::Weak<()>,
         p: &auriga_protocol::HistoryDetailParams,
-    ) -> Result<
-        auriga_protocol::HistoryDetailResult,
-        auriga_control_plane::ports::snapshot::HistoryError,
-    > {
+    ) -> Result<auriga_protocol::HistoryDetailResult, crate::ports::snapshot::HistoryError> {
         let result = self.read_detail(&owner, p);
         #[cfg(feature = "test-support")]
         self.delivery_gate();

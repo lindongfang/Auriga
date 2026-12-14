@@ -1,5 +1,4 @@
 //! 真实标准管道和实例恢复边界。
-use auriga_client::host_paths::HostPaths;
 use auriga_harness_protocol::{
     DriverError,
     transport::{
@@ -8,6 +7,7 @@ use auriga_harness_protocol::{
         runtime::{StdioPipeConfig, StdioPipeHandler, StdioPipeRuntime},
     },
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::process::{LaunchFault, ManagedProcessRegistry, ManagedProcessSpec};
 use std::{

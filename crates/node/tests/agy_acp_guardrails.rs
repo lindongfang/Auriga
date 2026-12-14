@@ -13,8 +13,6 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::domain::trust::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_node::test_support::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_descriptor_for,
 };
@@ -23,11 +21,13 @@ use auriga_node::test_support::harness_adapter::drivers::codex::CodexDescriptor;
 use auriga_node::test_support::harness_adapter::spi::DriverTrack;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
 use auriga_node::test_support::harness_guardrails::HARNESS_CONFIG_FILE_NAME;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{
     RotatingLogConfig, init_host_logging, redact_sensitive_text,
 };
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{LocalPeerEvidence, PairedDevice, PairedDeviceKind};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_protocol::{
     AccessScope, ClientFrame, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
@@ -151,7 +151,7 @@ fn collect_source_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
             collect_source_files_under(&p, out);
         } else if let Some(ext) = p.extension().and_then(|e| e.to_str())
-            && matches!(ext, "rs" | "ts" | "vue")
+            && matches!(ext, "rs" | "ts" | "tsx")
         {
             out.push(p);
         }
@@ -174,10 +174,19 @@ fn assert_zero_credential_touch_in_production_src() {
         &root.join("clients/packages/contract-client/src"),
         &mut src_files,
     );
-    for folder in ["vue", "code", "markdown"] {
-        collect_source_files_under(
-            &root.join("clients/apps/desktop-workbench").join(folder),
-            &mut src_files,
+    collect_source_files_under(&root.join("clients/apps/desktop/src"), &mut src_files);
+
+    let native = root.join("clients/apps/desktop/src-tauri/src");
+    collect_source_files_under(&native, &mut src_files);
+    for entry in [
+        native.join("lib.rs"),
+        native.join("bin/auri_desktop.rs"),
+        root.join("clients/apps/desktop/src/main.ts"),
+    ] {
+        assert!(
+            src_files.contains(&entry),
+            "生产凭据检查未覆盖 {}",
+            entry.display()
         );
     }
 
@@ -1681,7 +1690,7 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_host_adapter_preserves_npm_cmd_display_path_in_catalog_doctor_and_updates() {
-    use auriga_control_plane::ports::harness::HarnessPort;
+    use auriga_node::test_support::harness::HarnessPort;
     use auriga_node::test_support::harness_adapter::HostHarnessAdapter;
     use auriga_platform::process::ManagedProcessRegistry;
 

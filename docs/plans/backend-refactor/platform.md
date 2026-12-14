@@ -27,7 +27,7 @@
 
 ## 2. 受管进程启动监督（P）
 
-从[协议层启动池](../../../crates/harness-protocol/src/transport/process_adapter.rs)迁入拟新增的 `process/spawner.rs`。复用[进程注册表、受管进程组与标准流](../../../crates/platform/src/process.rs)。当前许可由异步等待者持有，等待取消后请求仍可能排队。迁移时将许可与实际请求绑定。
+从[协议层启动池](../../../crates/harness-protocol/src/transport/process_adapter.rs)迁入[平台启动池](../../../crates/platform/src/process/spawner.rs)。复用[进程注册表、受管进程组与标准流](../../../crates/platform/src/process.rs)。当前许可由异步等待者持有，等待取消后请求仍可能排队。迁移时将许可与实际请求绑定。
 
 | 编号 | 变更点 | 具体要求 |
 |---|---|---|
@@ -174,7 +174,7 @@
 | S04 | 平台错误 | 检查 `Debug`、`Display`、错误上下文和诊断遍历的错误链。仅披露第 6 节结构化信息中允许公开的字段，禁止透传未经处理的自由文本、完整路径、命令行、凭据、环境值和正文。保留上层程序化判断能力。 |
 | S05 | 嵌套对象 | 外层派生调试、容器、上层错误包装及转换不能间接输出敏感字段。 |
 | S06 | 回归测试 | 使用合成标记检查普通及美化调试、显示、嵌套结构、错误链、诊断和快照。断言失败也不打印原文。 |
-| S07 | 敏感对象包装 | 将 [client 的 Redacted 类型](../../../crates/client/src/logging.rs)迁入[平台脱敏模块](../../../crates/platform/src/redaction.rs)，保留 `new` 和 `expose_secret()`，`Debug` 与 `Display` 固定输出 `[REDACTED]`。 |
+| S07 | 敏感对象包装 | [独立 Client](../../../crates/client/src/redacted.rs)与[平台脱敏模块](../../../crates/platform/src/redaction.rs)，保留 `new` 和 `expose_secret()`，`Debug` 与 `Display` 固定输出 `[REDACTED]`。 |
 | S08 | 包装类型封装 | 采用 `pub struct Redacted<T>(T);`，仅通过 `expose_secret()` 显式取得原始引用。禁止自动解引用、隐式明文转换和自动明文序列化。`Debug` 和 `Display` 不要求内部类型实现格式化。仓库内统一迁移，按需短期重新导出旧路径。 |
 
 字段私有化会影响直接构造、解构或读取 `.0` 的外部代码。重新导出只保留导入路径。保留 `Clone`、`Eq`、`PartialEq` 原有约束。`Redacted<T>` 只防止意外格式化，不提供加密存储、访问授权或内存清零保障。

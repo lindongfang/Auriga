@@ -12,16 +12,17 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::domain::hpke_digest::{
-    ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS, open_attention_digest_envelope,
-};
-use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_node::test_support::hpke_digest::{self, ATTENTION_DIGEST_CIPHERTEXT_B64_CHARS};
+#[path = "support/digest_receiver.rs"]
+mod digest_receiver;
+use auriga_node::test_support::control_port::ControlStore;
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{
     RotatingLogConfig, RotatingLogWriter, redact_sensitive_text,
 };
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
+use auriga_node::test_support::{extract_cert_spki_der, sha256_hex};
 use auriga_protocol::{
     AccessScope, ApprovalDecideParams, AttentionDigestEnvelope, AttentionUrgency, ClientFrame,
     ClientKind, CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory,
@@ -30,10 +31,10 @@ use auriga_protocol::{
     PushTargetRegisterParams, RemoteEnableParams, RemotePeerRole, ServerFrame, SessionCreateParams,
     SessionPromptParams, SubscriptionTarget, TimelineItemKind, WatchState, WatchTopic,
 };
-use auriga_remote_gateway::{extract_cert_spki_der, sha256_hex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use digest_receiver::open_attention_digest_envelope;
 use futures_util::{SinkExt as _, StreamExt as _};
 use hpke::{Kem as KemTrait, Serializable as _, kem::DhP256HkdfSha256};
 use http::{Method, Request};
@@ -1486,7 +1487,7 @@ mod shared_client {
     async fn check_relay(owner: &mut InProcessProtocolClient, ep: &WsEndpoint<'_>, ws_dir: &Path) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        auriga_remote_gateway::server::FRAME_OBSERVER
+        auriga_node::test_support::FRAME_OBSERVER
             .set(|id| {
                 if id == "cltr-relay" {
                     COUNT.fetch_add(1, Ordering::Relaxed);

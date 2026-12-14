@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use auriga_control_plane::ports::harness::HarnessNativeLifecycle;
+use auriga_node::test_support::harness::HarnessNativeLifecycle;
 use auriga_node::test_support::harness_adapter::HarnessRegistryConfig;
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_protocol::DriverTrackWire;

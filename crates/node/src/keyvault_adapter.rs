@@ -9,13 +9,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-use auriga_control_plane::domain::trust::NodeKeySigner;
+use crate::domain::trust::NodeKeySigner;
 use auriga_platform::keyvault::PlatformSigningKey;
 use auriga_protocol::{ContractErrorCategory, KeyProtectionLevel};
 
+pub use super::keyvault::*;
 #[cfg(test)]
 use crate::DEFAULT_CONFIG_FILE;
-pub use auriga_client::keyvault::*;
 /// 基于 [`PlatformSigningKey`] 实现控制面 [`NodeKeySigner`] 的脱敏适配器。
 pub struct PlatformNodeKeySigner {
     node_id: String,

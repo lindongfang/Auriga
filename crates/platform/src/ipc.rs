@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::PlatformError;
 use crate::paths::canonicalize_workspace_path;
@@ -504,25 +504,72 @@ pub struct LocalOwnerStream {
     stream: std::os::unix::net::UnixStream,
 }
 
+/// 有界读取一帧，允许节点停机取消。
+/// # Errors
+/// 超时、连接关闭和取消返回 I/O 错误。
+pub fn read_exact_with_timeout(
+    stream: &mut LocalOwnerStream,
+    mut buf: &mut [u8],
+    timeout: Duration,
+    stop_flag: &AtomicBool,
+) -> io::Result<()> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    while !buf.is_empty() {
+        if stop_flag.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "取消通道读取"));
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "通道读取超时"));
+        }
+        match stream.read_with_timeout(buf, rem.min(Duration::from_millis(50)))? {
+            Some(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "对端提前断开连接",
+                ));
+            }
+            Some(n) => {
+                buf = &mut buf[n..];
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
 impl LocalOwnerStream {
-    /// 有界写入一帧。只用于客户端，Windows 首次写入后保持非阻塞模式，后续使用 `read_with_timeout`。
+    /// 有界写入一帧。Windows 首次写入后保持非阻塞模式，后续使用 `read_with_timeout`。
     /// # Errors
     /// 写入失败、到期或取消均须丢弃连接，不能重发可能已写出的前缀。
     pub fn write_client_until(
+        &mut self,
+        bytes: &[u8],
+        end: Instant,
+        stop: &AtomicBool,
+    ) -> io::Result<()> {
+        self.write_until(bytes, end, stop)
+    }
+    /// 短连接双端有界写。Windows 不调用等待对端消费的同步刷新。
+    /// # Errors
+    /// 到期、取消或写入失败时调用者必须丢弃连接。
+    pub fn write_until(
         &mut self,
         mut bytes: &[u8],
         end: std::time::Instant,
         stop: &AtomicBool,
     ) -> io::Result<()> {
         #[cfg(windows)]
-        if let WindowsPipeStream::Client(_, false) = self.inner {
-            self.set_client_nonblocking(true)?;
+        if !matches!(self.inner, WindowsPipeStream::Client(_, true)) {
+            self.set_pipe_nonblocking(true)?;
             if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
                 *enabled = true;
             }
         }
         #[cfg(unix)]
-        self.set_client_nonblocking(true)?;
+        self.set_pipe_nonblocking(true)?;
         let result = (|| {
             while !bytes.is_empty() {
                 if stop.load(Ordering::Acquire) {
@@ -532,7 +579,9 @@ impl LocalOwnerStream {
                 if rem.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                match self.write(bytes) {
+                // 非阻塞字节管道可能在整个写请求放不下时返回零。分块不延长总期限。
+                let window = &bytes[..bytes.len().min(32 * 1024)];
+                match self.write(window) {
                     Ok(n) if n > 0 => {
                         bytes = &bytes[n..];
                         continue;
@@ -545,36 +594,57 @@ impl LocalOwnerStream {
                         ) => {}
                     Err(e) => return Err(e),
                 }
+                #[cfg(windows)]
                 std::thread::sleep(rem.min(Duration::from_millis(5)));
+                #[cfg(unix)]
+                self.wait_for_writable(end)?;
             }
             Ok(())
         })();
         #[cfg(unix)]
-        self.set_client_nonblocking(false)?;
+        self.set_pipe_nonblocking(false)?;
         result
     }
 
+    // 小发送缓冲会频繁写满。等到可写立即继续，同时定期回到写循环检查取消和总期限。
     #[cfg(unix)]
-    fn set_client_nonblocking(&self, enabled: bool) -> io::Result<()> {
+    fn wait_for_writable(&self, end: Instant) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+
+        let mut fd = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let remaining = end.saturating_duration_since(Instant::now());
+        let wait_ms = i32::try_from(remaining.as_millis().min(5)).unwrap_or(5);
+        // SAFETY: fd 指向一个有效的栈上 pollfd，借用期间 UnixStream 持有描述符。
+        if unsafe { libc::poll(&raw mut fd, 1, wait_ms) } < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn set_pipe_nonblocking(&self, enabled: bool) -> io::Result<()> {
         self.stream.set_nonblocking(enabled)
     }
 
     #[cfg(windows)]
-    fn set_client_nonblocking(&self, enabled: bool) -> io::Result<()> {
+    fn set_pipe_nonblocking(&self, enabled: bool) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::Pipes::{PIPE_NOWAIT, PIPE_WAIT, SetNamedPipeHandleState};
-        let WindowsPipeStream::Client(file, _) = &self.inner else {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let handle = match &self.inner {
+            WindowsPipeStream::Client(file, _) => file.as_raw_handle(),
+            WindowsPipeStream::Server(pipe) => pipe.raw(),
         };
         let mode = if enabled { PIPE_NOWAIT } else { PIPE_WAIT };
         // SAFETY: 文件在系统调用期间持有有效句柄，mode 为有效字节管道模式，两个可选参数为空。
         if unsafe {
-            SetNamedPipeHandleState(
-                file.as_raw_handle(),
-                &raw const mode,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
+            SetNamedPipeHandleState(handle, &raw const mode, std::ptr::null(), std::ptr::null())
         } == 0
         {
             return Err(io::Error::last_os_error());
@@ -1644,6 +1714,98 @@ mod tests {
         };
         assert_eq!(normal_status.code(), Some(0));
         assert_eq!(server_thread.join().ok(), Some(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn small_socket_buffer_allows_full_blob_transfer_before_deadline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (stream, peer) = UnixStream::pair()?;
+        let capacity: libc::c_int = 4096;
+        // SAFETY: stream 持有描述符，参数指向有效的整数且长度与类型一致。
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const capacity).cast(),
+                libc::socklen_t::try_from(std::mem::size_of_val(&capacity))?,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut writer = LocalOwnerStream { stream };
+        let mut reader = LocalOwnerStream { stream: peer };
+        let stop = AtomicBool::new(false);
+        for len in [2 * 1024 * 1024, 16 * 1024 * 1024] {
+            let payload = vec![0x42; len];
+            let mut received = vec![0; len];
+            let timeout = Duration::from_secs(5);
+            std::thread::scope(|scope| -> io::Result<()> {
+                let task = scope
+                    .spawn(|| read_exact_with_timeout(&mut reader, &mut received, timeout, &stop));
+                writer.write_until(&payload, Instant::now() + timeout, &stop)?;
+                task.join()
+                    .map_err(|_| io::Error::other("reader panicked"))?
+            })?;
+            assert_eq!(
+                received.iter().zip(&payload).position(|(a, b)| a != b),
+                None
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_writes_stop_when_either_peer_refuses_to_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for server_writes in [false, true] {
+            for cancel in [false, true] {
+                let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("limit"))?;
+                let mut listener =
+                    LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new())?;
+                let client = std::thread::spawn(move || LocalOwnerStream::connect(&endpoint));
+                let (mut server, _) = listener.accept()?;
+                let mut client = client.join().map_err(|_| "client panicked")??;
+                let writer = if server_writes {
+                    &mut server
+                } else {
+                    &mut client
+                };
+                let stop = AtomicBool::new(false);
+                let payload = vec![0x42; 16 * 1024 * 1024];
+                let started = Instant::now();
+                let result = std::thread::scope(|scope| {
+                    if cancel {
+                        scope.spawn(|| {
+                            std::thread::sleep(Duration::from_millis(50));
+                            stop.store(true, Ordering::Release);
+                        });
+                    }
+                    let deadline = started
+                        + if cancel {
+                            Duration::from_secs(5)
+                        } else {
+                            Duration::from_millis(150)
+                        };
+                    writer.write_until(&payload, deadline, &stop)
+                });
+                assert_eq!(
+                    result.err().map(|e| e.kind()),
+                    Some(if cancel {
+                        io::ErrorKind::Interrupted
+                    } else {
+                        io::ErrorKind::TimedOut
+                    })
+                );
+                assert!(started.elapsed() < Duration::from_secs(3));
+            }
+        }
+        Ok(())
     }
 
     #[test]

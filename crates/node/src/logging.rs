@@ -1,0 +1,555 @@
+//! 无头宿主结构化轮转日志与敏感信息全链路脱敏。
+//!
+//! ```compile_fail,E0277
+//! let _ = serde_json::to_string(&auriga_platform::redaction::Redacted::new("private"));
+//! ```
+//!
+//! - 严格仅使用纯 `std::fs` + `tracing_subscriber::filter::Targets` + `.with_ansi(false)`，
+//!   避免引入 `env-filter` / `ansi` 引起的历史 CVE 与多版本冲突；
+//! - 所有密钥载体使用 [`Redacted`] 包装，日志行写出前同步经过文本规则脱敏；
+//! - 支持按单文件字节上限自动滚动重命名，并清理超出保留天数的历史归档。
+
+use auriga_platform::rotation::{RotatingFile, Rotation};
+#[cfg(test)]
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+use auriga_protocol::HostLogLevel;
+use tracing::metadata::LevelFilter;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::MakeWriter;
+
+/// 单份日志文件默认轮转阈值（10 MiB）。
+pub const DEFAULT_MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// 日志历史归档默认保留天数（7 天）。
+pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
+
+pub use auriga_platform::redaction::Redacted;
+pub use auriga_platform::redaction::redact_sensitive_text;
+
+/// 宿主轮转日志配置。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RotatingLogConfig {
+    /// 日志文件存放目录（通常为 `HostPaths::log_dir`）。
+    pub dir: PathBuf,
+    /// 日志文件名前缀（如 `"auriga.log"`）。
+    pub file_name: String,
+    /// 单文件最大字节上限，写前超过即触发轮转。
+    pub max_file_bytes: u64,
+    /// 历史归档最长保留天数。
+    pub retention_days: u32,
+    /// 是否保留最近归档备份数上限（防止高频写入磁盘膨胀）。
+    pub max_rotated_files: usize,
+}
+
+impl RotatingLogConfig {
+    /// 构建指定目录下的默认轮转日志配置（10 MiB / 7 天）。
+    #[must_use]
+    pub fn for_dir(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: DEFAULT_MAX_LOG_FILE_BYTES,
+            retention_days: DEFAULT_LOG_RETENTION_DAYS,
+            max_rotated_files: 10,
+        }
+    }
+}
+
+struct WriterInner {
+    file: RotatingFile,
+    mirror_stderr: bool,
+}
+
+impl WriterInner {
+    fn write_sanitized(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        let safe = redact_sensitive_text(&text);
+        let safe_bytes = safe.as_bytes();
+        self.file.append(safe_bytes)?;
+        if self.mirror_stderr {
+            let mut stderr = io::stderr().lock();
+            let _ = stderr.write_all(safe_bytes);
+            let _ = stderr.flush();
+        }
+        Ok(buf.len())
+    }
+}
+
+pub use crate::internal::log_summary::EffectiveLogLevelSummary;
+const LOG_LEVEL_UNSET: u8 = u8::MAX;
+static RECORDED_EFFECTIVE_LOG_LEVEL: AtomicU8 = AtomicU8::new(LOG_LEVEL_UNSET);
+
+const fn encode_host_log_level(level: HostLogLevel) -> u8 {
+    match level {
+        HostLogLevel::Off => 0,
+        HostLogLevel::Error => 1,
+        HostLogLevel::Warn => 2,
+        HostLogLevel::Info => 3,
+        HostLogLevel::Debug => 4,
+        HostLogLevel::Trace => 5,
+        HostLogLevel::Unknown => 6,
+    }
+}
+
+const fn decode_host_log_level(raw: u8) -> Option<HostLogLevel> {
+    match raw {
+        0 => Some(HostLogLevel::Off),
+        1 => Some(HostLogLevel::Error),
+        2 => Some(HostLogLevel::Warn),
+        3 => Some(HostLogLevel::Info),
+        4 => Some(HostLogLevel::Debug),
+        5 => Some(HostLogLevel::Trace),
+        6 => Some(HostLogLevel::Unknown),
+        _ => None,
+    }
+}
+
+const fn level_filter_to_host_log_level(filter: LevelFilter) -> HostLogLevel {
+    match filter {
+        LevelFilter::OFF => HostLogLevel::Off,
+        LevelFilter::ERROR => HostLogLevel::Error,
+        LevelFilter::WARN => HostLogLevel::Warn,
+        LevelFilter::INFO => HostLogLevel::Info,
+        LevelFilter::DEBUG => HostLogLevel::Debug,
+        LevelFilter::TRACE => HostLogLevel::Trace,
+    }
+}
+
+const fn host_log_level_verbosity(level: HostLogLevel) -> u8 {
+    match level {
+        HostLogLevel::Off | HostLogLevel::Unknown => 0,
+        HostLogLevel::Error => 1,
+        HostLogLevel::Warn => 2,
+        HostLogLevel::Info => 3,
+        HostLogLevel::Debug => 4,
+        HostLogLevel::Trace => 5,
+    }
+}
+
+const fn more_verbose_level(a: HostLogLevel, b: HostLogLevel) -> HostLogLevel {
+    if host_log_level_verbosity(b) > host_log_level_verbosity(a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// 从已解析的 `Targets` 过滤规则中提取严格闭合枚举化的最大生效日志级别摘要。
+///
+/// `tracing_subscriber::filter::Targets` 在解析阶段已对相同 `(target, field_names)`
+/// 执行后覆前替换；直接聚合全部生效条目中的最大详细度即可同时覆盖普通模块规则与字段过滤规则，
+/// 且绝不保留或输出任何 target 名称。
+#[must_use]
+pub fn summarize_targets_log_level(targets: &Targets) -> EffectiveLogLevelSummary {
+    let mut max_level = targets
+        .default_level()
+        .map_or(HostLogLevel::Off, level_filter_to_host_log_level);
+
+    for (_target, level) in targets {
+        max_level = more_verbose_level(max_level, level_filter_to_host_log_level(level));
+    }
+
+    EffectiveLogLevelSummary::from_level(max_level)
+}
+
+/// 解析可选的日志过滤表达式，返回生效 `Targets` 与严格脱敏的日志级别摘要。
+///
+/// 当输入为空或解析失败时，安全回退至默认 `info` 级别。
+#[must_use]
+pub fn parse_targets_with_summary(raw_filter: Option<&str>) -> (Targets, EffectiveLogLevelSummary) {
+    let Some(spec) = raw_filter.map(str::trim).filter(|s| !s.is_empty()) else {
+        let targets = Targets::new().with_default(tracing::Level::INFO);
+        return (
+            targets,
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Info),
+        );
+    };
+
+    if let Ok(targets) = spec.parse::<Targets>() {
+        let summary = summarize_targets_log_level(&targets);
+        (targets, summary)
+    } else {
+        let targets = Targets::new().with_default(tracing::Level::INFO);
+        (
+            targets,
+            EffectiveLogLevelSummary::from_level(HostLogLevel::Info),
+        )
+    }
+}
+
+/// 按宿主启动约定（显式覆写优先，其次读取 `RUST_LOG`）解析 `Targets` 与脱敏日志级别摘要。
+#[must_use]
+pub fn resolve_log_filter_and_summary(
+    filter_override: Option<&str>,
+) -> (Targets, EffectiveLogLevelSummary) {
+    if let Some(spec) = filter_override {
+        parse_targets_with_summary(Some(spec))
+    } else {
+        let env_raw = std::env::var("RUST_LOG").ok();
+        parse_targets_with_summary(env_raw.as_deref())
+    }
+}
+
+/// 读取当前进程已记录的宿主生效日志级别摘要（未初始化日志器时返回默认 `info` / `false`）。
+#[must_use]
+pub fn recorded_effective_log_level_summary() -> EffectiveLogLevelSummary {
+    let raw = RECORDED_EFFECTIVE_LOG_LEVEL.load(Ordering::Acquire);
+    decode_host_log_level(raw)
+        .map(EffectiveLogLevelSummary::from_level)
+        .unwrap_or_default()
+}
+
+fn record_effective_log_level(level: HostLogLevel) {
+    RECORDED_EFFECTIVE_LOG_LEVEL.store(encode_host_log_level(level), Ordering::Release);
+}
+
+/// 纯标准库按大小与保留天数轮转的结构化日志写入器（脱敏 + 可选镜像 `stderr`）。
+#[derive(Clone)]
+pub struct RotatingLogWriter {
+    inner: Arc<Mutex<WriterInner>>,
+    log_level_summary: EffectiveLogLevelSummary,
+}
+
+impl RotatingLogWriter {
+    /// 构建指定配置与 `stderr` 镜像选项的轮转写入器。
+    #[must_use]
+    pub fn new(config: RotatingLogConfig, mirror_stderr: bool) -> Self {
+        Self::with_log_level_summary(config, mirror_stderr, EffectiveLogLevelSummary::default())
+    }
+
+    /// 构建携带已解析脱敏日志级别摘要的轮转写入器。
+    #[must_use]
+    pub fn with_log_level_summary(
+        config: RotatingLogConfig,
+        mirror_stderr: bool,
+        log_level_summary: EffectiveLogLevelSummary,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(WriterInner {
+                file: RotatingFile::new(Rotation {
+                    dir: config.dir,
+                    file_name: config.file_name,
+                    max_file_bytes: config.max_file_bytes,
+                    retention_days: config.retention_days,
+                    max_rotated_files: config.max_rotated_files,
+                }),
+                mirror_stderr,
+            })),
+            log_level_summary,
+        }
+    }
+
+    /// 返回初始化时解析得到的严格脱敏日志级别摘要。
+    #[must_use]
+    pub const fn log_level_summary(&self) -> EffectiveLogLevelSummary {
+        self.log_level_summary
+    }
+
+    /// 显式执行一次过期历史归档清理。
+    pub fn purge_expired(&self) {
+        if let Ok(guard) = self.inner.lock() {
+            guard.file.purge_expired_archives();
+        }
+    }
+
+    /// 关闭并禁用后续文件写入，释放日志目录占用的文件句柄以便安全删除临时目录（Windows 兼容）。
+    pub fn close_and_disable(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.file.close();
+        }
+    }
+}
+
+/// 供单次 `tracing` 写入锁定的写入句柄。
+pub struct RotatingLogGuard {
+    inner: Arc<Mutex<WriterInner>>,
+}
+
+impl Write for RotatingLogGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| io::Error::other("日志锁中毒"))?;
+        guard.write_sanitized(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| io::Error::other("日志锁中毒"))?;
+        guard.file.flush()
+    }
+}
+
+impl<'a> MakeWriter<'a> for RotatingLogWriter {
+    type Writer = RotatingLogGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingLogGuard {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+/// 使用内置 `Targets` 解析日志过滤规则并初始化纯文本无 ANSI 轮转日志器（禁止 `env-filter` 与 `ansi`）。
+#[must_use]
+pub fn init_host_logging(
+    config: RotatingLogConfig,
+    mirror_stderr: bool,
+    filter_override: Option<&str>,
+) -> RotatingLogWriter {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let (targets, summary) = resolve_log_filter_and_summary(filter_override);
+    let mut writer = RotatingLogWriter::with_log_level_summary(config, mirror_stderr, summary);
+
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer.clone())
+        .with_ansi(false)
+        .with_target(true);
+
+    let init_res = tracing_subscriber::registry()
+        .with(targets)
+        .with(fmt_layer)
+        .try_init();
+    if init_res.is_ok() {
+        record_effective_log_level(summary.effective_log_level);
+    } else {
+        let _ = RECORDED_EFFECTIVE_LOG_LEVEL.compare_exchange(
+            LOG_LEVEL_UNSET,
+            encode_host_log_level(summary.effective_log_level),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        writer.log_level_summary = recorded_effective_log_level_summary();
+    }
+    writer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn redacted_wrapper_and_text_redaction_never_expose_secrets() {
+        let secret = Redacted::new("sk-live-supersecret-123456");
+        assert_eq!(format!("{secret:?}"), "[REDACTED]");
+        assert_eq!(format!("{secret}"), "[REDACTED]");
+        assert_eq!(*secret.expose_secret(), "sk-live-supersecret-123456");
+
+        let raw = "Authorization: Bearer mysecrettoken1234 sk-abc123456789 \
+                   token=topsecret999 eyJhbGciOiJIUzI1NiJ9.payload123.sig456 \
+                   compact_jws=raw.jws.payload pkcs8=MIGHAgEAMBMGByqGSM49 \
+                   auriga-pair:v1:pair_payload_secret_0001 pairingToken=ptok_secret_99 \
+                   poll_token=poll_secret_88 X-Auriga-Poll-Token: header_poll_77 \
+                   {\"pairingToken\":\"json_ptok_55\",\"pollToken\": \"json_poll_44\",\"compactJws\":\"json_jws_33\",\"pairingCode\":\"json_pcode_22\"} \
+                   -----BEGIN RSA PRIVATE KEY-----RSASECRETKEYBODY-----END RSA PRIVATE KEY----- \
+                   -----BEGIN PRIVATE KEY-----SECRETKEYBODY-----END PRIVATE KEY-----";
+        let redacted = redact_sensitive_text(raw);
+        assert!(!redacted.contains("mysecrettoken1234"));
+        assert!(!redacted.contains("sk-abc123456789"));
+        assert!(!redacted.contains("topsecret999"));
+        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!redacted.contains("raw.jws.payload"));
+        assert!(!redacted.contains("MIGHAgEAMBMGByqGSM49"));
+        assert!(!redacted.contains("pair_payload_secret_0001"));
+        assert!(!redacted.contains("ptok_secret_99"));
+        assert!(!redacted.contains("poll_secret_88"));
+        assert!(!redacted.contains("header_poll_77"));
+        assert!(!redacted.contains("json_ptok_55"));
+        assert!(!redacted.contains("json_poll_44"));
+        assert!(!redacted.contains("json_jws_33"));
+        assert!(!redacted.contains("json_pcode_22"));
+        assert!(!redacted.contains("RSASECRETKEYBODY"));
+        assert!(!redacted.contains("SECRETKEYBODY"));
+    }
+
+    #[test]
+    fn redacts_hpke_public_and_private_keys_across_formats() {
+        let raw = r#"{"hpkePublicKeyB64":"BSECRET_HPKE_PUB_1122","hpke_public_key_b64":"BSECRET_HPKE_PUB_ALT"} \
+                    hpkePublicKeyB64=BSECRET_HPKE_PUB_2233 \
+                    hpke_public_key_b64=BSECRET_HPKE_PUB_3344 \
+                    hpke_public_key_b64: BSECRET_HPKE_PUB_4455 \
+                    hpkePrivateKey=BSECRET_HPKE_PRIV_5566 \
+                    "hpke_private_key": "BSECRET_HPKE_PRIV_7788""#;
+        let redacted = redact_sensitive_text(raw);
+        for leaked in [
+            "BSECRET_HPKE_PUB_1122",
+            "BSECRET_HPKE_PUB_ALT",
+            "BSECRET_HPKE_PUB_2233",
+            "BSECRET_HPKE_PUB_3344",
+            "BSECRET_HPKE_PUB_4455",
+            "BSECRET_HPKE_PRIV_5566",
+            "BSECRET_HPKE_PRIV_7788",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "must redact {leaked}: {redacted}"
+            );
+        }
+    }
+
+    #[test]
+    fn rotating_writer_splits_files_and_sanitizes_written_bytes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("auriga-log-rot-{nanos}"));
+        let cfg = RotatingLogConfig {
+            dir: dir.clone(),
+            file_name: "auriga.log".to_owned(),
+            max_file_bytes: 120,
+            retention_days: 7,
+            max_rotated_files: 5,
+        };
+        let writer = RotatingLogWriter::new(cfg, false);
+        for i in 0..4 {
+            let mut w = writer.make_writer();
+            let line = format!("line-{i} sk-secret-value-99999999 padding-text-for-rotation\n");
+            assert!(w.write_all(line.as_bytes()).is_ok());
+        }
+
+        let files: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap_or_else(|_| unreachable!())
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert!(files.len() >= 2, "超过单文件阈值必须触发轮转");
+        for path in &files {
+            let content = fs::read_to_string(path).unwrap_or_else(|_| unreachable!());
+            assert!(
+                !content.contains("sk-secret-value-99999999"),
+                "轮转文件不得包含明文密钥: {content}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_and_disable_releases_file_handle_and_ignores_late_writes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("auriga-log-close-{nanos}"));
+        let cfg = RotatingLogConfig::for_dir(&dir);
+        let writer = RotatingLogWriter::new(cfg, false);
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"initial log entry\n").is_ok());
+        }
+        assert!(dir.join("auriga.log").exists());
+
+        writer.close_and_disable();
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"late write after disable\n").is_ok());
+        }
+        let body = fs::read_to_string(dir.join("auriga.log")).unwrap_or_else(|_| unreachable!());
+        assert!(!body.contains("late write after disable"));
+        // 句柄释放后在 Windows 上也可立即删除临时目录，且后续仍写入也不会重建目录或报错。
+        fs::remove_dir_all(&dir).expect("close_and_disable 后应可立即删除日志目录");
+        {
+            let mut w = writer.make_writer();
+            assert!(w.write_all(b"after dir removed\n").is_ok());
+        }
+        assert!(!dir.exists(), "禁用后写入不得重新创建日志目录");
+    }
+
+    #[test]
+    fn redacts_oauth_url_queries_and_kv_params_without_breaking_paths() {
+        let raw = "opening https://user:pass@auth.example.com/oauth/authorize?code=SECRET_CODE_123&state=SECRET_STATE#frag and code=BARE_CODE&access_token=TOK_XYZ {\"client_secret\":\"CS_HIDDEN\"} path=D:/Auriga/repo/src/main.rs";
+        let redacted = redact_sensitive_text(raw);
+        for leaked in [
+            "user:pass@",
+            "SECRET_CODE_123",
+            "SECRET_STATE",
+            "#frag",
+            "BARE_CODE",
+            "TOK_XYZ",
+            "CS_HIDDEN",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "must redact {leaked}: {redacted}"
+            );
+        }
+        assert!(redacted.contains(
+            "https://[REDACTED_USERINFO]@auth.example.com/oauth/authorize?[REDACTED_QUERY]"
+        ));
+        assert!(redacted.contains("path=D:/Auriga/repo/src/main.rs"));
+    }
+
+    #[test]
+    fn parse_targets_with_summary_extracts_strict_level_and_never_leaks_raw_filter() {
+        for (raw, expected_level, expected_elevated) in [
+            (None, HostLogLevel::Info, false),
+            (Some(""), HostLogLevel::Info, false),
+            (Some("   "), HostLogLevel::Info, false),
+            (Some("info"), HostLogLevel::Info, false),
+            (Some("off"), HostLogLevel::Off, false),
+            (Some("error"), HostLogLevel::Error, false),
+            (Some("warn"), HostLogLevel::Warn, false),
+            (Some("debug"), HostLogLevel::Debug, true),
+            (Some("trace"), HostLogLevel::Trace, true),
+            (Some("info,auriga_node=debug"), HostLogLevel::Debug, true),
+            (
+                Some("auriga_control_plane=trace"),
+                HostLogLevel::Trace,
+                true,
+            ),
+            (
+                Some("warn,hyper=off,auriga_node=info"),
+                HostLogLevel::Info,
+                false,
+            ),
+            (Some("debug,auriga_node=off"), HostLogLevel::Debug, true),
+            (
+                Some("auriga_node=trace,auriga_node=info"),
+                HostLogLevel::Info,
+                false,
+            ),
+            (
+                Some("auriga_node[{req}]=trace,auriga_node=info"),
+                HostLogLevel::Trace,
+                true,
+            ),
+        ] {
+            let (_targets, summary) = parse_targets_with_summary(raw);
+            assert_eq!(
+                summary.effective_log_level, expected_level,
+                "raw={raw:?} 期望级别 {expected_level:?}"
+            );
+            assert_eq!(
+                summary.log_level_elevated, expected_elevated,
+                "raw={raw:?} 期望 elevated={expected_elevated}"
+            );
+        }
+
+        // 含高敏感哨兵的非法或目标级规则：摘要严格枚举化且调试输出零包含原文。
+        for sensitive_raw in [
+            "sk-secret-999999=debug",
+            "auriga_node=trace,secret_sentinel_xyz=info",
+            "invalid===sk-secret-888888",
+        ] {
+            let (_targets, summary) = parse_targets_with_summary(Some(sensitive_raw));
+            let dbg = format!("{summary:?}");
+            assert!(
+                !dbg.contains("sk-secret-999999"),
+                "不得泄漏敏感字符串: {dbg}"
+            );
+            assert!(
+                !dbg.contains("secret_sentinel_xyz"),
+                "不得泄漏目标名: {dbg}"
+            );
+            assert!(!dbg.contains("sk-secret-888888"), "不得泄漏非法串: {dbg}");
+        }
+    }
+}

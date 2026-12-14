@@ -7,17 +7,17 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use auriga_control_plane::ports::control_store::{
+use auriga_node::test_support::control_port::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
     ControlStoreError, InMemoryControlStore, PersistentIdempotencyEntry,
     PersistentIdempotencyLookup, SessionRecord, StoreReadiness, WorkspaceRecord,
 };
-use auriga_control_plane::ports::snapshot::{
-    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState,
-};
 use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, ControlStoreInitError, MigrationStep,
     SqliteControlStore,
+};
+use auriga_node::test_support::snapshot::{
+    SessionDirtyState, SnapshotRecoverySource, SnapshotRecoveryState,
 };
 use auriga_node::test_support::snapshot_adapter::HostSnapshotRecoveryAdapter;
 use auriga_protocol::{
@@ -36,7 +36,7 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 
 #[test]
 fn cstr_011_receipt_and_error_diagnostics_are_redacted() {
-    use auriga_control_plane::ports::control_store::{PairedDeviceWrite, Receipt};
+    use auriga_node::test_support::control_port::{PairedDeviceWrite, Receipt};
     let sentinel = "PRIVATE-/Users/alice/token";
     let device = PairedDeviceWrite {
         device_id: "client".into(),
@@ -65,7 +65,7 @@ fn cstr_011_receipt_and_error_diagnostics_are_redacted() {
 
 #[test]
 fn cstr_014_v7_receipts_are_projected_or_the_whole_migration_rolls_back() {
-    use auriga_control_plane::ports::control_store::Receipt;
+    use auriga_node::test_support::control_port::Receipt;
     for broken in [true, false] {
         let dir = unique_temp_dir("receipt-v7");
         fs::create_dir_all(&dir).unwrap();
@@ -144,7 +144,7 @@ fn cstr_014_v7_receipts_are_projected_or_the_whole_migration_rolls_back() {
 
 #[test]
 fn cstr_012_corrupt_receipt_does_not_become_a_miss() {
-    use auriga_control_plane::ports::control_store::Receipt;
+    use auriga_node::test_support::control_port::Receipt;
     let dir = unique_temp_dir("receipt-damage");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("control.db");
@@ -193,7 +193,7 @@ fn cstr_012_corrupt_receipt_does_not_become_a_miss() {
 
 #[test]
 fn cstr_015_016_same_local_key_is_node_scoped_and_survives_delete() {
-    use auriga_control_plane::ports::control_store::Receipt;
+    use auriga_node::test_support::control_port::Receipt;
     let root = unique_temp_dir("receipt-nodes");
     fs::create_dir_all(&root).unwrap();
     for sid in ["alpha", "beta"] {
@@ -460,6 +460,23 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
         s.shutdown().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    // NSA-005：先提交同一宿主的展示库标记，再触发控制库迁移失败。
+    let other = root.join("fail/transcript.db");
+    let open_display = || {
+        TranscriptStore::open(
+            &other,
+            root.join("fail/blobs"),
+            TranscriptStoreConfig::default(),
+        )
+        .expect("display")
+    };
+    let display = open_display();
+    display
+        .mark_session_active("committed")
+        .expect("display marker");
+    display.shutdown().expect("close display");
+    drop(display);
+
     let fail_ver = CURRENT_CONTROL_SCHEMA_VERSION + 1;
     let failing_steps = [MigrationStep {
         target_version: fail_ver,
@@ -503,6 +520,58 @@ fn verify_failed_migration_rollback(root: &Path, cfg: ControlStoreConfig) {
     );
     assert_eq!(partial_exists, 0, "失败迁移的部分建表副作用必须回滚清除");
     assert_eq!(safe_ws_count, 1);
+    let display = open_display();
+    assert!(
+        display
+            .recovery_snapshot("committed")
+            .expect("marker")
+            .is_dirty
+    );
+    display.shutdown().expect("close display");
+}
+
+#[test]
+fn nsa_005_failed_transcript_migration_keeps_control_commit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_dir("nsa005");
+    fs::create_dir_all(&root)?;
+    let control = root.join("control.db");
+    let transcript = root.join("transcript.db");
+    let marker = sample_workspace("ws-safe", "D:/safe", "Safe", 77);
+    {
+        let db = SqliteControlStore::open(&control, ControlStoreConfig::default())?;
+        db.register_workspace(marker.clone())?;
+        db.shutdown()?;
+    }
+    // 在创建 v7 后段表时触发真实 DDL 冲突，先前建表也必须回滚。
+    Connection::open(&transcript)?.execute_batch("CREATE TABLE pending_blob_gc(conflict);")?;
+    let result = TranscriptStore::open(
+        &transcript,
+        root.join("blobs"),
+        TranscriptStoreConfig::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(auriga_transcript_store::TranscriptError::Sqlite {
+            context: "迁移展示库至 v7",
+            ..
+        })
+    ));
+    {
+        let check = Connection::open_with_flags(&transcript, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert!(check.table_exists(None, "pending_blob_gc")?);
+        assert!(!check.table_exists(None, "gap_ranges")?);
+        assert_eq!(
+            check.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?,
+            0
+        );
+    }
+    let db = SqliteControlStore::open(&control, ControlStoreConfig::default())?;
+    assert_eq!(db.get_workspace("ws-safe")?, Some(marker));
+    db.shutdown()?;
+    drop(db);
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]
@@ -560,6 +629,18 @@ fn cstr_004_parity_between_in_memory_and_sqlite_plus_recovery_degradation() {
         "InMemoryControlStore 与 SqliteControlStore 对相同调用序列必须语义完全一致"
     );
     sql.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    let reopened =
+        SqliteControlStore::open(&db_path, ControlStoreConfig::default()).expect("reopen control");
+    assert_eq!(reopened.get_workspace("ws-1"), mem.get_workspace("ws-1"));
+    assert_eq!(
+        reopened
+            .get_session("s-1")
+            .expect("query")
+            .expect("persisted session"),
+        mem_trace.update_ok.expect("updated session")
+    );
+    reopened.shutdown().expect("close control");
 
     verify_snapshot_recovery_adapter(&root);
     let _ = fs::remove_dir_all(&root);
@@ -630,6 +711,41 @@ fn normalize_err<T>(res: Result<T, ControlStoreError>) -> Result<T, ControlStore
     })
 }
 
+// NSA-004：无代际空页显式声明零边界，普通分页没有固定视图的完整性承诺。
+fn verify_page_boundaries(store: &Arc<TranscriptStore>, generation: TimelineGeneration) {
+    use auriga_node::test_support::{HostSnapshotReadAdapter, snapshot::SnapshotReadSource};
+    use auriga_protocol::TurnPageDirectionWire::BackwardFromLatest;
+    let reader = HostSnapshotReadAdapter::new(Arc::clone(store));
+    let query = |id| {
+        reader
+            .query_history_page(id, None, None, BackwardFromLatest, None, 1)
+            .expect("query page")
+    };
+    let empty = query("never-written");
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.generation, None);
+    assert_eq!(empty.persisted_watermark_seq, 0);
+    assert_eq!(empty.boundary_seq, Some(0));
+    assert_eq!(
+        (empty.first_turn_complete, empty.last_turn_complete),
+        (Some(true), Some(true))
+    );
+    let ordinary = query("sess-clean");
+    assert_eq!(ordinary.generation, Some(generation));
+    assert_eq!(ordinary.persisted_watermark_seq, 1);
+    assert_eq!(ordinary.items.len(), 1);
+    assert_eq!(ordinary.items[0].item_key, "k1");
+    assert_eq!(ordinary.boundary_seq, None);
+    assert_eq!(
+        (ordinary.first_turn_complete, ordinary.last_turn_complete),
+        (None, None)
+    );
+    for page in [empty, ordinary] {
+        assert!(!page.has_write_gap);
+        assert!(page.recovery_id.is_none() && page.next_continuation.is_none());
+    }
+}
+
 fn verify_snapshot_recovery_adapter(root: &Path) {
     let t_db = root.join("transcript.db");
     let t_blobs = root.join("blobs");
@@ -671,6 +787,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
 
+    verify_page_boundaries(&store, gen1);
     let clean_state = adapter.recovery_state("sess-clean");
     assert_eq!(clean_state.dirty, SessionDirtyState::Clean);
     let wm_clean = clean_state
@@ -1028,7 +1145,7 @@ fn exercise_m2_parity<S: ControlStore>(store: &S) -> M2ParityTrace {
 fn exercise_idempotency_parity<S: ControlStore>(store: &S) -> IdempotencyParityTrace {
     let window_ms: i64 = 86_400_000;
     let t0: i64 = 1_000_000_000;
-    let outcome_a = auriga_control_plane::ports::control_store::Receipt::SessionCancel(
+    let outcome_a = auriga_node::test_support::control_port::Receipt::SessionCancel(
         auriga_protocol::EmptyCommandAck { accepted: true },
     );
 
@@ -1100,7 +1217,7 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                 client_id: "client-b".to_owned(),
                 request_id: "req-b1".to_owned(),
                 fingerprint: "fp-b1".to_owned(),
-                receipt: auriga_control_plane::ports::control_store::Receipt::SessionCancel(
+                receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
                     auriga_protocol::EmptyCommandAck { accepted: true },
                 ),
                 created_at_ms: t_base + 1,
@@ -1115,7 +1232,7 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                 client_id: "client-a".to_owned(),
                 request_id: "req-old".to_owned(),
                 fingerprint: "fp-old".to_owned(),
-                receipt: auriga_control_plane::ports::control_store::Receipt::SessionCancel(
+                receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
                     auriga_protocol::EmptyCommandAck { accepted: true },
                 ),
                 created_at_ms: t_base - window_ms - 10,
@@ -1133,7 +1250,7 @@ fn seed_pruning_fixture<S: ControlStore>(store: &S, t_base: i64, window_ms: i64)
                     client_id: "client-a".to_owned(),
                     request_id: format!("req-{i:03}"),
                     fingerprint: format!("fp-{i:03}"),
-                    receipt: auriga_control_plane::ports::control_store::Receipt::SessionCancel(
+                    receipt: auriga_node::test_support::control_port::Receipt::SessionCancel(
                         auriga_protocol::EmptyCommandAck { accepted: true },
                     ),
                     created_at_ms: ts,
@@ -1331,9 +1448,7 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sess_073_074_ephemeral_keys_do_not_wait_for_sqlite_writer() {
-    use auriga_control_plane::{
-        domain::ops::TwoTierIdempotencyService, ports::control_store::PairedDeviceWrite,
-    };
+    use auriga_node::test_support::{TwoTierIdempotencyService, control_port::PairedDeviceWrite};
     use auriga_protocol::{
         CommandOutcome, CommandPayload, CommandResponse, ContractErrorCategory, SessionListParams,
         SessionListResult,
@@ -1415,7 +1530,7 @@ async fn sess_073_074_ephemeral_keys_do_not_wait_for_sqlite_writer() {
 }
 
 fn seed_receipt_keys(store: &SqliteControlStore, now: i64) {
-    use auriga_control_plane::ports::control_store::Receipt;
+    use auriga_node::test_support::control_port::Receipt;
     use auriga_protocol::SessionMutationAck;
     let row = |key: &str| PersistentIdempotencyEntry {
         client_id: "owner".into(),

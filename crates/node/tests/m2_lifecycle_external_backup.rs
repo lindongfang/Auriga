@@ -14,21 +14,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
-use auriga_control_plane::domain::trust::{
-    ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
-};
-use auriga_control_plane::ports::control_store::{ControlStore, PairedDeviceRecord};
-use auriga_control_plane::ports::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 use auriga_node::test_support::backup::{
     BACKUP_MAGIC, BackupManifest, RestoreIdentityMode, create_offline_backup,
     restore_backup_with_terminal, verify_backup,
 };
+use auriga_node::test_support::control_port::{ControlStore, PairedDeviceRecord};
 use auriga_node::test_support::control_store::{
     CURRENT_CONTROL_SCHEMA_VERSION, ControlStoreConfig, SqliteControlStore,
 };
+use auriga_node::test_support::harness::MAX_EXTERNAL_PREVIEW_ITEM_TEXT_BYTES;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_node::test_support::host_paths::HostPaths;
+use auriga_node::test_support::session_hub::SessionResourcePolicy;
+use auriga_node::test_support::{
+    ConnectionGrant, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
+};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, execute_local_admin_rpc};
 use auriga_platform::ipc::{LocalOwnerEndpoint, current_os_user_id};
 use auriga_platform::lock::DirectoryLock;
@@ -1830,7 +1830,7 @@ async fn sess_017_external_prompt_auto_register_rollback_and_canonical_dedup_e2e
         .unwrap_err();
     assert_eq!(fail_err.0, ContractErrorCategory::CapabilityUnsupported);
 
-    let ws_id = auriga_control_plane::domain::session_hub::SessionHub::workspace_id_for_canonical(
+    let ws_id = auriga_node::test_support::session_hub::SessionHub::workspace_id_for_canonical(
         &auriga_platform::paths::canonicalize_workspace_path(&ws)
             .expect("canon ws")
             .to_string_lossy(),
@@ -2843,6 +2843,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e() {
+    const BLOB_MARKER: &[u8] = b"nsa005-synthetic-display-only-body";
     let tmp = TempTestDir::new("daem011");
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
@@ -2879,6 +2880,16 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let receipt_id = create_with_receipt(&mut owner, &ws, "mock").await;
     let (saved_sid, _) = create_session_and_sub(&mut owner, &ws, "sub-11").await;
+    let store = host.transcript_store().expect("transcript");
+    store
+        .put_blob(
+            "nsa005-1234567890",
+            Some(&saved_sid),
+            "application/octet-stream",
+            BLOB_MARKER,
+            None,
+        )
+        .expect("display blob");
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: saved_sid.clone(),
@@ -2895,6 +2906,12 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
 
     let bak_v4 = tmp.sub("bak_v4.aurigabk");
     create_offline_backup(&data_dir, &bak_v4).expect("create offline bak_v4");
+    assert!(
+        !fs::read(&bak_v4)
+            .expect("backup")
+            .windows(BLOB_MARKER.len())
+            .any(|part| part == BLOB_MARKER)
+    );
     assert!(verify_backup(&bak_v4).is_ok());
 
     // 同样构造一份真实旧版 v3 备份包 bak_v3（无 node_identity / paired_devices）：
@@ -3140,6 +3157,10 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             "{tag} 必须将原 paired_devices 真实清空至 0 行"
         );
 
+        // NSA-005 在启动新宿主创建空展示库前，核对恢复目录。
+        assert!(!cross_data.join("transcript.db").exists());
+        let blobs = cross_data.join("blobs");
+        assert!(!blobs.exists() || fs::read_dir(blobs).expect("blobs").next().is_none());
         let re_host = start_e2e_host(
             &cross_data,
             &cross_log,

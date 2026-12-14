@@ -25,7 +25,6 @@ import type { ContractSubscriptionError, WatchSubscribeOptions } from "./transpo
 export * from "./generated/contract.js";
 export * from "./transport.js";
 export * from "./timeline.js";
-export * from "./timeline-index.js";
 export * from "./recovery.js";
 export * from "./multinode.js";
 

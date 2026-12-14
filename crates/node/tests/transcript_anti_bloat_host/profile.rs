@@ -1,7 +1,7 @@
 //! 只回放离线展示正文；本测不读取配置或原生会话，不启动驱动。
 use super::{TempTestDir, history_entry};
-use auriga_control_plane::ports::snapshot::SnapshotReadSource;
 use auriga_node::test_support::HostSnapshotReadAdapter;
+use auriga_node::test_support::snapshot::SnapshotReadSource;
 use auriga_protocol::{
     HistoryDetailParams, HistoryField, SessionHistoryPageParams, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,

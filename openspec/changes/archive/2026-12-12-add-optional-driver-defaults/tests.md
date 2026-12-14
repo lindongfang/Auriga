@@ -18,7 +18,7 @@
 ### ACP-078 最小驱动和控制面端口的缺省拒绝
 
 - 用例级别：L3/L5
-- 操作步骤：运行 `cargo test --locked -p auriga-node --lib optional_session_operations` 和 `cargo test --locked -p auriga-control-plane --lib optional_session_operations`。分别用未覆写四项可选操作的 `HarnessDriverBackend` 和 `HarnessPort` 最小实现，传入有效工作区、标识和非空游标，调用恢复、列举、预览和删除。对比调用前后的启动计数，宿主侧同时核对隔离进程注册表，检查缺省体没有下行调用。已有 fork/revert 默认方法同样用有效输入检验。改动前用同一最小实现复现缺少必实现方法的编译错误。
+- 操作步骤：运行 `cargo test --locked -p auriga-node --lib optional_session_operations` 和 `cargo test --locked -p auriga-node --lib optional_session_operations`。分别用未覆写四项可选操作的 `HarnessDriverBackend` 和 `HarnessPort` 最小实现，传入有效工作区、标识和非空游标，调用恢复、列举、预览和删除。对比调用前后的启动计数，宿主侧同时核对隔离进程注册表，检查缺省体没有下行调用。已有 fork/revert 默认方法同样用有效输入检验。改动前用同一最小实现复现缺少必实现方法的编译错误。
 - 预期结果：两个最小实现可编译，各操作均精确返回 `Err(CapabilityUnsupported)`。启动计数和受管进程数无变化，零下行发送，无改为新建、清除游标后重试、返回空页/预览或删除布尔成功的行为。缺省实现不新增能力广告。`start_session` 和会话句柄的 `prompt`、`cancel`、`shutdown` 仍为必实现。
 
 ### ACP-079 能力声明、请求参数与跨驱动隔离

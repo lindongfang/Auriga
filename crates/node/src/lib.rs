@@ -1,31 +1,87 @@
 //! 无头节点的嵌入入口。调用方通过协议通道访问业务能力。
+mod app;
+mod domain;
+mod ingress;
+#[cfg(test)]
+#[path = "tests/m2_tests/mod.rs"]
+mod m2_tests;
+#[cfg(test)]
+#[path = "tests/m4_trust_tests.rs"]
+mod m4_trust_tests;
+mod ports;
+#[cfg(test)]
+use domain::hpke_digest;
+#[cfg(test)]
+#[path = "../tests/support/digest_receiver.rs"]
+mod digest_receiver;
 mod internal;
 #[cfg(feature = "test-support")]
 mod management;
+#[cfg(test)]
+mod tests;
+#[cfg(feature = "test-support")]
+use management::logging;
+#[cfg(not(feature = "test-support"))]
+mod logging {
+    pub use crate::internal::log_summary::EffectiveLogLevelSummary;
+    pub use auriga_platform::redaction::redact_sensitive_text;
+    pub fn recorded_effective_log_level_summary() -> EffectiveLogLevelSummary {
+        EffectiveLogLevelSummary::default()
+    }
+}
 #[cfg(feature = "test-support")]
 use internal::runtime;
 use internal::{
     DEFAULT_CONFIG_FILE, HeadlessHost, HeadlessHostConfig, HostStartError, backup, blob_adapter,
     blob_ingress, blob_read, control_store, harness_adapter, harness_guardrails, keyvault_adapter,
-    logging, login_env, remote_gateway_adapter, snapshot_adapter, storage_ops, workspace_fs,
+    login_env, remote_gateway_adapter, snapshot_adapter, storage_ops, workspace_fs,
     worktree_adapter,
 };
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use crate::internal::*;
-    pub use crate::management::*;
-    pub use auriga_control_plane::domain::trust::{
+    pub use crate::domain::ops::TwoTierIdempotencyService;
+    pub use crate::domain::trust::{
+        ClientReadToken, LocalAdminToken, LocalOwnerToken, NotifierWatchToken, OsUserId,
+        SessionWriteToken,
+    };
+    pub use crate::domain::trust::{
         ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
     };
-    pub use auriga_control_plane::ports::control_store::ControlStore;
-    pub use auriga_remote_gateway::{
-        PAIR_ROUTE_PATH, extract_cert_spki_der, inspect_and_build_custom_tls_config, sha256_hex,
+    pub use crate::domain::{extensions, hpke_digest, session_hub};
+    pub use crate::ingress::session::CANDIDATE_OBSERVER;
+    pub use crate::internal::{
+        AdmittedRemotePeer, BLOB_RESPONSE_SECURITY_HEADERS, BlobReadOutcome, DEFAULT_CONFIG_FILE,
+        DEFAULT_MANAGED_WORKTREES_DIR_NAME, DesktopConnectionBacking, HeadlessHost,
+        HeadlessHostConfig, HostBlobLeaseAdapter, HostRemoteBackend, HostRemoteGatewayController,
+        HostRunMode, HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter,
+        HostSnapshotWriteAdapter, HostStartError, HostStorageMaintenanceAdapter,
+        HostWorkspaceFsAdapter, HostWorktreeAdapter, LOCAL_IPC_NAMESPACE, MAX_BLOB_RESPONSE_BYTES,
+        PlatformTlsIdentitySigner, RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerRole,
+        SharedDaemonIdleSleepOverride, StorageOpsConfig, TlsProvisioningMode, backup, blob_adapter,
+        blob_ingress, blob_read, control_store, extension_probe, harness_adapter,
+        harness_guardrails, host_paths, keyvault_adapter, load_storage_ops_config, log_summary,
+        login_env, read_blob_range_from_dir, remote_gateway_adapter, runtime, snapshot_adapter,
+        storage_ops, workspace_fs, worktree_adapter,
     };
+    pub use crate::internal::{
+        FRAME_OBSERVER, PAIR_ROUTE_PATH, RemoteGatewayConfig, RemotePairingPollOutcome,
+        RemotePairingSubmitOutcome, extract_cert_spki_der, sha256_hex,
+    };
+    pub use crate::management::{
+        CLI_NAME, LocalAdminRpcError, device_cli, execute_local_admin_rpc,
+        execute_local_admin_rpc_detailed, format_cli_version, format_fingerprint_grouped, logging,
+        probe_harness, remote_cli,
+    };
+    pub use crate::ports::control_store::ControlStore;
+    pub use crate::ports::{
+        blob, browser, control_store as control_port, harness, snapshot, workspace,
+    };
+    pub use crate::remote_gateway_adapter::inspect_and_build_custom_tls_config;
     pub use auriga_transcript_store::blob_file_path;
     pub use auriga_workspace::worktree::{GitWorktreeExecOptions, resolve_git_executable};
 }
-use auriga_client::host_paths::HostPaths;
+use crate::internal::host_paths::HostPaths;
 use auriga_platform::ipc::LocalOwnerEndpoint;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use tokio::sync::mpsc;
@@ -83,6 +139,27 @@ impl std::error::Error for NodeError {}
 /// ```
 /// ```compile_fail
 /// use auriga_node::run_cli;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::transport;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::adapters;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::runtime::HeadlessHost;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::app;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::domain;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::ingress;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::ports;
 /// ```
 pub struct Node {
     host: std::sync::Arc<HeadlessHost>,

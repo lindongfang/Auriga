@@ -251,7 +251,7 @@ condition = "AND"
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^tok_ipv6_secret_1234$''']
-paths = ['''^crates/desktop/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
+paths = ['''^clients/apps/desktop/src-tauri/tests/m4_desktop_multinode_and_remote_mode\.rs$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-021 auri doctor 脱敏与零泄漏回归测试使用的占位字符串，2026-12-05 核对，来源 322c0bde；非运行凭据"
@@ -291,6 +291,14 @@ regexes = [
     '''^BSECRET_HPKE_PRIV_7788$''',
 ]
 paths = ['''^crates/client/src/logging\.rs$''']
+
+[[allowlists]]
+description = "公开合成测试哨兵值；WKBN-017 mock-transport.ts 推送治理防泄露测试使用的假 pushTargetId 占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^pt_0123456789abcdef0123456789abcdef$''']
+paths = ['''^clients/apps/desktop/src/workbench/mock-transport\.ts$''']
 
 [[allowlists]]
 description = "公开合成测试哨兵值；DAEM-029 m5_probe_and_cross_client_e2e.rs 日志脱敏扫描使用的假提示词占位字符串，2026-12-05 核对，来源 e0af6309；非运行凭据"
@@ -339,3 +347,19 @@ targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^tu-seg2-orphan$''']
 paths = ['''^clients/tests/unit/timeline-cards-and-density\.test\.ts$''']
+
+[[allowlists]]
+description = "2026-12-14 Codex 对照 07e47d9b 及其父提交，Node 日志脱敏单测沿用 Client 的两个固定 HPKE 占位值，无真实凭据"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/node/src/logging\.rs$''']
+regexTarget = "secret"
+regexes = ['''^BSECRET_HPKE_PRIV_5566$''', '''^BSECRET_HPKE_PRIV_7788$''']
+
+[[allowlists]]
+description = "2026-12-14 Codex 对照 07e47d9b 及其父提交，Node 日志脱敏单测的相邻 PEM 样例仅含固定占位文字，无密钥材料"
+condition = "AND"
+targetRules = ["private-key"]
+paths = ['''^crates/node/src/logging\.rs$''']
+regexTarget = "secret"
+regexes = ['''^-----BEGIN RSA PRIVATE KEY-----RSASECRETKEYBODY-----END RSA PRIVATE KEY-----(?: \\\r?\n +-----BEGIN PRIVATE KEY-----SECRETKEYBODY-----END PRIVATE KEY-----)?$''']

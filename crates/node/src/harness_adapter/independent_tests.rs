@@ -1,7 +1,5 @@
 use super::{HarnessRegistryConfig, HostHarnessAdapter};
-use auriga_control_plane::ports::harness::{
-    ColdOperation, HarnessLaunchSpec, HarnessPort, NativeDeletion,
-};
+use crate::ports::harness::{ColdOperation, HarnessLaunchSpec, HarnessPort, NativeDeletion};
 use auriga_harness_api as api;
 use auriga_platform::{env::LoginEnvSnapshot, process::ManagedProcessRegistry};
 use std::{

@@ -1,6 +1,6 @@
 //! 每个活动连接最多两个固定边界。游标仅描述服务端选择的复合键。
 use super::{AdapterBackend, HostSnapshotReadAdapter, stored_item_to_history};
-use auriga_control_plane::ports::snapshot::{HistoryError as Error, SnapshotReadSource};
+use crate::ports::snapshot::{HistoryError as Error, SnapshotReadSource};
 use auriga_protocol::{
     HISTORY_PAGE_ITEMS, HistoryDetailParams, HistoryDetailResult, HistoryField as Field,
     HistoryFieldRef, HistoryScopeRange, HistoryStatus as Status, MAX_CONTROL_FRAME_BYTES,
