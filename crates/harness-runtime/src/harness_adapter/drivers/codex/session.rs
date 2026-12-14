@@ -17,7 +17,7 @@ use crate::model::{
 };
 use auriga_harness_protocol::{
     CodexReviewTarget, CodexRoutedNotification, CodexSandboxPolicy, CodexServerNotification,
-    CodexThreadItem, CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus,
+    CodexThreadItem, CodexThreadRouteHandle, CodexTurnStatus, CollabAgentState, CollabAgentStatus,
     DriverError as ProtocolError, DriverErrorHint, ReviewStartParams, ThreadRevertParams,
     ThreadUnsubscribeParams, TurnInterruptParams, TurnStartParams, TurnSteerParams,
     sanitize_turn_error_message,
@@ -1064,12 +1064,13 @@ impl CodexSessionPump {
                 ..
             } => {
                 let parent = sub_scope.as_ref().unwrap_or(&self.route.prefixed_root_id);
+                let aliases = missing_collab_states(confirmed, agents_states);
                 for child in confirmed {
                     let status = agents_states
                         .get(child)
-                        .map_or(SubagentStatus::Running, |state| {
-                            map_collab_status(state.status)
-                        });
+                        .map(|state| state.status)
+                        .or_else(|| aliases.get(child.as_str()).copied().flatten())
+                        .map_or(SubagentStatus::Running, map_collab_status);
                     let title = prompt
                         .as_deref()
                         .map(str::trim)
@@ -1287,6 +1288,34 @@ impl CodexSessionPump {
             CodexThreadItem::UserMessage { .. } | CodexThreadItem::Unknown { .. } => {}
         }
     }
+}
+
+// 精确键优先。只为缺少状态的已确认线程建立索引，避免逐子线程扫描整份原生状态表。
+fn missing_collab_states<'a>(
+    confirmed: &'a [String],
+    states: &BTreeMap<String, CollabAgentState>,
+) -> HashMap<&'a str, Option<CollabAgentStatus>> {
+    let mut missing = HashMap::new();
+    if states.is_empty() {
+        return missing;
+    }
+    for child in confirmed {
+        if !states.contains_key(child) {
+            missing.insert(child.as_str(), None);
+        }
+    }
+    if !missing.is_empty() {
+        for (raw, state) in states {
+            if let Some(status) = missing.get_mut(raw.trim()) {
+                // 多个别名给出冲突状态时，不能根据遍历顺序推断子线程已经结束。
+                *status = Some(match *status {
+                    Some(previous) if previous != state.status => CollabAgentStatus::Unknown,
+                    _ => state.status,
+                });
+            }
+        }
+    }
+    missing
 }
 
 pub(crate) const fn map_collab_status(status: CollabAgentStatus) -> SubagentStatus {
@@ -1875,6 +1904,33 @@ mod tests {
                 _ => panic!("wrong variant"),
             }
         }
+    }
+
+    #[test]
+    fn collab_state_aliases_are_limited_to_confirmed_missing_keys() {
+        use CollabAgentStatus::{Completed, Errored, Unknown};
+
+        let child = |status| CollabAgentState {
+            status,
+            message: None,
+        };
+        let states = BTreeMap::from([
+            (" X".into(), child(Completed)),
+            ("X\t".into(), child(Completed)),
+            ("Y ".into(), child(Errored)),
+            (" Z".into(), child(Completed)),
+            ("Z ".into(), child(Errored)),
+            (" exact ".into(), child(Errored)),
+            ("exact".into(), child(Completed)),
+        ]);
+        let confirmed = ["X", "Z", "exact", "missing"].map(str::to_owned);
+        let aliases = missing_collab_states(&confirmed, &states);
+        assert_eq!(aliases.len(), 3);
+        assert_eq!(aliases["X"], Some(Completed));
+        assert_eq!(aliases["Z"], Some(Unknown));
+        assert_eq!(aliases["missing"], None);
+        assert!(!aliases.contains_key("Y") && !aliases.contains_key("exact"));
+        assert_eq!(states[" exact "].status, Errored);
     }
 
     #[test]

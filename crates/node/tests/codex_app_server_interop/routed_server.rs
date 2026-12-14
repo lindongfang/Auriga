@@ -2,12 +2,17 @@
 use super::{StdoutWriter, Value, json, write_frame};
 use std::collections::BTreeSet;
 
+enum Nested {
+    Repeated,
+    StateOnly,
+}
+
 #[derive(Default)]
 pub(super) struct Routes {
     roots: Vec<(String, String)>,
     replies: BTreeSet<String>,
     spaced: bool,
-    nested: bool,
+    nested: Option<Nested>,
     sibling: Option<(String, String)>,
     unloaded: bool,
 }
@@ -60,7 +65,7 @@ fn complete(out: &StdoutWriter, tid: &str, turn: &str) {
     );
 }
 
-fn nested(out: &StdoutWriter, root: &str, turn: &str, other_root: &str) {
+fn nested(out: &StdoutWriter, root: &str, turn: &str, other_root: &str, key: Option<&str>) {
     for _ in 0..2 {
         delegate(out, root, turn, root, "one", &["X", " X ", "Y"]);
     }
@@ -88,11 +93,13 @@ fn nested(out: &StdoutWriter, root: &str, turn: &str, other_root: &str) {
             "method":"item/completed","params":{"threadId":root,"turnId":turn,"item":{
                 "type":"collabAgentToolCall","id":"one","tool":"spawnAgent","status":"completed",
                 "senderThreadId":root,"receiverThreadIds":[" X ","Y"],
-                "agentsStates":{"X":{"status":"completed"},"Y":{"status":"completed"}}
+                "agentsStates":{(key.unwrap_or("X")):{"status":"completed"},"Y":{"status":"completed"}}
             }}
         }),
     );
-    complete(out, "\tX", "child-turn");
+    if key.is_none() {
+        complete(out, "\tX", "child-turn");
+    }
 }
 
 impl Routes {
@@ -149,9 +156,18 @@ impl Routes {
             delegate(out, tid, turn, tid, "owner", &["Y"]);
             return;
         }
-        if prompt == "嵌套委派" {
-            self.nested = true;
-            nested(out, tid, turn, &self.roots[0].0);
+        if prompt.starts_with("嵌套委派") {
+            let key = match prompt {
+                "嵌套委派仅状态" => Some("X"),
+                "嵌套委派空白状态" => Some("  X "),
+                _ => None,
+            };
+            self.nested = Some(if key.is_some() {
+                Nested::StateOnly
+            } else {
+                Nested::Repeated
+            });
+            nested(out, tid, turn, &self.roots[0].0, key);
             return;
         }
         self.spaced = prompt.contains("空白");
@@ -175,7 +191,7 @@ impl Routes {
         write_frame(
             out,
             &json!({"id":"y-unknown","method":"future/diagnostic",
-            "params":{"threadId":if self.spaced { " Y " } else { "Y" },"detail":"ROUTED_PRIVATE"}}),
+            "params":{"threadId":if self.spaced { "Y\t" } else { "Y" },"detail":"ROUTED_PRIVATE"}}),
         );
         delta(
             out,
@@ -199,11 +215,13 @@ impl Routes {
         if id == "y-approve" {
             interact(out, "Y", "y-ask", true);
         }
-        if self.replies.len() != if self.nested { 3 } else { 4 } {
+        if self.replies.len() != if self.nested.is_some() { 3 } else { 4 } {
             return;
         }
         complete(out, "Y", "child-turn");
-        complete(out, if self.spaced { " X" } else { "X" }, "child-turn");
+        if !matches!(self.nested, Some(Nested::StateOnly)) {
+            complete(out, if self.spaced { " X" } else { "X" }, "child-turn");
+        }
         for (idx, (tid, turn)) in self.roots.iter().enumerate() {
             let body = if idx == 0 { "b-root" } else { "a-root" };
             if self.spaced && idx == 1 {

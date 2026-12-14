@@ -247,25 +247,46 @@ pub(super) fn run() {
     });
     let frames = read_logged_stdin_values(&log);
     assert_eq!(frames.len(), 14);
-    assert!(frames[0]["method"] == "initialize" && frames[1]["method"] == "initialized");
+    assert!(
+        frames[0]
+            == json!({"id":1,"method":"initialize","params":{
+                "clientInfo":{"name":"auriga","title":"Auriga","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{"experimentalApi":false}
+            }})
+            && frames[1] == json!({"method":"initialized"}),
+        "handshake shape"
+    );
+    let raw = std::fs::read_to_string(&log).expect("protocol capture");
+    let lines = raw.lines().filter(|line| !line.is_empty()).skip(2);
     let mut requests = Vec::new();
     let mut replies = std::collections::BTreeSet::new();
-    for f in &frames[2..] {
+    for (f, line) in frames[2..].iter().zip(lines) {
         if let Some(method) = f["method"].as_str() {
             let p = &f["params"];
             let cwd = p["cwd"].as_str().expect("cwd");
-            requests.push((method, cwd));
+            let params = if method == "thread/resume" {
+                json!({"threadId":cwd,"cwd":cwd})
+            } else {
+                json!({"cwd":cwd})
+            };
             assert!(
-                p["model"].is_null() && p["sandbox"].is_null() && p["approvalPolicy"].is_null()
+                f == &json!({"id":requests.len()+2,"method":method,"params":params}),
+                "request identity or parameters"
             );
-            if method == "thread/resume" {
-                assert!(p["threadId"] == cwd, "resume target");
-            }
+            requests.push((method, cwd));
         } else {
-            assert!(replies.insert(f["id"].as_str().unwrap()));
+            let id = f["id"].as_str().expect("reply id");
+            assert!(replies.insert(id), "duplicate reply");
+            assert!(
+                line == format!(r#"{{"id":{},"result":{{"decision":"accept"}}}}"#, json!(id)),
+                "approval reply bytes"
+            );
         }
     }
-    assert_eq!(replies.len(), 4);
+    assert!(
+        replies == ["sub-legacy", "sub-new", "sub-resumed", "sub-old-resumed"].into(),
+        "reply identities"
+    );
     assert!(
         requests
             == [

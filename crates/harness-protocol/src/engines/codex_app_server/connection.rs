@@ -925,21 +925,16 @@ pub(crate) fn parse_approval_params(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexThreadIdProbe<'a> {
-    #[serde(borrow, default)]
-    thread_id: Option<&'a str>,
-}
-
 pub(crate) fn extract_codex_thread_id(params: Option<&RawValue>) -> Option<String> {
-    let raw = params?;
-    let parsed: CodexThreadIdProbe<'_> = serde_json::from_str(raw.get()).ok()?;
-    parsed
-        .thread_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let id = super::protocol::probe_thread_id(params?)?;
+    let key = id.trim();
+    if key.is_empty() {
+        None
+    } else if key.len() == id.len() {
+        Some(id)
+    } else {
+        Some(key.to_owned())
+    }
 }
 
 fn handle_single_session_server_request(
@@ -1188,6 +1183,29 @@ mod tests {
     };
     use crate::error::DriverErrorHint;
     use crate::transport::framing::JsonlFrameReader;
+
+    #[test]
+    fn reverse_thread_probe_decodes_escapes_and_rejects_ambiguous_ids() {
+        for (raw, expected) in [
+            (r#"{"threadId":" Y "}"#, Some("Y")),
+            (
+                r#"{"threadId":"\t\u0059\n","future":{"threadId":"Z"}}"#,
+                Some("Y"),
+            ),
+            (r#"{"threadId":"a\u0020b"}"#, Some("a b")),
+            (r#"{"threadId":"\t "}"#, None),
+            (r#"{"threadId":"Y","threadId":"X"}"#, None),
+            (r#"{"threadId":false}"#, None),
+            (r#"{"threadId":null}"#, None),
+            ("{}", None),
+        ] {
+            let params = RawValue::from_string(raw.into()).expect("probe fixture");
+            assert!(
+                extract_codex_thread_id(Some(&params)).as_deref() == expected,
+                "unknown request routing key"
+            );
+        }
+    }
 
     #[test]
     fn headerless_codec_allows_blank_and_omitted_jsonrpc_and_rejects_bad_version() {

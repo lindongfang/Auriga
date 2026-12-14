@@ -2299,6 +2299,13 @@ struct OptionalThreadIdProbe {
     thread_id: Option<String>,
 }
 
+// 未知通知和未知反向请求都只读取线程号。字符串可能含 JSON 转义，不能只借用输入。
+pub(super) fn probe_thread_id(params: &RawValue) -> Option<String> {
+    serde_json::from_str::<OptionalThreadIdProbe>(params.get())
+        .ok()
+        .and_then(|p| p.thread_id)
+}
+
 impl CodexServerNotification {
     /// 提取该通知归属的 `threadId`（如存在）。
     #[must_use]
@@ -2497,9 +2504,7 @@ impl CodexServerNotification {
                 })
             }
             _ => {
-                let thread_id = serde_json::from_str::<OptionalThreadIdProbe>(raw.get())
-                    .ok()
-                    .and_then(|p| p.thread_id);
+                let thread_id = probe_thread_id(raw);
                 Ok(Self::Unknown {
                     method: method.to_owned(),
                     thread_id,

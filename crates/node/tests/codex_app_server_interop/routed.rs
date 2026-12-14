@@ -1,7 +1,8 @@
 //! 从 Node 客户端核对共享连接的实际委派、交互与子会话索引。
 use super::*;
 use auriga_protocol::{ElicitationCardStatus, SessionSubagentsListParams, SubagentIndexEntry};
-use serde_json::json;
+#[path = "routed/wire.rs"]
+mod wire;
 
 #[tokio::test]
 async fn routed_mixed_first_approval() {
@@ -112,7 +113,8 @@ impl Tree {
             assert!(
                 !serde_json::to_string(d)
                     .expect("event")
-                    .contains("ROUTED_PRIVATE")
+                    .contains("ROUTED_PRIVATE"),
+                "private diagnostic content"
             );
             if let Some(entry) = &d.delegation {
                 assert!(entry.subagent_session_id == child && entry.parent_session_id == self.sid);
@@ -152,7 +154,10 @@ impl Tree {
                 diagnostics += 1;
             }
             if let Some(text) = d.text_delta.as_deref() {
-                assert!(!text.contains("stale-root"));
+                assert!(
+                    !text.contains("stale-root"),
+                    "unexpected previous turn content"
+                );
                 if matches!(text, "a-root" | "b-root" | "x-body" | "y-body") {
                     bodies.push((sub, text));
                 }
@@ -268,7 +273,7 @@ async fn observe(mut client: InProcessProtocolClient, ws: &Path, prompt: &str) -
     );
     a.rows = a.index(&mut client, None).await;
     b.rows = b.index(&mut client, None).await;
-    if prompt == "嵌套委派" {
+    if prompt.starts_with("嵌套委派") {
         let nested = a.index(&mut client, Some("X".into())).await;
         assert_eq!(nested.len(), 1);
         assert!(nested[0].parent_session_id == "X" && nested[0].subagent_session_id == "Z");
@@ -278,7 +283,7 @@ async fn observe(mut client: InProcessProtocolClient, ws: &Path, prompt: &str) -
     (a, b)
 }
 
-async fn run_trees(prompt: &'static str) -> (Tree, Tree, Vec<Value>) {
+async fn run_trees(prompt: &'static str) -> (Tree, Tree, wire::Capture) {
     let tmp = TempTestDir::new("codex-mixed");
     let (host, ws) = start_host(&tmp, "routed");
     let client = InProcessProtocolClient::connect_local_owner(&host).await;
@@ -295,7 +300,7 @@ async fn run_trees(prompt: &'static str) -> (Tree, Tree, Vec<Value>) {
     let (a, b) = observed
         .expect("observation failed")
         .expect("observation timeout");
-    (a, b, read_wire(&tmp, pids[0]))
+    (a, b, wire::Capture::read(&tmp, pids[0]))
 }
 
 async fn mixed(prompt: &'static str, question: bool) {
@@ -314,29 +319,7 @@ async fn mixed(prompt: &'static str, question: bool) {
             .filter(|d| d.subagent_session_id == "Y")
             .count()
     );
-    let replies = verify_tree_wire(&frames, prompt);
-    assert_eq!(replies.len(), 4);
-    let x = &replies[" x-first "]["result"];
-    if question {
-        assert!(
-            x["answers"]["choice"]["answers"] == json!(["left"]),
-            "X answer"
-        );
-    } else {
-        assert!(x["decision"] == "accept", "X approval");
-    }
-    assert!(
-        replies["y-approve"]["result"]["decision"] == "decline",
-        "Y approval"
-    );
-    assert!(
-        replies["y-ask"]["result"]["answers"]["choice"]["answers"] == json!(["right"]),
-        "Y answer"
-    );
-    assert!(
-        replies["y-unknown"]["error"]["code"] == -32601,
-        "Y unknown request"
-    );
+    frames.verify_trees(prompt, Some(question));
     b.verify("Y", "y-body", "b-root", &["approval", "question"], 1);
     assert_eq!(foreign, 0, "A published a delegation owned by B");
     a.verify(
@@ -348,119 +331,24 @@ async fn mixed(prompt: &'static str, question: bool) {
     );
 }
 
-fn read_wire(tmp: &TempTestDir, pid: u32) -> Vec<Value> {
-    let meta = std::fs::read_to_string(tmp.sub("meta")).expect("launch record");
-    assert_eq!(
-        meta.lines().filter(|line| line.starts_with("PID=")).count(),
-        1
-    );
-    assert!(meta.lines().any(|line| line == format!("PID={pid}")));
-    let args = meta
-        .lines()
-        .find_map(|s| s.strip_prefix("ARGS="))
-        .expect("launch argv");
-    assert!(args == "[]", "explicit mock arguments changed");
-    std::fs::read_to_string(tmp.sub("stdin"))
-        .expect("complete wire")
-        .lines()
-        .map(|line| {
-            let (sender, raw) = line.split_once('\t').expect("wire record");
-            assert!(sender == pid.to_string(), "different driver instance");
-            let frame: Value = serde_json::from_str(raw).expect("json frame");
-            assert!(frame.get("jsonrpc").is_none());
-            frame
-        })
-        .collect()
-}
-
-fn verify_tree_wire<'a>(frames: &'a [Value], prompt: &str) -> BTreeMap<&'a str, &'a Value> {
-    let mut methods = Vec::new();
-    let mut replies = BTreeMap::new();
-    let mut inputs = Vec::new();
-    let mut threads = std::collections::BTreeSet::new();
-    for frame in frames {
-        let Some(method) = frame["method"].as_str() else {
-            assert!(
-                replies
-                    .insert(frame["id"].as_str().expect("string id"), frame)
-                    .is_none()
-            );
-            continue;
-        };
-        methods.push(method);
-        let p = &frame["params"];
-        if matches!(method, "turn/start" | "thread/start") {
-            for key in [
-                "model",
-                "effort",
-                "sandboxPolicy",
-                "sandbox",
-                "approvalPolicy",
-            ] {
-                assert!(p[key].is_null(), "unexpected configuration");
-            }
-        }
-        if method == "turn/start" {
-            assert!(p["cwd"].is_null() && threads.insert(p["threadId"].as_str().expect("thread")));
-            let input = p["input"].as_array().expect("input");
-            assert!(input.len() == 1 && input[0]["type"] == "text");
-            inputs.push(input[0]["text"].as_str().expect("text"));
-        }
-    }
-    let count = |name| methods.iter().filter(|m| **m == name).count();
-    println!(
-        "handshake={} models={} starts={} turns={} releases={} replies={}",
-        count("initialize"),
-        count("model/list"),
-        count("thread/start"),
-        count("turn/start"),
-        count("thread/unsubscribe"),
-        replies.len()
-    );
-    assert!(
-        methods
-            == [
-                "initialize",
-                "initialized",
-                "thread/start",
-                "model/list",
-                "turn/start",
-                "thread/start",
-                "model/list",
-                "turn/start",
-                "thread/unsubscribe",
-                "thread/unsubscribe",
-            ],
-        "changed native request sequence"
-    );
-    assert!(
-        frames
-            .iter()
-            .filter(|f| f["method"] == "thread/unsubscribe")
-            .all(|f| threads.remove(f["params"]["threadId"].as_str().expect("released thread")))
-    );
-    assert!(threads.is_empty());
-    assert!(inputs == ["先委派 Y", prompt], "prompt fidelity");
-    replies
+#[tokio::test]
+async fn routed_nested_repeated_and_unbound() {
+    nested("嵌套委派").await;
 }
 
 #[tokio::test]
-async fn routed_nested_repeated_and_unbound() {
-    let (a, b, frames) = run_trees("嵌套委派").await;
-    let replies = verify_tree_wire(&frames, "嵌套委派");
-    assert_eq!(replies.len(), 3);
-    assert!(
-        replies["unbound-approval"]["result"]["decision"] == "cancel",
-        "unbound approval"
-    );
-    assert!(
-        replies["unbound-question"]["result"]["answers"] == json!({}),
-        "unbound question"
-    );
-    assert!(
-        replies["unbound-unknown"]["error"]["code"] == -32601,
-        "unbound unknown method"
-    );
+async fn routed_nested_canonical_state_only() {
+    nested("嵌套委派仅状态").await;
+}
+
+#[tokio::test]
+async fn routed_nested_padded_state_only() {
+    nested("嵌套委派空白状态").await;
+}
+
+async fn nested(prompt: &'static str) {
+    let (a, b, frames) = run_trees(prompt).await;
+    frames.verify_trees(prompt, None);
     b.verify("Y", "y-body", "b-root", &[], 0);
     let mut updates = BTreeMap::new();
     let mut ends = Vec::new();
@@ -636,9 +524,12 @@ async fn exercise_lifecycle(
     finish_turn(&mut a, Some("fresh-body")).await;
     a.handle.shutdown().await.expect("release A");
     assert!(a.events.recv().await.is_none());
-    assert!(matches!(next(&mut b).await,
+    assert!(
+        matches!(next(&mut b).await,
         HarnessStreamEvent::Delta { subagent_session_id: Some(id), text_delta: Some(text), .. }
-            if id == "Y" && text == "still-bound"));
+            if id == "Y" && text == "still-bound"),
+        "sibling stream after release"
+    );
     let mut fresh = adapter
         .resume_session(spec("A"), a_id.clone())
         .await
@@ -676,98 +567,5 @@ async fn routed_idle_cancel_unload_late_frames_and_resume() {
     let (a, b, cancelled) = observed.expect("lifecycle").expect("lifecycle timeout");
     let (a, b) = (decode_codex_native_id(&a), decode_codex_native_id(&b));
     assert!(a != b, "root collision");
-    let wire = read_wire(&tmp, pids[0]);
-    verify_lifecycle_wire(&wire, a, b, &cancelled);
-}
-
-fn verify_lifecycle_wire(wire: &[Value], a: &str, b: &str, cancelled: &str) {
-    let mut methods = Vec::new();
-    let mut replies = BTreeMap::new();
-    let mut turns = Vec::new();
-    let mut releases = Vec::new();
-    for frame in wire {
-        let Some(method) = frame["method"].as_str() else {
-            assert!(
-                replies
-                    .insert(frame["id"].as_str().unwrap(), frame)
-                    .is_none()
-            );
-            continue;
-        };
-        methods.push(method);
-        let p = &frame["params"];
-        if matches!(method, "turn/start" | "thread/start" | "thread/resume") {
-            for key in [
-                "model",
-                "effort",
-                "sandbox",
-                "sandboxPolicy",
-                "approvalPolicy",
-            ] {
-                assert!(p[key].is_null());
-            }
-        }
-        match method {
-            "thread/resume" => assert!(p["threadId"] == a && p["cwd"].is_string()),
-            "thread/unsubscribe" => releases.push(p["threadId"].as_str().unwrap()),
-            "turn/start" => {
-                assert!(p["cwd"].is_null() && p["input"].as_array().unwrap().len() == 1);
-                turns.push((
-                    p["threadId"].as_str().unwrap(),
-                    p["input"][0]["text"].as_str().unwrap(),
-                ));
-            }
-            "turn/interrupt" => assert!(p["threadId"] == a && p["turnId"] == cancelled),
-            _ => {}
-        }
-    }
-    assert!(
-        methods
-            == [
-                "initialize",
-                "initialized",
-                "thread/start",
-                "model/list",
-                "thread/start",
-                "model/list",
-                "turn/start",
-                "turn/start",
-                "turn/interrupt",
-                "turn/start",
-                "thread/unsubscribe",
-                "thread/resume",
-                "model/list",
-                "turn/start",
-                "thread/unsubscribe",
-                "thread/unsubscribe"
-            ],
-        "lifecycle wire sequence"
-    );
-    assert!(
-        turns == [(b, "sibling"), (a, "cancel"), (a, "reuse"), (a, "restored")],
-        "turn routing"
-    );
-    assert!(releases == [a, a, b], "target release order");
-    assert_eq!(replies.len(), 5);
-    assert!(
-        replies["first"]["result"]["decision"] == "accept",
-        "first approval"
-    );
-    assert!(
-        replies["fresh"]["result"]["decision"] == "accept",
-        "restored approval"
-    );
-    assert!(
-        replies["old-approval"]["result"]["decision"] == "cancel",
-        "stale approval"
-    );
-    assert!(
-        replies["old-question"]["result"]["answers"] == json!({}),
-        "stale question"
-    );
-    assert!(
-        replies["old-unknown"]["error"]["code"] == -32601,
-        "stale method"
-    );
-    println!("CDRT-007 reaped=1 turns=4 interrupt=1 resume=1 replies=5");
+    wire::Capture::read(&tmp, pids[0]).verify_lifecycle(a, b, &cancelled);
 }

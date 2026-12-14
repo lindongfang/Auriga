@@ -45,7 +45,7 @@ WP1 先在旧实现复现。WP2 与 WP3 同属一次切换，按接口依赖先�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 routes_tech、routes_spec，R2 routes_pre_r2_tech、routes_pre_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 归属、回调与等待、旧入口和对照有效性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `c7caae43` 上 R1 -> R2。pre-code CDRT-v1 技术安全 blocked，规格验收 passed。CDRT-v2 两项结构校验通过，原两人复核 passed。全新独立 R2 核对修复上下游及四标签 P0 均 passed，无新增问题。见 `testing/runs/confirm-codex-delegation-routes/` 下两版 `snapshot`、`pre`、`spec` 记录 |
-| 集成交付门禁 | routes_tech、routes_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | 待干净受测提交与 tester 逐例报告 |
+| 集成交付门禁 | routes_tech、routes_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 锁、绑定、跨树负例、时序、缓存和释放 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `722512c2` 独立验收与两视角检视均 blocked。两位审查者均核对 `tester-R1.md`、执行证据及 16 项文件哈希。问题须由原提出者复核，原轮通过后进行独立 R2 |
 
 ## Main E2E
 
@@ -68,6 +68,12 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | CR-T01 | R1 routes_tech | major | pre-code CDRT-v1 | 原生线程号首尾空白不一致时，运行库可能找不到协议已确认的发布信号或丢弃事件 | pre-code CDRT-v2 | closed | 设计统一线程查找键，独立 tester 补充 CDRT-004、005 的混合空白、原文及旧回合对照。原提出者 routes_tech 确认关闭，routes_spec 复核通过，R2 两视角通过 |
+| CDRT-IT01 | R1 routes_tester | major | 722512c2 | 仅有带空白的状态键且无独立完成帧时遗漏 X 的委派完成与子终态 | 待复核 | open | `tester-agents-states.txt` 去掉两处独立 X 终态，其余条件相同，规范键通过，空白键失败 |
+| CR-S01 | R1 routes_spec | major | 722512c2 | 与 CDRT-IT01 同因，规范键精确查原表漏判 | 待复核 | open | `spec-r1-states-win.txt` 同版对照，须保留两种键与独立完成帧缺席的用例 |
+| CR-T02 | R1 routes_tech | major | 722512c2 | 同一状态遗漏也可能影响子交互清理 | 待复核 | open | `tech-r1-exact-722512c2.txt` 嵌套和混合对照。处理多个原键对应同一线程的冲突 |
+| CR-T03 | R1 routes_tech | major | 722512c2 | 未知反向请求仅借用线程号，JSON 转义使探针解码失败，合法诊断遗漏 | 待复核 | open | 同一记录中两组带制表符的 Y 诊断计数为 0，普通组通过 |
+| CR-S02 | R1 routes_spec | major | 722512c2 | 测试用默认断言消息回显敏感标记和旧回合样本文字 | 待复核 | open | `spec-r1-wire-probe.txt` 故障对照命中，须用固定错误类别并核实失败输出 |
+| CR-S03 | R1 routes_spec | blocker | 722512c2 | 只比较部分字段且丢弃原始字节，未检出额外输入、错误目录、复用编号、额外答案和等价转义 | 待复核 | open | `spec-r1-wire-win.txt` 和 `spec-r1-wire-probe.txt`。须把完整比较和故障对照纳入仓库 |
 
 ## Verification Results
 
@@ -88,5 +94,25 @@ mode: required
 
 ### 独立验收
 
+R1 受测 `722512c2635421d7c6e70c29877b9918a4162cb8`，以下为 `routes_tester` 在 Windows 的逐例结果。见 `tester-R1.md` 和 `tester-win-*`，沙箱资源受限的首跑未计为通过。同轮审查新增反例单列，不以原样本通过放行。Linux、macOS 各 9 例原生验收及真实厂商专项均 not-run。用例由 tester 确认主归属 `acp-driver`，交叉核查 SESS-011，现有长期映射不变。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| CDRT-001 | routes_tester | 722512c2 | passed | 分流单测 8 项，拒绝、顺序、原文和无路由 |
+| CDRT-002 | routes_tester | 722512c2 | passed | 自定义 7 项及 CMUX-004 单跑，两类入口、14 帧、相邻交互和回滚 |
+| CDRT-003 | routes_tester | 722512c2 | passed | 重入、跨连接、队列边界、两类交互和 5 种关闭 |
+| CDRT-004 | routes_tester | 722512c2 | failed | 运行库 30 项与回执 5 项命中，额外状态表实验触发 CDRT-IT01 |
+| CDRT-005 | routes_tester | 722512c2 | passed | 原定四组越界为零，另在受管对端做原始字节对照 4 项。Tech 追加的转义键反例失败，见 CR-T03。入库断言欠缺见 CR-S02、CR-S03 |
+| CDRT-006 | routes_tester | 722512c2 | failed | 嵌套、未绑定拒绝和 SESS-011 原样本通过，额外状态表对照失败 |
+| CDRT-007 | routes_tester | 722512c2 | passed | 目标取消、释放和同名恢复，4 回合 5 回复，健康路由继续。须补强入库比较 |
+| CDRT-008 | routes_tester | 722512c2 | passed | 样本 13、错误 2、脱敏 31 项，独立原始字节检查通过。CR-S02、CR-S03 仍阻断 |
+| CDRT-009 | routes_tester | 722512c2 | not-run | 工作区外 6 组、反例两轮各 3 项、三组静态检查和结构检查通过。核实同版 Windows 全量证据，缺两平台原生执行 |
+
+### R1 修复对照
+
+主执行者依据 tester 补充的验收条件和两位审查者的反例修复。`r1-red-current.txt` 在旧生产代码运行修订后用例，线程探针 1 项失败，嵌套和混合组 2 项通过、3 项失败。主执行者早期 `agent-states-red.txt` 只去掉一处独立完成帧。以 tester 与两位审查者排除两处完成帧的对照为准。Tech 早先过滤过宽的实验不采信，独立实验进程均已退出。
+
+- 同一探针解码未知通知与未知反向请求的线程号，后者再按规范键定位。运行库只补查已确认且缺少精确状态的子线程。原键不变，别名冲突不推断完成。`r1-green-core.txt` 协议与运行库 2 加 1 项、原触发场景 5 项通过。
+- `r1-mux-strengthened.txt` 7 项通过，核对新旧接口完整参数和原始答复。`r1-wire-first.txt` 8 组受管样本通过。新增两组只靠状态表送达终态，保留重复终态组。按连接核对工作目录、线程、回合、请求编号、握手、原始输入和回复。两组提问各拒绝 7 种单点变异，另拒绝错误恢复目标。
+- `r1-failure-diagnostics-final.txt` 在隔离副本分别注入敏感标记、旧根正文和等价答案转义，默认测试运行器均退出 101，三类固定错误命中，原文和本机路径命中 0，进程全部回收，临时项归零。首轮同时注入两种故障时先命中报文检查，排除该轮。
+- `r1-clippy-3.txt`、`r1-build.txt` 通过。`r1-full-affected.txt` 两包全特性单测 69、118 项，Node 12 加 2 项通过。`r1-remaining.txt` 默认特性受控样本与三项静态检查 13、14、7、18 项，故障与双树 9 加 1 项及 SESS-011 通过。`r1-cross-*.txt` 两目标三包全特性交叉检查通过。`r1-fix-hashes.txt` 记录相对规划提交的 19 项产品、验证和指南哈希。未改动客户端契约、前端、依赖、构建配置及工作区外消费者，原完整工程结果对照 `722512c2`，复用范围交独立角色确认。
