@@ -39,7 +39,7 @@ WP1 → WP2 → WP3 → WP4。跨包重复触及的适配与集成测试在 WP3 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 分层与依赖 [Lens-Contract] 适配无损 [Lens-Security] 权威、事务与失败证据 | PV1 通过，方案和验收独立审查收敛 | passed | 0f344105 加本变更，storage_pre6 独立 R1 零发现，PV1 复验通过 |
-| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | pending | R1 复核关闭，R2 局部补强待核对 |
+| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | pending | 审查 passed，R1 -> R2 出口②复核关闭。Windows 七项完成，macOS 与 Linux 待验 |
 
 ## Main E2E
 
@@ -59,11 +59,11 @@ NSA-003 的协议错误由 CommandOutcome::Err 提供分类和消息，无独立
 
 ### Windows 开发结果
 
-日志位于 `testing/runs/simplify-node-storage-adapters/`。dep-red.log 记录原白名单放行，dep-green.log 记录收紧后依赖 18 和分层 7 项通过。before.log 固定四向与重开基线。pv3.log 包含适配后 Node 单测 270、存储集成 11 与两库测试。failure.log 验证展示失败后同键重放。queue.log 证明只统计突发事件无法证明底层队列满，queue2.log 记录实际拒收后定序和取消。pv4b.log 四组专项 60 项通过、6 忽略。barrier.log 取消等待与交付复验、全仓 Clippy 通过。full.log 规格、Web 单测 206 与双内核 114 项通过后因并发编辑期间格式差异停止，格式化后从 check:rust 重跑，结果另记。
+日志位于 `testing/runs/simplify-node-storage-adapters/`。dep-red.log 记录原白名单放行，dep-green.log 记录收紧后依赖 18 和分层 7 项通过。before.log 固定四向与重开基线。pv3.log 包含适配后 Node 单测 270、存储集成 11 与两库测试。failure.log 验证展示失败后同键重放。queue.log 证明只统计突发事件无法证明底层队列满，queue2.log 记录实际拒收后定序和取消。pv4b.log 四组专项 60 项通过、6 忽略。barrier.log 取消等待与交付复验、全仓 Clippy 通过。full.log 规格、Web 单测 206 与双内核 114 项通过后因并发编辑期间格式差异停止，格式化后重跑 npm run check:rust 与 npm run build:rust 均通过，见 rust-final.log。全仓 Rust 总计 1709 次通过、40 次忽略，含重复执行。后续仅补强测试，未重跑整套，受影响范围见下表。
 
 ## Handoff
 
-实施提交勾选开发任务，保留 2.1 未勾选。固定本地干净 SHA，交独立角色验收，不推送。
+受测干净提交 4d7cb6d6db0f3161e870de1aa130bebb0e8c4005。生产实现固定于 6babf89a，后续只改测试及规划。2.1 保持未勾选，待 macOS 和 Linux 独立运行 NSA-001 至 NSA-007，尤其验证文件锁、排空和进程回收。未归档、不推送。
 
 ## Findings
 
@@ -74,10 +74,13 @@ NSA-003 的协议错误由 CommandOutcome::Err 提供分类和消息，无独立
 | NSA-T02 | tester | major | 6babf89a | 未排除取消期间重复派发 | fb265020 | closed | gate3.log |
 | NSA-T03 | tester | minor | 6babf89a | 迁移失败未对照另一库 | fb265020 | closed | paired.log |
 | NSA-T04 | tester | minor | 6babf89a | 内存命中无法证明回执持久化 | fb265020 | closed | gate3.log |
-| NSA-R2-01 | reviewer R2 | major | fb265020 | 外层重复取消未纳入计数 | 本次补强 | open | 补分发前计数与慢回合接收对照 |
+| NSA-R2-01 | reviewer R2 | major | fb265020 | 外层重复取消未纳入计数 | 4d7cb6d6 | closed | gate5.log，独立复验与 R2 原审查人核销 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| SC1 至 SC3 | 独立 tester | 无 | not-run | 待实施 |
+| NSA-001 至 NSA-003 | 独立 tester | 6babf89a | passed | Windows independent-6babf89.log，分层与依赖 25 项、两库 57 项、Node 单测 270 项、存储集成 11 项。四向字段、内存对照和错误分类通过 |
+| NSA-004 至 NSA-007 | 独立 tester | fb265020 | passed | Windows independent-fb265020.log，增量 51 项通过、5 忽略，结合前轮备份验证。双向分页标志、换代拒绝、双向迁移失败、控制重放、取消与缺口均通过 |
+| NSA-006、NSA-007 | 独立 tester | 4d7cb6d6 | passed | Windows independent-4d7cb6d6.log、independent-4d7cb6d6-duplicate.log，重编模拟驱动后两项通过，连续两条取消计数为 2。开发 gate5.log 另有宿主与会话恢复 26 项通过、4 忽略及 Clippy 通过 |
+| NSA-001 至 NSA-007 | 独立 tester | 4d7cb6d6 | not-run | macOS、Linux 缺运行环境。未执行远程 CI、真实模型、重型性能和独立供应链审计。受控驱动只证明宿主存储场景 |
