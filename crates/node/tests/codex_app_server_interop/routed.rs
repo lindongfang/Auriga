@@ -346,6 +346,21 @@ async fn routed_nested_padded_state_only() {
     nested("嵌套委派空白状态").await;
 }
 
+#[tokio::test]
+async fn routed_nested_unknown_unrelated_field() {
+    nested("嵌套委派无关字段").await;
+}
+
+#[tokio::test]
+async fn routed_nested_unknown_positional_array() {
+    nested("嵌套委派普通数组").await;
+}
+
+#[tokio::test]
+async fn routed_nested_unknown_escaped_array() {
+    nested("嵌套委派转义数组").await;
+}
+
 async fn nested(prompt: &'static str) {
     let (a, b, frames) = run_trees(prompt).await;
     frames.verify_trees(prompt, None);

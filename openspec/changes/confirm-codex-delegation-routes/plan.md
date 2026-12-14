@@ -68,12 +68,14 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | CR-T01 | R1 routes_tech | major | pre-code CDRT-v1 | 原生线程号首尾空白不一致时，运行库可能找不到协议已确认的发布信号或丢弃事件 | pre-code CDRT-v2 | closed | 设计统一线程查找键，独立 tester 补充 CDRT-004、005 的混合空白、原文及旧回合对照。原提出者 routes_tech 确认关闭，routes_spec 复核通过，R2 两视角通过 |
-| CDRT-IT01 | R1 routes_tester | major | 722512c2 | 仅有带空白的状态键且无独立完成帧时遗漏 X 的委派完成与子终态 | 待复核 | open | `tester-agents-states.txt` 去掉两处独立 X 终态，其余条件相同，规范键通过，空白键失败 |
-| CR-S01 | R1 routes_spec | major | 722512c2 | 与 CDRT-IT01 同因，规范键精确查原表漏判 | 待复核 | open | `spec-r1-states-win.txt` 同版对照，须保留两种键与独立完成帧缺席的用例 |
-| CR-T02 | R1 routes_tech | major | 722512c2 | 同一状态遗漏也可能影响子交互清理 | 待复核 | open | `tech-r1-exact-722512c2.txt` 嵌套和混合对照。处理多个原键对应同一线程的冲突 |
-| CR-T03 | R1 routes_tech | major | 722512c2 | 未知反向请求仅借用线程号，JSON 转义使探针解码失败，合法诊断遗漏 | 待复核 | open | 同一记录中两组带制表符的 Y 诊断计数为 0，普通组通过 |
-| CR-S02 | R1 routes_spec | major | 722512c2 | 测试用默认断言消息回显敏感标记和旧回合样本文字 | 待复核 | open | `spec-r1-wire-probe.txt` 故障对照命中，须用固定错误类别并核实失败输出 |
-| CR-S03 | R1 routes_spec | blocker | 722512c2 | 只比较部分字段且丢弃原始字节，未检出额外输入、错误目录、复用编号、额外答案和等价转义 | 待复核 | open | `spec-r1-wire-win.txt` 和 `spec-r1-wire-probe.txt`。须把完整比较和故障对照纳入仓库 |
+| CDRT-IT01 | R1 routes_tester | major | 722512c2 | 仅有带空白的状态键且无独立完成帧时遗漏 X 的委派完成与子终态 | 030af6db | closed | `tester-agents-states.txt` 去掉两处独立 X 终态，其余条件相同，规范键通过，空白键失败 |
+| CR-S01 | R1 routes_spec | major | 722512c2 | 与 CDRT-IT01 同因，规范键精确查原表漏判 | 030af6db | closed | `spec-r1-states-win.txt` 同版对照，须保留两种键与独立完成帧缺席的用例 |
+| CR-T02 | R1 routes_tech | major | 722512c2 | 同一状态遗漏也可能影响子交互清理 | 030af6db | closed | `tech-r1-exact-722512c2.txt` 嵌套和混合对照。处理多个原键对应同一线程的冲突 |
+| CR-T03 | R1 routes_tech | major | 722512c2 | 未知反向请求仅借用线程号，JSON 转义使探针解码失败，合法诊断遗漏 | 030af6db | closed | 同一记录中两组带制表符的 Y 诊断计数为 0，普通组通过 |
+| CR-S02 | R1 routes_spec | major | 722512c2 | 测试用默认断言消息回显敏感标记和旧回合样本文字 | 030af6db | closed | `spec-r1-wire-probe.txt` 故障对照命中，须用固定错误类别并核实失败输出 |
+| CR-S03 | R1 routes_spec | blocker | 722512c2 | 只比较部分字段且丢弃原始字节，未检出额外输入、错误目录、复用编号、额外答案和等价转义 | 030af6db | closed | `spec-r1-wire-win.txt` 和 `spec-r1-wire-probe.txt`。须把完整比较和故障对照纳入仓库 |
+| CR-T04 | R1 routes_tech | major | 030af6db | 结构体解码器也接受位置数组，首个字符串可能误作已绑定线程号，向无关树发诊断 | 待复核 | open | `tech-r1-shape-030af6db.txt` 无关字段通过，转义数组多一条诊断；同一转义样本在旧版未误投 |
+| CR-S04 | R1 routes_spec | major | 030af6db | 与 CR-T04 同因，未知请求缺少显式来源仍定位到 B | 待复核 | open | 同一受管对照，须同时保留合法转义对象和无来源时的原号拒绝 |
 
 ## Verification Results
 
@@ -116,3 +118,21 @@ R1 受测 `722512c2635421d7c6e70c29877b9918a4162cb8`，以下为 `routes_tester`
 - `r1-mux-strengthened.txt` 7 项通过，核对新旧接口完整参数和原始答复。`r1-wire-first.txt` 8 组受管样本通过。新增两组只靠状态表送达终态，保留重复终态组。按连接核对工作目录、线程、回合、请求编号、握手、原始输入和回复。两组提问各拒绝 7 种单点变异，另拒绝错误恢复目标。
 - `r1-failure-diagnostics-final.txt` 在隔离副本分别注入敏感标记、旧根正文和等价答案转义，默认测试运行器均退出 101，三类固定错误命中，原文和本机路径命中 0，进程全部回收，临时项归零。首轮同时注入两种故障时先命中报文检查，排除该轮。
 - `r1-clippy-3.txt`、`r1-build.txt` 通过。`r1-full-affected.txt` 两包全特性单测 69、118 项，Node 12 加 2 项通过。`r1-remaining.txt` 默认特性受控样本与三项静态检查 13、14、7、18 项，故障与双树 9 加 1 项及 SESS-011 通过。`r1-cross-*.txt` 两目标三包全特性交叉检查通过。`r1-fix-hashes.txt` 记录相对规划提交的 19 项产品、验证和指南哈希。未改动客户端契约、前端、依赖、构建配置及工作区外消费者，原完整工程结果对照 `722512c2`，复用范围交独立角色确认。
+
+### R1 原轮复核
+
+独立受测 `030af6db47ece173bfe6e62884964f78a6d9c6bd`。两位审查者核对 `tester-R1-retest.md` 及 19 项哈希。原提出者分别确认关闭 CDRT-IT01、CR-T02、CR-T03、CR-S01、CR-S02、CR-S03。Tech 的原 7 组对照通过，见 `tech-r1-exact-030af6db.txt`。Spec 核实默认与全特性二进制不含原泄漏断言模板，实收帧变异均被检出。`tester-r1-retest-synthetic.txt` 的 17 组独立实验均符合预期，其中 12 组注入故障，敏感输出、剩余进程与临时项均为零。两视角因同一新增问题 CR-T04、CR-S04 仍为 blocked。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| CDRT-001 | routes_tester | 030af6db | passed | 分流 8、转义探针与单路未知请求各 1 |
+| CDRT-002 | routes_tester | 030af6db | passed | 7 项及 CMUX-004，完整参数、编号和审批字节 |
+| CDRT-003 | routes_tester | 030af6db | passed | 重入、重绑、旧队列、慢消费者、挂起交互 |
+| CDRT-004 | routes_tester | 030af6db | passed | 69 加 118 项及默认特性合并 34 项，关闭 CDRT-IT01 |
+| CDRT-005 | routes_tester | 030af6db | passed | 双树四组和转义 Y 均正确，越界为零 |
+| CDRT-006 | routes_tester | 030af6db | passed | 三组嵌套原定样本通过。两位 reviewer 的附加数组反例失败，保持阻断 |
+| CDRT-007 | routes_tester | 030af6db | passed | 逐目标中断、恢复和健康路由，5 份精确回复 |
+| CDRT-008 | routes_tester | 030af6db | passed | 样本、错误、脱敏、进程、字节及 17 组对照均有据 |
+| CDRT-009 | routes_tester | 030af6db | not-run | Windows 项完成。核对后对未影响的工作区、前端和供应链部分复用 722512c2。Linux 和 macOS 各九例原生仍缺，真实厂商专项另记 not-run |
+
+`r1-shape-red.txt` 在 `030af6db` 的生产实现加入两入口单测和三组新对照。两单测均失败，普通及转义数组各使 B 多收到一条诊断，无关对象对照通过。修复仅在共享探针入口限定对象，保留未知通知原值和反向请求编号。`r1-shape-green.txt` 中格式、Clippy、工作区构建通过，驱动两包 70 加 118、Node 11 加 2、协议自定义 7、驱动样本 13 和治理 14 项通过。`r1-shape-cross.txt` 两目标交叉检查通过。独立复验另记。

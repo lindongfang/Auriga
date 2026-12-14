@@ -65,7 +65,14 @@ fn complete(out: &StdoutWriter, tid: &str, turn: &str) {
     );
 }
 
-fn nested(out: &StdoutWriter, root: &str, turn: &str, other_root: &str, key: Option<&str>) {
+fn nested(
+    out: &StdoutWriter,
+    root: &str,
+    turn: &str,
+    other_root: &str,
+    key: Option<&str>,
+    prompt: &str,
+) {
     for _ in 0..2 {
         delegate(out, root, turn, root, "one", &["X", " X ", "Y"]);
     }
@@ -77,10 +84,15 @@ fn nested(out: &StdoutWriter, root: &str, turn: &str, other_root: &str, key: Opt
     delegate(out, "missing", turn, "missing", "absent", &["unbound"]);
     interact(out, "unbound", "unbound-approval", false);
     interact(out, "unbound", "unbound-question", true);
+    let params = match prompt {
+        "嵌套委派普通数组" => json!(["Y"]),
+        "嵌套委派转义数组" => json!(["Y\t"]),
+        "嵌套委派无关字段" => json!({"future":"Y\t"}),
+        _ => json!({"threadId":"unbound"}),
+    };
     write_frame(
         out,
-        &json!({"id":"unbound-unknown","method":"future/absent",
-        "params":{"threadId":"unbound"}}),
+        &json!({"id":"unbound-unknown","method":"future/absent","params":params}),
     );
     delta(out, "Z", "grandchild-turn", "z-body");
     delta(out, "X ", "child-turn", "x-body");
@@ -167,7 +179,7 @@ impl Routes {
             } else {
                 Nested::Repeated
             });
-            nested(out, tid, turn, &self.roots[0].0, key);
+            nested(out, tid, turn, &self.roots[0].0, key, prompt);
             return;
         }
         self.spaced = prompt.contains("空白");

@@ -2301,6 +2301,10 @@ struct OptionalThreadIdProbe {
 
 // 未知通知和未知反向请求都只读取线程号。字符串可能含 JSON 转义，不能只借用输入。
 pub(super) fn probe_thread_id(params: &RawValue) -> Option<String> {
+    // 派生的结构体解码器也接受按字段排列的数组。位置参数没有可确认的线程来源。
+    if !params.get().trim_start().starts_with('{') {
+        return None;
+    }
     serde_json::from_str::<OptionalThreadIdProbe>(params.get())
         .ok()
         .and_then(|p| p.thread_id)
@@ -2817,6 +2821,29 @@ pub fn sanitize_turn_error_message(error: &CodexTurnError) -> (DriverErrorHint, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_notification_uses_only_a_named_top_level_thread_field() {
+        for (raw, expected) in [
+            (r#"{"threadId":" Y\t","future":true}"#, Some(" Y\t")),
+            (r#"{"thread\u0049d":"\u0059"}"#, Some("Y")),
+            (r#"{"other":{"threadId":"Y"}}"#, None),
+            (r#"{"threadId":"X","thread\u0049d":"Y"}"#, None),
+            (r#"["Y"]"#, None),
+            (r#"["Y\t"]"#, None),
+            (r#""Y""#, None),
+            ("null", None),
+        ] {
+            let params = RawValue::from_string(raw.into()).expect("notification fixture");
+            let notification = CodexServerNotification::parse("future/test", Some(&params))
+                .expect("unknown notification");
+            assert!(
+                matches!(notification, CodexServerNotification::Unknown { .. })
+                    && notification.thread_id() == expected,
+                "unknown notification routing key"
+            );
+        }
+    }
 
     #[test]
     fn turn_plan_updated_parses_statuses_null_tolerance_and_redacts_debug() {

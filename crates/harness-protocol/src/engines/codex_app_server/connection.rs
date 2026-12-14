@@ -1197,6 +1197,10 @@ mod tests {
             (r#"{"threadId":"Y","threadId":"X"}"#, None),
             (r#"{"threadId":false}"#, None),
             (r#"{"threadId":null}"#, None),
+            (r#"["Y"]"#, None),
+            (r#"["Y\t"]"#, None),
+            (r#"{"future":"Y\t"}"#, None),
+            (r#"{"future":{"threadId":"Y"}}"#, None),
             ("{}", None),
         ] {
             let params = RawValue::from_string(raw.into()).expect("probe fixture");

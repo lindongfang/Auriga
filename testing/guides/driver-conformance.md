@@ -34,7 +34,7 @@ node testing/ci/harness-consumers.mjs
 ## Codex 共享连接的委派归属
 
 ```sh
-cargo test --locked -p auriga-harness-protocol --lib -- codex_app_server::mux::tests reverse_thread_probe single_session_unknown_server_request
+cargo test --locked -p auriga-harness-protocol --lib -- codex_app_server::mux::tests reverse_thread_probe single_session_unknown_server_request unknown_notification_uses_only_a_named
 cargo test --locked -p auriga-harness-protocol --test codex_app_server_mux
 cargo test --locked -p auriga-harness-runtime --lib -- ::drivers::codex:: reverse_receipt
 cargo test --locked -p auriga-node --test mock_codex_app_server --test codex_app_server_interop -- routed_ acp_036_ acp_052_ --test-threads=1 --nocapture
@@ -44,7 +44,7 @@ cargo test --locked -p auriga-node --test mock_codex_app_server --test codex_app
 
 用[双树夹具](../../crates/node/tests/codex_app_server_interop/routed.rs)核对受管进程实收记录。先让 B 委派 Y，再由 A 同时委派 X 和 Y。普通组与空白组各跑首次审批和首次提问，四组均须 `foreign_delegations=0`、`foreign_rows=0`，各有两次创建、两次模型查询、两次回合、两次退订和四次答复。混合委派只在输入端出现，A 的步骤和子索引只含 X。仅运行 `CMUX-004` 无法检出运行库重新认领 Y。
 
-三个嵌套组逐键核对重传与完成、同一子线程的两次独立委派、直接父级及子终态。保留重复终态样本，另外两组只由 `agentsStates` 的规范键或空白键结束 X。空白交互组对未知反向请求使用 JSON 转义线程号。卸载组通过宿主驱动端口验证中断目标、解绑后迟到请求的取消和原编号恢复。
+嵌套组逐键核对重传与完成、同一子线程的两次独立委派、直接父级及子终态。保留重复终态样本，另外两组只由 `agentsStates` 的规范键或空白键结束 X。空白交互组对未知反向请求使用 JSON 转义线程号。三组 `routed_nested_unknown` 分别使用普通数组、转义数组和无关对象，均须按请求号回复 `-32601`，两棵树的诊断数均为零。卸载组通过宿主驱动端口验证中断目标、解绑后迟到请求的取消和原编号恢复。
 
 [报文对照](../../crates/node/tests/codex_app_server_interop/routed/wire.rs)逐连接核对完整请求、输入、工作目录、编号和原始应答。两组提问各验证 `rejected_wire_changes=7`，覆盖额外输入块、额外字段、错误目录、重复请求号、额外答案、等价转义和重复应答。恢复组另改错恢复目标。实收正文仅在临时目录中核对，报告只保留计数和结果。工作区外消费者另用 `node testing/ci/harness-consumers.mjs` 检查两套签名及只读边界。
 
