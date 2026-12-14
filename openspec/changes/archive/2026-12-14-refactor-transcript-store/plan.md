@@ -56,7 +56,7 @@
 mode: required
 ```
 
-TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双内核工作台接入真实宿主与受控驱动，复验 TSREF-008、009 和单订阅超限恢复。TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对象目录，穿过断线、补齐、回退和重启。隔离测试数据根、租约及监听端口，退出核查子进程、句柄、临时文件与零用户数据改写。
+TSREF-010 按 [联测指南](../../../../testing/guides/transcript-store.md) 将双内核工作台接入真实宿主与受控驱动，复验 TSREF-008、009 和单订阅超限恢复。TSREF-007 从真实客户端经 Hello、授权、节点到临时 SQLite 和对象目录，穿过断线、补齐、回退和重启。隔离测试数据根、租约及监听端口，退出核查子进程、句柄、临时文件与零用户数据改写。
 
 ## Risks
 
@@ -115,7 +115,7 @@ TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双
 | 10f2a881 | e535c3de |
 | af988da1 | fbbadac8 |
 
-首次整仓通过的受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../testing/evidence/transcript-store.md)和[复测指南](../../../testing/guides/transcript-store.md)。
+首次整仓通过的受测提交为 `6c4678cb846751397470d2b10407bbfa27a04c51`，分支 `codex/transcript-store-refactor`，Windows 本机。独立 tester 使用 `target/verify` 构建，日志在 `testing/runs/refactor-transcript-store/6c4678c/`。首次提交及增量复测分别保留在同级 `3fd3db1/`、`c0f07ec/` 和 `f239dd8/`。详见[自测证据](../../../../testing/evidence/transcript-store.md)和[复测指南](../../../../testing/guides/transcript-store.md)。
 
 独立 tester 执行 `npm run build:rust` 与 `CI=1 npm run check` 均退出 0，默认构建保留两处既有警告。前端静态测试 12 项、单测 195 项、Chromium 和 WebKit 共 130 项通过，无重试。Rust 库及二进制阶段 543 项通过、1 项忽略，工作区测试阶段 846 项通过、27 项忽略，文档测试 19 项通过。各阶段存在重复用例，不合计。另显式执行 TS-DT-01 八项及 TSREF-007 均通过。
 

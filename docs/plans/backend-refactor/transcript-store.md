@@ -1,6 +1,6 @@
 # transcript-store 展示历史与执行记录调整方案
 
-**状态**　核心职责和保存边界已确认。方案基于`main` 的 `d379cddb`，第 8 节记录该基线的差距。当前分支正在实施，独立验收尚未完成。依据 [ADR-0041](../../architecture/decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 和[后端模块职责](../../architecture/backend/overview.md)。现行产品行为以[展示快照规格](../../../openspec/specs/session-transcript/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准，本轮增量规格与独立验收依据见 [OpenSpec 活动变更](../../../openspec/changes/refactor-transcript-store/plan.md)。
+**状态**　核心职责和保存边界已确认。方案基于`main` 的 `d379cddb`，第 8 节记录该基线的差距。实现与受控驱动验证见归档，真实负载与真实外部驱动验证另列。依据 [ADR-0041](../../architecture/decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 和[后端模块职责](../../architecture/backend/overview.md)。现行产品行为以[展示快照规格](../../../openspec/specs/session-transcript/spec.md)和[会话执行规格](../../../openspec/specs/session-execution/spec.md)为准，本轮增量规格与独立验收依据见 [归档验收记录](../../../openspec/changes/archive/2026-12-14-refactor-transcript-store/plan.md)及[实机验证计划](../../../openspec/changes/verify-transcript-real-environment/proposal.md)。
 
 **实施重点**　第 5 节的写入顺序、异步失败反馈与回退后的缺口继承，第 6 节的轮内续读与资源预算，以及第 8 节对应验收用例。
 
