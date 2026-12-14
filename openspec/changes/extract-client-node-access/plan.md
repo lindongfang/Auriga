@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 请求与响应 [Lens-Security] 签名边界 [Lens-Governance] 用例覆盖 | PV1 通过且重大问题闭环 | passed | ef72f0b1 加六份产物，PV1 通过，独立 reviewer R1 通过，0 项发现 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 回执和代际 [Lens-Security] 令牌与撤权 [Lens-Platform] 纯远程依赖 | 全部必需用例通过且问题闭环 | pending | 待提交验收 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 回执和代际 [Lens-Security] 令牌与撤权 [Lens-Platform] 纯远程依赖 | 全部必需用例通过且问题闭环 | blocked | 3fe0ab72 首轮验收发现断言缺口 |
 
 ## Main E2E
 
@@ -61,12 +61,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| CNO-R1-01 | reviewer | major | 3fe0ab72 | 未直接验证批准前后配置落盘 | 待提交 | open | 补拒绝、待审和批准后的磁盘断言，待原审查者复核 |
+| CNO-T01 | tester | minor | 3fe0ab72 | 同秒签名、授权角色与附件路径隔离需显式核对 | 待提交 | open | 待增量复测 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| CNO-001 至 CNO-006 | 独立 tester | 无 | not-run | 待实施 |
+| CNO-001 至 CNO-006 | 独立 tester | 3fe0ab72 | partial | Windows 定向执行通过，待补充断言后复核 |
 
 Windows 开发自测记录位于 `testing/runs/extract-client-node-access/`。red.log 复现非法端口回显，redbody.log 复现下载拒绝正文外露。修复后纯远程 8 项、原生 27 项及各自编译失败测试通过，M4 9 项通过，含真实审批和附件往返、受控迟到结果及失效查询清理。六组外部消费者通过。受控 TLS 服务使用临时证书和测试签名，不能代替真实硬件验证。
 

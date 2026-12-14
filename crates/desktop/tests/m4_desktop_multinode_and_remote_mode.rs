@@ -515,6 +515,11 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     assert!(self_err.contains("self_loopback"));
 
     // 2. 完成节点 A（https://）与节点 B（wss://）2A 配对（含 Reject 对照与 Approve 上线）
+    let saved_nodes = || {
+        load_desktop_client_config(&client_paths.data_dir)
+            .expect("read persisted nodes")
+            .remote_nodes
+    };
     let reject_sub = pool
         .submit_pairing_async(&code_a, Some("WillReject"))
         .await
@@ -527,6 +532,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         .await
         .expect("poll rejected");
     assert_eq!(rejected_poll.status, PairingRequestStatusWire::Rejected);
+    assert!(saved_nodes().is_empty(), "rejected pairing persisted");
 
     let sub_a = pool
         .submit_pairing_async(&code_a, Some("NodeA"))
@@ -537,12 +543,19 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         .await
         .expect("pending A");
     assert_eq!(pend_a.status, PairingRequestStatusWire::Pending);
+    assert!(saved_nodes().is_empty(), "pending pairing persisted");
     decide_latest_pairing_on_host(&remote_a, true).await;
     let appr_a = pool
         .poll_pairing_async(&sub_a.pairing_session_id)
         .await
         .expect("approved A");
     assert_eq!(appr_a.status, PairingRequestStatusWire::Approved);
+    let saved = saved_nodes();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].node_id, node_a_id);
+    assert_eq!(saved[0].label, "NodeA");
+    assert_eq!(saved[0].url, prev_a.url);
+    assert_eq!(saved[0].spki_sha256, spki_a);
 
     let sub_b = pool
         .submit_pairing_async(&code_b, Some("NodeB"))
@@ -554,6 +567,10 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         .await
         .expect("approved B");
     assert_eq!(appr_b.status, PairingRequestStatusWire::Approved);
+    for node_id in [&node_a_id, &node_b_id] {
+        let snapshot = pool.node_snapshot(node_id).expect("approved node");
+        assert_eq!(snapshot.granted_scope.as_deref(), Some("remote_client"));
+    }
 
     // 校验本机 + 两台远程节点同时在线且会话指令隔离
     assert_eq!(
@@ -958,6 +975,19 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         r_remote_nonzero.headers
     );
 
+    let check_paths = |value: &str| {
+        let clean = value.replace('\\', "/");
+        for root in [
+            &local_paths.data_dir,
+            &remote_paths.data_dir,
+            &client_paths.data_dir,
+        ] {
+            assert!(
+                !clean.contains(&root.to_string_lossy().replace('\\', "/")),
+                "private directory in attachment metadata"
+            );
+        }
+    };
     // 2. 主动载荷 SVG / HTML 强降级与安全响应头
     for id in ["remote-svg-0000001", "remote-htm-0000001"] {
         let resp = handle_multinode_blob_request(
@@ -972,6 +1002,9 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         )
         .await
         .expect("active payload");
+        for (_, value) in &resp.headers {
+            check_paths(value);
+        }
         assert_eq!(resp.status, 200);
         assert!(
             resp.headers
@@ -1077,6 +1110,16 @@ async fn desk_012_multinode_blob_proxy_stage_routing_and_capabilities() {
         .expect("stage remote blob");
     assert_eq!(staged.blob_id, "upload-remote-00001");
     assert!(staged.owner_client_id.contains(&desktop_dev_id));
+    let metadata = serde_json::to_value(&staged).expect("stage metadata");
+    for value in metadata
+        .as_object()
+        .expect("object")
+        .values()
+        .filter_map(serde_json::Value::as_str)
+    {
+        check_paths(value);
+    }
+    assert_eq!(staged.sha256_hex, sha256_hex(b"hello remote blob upload"));
 
     let too_big = vec![0x42_u8; 16 * 1024 * 1024 + 1];
     assert!(

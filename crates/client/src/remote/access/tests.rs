@@ -193,42 +193,46 @@ fn callback_signature_is_interoperable() {
     let der = EcdsaKeyPair::generate_pkcs8(alg, &rng).expect("key");
     let key = EcdsaKeyPair::from_pkcs8(alg, der.as_ref(), &rng).expect("load");
     let mut ids = std::collections::HashSet::new();
-    for (scope, label) in [
-        (Scope::Ws, "ws"),
-        (Scope::Blob, "blob"),
-        (Scope::Blob, "blob"),
-    ] {
-        let mut input = Vec::new();
-        let proof = assertion("device", "node", "pin", scope, |bytes| {
-            input = bytes.to_vec();
-            let sig = key.sign(&rng, bytes).expect("sign");
-            <[u8; 64]>::try_from(sig.as_ref())
-        })
-        .expect("proof");
-        let (payload, sig) = proof.compact_jws.rsplit_once('.').expect("compact");
-        assert!(!format!("{proof:?}").contains(sig));
-        assert!(input.iter().eq(payload.as_bytes()));
-        let signature = B64.decode(sig).expect("signature");
-        assert_eq!(signature.len(), 64);
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key.public_key().as_ref())
-            .verify(&input, &signature)
-            .expect("verify");
-        let claims: serde_json::Value = serde_json::from_slice(
-            &B64.decode(payload.split_once('.').expect("payload").1)
-                .expect("decode"),
-        )
-        .expect("claims");
-        assert!(
-            claims["iss"] == "device"
-                && claims["aud"] == "node"
-                && claims["spki"] == "pin"
-                && claims["scope"] == label
-        );
-        assert_eq!(
-            claims["exp"].as_i64().expect("time") - claims["iat"].as_i64().expect("time"),
-            60
-        );
-        assert!(ids.insert(claims["jti"].as_str().expect("id").to_owned()));
+    for (scope, label) in [(Scope::Ws, "ws"), (Scope::Blob, "blob")] {
+        // 跨越秒边界时继续取样，确保每个作用域都实际覆盖同秒两次签名。
+        let mut issued = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let mut input = Vec::new();
+            let proof = assertion("device", "node", "pin", scope, |bytes| {
+                input = bytes.to_vec();
+                let sig = key.sign(&rng, bytes).expect("sign");
+                <[u8; 64]>::try_from(sig.as_ref())
+            })
+            .expect("proof");
+            let (payload, sig) = proof.compact_jws.rsplit_once('.').expect("compact");
+            assert!(!format!("{proof:?}").contains(sig));
+            assert!(input.iter().eq(payload.as_bytes()));
+            let signature = B64.decode(sig).expect("signature");
+            assert_eq!(signature.len(), 64);
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, key.public_key().as_ref())
+                .verify(&input, &signature)
+                .expect("verify");
+            let claims: serde_json::Value = serde_json::from_slice(
+                &B64.decode(payload.split_once('.').expect("payload").1)
+                    .expect("decode"),
+            )
+            .expect("claims");
+            assert!(
+                claims["iss"] == "device"
+                    && claims["aud"] == "node"
+                    && claims["spki"] == "pin"
+                    && claims["scope"] == label
+            );
+            assert_eq!(
+                claims["exp"].as_i64().expect("time") - claims["iat"].as_i64().expect("time"),
+                60
+            );
+            assert!(ids.insert(claims["jti"].as_str().expect("id").to_owned()));
+            if !issued.insert(claims["iat"].as_i64().expect("issued at")) {
+                break;
+            }
+        }
+        assert!(issued.len() < 4, "no same-second pair");
     }
     assert!(matches!(
         assertion("d", "n", "p", Scope::Ws, |_| Err("private-marker")),
