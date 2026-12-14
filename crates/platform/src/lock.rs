@@ -11,9 +11,14 @@ use crate::error::PlatformError;
 /// 锁句柄与操作系统文件锁绑定；一旦释放或持锁进程退出，操作系统内核自动回收独占锁。
 /// 伴随端点元数据写入同目录辅助文件（仅在成功持锁后更新，防止竞争者破坏既有元数据，
 /// 并在 Windows 上避免 `LockFileEx` 区域锁阻塞外部只读探测）。
-#[derive(Debug)]
+impl std::fmt::Debug for DirectoryLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DirectoryLock([REDACTED])")
+    }
+}
 pub struct DirectoryLock {
-    lock_file: File,
+    pub(crate) lock_file: File,
+    pub(crate) history: Vec<PathBuf>,
     lock_path: PathBuf,
     meta_path: PathBuf,
 }
@@ -37,6 +42,29 @@ impl DirectoryLock {
     /// - 路径无效或父目录创建/打开失败时返回 [`PlatformError`]；
     /// - 锁已被占用时返回 [`PlatformError::LockContention`]。
     pub fn try_acquire(lock_path: &Path, metadata: Option<&str>) -> Result<Self, PlatformError> {
+        Self::try_acquire_scoped(lock_path, metadata, Vec::new())
+    }
+    /// 在获取独占所有权时冻结逐项清理范围，借用锁不能追加授权。
+    /// # Errors
+    /// 范围不是普通相对分量或无法取得独占锁。
+    pub fn try_acquire_scoped(
+        lock_path: &Path,
+        metadata: Option<&str>,
+        history: Vec<PathBuf>,
+    ) -> Result<Self, PlatformError> {
+        if history.iter().any(|p| {
+            !include_str!("../../history-scopes.txt")
+                .lines()
+                .any(|entry| p == Path::new(entry))
+                || p.as_os_str().is_empty()
+                || !p
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        }) {
+            return Err(PlatformError::InvalidPath {
+                context: "无效清理范围",
+            });
+        }
         if lock_path.as_os_str().is_empty() {
             return Err(PlatformError::InvalidPath {
                 context: "锁文件路径不能为空",
@@ -58,6 +86,7 @@ impl DirectoryLock {
         }
 
         Ok(Self {
+            history,
             lock_file,
             lock_path: lock_path.to_path_buf(),
             meta_path,

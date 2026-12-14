@@ -1,3 +1,4 @@
+import { boot, select, child, enter } from "../support/transcript-ui";
 import { expect, test, type Page } from "@playwright/test";
 import { install, original, verifyReads, verifyBody, type Scope } from "../transcript-fixture.js";
 
@@ -6,29 +7,28 @@ const detail = (page: Page) => drawer(page).getByTestId("history-detail");
 const projection = async (page: Page) => JSON.parse(await page.getByTestId("raw-inspector-json").innerText());
 const stats = (page: Page) => page.evaluate(() => window.longReply.stats());
 async function open(page: Page, scope: Scope) {
-  await page.goto("/?multinode=1");
-  await expect(page.getByTestId("composer-input")).toBeVisible();
-  await page.getByTestId("sidebar-session-select-sess-alpha").click();
+  await boot(page);
+  await select(page,"sess-alpha");
   const subscriptions = () => page.evaluate(() => window.__aurigaMockHost!.getFrameTrace()
     .filter(t => t === "subscribe:cursor_stream:sess-alpha").length);
   await expect.poll(subscriptions).toBeGreaterThan(0);
   if (scope === "child") {
-    await page.getByTestId("subagent-toggle-sub-sec-1").click();
-    await expect(page.getByTestId("subagent-modal-load-more")).toBeVisible();
+    await child(page);
   }
   const before = await subscriptions();
   await page.evaluate(install);
   await page.evaluate(() => {
     const host = window.__aurigaMockHost!;
-    host.setNextReconnectOutcome({ok:true});
     host.triggerHostDisconnect("offline");
   });
   await page.getByTestId("composer-reconnect-btn").dispatchEvent("click");
   await expect.poll(subscriptions).toBe(before + 1);
+  await enter(page);
+  await select(page,"sess-alpha");
   expect(await page.evaluate(() => window.__aurigaMockHost!.getReconnectHostCalls())).toBe(1);
   if (scope === "child") {
     if (!await page.getByTestId("subagent-modal-timeline-sub-sec-1").isVisible()) {
-      await page.getByTestId("subagent-toggle-sub-sec-1").click();
+      await child(page);
     }
     if (await page.getByTestId("subagent-modal-load-more").isVisible()) {
       await page.getByTestId("subagent-modal-load-more").click();

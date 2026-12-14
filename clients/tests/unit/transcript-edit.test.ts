@@ -2,11 +2,11 @@ import { expect,it } from "vitest";
 import {
   MAX_CONTROL_FRAME_BYTES, MultiNodeSessionStore, PROTOCOL_VERSION, type TimelineDelta, type SessionPromptParams,
 } from "@auriga/contract-client";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
-import { bindMessageEdit, type EditTarget } from "../../apps/desktop-workbench/src/workbench/message-edit.js";
+import { createMockWorkbenchTransport } from "../support/transcript-unit.js";
+import { bindMessageEdit, type EditTarget } from "../../apps/desktop-workbench/vue/backend/api/message-edit.js";
 import { originalInput,setupEdit,changes,faults,frameBytes,sample,identical,type Fault } from "../edit-fixture.js";
 
-async function setup(fault: Fault="none",hold=false,short=false, refresh: () => Promise<boolean> = async()=>true) {
+async function setup(fault: Fault="none",hold=false,short=false) {
   const {host,transport}=createMockWorkbenchTransport();
   await transport.handshake({
     protocolVersion:PROTOCOL_VERSION,productVersion:"0.1.0",clientKind:"local_workbench",
@@ -24,14 +24,19 @@ async function setup(fault: Fault="none",hold=false,short=false, refresh: () => 
     onFrame:frame=>{current={...current,items:store.applyStreamDelta(nodeId,frame).mainItems};},
     onReset:generation=>{current={...current,generation};},
   });
-  const unsent:string[]=[];
+
   let seq=100;
-  const edit=bindMessageEdit(state.mainItems[short?1:0]!,{
+  const reader=bindMessageEdit(state.mainItems[short?1:0]!,{
     target:()=>current,requestId:()=>"wb-"+(++seq),effort:()=>null,
-    refresh,unsent:text=>unsent.push(text),expired:()=>{},
   });
+  // 单元层验证编辑器预先生成的两条命令。回执、刷新与未发稿在 vue-messages 和 DTL-02 验证。
+  const edit={...reader, async confirm(text:string) {
+    const {revertId,requestId,payload}=reader.prepare(text);
+    await transport.sendCommand(revertId,"session_revert",{sessionId,beforeTurnIndex:state.mainItems[short?1:0]!.turnIndex});
+    await transport.sendCommand(requestId,"session_prompt",payload);
+  }};
   const calls=()=>host.getCommandCalls().filter(c=>["session_revert","session_prompt"].includes(c.action));
-  return {controls,edit,calls,stop,unsent,change:(patch:Partial<EditTarget>)=>{current={...current,...patch};}};
+  return {controls,edit,calls,stop,change:(patch:Partial<EditTarget>)=>{current={...current,...patch};}};
 }
 
 it("TSREF-009 首尾挂起，取消与确认按原始字节",async()=>{
@@ -62,7 +67,7 @@ it("TSREF-009 首尾挂起，取消与确认按原始字节",async()=>{
       expect(calls()[0]?.payload).toEqual({sessionId:"sess-gpu-1",beforeTurnIndex:1});
       expect(identical((calls()[1]?.payload as SessionPromptParams).text,edited)).toBe(true);
     } else {
-      edit.close(false);
+      edit.close();
       await expect(edit.confirm(edited)).rejects.toThrow();
       expect(calls()).toEqual([]);
     }
@@ -137,15 +142,5 @@ it("TSREF-009 验证真实请求 UTF-8 JSON 边界及转义",async()=>{
       expect(calls()).toEqual([]);
     }
     stop();
-  }
-});
-it("DTL-02 刷新返回失败或抛出时保留未发稿", async()=>{
-  for (const refresh of [async()=>false, async()=>{throw Error("refresh");}]) {
-    const t=await setup("none",false,false,refresh);
-    await t.edit.read();
-    await expect(t.edit.confirm("  unsent  ")).rejects.toThrow();
-    expect(t.calls().map(c=>c.action)).toEqual(["session_revert"]);
-    expect(t.unsent).toEqual(["  unsent  "]);
-    t.stop();
   }
 });

@@ -2,7 +2,9 @@
 
 pub mod event_stream;
 pub mod framing;
+#[cfg(feature = "test-support")]
+pub mod observer;
+mod process_adapter;
 pub mod router;
 pub mod rpc;
 pub mod runtime;
-pub mod spawner;

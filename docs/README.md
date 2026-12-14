@@ -6,7 +6,7 @@
 
 - **产品行为**以[长期规格](../openspec/specs/)和适用的[活动变更](../openspec/changes/)为准。先确认变更范围和取代关系。
 - **技术设计**查对应架构专题，决策记录用于追溯取舍。确认当前是否已实现，还需核对实际入口、代码和测试。
-- **阶段性方案与原型**用于协调实施和对照设计。涉及工作台时先区分现行 SolidJS 入口与 Vue 目标架构。
+- **阶段性方案与原型**用于协调实施和对照设计。当前工作台以 Vue 3 为唯一生产入口，历史迁移计划仅供对照。
 
 ## 按任务阅读
 
@@ -35,7 +35,7 @@
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
 | 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[模块边界](architecture/backend/overview.md) | 涉及进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
-| 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
+| 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
 
 ### 前端开发
 
@@ -52,7 +52,7 @@
 |---|---|---|
 | 定位性能瓶颈或优化性能 | [性能基线](architecture/operations.md#3-性能与资源质量基线)与受影响的[架构专题](#文件职责) | 采集运行证据查[诊断](architecture/operations.md#23-诊断)，Vue 工作台查[性能验收场景](../testing/guides/vue-workbench.md#性能验收场景) |
 | 设计回归测试或执行验收 | 对应[产品规格](../openspec/specs/)与[长期用例](../testing/suites/) | 按环境选择[实机验收](../testing/guides/harness-verification.md)、[Vue 验证](../testing/guides/vue-workbench.md)或[视觉验收](../testing/ai-qa/README.md) |
-| 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
+| 验证 Vue 生产工作台 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#单入口构建) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
 | 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 验证发布与回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
 
@@ -98,6 +98,7 @@
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
 | [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
+| [platform 平台能力调整方案](plans/backend-refactor/platform.md) | 进程启动监督、受控目录、权限、安全清理、平台错误与敏感输出的迁移及验收 |
 | [harness-api 驱动契约调整方案](plans/backend-refactor/harness-api.md) | 基础契约、标准可选能力和驱动自定义能力的划分、兼容迁移与验收 |
 | [control-store 持久化回执调整方案](plans/backend-refactor/control-store.md) | 命令重放、回执最小化、节点身份隔离、旧数据迁移与验收 |
 | [transcript-store 展示历史与执行记录调整方案](plans/backend-refactor/transcript-store.md) | 历史保存粒度、执行记录、回退与删除、分层读取、故障处理及迁移验收 |

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { MultiNodeSessionStore, PROTOCOL_VERSION, type TimelineDelta } from "@auriga/contract-client";
-import { createMockWorkbenchTransport } from "../../apps/desktop-workbench/src/workbench/mock-transport.js";
-import { DetailReader, type DetailView } from "../../apps/desktop-workbench/src/components/timeline/detail-reader.js";
+import { createMockWorkbenchTransport } from "../support/transcript-unit.js";
+import { DetailReader, type DetailView } from "../../apps/desktop-workbench/vue/features/timeline/detail-reader.js";
 import { install, original, verifyBody, verifyReads, type Scope } from "../transcript-fixture.js";
 
 const node = "auriga-preview";

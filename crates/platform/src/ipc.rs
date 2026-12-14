@@ -193,7 +193,7 @@ pub(crate) fn verify_peer_identity(
             reason: "无法识别对端有效进程标识",
         });
     }
-    if registry.is_pid_managed(peer.pid) {
+    if registry.peer_membership(peer.pid) != Some(false) {
         return Err(PlatformError::PeerRejected {
             reason: "拒绝受管 Harness 进程树连接本机 Owner 通道",
         });

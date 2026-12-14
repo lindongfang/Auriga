@@ -121,7 +121,7 @@ export function resetSessionGeneration(
   };
 }
 
-function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
   if (a.anchorSeq !== b.anchorSeq) {
     return a.anchorSeq - b.anchorSeq;
   }
@@ -348,9 +348,21 @@ function mergeDeltaIntoList(
   items: readonly ProjectedTimelineItem[],
   frame: CursorStreamFrame<TimelineDelta>,
 ): ProjectedTimelineItem[] {
+  const idx = items.findIndex((it) => it.itemKey === frame.delta.itemKey && it.anchorSeq === frame.stamp.anchorSeq);
+  const item = mergeProjectedItem(items[idx], frame);
+  if (idx === -1) return [...items, item].sort(compareProjectedItems);
+  const next = [...items];
+  next[idx] = item;
+  return next;
+}
+
+/** 共享条目语义，调用者负责作用域、代际和顺序。 */
+export function mergeProjectedItem(
+  current: ProjectedTimelineItem | undefined,
+  frame: CursorStreamFrame<TimelineDelta>,
+): ProjectedTimelineItem {
   const { delta, stamp, mergeMode } = frame;
-  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
-  if (idx === -1) {
+  if (!current) {
     const created: ProjectedTimelineItem = {
       display: delta.display,
       itemKey: delta.itemKey,
@@ -373,13 +385,10 @@ function mergeDeltaIntoList(
       elicitationCard: delta.elicitationCard ?? null,
       diagnosticNotice: delta.diagnosticNotice ?? null,
     };
-    return [...items, created].sort(compareProjectedItems);
+    return created;
   }
 
-  const current = items[idx];
-  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
-    return [...items];
-  }
+  if (stamp.eventSeq <= current.lastItemEventSeq) return current;
 
   const updated: ProjectedTimelineItem = {
     display: delta.display ?? current.display,
@@ -411,9 +420,7 @@ function mergeDeltaIntoList(
       delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
 
-  const next = [...items];
-  next[idx] = updated;
-  return next;
+  return updated;
 }
 
 /**
@@ -1105,7 +1112,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = {};
+  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1113,7 +1120,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = {};
+  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

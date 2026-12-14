@@ -1,5 +1,5 @@
 import type { HistoryDetailParams, TimelineHistoryItem, TimelineGenerationToken } from "@auriga/contract-client";
-import type { MockHostTestHandle } from "../apps/desktop-workbench/src/workbench/mock-transport.js";
+import type { MockHostTestHandle } from "./transcript-frames.js";
 
 export type Scope = "main" | "child";
 

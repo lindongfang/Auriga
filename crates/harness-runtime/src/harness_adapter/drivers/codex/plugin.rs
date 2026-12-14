@@ -197,12 +197,23 @@ impl HarnessDriverPlugin for CodexDriverPlugin {
         Some(CODEX_NATIVE_SESSION_PREFIX)
     }
 
+    fn staging_cleanup_scopes(&self) -> Vec<std::path::PathBuf> {
+        let root = std::path::Path::new("");
+        vec![
+            crate::harness_adapter::kernel::attachments::staged_attachments_dir_for_harness(
+                root,
+                self.harness_id(),
+            ),
+            super::attachments::legacy_codex_attachments_runtime_dir_for_data_dir(root),
+        ]
+    }
+
     fn on_host_start(&self, ctx: &HostStartContext<'_>) {
         crate::harness_adapter::kernel::attachments::sweep_orphan_staged_attachments_for_harness(
-            ctx.data_dir,
+            ctx.lock,
             self.harness_id(),
         );
-        super::attachments::sweep_legacy_orphan_codex_attachments(ctx.data_dir);
+        super::attachments::sweep_legacy_orphan_codex_attachments(ctx.lock);
     }
 
     fn apply_host_options(&self, opts: &PluginHostOptions) {

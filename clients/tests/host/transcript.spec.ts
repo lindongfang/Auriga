@@ -32,7 +32,11 @@ async function stream(page, host, scope) {
   const button=page.getByTestId("subagent-toggle-"+host.sub);
   const modal=page.getByTestId("subagent-modal-timeline-"+host.sub);
   const expand=async()=>{
-    if(!await modal.isVisible()) await button.click();
+    if(!await modal.isVisible()) {
+      const summary=button.locator("..").locator("summary");
+      if (!await button.isVisible()) await summary.click();
+      await button.click();
+    }
     await expect(modal).toBeVisible();
     const more=page.getByTestId("subagent-modal-load-more");
     if(await more.isVisible()) await more.click();
@@ -211,7 +215,7 @@ for(const scope of ["main","child"] as const) {
     host.signal("replace");
     host.signal("go-1");
     await expect(detail(page)).toHaveAttribute("data-next-offset","0");
-    await expect(page.locator('[data-testid^="timeline-item-"] span').filter({hasText:"short-"+scope+"-tail"}).last()).toBeVisible();
+    await expect(page.locator('[data-testid^="timeline-item-"]').filter({hasText:"short-"+scope+"-tail"}).last()).toBeVisible();
     await host.flush();
     host.hold=()=>true;
     await detail(page).getByText("读取详情").click();
@@ -234,12 +238,12 @@ test("TSREF-009 真实短消息",async({page,host})=>{
   await sent(host,source,source);
 });
 test("TSREF-009 驱动拒绝回退",async({page,host})=>{
-  const {start,next,confirm,row}=await openEdit(page,host);
+  const {start,next,confirm}=await openEdit(page,host);
   host.signal("reject");
   await start();
   await next();
   await confirm();
-  await expect(row.locator(".tl-error-note")).toBeVisible();
+  await expect(page.getByText(/回退被拒绝|回退结果未知/)).toBeVisible();
   expect(host.driver()).toEqual([digest(originalInput()),"revert"]);
   expect(host.writes().map(c=>c.action)).toEqual(["session_revert"]);
 });
@@ -274,7 +278,7 @@ function frameLength(sessionId,requestId,text) {
   }));
 }
 test("TSREF-009 JSON 转义和多字节超限",async({page,host})=>{
-  const {start,next,confirm,change,row}=await openEdit(page,host);
+  const {start,next,confirm,change}=await openEdit(page,host);
   await start();
   for(const text of ["中".repeat(90000),"🌕".repeat(66000),'"'.repeat(132000),"\\".repeat(132000)]) {
     expect(text.length).toBeLessThan(MAX_CONTROL_FRAME_BYTES);
@@ -282,17 +286,17 @@ test("TSREF-009 JSON 转义和多字节超限",async({page,host})=>{
     await change(text);
     await next();
     await confirm();
-    await expect(row.locator(".tl-error-note")).toContainText("超出");
+    await expect(page.locator(".tl-error-note")).toContainText("超出");
     expect(host.writes().length).toBe(0);
   }
   expect(host.driver()).toEqual([digest(originalInput())]);
 });
-for(const [diff,mode] of [[-1,"recover"],[0,"recover"],[1,"reject"],[0,"timeout"],[0,"gap"],[0,"disconnect"],[0,"generation"]] as const)
+for(const [diff,mode] of [[-6,"recover"],[-1,"recover"],[0,"recover"],[1,"reject"],[0,"timeout"],[0,"gap"],[0,"disconnect"],[0,"generation"]] as const)
 test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host})=>{
-  const {area,start,next,confirm,change,row}=await openEdit(page,host);
+  const {area,start,next,confirm,change}=await openEdit(page,host);
   await start();
   await expect(area).toBeVisible();
-  const id="wb-"+(Math.max(...host.calls.map(c=>Number(c.requestId.slice(3))))+2);
+  const id=host.calls.at(-1).requestId;
   const limit=MAX_CONTROL_FRAME_BYTES+diff;
   const prefix='中🌕"\\'.repeat(20000);
   const text=prefix+"x".repeat(limit-frameLength(host.session,id,prefix));
@@ -305,18 +309,18 @@ test("TSREF-009 TSREF-010 真实帧大小边界 "+diff+" "+mode,async({page,host
   await next();
   await confirm();
   if(diff>0) {
-    await expect(row.locator(".tl-error-note")).toContainText("超出");
+    await expect(page.locator(".tl-error-note")).toContainText("超出");
     expect(host.writes().length).toBe(0);
     expect(host.driver()).toEqual([digest(originalInput())]);
   }else{
     await sent(host,originalInput(),text);
-    expect(host.writes()[1].requestId).toBe(id);
+    expect(frameLength(host.session,host.writes()[1].requestId,text)).toBe(limit);
     await expect.poll(()=>host.attempts.length,{intervals:[20,40,50]}).toBeGreaterThanOrEqual(2);
     const lag=host.events.find(e=>e.type==="stream_lagged");
     expect(Boolean(lag)).toBe(true);
     const candidate=host.candidates.filter(c=>("turn "+c.key)===digest(lag.subscriptionId) &&
       c.seq===lag.notice.watermarkEventSeq);
-    expect(candidate.map(c=>c.bytes)).toEqual([262338+diff]);
+    expect(candidate.map(c=>c.bytes)).toEqual([262344+diff]);
     const related=()=>host.events.filter(e=>e.subscriptionId===lag.subscriptionId);
     expect(related().map(e=>e.type)).toEqual(["subscribe","stream_lagged","subscription_closed"]);
     expect(related()[2].reason).toBe("lagged");

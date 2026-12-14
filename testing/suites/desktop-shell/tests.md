@@ -1,8 +1,8 @@
 # desktop-shell 长期验收套件
 
 - 对应长期规格：openspec/specs/desktop-shell/spec.md
-- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-006, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014, DESK-015, DESK-016, DESK-017, DESK-018, DESK-019, DESK-020, DESK-021, DESK-022
-- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-separate-node-and-desktop/tests.md
+- Stable IDs: DESK-001, DESK-002, DESK-003, DESK-004, DESK-005, DESK-007, DESK-008, DESK-009, DESK-010, DESK-011, DESK-012, DESK-013, DESK-014, DESK-015, DESK-016, DESK-017, DESK-018, DESK-019, DESK-020, DESK-021, DESK-022, VPRD-001, VPRD-006, VPRD-007
+- Source definitions: openspec/changes/archive/2026-12-04-m3-client-kernel-and-workbench/tests.md, openspec/changes/archive/2026-12-04-m3-desktop-shell-and-foundation/tests.md, openspec/changes/archive/2026-12-04-m3-workbench-ops-and-verification/tests.md, openspec/changes/archive/2026-12-05-m4-desktop-multinode-and-remote-mode/tests.md, openspec/changes/archive/2026-12-09-desktop-direct-local-startup-387/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-13-separate-node-and-desktop/tests.md, openspec/changes/archive/2026-12-14-use-vue-workbench/tests.md
 
 ## 共用执行条件与真实边界
 
@@ -13,6 +13,8 @@
 - **L6 真实 Codex/Pi 桌面管道探针边界**：`DESK-009`（真实 Codex 原生 `AURIGA_CODEX_APP_SERVER_CMD` 与真实 Pi `AURIGA_PI_ACP_CMD`）与确定性模拟测试完全隔离，独立标注 `#[ignore]` 并在测试体首行校验对应环境变量及凭据存在（缺失即显式 `panic!` 拒绝假阳性）；本机或 CI 未配置对应外部适配器/凭据时不触发运行并如实记 `not-run`，不转 `LX`、不以模拟替身冒充通过。
 - **多节点 Direct TLS 1.3 与半开断连模拟边界**：`DESK-010`~`DESK-013` 使用正式编译的 `auri-desktop`、`HeadlessHost` 与真实 Direct TLS 1.3 + `auriga-remote-gateway` 环回无头远程节点运行端到端校验（半开丢包探测通过本机受控 TCP 中继丢包桩与显式时钟跳变/IPC 探活接口组合复现确定性超时），运行日志与脱敏采样统一存放在被 `.gitignore` 忽略的 `testing/runs/m4-desktop-multinode-and-remote-mode/` 下，禁止向日志或磁盘持久化私钥、`auriga-pair:v1:`、`pairingToken`、`pollToken` 与 ES256 JWS 原文。
 
+- 双入口测试使用独立浏览器上下文和回环端口，禁止复用已有服务。仅使用合成数据，真实宿主、跨平台和版本回退分别记录，见 [Vue 工作台验证指南](../../guides/vue-workbench.md)。
+
 ## 需求关联
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
@@ -21,12 +23,13 @@
 | openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 全新空目录直启本机宿主、旧配置静默兼容与拒绝已移除模式参数 | DESK-010、DESK-021 |
 | openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | `auriga-blob` 严格 `Origin` 校验、分片读取、非安全格式降级与上行旁路 | DESK-004、DESK-005、DESK-014 |
 | openspec/specs/desktop-shell/spec.md | 严格 CSP、最小 `capabilities` 与 `auriga-blob` 安全协议及上行旁路 | 桌面壳双向控制帧事件推送与预握手复用 | DESK-007、DESK-014 |
-| openspec/specs/desktop-shell/spec.md | 桌面前端 SolidJS 工具链、五道样式防线与双内核自动化门禁 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | DESK-006 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 活跃任务关窗拦截保留后台运行与断连受控重连不删锁 | DESK-008 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 经桌面附着管道的外部会话运维全链路与真实 Codex/Pi 联合验收 | DESK-008、DESK-009 |
 | openspec/specs/desktop-shell/spec.md | 桌面端独立设备身份、2A 配对客户端与多节点 SPKI 固定接入及自连拦截 | 桌面同时接入多远程节点并存、2A 在线配对、撤销实时踢出与自连拦截 | DESK-011 |
 | openspec/specs/desktop-shell/spec.md | 桌面多节点 `auriga-blob` 安全代理下行与上行附件按节点分流 | 跨本机与远程节点的 `auriga-blob` Range 代理、主动载荷降级与上行分流 | DESK-012 |
 | openspec/specs/desktop-shell/spec.md | 桌面多节点休眠时钟跳变与网络路由变动快速探活重连 | 半开死连接探活触发秒级重连而健康连接零中断复用 | DESK-013 |
+| openspec/specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 干净安装与单入口构建 | VPRD-001、VPRD-003 |
+| openspec/specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 双内核与原生桌面回归 | VPRD-002、VPRD-005、VPRD-006、VPRD-007 |
 
 ## Cases
 
@@ -59,12 +62,6 @@
 - 用例级别：L4/L5（Windows/macOS/Linux）
 - 操作步骤：在 `crates/node` 测试集（`cargo test -p auriga-node -p auriga-desktop --all-features --locked`）的隔离临时 `blobs_dir`（按 `auriga_transcript_store::blob_file_path` 生成合法 `16..=64` 位 `[a-z0-9-]` 无扩展名两级分片 `blobs_dir/<prefix>/<blob_id>`）与双通道环境下执行校验：① **三平台 `Origin` 与窗口标签校验**：验证 Windows `http://tauri.localhost`、Linux `tauri://localhost` 与 macOS `tauri://localhost` 各自平台主窗口（`webview_label == "main"`）合法 `blob_id` 请求放行，同时测试**缺失 `Origin`**、**多值 `Origin`**、**伪造外部 `Origin`（`https://evil.example`）**、**跨平台错配 `Origin`（如 Windows 下传 `tauri://localhost`）**、**非 `"main"` 子窗口标签**、**非 `GET` 方法（`POST`）**及**非法路径/含点号或穿越（`../secret`、`evil.svg`、`a/b`、`a\b`）**；② **`206 Range`、共享删读与三大安全响应头**：向合法分片写入 `3 MiB` 二进制载荷及 PNG 魔数样本，测试带 `Range: bytes=0-65535` 分片读取（含打开后删除磁盘路径仍读完剩余分片验证）、无 `Range` 请求 `3 MiB`（超过 `2 MiB` 单响应硬上限）载荷、以及非法越界 `Range: bytes=9999999-`，核查全部响应状态码与响应头；③ **基于内容魔数的非安全主动格式降级**：在合法无扩展名 `blob_id` 分片中分别写入 `<svg><script>alert(1)</script></svg>`、`<html><script>...</script></html>`、`<?xml ...?>` 主动文本载荷、任意非 UTF-8 未知二进制载荷，以及标准魔数头 PNG/JPEG/WebP/GIF 样本，核对响应 `Content-Type`；④ **经 `TrustGate` 鉴权的本机临时附件上行旁路与 `BlobLeaseRelease` 释放**：通过受托桌面通道连接 `LocalBlobIngressEndpoint`（同时测试在 JSON 元数据中伪造 `ownerClientId: "remote:spoofed"` 的情形），上行超过控制帧 `256 KiB` 上限的 `512 KiB` 临时附件，同时测试**超 `16 MiB` 分配前拒绝**、**超 `4096 B` 元数据头拒绝**、**慢速半开连接读超时**、**非受托程序及受管进程树连接被拒绝**，以及**守护五步停机后旁路监听退出与套接字清理**；确认上行租约经 `TrustGate` + `ControlPlaneApp` 落盘且归属固定为权威 `"local:owner"` 后，通过 `SessionPrompt` / `BlobLeaseRelease` 校验归属一致与释放彻底，最后清理全部进程与临时目录。
 - 预期结果：① 合法平台主窗口 `Origin` 与合法无扩展名 `blobId` `GET` 请求正常定位两级分片放行；缺失/多值/伪造/错配 `Origin` 及非 `"main"` 窗口一律返回 `403`（零返回 `Access-Control-Allow-Origin` 且零泄漏内容），非 `GET` 返回 `405`，含 `.`/`..`/`/`/`\` 的非法路径在触及文件系统前立即拒绝；② 合法分片请求返回 `206` 与精确 `Content-Range`、无 `Range` 超 `2 MiB` 返回 `413`、非法 `Range` 返回 `416` 及 `Content-Range: bytes */<len>`，所有成功下行响应均固定附加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Cross-Origin-Resource-Policy: same-site`、`Access-Control-Allow-Origin: <MAIN_ORIGIN>` 与 `Vary: Origin`；③ 合法分片内含 `<svg>`/`<html>`/`<?xml>` 主动文本强制降级为 `text/plain; charset=utf-8`，未知二进制降级为 `application/octet-stream`，仅合法魔数位图返回对应 `image/*`；④ `512 KiB` 临时附件绕过 `256 KiB` 控制帧上限经 `TrustGate`（授 `LocalOwner`）与 `ControlPlaneApp::stage_ephemeral_blob` 落盘，伪造 `ownerClientId` 被服务端忽略、租约归属恒为 `"local:owner"`，超限/越权/受管/慢连接均被拦截，停机后旁路监听与短路径 UDS 归零清理，`BlobLeaseRelease` 执行后磁盘与库内临时租约彻底清除。
-
-### DESK-006 前端两包边界、SolidJS 静态规则、五道样式防线与 Playwright Blink + WebKit 双内核回归
-
-- 用例级别：L1/L3/L5（Windows 本地双内核 + 三平台 CI）
-- 操作步骤：在仓库根目录与 `clients/` 执行全量前端静态门禁、单元测试及双内核 Playwright 端到端测试（`npm run check:web`）：① **两包与分层静态检查**：核查 `@auriga/contract-client` `tsconfig.json` 保持 `"lib": ["ES2023"]` 且全源码零 DOM 与零 `@tauri-apps/*` 引用；确认 `clients/package.json` 已切换至兼容 TS 编译器 API 的 `5.x` 稳定版本且 `vite build`（输出 `dist/web/`）与 `tsc --build`（`dist/main.js`）互不覆盖；运行 ESLint（`eslint-plugin-solid` 错误级开启 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml`）与 `clients/tests/security-boundaries.test.mjs`、`workspace-boundaries.test.mjs` 扫描全部源码，验证 `@auriga/desktop-workbench` 严格遵守 `styles → components/timeline → workbench` 单向导入及零原生 `<select>` / 零 `innerHTML` 等危险注入接口（含负向自检用例）；② **Playwright 双内核端到端渲染与交互回归**：同时在 `chromium`（Blink）与 `webkit`（WebKit）两个项目下加载由 Vite 构建至 `dist/web/` 并通过 `HostPlatformPort` 测试桩运行的 SolidJS 桌面冒烟壳页面，依次验证：a) 动态切换 `<html data-platform="tauri-windows">`、`tauri-macos`、`tauri-linux`，读取并断言 `--safe-top`、`--safe-right`、`--safe-bottom`、`--safe-left` 语义变量及顶栏避让计算几何值变化；b) 操作 `@kobalte/core` 弹出控件完成展开、选项切换与关闭（确认无原生 `<select>` DOM 节点）；c) 向 `.scroll-region` 注入超宽不可换行长字符串与长列表项，在窄视口下测量页面根节点与外层容器的 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight`；d) 在触发响应式状态高频更新期间向输入框连续键入字符验证 `document.activeElement` 聚焦稳定；e) 全程监听 `pageerror` 与 `console.error`；③ **三平台 CI 流水线检查**：核查 `.github/workflows/ci.yml` 已在 `windows-latest`、`ubuntu-latest`（配置 Node + `npm run build:web` + WebKitGTK 依赖 + `xvfb-run` 桌面探针）与 `macos-latest`（配置 Node + `npm run build:web`）全覆盖 `--all-features` 编译测试以及 Playwright `chromium` + `webkit` 检查（物理屏视觉与商业签名在无设备环境下如实记 `not-run`）。
-- 预期结果：① `@auriga/contract-client` 零 DOM 与零 `@tauri-apps/*` 耦合，`vite build` 与 `tsc --build` 产物互不踩踏，`desktop-workbench` 反向分层导入与任意 `innerHTML` / `solid/no-innerhtml` / 响应式破坏写法均被静态门禁拦截报错，全仓正常源码通过零违规；② Playwright `chromium` 与 `webkit` 双内核全部用例全绿通过：三平台 `data-platform` 安全区变量准确生效、Kobalte 弹出控件可访问交互正常、`.scroll-region` 受限容器无任何水平或垂直外溢、高频更新下输入框焦点零丢失、全程零控制台报错与零未捕获脚本异常；③ `.github/workflows/ci.yml` 三平台干净环境 `--all-features` 与双内核门禁完整就位。
 
 ### DESK-007 桌面壳下行异步 `ServerFrame` 定向主窗口推送、原始字节上行与预握手授权复用
 
@@ -161,3 +158,21 @@
 - 用例级别：L5
 - 操作步骤：PV2 运行窗口权限、导航、帧转发、本机与多节点附件测试，对照合法 Range、错误 Origin、路径穿越、主动内容、跨节点路由与证书公钥不匹配。PV3 执行全特性与全仓检查，对照迁移清单核查扫描器实际命中的源码、配置、权限文件及 CI 构建目标，检查日志与错误。
 - 预期结果：仅主窗口接收帧，内容安全策略和最小权限未放宽。合法范围读取返回 206，主动内容安全降级，非法访问拒绝，附件旁路不阻塞控制帧，无跨节点串读。直接连接保持 TLS 1.3 与公钥固定校验，错证拒绝且无密钥泄漏。检查通过并实际覆盖新路径，现行工具无旧包目标，历史记录不计作残留。
+
+### VPRD-001 干净构建与旧入口清退
+
+- 用例级别：L5
+- 操作步骤：在干净检出运行 `npm --prefix clients ci`、`npm --prefix clients run build` 和 `npm run check:web`。比对清单、锁文件、实际依赖树、构建模块图、HTML、异步分块、静态资源及 Tauri 资源配置。逐个访问基线中的预览地址和参数，包括 `/vue.html?picker` 和 `/?smoke=1`。用隔离反例验证协议包引用 DOM 或宿主、反向导入、原始 HTML 注入、按厂商硬编码能力的检查。
+- 预期结果：仅协议客户端与桌面两包，严格类型与边界检查通过并逐项拒绝反例。保留协议、代码、Markdown 测试。仅从 `dist/web` 装配 Vue 3，旧源码、样式、JSX 配置、SolidJS、Kobalte、旧插件、候选构建与示例宿主均退出有效工程和产物。旧地址只到正式应用或受控拒绝。
+
+### VPRD-006 三平台原生启动与真实宿主
+
+- 用例级别：L6
+- 操作步骤：核对 Windows、macOS、Linux CI 各自的桌面编译与双内核执行记录。各平台使用正式资源构建桌面，分别在无宿主及已有宿主时冷启动和热附着各五次，记录耗时和宿主身份。实际打开摘要与历史、断线重连、取消及确认关窗、重启复核偏好。另按驱动指南复测真实驱动建会话、常规回合与恢复，检查脱敏启动参数和协议帧。
+- 预期结果：各平台独立记录启动、附着、窗口交互及驱动结果。热附着复用宿主，数据连续，真实桥行为符合 VPRD-003。无额外非入口参数、隐式预热或缓存重置，建会话和 `turn/start` 未改项省略或为空，`resume`、`load` 观测值不回写。
+
+### VPRD-007 Windows 同一 Release 制品升级回退
+
+- 用例级别：L6
+- 操作步骤：记录 Windows 受测 `auri-desktop.exe` 与同批 `auri.exe` 的 SHA-256，按指南运行 `testing/suites/desktop-workbench/vue-upgrade.ps1 -StandaloneDesktopHash <桌面哈希>`。用模拟驱动在隔离数据上执行 1e0a75bb 建历史与备份（控制库 v7、历史库 v6）、升级、旧版回退、再次升级。逐阶段核对版本、哈希、历史事件、会话身份、数据库完整性和备份，并在窗口核对兼容本机偏好。
+- 预期结果：两次升级使用同一受测制品，旧版能启动并访问兼容数据，原历史未变，再升级保留已有会话和偏好，无重复迁移。记录各阶段可见结果，脚本未断言的项目单独复核。范围限 Windows Release 可执行文件，安装器启用后另验安装、升级、回退与卸载。

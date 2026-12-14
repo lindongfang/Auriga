@@ -91,6 +91,7 @@ fn validate_session_prefixes(
 /// 宿主持有 `host.lock` 后触发插件一次性启动准备的只读上下文。
 #[derive(Clone, Copy, Debug)]
 pub struct HostStartContext<'a> {
+    pub lock: &'a auriga_platform::lock::DirectoryLock,
     /// 宿主实例独占的数据根目录（例如用于清扫崩溃残留的运行时临时副本）。
     pub data_dir: &'a Path,
 }
@@ -410,6 +411,11 @@ pub trait HarnessDriverPlugin: Send + Sync {
 
     /// 宿主成功获取独占 `host.lock` 且尚未装配活跃会话时执行的一次性启动清理钩子。
     fn on_host_start(&self, _ctx: &HostStartContext<'_>) {}
+
+    /// 内置插件申报的当前及兼容暂存目录。只能选用平台清单内的相对范围。
+    fn staging_cleanup_scopes(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
 
     /// 在构建或更新适配器阶段下发通用宿主选项（非共享守护插件直接忽略）。
     fn apply_host_options(&self, _opts: &PluginHostOptions) {}

@@ -110,6 +110,10 @@ impl IntoHost for api::DriverError {
             api::DriverError::CapabilityUnsupported => {
                 wire::ContractErrorCategory::CapabilityUnsupported
             }
+            api::DriverError::Launch(_) | api::DriverError::Staging(_) => {
+                tracing::warn!(category=?self,"受控启动或暂存失败");
+                wire::ContractErrorCategory::InternalUnavailable
+            }
             api::DriverError::InternalUnavailable => {
                 wire::ContractErrorCategory::InternalUnavailable
             }

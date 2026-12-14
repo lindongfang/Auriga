@@ -42,7 +42,7 @@ use super::approvals::{
     map_codex_driver_error, map_codex_driver_error_to_pump, map_codex_patch_change,
     map_codex_token_usage, map_codex_turn_plan, map_review_target_to_codex,
 };
-use super::attachments::build_codex_turn_inputs_with_attachments;
+use super::attachments::{CodexTurnInputs, build_checked};
 use super::config_toml::{resolve_codex_turn_policy, validate_codex_config_model};
 use super::daemon::{
     DEFAULT_UNSUBSCRIBE_TIMEOUT, DaemonOpLease, SharedCodexDaemon, SharedDaemonInstance,
@@ -289,7 +289,8 @@ pub(crate) fn wrap_opened_codex_session(
     let active_turn = Arc::new(Mutex::new(None));
     let (soft_cancel_tx, soft_cancel_rx) = watch::channel(0_u64);
     let attachment_cleanup = Arc::new(StagedAttachmentCleanup::new(
-        StagedAttachmentManager::for_staging_base(runtime.staging_base.as_deref(), harness_id),
+        StagedAttachmentManager::for_staging_base(runtime.staging_base.as_deref(), harness_id)
+            .in_scope(Arc::clone(&runtime.registry)),
         runtime.staged_attachment_cleanup_delay,
     ));
     let runtime_config = Arc::new(Mutex::new(CodexSessionRuntimeConfig::default()));
@@ -1337,6 +1338,39 @@ pub(crate) const fn map_collab_status(status: CollabAgentStatus) -> SubagentStat
     }
 }
 
+// 等待者仅确认接管。即使异步运行时退出，原同步任务也能检测断开并按原凭据回滚。
+async fn prepare_inputs(
+    limit: Duration,
+    owner: Arc<StagedAttachmentCleanup>,
+    prepare: impl FnOnce(&CancellationToken) -> Result<CodexTurnInputs, DriverFault> + Send + 'static,
+) -> Result<CodexTurnInputs, DriverFault> {
+    let stop = CancellationToken::new();
+    let _stop_on_drop = stop.clone().drop_guard();
+    let (result, receive) = oneshot::channel();
+    let (accept, accepted) = std::sync::mpsc::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        if stop.is_cancelled() {
+            return;
+        }
+        let built = prepare(&stop);
+        let staged = built.as_ref().ok().map(|v| v.staged_local_images.clone());
+        if (result.send(built).is_err() || accepted.recv().is_err())
+            && let Some(paths) = staged
+        {
+            owner.manager().remove_staged_files(&paths);
+        }
+    });
+    let built = tokio::time::timeout(limit, receive)
+        .await
+        .map_err(|_| DriverFault::InternalUnavailable)?
+        .map_err(|_| DriverFault::InternalUnavailable)?;
+    accept
+        .send(())
+        .map_err(|_| DriverFault::InternalUnavailable)?;
+    drop(worker);
+    built
+}
+
 impl CodexHarnessSessionHandle {
     fn submit_prompt_internal(
         &self,
@@ -1351,12 +1385,13 @@ impl CodexHarnessSessionHandle {
         let effort = effort.map(str::to_owned);
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
+        let limit = self.request_timeout;
         let attachment_cleanup = Arc::clone(&self.attachment_cleanup);
         let staging = Arc::clone(&attachment_cleanup);
         let prompts = self.prompts.clone();
         Box::pin(async move {
-            let built = tokio::task::spawn_blocking(move || {
-                build_codex_turn_inputs_with_attachments(
+            let built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
+                build_checked(
                     &raw_thread_id,
                     root_session_id.as_deref(),
                     &text,
@@ -1364,10 +1399,10 @@ impl CodexHarnessSessionHandle {
                     attachment_guard.as_deref(),
                     staging.manager(),
                     attachment_budget,
+                    stop,
                 )
             })
-            .await
-            .map_err(|_| DriverFault::InternalUnavailable)??;
+            .await?;
             let (ack_tx, ack_rx) = oneshot::channel();
             if let Err(unsent) = prompts
                 .send(QueuedTurnRequest {
@@ -1508,6 +1543,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let expected_turn_id = expected_native_turn_id.trim().to_owned();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
+        let limit = self.request_timeout;
         let attachment_cleanup = Arc::clone(&self.attachment_cleanup);
         let active_turn = Arc::clone(&self.active_turn);
         let instance = Arc::clone(&self.instance);
@@ -1517,8 +1553,8 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             }
             let thread_id_for_input = raw_thread_id.clone();
             let staging = Arc::clone(&attachment_cleanup);
-            let mut built = tokio::task::spawn_blocking(move || {
-                build_codex_turn_inputs_with_attachments(
+            let mut built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
+                build_checked(
                     &thread_id_for_input,
                     root_session_id.as_deref(),
                     &text,
@@ -1526,10 +1562,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                     attachment_guard.as_deref(),
                     staging.manager(),
                     attachment_budget,
+                    stop,
                 )
             })
-            .await
-            .map_err(|_| DriverFault::InternalUnavailable)??;
+            .await?;
             let _op_lease = DaemonOpLease::acquire_existing(&instance);
             // `turn/steer` 必须直接并发穿透当前共享连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
             let res = instance
@@ -1914,5 +1950,62 @@ mod tests {
         route.observe_notification(&legitimate);
         assert!(route.owns_subagent("real-child"));
         assert!(route.owns_thread(Some("real-child")));
+    }
+}
+
+#[cfg(test)]
+mod late_stage {
+    use super::{
+        Arc, CodexTurnInputs, Duration, StagedAttachmentCleanup, StagedAttachmentManager, oneshot,
+        prepare_inputs,
+    };
+    use auriga_platform::{fs::controlled::Directory, process::ManagedProcessRegistry};
+    #[tokio::test]
+    async fn lost_receiver_rolls_back_before_releasing_scope() {
+        let root = Directory::temporary("auri-late").unwrap();
+        let base = root.directory().path();
+        let src = base.join("source");
+        std::fs::write(&src, b"source").unwrap();
+        let mut input = std::fs::File::open(&src).unwrap();
+        let scope = ManagedProcessRegistry::new();
+        let owner = Arc::new(StagedAttachmentCleanup::new(
+            StagedAttachmentManager::for_staging_base(None, "mock").in_scope(Arc::clone(&scope)),
+            Duration::ZERO,
+        ));
+        let (ready, received) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let staging = Arc::clone(&owner);
+        let work = tokio::spawn(prepare_inputs(
+            Duration::from_secs(30),
+            Arc::clone(&owner),
+            move |_| {
+                let path = staging.manager().stage_file(&mut input, "late", "png")?;
+                ready.send(path.clone()).unwrap();
+                gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(CodexTurnInputs {
+                    inputs: vec![],
+                    staged_local_images: vec![path],
+                })
+            },
+        ));
+        let staged = received.await.unwrap();
+        work.abort();
+        let _ = work.await;
+        scope.close_scope();
+        assert!(!scope.snapshot().drained());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while staged.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        owner.shutdown().await;
+        assert!(scope.snapshot().drained());
+        assert_eq!(std::fs::read(&src).unwrap(), b"source");
+        drop(owner);
+        std::fs::remove_file(src).unwrap();
+        root.remove_empty().unwrap();
     }
 }

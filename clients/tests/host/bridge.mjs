@@ -166,6 +166,7 @@ class Host {
     await this.connect();
     await this.page.exposeBinding("ownerIPC",({frame},cmd,body,visible)=>{
       if (frame !== this.page.mainFrame() || new globalThis.URL(frame.url()).origin !== "http://127.0.0.1:4186") throw Error("origin");
+      if(cmd==="desktop_remote_nodes_list") return [];
       if(cmd==="desktop_bootstrap_state") return this.boot;
       if(cmd==="desktop_reconnect_host") return this.connect();
       if(cmd!=="desktop_send_frame") throw Error("意外调用 "+cmd);
@@ -187,7 +188,13 @@ class Host {
     await this.page.addInitScript(installDesktop);
     await this.page.goto("/");
     expect(await this.page.evaluate(()=>Boolean(globalThis.__aurigaMockHost))).toBe(false);
+    await this.openSession();
+    if (!this.sub) await this.page.getByRole("button",{name:"跟随",exact:true}).click();
     await expect.poll(()=>this.subscriptions).toBe(1);
+  }
+  async openSession() {
+    await this.page.getByRole("button",{name:"管理会话"}).click();
+    await this.page.getByRole("button",{name:"browser",exact:true}).click();
   }
   forward(body){this.child.stdin.write(JSON.stringify(body)+"\n");}
   async reconnect() {
@@ -200,6 +207,7 @@ class Host {
     }
     await this.page.getByTestId("composer-reconnect-btn").dispatchEvent("click");
     await expect.poll(()=>this.subscriptions).toBe(2);
+    await this.openSession();
     expect(this.welcomes).toBe(3);
   }
   async flush(){expect((await this.wait("flushed","flush")).flushed).toBe(true);}

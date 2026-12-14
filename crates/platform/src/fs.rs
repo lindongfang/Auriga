@@ -5,6 +5,7 @@
 //! - `available_disk_space_bytes`：基于三平台系统原生接口（Windows `GetDiskFreeSpaceExW`、
 //!   Unix `libc::statvfs`）查询目标路径所在卷对当前普通用户的可用字节数。
 
+pub mod controlled;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;

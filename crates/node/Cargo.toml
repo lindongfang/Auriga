@@ -47,7 +47,7 @@ path = "tests/m5_remote_notifier_and_hpke.rs"
 
 [features]
 transcript-performance = ["auriga-transcript-store/performance-probe"]
-test-support = ["auriga-control-store/test-support", "auriga-control-plane/test-support"]
+test-support = ["auriga-control-store/test-support", "auriga-control-plane/test-support", "auriga-platform/test-support"]
 
 [dependencies]
 auriga-protocol.workspace = true
@@ -74,6 +74,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+auriga-harness-protocol = {workspace=true,features=["test-support"]}
 auriga-node = {path=".",features=["test-support"]}
 auriga-harness-runtime = {workspace=true,features=["test-support"]}
 auriga-remote-gateway = { workspace = true, features = ["test-support"] }

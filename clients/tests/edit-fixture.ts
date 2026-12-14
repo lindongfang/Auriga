@@ -1,4 +1,4 @@
-import type { MockHostTestHandle } from "../apps/desktop-workbench/src/workbench/mock-transport.js";
+import type { MockHostTestHandle } from "./transcript-frames.js";
 import type { HistoryDetailParams, TimelineGenerationToken } from "@auriga/contract-client";
 
 export type Fault = "none" | "error" | "missing" | "repeat" | "jump" | "partial" |

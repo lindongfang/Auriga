@@ -1,3 +1,52 @@
+use std::fmt;
+
+/// 敏感字符串或凭据载体脱敏包装类型：`Debug` 与 `Display` 一律只输出 `[REDACTED]`。
+///
+/// ```compile_fail,E0616
+/// let _ = auriga_platform::redaction::Redacted::new(1).0;
+/// ```
+/// ```compile_fail,E0423
+/// let _ = auriga_platform::redaction::Redacted(1);
+/// ```
+/// ```compile_fail,E0532
+/// use auriga_platform::redaction::Redacted;
+/// let Redacted(_) = Redacted::new(1);
+/// ```
+/// ```compile_fail,E0614
+/// let _ = *auriga_platform::redaction::Redacted::new(1);
+/// ```
+/// ```compile_fail,E0277
+/// let _: String = auriga_platform::redaction::Redacted::new(String::new()).into();
+/// ```
+#[derive(Clone, Eq, PartialEq)]
+pub struct Redacted<T>(T);
+
+impl<T> Redacted<T> {
+    /// 构造脱敏包装器。
+    #[must_use]
+    pub const fn new(inner: T) -> Self {
+        Self(inner)
+    }
+
+    /// 访问内部原始引用（仅限向授权子进程/加密库传参时使用，严禁格式化输出）。
+    #[must_use]
+    pub const fn expose_secret(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> fmt::Debug for Redacted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl<T> fmt::Display for Redacted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
 /// 对日志、诊断或错误文本中的已知密钥、令牌、PEM 私钥块与签名/JWS 断言执行脱敏替换。
 #[must_use]
 pub fn redact_sensitive_text(input: &str) -> String {

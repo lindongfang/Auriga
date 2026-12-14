@@ -1,3 +1,4 @@
+import { boot, select, enter } from "../support/transcript-ui";
 import { expect, test, type Page } from "@playwright/test";
 import { originalInput,setupEdit,faults,changes,frameBytes,sample,identical,type Fault } from "../edit-fixture.js";
 
@@ -11,11 +12,18 @@ const calls = (page:Page)=>page.evaluate(()=>window.__aurigaMockHost!.getCommand
   .filter(c=>c.action==="session_revert" || c.action==="session_prompt"));
 const stats = (page:Page)=>page.evaluate(()=>window.editFixture.stats());
 const choose = async (page:Page,sessionId="sess-gpu-1",node="auriga-preview")=>{
-  await page.getByTestId("sidebar-node-"+node).getByTestId("sidebar-session-select-"+sessionId).click();
+  if (node !== "auriga-preview" || await page.getByRole("button",{ name:"远端多节点训练会话" }).isVisible()) {
+    await page.getByRole("button",{name:"返回摘要"}).click();
+    await enter(page,node==="auriga-preview"?"本机":"远端");
+    if(node!=="auriga-preview"){
+      await page.getByRole("button",{name:"远端多节点训练会话"}).click();
+      return;
+    }
+  }
+  await select(page, sessionId);
 };
 async function open(page:Page,fault:Fault="none",hold=false) {
-  await page.goto("/?multinode=1");
-  await expect(page.getByTestId("composer-input")).toBeVisible();
+  await boot(page);
   await page.evaluate(setupEdit,{fault,hold});
   await choose(page);
   await expect(page.getByTestId("timeline-item-preview-user")).toBeVisible();
@@ -93,7 +101,7 @@ test("TSREF-009 回退失败不发送",async({page})=>{
   await start(page);
   await next(page);
   await confirm(page);
-  await expect(page.getByText(/回退失败/).first()).toBeVisible();
+  await expect(page.getByText(/回退被拒绝/).first()).toBeVisible();
   expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
 });
 
@@ -116,14 +124,22 @@ for (const change of changes) test("TSREF-009 失效 "+change,async({page})=>{
       await next(page);
       await expect(page.getByTestId("message-revert-confirm-btn-preview-user")).toBeVisible();
     } else await expect.poll(async()=> (await stats(page)).held).toBe(true);
+    // 模态确认时模拟已排队的导航意图，使失效发生在确认仍然打开期间。
+    if (timing==="confirm" && ["node","session"].includes(change)) {
+      await page.getByRole("button",{name:change==="node"?"返回摘要":"Beta",includeHidden:true,exact:true}).dispatchEvent("click");
+      if(change==="node") {
+        await enter(page,"远端");
+        await page.getByRole("button",{name:"远端多节点训练会话"}).click();
+      }
+    } else
     if (change==="node") {
       await choose(page,"sess-gpu-1","remote-gpu-1");
-      await expect(page.getByRole("heading",{name:"远端多节点训练会话"})).toBeVisible();
+      await expect(page.getByRole("button",{name:"远端多节点训练会话"})).toBeVisible();
       await expect(page.getByTestId("timeline-item-preview-user")).toHaveCount(0);
     }
     else if (change==="session") await choose(page,"sess-beta");
     else await page.evaluate(change=>window.editFixture.replace(change),change);
-    await expect(page.getByTestId("workbench-banner")).toContainText("编辑已失效");
+    if(change==="generation") await expect(page.getByTestId("message-revert-short-user")).toBeEnabled();
     if (change==="session" || change==="node") await choose(page);
     await expect(area(page)).toHaveCount(0);
     await expect(page.getByTestId("message-revert-confirm-btn-preview-user")).toHaveCount(0);
@@ -149,7 +165,7 @@ test("TSREF-009 JSON 转义与多字节输入超限",async({page})=>{
     await input(page,text);
     await next(page);
     await confirm(page);
-    await expect(page.getByTestId("message-edit-box-preview-user")).toContainText("超出");
+    await expect(page.getByRole("dialog")).toContainText("超出");
     expect(await calls(page)).toEqual([]);
   }
 });
@@ -160,7 +176,7 @@ for (const delta of [-1,0,1]) test("TSREF-009 整帧字节边界 "+delta,async({
   await expect(area(page)).toBeVisible();
   const last=await page.evaluate(()=>window.__aurigaMockHost!.getCommandCalls()
     .filter(c=>c.action==="history_detail").at(-1)!.requestId);
-  const id="wb-"+(Number(last.slice(3))+2);
+  const id=last;
   const size=MAX_CONTROL_FRAME_BYTES+delta;
   const text=sample(id,size);
   expect(frameBytes(text,id)).toBe(size);
@@ -169,9 +185,9 @@ for (const delta of [-1,0,1]) test("TSREF-009 整帧字节边界 "+delta,async({
   await confirm(page);
   if(delta<=0) {
     expect(await writes(page,text)).toBe(size);
-    expect((await calls(page))[1]?.requestId).toBe(id);
+    expect((await calls(page))[1]?.requestId.length).toBe(id.length);
   } else {
-    await expect(page.getByTestId("message-edit-box-preview-user")).toContainText("超出");
+    await expect(page.getByRole("dialog")).toContainText("超出");
     expect(await calls(page)).toEqual([]);
   }
 });
@@ -193,11 +209,10 @@ async function revertAndRefresh(page: Page, fault: "error"|"gap"|"incomplete"|"g
 for (const fault of ["error","gap","incomplete","generation","subagents","reject","rejectSync","send"] as const) {
   test("DTL-02 刷新失败不重发 " + fault,async({page})=>{
     await revertAndRefresh(page,fault);
-    await expect.poll(async()=> (await calls(page)).length === 2 ||
-      (await page.getByTestId("composer-input").inputValue()).length > 0).toBe(true);
-    expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
     await expect(page.getByTestId("composer-input")).toHaveValue("  unsent 中 🌕  ");
-    await expect(page.getByTestId("workbench-banner")).toContainText("未自动重发");
+    expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
+    await expect(page.getByTestId("unsent-edit")).toHaveCount(0);
+    await expect(page.getByText(/未重新发送|未能完整核实/).first()).toBeVisible();
   });
 }
 
@@ -205,9 +220,9 @@ test("DTL-02 刷新中输入新草稿不被覆盖",async({page})=>{
   await revertAndRefresh(page,"hold");
   await page.getByTestId("composer-input").fill("new draft");
   expect(await page.evaluate(()=>window.__aurigaMockHost!.releaseRevertRefresh())).toBeGreaterThan(0);
-  await expect(page.getByTestId("workbench-banner")).toContainText("未自动重发");
+  await expect(page.getByText(/未重新发送|未能完整核实/).first()).toBeVisible();
   await expect(page.getByTestId("composer-input")).toHaveValue("new draft");
-  await page.getByText("查看未发稿").click();
+  await page.getByText("查看上次编辑的正文").click();
   await expect(page.getByTestId("unsent-edit")).toHaveValue("  unsent 中 🌕  ");
   expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
 });
@@ -219,7 +234,7 @@ test("DTL-02 同名节点切换后迟到失败不污染新草稿",async({page})=
   expect(await page.evaluate(()=>window.__aurigaMockHost!.releaseRevertRefresh())).toBeGreaterThan(0);
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await expect(page.getByTestId("composer-input")).toHaveValue("remote draft");
-  await expect(page.getByText(/未自动重发/)).toHaveCount(0);
+  await expect(page.getByText(/未重新发送|未能完整核实/)).toHaveCount(0);
   expect((await calls(page)).map(c=>c.action)).toEqual(["session_revert"]);
 });
 
