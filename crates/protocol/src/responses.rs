@@ -205,7 +205,6 @@ pub struct HostDoctorSummary {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
-#[serde(deny_unknown_fields)]
 pub struct SessionCreatedResult {
     /// 宿主分配的新会话标识。
     pub session_id: String,
@@ -217,7 +216,7 @@ pub struct SessionCreatedResult {
 /// 配对批准时实际授予的角色及认证代际。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceApprovedResult {
     /// 已批准的设备标识。
     pub device_id: String,
@@ -240,7 +239,7 @@ impl From<PairedDeviceSummary> for DeviceApprovedResult {
 /// 会话属性变更的确认，当前属性由订阅或查询提供。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionMutationAck {
     /// 本次变更的目标会话。
     pub session_id: String,

@@ -204,3 +204,116 @@ impl Receipt {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn check(kind: &str, fields: &Value, expected: &Receipt, enum_paths: &[&str]) {
+        let fixture = json!({ (kind): fields });
+        let decode = |value: &Value| Receipt::decode(kind, 1, &value.to_string());
+        let decoded = decode(&fixture);
+        assert_eq!(&decoded, expected);
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), fixture);
+        let payload = fixture.to_string();
+        assert_eq!(Receipt::decode(kind, 2, &payload), Receipt::Unavailable);
+        assert_eq!(
+            Receipt::decode("SessionRename", 1, &payload),
+            Receipt::Unavailable
+        );
+        let mut extra = fixture.clone();
+        extra[kind]["revision_extra"] = json!(12);
+        assert_eq!(decode(&extra), Receipt::Unavailable);
+        if fields.get("approved_device").is_some() {
+            let mut nested = fixture.clone();
+            nested[kind]["approved_device"]["extra"] = json!(true);
+            assert_eq!(decode(&nested), Receipt::Unavailable);
+        }
+        for path in enum_paths {
+            let mut unknown = fixture.clone();
+            *unknown[kind].pointer_mut(path).unwrap() = json!("future_variant");
+            assert_eq!(decode(&unknown), Receipt::Unavailable, "{kind}{path}");
+        }
+    }
+
+    #[test]
+    fn rxt_003_004_v1_storage_spellings_and_rejection() {
+        check(
+            "SessionCreate",
+            &json!({"session_id":"s","generation":"tg1_00000000000000a1_0000000000000001"}),
+            &Receipt::SessionCreate {
+                session_id: "s".into(),
+                generation: TimelineGeneration::new(0xa1, 1),
+            },
+            &[],
+        );
+        check(
+            "DeviceApprove",
+            &json!({"device_id":"d","role":"client","auth_generation":1}),
+            &Receipt::DeviceApprove {
+                device_id: "d".into(),
+                role: RemotePeerRole::Client,
+                auth_generation: 1,
+            },
+            &["/role"],
+        );
+        check(
+            "Failure",
+            &json!({"category":"invalid_request","hint":0,"extension":false}),
+            &Receipt::Failure {
+                category: ContractErrorCategory::InvalidRequest,
+                hint: 0,
+                extension: false,
+            },
+            &["/category"],
+        );
+        check(
+            "PairingRequestDecide",
+            &json!({"request_id":"r","status":"approved",
+            "approved_device":{"device_id":"d","role":"notifier","auth_generation":2}}),
+            &Receipt::PairingRequestDecide {
+                request_id: "r".into(),
+                status: PairingRequestStatusWire::Approved,
+                approved_device: Some(ApprovedDevice {
+                    device_id: "d".into(),
+                    role: RemotePeerRole::Notifier,
+                    auth_generation: 2,
+                }),
+            },
+            &["/status", "/approved_device/role"],
+        );
+        check(
+            "ElicitationRespond",
+            &json!({"session_id":"s","elicitation_id":"e","status":"submitted"}),
+            &Receipt::ElicitationRespond {
+                session_id: "s".into(),
+                elicitation_id: "e".into(),
+                status: ElicitationCardStatus::Submitted,
+            },
+            &["/status"],
+        );
+        check(
+            "ReadOnlyExtension",
+            &json!({"extension_id":"e","version":"1","subscriptions":["turn_completed","turn_failed","approval_pending"],
+            "enabled":true,"grants":["turn_completed"],"pending":1,"received":2,"failures":0,"enqueue_errors":0,"revision":3}),
+            &Receipt::ReadOnlyExtension {
+                extension_id: "e".into(),
+                version: "1".into(),
+                subscriptions: vec![
+                    ExtensionKind::TurnCompleted,
+                    ExtensionKind::TurnFailed,
+                    ExtensionKind::ApprovalPending,
+                ],
+                enabled: true,
+                grants: vec![ExtensionKind::TurnCompleted],
+                pending: 1,
+                received: 2,
+                failures: 0,
+                enqueue_errors: 0,
+                revision: Some(3),
+            },
+            &["/subscriptions/0", "/grants/0"],
+        );
+    }
+}

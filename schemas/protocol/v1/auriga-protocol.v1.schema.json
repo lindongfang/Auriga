@@ -2131,7 +2131,6 @@
       "type": "object"
     },
     "DeviceApprovedResult": {
-      "additionalProperties": false,
       "description": "配对批准时实际授予的角色及认证代际。",
       "properties": {
         "authGeneration": {
@@ -5545,7 +5544,6 @@
       "type": "object"
     },
     "SessionCreatedResult": {
-      "additionalProperties": false,
       "description": "`session_create` 成功响应载荷。",
       "properties": {
         "generation": {
@@ -5909,7 +5907,6 @@
       "type": "object"
     },
     "SessionMutationAck": {
-      "additionalProperties": false,
       "description": "会话属性变更的确认，当前属性由订阅或查询提供。",
       "properties": {
         "sessionId": {

@@ -751,3 +751,63 @@ fn tsref_001_detail_closed_contract() {
         }
     }
 }
+
+#[test]
+fn rxt_001_002_receivers_ignore_extensions_senders_emit_only_receipt_fields() {
+    use serde_json::{Value, json};
+
+    fn check<T: serde::de::DeserializeOwned + serde::Serialize>(
+        root: &Value,
+        name: &str,
+        minimal: &Value,
+    ) {
+        let schema = &root["$defs"][name];
+        let mut extended = minimal.clone();
+        extended["revision"] = json!({"future": [12]});
+        let decoded: T = serde_json::from_value(extended.clone()).expect("accept extension");
+        assert_eq!(serde_json::to_value(decoded).unwrap(), *minimal);
+        assert!(
+            schema
+                .get("additionalProperties")
+                .is_none_or(|rule| rule == true)
+        );
+        validate_schema_node(root, schema, &extended, name).unwrap();
+        let fields = minimal.as_object().unwrap();
+        assert_eq!(schema["required"].as_array().unwrap().len(), fields.len());
+        for key in fields.keys() {
+            for value in [None, Some(json!(false))] {
+                let mut bad = extended.clone();
+                if let Some(value) = value {
+                    bad[key] = value;
+                } else {
+                    bad.as_object_mut().unwrap().remove(key);
+                }
+                assert!(
+                    serde_json::from_value::<T>(bad.clone()).is_err(),
+                    "{name}.{key}"
+                );
+                assert!(
+                    validate_schema_node(root, schema, &bad, name).is_err(),
+                    "{name}.{key}"
+                );
+            }
+        }
+    }
+
+    let root = render_schema_value();
+    check::<SessionCreatedResult>(
+        &root,
+        "SessionCreatedResult",
+        &json!({"sessionId":"s","generation":"tg1_00000000000000a1_0000000000000001"}),
+    );
+    check::<SessionMutationAck>(&root, "SessionMutationAck", &json!({"sessionId":"s"}));
+    let mut device = json!({"deviceId":"d","role":"client","authGeneration":2});
+    check::<DeviceApprovedResult>(&root, "DeviceApprovedResult", &device);
+    device["role"] = json!("unrecognized");
+    assert_eq!(
+        serde_json::from_value::<DeviceApprovedResult>(device)
+            .unwrap()
+            .role,
+        RemotePeerRole::Unknown
+    );
+}
