@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 日志和附件行为 [Lens-Security] 降级和脱敏 [Lens-Governance] 用例覆盖 | PV1 通过且重大问题闭环 | passed | df887809 加六份产物，PV1 通过，R1 -> R2 (clean-pass) |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 轮转和分段 [Lens-Security] 密钥授权 [Lens-Platform] 构建与文件句柄 | 全部必需用例通过且问题闭环 | pending | e9091c75 发现两项阻断，待增量复核及 R2 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 轮转和分段 [Lens-Security] 密钥授权 [Lens-Platform] 构建与文件句柄 | 全部必需用例通过且问题闭环 | pending | 64eef8e6 两项阻断已复核关闭，R2 通过。Windows 独立复验通过，Linux、macOS 待验 |
 
 ## Main E2E
 
@@ -62,8 +62,8 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | ELP-R1-01 | reviewer | blocker | df887809 加六份产物 | 四个身份槽位的验签覆盖与 WP2 写范围不匹配 | 编码前修订 | closed | 原审查者确认 WP2 纳入平台测试，R2 无新增问题 |
-| ELP-INT-R1-01 | reviewer | blocker | e9091c75 | 桌面把带引号节名中的井号误认作注释 | 后续修复提交 | open | 已补双端引号与转义回归，待复核 |
-| ELP-INT-T1-01 | tester | blocker | e9091c75 | 两端误读多行字符串中的授权文字 | 后续修复提交 | open | 已补多行正反例，待复测 |
+| ELP-INT-R1-01 | reviewer | blocker | e9091c75 | 桌面把带引号节名中的井号误认作注释 | 64eef8e6 | closed | 原审查者和 tester 核实双端带井号及转义的节名不再误授权 |
+| ELP-INT-T1-01 | tester | blocker | e9091c75 | 两端误读多行字符串中的授权文字 | 64eef8e6 | closed | 原 tester 重放多行字符串及正常配置，确认只认显式节与裸键布尔值 |
 
 ## Verification Results
 
@@ -71,6 +71,7 @@ mode: required
 | --- | --- | --- | --- | --- |
 | ELP-001、002、004、005、006 | 独立 tester | e9091c75 | passed | Windows，tester-windows.log、tester-consumers.log、tester-integration.log。其他平台 not-run |
 | ELP-003 | 独立 tester | e9091c75 | failed | tester-boundary.log，见两项阻断。修复后双端 21 组开发自测通过，离线 cargo deny 通过 |
+| ELP-003 | 独立 tester | 64eef8e6 | passed | Windows 双端 21 组输入及三种保护等级通过。两项误授权、内联表及正常配置已重放。见 tester-retest.log、tester-retest-boundary.log。其他平台 not-run |
 
 Windows 开发自测通过。原始记录在 `testing/runs/isolate-entry-logging-key-policy/`。red.log 确认旧 native 引入订阅器，consumer.log 六组构建和模块反例通过。red-retention.log 复现旧清理逻辑误删同前缀的合成文件，retention.log 确认两端不再误删。checks3.log 包含桌面 7 项、依赖规则 17 项、Client 21 项和编译失败测试、平台 42 项及节点日志 6 项，含四槽重载、共享删除及读写对照。
 

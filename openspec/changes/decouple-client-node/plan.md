@@ -43,7 +43,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 附着和特性 [Lens-Contract] 握手与恢复 [Lens-Security] 旁路和密钥 [Lens-Frontend] 桥接 [Lens-Governance] 依赖图及验收真实性 | PV1 通过，R1 零有效高危或销单后完成唯一 R2 收敛 | passed | `ea934a25` 加本地架构草稿及本变更六份产物。PV1 通过（14 例）。R1 -> R2 (clean-pass)，R1 两项 major 与一项 minor 均经原审查者销单，R2 Tech/Sec 与 Spec/QA 各 0 findings |
-| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | pending | 07e47d9b 首轮 5 项 major（含重复）在 2c437102 经原审查者销单。R2 Spec/QA 通过，Tech/Sec 两项局部问题待原会话复核，未完成三平台独立验收 |
+| 集成交付门禁 | 独立 tester 与双视角 reviewer | [Lens-Platform] 三平台 [Lens-Contract] 断线 [Lens-Security] 授权和清理 [Lens-Frontend] 双内核 [Lens-Governance] 编译闭包与实测 | 同一提交必需用例通过，阻断问题按两步规则闭环 | pending | bbe48dee R1 五项在 2c437102 关闭。R2 出口②两项经原 Tech/Sec 审查者关闭，Spec/QA 同会话复核通过。三平台及正式桌面主链待补 |
 
 ## Main E2E
 
@@ -72,8 +72,8 @@ mode: required
 | DCN-ITS-02 | R1 Tech/Sec | major | 07e47d9b | 受阻写入阻断取消和探活 | 2c437102 | closed | 受限双工流 |
 | DCN-IQA-02 | R1 Spec/QA | major | 07e47d9b | 监听未就绪时请求抢跑 | 2c437102 | closed | 延迟注册 |
 | DCN-IQA-03 / T-DCN-01 | R1 Spec/QA、tester | major | 07e47d9b | 租约断点与恢复链证据不足 | 2c437102 | closed | 补充定向验证，保留未执行项 |
-| DCN-R2-TS-01 | R2 Tech/Sec | major | 2c437102 | 旧附件拒绝响应断开新连接 | 本轮修复 | open | 延迟返回 401 |
-| DCN-R2-TS-02 | R2 Tech/Sec | major | 2c437102 | 自动重连抢占手动握手 | 本轮修复 | open | 手动握手超过首档退避 |
+| DCN-R2-TS-01 | R2 Tech/Sec | major | 2c437102 | 旧附件拒绝响应断开新连接 | bbe48dee | closed | 原审查者确认旧附件延迟 401 不再断开新连接 |
+| DCN-R2-TS-02 | R2 Tech/Sec | major | 2c437102 | 自动重连抢占手动握手 | bbe48dee | closed | 原审查者确认手动握手跨过退避期限时总握手由 3 次降至 2 次 |
 
 ## Verification Results
 
@@ -83,6 +83,7 @@ mode: required
 | PLAT-025、029、DCN-002 至 004 | 独立 tester | 07e47d9b | not-run | Windows 已覆盖附着、6 个独立消费者构建及反例、日志和密钥子链。缺双入口完整矩阵、进程内独立复编、嵌入日志和系统密钥不可用组合 |
 | DCN-005 至 009 | 独立 tester | 07e47d9b | not-run | Windows M3/M4 通过 12 项，3 项忽略。覆盖 DAEM-009、020 与 RMTG-003。共享删除、授权组合、回写断点和联合恢复未全部实测 |
 | 全部 | 独立 tester | 07e47d9b | not-run | Linux、macOS 及完整正式桌面主链未执行，Windows 分段证据不能代签整例 |
+| R2 桌面 M4 增量 | 独立 tester | bbe48dee | passed | Windows 7 项通过，0 忽略。见 tester-r2-m4.log、r2red.log、r2final.log。仍缺真实网关与正式桌面同链断点、逐连接 ingress 计数和可见结果 |
 | DCN-005、008、009 定向回归 | 独立 tester | 2c437102 | passed | T-DCN-01 定向证据缺口已关闭。Windows Node 1、Client native 15、M3/M4 13、依赖门禁 17、前端单测 17，共 63 项通过。正式桌面和真实网关同链断点注入、逐连接计数、用户可见结果联合验收及其余 not-run 保留 |
 
 开发自测在 Windows 完成。生产闭包门禁迁移前因 Node 到 Client 的普通依赖失败，迁移后 17 项依赖检查通过。初次非阻塞上传 512 KiB 超时，分块后最大 16 MiB、两端拒读、取消及租约到期回归通过。清退网络直依赖前后两轮桌面 M3/M4 各通过 12 项，3 项标记忽略的发布与真实驱动探针未执行。

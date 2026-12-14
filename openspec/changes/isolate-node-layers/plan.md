@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 规则可执行 [Lens-Security] 迁入边界 | PV1 通过且问题闭环 | passed | 64eef8e6 加变更，PV1 通过，独立 R1 零发现 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 依赖路径和授权 [Lens-Contract] 握手 [Lens-Platform] 特性隔离 | 必需用例通过且问题闭环 | pending | b8a3359f Windows 验收通过，待增量核验 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 依赖路径和授权 [Lens-Contract] 握手 [Lens-Platform] 特性隔离 | 必需用例通过且问题闭环 | pending | 818a8562 原审查者和 tester 增量复核通过，R1 仅 minor，无需 R2。Linux、macOS 待验 |
 
 ## Main E2E
 
@@ -61,12 +61,13 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| NLI-R1-01 | reviewer | minor | b8a3359f | 声明检查遗漏默认特性转发 | 增量提交 | open | 增加实际生产特性树断言，待独立复验 |
+| NLI-R1-01 | reviewer | minor | b8a3359f | 声明检查遗漏默认特性转发 | 818a8562 | closed | 生产依赖实际特性树及三组违规样例已由原审查者和 tester 核实 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | NLI-001 至 NLI-005 | 独立 tester | b8a3359f | passed | Windows 五项通过，见 tester-001 至 tester-005 系列日志。其他平台 not-run |
+| NLI-003、004 增量 | 独立 tester | 818a8562 | passed | Windows 分层规则扩至 7 项，含 test-support 复跑和生产特性树检查。见 tester-r1-*.log。其他平台 not-run |
 
 开发自测已在 Windows 通过。early2.log 记录库与 auri 构建、3 项嵌入生命周期、3 项本机启动信任及 1 项握手拒绝。pv2.log 记录分层检查 6 项（含 test-support 重跑）、工作区依赖 17 项、Node 编译反例 7 项、控制面文档测试 14 项及生产特性树。full.log 记录离线 cargo deny、构建和全仓 Rust 检查。工程检查分组件执行。未执行 Linux、macOS、真实驱动及硬件探针。

@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Contract] 编号及失败语义 [Lens-Security] 撤权 [Lens-Governance] 验收覆盖 | PV1 通过，重大问题按两步规则闭环 | passed | 3b3f1af8 加六份产物，PV1 通过，独立 reviewer R1 0 findings |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | blocked | 25d22814 首轮发现需修复问题 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Contract] 断线和恢复 [Lens-Security] 身份及脱敏 [Lens-Platform] 特性隔离 | 全部必需用例通过，问题闭环 | pending | ef72f0b1 R1 两项经原审查者关闭，R2 通过。Windows 独立复测通过，Linux、macOS 待验 |
 
 ## Main E2E
 
@@ -61,16 +61,16 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| CRT-R1-01 | reviewer | major | 25d22814 | 桌面超限帧入队成功且写入失败阶段不可辨 | 待提交 | open | redpump.log 复现，待复核 |
-| CRT-R1-02 | reviewer | major | 25d22814 | 两路径半写与关闭缺少直接验证 | 待提交 | open | 双工流和可控时钟，待复核 |
-| CRT-T01 | tester | major | 25d22814 | 命令写入故障与受阻控制帧覆盖不足 | 待提交 | open | 关联 CRT-R1-02 |
-| CRT-T02 | tester | minor | 25d22814 | 协议错误、超限分类及缩权后单条恢复缺少断言 | 待提交 | open | 待重测 |
+| CRT-R1-01 | reviewer | major | 25d22814 | 桌面超限帧入队成功且写入失败阶段不可辨 | ef72f0b1 | closed | redpump.log 复现。原审查者确认先校验、写完才成功，同连接后续正常 |
+| CRT-R1-02 | reviewer | major | 25d22814 | 两路径半写与关闭缺少直接验证 | ef72f0b1 | closed | 原审查者确认双路径半写、取消、超时、探活与受阻关闭覆盖 |
+| CRT-T01 | tester | major | 25d22814 | 命令写入故障与受阻控制帧覆盖不足 | ef72f0b1 | closed | 独立复测命令写故障与受阻控制帧通过 |
+| CRT-T02 | tester | minor | 25d22814 | 协议错误、超限分类及缩权后单条恢复缺少断言 | ef72f0b1 | closed | 独立复测错误分类、超限与缩权恢复通过 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| CRT-001 至 CRT-007 | 独立 tester | 无 | not-run | 待实施与独立验收 |
+| CRT-001 至 CRT-007 | 独立 tester | ef72f0b1 | partial | Windows 通过。Client 24 项和 1 项编译反例、桌面 M4 9 项和 I01 1 项、节点 2 项及六组消费者。见 ef72-delivery.md、tester-ef72-*.log。其他平台 not-run |
 
 Windows 开发自测：超限请求在修复前使本机连接失效（red.log），修复后保留连接且不计入用量。Client native 20 项和编译失败文档测试通过。独立消费者六种组合含裸流访问反例通过。真实宿主本机与回环网关 cltr_007 均通过。桌面 M4 最终 9 项通过，覆盖静默握手、版本不匹配、取消读取以及两条路径 256 KiB 精确边界和超限。受控 WSS 对端与真实网关分开核验。
 
