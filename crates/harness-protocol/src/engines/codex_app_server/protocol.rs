@@ -2310,6 +2310,8 @@ pub(super) fn probe_thread_id(params: &RawValue) -> Option<String> {
         .and_then(|p| p.thread_id)
 }
 
+type NotificationDecoder = fn(&RawValue) -> Result<CodexServerNotification, DriverError>;
+
 impl CodexServerNotification {
     /// 提取该通知归属的 `threadId`（如存在）。
     #[must_use]
@@ -2340,36 +2342,49 @@ impl CodexServerNotification {
     ///
     /// # Errors
     ///
-    /// 当已知关键通知缺失必要字段或 JSON 损坏时返回 [`DriverError::InvalidPayload`]。
-    #[allow(clippy::too_many_lines)]
+    /// 已提供的已知通知参数缺失必要字段或 JSON 损坏时返回 [`DriverError::InvalidPayload`]。
     pub fn parse(method: &str, params: Option<&RawValue>) -> Result<Self, DriverError> {
-        let decode_err = || DriverError::InvalidPayload {
-            context: "解析 Codex App Server 通知参数失败",
-        };
-        let Some(raw) = params else {
-            return Ok(Self::Unknown {
-                method: method.to_owned(),
-                thread_id: None,
-            });
-        };
-        match method {
-            "turn/started" => {
+        if let Some(raw) = params
+            && let Some(decode) = Self::known_decoder(method)
+        {
+            return decode(raw);
+        }
+        // 保留缺参时旧接收者的兼容投影。只有未识别的方法才可额外交付原文。
+        Ok(Self::Unknown {
+            method: method.to_owned(),
+            thread_id: params.and_then(probe_thread_id),
+        })
+    }
+
+    pub(super) fn is_unknown_method(&self) -> bool {
+        matches!(self, Self::Unknown { method, .. } if Self::known_decoder(method).is_none())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn known_decoder(method: &str) -> Option<NotificationDecoder> {
+        fn decode_err() -> DriverError {
+            DriverError::InvalidPayload {
+                context: "解析 Codex App Server 通知参数失败",
+            }
+        }
+        Some(match method {
+            "turn/started" => |raw| {
                 let w: TurnNotificationWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnStarted {
                     thread_id: w.thread_id,
                     turn: w.turn,
                 })
-            }
-            "turn/completed" => {
+            },
+            "turn/completed" => |raw| {
                 let w: TurnNotificationWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnCompleted {
                     thread_id: w.thread_id,
                     turn: w.turn,
                 })
-            }
-            "item/started" => {
+            },
+            "item/started" => |raw| {
                 let w: ItemNotificationWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ItemStarted {
@@ -2377,8 +2392,8 @@ impl CodexServerNotification {
                     turn_id: w.turn_id,
                     item: w.item,
                 })
-            }
-            "item/completed" => {
+            },
+            "item/completed" => |raw| {
                 let w: ItemNotificationWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ItemCompleted {
@@ -2386,8 +2401,8 @@ impl CodexServerNotification {
                     turn_id: w.turn_id,
                     item: w.item,
                 })
-            }
-            "item/agentMessage/delta" => {
+            },
+            "item/agentMessage/delta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::AgentMessageDelta {
                     thread_id: w.thread_id,
@@ -2395,8 +2410,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/plan/delta" => {
+            },
+            "item/plan/delta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::PlanDelta {
                     thread_id: w.thread_id,
@@ -2404,8 +2419,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/reasoning/textDelta" => {
+            },
+            "item/reasoning/textDelta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ReasoningTextDelta {
                     block_index: w.content_index,
@@ -2414,8 +2429,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/reasoning/summaryTextDelta" => {
+            },
+            "item/reasoning/summaryTextDelta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ReasoningSummaryTextDelta {
                     block_index: w.summary_index,
@@ -2424,8 +2439,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/commandExecution/outputDelta" => {
+            },
+            "item/commandExecution/outputDelta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::CommandExecutionOutputDelta {
                     thread_id: w.thread_id,
@@ -2433,8 +2448,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/fileChange/outputDelta" => {
+            },
+            "item/fileChange/outputDelta" => |raw| {
                 let w: ItemDeltaWire = serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::FileChangeOutputDelta {
                     thread_id: w.thread_id,
@@ -2442,8 +2457,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     delta: w.delta,
                 })
-            }
-            "item/fileChange/patchUpdated" => {
+            },
+            "item/fileChange/patchUpdated" => |raw| {
                 let w: FileChangePatchUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::FileChangePatchUpdated {
@@ -2452,8 +2467,8 @@ impl CodexServerNotification {
                     item_id: w.item_id,
                     changes: w.changes,
                 })
-            }
-            "turn/diff/updated" => {
+            },
+            "turn/diff/updated" => |raw| {
                 let w: TurnDiffUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnDiffUpdated {
@@ -2461,8 +2476,8 @@ impl CodexServerNotification {
                     turn_id: w.turn_id,
                     diff: w.diff,
                 })
-            }
-            "turn/plan/updated" => {
+            },
+            "turn/plan/updated" => |raw| {
                 let w: TurnPlanUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::TurnPlanUpdated {
@@ -2471,8 +2486,8 @@ impl CodexServerNotification {
                     explanation: w.explanation,
                     plan: w.plan,
                 })
-            }
-            "thread/tokenUsage/updated" => {
+            },
+            "thread/tokenUsage/updated" => |raw| {
                 let w: ThreadTokenUsageUpdatedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ThreadTokenUsageUpdated {
@@ -2480,24 +2495,24 @@ impl CodexServerNotification {
                     turn_id: w.turn_id,
                     token_usage: w.token_usage,
                 })
-            }
-            "thread/reverted" => {
+            },
+            "thread/reverted" => |raw| {
                 let w: ThreadRevertedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ThreadReverted {
                     thread_id: w.thread_id,
                     thread: w.thread,
                 })
-            }
-            "serverRequest/resolved" => {
+            },
+            "serverRequest/resolved" => |raw| {
                 let w: ServerRequestResolvedWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::ServerRequestResolved {
                     thread_id: w.thread_id,
                     request_id: RpcCorrelationId::from(&w.request_id),
                 })
-            }
-            "error" => {
+            },
+            "error" => |raw| {
                 let w: ErrorNotificationWire =
                     serde_json::from_str(raw.get()).map_err(|_| decode_err())?;
                 Ok(Self::Error {
@@ -2506,15 +2521,9 @@ impl CodexServerNotification {
                     will_retry: w.will_retry,
                     error: w.error,
                 })
-            }
-            _ => {
-                let thread_id = probe_thread_id(raw);
-                Ok(Self::Unknown {
-                    method: method.to_owned(),
-                    thread_id,
-                })
-            }
-        }
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -2636,6 +2645,11 @@ pub fn parse_incoming_codex_message(line: &[u8]) -> Result<IncomingCodexMessage,
     if trimmed.is_empty() {
         return Err(DriverError::InvalidPayload {
             context: "Codex App Server 报文为空",
+        });
+    }
+    if !trimmed.starts_with('{') {
+        return Err(DriverError::InvalidPayload {
+            context: "Codex App Server 报文必须为 JSON 对象",
         });
     }
     let env: RawEnvelope<'_> =

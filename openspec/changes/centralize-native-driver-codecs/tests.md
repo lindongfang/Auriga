@@ -4,6 +4,7 @@
 
 - NDC-001 至 NDC-015 全部必验，长期正文归 `acp-driver`，相关 `session-execution` 和 `permission-approvals` 场景只引用编号。按[提案](proposal.md)逐组核对，SC1 对应 001 至 003，SC2 对应 004 至 006，SC3 对应 007 至 009，SC4 对应 010 至 013、015，SC5 对应 013 至 015 及前四组的新旧对照。按此顺序逐类固定样本、切换生产入口、核对差异、清退旧实现。保留原有用例。
 - 基线为 `f3455e4717cc08bbf24bfea2f21bcf87d910c7be`。两版分别用隔离构建目录和相同合成输入。先在旧生产代码上运行兼容的回归断言，分别复现 `turn/start` 漏计显式配置、`turn/steer` 漏计目标回合、回合标识被裁剪、两轨图片及 ACP 文本资源在可内联时误降级。记录每项完整请求应有字节数、预算、预期与实收块类型、实收次数及首个失败断言。标识裁剪和副本提前回收分开取证，不让前一个失败掩盖后一个。新接口尚不存在导致的编译失败不能证明缺陷。通知原文可先用两条不同帧证明旧 `Unknown` 无法区分原文。其余行为在两版分别核对同一份独立预期，不向同一会话双发。差异逐项关联规格或设计，不整体更新期望迁就实现。
+- 首轮集成反例另以 `893c7b2dc9e04f8dd5b7187b772ddb7acd565d14` 对照修复版。分别复现 NDC-007 同号选项和位置数组被接纳、NDC-012 已知方法进入原文通道和非对象信封被接纳。每组反例独立执行，保留触发分支及首个失败断言。NDC-002 双版本同帧混排及 NDC-003 节点长标识必须进入受测提交的常规受管测试，两项先核实实际命中，不将原先缺少入库覆盖记作产品故障。
 - 按 [README](../../../README.md#快速开始) 与[驱动一致性指南](../../../testing/guides/driver-conformance.md)准备工具、离线依赖和浏览器。Windows 在同一 PowerShell 进程先执行 `. ./testing/ci/windows-owner.ps1`。从仓库根目录运行，每版的受管程序与测试共用该版 `CARGO_TARGET_DIR`。新增断言与夹具随受测代码入库，按实际测试名、样本分支数与退出码核对命中。下列命令是整组复现入口。
   - 协议和运行库执行 `cargo test --locked -p auriga-harness-protocol -p auriga-harness-runtime --lib`。受管协议执行 `cargo test --locked -p auriga-harness-protocol --test acp_driver_integration --test codex_app_server_mux --test event_stream_transport`。三个自定义入口须在 `main` 的 `tests` 列表登记用例，按输出逐个核名。单组过滤示例为 `cargo test --locked -p auriga-harness-protocol --test codex_app_server_mux -- CMUX-005`，不用 `--list` 或 `--exact` 判断命中。
   - 节点执行 `cargo test --locked -p auriga-node --lib`。受管互操作执行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test standard_acp_interop --test codex_app_server_interop --test m2_lifecycle_external_backup --test elicitation_barrier_e2e --test m2_collab_approvals -- --test-threads=2`。受管配置与公共回归执行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test driver_conformance --test harness_governance_d1_d11_e2e -- --test-threads=2`。
@@ -23,6 +24,7 @@
 
 | 长期规格路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
+| openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 完整会话生命周期与反向权限审批透传 | NDC-007 |
 | openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | 含 Unicode 转义与非字符串干扰字段的子会话委派热路径保真 | NDC-004 |
 | openspec/specs/acp-driver/spec.md | 会话调度、反向权限审批透传与未知能力报错 | ACP v2 插入确认与前台回合终态顺序独立 | NDC-005 |
 | openspec/specs/acp-driver/spec.md | 双轨单向只读任务规划清单（`PlanChecklist`）映射与脱敏保真 | 双轨计划通知解析、外部噪声隔离、回合原位覆盖与全链路脱敏 | NDC-005、NDC-013 |
@@ -31,6 +33,8 @@
 | openspec/specs/acp-driver/spec.md | 审批和提问的提交回执与取消补偿 | 已提交的响应不产生补偿、未提交的响应只撤销对应请求一次、子代理即时请求与发布取消竞态、停机排空和待决计时恢复 | NDC-007、NDC-008、NDC-009 |
 | openspec/specs/acp-driver/spec.md | 原始扩展保真、大数不失真与诊断脱敏 | 未知扩展字段与大整数原样透传及错误脱敏 | NDC-001、NDC-007、NDC-013 |
 | openspec/specs/acp-driver/spec.md | 已转正附件块按对端能力分级下行透传与单帧防爆 | 按对端能力与 2 MiB 阈值分级透传图像、文本与资源链接并守住 4 MiB 单帧上限 | NDC-001、NDC-002 |
+| openspec/specs/acp-driver/spec.md | 已转正附件块按对端能力分级下行透传与单帧防爆 | 能力不支持、伪造主动载荷与非法或缺失附件的明确拒绝 | NDC-002 |
+| openspec/specs/acp-driver/spec.md | Codex App Server 原生协议驱动与无帧头 JSONL 分帧握手 | 无帧头 JSONL、双阶段握手与未知扩展/枚举前向容错 | NDC-010、NDC-011、NDC-012、NDC-013 |
 | openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截 | NDC-003 |
 | openspec/specs/acp-driver/spec.md | Codex 原生附件安全透传（image Data URL 与受控临时 localImage） | 正常终态、取消与连续回合的副本隔离 | NDC-003 |
 | openspec/specs/session-execution/spec.md | 唯一根 `SessionActor` 超集写指令定序与 `AccessScope` 权限隔离 | 活跃 `steer`、空闲 `fork`/`review` 串行定序及越权/状态校验拒绝 | NDC-003 |
@@ -38,6 +42,7 @@
 | openspec/specs/session-execution/spec.md | 外部原生会话零副作用浏览与发消息自动登记恢复 | 外部原生会话只读连接池复用、跨会话预览隔离、写接管驱逐与五步停机归零 | NDC-005、NDC-006、NDC-014 |
 | openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 多端并发抢批先到唯一生效、原样透传 optionId 与伪造选项拒绝 | NDC-007、NDC-008 |
 | openspec/specs/permission-approvals/spec.md | 严格权限审批原样透传、先到唯一裁决与失败关闭 | 原生 `availableDecisions` 动态全量投影、未知规则盲透传与缺失安全兜底 | NDC-008 |
+| openspec/specs/permission-approvals/spec.md | 审批来源最小审计持久化与敏感正文脱敏 | 审批裁决先落库最小审计且绝不含敏感正文 | NDC-007 |
 
 ## Cases
 
@@ -51,16 +56,20 @@
 
 - 用例级别：L5/L6
 - 操作步骤：在 `standard_acp_interop` 的 `acp_025`、`acp_030` 路径覆盖两版本的纯文本、转正光栅图、UTF-8 文本和二进制混排。分别令单件与累计内联量等于及超过 `2 MiB`。检查带空格、中文、盘符及共享路径的 URI。切换 `image`、`embeddedContext`、`resourceLink`，用伪装图片的主动文本、未转正、跨根及保留前缀附件走直接句柄和节点。每次拒绝后原连接再发正常文本。
+  L6 在 ACP v1、v2 各自确认协商结果，开启三种能力。经同一根会话转正小 PNG、含中文和转义字符的 UTF-8 文本、无光栅图魔数且含非法 UTF-8 字节的普通二进制。各版向节点提交一次带原始用户正文和这三件附件的 `SessionPrompt`，按该连接的原生标识及编号核对整行实收和回合终态。另行执行两代各四组 `2 MiB` 单件和累计边界。
   两轨共用的 L5 临界样本先在宽预算下确认内联块，用同一合成内容、实际媒体类型、Base64 或资源 URI 独立构造预期块，核对其原始编码，再将末块与前置逗号计入 NDC-001 的完整守界信封，记总长为 `L`。不得从已降级的实收帧或被测计长函数反推 `L`。分别以 `L` 和 `L−1` 调用原公开附件入口，并用固定预算加减一个 ASCII 填充字节复测实际发送。选用足够大的预算内 PNG，确保末块含逗号小于 Base64 长度加 64。ACP 另用不需转义的文本，L5 合成附件守卫提供隔离文件句柄和仅供 URI 编码的短绝对路径，确认末块含逗号小于正文长度加 128。实际节点路径另测。为降级组选用能装下的链接，再测链接也超一字节。
 - 预期结果：原文与块序不变，图像魔数、Base64、文本资源、链接的名称、大小、媒体类型和路径编码保持正确。旧版图片与短 URI 文本资源在 `L` 的误降级或误拒绝分别命中。修复后 `L` 保留 `image` 或 `resource` 并仅发一次，`L−1` 才按能力改用可装下的 `resource_link` 或明确拒绝。主动文本不当作图片。能力不足报 `CapabilityUnsupported`，非法归属或完整帧超限报 `InvalidRequest`，不读越权内容，不发送部分请求。后续调用在原进程、会话与连接成功。
+  混排时两代各实收一条完整 `session/prompt`，四块依次为 `text`、`image`、`resource`、`resource_link`。核对正文、图片解码字节、文本资源 URI 及内容，二进制链接必须指向该件原件，`name` 为其附件标识，`size` 为实际字节数，`mimeType` 为 `application/octet-stream`。不得用拆分请求、过大图片的降级链接或主动文本替代普通二进制。
 
 ### NDC-003 Codex 发起和追加分开守界并回收副本
 
 - 用例级别：L5/L6
 - 操作步骤：在 `codex_app_server_interop` 复用 `acp_037`、`acp_040` 与 `STAGE-002` 的受控回合。共享守护启动 A、B，混排用户文本、小图、文本附件及需暂存的大图。先在无覆写发起路径用 NDC-002 方法独立编码 `image` 数据 URL 末块，核对 `L`、`L−1` 和连 `localImage` 也装不下三组。另以不再降级的输入分别令仅加入 `model`、`sandboxPolicy`、`effort` 或三者后恰好达限、再超一字节。在独立 L5 样本用测试异步屏障暂停已准备的请求，等同一真实句柄的 `set_session_config` 返回后放行会话泵取出请求。逐次核对附件打开次数、暂存文件和原件。
-  保持 A 活跃，由对端返回首尾带空白、内部含引号、反斜线与中文的长回合标识。先在宽预算经 `SessionSteer` 核对原值，另以纯空白标识直调句柄。对合法原值按 NDC-001 独立计长，保持目标不变，仅将正文增加一个 ASCII 字节，分别测完整 `turn/steer` 恰好达限和超一。另以足够预算发送带 `localImage` 的追加，控制回执成功、拒绝、迟到及 `attachment-steer-timeout`。超时组确认对端已实收，保持同一回合活跃超过一个缩短的清理窗口，查副本后再放行原回合终态，复查宽限期内及到期后的副本。夹具的同步文件名用独立安全编号。每次本地失败后 A、B 均继续交互。
+  由对端返回首尾带空白、内部含引号、反斜线与中文的长回合标识。L6 在 `codex_app_server_interop` 用 `codec_boundary` 受管模式设置首回合号，所有者创建并订阅会话，经 `SessionPrompt` 保持首回合活跃。限时等本代轮次锚点可读后，在宽预算经 `SessionSteer` 追加一次，取得回执后才放行原回合终态。独立比对对端给出的原值、节点锚点、实收 `expectedTurnId` 和客户端 `turn_id`，核对下行帧数、在线终态及停机回收。
+  L5 另测纯空白标识直调句柄。对合法原值按 NDC-001 独立计长，保持 A 活跃且目标不变，仅将正文增加一个 ASCII 字节，分别测完整 `turn/steer` 恰好达限和超一。另以足够预算发送带 `localImage` 的追加，控制回执成功、拒绝、迟到及 `attachment-steer-timeout`。超时组确认对端已实收，保持同一回合活跃超过一个缩短的清理窗口，查副本后再放行原回合终态，复查宽限期内及到期后的副本。夹具的同步文件名用独立安全编号。每次本地失败后 A、B 均继续交互。
   分开验证取消。L6 参照 `queued_prompt_lifecycle` 的 `sess_020`，在真实 Codex 节点首轮已活跃且未放行终态时提交第二条 `SessionPrompt`，从摘要确认 `queuedInputs` 增加后发 `SessionCancel`，核对实收、实时流与历史。L5 运行 `turn_control_codex_cancel_while_turn_start_response_is_held`，在对端已收到 `turn/start` 但扣留回执时调用句柄取消，然后放行回执并继续下一轮。不得写入内部提交状态或假定直接句柄会替节点取消排队请求。
 - 预期结果：旧版 `+64` 误降级与显式配置漏计分别命中。无覆写的 `L` 保持内联，`L−1` 改用能装下的 `localImage`，仍超限则整帧拒绝。发起只用泵取出后的一次配置快照，按该快照检查及发送，不重读附件。`[附件 …]` 文本前缀与路径表示不变。纯空白目标报 `InvalidRequest` 且零发送，其他标识仅用 `trim` 判空，计长、实收 `expectedTurnId` 和活跃回合匹配均使用未裁剪的原值。追加恰好达限时在回合结束前仅送达一次，不转新回合。完整发起或追加超限均报 `InvalidRequest`，目标请求零次，发起可再次提交，追加不结束活跃回合。
+  L6 长标识的四处值逐字节相同，仅有一次 `turn/start`、一次 `turn/steer` 和一次原回合正常终态。旧基线应能分别识别锚点正确但下行目标和回执被裁剪的偏差。仅直调句柄、普通回合号或本地未入库探针均不足以证明该路径通过。
   未交付副本有界回收。超时组中旧版裁剪导致匹配失败及副本提前清理须能单独检出。已送达但回执未知的副本在原活跃回合全程可读，自该回合终态起保留完整宽限后才清理，迟到回执不清理后续回合。节点取消只中断活跃回合，第二条零下行帧，在实时流和历史各以 `UserPrompt`、`promptStatus=cancelled_queued`、`isComplete=true` 保留原文及独立轮次。已发组取得原回合号后仅一次定向 `turn/interrupt`，只收到一次取消终态，下一轮正常完成。守护、其他路由、永久附件和原件保持可用。
 
 ### NDC-004 ACP 同步委派筛选与完整解析一致
@@ -86,8 +95,11 @@
 
 - 用例级别：L5/L6
 - 操作步骤：沿 `acp_driver_integration`、`standard_acp_interop` 的 `acp_015` 和节点审批路径，分别发送含 `toolCallId`、`id` 及多级工具名称的请求。选项混排数字、转义字符串标识、重复显示名、未知 `kind`、嵌套扩展和超 53 位整数。给合法标识搭配异常标签和可用备选名，另测空选项集合、缺标识和未知来源。在协议、统一交互和子进程实收三个位置核对，分别选中非首项及撤销。
+  对已绑定来源逐组发送原始 `session/request_permission`。同一 `options` 中分别放入 `42` 与 `"42"`、`"allow_once"` 与 `"allow_\u006fnce"`、两个相同的 `optionId`。使相撞两项的 `kind` 或扩展不同，覆盖正常标签和一项 `label` 为对象而 `name` 可用的情况，每组交换两项顺序复测。另将一项替换为位置数组 `[42,"same","same","allow_once"]`、标量、`null`、缺 `optionId` 的对象或含两个 `optionId` 字段的对象，旁边保留合法项。按原始字节送入，保留转义和重复键，不经会改写样本的对象序列化。
+  L5 分别核对单项协议解析、同组投影和 `forward_permission_request` 真实回调，监测统一交互通道及回写。L6 由受管 ACP 经 `AURIGA_MOCK_PERMISSION_OPTIONS` 注入同组原文，所有者先订阅再触发审批。对无效组不作人工裁决，若发布待决卡则立即判失败并有界清理。以原请求编号关联回执，等回合终态后核对实时流、摘要、历史、隔离控制库的该会话审批审计和停机排空后的全部回复。正对照用客户端选项号互异的数字与转义字符串混排，保留同名标签和异常标签回退，交换顺序分别选中非首项。
   L6 复用 `m2_collab_approvals` 的 `daem_008`。收到有效审批卡后，持会话写权限的客户端先经 `approval_decide` 提交不存在的 `optionId`。等错误返回，检查原卡、待决计数及该原生请求的回复数，再用新命令编号对同一审批标识提交合法选项。另测两个获权客户端竞争及无权管理端请求。
 - 预期结果：工具标识与名称沿用 `toolCallId` 优先 `id`、`toolName` 优先 `tool`、`name`、`kind` 的规则及安全回退。协议保留整项原文、顺序和标识词法，异常展示字段不丢合法选项或推断允许。不可用选项集合、无归属或撤销均不产生允许。客户端非法选择返回 `InvalidRequest`，原卡仍为 `Pending`、待决数不减、原生零回复（包括取消）。同卡后续合法选择只生效一次，选中标识保留原类型和字节，提交成功后卡片才结束。抢批仅一方成功，管理端返回 `Unauthorized`，均无额外原生回复。
+  单项必须是带唯一 `optionId` 字段的对象。同组按客户端实际看到的选项号比较，数字词法与字符串相同、字符串解码后相同或直接重复均不能唯一回写。任一项不可解析或同号时，两层均在发布前取消整组，按原请求编号恰好回复一次 `cancelled`，无 `selected`、无统一审批请求或可裁决卡、无待决残留或允许审计。不得选首项、调换顺序猜测、丢弃坏项继续、添加后缀或等超时才取消。正对照两种顺序各仅回写所选原始词法一次，数字不加引号，转义字符串保留原转义，审计与提交结果一致。
 
 ### NDC-008 Codex 并发审批按请求还原决策
 
@@ -105,7 +117,8 @@
 
 - 用例级别：L5
 - 操作步骤：在 `codex_app_server_mux` 的单连接受管路径分别用原入口和显式入口独立接收同一组字节。对同一未知方法依次发送省略 `params`、`params:null`、含转义线程标识和嵌套扩展的对象。加入未知顶层字段、空格和制表符、转义键、不同字段顺序、`900719925474099312345`、`1.20e+03` 及字符串内的 U+2028/U+2029。混用 LF、CRLF、跨块和同块多帧，留存第一份结果至后续读取后再比较。暂停并恢复小容量接收端，最后释放结果和接收者。
-- 预期结果：旧入口、原观察器和 `parse_line` 保持原通知语义，默认无原帧留存。显式入口对每条未知通知均可只读借用与 `on_frame` 输入完全相同的字节，保留首尾空白、转义、数字词法及省略与空值之别，只剥离传输分隔符。后续读取不覆盖前份结果，单路沿用有界等待，无额外队列、读线程、请求或应答。
+  在相邻合法未知通知之间插入 NDC-012 的已知方法缺参和空值样本。按相同顺序核对旧接收者、观察器、显式结果及 `parse_line` 后的通知解析。
+- 预期结果：旧入口、原观察器和 `parse_line` 保持原通知语义，默认无原帧留存。显式入口仅对合法未知方法的通知提供与 `on_frame` 输入完全相同的只读字节，保留首尾空白、转义、数字词法及省略与空值之别，只剥离传输分隔符。已知方法即使兼容投影也是 `Unknown`，原文仍为空。后续读取不覆盖前份结果，单路沿用有界等待，无额外队列、读线程、请求或应答。
 
 ### NDC-011 复用路由选择、同名重绑与队列满
 
@@ -117,13 +130,18 @@
 
 - 用例级别：L5
 - 操作步骤：在单路、复用及 `event_stream_transport` 路径穿插已知合法通知、含未知条目的已知通知、成功和错误响应、未知反向请求、空白心跳与合法未知通知。分别在新连接注入非法 UTF-8、损坏 JSON、错误 `jsonrpc` 版本、冲突信封和已知通知的错误参数类型。用未知通知填充至换行前累计 `4 MiB` 及多一字节，分别测试 LF、CRLF 和未换行连续分块。
+  从 `CodexAppServerCodec::parse_line` 到实际通知解析，逐一给已知通知方法省略 `params` 或显式传 `null`，覆盖方法名经 JSON 转义后才与已知名相同的情况。受管单路及共享创建、恢复路径用 `turn/started`、`item/agentMessage/delta` 等代表样本对照旧入口和显式入口，前后各放一条合法未知方法通知并等后续请求回执。共享组让前后帧分别指向已开启和未开启的绑定。
+  用独立连接分别送入可按字段位置伪装通知的顶层数组 `[null,null,"future",{"threadId":"A"},null,null]` 及其他非对象信封，如字符串、数字与 `null`。共享组先绑定且启用 A。核对原解析入口、旧连接和显式连接的分类、观察器和队列、错误及回收。另在合法未知方法的对象信封内放 `params:["A"]` 作对照，区分信封与参数。
 - 预期结果：已识别通知无原文，响应仅完成对应请求。未知反向请求按原编号只回一次 `-32601`，无原文或误审批，后续正常回合可继续。空白心跳跳过。无效输入沿用 `InvalidPayload`，累计超限立即 `LineTooLarge`，均无原文交付，按原连接错误路径回收。累计长度含紧邻 LF 的可选 CR，等于允许，交付字节剥离该 CR 和 LF。
+  已知方法缺参和空值沿用 `Unknown { method, thread_id: None }` 兼容语义，单路显式结果的 `unknown_frame()` 为 `None`，共享连接无归属且不广播。不得断连、误回错误或吞掉后续有效通知。顶层非对象在解析时即为 `InvalidPayload`，无通知、响应或反向请求误投递，原文复制和交付均为零。合法未知方法的位置参数仍允许单路显式按原文接收，共享连接不得据此猜测线程。
 
 ### NDC-013 原文生命周期、诊断和上行隔离
 
 - 用例级别：L5/L6
 - 操作步骤：复用前述样本，为原文顶层、方法、参数、正文、路径、工具、计划、选项、答案、授权链接、启动和环境放入不同标记。用测试内计数或可追踪的所有权断言检查新旧入口复制及释放，覆盖未命中、已知、队列满、接收端丢弃和关闭。检查可格式化类型及外层容器的 `{:?}`、`{:#?}`、错误链、标准错误和诊断，再复核原业务字节。运行 `cargo test --locked -p auriga-harness-api --test privacy` 与两包 `redact` 测试。经节点内置驱动在两条可见增量间插入未知通知，核对会话事件、订阅、历史及重开后的快照。
+  在实际分派所在的执行线程按 NDC-012 每类样本分别取复制、释放计数差，或用等价所有权断言。以合法未知方法显式命中作为正对照，保留结果跨过下一帧，再分别丢弃结果、排队项和接收端。不得只看最终队列为空或存活数归零。
 - 预期结果：默认、非未知及无路由均无原帧副本，显式命中至多一份，观察器不额外复制。消费或丢弃最后一份结果后释放，无独立缓存。调试、日志、错误和断言输出无敏感标记，格式化未清空业务值。内置驱动未开启原文，前后可见增量均到达且顺序正确，未知原文不产生上行、订阅、工作台或持久化内容。
+  两种连接的已知方法缺参、空值及非对象信封均新增零份副本，即使随后立即丢弃也不得先复制。合法未知通知在显式开启、命中且正常交付时每帧只复制一次，所持结果释放后该份仅释放一次。
 
 ### NDC-014 两种进程模型与原生缓存边界
 

@@ -735,9 +735,9 @@ fn ndc_003_prepared_prompt_uses_config_at_dequeue_and_discards_unsubmitted_image
         });
 }
 
-fn queued_host(tmp: &TempTestDir) -> (HeadlessHost, PathBuf) {
+fn queued_host(tmp: &TempTestDir, first_turn: Option<&str>) -> (HeadlessHost, PathBuf) {
     std::fs::create_dir_all(tmp.sub("gates")).unwrap();
-    let registry = mock_codex_registry(BTreeMap::from([
+    let mut env = BTreeMap::from([
         ("AURIGA_MOCK_CODEX_MODE".into(), "codec_boundary".into()),
         (
             "AURIGA_MOCK_CODEX_STDIN_LOG".into(),
@@ -747,9 +747,68 @@ fn queued_host(tmp: &TempTestDir) -> (HeadlessHost, PathBuf) {
             "AURIGA_MOCK_CODEX_ATTACHMENT_GATES".into(),
             tmp.sub("gates").to_string_lossy().into_owned(),
         ),
-    ]));
+    ]);
+    if let Some(turn) = first_turn {
+        env.insert("AURIGA_MOCK_CODEX_FIRST_TURN".into(), turn.into());
+    }
+    let registry = mock_codex_registry(env);
     let (cfg, ws) = build_isolated_host_config(tmp, registry, WAIT, WAIT, None, WAIT);
     (HeadlessHost::start(cfg).unwrap(), ws)
+}
+
+#[tokio::test]
+async fn ndc_003_node_preserves_original_turn_on_steer() {
+    let tmp = TempTestDir::new("ndc-node-steer");
+    let turn = raw_turn();
+    let (host, ws) = queued_host(&tmp, Some(&turn));
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+    send_text_prompt(&mut client, &sid, "hold-codec-turn").await;
+    let generation = client.read_summary(&sid).await.generation;
+    // 以节点持久化的回合锚点作为可追加的屏障，不直接改写会话状态。
+    let anchors = tokio::time::timeout(WAIT, async {
+        loop {
+            let anchors = host
+                .transcript_store()
+                .unwrap()
+                .list_turn_anchors(&sid, generation)
+                .unwrap();
+            if !anchors.is_empty() {
+                break anchors;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("missing turn anchor");
+    let reply = client
+        .send_command(CommandPayload::SessionSteer(
+            auriga_protocol::SessionSteerParams {
+                session_id: sid.clone(),
+                text: "continue".into(),
+                attachment_blob_ids: Vec::new(),
+            },
+        ))
+        .await;
+    release_attachment_gate(&tmp, "finish", "1");
+    let (_, _, terminal) = super::collect_until_turn_end(&mut client, &sid, WAIT).await;
+    host.shutdown().await;
+    assert!(terminal.delta.item_key.ends_with(":turn_end"));
+    assert!(anchors.len() == 1 && anchors[0].1 == turn);
+    assert_eq!(received(&tmp, "turn/start").len(), 1);
+    let frames = received(&tmp, "turn/steer");
+    let wire = frames.len() == 1 && frames[0] == steer_frame(&turn, "continue");
+    let confirmed = matches!(reply, Ok(CommandResponse::SessionSteer(r)) if r.turn_id == turn);
+    assert!(
+        wire && confirmed,
+        "steer target preserved={wire}, receipt preserved={confirmed}"
+    );
+    assert!(
+        support::live_os_process_ids()
+            .unwrap()
+            .iter()
+            .all(|pid| !host.process_registry().is_pid_managed(*pid))
+    );
 }
 
 fn assert_private_markers_absent(bytes: &[u8]) {
@@ -848,7 +907,7 @@ async fn ndc_013_builtin_driver_does_not_publish_or_store_unknown_frames() {
 #[tokio::test]
 async fn ndc_003_node_cancel_retains_queued_prompt_without_sending_it() {
     let tmp = TempTestDir::new("ndc-queued");
-    let (host, ws) = queued_host(&tmp);
+    let (host, ws) = queued_host(&tmp, None);
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
     let sid = create_codex_session(&mut client, &ws).await;
     send_text_prompt(&mut client, &sid, "hold-codec-turn").await;

@@ -117,6 +117,31 @@ async fn ndc_011_old_binding_pending_delivery_never_enters_replacement() {
 }
 
 #[tokio::test]
+async fn ndc_012_compatibility_fallback_has_no_route_or_raw_copy() {
+    use crate::engines::codex_app_server::notification::frame_counts;
+    let mut d = dispatcher();
+    let (a, mut rx) = bind_frames(&d, "A", pending_config(), None, true);
+    let (b, other) = bind(&d, "B", pending_config(), None);
+    let before = frame_counts();
+    for method in ["turn/started", "item/agentMessage/delta"] {
+        d.on_notification_frame(
+            CodexServerNotification::parse(method, None).unwrap(),
+            b"private",
+        );
+        assert!(rx.is_empty() && other.is_empty());
+        assert_eq!(frame_counts(), before);
+    }
+    unknown(&mut d, "A");
+    let delivered = rx.try_recv().unwrap();
+    assert!(delivered.unknown_frame().is_some());
+    assert_eq!(frame_counts(), (before.0 + 1, before.1));
+    drop(delivered);
+    assert_eq!(frame_counts(), (before.0 + 1, before.1 + 1));
+    a.unregister();
+    b.unregister();
+}
+
+#[tokio::test]
 async fn ndc_013_unmatched_default_known_and_full_or_closed_routes_release_buffers() {
     use crate::engines::codex_app_server::notification::frame_counts;
     for closed in [true, false] {

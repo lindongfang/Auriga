@@ -1939,6 +1939,10 @@ impl AttachmentHostHarness {
     }
 
     async fn open_version(prompt_caps_json: Option<&str>, v2: bool) -> Self {
+        Self::open_with_capture(prompt_caps_json, v2, false).await
+    }
+
+    async fn open_with_capture(prompt_caps_json: Option<&str>, v2: bool, capture: bool) -> Self {
         let tmp = TempTestDir::new("acp025 附件 中文");
         let data_dir = tmp.sub("data space 中文");
         let log_dir = tmp.sub("logs space 中文");
@@ -1962,6 +1966,12 @@ impl AttachmentHostHarness {
             "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
             captured_prompts_file.to_string_lossy().into_owned(),
         )]);
+        if capture {
+            env.insert(
+                "AURIGA_MOCK_ACP_STDIN_LOG".into(),
+                tmp.sub("raw").to_string_lossy().into_owned(),
+            );
+        }
         if v2 {
             env.insert("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned());
         }
@@ -2098,6 +2108,88 @@ impl AttachmentHostHarness {
     async fn stop(self) {
         drop(self.client);
         self.host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn ndc_002_acp_mixed_binary_text_and_image_both_generations() {
+    for v2 in [false, true] {
+        let mut host = AttachmentHostHarness::open_with_capture(
+            Some(r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#),
+            v2,
+            true,
+        )
+        .await;
+        let text = "前文\n  正文";
+        let png = b"\x89PNG\r\n\x1a\n\x11\x12";
+        let binary = [0x00, 0x80, 0xff];
+        let text_id = host
+            .stage_blob("text/plain", text.as_bytes().to_vec())
+            .await;
+        let image_id = host.stage_blob("image/png", png.to_vec()).await;
+        let bin_id = host
+            .stage_blob("application/octet-stream", binary.to_vec())
+            .await;
+        host.send_prompt_with_blobs("mixed", vec![image_id, text_id.clone(), bin_id.clone()])
+            .await
+            .unwrap();
+        host.wait_turn_finished().await;
+        let wire = host.read_captured_prompts();
+        let sid = host
+            .host
+            .control_store()
+            .get_session(&host.session_id)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .unwrap();
+        let raw = std::fs::read_to_string(host.tmp.sub("raw")).unwrap();
+        host.stop().await;
+        assert_eq!(wire.len(), 1);
+        let requests: Vec<_> = raw
+            .lines()
+            .map(|line| {
+                let (pid, json) = line.split_once('\t').unwrap();
+                (pid, serde_json::from_str::<Value>(json).unwrap())
+            })
+            .collect();
+        let prompts: Vec<_> = requests
+            .iter()
+            .filter(|(_, v)| v["method"] == "session/prompt")
+            .collect();
+        assert_eq!(prompts.len(), 1);
+        let (pid, sent) = prompts[0];
+        assert!(sent == &wire[0].1 && sent["params"]["sessionId"] == sid);
+        assert!(sid.starts_with(&format!("mock-native-{pid}-")));
+        let opens: Vec<_> = requests
+            .iter()
+            .filter(|(p, v)| p == pid && v["method"] == "session/new")
+            .collect();
+        assert_eq!(opens.len(), 1);
+        let open = &opens[0].1;
+        assert_eq!(open["params"].get("mcpServers").is_none(), v2);
+        assert!(open["id"].is_u64() && sent["id"].as_u64() > open["id"].as_u64());
+        let blocks = wire[0].1["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks[0]["type"] == "text" && blocks[0]["text"] == "mixed");
+        assert!(blocks[1]["type"] == "image" && blocks[1]["mimeType"] == "image/png");
+        assert!(
+            blocks[1]["data"] == BASE64_STANDARD.encode(png),
+            "inline image changed"
+        );
+        assert!(blocks[2]["type"] == "resource" && blocks[2]["resource"]["text"] == text);
+        let link = &blocks[3];
+        for (obj, id) in [(&blocks[2]["resource"], &text_id), (link, &bin_id)] {
+            let uri = obj["uri"].as_str().unwrap();
+            assert!(
+                uri.starts_with("file:///") && uri.ends_with(&format!("/blobs/{}/{id}", &id[..2]))
+            );
+        }
+        assert_eq!(link["type"], "resource_link");
+        assert_eq!(link["mimeType"], "application/octet-stream");
+        assert_eq!(link["name"], bin_id);
+        assert_eq!(link["size"], binary.len());
+        assert!(link.get("data").is_none());
     }
 }
 

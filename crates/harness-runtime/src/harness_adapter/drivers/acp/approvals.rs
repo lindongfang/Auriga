@@ -17,7 +17,7 @@ use auriga_harness_protocol::{
     PermissionDecisionOutcome, PermissionRouter,
 };
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -40,7 +40,7 @@ fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<Harness
     if raw_options.is_empty() {
         return None;
     }
-    raw_options
+    let options = raw_options
         .iter()
         .map(|raw| {
             let option = PermissionOption::parse(raw)?;
@@ -52,7 +52,13 @@ fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<Harness
                 raw_json: option.raw.get().to_owned(),
             })
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    // 客户端只回传字符串标识。原始类型或转义不同的两个选项也可能映射成同一个值。
+    let mut ids = BTreeSet::new();
+    if !options.iter().all(|opt| ids.insert(opt.option_id.as_str())) {
+        return None;
+    }
+    Some(options)
 }
 
 pub(crate) async fn forward_permission_request(
@@ -338,6 +344,31 @@ mod tests {
     use super::*;
     use auriga_harness_protocol::{AcpProtocolGeneration, BlockedUrlAuthNotice};
     use auriga_platform::process::ManagedProcessSpec;
+
+    #[test]
+    fn ndc_007_ambiguous_client_ids_cancel_the_entire_group_in_either_order() {
+        for (first, second) in [
+            ("42", r#""42""#),
+            (r#""yes""#, r#""y\u0065s""#),
+            (r#""x""#, r#""x""#),
+            ("900719925474099312345", r#""900719925474099312345""#),
+        ] {
+            let options = |id: &str, label: &str| {
+                RawValue::from_string(format!(
+                    r#"{{"optionId":{id},"label":{label},"name":"same"}}"#
+                ))
+                .unwrap()
+            };
+            let mut group = [
+                options(first, "7"),
+                options(r#""unique""#, r#""ok""#),
+                options(second, r#""ok""#),
+            ];
+            assert!(parse_permission_options(&group).is_none());
+            group.reverse();
+            assert!(parse_permission_options(&group).is_none());
+        }
+    }
 
     #[test]
     fn ndc_007_empty_or_missing_id_rejects_whole_request() {

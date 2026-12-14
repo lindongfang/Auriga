@@ -62,6 +62,99 @@ fn raw(s: &str) -> Box<RawValue> {
     RawValue::from_string(s.to_owned()).expect("valid fixture JSON")
 }
 
+#[tokio::test]
+async fn ndc_007_unaddressable_permission_is_cancelled_before_publication() {
+    let route = NativeSessionRoute::new("root".into(), AcpProtocolGeneration::V1, false);
+    let (tx, mut events) = mpsc::channel(1);
+    let router = build_acp_permission_router(Arc::new(OnceLock::from(route)), &tx, WAIT);
+    let valid = r#"{"optionId":42,"kind":"allow_once"}"#;
+    for (a, b) in [
+        (
+            valid,
+            r#"{"optionId":"42","kind":"reject","label":{},"name":"same"}"#,
+        ),
+        (
+            r#"{"optionId":"allow_once","kind":"allow_once"}"#,
+            r#"{"optionId":"allow_\u006fnce","kind":"reject"}"#,
+        ),
+        (valid, r#"{"optionId":42,"kind":"reject"}"#),
+        (valid, r#"[7,"same","same","allow_once"]"#),
+        (valid, "7"),
+        (valid, "null"),
+        (valid, r#"{"name":"missing"}"#),
+        (valid, r#"{"optionId":7,"optionId":8}"#),
+    ] {
+        for (left, right) in [(a, b), (b, a)] {
+            let params = serde_json::from_str(&format!(
+                r#"{{"sessionId":"root","toolCall":{{"toolCallId":"id"}},"options":[{left},{right}]}}"#
+            )).unwrap();
+            let (_commit, response_committed) = oneshot::channel();
+            let result = router(&params).unwrap()(AcpPermissionRequest {
+                request_id: JsonRpcId::Number(7),
+                params,
+                cancellation: CancellationToken::new(),
+                response_committed,
+            });
+            let reply = tokio::select! {
+                reply = timeout(Duration::from_secs(2), result) => reply.expect("cancellation stalled"),
+                _ = events.recv() => panic!("invalid permission published"),
+            };
+            assert!(matches!(
+                reply.outcome,
+                PermissionDecisionOutcome::Cancelled
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn ndc_007_unique_second_permission_preserves_raw_identifier_in_both_orders() {
+    let route = NativeSessionRoute::new("root".into(), AcpProtocolGeneration::V1, false);
+    let (tx, mut events) = mpsc::channel(1);
+    let router = build_acp_permission_router(Arc::new(OnceLock::from(route)), &tx, WAIT);
+    let escaped = r#""allow_\u006fnce""#;
+    for (a, b) in [("42", escaped), (escaped, "42")] {
+        let params = serde_json::from_str(&format!(
+            r#"{{"sessionId":"root","toolCall":{{"toolCallId":"id"}},"options":[{{"optionId":{a},"name":"same"}},{{"optionId":{b},"label":{{}},"name":"same"}}]}}"#
+        )).unwrap();
+        let (commit, response_committed) = oneshot::channel();
+        let reply = router(&params).unwrap()(AcpPermissionRequest {
+            request_id: JsonRpcId::Number(7),
+            params,
+            cancellation: CancellationToken::new(),
+            response_committed,
+        });
+        let selected = async {
+            let Some(Event::PermissionRequested(req)) = events.recv().await else {
+                panic!("missing approval");
+            };
+            assert_eq!(req.options.len(), 2);
+            let option = &req.options[1];
+            assert!(option.label.as_deref() == Some("same") && option.option_id_raw_json == b);
+            req.responder
+                .send(HarnessPermissionDecision::Selected {
+                    option_id_raw_json: option.option_id_raw_json.clone(),
+                })
+                .expect("second option");
+            assert!(req.response_committed.await.unwrap());
+        };
+        let confirm = async {
+            assert!(
+                matches!(reply.await.outcome, PermissionDecisionOutcome::Selected { option_id } if option_id.get() == b)
+            );
+            commit.send(true).unwrap();
+        };
+        timeout(WAIT, async { tokio::join!(confirm, selected) })
+            .await
+            .unwrap();
+        assert!(events.try_recv().is_err());
+    }
+}
+
 fn check_answer(decision: DriverElicitationDecision) -> bool {
     match decision {
         DriverElicitationDecision::Cancelled => false,

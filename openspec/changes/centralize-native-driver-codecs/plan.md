@@ -48,7 +48,7 @@ NDC-001 至 NDC-015 均必验。按[共用执行条件](tests.md#共用执行条
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 codec_tech、codec_spec，R2 codec_pre_r2_tech、codec_pre_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 原生语义、预算、兼容、隔离、回收、验收可行性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `f3455e47` 上 R1 -> R2。pre-code NDC-v1 两视角 R1 阻断。NDC-v2 两项结构检查与原轮两视角复核通过，六项关闭。全新 R2 两视角确认修复上下游和四项标签的 P0 风险均通过，未发现新增问题。哈希及检查记录见 `testing/runs/centralize-native-driver-codecs/pre-*.txt` |
-| 集成交付门禁 | R1 codec_tech、codec_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 新旧实际差异、运行时序、原文、资源、消费者和独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | 待干净受测提交 |
+| 集成交付门禁 | R1 codec_tech、codec_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 新旧实际差异、运行时序、原文、资源、消费者和独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 对干净提交 `893c7b2d` 的两视角审查均阻断。独立验收报告 Windows 15 项通过，审查另查出六条问题，含一个重复根因。缺少 Linux、macOS 原生证据。修复后由原轮复核并进入全新 R2 |
 
 ## Main E2E
 
@@ -76,6 +76,12 @@ mode: required
 | NDC-S01 | R1 codec_spec | major | pre-code NDC-v1 | 客户端伪造选项与运行库直接收到非法短号的预期混用 | pre-code NDC-v2 | closed | 原提出者核实 NDC-007、008 两轨同卡合法重试与短号直接取消分开 |
 | NDC-S02 | R1 codec_spec | major | pre-code NDC-v1 | 固定字节预留使恰好可内联的末块被提前降级 | pre-code NDC-v2 | closed | 原提出者核实 NDC-002、003 独立核算含逗号候选、两轨基线失败与降级边界 |
 | NDC-S03 | R1 codec_spec | minor | pre-code NDC-v1 | 两层预览预算使用同一上限判断 | pre-code NDC-v2 | closed | 原提出者核实驱动数组与节点扣除完整标识后的预算、截断位独立验证 |
+| NDC-IS01 | R1 codec_spec | blocker | 893c7b2d | 数字与字符串、转义或重复标识可映射同一客户端选项号，选后项会回写首项 | 待原轮复核 | open | 按不可唯一匹配整组取消，验证节点、回执和无残留 |
+| NDC-IT01 | R1 codec_tech | major | 893c7b2d | 与 IS01 同一根因，异常标签回退后两项进入待决 | 待原轮复核 | open | 核对逆序、合法非首项和审计 |
+| NDC-IT02 | R1 codec_tech | major | 893c7b2d | 位置数组被反序列化为带命名标识的 ACP 选项 | 待原轮复核 | open | 限定对象并验证缺号与重复字段 |
+| NDC-IT03 | R1 codec_tech | major | 893c7b2d | 兼容兜底的已知方法缺参或空参和位置数组信封可进入未知通知原文路径 | 待原轮复核 | open | 核对单路、共享、旧语义、零复制与异常收束 |
+| NDC-IS02 | R1 codec_spec | minor | 893c7b2d | 节点长回合标识探针仅在本地独立目录 | 待原轮复核 | open | 纳入 NDC-003 受管联调 |
+| NDC-IS03 | R1 codec_spec | minor | 893c7b2d | 缺少 ACP v1 二进制与文本和图片的同请求实收对照 | 待原轮复核 | open | 两代各核对一次完整请求和链接 |
 
 ## Verification Results
 
@@ -104,6 +110,43 @@ Windows x64、Rust 1.98.1。以下文件均在 `testing/runs/centralize-native-d
 
 ### 独立验收
 
-| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+`codec_tester` 在 Windows x64、Rust 1.98.1、Node.js 22.20.0、npm 10.9.3 对干净提交 `893c7b2dc9e04f8dd5b7187b772ddb7acd565d14` 执行 R1。原始报告和逐组退出码见 `testing/runs/centralize-native-driver-codecs/tester-R1.md`、同目录 `tester-R1-*.txt`。受测 54 个路径、基线 209 个生产和清单路径逐项核对无差异。两版本隔离构建，实收来自受管合成对端，未接触真实厂商。以下结果由该执行者提供。
+
+| Case ID | Windows | Linux | macOS | R1 Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| NDC-001 至 NDC-015 | codec_tester | 待受测版本 | not-run | 尚未独立验收 |
+| NDC-001 | passed | not-run | not-run | ACP 每代 3 条、Codex 共 4 条，4 MiB 上界按实收核对，拒绝无额外帧 |
+| NDC-002 | passed | not-run | not-run | 旧版两类误降级。受测版 4 组完整信封及 8 组单件、累计 2 MiB 边界 |
+| NDC-003 | passed | not-run | not-run | 旧版 4 组发起与 1 组追加误发。新版 1024 字节各一次，超一零发送，回执未知、取消与回收通过。补测 L6 的锚点、原目标、回执与终态 |
+| NDC-004 | passed | not-run | not-run | 64、128、512 KiB 普通帧不深解，转义候选、父子和双树归属正确 |
+| NDC-005 | passed | not-run | not-run | ACP 各版预览 16 次，驱动与节点分别压至 163840、163820 字节，条数、字符、截断和重放通过 |
+| NDC-006 | passed | not-run | not-run | Codex 各版预览 16 次，上限分别为 163840、163807 字节。14 次后续请求无隐式配置，握手一次 |
+| NDC-007 | passed | not-run | not-run | ACP 显示字段异常保留合法选项，伪造选择未消费，原卡确认只回一次 |
+| NDC-008 | passed | not-run | not-run | Codex 四个并行请求逆序裁决，错短号与客户端错选分开，大整数保真 |
+| NDC-009 | passed | not-run | not-run | 结构化提问、交互发布、撤销、补偿与停机。节点回执屏障 7 项 |
+| NDC-010 | passed | not-run | not-run | 旧通知无法区分原文。新旧单路各收 23 条未知及 1 条已知，重编码变异检出 |
+| NDC-011 | passed | not-run | not-run | 共享创建和恢复交换显式选择，观察者同一缓冲区，重绑、背压与释放通过 |
+| NDC-012 | passed | not-run | not-run | 单路和共享各 10 种分帧或异常样本。未知请求逐编号只回一次 `-32601` |
+| NDC-013 | passed | not-run | not-run | 隐私 2、脱敏 27 和 4 项，内置路径前后增量有序，重开、历史、数据与日志均无原文 |
+| NDC-014 | passed | not-run | not-run | 每版实收配置 100 帧、12 个进程回收。配置、双树与附件变异全部识别 |
+| NDC-015 | passed | not-run | not-run | 外部两种特性共 6 个正例、各 6 个反例、2 个示例、分层 16、7、18 项，构建、Rust 全流程、前端与离线准入通过 |
+
+上述为首版独立测试者的执行结果。`tester-R1.md` SHA-256 为 `8C6E79250B3588F27B2428E8A0D4E70253B21103FD760B179C50781205C3C5F6`。旧版 10 项对照按预期失败，受测版通过。另补的长标识独立探针在旧版退出 101，在受测版退出 0。受测完整 Rust 流程含 2 MiB 样本。前端单测 206、双内核各 57 项。固定公告库重算 1668 个对象及树，离线四项通过，未独立在线刷新。两位审查者核对了同一份报告，确认首版证据未覆盖上述全部反例。`NDC-R1-ENV-01` 为两平台必验缺口。HAPI-011、TRNS-038、TSREF-006 分别为 not-run。
+
+### R1 修复与开发复验
+
+保持原规格和 15 个用例编号。独立测试者补充反例，未改变必验范围。本轮按[审批与提问契约](design.md#审批与提问契约)和[原文交付](design.md#未知通知原文与兼容)修复。以下文件均在 `testing/runs/centralize-native-driver-codecs/`。修复前以 `893c7b2d` 生产文件实测，修复后以 `r1-fix-dev-hashes.txt` 记录十份 Rust 文件的内容。
+
+| 问题 | 复现与修复 | 开发复验 |
+| --- | --- | --- |
+| NDC-IS01、IT01 | 两种原生值可能投影成相同客户端选项号。`r1-fix-red-lib.txt`、`r1-fix-red-callback-2.txt` 和 `r1-fix-red-node-2.txt` 分别复现组内同号、错误发布统一请求和节点错误出卡，退出 101。运行库在发布前校验整组投影唯一性，冲突直接返回取消 | `fix1-pv1-lib.txt`、`fix1-pv2-node.txt` 覆盖不同类型、转义、重复标识、异常标签和逆序。无效组不发布、无历史卡、待决或审批审计，仅一次原生取消。两种合法顺序均可选中非首项，词法、客户端回执与审计一致 |
+| NDC-IT02 | 结构体解码也接受按字段位置构造的数组，旧单项解析错误接纳。`r1-fix-red-lib.txt` 断言失败。协议层先限定选项为对象 | 同上两组日志。位置数组、标量、空值、缺号、重复字段与合法项混排均取消整组，不改变有效对象的展示回退 |
+| NDC-IT03 | `r1-fix-red-lib.txt` 复现位置数组信封被接纳及已知方法缺参错误复制。`r1-fix-red-wire.txt` 实收错误原文。协议限定对象信封，解码与复制判断共用 17 个已知方法的分派 | `fix1-pv1-lib.txt` 和 `fix1-pv1-interop.txt` 验证各已知方法省略与显式空参保留兼容投影、零复制。单路新旧入口、共享创建与恢复交错，未知方法位置参数、解码后方法名、连续帧、错误与释放均通过。单路与共享各 14 种分帧或异常样本，四类非对象另测旧接收入口 |
+| NDC-IS02、IS03 | `r1-fix-base-node.txt` 在 `f3455e47` 生产文件上使用相同入库断言。长标识原锚点正确，实收目标及回执分别错误，退出 101。两代混排均通过 | `fix1-pv2-node.txt` 实测锚点、追加目标和回执与原值相同，发起、追加各一次，正常终态和停机。两代各实收一次正文、图片、文本资源和二进制链接，核对会话号、请求号、原件与顺序 |
+
+首轮补测曾缺少测试导入及传入错误通道类型，首次方法分派编译缺分隔符。修正后分别执行上述用例。静态检查指出的断言、函数长度及异步回执写法已修正，均未将编译失败算作反向验证。
+
+`fix1-dev-codes.txt` 逐组记录命令与退出码。Windows x64 协议、运行库单测 85、133 项，协议自定义入口 15、12、7 项。节点单测 270 项，联调 64、7、3、10、3、25 项，一致性、配置、治理分别 13、37、9 项，PV2 与 PV3 按原标记忽略 11 项。隐私 2 项、脱敏 27、4 项、两个示例、外部消费者 6 个正例、两组各 6 个反例和分层 16、7、18 项均通过。`fix1-db.txt` 复核 RustSec 公开提交及完整树与上述离线库相同，`fix1-deny.txt` 原准入策略四类通过。驱动三包两目标全特性全目标交叉检查通过。
+
+`testing/runs/backend-baseline/batch6-daem012-run.txt` 为单独启用的 Windows Release 资源基线，DAEM-012 实际执行 1 项。受管夹具五会话均摊增量 1178828 字节，缩时空闲回收 281 毫秒。本机同期执行工作区回归，只测宿主进程自身。原始样本见 `testing/runs/backend-baseline/batch6-daem012-893c7b2d-fix1.json`。未代替三平台或真实厂商验收。
+
+`npm run build:rust`、`npm run check:rust`、`npm run check:web` 均退出 0，前端单测 206 项，Chromium 和 WebKit 各 57 项通过。复核十份 Rust 路径的 Git 对象哈希均与开跑时一致。以上为开发证据。六项问题仍待原轮独立复核，集成任务 6.1 未勾选。Linux、macOS 原生执行仍为 not-run，交叉检查不替代原生验证。HAPI-011、TRNS-038 和 TSREF-006 仍各记 not-run。

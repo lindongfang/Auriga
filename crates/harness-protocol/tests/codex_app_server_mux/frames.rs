@@ -15,6 +15,17 @@ use std::fmt::Write as _;
 const WAIT: Duration = Duration::from_secs(10);
 const ABSENT: &str = "  {\"method\":\"private/future\"} \t";
 const NULL: &str = "\t{\"params\":null,\"method\":\"private/future\"} ";
+const POSITIONAL: &str = r#"{"method":"private/future","params":["A"]}"#;
+const KNOWN_WITHOUT_PARAMS: &str = concat!(
+    "{\"method\":\"turn/started\"}\n{\"method\":\"turn/\\u0073tarted\",\"params\":null}\n",
+    "{\"method\":\"item/agentMessage/delta\"}\n{\"method\":\"item/agentMessage/delta\",\"params\":null}\n",
+);
+const FALLBACK_METHODS: [&str; 4] = [
+    "turn/started",
+    "turn/started",
+    "item/agentMessage/delta",
+    "item/agentMessage/delta",
+];
 
 fn original(id: &str) -> String {
     format!(
@@ -34,6 +45,7 @@ fn single_batch(out: &mut impl Write) {
         out,
         &json!({"method":"item/started","params":{"threadId":"A","turnId":"t","item":{"type":"future","id":"item"}}}),
     );
+    writeln!(out, "{}\n{KNOWN_WITHOUT_PARAMS}{POSITIONAL}", original("A")).unwrap();
     write_json_line(
         out,
         &json!({"id":70,"method":"future/reverse","params":{"threadId":"A"}}),
@@ -46,6 +58,7 @@ fn routed_batch(out: &mut impl Write, root: &str) {
         "item":{"type":"collabAgentToolCall","id":"d","tool":"spawnAgent","status":"inProgress",
             "senderThreadId":root,"receiverThreadIds":[child]}}});
     let mut batch = format!("{delegation}\n{NULL}\r\n{ABSENT}\n");
+    batch.push_str(KNOWN_WITHOUT_PARAMS);
     for params in [
         r#"["A"]"#,
         r#"{"threadId":" "}"#,
@@ -83,6 +96,10 @@ fn boundary_batch(mode: &str, out: &mut impl Write) {
         "syntax" => br#"{"method":"private-err""#.to_vec(),
         "version" => br#"{"jsonrpc":"1.0","method":"private-err"}"#.to_vec(),
         "conflict" => br#"{"method":"private-err","result":{}}"#.to_vec(),
+        "array" => br#"[null,null,"private-err",{"threadId":"A"},null,null]"#.to_vec(),
+        "string" => br#""private-err""#.to_vec(),
+        "number" => b"42".to_vec(),
+        "null" => b"null".to_vec(),
         "params" => {
             br#"{"method":"item/agentMessage/delta","params":{"threadId":"A","delta":[]}}"#.to_vec()
         }
@@ -125,6 +142,15 @@ pub(super) fn serve(
                 }
             }
             Some("thread/list") => {
+                if mode == "routed" {
+                    writeln!(
+                        out,
+                        "{}\n{KNOWN_WITHOUT_PARAMS}{}",
+                        original("A"),
+                        original("B")
+                    )
+                    .unwrap();
+                }
                 if !matches!(mode, "single" | "routed") {
                     boundary_batch(mode, out);
                     if !matches!(mode, "lf" | "crlf") {
@@ -164,6 +190,65 @@ fn check_reverse(log: &Path, id: u64) {
     assert_eq!(response["error"]["code"], -32601);
 }
 
+async fn check_single_frames(
+    rx: &mut tokio::sync::mpsc::Receiver<auriga_harness_protocol::CodexReceivedNotification>,
+) {
+    assert_eq!(rx.len(), 16);
+    let mut expected = vec![ABSENT.to_owned(), NULL.to_owned(), original(r"\u0041")];
+    expected.extend((0..20).map(|i| original(&i.to_string())));
+    let mut received = Vec::new();
+    for bytes in &expected {
+        let item = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            item.notification(),
+            CodexServerNotification::Unknown { .. }
+        ));
+        assert!(
+            item.unknown_frame() == Some(bytes.as_bytes()),
+            "original bytes changed"
+        );
+        check_debug(&item);
+        received.push(item);
+    }
+    let known = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+    assert!(
+        matches!(
+            known.notification(),
+            CodexServerNotification::ItemStarted { .. }
+        ) && known.unknown_frame().is_none()
+    );
+    let before = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+    assert!(
+        before.unknown_frame() == Some(original("A").as_bytes()),
+        "missing preceding frame"
+    );
+    for expected in FALLBACK_METHODS {
+        let fallback = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            fallback.notification(),
+            CodexServerNotification::Unknown { method, thread_id: None }
+                if method == expected
+        ));
+        assert!(fallback.unknown_frame().is_none());
+    }
+    let positional = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+    assert!(
+        positional.unknown_frame() == Some(POSITIONAL.as_bytes()),
+        "positional frame changed"
+    );
+    assert!(positional.notification().thread_id().is_none());
+    assert!(
+        received[0].unknown_frame() == Some(ABSENT.as_bytes()),
+        "retained result changed"
+    );
+    assert!(
+        received[2].notification().thread_id() == Some("A"),
+        "escaped thread"
+    );
+    check_reencoding(received[2].unknown_frame().unwrap());
+    check_debug(&received);
+}
+
 pub(super) fn single() {
     build_rt().block_on(async {
         for opt_in in [false, true] {
@@ -193,40 +278,7 @@ pub(super) fn single() {
                         .unwrap();
                 conn.thread_start(&start("A")).await.unwrap();
                 timeout(WAIT, blocked.recv()).await.unwrap().unwrap();
-                assert_eq!(rx.len(), 16);
-                let mut expected = vec![ABSENT.to_owned(), NULL.to_owned(), original(r"\u0041")];
-                expected.extend((0..20).map(|i| original(&i.to_string())));
-                let mut received = Vec::new();
-                for bytes in &expected {
-                    let item = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
-                    assert!(matches!(
-                        item.notification(),
-                        CodexServerNotification::Unknown { .. }
-                    ));
-                    assert!(
-                        item.unknown_frame() == Some(bytes.as_bytes()),
-                        "original bytes changed"
-                    );
-                    check_debug(&item);
-                    received.push(item);
-                }
-                let known = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
-                assert!(
-                    matches!(
-                        known.notification(),
-                        CodexServerNotification::ItemStarted { .. }
-                    ) && known.unknown_frame().is_none()
-                );
-                assert!(
-                    received[0].unknown_frame() == Some(ABSENT.as_bytes()),
-                    "retained result changed"
-                );
-                assert!(
-                    received[2].notification().thread_id() == Some("A"),
-                    "escaped thread"
-                );
-                check_reencoding(received[2].unknown_frame().unwrap());
-                check_debug(&received);
+                check_single_frames(&mut rx).await;
                 conn.thread_list(&ThreadListParams::default())
                     .await
                     .unwrap();
@@ -245,6 +297,24 @@ pub(super) fn single() {
                         i < 23
                     );
                 }
+                let before = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+                assert_eq!(before.thread_id(), Some("A"));
+                for expected in FALLBACK_METHODS {
+                    let fallback = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+                    assert!(matches!(
+                        fallback,
+                        CodexServerNotification::Unknown { method, thread_id: None }
+                            if method == expected
+                    ));
+                }
+                let positional = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+                assert!(matches!(
+                    positional,
+                    CodexServerNotification::Unknown {
+                        thread_id: None,
+                        ..
+                    }
+                ));
                 conn.thread_list(&ThreadListParams::default())
                     .await
                     .unwrap();
@@ -255,7 +325,7 @@ pub(super) fn single() {
             check_reverse(&log, 70);
             conn.shutdown().await.unwrap();
             assert!(!registry.is_pid_managed(pid));
-            assert_eq!(observed.load(Ordering::SeqCst), 24);
+            assert_eq!(observed.load(Ordering::SeqCst), 30);
             let wire = fs::read_to_string(log).unwrap();
             assert_eq!(wire.lines().count(), 5);
             assert_eq!(wire.lines().filter(|s| s.contains("-32601")).count(), 1);
@@ -321,13 +391,13 @@ pub(super) fn routed() {
             for (root, enabled, handle, rx) in
                 [("A", first, &a, &mut a_rx), ("B", !first, &b, &mut b_rx)]
             {
-                assert_eq!(rx.len(), 3);
+                assert_eq!(rx.len(), 4);
                 let delegation = rx.try_recv().unwrap();
                 assert!(
                     delegation.unknown_frame().is_none()
                         && handle.matches_notification(&delegation)
                 );
-                for id in [root.to_owned(), format!("child-{root}")] {
+                for id in [root.to_owned(), format!("child-{root}"), root.to_owned()] {
                     let item = rx.try_recv().unwrap();
                     assert!(
                         handle.matches_notification(&item)
@@ -343,7 +413,7 @@ pub(super) fn routed() {
                 }
                 assert!(rx.is_empty());
             }
-            assert_eq!(delivered.len(), 2);
+            assert_eq!(delivered.len(), 3);
             assert!(
                 *pointers.lock().unwrap() == delivered,
                 "observer saw a different buffer"
@@ -371,6 +441,10 @@ pub(super) fn boundaries() {
             "syntax",
             "version",
             "conflict",
+            "array",
+            "number",
+            "string",
+            "null",
             "params",
         ] {
             let registry = ManagedProcessRegistry::new();
@@ -415,22 +489,55 @@ pub(super) fn boundaries() {
             assert!(rx.is_empty());
             let _ = conn.shutdown().await;
             assert!(!registry.is_pid_managed(pid));
-            check_mux_boundary(mode).await;
+            check_mux_boundary(mode, true).await;
+            if matches!(mode, "array" | "string" | "number" | "null") {
+                check_legacy_boundary(mode).await;
+                check_mux_boundary(mode, false).await;
+            }
         }
     });
 }
 
-async fn check_mux_boundary(mode: &str) {
+async fn check_legacy_boundary(mode: &str) {
+    let registry = ManagedProcessRegistry::new();
+    let mut config =
+        CodexAppServerLaunchConfig::new(mock_spec(&format!("ndc-frame-{mode}"), None, None, None));
+    let seen = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&seen);
+    config.notification_observer = Some(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    let (conn, rx) = connect_codex_app_server(Arc::clone(&registry), config)
+        .await
+        .unwrap();
+    let pid = conn.pid().unwrap();
+    let result = timeout(WAIT, conn.thread_list(&ThreadListParams::default()))
+        .await
+        .unwrap();
+    assert!(
+        result.is_err() && matches!(conn.transport_error(), DriverError::InvalidPayload { .. })
+    );
+    let _ = conn.shutdown().await;
+    assert!(rx.is_empty() && seen.load(Ordering::SeqCst) == 0);
+    assert!(!registry.is_pid_managed(pid));
+}
+
+async fn check_mux_boundary(mode: &str, raw: bool) {
     let registry = ManagedProcessRegistry::new();
     let cfg = CodexMultiplexConfig::new(mock_spec(&format!("ndc-frame-{mode}"), None, None, None));
     let mux = connect_codex_multiplex_client(Arc::clone(&registry), cfg)
         .await
         .unwrap();
     let pid = mux.pid().unwrap();
-    let (_, route, mut rx) = mux
-        .thread_start_with_unknown_frames(&start("A"), CodexThreadRouteConfig::default(), None)
-        .await
-        .unwrap();
+    let (_, route, mut rx) = if raw {
+        mux.thread_start_with_unknown_frames(&start("A"), CodexThreadRouteConfig::default(), None)
+            .await
+            .unwrap()
+    } else {
+        mux.thread_start_routed(&start("A"), CodexThreadRouteConfig::default(), None)
+            .await
+            .unwrap()
+    };
     let result = timeout(WAIT, mux.thread_list(&ThreadListParams::default()))
         .await
         .expect("mux framing timeout");

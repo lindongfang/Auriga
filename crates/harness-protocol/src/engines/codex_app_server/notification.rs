@@ -11,7 +11,7 @@ pub(super) struct UnknownFrame {
 
 impl UnknownFrame {
     pub(super) fn capture(notification: &CodexServerNotification, frame: &[u8]) -> Option<Self> {
-        if !matches!(notification, CodexServerNotification::Unknown { .. }) {
+        if !notification.is_unknown_method() {
             return None;
         }
         Some(Self {
@@ -109,12 +109,79 @@ impl Drop for UnknownFrame {
 
 #[cfg(test)]
 mod tests {
+    use super::super::protocol::{CodexAppServerCodec, IncomingCodexMessage};
     use super::*;
+    use crate::transport::router::WireEnvelopeCodec;
 
     fn notification() -> CodexServerNotification {
         CodexServerNotification::Unknown {
             method: "hidden-method".into(),
             thread_id: None,
+        }
+    }
+
+    #[test]
+    fn ndc_012_known_method_without_parameters_never_copies_the_frame() {
+        let before = frame_counts();
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = SingleNotifications::WithUnknownFrames(tx);
+        for method in [
+            "turn/started",
+            "turn/completed",
+            "item/started",
+            "item/completed",
+            "item/agentMessage/delta",
+            "item/plan/delta",
+            "item/reasoning/textDelta",
+            "item/reasoning/summaryTextDelta",
+            "item/commandExecution/outputDelta",
+            "item/fileChange/outputDelta",
+            "item/fileChange/patchUpdated",
+            "turn/diff/updated",
+            "turn/plan/updated",
+            "thread/tokenUsage/updated",
+            "thread/reverted",
+            "serverRequest/resolved",
+            "error",
+        ] {
+            for suffix in ["", r#","params":null"#] {
+                let escaped = method.replace('e', r"\u0065");
+                let wire = format!(r#"{{"method":"{escaped}"{suffix}}}"#);
+                let IncomingCodexMessage::Notification {
+                    method: name,
+                    params,
+                } = CodexAppServerCodec::parse_line(wire.as_bytes()).unwrap()
+                else {
+                    panic!("expected notification")
+                };
+                let n = CodexServerNotification::parse(&name, params.as_deref()).unwrap();
+                sender.deliver(n, wire.as_bytes());
+                let received = rx.try_recv().unwrap();
+                assert!(matches!(
+                    received.notification(),
+                    CodexServerNotification::Unknown { method: m, thread_id: None } if m == method
+                ));
+                assert!(received.unknown_frame().is_none());
+                assert_eq!(frame_counts(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn ndc_012_position_array_cannot_be_a_notification_envelope() {
+        let before = frame_counts();
+        for raw in [
+            r#"[null,null,"future",{"threadId":"A"},null,null]"#,
+            r#"  ["2.0",null,"future",null,null,null] "#,
+            r#""future""#,
+            "23",
+            "null",
+        ] {
+            assert!(matches!(
+                CodexAppServerCodec::parse_line(raw.as_bytes()),
+                Err(crate::DriverError::InvalidPayload { .. })
+            ));
+            assert_eq!(frame_counts(), before);
         }
     }
 

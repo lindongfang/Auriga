@@ -64,6 +64,10 @@ impl<'a> PermissionOption<'a> {
     /// 缺少或重复 `optionId` 时拒绝整组。可选展示字段异常不改变选择标识。
     #[must_use]
     pub fn parse(raw: &'a RawValue) -> Option<Self> {
+        // 结构体反序列化也接受位置数组。选项必须显式提供命名的 optionId。
+        if !raw.get().trim_start().starts_with('{') {
+            return None;
+        }
         let fields = serde_json::from_str::<OptionFields<'a>>(raw.get()).ok()?;
         let string = |value: &RawValue| serde_json::from_str::<String>(value.get()).ok();
         Some(Self {
@@ -93,6 +97,19 @@ impl PermissionDecisionOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ndc_007_permission_requires_an_object_with_one_named_identifier() {
+        for invalid in [
+            r#"[42,7,"name",null]"#,
+            "[42,null,null,null]",
+            r#"{"name":"missing"}"#,
+            r#"{"optionId":42,"option\u0049d":"other"}"#,
+        ] {
+            let raw = RawValue::from_string(invalid.into()).unwrap();
+            assert!(PermissionOption::parse(&raw).is_none());
+        }
+    }
 
     #[test]
     fn ndc_007_tool_precedence_and_option_lexemes() {
