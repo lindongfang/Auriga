@@ -57,7 +57,7 @@ WP1 先建立反向验证与正向对照。WP2 和 WP3 分包独立，串行落�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、spec、r2_tech、r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 嵌套输出、实收对照、协议和执行前提 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | R1 -> R2。pre-code HDBG-v1 R1 tech 通过，spec 指出 HD-S01。HDBG-v2（设计 `28CDECF37B14`，用例 `CECAFA77B8FB`）两项结构校验及两人增量复核通过。两位新 R2 独立核对目标映射、内联原文及双格式断言，绑定风险未发现新增高危，均通过 |
-| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | 待锁定受测提交 |
+| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 `b7e17a80281a80e2fda6474d082467c6959fe215`。两人核对 tester 逐例报告和 23 份日志哈希，确认两组验收缺口，未发现生产行为变化。修复后须原提出者复核、tester 增量复验和全新 R2 |
 
 ## Main E2E
 
@@ -82,6 +82,10 @@ R2 另发现上游 `harness-api/src/model.rs` 与 `protocol/src/commands.rs` 的
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | HD-S01 | R1 spec | major | pre-code HDBG-v1 | 单独打印 `CodexReviewTarget` 会暴露分支、提交哈希与标题，须独立验证四类目标及父请求 | pre-code HDBG-v2 | closed | spec 复核设计与 HDBG-003 已覆盖双格式、嵌套、标题缺省及完整字节，tech 核对原生映射、编码顺序与内联交付无额外请求 |
+| HD-T01 | 集成 R1 tech | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 首个终态即返回，关闭时未排空，迟到事件可漏检 | 待修复 | open | tester 和 tech 确认。独立副本注入缺失中段和重复终态后旧用例仍通过 |
+| HD-S02 | 集成 R1 spec | blocker | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T01 同源。普通回复仅判断非空，未核对增量次序及唯一终态 | 待修复 | open | spec 复核 `r1-events-negative-before.txt` 后确认假阳性，须分别验证两种错误 |
+| HD-T02 | 集成 R1 tech | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 复用的敏感断言失败时回显表达式或实收原值 | 待修复 | open | tester 以编译器和两个二进制验证失败路径，tech 复核。成功日志无泄漏 |
+| HD-S03 | 集成 R1 spec | major | b7e17a80281a80e2fda6474d082467c6959fe215 | 与 HD-T02 同源。ACP-006、031、授权和 Codex 错误映射需固定断言消息 | 待修复 | open | spec 确认两份临时 Clippy 日志已去除 41、4 行命中内容，需补修复后的故障输出证据 |
 
 ## Verification Results
 
@@ -103,8 +107,27 @@ Windows，日志位于 `testing/runs/redact-harness-debug-output/`。生产差�
 | 平台 | `driver-cross.txt` 三个驱动包对 Linux x86_64 和 macOS arm64 目标静态检查通过。无对应原生执行环境，两个平台的 HDBG-001 至 HDBG-010 原生验收均为 not-run。真实厂商专项 not-run |
 | 供应链 | `cargo deny --all-features --locked --offline check` 的公告、禁用项、许可证及来源检查通过，数据为 `9af89d8dc6de67777f9d58b78106c8add835ea2b`。`pv5-deny.txt` 与 `pv5-deny-retry.txt` 记录官方仓库连接超时及重置，公开接口所见 `65a1036c9f9dd0462391d097dc7c0933d33e7e65` 更新，旧缓存不作为在线检查通过依据 |
 
-### 独立验收
+### 集成 R1 独立验收
+
+Windows x86_64 MSVC，Rust 1.98.1，干净受测提交 `b7e17a80281a80e2fda6474d082467c6959fe215`。下表 SHA 为该提交的缩写。证据位于 `testing/runs/redact-harness-debug-output/`，见 `r1-test-handoff.txt`、`r1-test-status.txt` 和 `r1-test-scan.txt`。tester 逐例交接给主执行者、tech 与 spec，结论 blocked。Linux、macOS 各例均为 not-run，厂商实机专项未运行。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| HDBG-001 至 HDBG-010 | tester | 待交接 | not-run | 待干净受测提交上的独立验收 |
+| HDBG-001 | tester | b7e17a80 | passed | 两包 `redact` 26+4，修复前 17 项失败均已实际命中 |
+| HDBG-002 | tester | b7e17a80 | failed | ACP-006 正向保真通过，失败消息含标记，HD-T02、HD-S03 |
+| HDBG-003 | tester | b7e17a80 | failed | 四类审查目标及 11 类条目通过，失败消息同上 |
+| HDBG-004 | tester | b7e17a80 | failed | 授权展示和交互正常路径通过，失败消息同上 |
+| HDBG-005 | tester | b7e17a80 | failed | 错误映射、诊断、ACP-031 正常路径通过，失败消息同上。证据 `r1-test-hdt02-compiler.txt` |
+| HDBG-006 | tester | b7e17a80 | passed | 参数、环境、输入一致。PV2 沙箱进程清单受限退出 101，原生复跑 10 项通过，13 份摘要与基线一致，共 89 帧、回收 20 个进程 |
+| HDBG-007 | tester | b7e17a80 | not-run | 恢复与报文核对通过。完整事件序列及终态唯一性缺口 HD-T01、HD-S02 |
+| HDBG-008 | tester | b7e17a80 | not-run | 审批、取消、回收及 CMUX-004 通过，终态唯一性缺口同上 |
+| HDBG-009 | tester | b7e17a80 | passed | PV3 沙箱首组退出 101，Windows 原生复跑 4+7+2+2+1 通过 |
+| HDBG-010 | tester | b7e17a80 | not-run | PV4 全部通过，Windows 规格、双内核、构建通过。交接时全量 Rust 在跑，主执行者随后确认 `r1-pv5-status.txt` 退出 0，待 tester 补核。原生三平台未齐 |
+
+在线 `cargo deny` 更新 Git 连接重置。通过官方 API 获取 `65a1036c9f9dd0462391d097dc7c0933d33e7e65` 快照，在本地隔离浅副本核对五份变动文件、目录树 `ead1dc585aea80e7ef229b52a158bf096af9931a`、提交号和干净检出。`cargo deny --config target/verified-rustsec/deny.toml --all-features --locked --offline check` 四类通过。tester 独立校验对象、完整性与配置仅增加 `db-path`，见 `r1-test-supply.txt`。保留在线拉取失败记录。
+
+### R1 修复开发验证
+
+- HD-T01、HD-S02。用 `git archive` 在 `target/hdbg-reference/` 隔离 `bd324c76` 的生产代码，配 `b7e17a80` 的测试。按 `r1-event-reference.txt` 逐类确认宿主事件。仅在对照副本去掉 ACP 默认回复第二段、在宿主转发后追加重复终态，旧恢复测试仍报 1 通过，见 `r1-events-negative-before.txt`。入库修复逐事件比对，并在释放句柄后有界排空。新断言在两版本均通过 10 项受管测试和 3 项负例，13 条进程摘要一致，见 `r1-fix-events*.txt`。再分别注入缺段和重复终态，各退出 101，分别命中增量顺序和尾随事件断言，见 `r1-fix-negative-missing.txt`、`r1-fix-negative-duplicate.txt`。
+- HD-T02、HD-S03。仅调整测试断言。隔离副本将 ACP-006 扩展大整数的期望值替换为错误标记，实际退出 101。输出中固定错误类别 1 次、合成标记及左右值 0 次，见 `r1-fix-negative-diagnostic.txt`。协议单测 63、三个自定义入口 14+6+7 通过，含 ACP-006、ACP-031。格式、两条受影响的 Clippy 及驱动包双目标交叉静态检查通过。见 `r1-fix-pv1-final.txt`、`r1-fix-clippy-*` 和 `r1-fix-cross.txt`。
+- 本次修复相对 `b7e17a80` 仅涉及测试、方案与验证记录，未改生产代码。集成任务保持未完成，独立复验时核对原提交证据适用范围。

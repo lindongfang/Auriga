@@ -381,7 +381,10 @@ mod tests {
             stderr_summary: Some("自定义安全展示文本".to_owned()),
         };
         assert_eq!(policy.risk_hint(), DriverErrorHint::PolicyRestricted);
-        assert!(!policy.to_string().contains("SYN_SECRET"));
+        assert!(
+            !policy.to_string().contains("SYN_SECRET"),
+            "策略错误含敏感内容"
+        );
 
         // 即使展示文本中包含关键词，当结构化 hint 为 None 时也绝不反推。
         let no_reverse_rpc = DriverError::JsonRpcError {
@@ -401,6 +404,6 @@ mod tests {
             operation: "initialize",
         };
         assert_eq!(plain.risk_hint(), DriverErrorHint::None);
-        assert!(!plain.to_string().contains("secret"));
+        assert!(!plain.to_string().contains("secret"), "超时错误含敏感内容");
     }
 }

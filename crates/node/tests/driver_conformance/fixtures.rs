@@ -55,10 +55,19 @@ impl Fixture for Acp {
             (9002, r#"{"outcome":{"outcome":"cancelled"}}"#),
         ],
         cancel_stop: "cancelled",
+        before: Some("perm-before "),
+        after: [Some("perm-selected:num:42"), Some("perm-cancelled")],
     });
     const CANCEL_PROMPT: &'static str = "[SLOW_CANCEL]";
-    const ACTIVE: &'static str = "started-work";
-    const SIBLING_REPLY: &'static str = "safe-chunk-2";
+    const ACTIVE: &'static str = "started-work ";
+
+    fn starts(_turn: u8) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn reply(_pid: u32, _sibling: bool) -> Vec<String> {
+        vec!["ack:".into(), "safe-chunk-1 ".into(), "safe-chunk-2".into()]
+    }
 
     fn setup(tmp: &TempTestDir, scenario: Scenario) -> (HarnessRegistryConfig, LoginEnvSnapshot) {
         let mut env = BTreeMap::from([
@@ -214,10 +223,24 @@ impl Fixture for Codex {
             (9951, r#"{"decision":"cancel"}"#),
         ],
         cancel_stop: "end_turn",
+        before: None,
+        after: [None, None],
     });
     const CANCEL_PROMPT: &'static str = "cancel";
     const ACTIVE: &'static str = "partial-before-interrupt";
-    const SIBLING_REPLY: &'static str = "reused-pid=";
+
+    fn starts(turn: u8) -> Vec<String> {
+        // 启动回执和紧随其后的 turn/started 通知各提供一次相同的锚点。
+        vec![format!("turn-{turn}"); 2]
+    }
+
+    fn reply(pid: u32, sibling: bool) -> Vec<String> {
+        vec![if sibling {
+            format!("reused-pid={pid}")
+        } else {
+            format!("ok-pid={pid}\u{2028}line2\u{2029}line3")
+        }]
+    }
 
     fn setup(tmp: &TempTestDir, scenario: Scenario) -> (HarnessRegistryConfig, LoginEnvSnapshot) {
         let commands = HarnessRegistryConfig::from_lookup(|key| {

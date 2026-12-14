@@ -2914,7 +2914,10 @@ mod tests {
         assert_eq!(wire_val["id"], 42);
         assert_eq!(wire_val["method"], "thread/unsubscribe");
         assert_eq!(wire_val["params"]["threadId"], "thr_unsub_1");
-        assert!(wire_req.contains("900719925474099312345"));
+        assert!(
+            wire_req.contains("900719925474099312345"),
+            "取消订阅请求丢失大整数"
+        );
 
         for (raw_status, expected) in [
             ("unsubscribed", ThreadUnsubscribeStatus::Unsubscribed),
@@ -2928,14 +2931,17 @@ mod tests {
             let parsed: ThreadUnsubscribeResult =
                 serde_json::from_str(&raw_resp).expect("parse ThreadUnsubscribeResult");
             assert_eq!(parsed.status, expected);
-            assert_eq!(
-                parsed.extra.get("bigSeq").map(|v| v.get()),
-                Some("900719925474099312345")
+            assert!(
+                parsed.extra.get("bigSeq").map(|v| v.get()) == Some("900719925474099312345"),
+                "取消订阅回应序号异常"
             );
             let cloned = parsed.clone();
             assert_eq!(parsed, cloned);
             let re_encoded = serde_json::to_string(&parsed).expect("re-encode result");
-            assert!(re_encoded.contains("900719925474099312345"));
+            assert!(
+                re_encoded.contains("900719925474099312345"),
+                "取消订阅重编码丢失大整数"
+            );
             assert!(re_encoded.contains("\"xMeta\":{\"v\":2}"));
         }
 
@@ -3009,7 +3015,10 @@ mod tests {
         })
         .expect("serialize full thread/start");
         assert!(!wire_full.contains("\"jsonrpc\""));
-        assert!(wire_full.contains("900719925474099312345"));
+        assert!(
+            wire_full.contains("900719925474099312345"),
+            "线程创建请求丢失大整数"
+        );
         let full_val: serde_json::Value = serde_json::from_str(&wire_full).expect("json");
         assert_eq!(full_val["params"]["cwd"], "/repo/app");
         assert_eq!(full_val["params"]["model"], "gpt-5.4");
@@ -3099,12 +3108,15 @@ mod tests {
                 .as_ref()
                 .is_some_and(|v| v.get().contains("\"workspaceWrite\""))
         );
-        assert_eq!(
-            parsed_resume.extra.get("bigSeq").map(|v| v.get()),
-            Some("900719925474099312345")
+        assert!(
+            parsed_resume.extra.get("bigSeq").map(|v| v.get()) == Some("900719925474099312345"),
+            "恢复回应序号异常"
         );
         let re_encoded = serde_json::to_string(&parsed_resume).expect("re-encode resume");
-        assert!(re_encoded.contains("900719925474099312345"));
+        assert!(
+            re_encoded.contains("900719925474099312345"),
+            "恢复重编码丢失大整数"
+        );
 
         let parsed_resume_min: ThreadResumeResult =
             serde_json::from_str(r#"{"thread":{"id":"thr_min"}}"#).expect("parse min resume");
@@ -3148,18 +3160,27 @@ mod tests {
         .expect("raw rule");
         let decision = CodexApprovalDecision::RawJson(raw_rule.clone());
         assert!(decision.as_wire_str().is_none());
-        assert_eq!(decision.as_raw_json_literal(), raw_rule.get());
+        assert!(
+            decision.as_raw_json_literal() == raw_rule.get(),
+            "审批原文不一致"
+        );
 
         let dbg_decision = format!("{decision:?}");
-        assert!(!dbg_decision.contains("internal.corp.local"));
-        assert!(!dbg_decision.contains("curl"));
+        assert!(
+            !dbg_decision.contains("internal.corp.local"),
+            "审批决策调试输出含域名"
+        );
+        assert!(!dbg_decision.contains("curl"), "审批决策调试输出含命令");
         assert!(dbg_decision.contains("[REDACTED"));
 
         let wrapped = serde_json::to_string(&ApprovalDecisionResponseBody {
             decision: &decision,
         })
         .expect("serialize response body");
-        assert!(wrapped.contains("900719925474099312345"));
+        assert!(
+            wrapped.contains("900719925474099312345"),
+            "审批决策丢失大整数"
+        );
         assert!(wrapped.starts_with(r#"{"decision":{"acceptWithExecpolicyAmendment""#));
 
         let roundtrip: CodexApprovalDecision =
@@ -3195,8 +3216,11 @@ mod tests {
         let dbg_meta = format!("{meta:?}");
         let dbg_req = format!("{req:?}");
         for text in [&dbg_meta, &dbg_req] {
-            assert!(!text.contains("internal.corp.local"));
-            assert!(!text.contains("curl"));
+            assert!(
+                !text.contains("internal.corp.local"),
+                "审批请求调试输出含域名"
+            );
+            assert!(!text.contains("curl"), "审批请求调试输出含命令");
             assert!(!text.contains("命令执行权限审批"));
             assert!(text.contains("[REDACTED; count=2]"));
         }
@@ -3210,7 +3234,10 @@ mod tests {
         };
         let (hint_auth, msg_auth) = sanitize_turn_error_message(&auth_err);
         assert_eq!(hint_auth, DriverErrorHint::AuthInvalid);
-        assert!(!msg_auth.contains("sk-secret-turn-token"));
+        assert!(
+            !msg_auth.contains("sk-secret-turn-token"),
+            "授权错误含敏感内容"
+        );
 
         let policy_err = CodexTurnError {
             message: Some("request failed".to_owned()),
@@ -3219,7 +3246,10 @@ mod tests {
         };
         let (hint_policy, msg_policy) = sanitize_turn_error_message(&policy_err);
         assert_eq!(hint_policy, DriverErrorHint::PolicyRestricted);
-        assert!(!msg_policy.contains("sk-secret-turn-token"));
+        assert!(
+            !msg_policy.contains("sk-secret-turn-token"),
+            "策略错误含敏感内容"
+        );
 
         let quota_err = CodexTurnError {
             message: Some("upstream error".to_owned()),
@@ -3234,6 +3264,9 @@ mod tests {
         };
         let (hint_quota, msg_quota) = sanitize_turn_error_message(&quota_err);
         assert_eq!(hint_quota, DriverErrorHint::QuotaExceeded);
-        assert!(!msg_quota.contains("sk-secret-turn-token"));
+        assert!(
+            !msg_quota.contains("sk-secret-turn-token"),
+            "配额错误含敏感内容"
+        );
     }
 }

@@ -800,7 +800,10 @@ mod tests {
         router_tos.push_stderr_chunk(b"HTTP 403 Terms of Service restricted SYN_SECRET_ROUTER");
         let err_tos = router_tos.transport_error();
         assert_eq!(err_tos.risk_hint(), DriverErrorHint::PolicyRestricted);
-        assert!(!err_tos.to_string().contains("SYN_SECRET_ROUTER"));
+        assert!(
+            !err_tos.to_string().contains("SYN_SECRET_ROUTER"),
+            "传输错误含标准错误原文"
+        );
 
         let router_rate = RpcRouter::new(8, CancellationToken::new());
         router_rate.push_stderr_chunk(b"429 too many requests");

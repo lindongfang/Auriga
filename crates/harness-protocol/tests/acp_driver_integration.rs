@@ -1222,24 +1222,30 @@ fn test_acp_002_version_negotiation() {
         result
             .agent_info
             .as_ref()
-            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+            .is_some_and(|raw| raw.get().contains("900719925474099312345")),
+        "握手代理信息丢失大整数"
     );
     assert!(
         result
             .agent_capabilities
             .as_ref()
-            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+            .is_some_and(|raw| raw.get().contains("900719925474099312345")),
+        "握手能力丢失大整数"
     );
     let info = c2.negotiated_info();
     assert!(info.supports_resume_session);
     assert!(!info.supports_load_session);
     assert!(!info.supports_list_sessions);
     assert!(c2.is_alive());
-    assert_eq!(
-        info.agent_info.expect("v2 implementation info").extra["x_large"].get(),
-        "900719925474099312345"
+    assert!(
+        info.agent_info.expect("v2 implementation info").extra["x_large"].get()
+            == "900719925474099312345",
+        "代理信息扩展异常"
     );
-    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
+    assert!(
+        result.extra["x_trace"].get() == "900719925474099312345",
+        "第二版握手扩展异常"
+    );
     rt.block_on(c2.shutdown()).unwrap_or_else(|e| panic!("{e}"));
     assert!(!c2.is_alive());
 
@@ -1265,7 +1271,10 @@ fn test_acp_002_version_negotiation() {
             .as_ref()
             .is_some_and(|raw| raw.get().contains("loadSession"))
     );
-    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
+    assert!(
+        result.extra["x_trace"].get() == "900719925474099312345",
+        "第一版握手扩展异常"
+    );
     rt.block_on(c1.shutdown()).unwrap_or_else(|e| panic!("{e}"));
     assert!(!c1.is_alive());
 
@@ -1645,14 +1654,13 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
             extra,
         }))
         .unwrap_or_else(|e| panic!("session/new 失败：{e}"));
-    assert_eq!(
-        created.extra.get("x_big_int").map(|v| v.get()),
-        Some("900719925474099312345"),
+    assert!(
+        created.extra.get("x_big_int").map(|v| v.get()) == Some("900719925474099312345"),
         "超 2^53 大整数字面量必须 100% 原样词法保真"
     );
-    assert_eq!(
-        created.extra.get("x_vendor_meta").map(|v| v.get()),
-        Some(r#"{"nested":true}"#)
+    assert!(
+        created.extra.get("x_vendor_meta").map(|v| v.get()) == Some(r#"{"nested":true}"#),
+        "会话扩展未原样返回"
     );
 
     let err = rt
@@ -1667,8 +1675,12 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
         .unwrap_or_else(|| panic!("应返回对端业务错误"));
     let disp = err.to_string();
     let dbg = format!("{err:?}");
-    assert!(!disp.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"));
-    assert!(!dbg.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"));
+    for output in [&disp, &dbg] {
+        assert!(
+            !output.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"),
+            "ACP 回合错误含提示正文"
+        );
+    }
     assert!(!disp.contains('\n') && !disp.contains('\t'));
 
     let _ = rt
@@ -1684,9 +1696,9 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
     let upd1 = rt
         .block_on(update_rx.recv())
         .unwrap_or_else(|| panic!("缺少 update"));
-    assert_eq!(
-        upd1.extra.get("x_seq").map(|v| v.get()),
-        Some("900719925474099312345")
+    assert!(
+        upd1.extra.get("x_seq").map(|v| v.get()) == Some("900719925474099312345"),
+        "更新序号未原样返回"
     );
 
     rt.block_on(conn.shutdown())
@@ -2090,6 +2102,19 @@ fn test_pending_permission_shutdown() {
     exercise_pending_permission("permission_shutdown");
 }
 
+fn assert_pending_tool_metadata(request: &AcpPermissionRequest) {
+    let tool = request.params.tool_call().expect("v2 subject tool call");
+    assert!(
+        tool.get().contains("900719925474099312345"),
+        "工具元数据丢失大整数"
+    );
+    assert!(
+        request.params.options[0].get().contains(r#""\u0061llow""#),
+        "原生审批选项转义改变"
+    );
+    assert!(!format!("{request:?}").contains("42"), "审批请求泄漏编号");
+}
+
 fn exercise_pending_permission(mode: &str) {
     build_rt().block_on(async {
         let shutdown = mode == "permission_shutdown";
@@ -2102,16 +2127,16 @@ fn exercise_pending_permission(mode: &str) {
             Box::pin(async move {
                 match &request.request_id {
                     JsonRpcId::String(id) if !shutdown && id == "42" => {
-                        let tool = request.params.tool_call().expect("v2 subject tool call");
-                        assert!(tool.get().contains("900719925474099312345"));
-                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
-                        assert!(!format!("{request:?}").contains("42"));
+                        assert_pending_tool_metadata(&request);
                     }
                     JsonRpcId::Number(42) if !shutdown => {
                         assert!(request.params.tool_call().is_none());
                         assert!(request.params.subject.is_none());
                         assert!(!request.cancellation.is_cancelled());
-                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        assert!(
+                            request.params.options[0].get().contains(r#""\u0061llow""#),
+                            "原生审批选项转义改变"
+                        );
                         return AcpPermissionDecision {
                             outcome: PermissionDecisionOutcome::Selected {
                                 option_id: raw(r#""\u0061llow""#),
@@ -2592,12 +2617,12 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         .err()
         .unwrap_or_else(|| panic!("stderr_tos_exit 必须失败"));
     assert_eq!(err1.risk_hint(), DriverErrorHint::PolicyRestricted);
-    assert!(
-        !err1
-            .to_string()
-            .contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX")
-    );
-    assert!(!format!("{err1:?}").contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX"));
+    for output in [err1.to_string(), format!("{err1:?}")] {
+        assert!(
+            !output.contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX"),
+            "错误输出含标准错误原文"
+        );
+    }
     rt.block_on(conn1.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
 
@@ -2617,8 +2642,12 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         .err()
         .unwrap_or_else(|| panic!("rpc_quota_secret 必须失败"));
     assert_eq!(err2.risk_hint(), DriverErrorHint::QuotaExceeded);
-    assert!(!err2.to_string().contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
-    assert!(!format!("{err2:?}").contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
+    for output in [err2.to_string(), format!("{err2:?}")] {
+        assert!(
+            !output.contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"),
+            "错误输出含 RPC 原文"
+        );
+    }
     rt.block_on(conn2.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
 }

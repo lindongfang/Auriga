@@ -244,17 +244,20 @@ mod tests {
         )
         .expect("valid https url");
         assert_eq!(https.scheme(), "https");
-        assert_eq!(https.display_host(), "auth.example.com");
-        assert_eq!(https.display_origin(), "https://auth.example.com");
-        assert_eq!(https.display_path(), "/oauth/authorize");
+        assert!(
+            https.display_host() == "auth.example.com"
+                && https.display_origin() == "https://auth.example.com"
+                && https.display_path() == "/oauth/authorize",
+            "授权地址展示字段异常"
+        );
         assert!(https.has_query_params());
         let dbg = format!("{https:?}");
         assert!(dbg.contains("ValidatedExternalAuthUrl"));
         assert!(!dbg.contains(https.display_host()), "调试输出含授权主机");
         assert!(!dbg.contains(https.display_path()), "调试输出含授权路径");
-        assert!(!dbg.contains("SECRET_OAUTH_999"));
-        assert!(!dbg.contains("state="));
-        assert!(!dbg.contains("frag"));
+        for marker in ["SECRET_OAUTH_999", "state=", "frag"] {
+            assert!(!dbg.contains(marker), "调试输出含授权参数或片段");
+        }
 
         let custom_port = validate_external_auth_url("https://sso.corp.test:8443")
             .expect("valid https custom port");

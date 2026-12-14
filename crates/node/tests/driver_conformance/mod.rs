@@ -1,5 +1,6 @@
 //! 公共断言只消费会话实测能力和子进程记录。夹具提供输入与预期，不能跳过公共检查。
 
+mod events;
 mod fixtures;
 mod wire;
 pub(super) use fixtures::{Acp, Codex};
@@ -60,7 +61,8 @@ pub(super) trait Fixture {
     const APPROVAL: Option<Approval>;
     const CANCEL_PROMPT: &'static str;
     const ACTIVE: &'static str;
-    const SIBLING_REPLY: &'static str;
+    fn starts(turn: u8) -> Vec<String>;
+    fn reply(pid: u32, sibling: bool) -> Vec<String>;
 
     fn setup(tmp: &TempTestDir, scenario: Scenario) -> (HarnessRegistryConfig, LoginEnvSnapshot);
     fn handshake() -> Vec<Request>;
@@ -84,6 +86,8 @@ pub(super) struct Approval {
     raw_option: &'static str,
     replies: [(u64, &'static str); 2],
     cancel_stop: &'static str,
+    before: Option<&'static str>,
+    after: [Option<&'static str>; 2],
 }
 
 struct Context<'a> {
@@ -123,9 +127,13 @@ impl Context<'_> {
         session
     }
 
-    async fn close(&mut self, session: &OpenedHarnessSession) {
+    async fn close(&mut self, mut session: OpenedHarnessSession) {
         session.handle.shutdown().await.expect("close session");
         self.active.retain(|h| !Arc::ptr_eq(h, &session.handle));
+        drop(session.handle);
+        events::drain(&mut session.events)
+            .await
+            .expect("unexpected events after terminal");
     }
 
     fn wire(&self) -> Vec<String> {
@@ -185,29 +193,19 @@ async fn event(session: &mut OpenedHarnessSession) -> HarnessStreamEvent {
     event
 }
 
-async fn finish(session: &mut OpenedHarnessSession, expected: &str) -> String {
-    let mut output = String::new();
-    loop {
-        match event(session).await {
-            HarnessStreamEvent::Delta {
-                text_delta: Some(text),
-                ..
-            } => output.push_str(&text),
-            HarnessStreamEvent::TurnFinished { stop_reason } => {
-                assert!(stop_reason == expected, "unexpected terminal");
-                return output;
-            }
-            HarnessStreamEvent::PermissionRequested(_) => panic!("unexpected approval"),
-            _ => {}
-        }
-    }
-}
-
-async fn round_trip(session: &mut OpenedHarnessSession, text: &str) -> String {
+async fn round_trip<F: Fixture>(
+    session: &mut OpenedHarnessSession,
+    text: &str,
+    pid: u32,
+    turn: u8,
+    sibling: bool,
+) {
     session.handle.prompt(text, &[]).await.expect("submit");
-    let output = finish(session, "end_turn").await;
-    assert!(!output.is_empty(), "empty turn");
-    output
+    events::starts::<F>(session, turn).await;
+    for chunk in F::reply(pid, sibling) {
+        events::chunk(session, &chunk).await;
+    }
+    events::finish(session, "end_turn").await;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -241,8 +239,10 @@ async fn lifecycle<F: Fixture>(
     let mut session = ctx.open::<F>(&spec, profile).await;
     let id = native_id(&session).to_owned();
     let declared = capabilities(&session).supports_native_resume;
-    round_trip(&mut session, FIRST).await;
-    ctx.close(&session).await;
+    let pid = F::launches(ctx.tmp)[before].0;
+    round_trip::<F>(&mut session, FIRST, pid, 1, false).await;
+    let initial_model = session.initial_model.take();
+    ctx.close(session).await;
     let restored = ctx.adapter.resume_session(spec.clone(), id.clone()).await;
     if let Ok(ref session) = restored {
         ctx.active.push(Arc::clone(&session.handle));
@@ -267,10 +267,7 @@ async fn lifecycle<F: Fixture>(
             "recovery changed the native session"
         );
         check_capabilities::<F>(&resumed, profile);
-        assert!(
-            session.initial_model != resumed.initial_model,
-            "stale model"
-        );
+        assert!(initial_model != resumed.initial_model, "stale model");
         assert!(
             resumed.initial_model.as_deref() == Some(OBSERVED),
             "missing observed model"
@@ -287,8 +284,8 @@ async fn lifecycle<F: Fixture>(
             ctx.registry.is_pid_managed(pid),
             "unmanaged restore process"
         );
-        round_trip(&mut resumed, NEXT).await;
-        ctx.close(&resumed).await;
+        round_trip::<F>(&mut resumed, NEXT, pid, 2, false).await;
+        ctx.close(resumed).await;
         expected.extend(restored_process, F::after_open());
         expected.send(restored_process, F::prompt(&id, NEXT));
         expected.release::<F>(restored_process, &id);
@@ -312,7 +309,7 @@ async fn approval<F: Fixture>(ctx: &mut Context<'_>) -> String {
     let spec = ctx.launch::<F>(profile);
     let mut session = ctx.open::<F>(&spec, profile).await;
     if !capabilities(&session).supports_interactive_approval {
-        ctx.close(&session).await;
+        ctx.close(session).await;
         return "approval=false actual=not-run(not advertised)".into();
     }
     let policy = F::APPROVAL.expect("approval expectations");
@@ -323,12 +320,12 @@ async fn approval<F: Fixture>(ctx: &mut Context<'_>) -> String {
             .prompt(policy.prompt, &[])
             .await
             .expect("trigger approval");
-        let request = loop {
-            match event(&mut session).await {
-                HarnessStreamEvent::PermissionRequested(req) => break req,
-                HarnessStreamEvent::TurnFinished { .. } => panic!("missing approval"),
-                _ => {}
-            }
+        events::starts::<F>(&mut session, 1 + u8::from(cancel)).await;
+        if let Some(before) = policy.before {
+            events::chunk(&mut session, before).await;
+        }
+        let HarnessStreamEvent::PermissionRequested(request) = event(&mut session).await else {
+            panic!("missing approval");
         };
         assert!(request.subagent_session_id.is_none());
         assert!(!request.approval_id.is_empty() && previous.as_ref() != Some(&request.approval_id));
@@ -351,7 +348,10 @@ async fn approval<F: Fixture>(ctx: &mut Context<'_>) -> String {
         };
         assert!(request.responder.send(decision).is_ok());
         assert!(request.response_committed.await.expect("missing receipt"));
-        finish(
+        if let Some(after) = policy.after[usize::from(cancel)] {
+            events::chunk(&mut session, after).await;
+        }
+        events::finish(
             &mut session,
             if cancel {
                 policy.cancel_stop
@@ -361,13 +361,13 @@ async fn approval<F: Fixture>(ctx: &mut Context<'_>) -> String {
         )
         .await;
     }
-    ctx.close(&session).await;
     let mut expected = Transcript::new::<F>(&spec.workspace_path);
     for (id, raw) in policy.replies {
         expected.send(0, F::prompt(native_id(&session), policy.prompt));
         expected.reply(id, raw);
     }
     expected.release::<F>(0, native_id(&session));
+    ctx.close(session).await;
     ctx.check::<F>(&expected, 0);
     "approval=true actual=selected,cancelled receipts=2".into()
 }
@@ -390,29 +390,15 @@ async fn cancel<F: Fixture>(ctx: &mut Context<'_>) -> String {
         .prompt(F::CANCEL_PROMPT, &[])
         .await
         .expect("prompt");
-    loop {
-        match event(&mut a).await {
-            HarnessStreamEvent::Delta {
-                text_delta: Some(text),
-                ..
-            } if text.contains(F::ACTIVE) => break,
-            HarnessStreamEvent::TurnFinished { .. } => panic!("turn ended before cancel"),
-            _ => {}
-        }
-    }
+    events::starts::<F>(&mut a, 1).await;
+    events::chunk(&mut a, F::ACTIVE).await;
     a.handle.cancel().await.expect("cancel");
-    finish(&mut a, "cancelled").await;
+    events::finish(&mut a, "cancelled").await;
     assert!(b.events.is_empty(), "target events leaked to sibling");
-    let reply = round_trip(&mut b, NEXT).await;
+    let pid = launches.last().expect("peer").0;
+    round_trip::<F>(&mut b, NEXT, pid, 2, true).await;
     assert!(a.events.is_empty(), "sibling events leaked to target");
-    assert!(reply.contains(F::SIBLING_REPLY) && !reply.contains(F::ACTIVE));
-    assert!(
-        ctx.registry
-            .is_pid_managed(launches.last().expect("peer").0)
-    );
-    ctx.close(&a).await;
-    ctx.close(&b).await;
-    assert_eq!(F::launches(ctx.tmp).len(), launches.len());
+    assert!(ctx.registry.is_pid_managed(pid));
     let mut expected = Transcript::new::<F>(&spec.workspace_path);
     let peer = expected.next_session::<F>();
     expected.send(peer, F::create(&spec.workspace_path));
@@ -422,6 +408,9 @@ async fn cancel<F: Fixture>(ctx: &mut Context<'_>) -> String {
     expected.send(peer, F::prompt(native_id(&b), NEXT));
     expected.release::<F>(0, native_id(&a));
     expected.release::<F>(peer, native_id(&b));
+    ctx.close(a).await;
+    ctx.close(b).await;
+    assert_eq!(F::launches(ctx.tmp).len(), launches.len());
     ctx.check::<F>(&expected, 0);
     "actual=cancelled sibling=completed".into()
 }
@@ -461,11 +450,11 @@ async fn exercise<F: Fixture>(ctx: &mut Context<'_>, scenario: Scenario) -> Stri
             let spec = ctx.launch::<F>(profile);
             let mut session = ctx.open::<F>(&spec, profile).await;
             let text = " hdz输入\n\"中文\" ";
-            round_trip(&mut session, text).await;
-            ctx.close(&session).await;
+            round_trip::<F>(&mut session, text, F::launches(ctx.tmp)[0].0, 1, false).await;
             let mut expected = Transcript::new::<F>(&spec.workspace_path);
             expected.send(0, F::prompt(native_id(&session), text));
             expected.release::<F>(0, native_id(&session));
+            ctx.close(session).await;
             ctx.check::<F>(&expected, 0);
             format!("formatted={formatted} custom={custom} input-bytes=passed")
         }

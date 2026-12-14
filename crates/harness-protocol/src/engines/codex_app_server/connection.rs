@@ -1284,19 +1284,23 @@ mod tests {
         }"#;
         let thread: CodexThread = serde_json::from_str(raw_thread).expect("defensive parse thread");
         assert_eq!(thread.id, "thr_1");
-        assert_eq!(
-            thread.extra.get("bigSeq").map(|v| v.get()),
-            Some("900719925474099312345")
+        assert!(
+            thread.extra.get("bigSeq").map(|v| v.get()) == Some("900719925474099312345"),
+            "线程扩展序号异常"
         );
         assert!(
             thread
                 .extra
                 .get("x_codex_meta")
-                .is_some_and(|v| v.get().contains("900719925474099312345"))
+                .is_some_and(|v| v.get().contains("900719925474099312345")),
+            "线程嵌套扩展异常"
         );
 
         let re_encoded = serde_json::to_string(&thread).expect("re-serialize thread");
-        assert!(re_encoded.contains("900719925474099312345"));
+        assert!(
+            re_encoded.contains("900719925474099312345"),
+            "线程重编码丢失大整数"
+        );
 
         let turns = thread.turns.as_ref().expect("turns");
         assert_eq!(turns[0].status, CodexTurnStatus::Unknown);
@@ -1352,9 +1356,9 @@ mod tests {
         );
         assert_eq!(auth.risk_hint(), DriverErrorHint::AuthInvalid);
         let rendered = format!("{auth} {auth:?}");
-        assert!(!rendered.contains("sk-secret-12345"));
-        assert!(!rendered.contains("/Users/alice"));
-        assert!(!rendered.contains("secret prompt"));
+        for marker in ["sk-secret-12345", "/Users/alice", "secret prompt"] {
+            assert!(!rendered.contains(marker), "授权错误输出含敏感内容");
+        }
 
         let rate = sanitize_codex_rpc_error(429, "rate limit exceeded", "turn/start");
         assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
@@ -1401,7 +1405,10 @@ mod tests {
             instructions: "secret-review-instructions".to_owned(),
         };
         let target_dbg = format!("{custom_target:?}");
-        assert!(!target_dbg.contains("secret-review-instructions"));
+        assert!(
+            !target_dbg.contains("secret-review-instructions"),
+            "审查目标泄漏指令"
+        );
         assert!(target_dbg.contains("[REDACTED]"));
 
         let rev_req = ReviewStartParams {
@@ -1461,9 +1468,9 @@ mod tests {
                     }
                 );
                 let dbg = format!("{:?}", changes[0]);
-                assert!(!dbg.contains("src/old.rs"));
-                assert!(!dbg.contains("src/new.rs"));
-                assert!(!dbg.contains("secret-diff"));
+                for marker in ["src/old.rs", "src/new.rs", "secret-diff"] {
+                    assert!(!dbg.contains(marker), "变更调试输出含路径或正文");
+                }
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -1526,8 +1533,9 @@ mod tests {
             }
         );
         let rendered = format!("{steerable_err:?}");
-        assert!(!rendered.contains("/Users/bob"));
-        assert!(!rendered.contains("secret prompt foo"));
+        for marker in ["/Users/bob", "secret prompt foo"] {
+            assert!(!rendered.contains(marker), "回合错误输出含敏感内容");
+        }
 
         let revert_unsupported =
             sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "thread/revert");
@@ -1620,9 +1628,9 @@ mod tests {
         assert_eq!(ml_res.data.len(), 2);
         assert_eq!(ml_res.data[0].canonical_model_id(), Some("gpt-5.4"));
         assert_eq!(ml_res.data[1].canonical_model_id(), Some("internal-hidden"));
-        assert_eq!(
-            ml_res.data[0].extra["futureField"].get(),
-            "900719925474099312345"
+        assert!(
+            ml_res.data[0].extra["futureField"].get() == "900719925474099312345",
+            "模型扩展大整数异常"
         );
         let model_list_unsupported =
             sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "model/list");
@@ -1661,11 +1669,14 @@ mod tests {
             .available_decisions
             .expect("available decisions present");
         assert_eq!(decisions.len(), 5);
-        assert_eq!(decisions[0].get(), r#""accept""#);
-        assert!(decisions[1].get().contains("prod.internal.corp"));
-        assert!(decisions[2].get().contains("api.internal.corp"));
-        assert!(decisions[3].get().contains("900719925474099312345"));
-        assert_eq!(decisions[4].get(), r#""cancel""#);
+        assert!(
+            decisions[0].get() == r#""accept""#
+                && decisions[1].get().contains("prod.internal.corp")
+                && decisions[2].get().contains("api.internal.corp")
+                && decisions[3].get().contains("900719925474099312345")
+                && decisions[4].get() == r#""cancel""#,
+            "原生审批选项内容或次序异常"
+        );
 
         let file_raw = RawValue::from_string(
             r#"{
@@ -1710,11 +1721,20 @@ mod tests {
         let written = queue.pop_blocking().expect("written line");
         let line_text = std::str::from_utf8(&written).expect("utf8");
         assert!(!line_text.contains("\"jsonrpc\""));
-        assert!(line_text.contains(r#""id":"req-raw-1""#));
-        assert!(line_text.contains("900719925474099312345"));
+        assert!(
+            line_text.contains(r#""id":"req-raw-1""#),
+            "审批回复编号编码异常"
+        );
+        assert!(
+            line_text.contains("900719925474099312345"),
+            "审批回复丢失大整数"
+        );
         let line_val: serde_json::Value = serde_json::from_str(line_text).expect("valid json");
-        assert_eq!(line_val["id"], "req-raw-1");
-        assert_eq!(line_val["result"]["decision"]["futureRule"]["nested"], true);
+        assert!(line_val["id"] == "req-raw-1", "审批回复编号不匹配");
+        assert!(
+            line_val["result"]["decision"]["futureRule"]["nested"] == true,
+            "审批回复嵌套字段异常"
+        );
 
         // 超 MAX_CODEX_LINE_BYTES 拒绝入队
         let huge_payload = format!("\"{}\"", "a".repeat(MAX_CODEX_LINE_BYTES));
