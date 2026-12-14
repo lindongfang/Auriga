@@ -545,6 +545,15 @@ pub struct TwoTierIdempotencyService {
     unpersisted_approvals: Mutex<VecDeque<UnpersistedApproval>>,
 }
 
+fn is_history_read(command: &CommandPayload) -> bool {
+    matches!(
+        command,
+        CommandPayload::HistoryDetail(_)
+            | CommandPayload::SessionHistoryPage(_)
+            | CommandPayload::SessionSubagentsList(_)
+    )
+}
+
 impl TwoTierIdempotencyService {
     /// 使用标准默认配置构造两级幂等协调服务。
     #[must_use]
@@ -699,24 +708,12 @@ impl TwoTierIdempotencyService {
 
         // 授权和在途协调已完成。瞬态操作只读键索引，不向持久库发起预检。
         let extension = matches!(command, CommandPayload::ReadOnlyExtension(_));
-        if durability == CommandDurability::Ephemeral {
-            match self.control_store.has_persistent_key(
-                client_id,
-                request_id,
-                now_ms,
-                self.persistent_window_ms,
-            ) {
-                Ok(true) => return ConnectionIdempotencyWindow::conflict_outcome(),
-                Ok(false) => {}
-                Err(_) => return unavailable_outcome("回执索引暂不可用"),
-            }
+        if durability == CommandDurability::Ephemeral
+            && let Some(conflict) = self.persistent_key_conflict(client_id, request_id, now_ms)
+        {
+            return conflict;
         }
-        let history = matches!(
-            command,
-            CommandPayload::HistoryDetail(_)
-                | CommandPayload::SessionHistoryPage(_)
-                | CommandPayload::SessionSubagentsList(_)
-        );
+        let history = is_history_read(command);
         if let Some(hit) = self.check_ephemeral(client_id, request_id, &fingerprint)
             && !(history
                 && !matches!(command,CommandPayload::SessionHistoryPage(p) if p.generation.is_none() && p.continuation.is_none() && p.recovery_id.is_none())
@@ -870,6 +867,24 @@ impl TwoTierIdempotencyService {
             pending.retain(|candidate| candidate.key != approval.key);
         }
         approval.outcome
+    }
+
+    fn persistent_key_conflict(
+        &self,
+        client_id: &str,
+        request_id: &str,
+        now_ms: i64,
+    ) -> Option<CommandOutcome> {
+        match self.control_store.has_persistent_key(
+            client_id,
+            request_id,
+            now_ms,
+            self.persistent_window_ms,
+        ) {
+            Ok(true) => Some(ConnectionIdempotencyWindow::conflict_outcome()),
+            Ok(false) => None,
+            Err(_) => Some(unavailable_outcome("回执索引暂不可用")),
+        }
     }
 
     fn check_ephemeral(
