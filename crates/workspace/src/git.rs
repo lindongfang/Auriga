@@ -47,8 +47,20 @@ impl Drop for CreationGuard<'_> {
     }
 }
 
+/// 只标识命令用途，不携带参数、工作目录或输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitCommandKind {
+    Files,
+    FileProbe,
+    FileStatus,
+    FileDiff,
+    FileShow,
+    Worktree,
+}
+
 #[derive(Debug)]
 pub struct GitHost {
+    observe: fn(GitCommandKind, CaptureError),
     pub(crate) registry: Arc<ManagedProcessRegistry>,
     closed: AtomicBool,
     active: Mutex<Activity>,
@@ -63,7 +75,16 @@ pub struct GitOperation {
 impl GitHost {
     #[must_use]
     pub fn new(registry: Arc<ManagedProcessRegistry>) -> Arc<Self> {
+        Self::with_capture_observer(registry, |_, _| {})
+    }
+    /// 在业务降级前同步交付一次失败分类。观察函数不应阻塞或发起重试。
+    #[must_use]
+    pub fn with_capture_observer(
+        registry: Arc<ManagedProcessRegistry>,
+        observe: fn(GitCommandKind, CaptureError),
+    ) -> Arc<Self> {
         Arc::new(Self {
+            observe,
             registry,
             closed: false.into(),
             active: Mutex::new(Activity::default()),
@@ -162,6 +183,22 @@ impl GitOperation {
 
     pub(crate) fn run(
         &self,
+        spec: ManagedProcessSpec,
+        cwd: &Path,
+        timeout: Duration,
+        limit: usize,
+        kind: GitCommandKind,
+    ) -> Result<CaptureResult, CaptureError> {
+        self.execute(spec, cwd, timeout, limit, kind == GitCommandKind::Worktree)
+            .inspect_err(|error| {
+                #[cfg(any(test, feature = "test-support"))]
+                eprintln!("Git capture failed: {error:?} kind={kind:?}");
+                (self.host.observe)(kind, *error);
+            })
+    }
+
+    fn execute(
+        &self,
         mut spec: ManagedProcessSpec,
         cwd: &Path,
         timeout: Duration,
@@ -247,6 +284,22 @@ fn find_env_case_insensitive<'a>(
 }
 
 #[cfg(test)]
+pub(crate) fn recording_host(
+    registry: Arc<ManagedProcessRegistry>,
+) -> (
+    Arc<GitHost>,
+    impl Fn() -> Option<(GitCommandKind, CaptureError)>,
+) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(GitCommandKind, CaptureError)>> = const { std::cell::Cell::new(None) };
+    }
+    let host = GitHost::with_capture_observer(registry, |kind, error| {
+        assert!(LAST.replace(Some((kind, error))).is_none());
+    });
+    (host, || LAST.take())
+}
+
+#[cfg(test)]
 mod creation_tests {
     use super::*;
 
@@ -266,7 +319,7 @@ mod creation_tests {
                 &std::env::current_dir().unwrap(),
                 Duration::from_secs(5),
                 1024,
-                true,
+                GitCommandKind::Worktree,
             );
             let tracked = registry.snapshot().registered;
             registry.inject_termination_failure(false);

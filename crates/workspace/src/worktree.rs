@@ -152,6 +152,8 @@ pub enum WorktreeOpError {
     Timeout,
     /// 已尝试创建，但无法确认最终状态。
     CreationUnconfirmed,
+    /// 捕获或回收失败。对外仅报告通用执行失败。
+    Capture(auriga_platform::process::CaptureError),
     /// `git` 命令返回非零退出状态（附脱敏简短错误摘要）。
     CommandFailed {
         /// 出错操作阶段名称。
@@ -168,6 +170,15 @@ pub enum WorktreeOpError {
     },
 }
 
+impl From<auriga_platform::process::CaptureError> for WorktreeOpError {
+    fn from(error: auriga_platform::process::CaptureError) -> Self {
+        use auriga_platform::process::{CaptureCause, ReapState};
+        match (error.cause, error.reap) {
+            (Some(CaptureCause::Timeout), Some(ReapState::Confirmed)) => Self::Timeout,
+            _ => Self::Capture(error),
+        }
+    }
+}
 impl WorktreeOpError {
     fn io(op: &'static str, source: io::Error) -> Self {
         Self::Io { op, source }
@@ -186,6 +197,7 @@ impl fmt::Display for WorktreeOpError {
             Self::GitNotFound => write!(f, "未在可用 PATH 中找到 git 可执行文件"),
             Self::CreationUnconfirmed => write!(f, "工作树创建结果未确认，未自动清理目标目录"),
             Self::Timeout => write!(f, "Git Worktree 命令执行超时并已回收"),
+            Self::Capture(_) => write!(f, "Git Worktree 操作失败（git）：执行失败或输出不完整"),
             Self::CommandFailed { op, detail } => {
                 if detail.is_empty() {
                     write!(f, "Git Worktree 操作失败（{op}）")
@@ -1285,21 +1297,14 @@ fn run_git_os_args(
     spec.base_env = opts.base_env.clone();
     let output = opts
         .operation
-        .run(spec, cwd, opts.timeout, MAX_CAPTURED_STREAM_BYTES, true)
-        .map_err(|err| {
-            #[cfg(any(test, feature = "test-support"))]
-            eprintln!("Git capture failed: {err:?}");
-            match err {
-                auriga_platform::process::CaptureError {
-                    cause: Some(auriga_platform::process::CaptureCause::Timeout),
-                    reap: Some(auriga_platform::process::ReapState::Confirmed),
-                } => WorktreeOpError::Timeout,
-                _ => WorktreeOpError::CommandFailed {
-                    op: "git",
-                    detail: "执行失败或输出不完整".into(),
-                },
-            }
-        })?;
+        .run(
+            spec,
+            cwd,
+            opts.timeout,
+            MAX_CAPTURED_STREAM_BYTES,
+            crate::GitCommandKind::Worktree,
+        )
+        .map_err(WorktreeOpError::from)?;
     Ok(GitCommandOutput {
         exit_code: output.exit_code,
         stdout: output.stdout,
@@ -1361,6 +1366,54 @@ mod tests {
             Some(0)
         );
         exe_path
+    }
+
+    #[test]
+    fn wgit_capture_classification() {
+        use auriga_platform::process::{CaptureCause, CaptureError, ReapState};
+        for (cause, reap) in [
+            (Some(CaptureCause::Spawn), None),
+            (None, Some(ReapState::Failed)),
+            (Some(CaptureCause::Timeout), Some(ReapState::Failed)),
+            (Some(CaptureCause::Cancelled), Some(ReapState::Unconfirmed)),
+            (Some(CaptureCause::PipeRead), Some(ReapState::Confirmed)),
+        ] {
+            let input = CaptureError { cause, reap };
+            let error = WorktreeOpError::from(input);
+            assert!(matches!(error, WorktreeOpError::Capture(actual) if actual == input));
+            assert_eq!(
+                error.to_string(),
+                "Git Worktree 操作失败（git）：执行失败或输出不完整"
+            );
+        }
+    }
+
+    #[test]
+    fn wgit_mapped_reap_failure() {
+        use auriga_platform::process::{CaptureError, ReapState};
+        let cwd = std::env::current_dir().unwrap();
+        let registry = ManagedProcessRegistry::new();
+        let expected = CaptureError {
+            cause: None,
+            reap: Some(ReapState::Failed),
+        };
+        let (host, observed) = crate::git::recording_host(registry.clone());
+        let operation = host.enter().unwrap();
+        registry.inject_termination_failure(true);
+        let opts = GitWorktreeExecOptions {
+            operation,
+            ..Default::default()
+        };
+        let error = run_git_args(&cwd, &["--version"], &opts).err().unwrap();
+        registry.inject_termination_failure(false);
+        registry.retry_pending(1, Duration::from_secs(3));
+        assert!(registry.snapshot().drained());
+        assert!(matches!(error, WorktreeOpError::Capture(actual) if actual == expected));
+        assert_eq!(
+            observed(),
+            Some((crate::GitCommandKind::Worktree, expected))
+        );
+        assert_eq!(observed(), None);
     }
 
     fn real_git_opts() -> GitWorktreeExecOptions {
@@ -1706,13 +1759,25 @@ fn main() {{
                 let mut spec = ManagedProcessSpec::new(&exe);
                 spec.base_env.insert("SIZE".into(), n.to_string());
                 assert!(matches!(
-                    cancelled.run(spec.clone(), &tmp, Duration::from_secs(5), limit, false),
+                    cancelled.run(
+                        spec.clone(),
+                        &tmp,
+                        Duration::from_secs(5),
+                        limit,
+                        crate::GitCommandKind::Files
+                    ),
                     Err(auriga_platform::process::CaptureError {
                         cause: Some(auriga_platform::process::CaptureCause::Cancelled),
                         reap: None
                     })
                 ));
-                let result = live.run(spec, &tmp, Duration::from_secs(5), limit, false);
+                let result = live.run(
+                    spec,
+                    &tmp,
+                    Duration::from_secs(5),
+                    limit,
+                    crate::GitCommandKind::Files,
+                );
                 if n == limit {
                     assert_eq!(result.unwrap().stdout.len(), limit);
                 } else {

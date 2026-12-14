@@ -167,19 +167,17 @@ impl WorkspaceFiles {
             workspace_root,
             self.git_timeout,
             max_output_bytes,
-            false,
+            match args.first().copied() {
+                Some("rev-parse") => crate::GitCommandKind::FileProbe,
+                Some("status") => crate::GitCommandKind::FileStatus,
+                Some("diff") => crate::GitCommandKind::FileDiff,
+                Some("show") => crate::GitCommandKind::FileShow,
+                _ => crate::GitCommandKind::Files,
+            },
         ) {
             Ok(out) if out.exit_code == 0 => Ok(out.stdout),
             Ok(_) => Err(GitRunError::NonZeroExit),
-            Err(auriga_platform::process::CaptureError {
-                cause: Some(auriga_platform::process::CaptureCause::Overflow),
-                reap: Some(auriga_platform::process::ReapState::Confirmed),
-            }) => Err(GitRunError::OutputTooLarge),
-            Err(auriga_platform::process::CaptureError {
-                cause: Some(auriga_platform::process::CaptureCause::Timeout),
-                reap: Some(auriga_platform::process::ReapState::Confirmed),
-            }) => Err(GitRunError::TimedOut),
-            Err(_) => Err(GitRunError::Failed),
+            Err(error) => Err(GitRunError::Capture(error)),
         }
     }
     fn resolve_git_repo_context(&self, canonical_root: &Path) -> Option<GitRepoContext> {
@@ -260,10 +258,13 @@ impl WorkspaceFiles {
         let limit = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
         match self.run_git_bytes(&ctx.git_exe, canonical_root, &["show", &spec_arg], limit) {
             Ok(bytes) => Some(BoundedFileData::Bytes(bytes)),
-            Err(GitRunError::OutputTooLarge) => Some(BoundedFileData::ExceedsLimit {
+            Err(GitRunError::Capture(auriga_platform::process::CaptureError {
+                cause: Some(auriga_platform::process::CaptureCause::Overflow),
+                reap: Some(auriga_platform::process::ReapState::Confirmed),
+            })) => Some(BoundedFileData::ExceedsLimit {
                 actual_len: MAX_FILE_BYTES.saturating_add(1),
             }),
-            Err(GitRunError::NonZeroExit | GitRunError::Failed | GitRunError::TimedOut) => None,
+            Err(GitRunError::NonZeroExit | GitRunError::Capture(_)) => None,
         }
     }
 
@@ -594,9 +595,7 @@ impl BoundedFileData {
 
 #[derive(Debug)]
 enum GitRunError {
-    Failed,
-    TimedOut,
-    OutputTooLarge,
+    Capture(auriga_platform::process::CaptureError),
     NonZeroExit,
 }
 
@@ -1033,6 +1032,35 @@ fn may_contain_prefix(dir_rel: &str, prefix_filter: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wgit_mapped_reap_failure() {
+        use auriga_platform::process::{CaptureError, ReapState};
+        let cwd = std::env::current_dir().unwrap();
+        let registry = ManagedProcessRegistry::new();
+        let expected = CaptureError {
+            cause: None,
+            reap: Some(ReapState::Failed),
+        };
+        let (host, observed) = crate::git::recording_host(registry.clone());
+        let operation = host.enter().unwrap();
+        registry.inject_termination_failure(true);
+        let files = WorkspaceFiles::for_operation(operation);
+        let error = files
+            .run_git_bytes(
+                &files.resolve_git_executable().unwrap(),
+                &cwd,
+                &["--version"],
+                4096,
+            )
+            .unwrap_err();
+        registry.inject_termination_failure(false);
+        registry.retry_pending(1, Duration::from_secs(3));
+        assert!(registry.snapshot().drained());
+        assert!(matches!(error, GitRunError::Capture(actual) if actual == expected));
+        assert_eq!(observed(), Some((crate::GitCommandKind::Files, expected)));
+        assert_eq!(observed(), None);
+    }
 
     #[test]
     fn normalize_relative_path_blocks_traversal_git_and_ads() {

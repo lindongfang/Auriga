@@ -64,6 +64,20 @@ impl HostWorktreeAdapter {
     }
 }
 
+pub(crate) fn git_host(
+    registry: Arc<auriga_platform::process::ManagedProcessRegistry>,
+) -> Arc<auriga_workspace::GitHost> {
+    use auriga_platform::process::ReapState;
+    auriga_workspace::GitHost::with_capture_observer(registry, |kind, error| {
+        let auriga_platform::process::CaptureError { cause, reap } = error;
+        if matches!(reap, Some(ReapState::Failed | ReapState::Unconfirmed)) {
+            warn!(?kind, ?cause, ?reap, "Git 进程组回收未确认");
+        } else {
+            tracing::debug!(?kind, ?cause, ?reap, "Git 短命令未完成");
+        }
+    })
+}
+
 fn map_worktree_op_error_detailed(err: &WorktreeOpError) -> WorktreePortError {
     match err {
         WorktreeOpError::InvalidBranchName(_) => WorktreePortError::InvalidBranchName,
@@ -75,9 +89,9 @@ fn map_worktree_op_error_detailed(err: &WorktreeOpError) -> WorktreePortError {
         WorktreeOpError::BaseRefNotFound => WorktreePortError::BaseBranchNotFound,
         WorktreeOpError::GitNotFound => WorktreePortError::GitNotFound,
         WorktreeOpError::Timeout => WorktreePortError::Timeout,
-        WorktreeOpError::CommandFailed { .. } | WorktreeOpError::Io { .. } => {
-            WorktreePortError::ExecutionFailed
-        }
+        WorktreeOpError::Capture(_)
+        | WorktreeOpError::CommandFailed { .. }
+        | WorktreeOpError::Io { .. } => WorktreePortError::ExecutionFailed,
     }
 }
 
@@ -197,5 +211,50 @@ impl Drop for CancelQuery {
         if let Some(op) = self.0.upgrade() {
             op.cancel();
         }
+    }
+}
+
+#[test]
+fn wgit_capture_diagnostics_do_not_change_port_errors() {
+    use auriga_platform::process::{CaptureCause, CaptureError, ReapState};
+    for (cause, reap, expected) in [
+        (
+            Some(CaptureCause::Timeout),
+            Some(ReapState::Confirmed),
+            WorktreePortError::Timeout,
+        ),
+        (
+            Some(CaptureCause::Timeout),
+            Some(ReapState::Failed),
+            WorktreePortError::ExecutionFailed,
+        ),
+        (
+            None,
+            Some(ReapState::Failed),
+            WorktreePortError::ExecutionFailed,
+        ),
+        (
+            Some(CaptureCause::Cancelled),
+            Some(ReapState::Unconfirmed),
+            WorktreePortError::ExecutionFailed,
+        ),
+        (
+            Some(CaptureCause::Spawn),
+            None,
+            WorktreePortError::ExecutionFailed,
+        ),
+        (
+            Some(CaptureCause::PipeRead),
+            Some(ReapState::Confirmed),
+            WorktreePortError::ExecutionFailed,
+        ),
+    ] {
+        let error = WorktreeOpError::from(CaptureError { cause, reap });
+        let mapped = map_worktree_op_error_detailed(&error);
+        assert_eq!(mapped, expected);
+        assert_eq!(
+            mapped.category(),
+            ContractErrorCategory::InternalUnavailable
+        );
     }
 }

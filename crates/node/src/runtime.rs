@@ -1657,7 +1657,7 @@ fn assemble_control_plane_runtime(
     let storage_policy = inputs.storage_policy.clamped();
     let storage_maintenance_port =
         build_storage_maintenance_port(&inputs, transcript_store.clone());
-    let git_host = auriga_workspace::GitHost::new(process_registry.clone());
+    let git_host = crate::worktree_adapter::git_host(process_registry.clone());
     let worktree_port: Arc<dyn auriga_control_plane::ports::worktree::WorktreePort> =
         Arc::new(HostWorktreeAdapter::new(
             git_host.clone(),

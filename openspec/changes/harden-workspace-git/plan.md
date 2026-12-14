@@ -162,3 +162,9 @@ Windows 独立 tester 增量证据在 `testing/runs/harden-workspace-git/tester/
 原 R2 Tech/Sec 和 Spec/QA 增量复核通过。原 tester 在 `testing/runs/harden-workspace-git/tester/82453ef3/` 记录 PV2 80 通过、2 忽略，节点两线程 4/4 通过，另跑同仓并发 3/3 通过。每组两条创建各执行一次 add，只有截断负例记录一次 list.parse。初次 PV5 遇 4173 占用，备用端口双内核通过，分次 Rust 检查曾出现两项 DAEM-033 等待超时和一次 README.md 的 HEAD 基线缺失，定向及完整复测均通过。最终默认端口 `check2.log` 的 `CI=1 npm run check` 退出 0（610.54 秒），`build3.log` 的 `npm run build:rust` 退出 0（9.38 秒）。前端 194 单测通过，双内核 113 首过、3 项 WebKit 重试通过，WGIT-006 均首过。
 
 2.1 仍需 Linux 和 macOS 在同一受测提交按 PV1–PV5 实测并由独立 tester 逐例回填。特别核验 Unix 启动登记窗口的失败对照与恢复、进程组和持管后代回收、读错误、符号链接替换、同次清残与受控瞬时占用。新增高危须由原提出者复验。实机 Harness、物理 TPM 和独立安全/供应链专项未签署，按本变更用例范围与驱动替身证据分开记录。
+
+### WP08 诊断传递与 WP09 Windows 偶发回收跟踪
+
+- WP08 从 f252f1fd 验证。真实 Git 退出后注入回收失败，原工作树和文件路径分别退化为 CommandFailed 和 Failed。修正后在业务转换前保留并交付原始分类，确认回收的超时保留原超时语义。节点对外分类不变。证据在 testing/runs/harden-workspace-git/wp08-wp09/ 的 red.log、green.log。注入产生的失败不作为自然复现。
+- WP09 保持跟踪。用户报告 Windows 并行运行 wgit_detached_residual_requires_original_and_complete_listing 时首次出现 cause=None、reap=Some(Failed)，后续串行及并行通过。原始完整日志、系统错误和进程存活快照未提供。该组合仅表示捕获未记录执行错误、首次回收未成功，不能据此判定残留或根因。
+- Windows 四线程 before-parallel.log、parallel1–3.log、observe1–3.log 中上述目标共 7 次通过。parallel3.log 另有 wgit_file_limits_and_failures_in_both_views 的 status-limit 调用记录为空，该轮含回收注入且文件侧没有阶段日志，未能证明相关。补齐分类后连续三轮 cargo test --locked -p auriga-workspace --lib wgit_ -- --test-threads=4 --nocapture --skip wgit_mapped_reap_failure --skip wgit_partial_start 均通过，每轮 14 通过、1 忽略，未出现回收失败或未确认。后续若再现，保留提交、线程数、用例、固定分类与登记表排空结果，分开记录注入和自然失败。不得自动重放写命令。

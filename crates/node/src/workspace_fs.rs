@@ -105,7 +105,7 @@ impl HostWorkspaceFsAdapter {
         blob_lease: Arc<dyn BlobLeasePort>,
     ) -> Self {
         Self {
-            host: auriga_workspace::GitHost::new(process_registry),
+            host: crate::worktree_adapter::git_host(process_registry),
             operation: None,
             blob_lease,
             login_env: None,
