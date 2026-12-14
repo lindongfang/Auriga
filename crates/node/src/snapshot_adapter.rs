@@ -3,7 +3,13 @@
 //! 物理分置的 `transcript.db` 出现任何损坏、缺失或读取故障时，绝不阻塞主会话启动，
 //! 保守降级返回 [`SnapshotRecoveryState::unavailable`] 以强制控制面分配全新时间线代际。
 
+use crate::control_store::SqliteControlStore;
+use auriga_control_store::recovery::RecoveryPoint;
+use auriga_transcript_store::store::{FailureStage, Marker};
+#[path = "snapshot_adapter/history.rs"]
+mod history;
 use std::collections::VecDeque;
+
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -123,22 +129,38 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 
 /// 宿主展示快照零进程只读分页与子 Agent 侧表适配器（实现 [`SnapshotReadSource`]）。
 pub struct HostSnapshotReadAdapter {
+    #[cfg(feature = "test-support")]
+    pub(crate) before_delivery: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     backend: AdapterBackend,
+    groups: Arc<Mutex<VecDeque<history::Group>>>,
 }
 
 impl HostSnapshotReadAdapter {
+    #[cfg(feature = "test-support")]
+    fn delivery_gate(&self) {
+        let hook = self.before_delivery.lock().ok().and_then(|v| v.clone());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
     /// 基于已打开的 [`TranscriptStore`] 构造只读适配器。
     #[must_use]
-    pub const fn new(store: Arc<TranscriptStore>) -> Self {
+    pub fn new(store: Arc<TranscriptStore>) -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            before_delivery: Mutex::new(None),
+            groups: history::groups(),
             backend: AdapterBackend::Store(store),
         }
     }
 
     /// 构造处于降级不可用状态的只读适配器。
     #[must_use]
-    pub const fn unavailable() -> Self {
+    pub fn unavailable() -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            before_delivery: Mutex::new(None),
+            groups: Arc::default(),
             backend: AdapterBackend::Unavailable,
         }
     }
@@ -162,6 +184,8 @@ fn stored_item_to_history(
     )
     .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
     Ok(TimelineHistoryItem {
+        display: item.display,
+        details: None,
         stamp,
         turn_index: item.turn_index,
         item_key: item.item_key,
@@ -185,6 +209,39 @@ fn stored_item_to_history(
 }
 
 impl SnapshotReadSource for HostSnapshotReadAdapter {
+    fn validate_delivery(
+        &self,
+        owner: std::sync::Weak<()>,
+        command: &auriga_protocol::CommandPayload,
+        result: &mut auriga_protocol::CommandResponse,
+    ) -> Result<(), auriga_control_plane::ports::snapshot::HistoryError> {
+        self.verify(&owner, command, result)
+    }
+
+    fn bound_page(
+        &self,
+        owner: std::sync::Weak<()>,
+        p: &auriga_protocol::SessionHistoryPageParams,
+    ) -> Result<SessionHistoryPageResult, auriga_control_plane::ports::snapshot::HistoryError> {
+        let result = self.bounded(&owner, p);
+        #[cfg(feature = "test-support")]
+        self.delivery_gate();
+        result
+    }
+    fn detail(
+        &self,
+        owner: std::sync::Weak<()>,
+        p: &auriga_protocol::HistoryDetailParams,
+    ) -> Result<
+        auriga_protocol::HistoryDetailResult,
+        auriga_control_plane::ports::snapshot::HistoryError,
+    > {
+        let result = self.read_detail(&owner, p);
+        #[cfg(feature = "test-support")]
+        self.delivery_gate();
+        result
+    }
+
     fn query_history_page(
         &self,
         root_session_id: &str,
@@ -214,6 +271,14 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
         let target_gen = generation.or_else(|| snap.watermark.map(|w| w.generation));
         let Some(gen_val) = target_gen else {
             return Ok(SessionHistoryPageResult {
+                boundary_seq: Some(0),
+                recovery_id: None,
+                required_scopes: None,
+                first_turn: None,
+                last_turn: None,
+                first_turn_complete: Some(true),
+                last_turn_complete: Some(true),
+                next_continuation: None,
                 session_id: root_session_id.to_owned(),
                 generation: None,
                 subagent_session_id: subagent_session_id.map(str::to_owned),
@@ -260,6 +325,14 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
             ),
         };
         Ok(SessionHistoryPageResult {
+            boundary_seq: None,
+            recovery_id: None,
+            required_scopes: None,
+            first_turn: None,
+            last_turn: None,
+            first_turn_complete: None,
+            last_turn_complete: None,
+            next_continuation: None,
             session_id: root_session_id.to_owned(),
             generation: Some(gen_val),
             subagent_session_id: subagent_session_id.map(str::to_owned),
@@ -334,11 +407,12 @@ impl SnapshotReadSource for HostSnapshotReadAdapter {
 }
 
 enum SnapshotWriteCmd {
+    Register(Marker),
     MarkActive(String),
-    AppendDelta(Box<TranscriptDeltaEntry>),
-    FlushClean(String),
+    AppendDelta(Box<auriga_transcript_store::store::QueuedDelta>),
+    FlushClean(String, String, u64),
     FlushKeepDirty(String, SyncSender<Result<(), ContractErrorCategory>>),
-    RecordTurnAnchor(String, TimelineGeneration, u32, String),
+    RecordTurnAnchor(String, TimelineGeneration, u32, String, u64),
     RevertSessionTurns(
         String,
         TimelineGeneration,
@@ -350,31 +424,111 @@ enum SnapshotWriteCmd {
     DrainAndShutdown(SyncSender<()>),
 }
 
+struct Execution {
+    generation: String,
+    run: String,
+    last: u64,
+    sealed: bool,
+}
 struct SinkQueueState {
+    runs: std::collections::HashMap<String, Execution>,
     ops: VecDeque<SnapshotWriteCmd>,
     pending_deltas: usize,
     closed: bool,
 }
 
+impl SinkQueueState {
+    fn can_control(&self) -> bool {
+        !self.closed && self.ops.len().saturating_sub(self.pending_deltas) < 128
+    }
+}
 type SharedSinkQueue = Arc<(Mutex<SinkQueueState>, Condvar)>;
 
 /// 宿主展示快照非阻塞单序写入适配器（严格通过单一 FIFO 队列向 [`TranscriptStore`] 保序转发）。
 ///
 /// 通过同一通道序列化 `mark_session_active`、`append_delta` 与 `flush_session_clean`，
-/// 保证高突发增量下永不丢弃会话级脏/净控制指令，增量队列触顶时直接非阻塞提交至底层以触发 `has_write_gap`，
+/// 控制指令与增量使用同一个 FIFO，控制指令另有保留容量，普通队列满时原地拒绝并登记缺口，
 /// 并在停机 Step 4 提供同步排空入口。
 pub struct HostSnapshotWriteAdapter {
+    errors: Option<tokio::sync::watch::Receiver<()>>,
+    control: Option<Arc<SqliteControlStore>>,
     store: Option<Arc<TranscriptStore>>,
     queue: Option<SharedSinkQueue>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl HostSnapshotWriteAdapter {
+    fn queue_clean(&self, root: &str, stamp: Option<(String, u64)>) -> bool {
+        let Some(shared) = &self.queue else {
+            return false;
+        };
+        let mut state = shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (generation, seq) = stamp
+            .or_else(|| state.runs.get(root).map(|r| (r.generation.clone(), r.last)))
+            .unwrap_or_default();
+        if state.can_control() {
+            state.ops.push_back(SnapshotWriteCmd::FlushClean(
+                root.to_owned(),
+                generation,
+                seq,
+            ));
+            shared.1.notify_one();
+            return true;
+        }
+        drop(state);
+        if let Some(store) = &self.store {
+            store.note_control_gap(root, generation, FailureStage::Clean, seq, None);
+        }
+        false
+    }
+    #[cfg(feature = "test-support")]
     /// 基于已打开的 [`TranscriptStore`] 启动单一 FIFO 保序转发线程并构建写入适配器。
     #[must_use]
     pub fn new(store: Arc<TranscriptStore>) -> Self {
+        Self::start(store, None)
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn await_registration_dispatch(&self, timeout: Duration) -> bool {
+        self.queue.as_ref().is_some_and(|q| {
+            let Ok(state) = q.0.lock() else { return false };
+            q.1.wait_timeout_while(state, timeout, |state| {
+                state
+                    .ops
+                    .iter()
+                    .any(|cmd| matches!(cmd, SnapshotWriteCmd::Register(_)))
+            })
+            .is_ok_and(|(_, result)| !result.timed_out())
+        })
+    }
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn paired_for_test(store: Arc<TranscriptStore>, control: Arc<SqliteControlStore>) -> Self {
+        Self::paired(store, control)
+    }
+    pub(crate) fn paired(store: Arc<TranscriptStore>, control: Arc<SqliteControlStore>) -> Self {
+        if reconcile(&control, &store).is_err() {
+            return Self::degraded(control);
+        }
+        Self::start(store, Some(control))
+    }
+    pub(crate) fn degraded(control: Arc<SqliteControlStore>) -> Self {
+        let mut sink = Self::unavailable();
+        sink.control = Some(control);
+        sink
+    }
+    fn start(store: Arc<TranscriptStore>, control: Option<Arc<SqliteControlStore>>) -> Self {
+        let (wake, errors) = tokio::sync::watch::channel(());
+        store.on_failure(Arc::new(move || {
+            wake.send_replace(());
+        }));
+        let worker_control = control.clone();
         let queue: SharedSinkQueue = Arc::new((
             Mutex::new(SinkQueueState {
+                runs: std::collections::HashMap::new(),
                 ops: VecDeque::with_capacity(256),
                 pending_deltas: 0,
                 closed: false,
@@ -385,9 +539,17 @@ impl HostSnapshotWriteAdapter {
         let worker_queue = Arc::clone(&queue);
         let handle = std::thread::Builder::new()
             .name("auriga-node-snapshot-sink".to_owned())
-            .spawn(move || run_snapshot_sink_loop(&worker_store, &worker_queue))
+            .spawn(move || {
+                let _monitor = SinkMonitor(&worker_queue);
+                run_snapshot_sink_loop(&worker_store, &worker_queue, worker_control.as_deref());
+            })
             .ok();
+        if handle.is_none() {
+            return control.map_or_else(Self::unavailable, Self::degraded);
+        }
         Self {
+            errors: Some(errors),
+            control,
             store: Some(store),
             queue: Some(queue),
             worker: Mutex::new(handle),
@@ -398,6 +560,8 @@ impl HostSnapshotWriteAdapter {
     #[must_use]
     pub const fn unavailable() -> Self {
         Self {
+            errors: None,
+            control: None,
             store: None,
             queue: None,
             worker: Mutex::new(None),
@@ -413,7 +577,7 @@ impl HostSnapshotWriteAdapter {
         let (lock, cv) = &**shared;
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
         let pushed = if let Ok(mut state) = lock.lock()
-            && !state.closed
+            && state.can_control()
         {
             state.ops.push_back(SnapshotWriteCmd::SyncBarrier(ack_tx));
             cv.notify_one();
@@ -429,6 +593,11 @@ impl HostSnapshotWriteAdapter {
 
     /// 阻塞等待 FIFO 队列内全部先发命令转发落盘，并有序回收内部转发线程（五步停机 Step 4 调用）。
     pub fn drain_and_shutdown(&self) {
+        let _ = self.drain_timeout(Duration::from_secs(5));
+    }
+    /// # Errors
+    /// 存在已接收未确认写入、超时或转发线程异常退出。
+    pub fn drain_timeout(&self, timeout: Duration) -> Result<(), ContractErrorCategory> {
         if let Some(shared) = &self.queue {
             let (lock, cv) = &**shared;
             let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
@@ -446,15 +615,31 @@ impl HostSnapshotWriteAdapter {
             } else {
                 false
             };
-            if pushed {
-                let _ = ack_rx.recv();
+            if pushed && ack_rx.recv_timeout(timeout).is_err() {
+                if let Some(store) = &self.store {
+                    store.revoke_closes();
+                }
+                return Err(ContractErrorCategory::InternalUnavailable);
             }
         }
         if let Ok(mut guard) = self.worker.lock()
             && let Some(handle) = guard.take()
         {
-            let _ = handle.join();
+            if self.store.as_ref().is_some_and(|s| s.closes_revoked()) && !handle.is_finished() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            handle
+                .join()
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         }
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|s| s.closes_revoked() || !s.unfinished().is_empty())
+        {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+        Ok(())
     }
 }
 
@@ -465,15 +650,137 @@ impl Drop for HostSnapshotWriteAdapter {
 }
 
 impl SnapshotWriteSink for HostSnapshotWriteAdapter {
+    fn begin_change(
+        &self,
+        root: &str,
+        revert: Option<(TimelineGeneration, u32)>,
+    ) -> Result<(), ContractErrorCategory> {
+        if let Some(q) = &self.queue
+            && let Ok(mut state) = q.0.lock()
+            && let Some(actor) = state.runs.get_mut(root)
+        {
+            actor.sealed = true;
+        }
+        let Some(control) = &self.control else {
+            return Ok(());
+        };
+        let (generation, turn) = revert.unzip();
+        control
+            .0
+            .begin_transcript(RecoveryPoint {
+                root: root.to_owned(),
+                generation: generation.map(|g| g.encode_token()).unwrap_or_default(),
+                pair: "legacy".into(),
+                watermark: 0,
+                receipt: None,
+                pending: Some(if turn.is_none() { "delete" } else { "revert" }.into()),
+                run: None,
+                revert_from: turn,
+            })
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)
+    }
+    fn abort_revert(&self, root: &str) -> Result<(), ContractErrorCategory> {
+        if let Some(control) = &self.control {
+            control
+                .0
+                .abort_transcript_revert(root.to_owned())
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        }
+        if let Some(q) = &self.queue
+            && let Ok(mut state) = q.0.lock()
+            && let Some(actor) = state.runs.get_mut(root)
+        {
+            actor.sealed = false;
+        }
+        Ok(())
+    }
+
+    fn subscribe_errors(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.errors.clone()
+    }
+    fn admit_execution(
+        &self,
+        root: &str,
+        generation: TimelineGeneration,
+        seq: u64,
+        run: &str,
+    ) -> Result<(), ContractErrorCategory> {
+        let Some(control) = &self.control else {
+            if let Some(q) = &self.queue
+                && let Ok(mut state) = q.0.lock()
+            {
+                state.runs.insert(
+                    root.to_owned(),
+                    Execution {
+                        generation: generation.encode_token(),
+                        run: run.to_owned(),
+                        last: seq,
+                        sealed: false,
+                    },
+                );
+            }
+            self.mark_session_active(root);
+            return Ok(());
+        };
+        let pair = auriga_platform::random::generate_host_boot_id()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+            .to_string();
+        let generation = generation.encode_token();
+        let watermark =
+            i64::try_from(seq).map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        control
+            .0
+            .begin_transcript(RecoveryPoint {
+                root: root.to_owned(),
+                generation: generation.clone(),
+                pair: pair.clone(),
+                watermark,
+                receipt: None,
+                pending: Some("active".into()),
+                run: Some(run.to_owned()),
+                revert_from: None,
+            })
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        if let Some(shared) = &self.queue {
+            let (lock, cv) = &**shared;
+            if let Ok(mut state) = lock.lock()
+                && state.can_control()
+            {
+                state.runs.insert(
+                    root.to_owned(),
+                    Execution {
+                        generation: generation.clone(),
+                        run: run.to_owned(),
+                        last: seq,
+                        sealed: false,
+                    },
+                );
+                state.ops.push_back(SnapshotWriteCmd::Register(Marker {
+                    root: root.to_owned(),
+                    generation,
+                    pair,
+                    watermark,
+                    receipt: None,
+                }));
+                cv.notify_one();
+                return Ok(());
+            }
+        }
+        if let Some(store) = &self.store {
+            store.note_unknown_gap(root, generation, FailureStage::Registration);
+        }
+        Ok(())
+    }
+
     fn mark_session_active(&self, root_session_id: &str) {
         let Some(shared) = &self.queue else {
             return;
         };
         let (lock, cv) = &**shared;
         if let Ok(mut state) = lock.lock()
-            && !state.closed
+            && state.can_control()
         {
-            // 会话级脏标控制指令低频且不可丢失，无条件入队保持与增量的 FIFO 顺序。
+            // 低频命令在保留容量内与普通增量共用 FIFO。
             state
                 .ops
                 .push_back(SnapshotWriteCmd::MarkActive(root_session_id.to_owned()));
@@ -488,50 +795,77 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         merge_mode: DeltaMergeMode,
         delta: TimelineDelta,
     ) {
-        let entry = TranscriptDeltaEntry {
-            root_session_id: root_session_id.to_owned(),
-            stamp,
-            merge_mode,
-            delta,
+        self.try_submit(root_session_id, stamp, merge_mode, delta);
+    }
+    fn try_submit(
+        &self,
+        root: &str,
+        stamp: TimelineEventStamp,
+        mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) -> bool {
+        self.submit_execution(root, None, stamp, mode, delta)
+    }
+    fn submit_execution(
+        &self,
+        root: &str,
+        run: Option<&str>,
+        stamp: TimelineEventStamp,
+        mode: DeltaMergeMode,
+        delta: TimelineDelta,
+    ) -> bool {
+        let Some(store) = self.store.as_ref() else {
+            return false;
         };
-        let queued = if let Some(shared) = &self.queue {
-            let (lock, cv) = &**shared;
-            if let Ok(mut state) = lock.lock()
-                && !state.closed
-                && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY
+        let Some(shared) = &self.queue else {
+            return false;
+        };
+        let (lock, cv) = &**shared;
+        let Ok(mut state) = lock.lock() else {
+            return false;
+        };
+        if let Some(actor) = state.runs.get_mut(root) {
+            if actor.sealed
+                || actor.generation != stamp.generation().encode_token()
+                || run.is_some_and(|r| r != actor.run)
+                || actor.last >= stamp.event_seq().get()
             {
+                return false;
+            }
+            actor.last = stamp.event_seq().get();
+        }
+        let queued = store.reserve_delta(TranscriptDeltaEntry {
+            root_session_id: root.to_owned(),
+            stamp,
+            merge_mode: mode,
+            delta,
+        });
+        {
+            if !state.closed && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY {
                 state.pending_deltas += 1;
                 state
                     .ops
-                    .push_back(SnapshotWriteCmd::AppendDelta(Box::new(entry.clone())));
+                    .push_back(SnapshotWriteCmd::AppendDelta(Box::new(queued)));
                 cv.notify_one();
-                true
-            } else {
-                false
+                return true;
             }
-        } else {
-            false
-        };
-        if !queued && let Some(store) = &self.store {
-            // 仅对超过有界容量的突发增量走非阻塞直投并触发 TranscriptStore::append_delta 记缺口。
-            let _ = store.append_delta(entry);
         }
+        queued.reject();
+        false
+    }
+    fn has_write_gap(&self, root: &str, generation: TimelineGeneration) -> bool {
+        self.store.as_ref().is_none_or(|store| {
+            store
+                .write_failure(root)
+                .is_some_and(|f| f.generation == generation.encode_token())
+        })
     }
 
     fn flush_session_clean(&self, root_session_id: &str) {
-        let Some(shared) = &self.queue else {
-            return;
-        };
-        let (lock, cv) = &**shared;
-        if let Ok(mut state) = lock.lock()
-            && !state.closed
-        {
-            // 会话级清脏控制指令必须保序且永不静默丢弃。
-            state
-                .ops
-                .push_back(SnapshotWriteCmd::FlushClean(root_session_id.to_owned()));
-            cv.notify_one();
-        }
+        self.queue_clean(root_session_id, None);
+    }
+    fn try_flush_clean(&self, root: &str, generation: TimelineGeneration, seq: u64) -> bool {
+        self.queue_clean(root, Some((generation.encode_token(), seq)))
     }
 
     fn flush_pending_keep_dirty(&self, root_session_id: &str) -> Result<(), ContractErrorCategory> {
@@ -541,7 +875,7 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         let (lock, cv) = &**shared;
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
         let pushed = if let Ok(mut state) = lock.lock()
-            && !state.closed
+            && state.can_control()
         {
             state.ops.push_back(SnapshotWriteCmd::FlushKeepDirty(
                 root_session_id.to_owned(),
@@ -570,17 +904,29 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         let Some(shared) = &self.queue else {
             return;
         };
-        let (lock, cv) = &**shared;
-        if let Ok(mut state) = lock.lock()
-            && !state.closed
-        {
+        let mut state = shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = state.runs.get(root_session_id).map_or(0, |run| run.last);
+        if state.can_control() {
             state.ops.push_back(SnapshotWriteCmd::RecordTurnAnchor(
                 root_session_id.to_owned(),
                 generation,
                 turn_index,
                 native_turn_id.to_owned(),
+                seq,
             ));
-            cv.notify_one();
+            shared.1.notify_one();
+        } else if let Some(store) = &self.store {
+            drop(state);
+            store.note_control_gap(
+                root_session_id,
+                generation.encode_token(),
+                FailureStage::Anchor,
+                seq,
+                Some(turn_index),
+            );
         }
     }
 
@@ -596,7 +942,7 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         let (lock, cv) = &**shared;
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
         let pushed = if let Ok(mut state) = lock.lock()
-            && !state.closed
+            && state.can_control()
         {
             state.ops.push_back(SnapshotWriteCmd::RevertSessionTurns(
                 root_session_id.to_owned(),
@@ -624,7 +970,7 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
         let (lock, cv) = &**shared;
         let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
         let pushed = if let Ok(mut state) = lock.lock()
-            && !state.closed
+            && state.can_control()
         {
             state.ops.push_back(SnapshotWriteCmd::DeleteSessionHard(
                 root_session_id.to_owned(),
@@ -644,7 +990,133 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
     }
 }
 
-fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
+struct SinkMonitor<'a>(&'a SharedSinkQueue);
+impl Drop for SinkMonitor<'_> {
+    fn drop(&mut self) {
+        let (lock, cv) = &**self.0;
+        let mut state = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closed = true;
+        state.ops.clear();
+        state.pending_deltas = 0;
+        cv.notify_all();
+    }
+}
+fn reconcile(
+    control: &SqliteControlStore,
+    store: &TranscriptStore,
+) -> Result<(), ContractErrorCategory> {
+    let mut markers: std::collections::HashMap<_, _> = store
+        .markers()
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .into_iter()
+        .map(|m| (m.root.clone(), m))
+        .collect();
+    for p in control
+        .0
+        .transcript_points()
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    {
+        let m = markers.remove(&p.root);
+        if p.pending.as_deref() == Some("delete") {
+            store
+                .delete_session_hard(&p.root)
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            control
+                .0
+                .delete_session_hard(&p.root)
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+            continue;
+        }
+        if p.pending.is_some()
+            || p.receipt.is_none()
+            || !m.as_ref().is_some_and(|m| {
+                m.generation == p.generation
+                    && m.watermark == p.watermark
+                    && m.receipt == p.receipt
+                    && m.pair == p.pair
+            })
+        {
+            let generation = store
+                .recovery_snapshot(&p.root)
+                .ok()
+                .and_then(|v| v.watermark)
+                .map_or(p.generation, |w| w.generation.encode_token());
+            store.note_unknown_gap(&p.root, generation, FailureStage::Recovery);
+        }
+    }
+    for m in markers.into_values() {
+        store.note_unknown_gap(&m.root, m.generation, FailureStage::Recovery);
+    }
+    store
+        .flush_pending_keep_dirty("__barrier__")
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)
+}
+fn confirm(
+    action: &str,
+    control: &SqliteControlStore,
+    store: &TranscriptStore,
+    sid: &str,
+) -> Result<(), ContractErrorCategory> {
+    let m = store
+        .markers()
+        .map_err(|_| ContractErrorCategory::InternalUnavailable)?
+        .into_iter()
+        .find(|m| m.root == sid && m.receipt.is_some())
+        .ok_or(ContractErrorCategory::InternalUnavailable)?;
+    {
+        control
+            .0
+            .confirm_transcript(RecoveryPoint {
+                root: m.root,
+                generation: m.generation,
+                pair: m.pair,
+                watermark: m.watermark,
+                receipt: m.receipt,
+                pending: Some(action.into()),
+                run: None,
+                revert_from: None,
+            })
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+    }
+    Ok(())
+}
+fn flush_root(store: &TranscriptStore, sid: &str) -> Result<(), ContractErrorCategory> {
+    store
+        .flush_pending_keep_dirty(sid)
+        .map_err(|e| map_transcript_read_error(&e))?;
+    if store.write_failure(sid).is_some_and(|f| f.accepted_failure) {
+        return Err(ContractErrorCategory::InternalUnavailable);
+    }
+    Ok(())
+}
+fn write_anchor(
+    store: &TranscriptStore,
+    sid: &str,
+    generation: TimelineGeneration,
+    turn_index: u32,
+    native_turn_id: &str,
+    seq: u64,
+) {
+    if store
+        .record_turn_anchor(sid, generation, turn_index, native_turn_id)
+        .is_err()
+    {
+        store.note_control_gap(
+            sid,
+            generation.encode_token(),
+            FailureStage::Anchor,
+            seq,
+            Some(turn_index),
+        );
+    }
+}
+fn run_snapshot_sink_loop(
+    store: &TranscriptStore,
+    shared: &SharedSinkQueue,
+    control: Option<&SqliteControlStore>,
+) {
     let (lock, cv) = &**shared;
     loop {
         let cmd = {
@@ -656,6 +1128,8 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
                     if matches!(next, SnapshotWriteCmd::AppendDelta(_)) {
                         state.pending_deltas = state.pending_deltas.saturating_sub(1);
                     }
+                    #[cfg(feature = "test-support")]
+                    cv.notify_all();
                     break next;
                 }
                 if state.closed {
@@ -669,36 +1143,64 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
         };
 
         match cmd {
+            SnapshotWriteCmd::Register(marker) => {
+                if store.register_marker(marker.clone()).is_err() {
+                    store.note_unknown_gap(
+                        &marker.root,
+                        marker.generation,
+                        FailureStage::Registration,
+                    );
+                }
+            }
             SnapshotWriteCmd::MarkActive(sid) => {
                 let _ = store.mark_session_active(&sid);
             }
             SnapshotWriteCmd::AppendDelta(entry) => {
-                let _ = store.append_delta(*entry);
+                let _ = store.try_submit(*entry);
             }
-            SnapshotWriteCmd::FlushClean(sid) => {
-                let _ = store.flush_session_clean(&sid);
+            SnapshotWriteCmd::FlushClean(sid, generation, seq) => {
+                if (store.flush_session_clean(&sid).is_err()
+                    || store.closes_revoked()
+                    || control.is_some_and(|c| confirm("active", c, store, &sid).is_err()))
+                    && store
+                        .write_failure(&sid)
+                        .is_none_or(|f| !f.accepted_failure)
+                {
+                    store.note_control_gap(&sid, generation, FailureStage::Clean, seq, None);
+                }
             }
             SnapshotWriteCmd::FlushKeepDirty(sid, ack) => {
-                let res = store
-                    .flush_pending_keep_dirty(&sid)
-                    .map_err(|err| map_transcript_read_error(&err));
+                let res = flush_root(store, &sid);
                 let _ = ack.send(res);
             }
-            SnapshotWriteCmd::RecordTurnAnchor(sid, generation, turn_index, native_turn_id) => {
-                let _ = store.record_turn_anchor(&sid, generation, turn_index, &native_turn_id);
+            SnapshotWriteCmd::RecordTurnAnchor(
+                sid,
+                generation,
+                turn_index,
+                native_turn_id,
+                seq,
+            ) => {
+                write_anchor(store, &sid, generation, turn_index, &native_turn_id, seq);
             }
             SnapshotWriteCmd::RevertSessionTurns(sid, new_generation, before_turn_index, ack) => {
                 let res = store
                     .revert_session_turns(&sid, new_generation, before_turn_index)
-                    .map(|report| RevertSnapshotResult {
-                        last_event_seq: report.last_event_seq,
-                        preserved_anchors: report.preserved_anchors,
-                    })
-                    .map_err(|err| map_transcript_read_error(&err));
+                    .map_err(|e| map_transcript_read_error(&e))
+                    .and_then(|report| {
+                        if let Some(control) = control {
+                            confirm("revert", control, store, &sid)?;
+                        }
+                        Ok(RevertSnapshotResult {
+                            last_event_seq: report.last_event_seq,
+                            preserved_anchors: report.preserved_anchors,
+                        })
+                    });
                 let _ = ack.send(res);
             }
             SnapshotWriteCmd::SyncBarrier(ack) => {
-                let _ = ack.send(());
+                if store.flush_pending_keep_dirty("__barrier__").is_ok() {
+                    let _ = ack.send(());
+                }
             }
             SnapshotWriteCmd::DeleteSessionHard(sid, ack) => {
                 let res = store
@@ -707,7 +1209,9 @@ fn run_snapshot_sink_loop(store: &TranscriptStore, shared: &SharedSinkQueue) {
                 let _ = ack.send(res);
             }
             SnapshotWriteCmd::DrainAndShutdown(ack) => {
-                let _ = ack.send(());
+                if store.flush_pending_keep_dirty("__barrier__").is_ok() {
+                    let _ = ack.send(());
+                }
                 break;
             }
         }

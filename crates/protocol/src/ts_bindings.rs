@@ -157,6 +157,14 @@ fn push_ts_domain_decls(cfg: &Config, out: &mut String) {
     push_open_enum(cfg, out, TurnPageDirectionWire::Unknown);
     push_decl::<SubagentDelegationPayload>(cfg, out);
     push_decl::<SubagentIndexEntry>(cfg, out);
+    push_open_enum::<ReasoningSource>(cfg, out, ReasoningSource::Unknown);
+    push_decl::<DisplayFacts>(cfg, out);
+    push_decl::<HistoryField>(cfg, out);
+    push_open_enum::<HistoryStatus>(cfg, out, HistoryStatus::Unknown);
+    push_decl::<HistoryScopeRange>(cfg, out);
+    push_decl::<HistoryFieldRef>(cfg, out);
+    push_decl::<HistoryDetailParams>(cfg, out);
+    push_decl::<HistoryDetailResult>(cfg, out);
     push_decl::<TimelineHistoryItem>(cfg, out);
     push_decl::<TimelineItemModel>(cfg, out);
     push_decl::<TimelineDelta>(cfg, out);

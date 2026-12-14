@@ -342,6 +342,11 @@ async fn query_history_elicitations(
     let CommandResponse::SessionHistoryPage(page) = client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: session_id.to_owned(),
                 generation: None,
                 subagent_session_id: subagent_session_id.map(str::to_owned),
@@ -592,15 +597,12 @@ async fn verify_acp044_subagent_part(
     );
 }
 
-#[tokio::test]
-async fn acp_045_capabilities_normalization_subagent_and_invalid() {
-    let tmp = TempTestDir::new("e2e-acp044");
-    let _logger = install_test_logger(&tmp);
-    let cap_init_file = tmp.sub("initialize_params.json");
-    let elicit_log_file = tmp.sub("acp_elicit.log");
-    let subagent_gate_file = tmp.sub("subagent_finish.gate");
-
-    let registry = mock_harness_registry(BTreeMap::from([
+fn acp_045_registry(
+    cap_init_file: &Path,
+    elicit_log_file: &Path,
+    subagent_gate_file: &Path,
+) -> HarnessRegistryConfig {
+    mock_harness_registry(BTreeMap::from([
         (
             "AURIGA_MOCK_CAPTURE_INITIALIZE_FILE".to_owned(),
             cap_init_file.to_string_lossy().into_owned(),
@@ -613,7 +615,18 @@ async fn acp_045_capabilities_normalization_subagent_and_invalid() {
             "AURIGA_MOCK_ELICIT_SUBAGENT_GATE_FILE".to_owned(),
             subagent_gate_file.to_string_lossy().into_owned(),
         ),
-    ]));
+    ]))
+}
+
+#[tokio::test]
+async fn acp_045_capabilities_normalization_subagent_and_invalid() {
+    let tmp = TempTestDir::new("e2e-acp044");
+    let _logger = install_test_logger(&tmp);
+    let cap_init_file = tmp.sub("initialize_params.json");
+    let elicit_log_file = tmp.sub("acp_elicit.log");
+    let subagent_gate_file = tmp.sub("subagent_finish.gate");
+
+    let registry = acp_045_registry(&cap_init_file, &elicit_log_file, &subagent_gate_file);
     let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(1200));
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
         .expect("start host");
@@ -638,6 +651,11 @@ async fn acp_045_capabilities_normalization_subagent_and_invalid() {
     let CommandResponse::SessionHistoryPage(blocked_hist) = client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: sid.clone(),
                 generation: None,
                 subagent_session_id: None,
@@ -1683,6 +1701,11 @@ async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
     let CommandResponse::SessionHistoryPage(restarted_hist) = acp_restarted_client
         .send_command(CommandPayload::SessionHistoryPage(
             SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: acp_sid,
                 generation: None,
                 subagent_session_id: None,

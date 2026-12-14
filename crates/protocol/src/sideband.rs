@@ -112,6 +112,64 @@ pub struct BlobIngressResponse {
     pub blob: Option<StagedBlobInfo>,
 }
 
+/// 本机旁路只读申请，仅接受合法对象标识和单个 HTTP 区间。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BlobRangeQuery {
+    pub hello: crate::HelloFrame,
+    pub blob_id: String,
+    pub range: Option<String>,
+}
+
+/// 共享 `Blob` 区间读取结果（与传输协议解耦）。
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub enum BlobReadOutcome {
+    /// 读取成功（`200 OK` 或 `206 Partial Content`）。
+    Found {
+        /// `200` 或 `206`。
+        status: u16,
+        /// 经魔数探测与安全降级后的 MIME 类型。
+        content_type: String,
+        /// 仅 `206` 时携带的 `bytes <start>-<end>/<total>`。
+        content_range: Option<String>,
+        /// 响应正文字节。
+        #[serde(skip)]
+        body: Vec<u8>,
+    },
+    /// 非法 `blob_id`（路径穿越或格式错误）。
+    InvalidId,
+    /// `Blob` 文件不存在。
+    NotFound,
+    /// `Range` 请求无法满足（含总长度与探测类型用于回送 `416`）。
+    RangeNotSatisfiable {
+        /// 文件总字节数。
+        len: u64,
+        /// 探测后的安全 MIME 类型。
+        content_type: String,
+    },
+    /// 未带 `Range` 且文件体积超过 [`MAX_BLOB_RESPONSE_BYTES`]。
+    PayloadTooLarge {
+        /// 探测后的安全 MIME 类型。
+        content_type: String,
+    },
+}
+
+impl std::fmt::Debug for BlobReadOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("BlobReadOutcome")
+            .field(&std::mem::discriminant(self))
+            .finish()
+    }
+}
+
+/// 旁路响应头，正文跟在头之后，不随 JSON 复制。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlobRangeHeader {
+    pub outcome: BlobReadOutcome,
+    pub byte_len: usize,
+}
+
 /// 旁路单附件默认字节上限。存储实例可另设更低上限。
 pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
 

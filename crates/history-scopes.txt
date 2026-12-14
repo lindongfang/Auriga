@@ -1,0 +1,2 @@
+runtime/codex-attachments
+runtime/staged-attachments/codex

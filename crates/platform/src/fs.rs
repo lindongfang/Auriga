@@ -5,6 +5,7 @@
 //! - `available_disk_space_bytes`：基于三平台系统原生接口（Windows `GetDiskFreeSpaceExW`、
 //!   Unix `libc::statvfs`）查询目标路径所在卷对当前普通用户的可用字节数。
 
+pub mod controlled;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -374,5 +375,118 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&existing_dir);
+    }
+}
+
+/// 在受信目录下逐级打开一个分片和一个普通文件，不跟随链接。
+/// # Errors
+/// 拒绝绝对路径、多级名称、链接、重解析点、非常规文件和打开失败。
+pub fn open_sharded_file(root: &Path, shard: &str, name: &str) -> io::Result<File> {
+    for part in [shard, name] {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    let file = open_components(root, shard, name)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_components(root: &Path, shard: &str, name: &str) -> io::Result<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    fn child(parent: &File, part: &str, flags: i32) -> io::Result<File> {
+        let key = std::ffi::CString::new(part)?;
+        // SAFETY: parent 和 NUL 结尾名称在调用期间有效，不传入 O_CREAT。
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                key.as_ptr(),
+                flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat 成功后独占新描述符，所有权转交给 File。
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(root)?;
+    let dir = child(&root, shard, libc::O_DIRECTORY)?;
+    child(&dir, name, libc::O_NONBLOCK)
+}
+
+#[cfg(windows)]
+fn open_components(root: &Path, shard: &str, name: &str) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ,
+    };
+    fn checked(path: &Path, directory: bool) -> io::Result<File> {
+        let mut opts = OpenOptions::new();
+        opts.read(true)
+            .share_mode(if directory {
+                FILE_SHARE_READ
+            } else {
+                FILE_SHARE_READ | FILE_SHARE_DELETE
+            })
+            .custom_flags(
+                FILE_FLAG_OPEN_REPARSE_POINT
+                    | if directory {
+                        FILE_FLAG_BACKUP_SEMANTICS
+                    } else {
+                        0
+                    },
+            );
+        let f = opts.open(path)?;
+        let meta = f.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.is_dir() != directory
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(f)
+    }
+    // 打开叶句柄前，两个目录句柄均禁止写入或替换。
+    let _base = checked(root, true)?;
+    let dir = root.join(shard);
+    let _shard = checked(&dir, true)?;
+    checked(&dir.join(name), false)
+}
+
+#[cfg(test)]
+mod shard_tests {
+    use super::*;
+    use std::io::Read;
+    #[test]
+    fn trns_040_shard_rejects_traversal_and_holds_verified_handle() -> io::Result<()> {
+        let base = std::env::temp_dir().join(format!("auri-shard-{}", std::process::id()));
+        std::fs::create_dir(&base)?;
+        let dir = base.join("ab");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join("abc"), b"first")?;
+        let mut f = open_sharded_file(&base, "ab", "abc")?;
+        std::fs::rename(dir.join("abc"), dir.join("prior"))?;
+        std::fs::write(dir.join("abc"), b"second")?;
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"first");
+        assert!(open_sharded_file(&base, "..", "abc").is_err());
+        assert!(open_sharded_file(&base, "ab", "../abc").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("prior"), dir.join("link"))?;
+            assert!(open_sharded_file(&base, "ab", "link").is_err());
+            std::os::unix::fs::symlink(&dir, base.join("xx"))?;
+            assert!(open_sharded_file(&base, "xx", "abc").is_err());
+        }
+        drop(f);
+        std::fs::remove_dir_all(base)
     }
 }

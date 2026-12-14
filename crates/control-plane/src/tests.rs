@@ -896,7 +896,7 @@ fn in_memory_control_store_enforces_workspace_contracts() {
     };
 
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
     let ws1 = WorkspaceRecord {
         workspace_id: "ws-1".to_owned(),
@@ -1166,6 +1166,8 @@ mod runtime_tests {
                                 };
                                 let _ = tx
                                     .send(HarnessStreamEvent::Delta {
+                                        background: false,
+                                        display: None,
                                         item_key: key.to_owned(),
                                         subagent_session_id: None,
                                         kind: if i % 2 == 0 {
@@ -1209,6 +1211,8 @@ mod runtime_tests {
                                 }
                                 let _ = tx
                                     .send(HarnessStreamEvent::Delta {
+                                        background: false,
+                                        display: None,
                                         item_key: format!("chunk_{i}"),
                                         subagent_session_id: None,
                                         kind: TimelineItemKind::AssistantMessage,
@@ -3447,6 +3451,8 @@ mod runtime_tests {
                             if let Some(tx) = tx {
                                 let _ = tx
                                     .send(HarnessStreamEvent::Delta {
+                                        background: false,
+                                        display: None,
                                         item_key: format!("tool_{n}"),
                                         subagent_session_id: None,
                                         kind: TimelineItemKind::ToolCall,
@@ -4736,6 +4742,14 @@ mod superset_control_tests {
             _turns_per_page: u16,
         ) -> Result<auriga_protocol::SessionHistoryPageResult, ContractErrorCategory> {
             Ok(auriga_protocol::SessionHistoryPageResult {
+                boundary_seq: None,
+                recovery_id: None,
+                required_scopes: None,
+                first_turn: None,
+                last_turn: None,
+                first_turn_complete: None,
+                last_turn_complete: None,
+                next_continuation: None,
                 session_id: root_session_id.to_owned(),
                 subagent_session_id: None,
                 generation: Some(TimelineGeneration::new(1, 1)),
@@ -15891,6 +15905,8 @@ mod p3_cp1_issue424_tests {
         let _ = watch_rx.borrow_and_update();
         event_tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: "msg-1".to_owned(),
                 subagent_session_id: None,
                 kind: TimelineItemKind::AssistantMessage,

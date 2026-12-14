@@ -461,6 +461,10 @@ pub struct SubagentIndexEntry {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineHistoryItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Box<crate::DisplayFacts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Vec<crate::HistoryFieldRef>>,
     /// 统一事件定序戳。
     pub stamp: TimelineEventStamp,
     /// 所属轮次索引（主会话与各子会话各自独立计轮次）。
@@ -518,6 +522,16 @@ pub struct TimelineHistoryItem {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionHistoryPageParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_after_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded_scopes: Option<Vec<String>>,
     /// 目标根主会话标识。
     pub session_id: String,
     /// 可选目标时间线代际（省略时取当前快照水位最新代际）。
@@ -1142,6 +1156,8 @@ pub enum CommandPayload {
     HostCreateDirectory(HostCreateDirectoryParams),
     /// 只读分页查询展示快照库的主/子会话历史时间线（零进程拉起）。
     SessionHistoryPage(SessionHistoryPageParams),
+    /// 逐段读取仍获授权的文本详情。
+    HistoryDetail(crate::HistoryDetailParams),
     /// 只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。
     SessionSubagentsList(SessionSubagentsListParams),
     /// 只读查询已登记会话摘要列表（支持归档筛选，零进程拉起）。

@@ -188,6 +188,7 @@ fn server_frames_roundtrip() {
                 merge_mode: DeltaMergeMode::Append,
                 coalesced: false,
                 delta: TimelineDelta {
+                    display: None,
                     item_key: "msg-1".to_owned(),
                     kind: TimelineItemKind::AssistantMessage,
                     turn_index: 0,
@@ -473,6 +474,7 @@ fn prot_009_approval_card_wire_lexical_fidelity_and_v1_backwards_compatibility()
         subagent_session_id: None,
     };
     let pending_delta = TimelineDelta {
+        display: None,
         item_key: "approval:appr-42".to_owned(),
         kind: TimelineItemKind::ApprovalCard,
         turn_index: 1,
@@ -496,6 +498,7 @@ fn prot_009_approval_card_wire_lexical_fidelity_and_v1_backwards_compatibility()
     );
 
     let complete_delta = TimelineDelta {
+        display: None,
         item_key: "approval:appr-42".to_owned(),
         kind: TimelineItemKind::ApprovalCard,
         turn_index: 1,
@@ -577,6 +580,11 @@ fn assert_prot_011_minimal_and_frames() {
     assert_eq!(
         history_req,
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "sess-1".to_owned(),
             generation: None,
             subagent_session_id: None,
@@ -615,6 +623,7 @@ fn assert_prot_011_minimal_and_frames() {
             merge_mode: DeltaMergeMode::Replace,
             coalesced: false,
             delta: TimelineDelta {
+                display: None,
                 item_key: "delegation:del-1".to_owned(),
                 kind: TimelineItemKind::SubagentDelegation,
                 turn_index: 0,
@@ -641,6 +650,7 @@ fn assert_prot_011_minimal_and_frames() {
             merge_mode: DeltaMergeMode::Replace,
             coalesced: false,
             delta: TimelineDelta {
+                display: None,
                 item_key: "approval:appr-sub-1".to_owned(),
                 kind: TimelineItemKind::ApprovalCard,
                 turn_index: 0,
@@ -689,10 +699,20 @@ fn assert_prot_011_responses_and_fallbacks() {
 
     let hist_resp = CommandOutcome::Ok {
         response: CommandResponse::SessionHistoryPage(SessionHistoryPageResult {
+            boundary_seq: None,
+            recovery_id: None,
+            required_scopes: None,
+            first_turn: None,
+            last_turn: None,
+            first_turn_complete: None,
+            last_turn_complete: None,
+            next_continuation: None,
             session_id: "sess-1".to_owned(),
             generation: Some(g1()),
             subagent_session_id: Some("sub-alpha".to_owned()),
             items: vec![TimelineHistoryItem {
+                display: None,
+                details: None,
                 stamp: stamp1(),
                 turn_index: 0,
                 item_key: "delegation:del-1".to_owned(),
@@ -744,6 +764,10 @@ fn assert_prot_011_responses_and_fallbacks() {
         assert_eq!(decoded, outcome);
     }
 
+    assert_history_unknown_fallbacks();
+}
+
+fn assert_history_unknown_fallbacks() {
     // 2. 未知 SubagentStatus / TurnPageDirectionWire 兜底为 Unknown 且不破坏整帧解析。
     let future_hist_cmd: CommandPayload = serde_json::from_str(
         r#"{"action":"session_history_page","payload":{"sessionId":"sess-1","direction":"future_page_dir","futureHint":true}}"#,
@@ -752,6 +776,11 @@ fn assert_prot_011_responses_and_fallbacks() {
     assert_eq!(
         future_hist_cmd,
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "sess-1".to_owned(),
             generation: None,
             subagent_session_id: None,
@@ -1159,3 +1188,38 @@ mod operations;
 mod timeline;
 mod trust;
 mod workbench;
+
+#[test]
+fn tsref_001_history_position_and_frame_boundaries() {
+    let mut page: SessionHistoryPageParams =
+        serde_json::from_str(r#"{"sessionId":"s"}"#).expect("legacy");
+    assert!(page.valid_position());
+    assert_eq!(page.turn_limit(), 10);
+    for (input, expected) in [(0, 1), (1, 1), (2, 2), (49, 49), (50, 50), (51, 50)] {
+        page.turns_per_page = Some(input);
+        assert_eq!(page.turn_limit(), expected);
+    }
+    page.continuation = Some("cursor".into());
+    page.cursor_turn = Some(0);
+    assert!(!page.valid_position());
+    page.continuation = None;
+    page.cursor_turn = None;
+    page.expanded_scopes = Some(vec![]);
+    page.recovery_after_seq = Some(0);
+    page.target_seq = Some(MAX_SAFE_TIMELINE_SEQ);
+    assert!(page.valid_position());
+    page.target_seq = Some(MAX_SAFE_TIMELINE_SEQ + 1);
+    assert!(!page.valid_position());
+
+    let mut frame = serde_json::json!({"type":"command_result","requestId":"\n\"","outcome":{"status":"ok","response":{"action":"session_history_page","data":{"sessionId":"s","items":[],"persistedWatermarkSeq":0,"hasWriteGap":false,"nextContinuation":""}}}});
+    let base = serde_json::to_vec(&frame).expect("frame").len();
+    for size in MAX_CONTROL_FRAME_BYTES - 1..=MAX_CONTROL_FRAME_BYTES + 1 {
+        frame["outcome"]["response"]["data"]["nextContinuation"] =
+            serde_json::json!("a".repeat(size - base));
+        let parsed: ServerFrame = serde_json::from_value(frame.clone()).expect("history");
+        assert_eq!(
+            encode_frame_bytes(&parsed).is_ok(),
+            size <= MAX_CONTROL_FRAME_BYTES
+        );
+    }
+}

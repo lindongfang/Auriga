@@ -2273,7 +2273,8 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     );
     assert!(
         staged_b.starts_with(
-            data_dir_b
+            canonicalize_workspace_path(&data_dir_b)
+                .expect("physical host B root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
@@ -2290,9 +2291,9 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         .join("runtime")
         .join("staged-attachments")
         .join("codex");
-    let orphan_sub = attach_dir_a.join("crashed-orphan-session");
+    let orphan_sub = attach_dir_a.join("s-123-1-456");
     fs::create_dir_all(&orphan_sub).expect("mkdir orphan A");
-    let orphan_file = orphan_sub.join("orphan.png");
+    let orphan_file = orphan_sub.join("1-orphan.png");
     fs::write(&orphan_file, b"stale-png").expect("write orphan file");
     let mut ro_perms = fs::metadata(&orphan_file)
         .expect("meta orphan")
@@ -2305,9 +2306,9 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
         .data_dir
         .join("runtime")
         .join("codex-attachments");
-    let legacy_orphan_sub = legacy_attach_dir_a.join("legacy-orphan-session");
+    let legacy_orphan_sub = legacy_attach_dir_a.join("s-123-2-456");
     fs::create_dir_all(&legacy_orphan_sub).expect("mkdir legacy orphan A");
-    let legacy_orphan_file = legacy_orphan_sub.join("legacy.png");
+    let legacy_orphan_file = legacy_orphan_sub.join("1-legacy.png");
     fs::write(&legacy_orphan_file, b"stale-legacy-png").expect("write legacy orphan file");
     let mut legacy_ro_perms = fs::metadata(&legacy_orphan_file)
         .expect("meta legacy orphan")
@@ -2438,4 +2439,108 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
 
     assert_dir_has_non_empty_logs_and_zero_secrets(&log_a, &["SECRET_PROMPT_D11_B"]);
     assert_dir_has_non_empty_logs_and_zero_secrets(&log_b, &["SECRET_PROMPT_D11_B"]);
+}
+#[cfg(windows)]
+#[ignore = "仅在隔离的 ea934a25 升级样本上执行"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upgrade_legacy_sample() {
+    use auriga_harness_runtime::harness_adapter::kernel::attachments::StagedAttachmentManager;
+    let root = PathBuf::from(std::env::var_os("AURI_SAMPLE").unwrap());
+    assert!(root.ends_with("legacy-ea934a25/sample"));
+    for name in ["data", "data", "clean"] {
+        let old = name == "data";
+        let data = root.join(name);
+        let mut cfg = HeadlessHostConfig::for_paths(
+            HostPaths::from_data_dir(data.clone(), root.join("logs")).unwrap(),
+        )
+        .unwrap();
+        cfg.keyvault_prefer_hardware = false;
+        cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| match k {
+            "AURIGA_CODEX_APP_SERVER_CMD" => {
+                Some(find_mock_codex_exe().to_string_lossy().into_owned())
+            }
+            "AURIGA_AGY_ACP_CMD" => Some(find_mock_acp_exe().to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .unwrap();
+        cfg.login_env_provider = Some(Arc::new(LoginEnvProvider::ready(build_env_snapshot([
+            ("AURIGA_HOST_TEST_MOCK_CODEX", "1".to_owned()),
+            ("AURIGA_HOST_TEST_MOCK_ACP", "1".to_owned()),
+            ("AURIGA_MOCK_CODEX_MODE", "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG",
+                root.join("wire").to_string_lossy().into_owned(),
+            ),
+            (
+                "AURIGA_MOCK_CODEX_META_LOG",
+                root.join("meta").to_string_lossy().into_owned(),
+            ),
+        ]))));
+        let host = HeadlessHost::start(cfg).unwrap();
+        verify_upgrade_drivers(&host, &root, old).await;
+        if old {
+            assert_eq!(
+                fs::read_dir(data.join("runtime/staged-attachments/codex"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+        let src = root.join("source");
+        assert_eq!(fs::read(&src).unwrap(), vec![42u8; 1024 * 1024]);
+        let mgr = StagedAttachmentManager::for_data_dir(&data, "codex");
+        let staged = mgr.stage_file(&mut fs::File::open(src).unwrap(), "legacy", "png");
+        if old {
+            assert!(
+                matches!(staged,Err(auriga_harness_api::DriverError::Staging(f)) if f.kind==auriga_harness_api::Kind::Permission)
+            );
+            for dir in ["acp-probe-cwd", "codex-empty-cwd"] {
+                assert!(
+                    matches!(auriga_platform::fs::controlled::Directory::neutral(Some(&data),dir,&std::sync::OnceLock::new()),Err(f) if f.kind==auriga_platform::operation::Kind::Permission)
+                );
+            }
+            assert!(data.join("runtime/codex-attachments/unknown").exists());
+        } else {
+            assert_eq!(fs::read(staged.unwrap()).unwrap(), vec![42u8; 1024 * 1024]);
+        }
+        drop(mgr);
+        host.shutdown().await;
+        drop(host);
+        let _lock =
+            auriga_platform::lock::DirectoryLock::try_acquire(&data.join("host.lock"), None)
+                .unwrap();
+        for name in [
+            "acp-probe-cwd",
+            "codex-empty-cwd",
+            "staged-attachments/codex",
+        ] {
+            assert!(data.join("runtime").join(name).exists(), "{name}");
+        }
+    }
+}
+#[cfg(windows)]
+async fn verify_upgrade_drivers(host: &HeadlessHost, root: &Path, old: bool) {
+    use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let adapter = host.harness_adapter();
+    let counter = Arc::new(AtomicUsize::new(0));
+    assert!(
+        host.process_registry()
+            .observe_creations(Arc::new(()), counter.clone())
+    );
+    let acp = adapter.probe_single_acp_handshake_for_doctor("agy").await;
+    assert_eq!(acp.is_err(), old);
+    assert_eq!(counter.load(Ordering::Acquire), usize::from(!old));
+    let session = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".into(),
+            workspace_path: root.display().to_string(),
+            root_session_id: None,
+        })
+        .await;
+    assert_eq!(session.is_err(), old);
+    assert_eq!(counter.load(Ordering::Acquire), if old { 0 } else { 2 });
+    if let Ok(s) = session {
+        s.handle.shutdown().await.unwrap();
+    }
 }

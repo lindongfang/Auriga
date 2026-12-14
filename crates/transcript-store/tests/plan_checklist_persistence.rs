@@ -34,6 +34,7 @@ fn checklist_delta(
     payload: PlanChecklistPayload,
 ) -> TimelineDelta {
     TimelineDelta {
+        display: None,
         item_key: item_key.to_owned(),
         kind: TimelineItemKind::PlanChecklist,
         turn_index,
@@ -86,7 +87,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
     let db_path = root.join("transcript.db");
     let blobs_dir = root.join("blobs");
 
-    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 6);
+    assert_eq!(CURRENT_TRANSCRIPT_SCHEMA_VERSION, 7);
     let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
         .unwrap_or_else(|e| panic!("open store 失败：{e}"));
 
@@ -254,6 +255,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t0:msg-sticky".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -284,6 +286,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t0:msg-sticky".to_owned(),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -321,6 +324,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
         .unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Replace,
         delta: TimelineDelta {
+            display: None,
             item_key: "t0:tool-1".to_owned(),
             kind: TimelineItemKind::ToolCall,
             turn_index: 0,
@@ -439,13 +443,13 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
     assert!(!page_g2.items[0].is_complete);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
-    // 6. 校验与 user_version = 7 未来库只读拒启规则仍保持兼容
+    // 6. 校验与 user_version = 8 未来库只读拒启规则仍保持兼容
     let future_dir = root.join("future_v7");
     fs::create_dir_all(&future_dir).unwrap_or_else(|e| panic!("{e}"));
     let future_db = future_dir.join("transcript.db");
     {
         let c = Connection::open(&future_db).unwrap_or_else(|e| panic!("{e}"));
-        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 7;")
+        c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); PRAGMA user_version = 8;")
             .unwrap_or_else(|e| panic!("{e}"));
     }
     assert!(matches!(
@@ -455,8 +459,8 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
             TranscriptStoreConfig::default()
         ),
         Err(TranscriptError::IncompatibleNewerSchema {
-            found: 7,
-            supported: 6
+            found: 8,
+            supported: 7
         })
     ));
 

@@ -498,6 +498,8 @@ pub struct TimelineItemModel {
 #[cfg_attr(test, derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Box<crate::DisplayFacts>>,
     /// 当前代际内用于原位更新定位的稳定条目键。
     pub item_key: String,
     /// 目标时间线条目原子类型。

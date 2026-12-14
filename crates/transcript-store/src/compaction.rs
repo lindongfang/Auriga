@@ -5,17 +5,17 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-use auriga_platform::open_readonly_share_delete;
+use auriga_platform::fs::open_sharded_file;
 use auriga_protocol::{PlanChecklistItem, PlanChecklistPayload, TimelineItemKind};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::blob::blob_file_path;
+use crate::blob::validate_blob_id;
 
-/// 过程时间线条目默认单条目落盘硬上限（`1 MiB`）。
-pub const DEFAULT_MAX_ITEM_PERSIST_BYTES: usize = 1_048_576;
+/// 过程时间线条目默认单条目落盘硬上限（`256 KiB`）。
+pub const DEFAULT_MAX_ITEM_PERSIST_BYTES: usize = 256 * 1024;
 
 /// 单条目落盘硬上限允许配置的最小下限（`4 KiB`），禁止通过设 `0` 绕过防爆限制。
 pub const MIN_ITEM_PERSIST_BYTES: usize = 4_096;
@@ -179,10 +179,7 @@ pub(crate) enum DecompressError {
 /// 严禁任何有损内容截断。
 #[must_use]
 pub const fn is_truncatable_kind(kind: TimelineItemKind) -> bool {
-    matches!(
-        kind,
-        TimelineItemKind::ToolCall | TimelineItemKind::ReasoningBlock | TimelineItemKind::Unknown
-    )
+    matches!(kind, TimelineItemKind::ToolCall | TimelineItemKind::Unknown)
 }
 
 /// 计算原始字节内容的完整小写十六进制 SHA-256 摘要。
@@ -494,8 +491,8 @@ pub(crate) fn decompress_tz_blob_bounded(
     blob_id: &str,
     effective_limit: usize,
 ) -> Result<String, DecompressError> {
-    let path = blob_file_path(blobs_dir, blob_id).map_err(|_| DecompressError::InvalidBlobId)?;
-    let file = match open_readonly_share_delete(&path) {
+    validate_blob_id(blob_id).map_err(|_| DecompressError::InvalidBlobId)?;
+    let file = match open_sharded_file(blobs_dir, &blob_id[..2], blob_id) {
         Ok(f) => f,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(DecompressError::NotFound);
@@ -513,6 +510,8 @@ pub(crate) fn decompress_tz_blob_bounded(
         .read_to_end(&mut raw)
         .map_err(|_| DecompressError::CorruptStream)?;
 
+    #[cfg(feature = "performance-probe")]
+    crate::performance::decoded(raw.len());
     if raw.len() > effective_limit {
         return Err(DecompressError::LimitExceeded);
     }

@@ -510,6 +510,8 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                     tokio::spawn(async move {
                         let _ = tx
                             .send(HarnessStreamEvent::Delta {
+                                background: false,
+                                display: None,
                                 item_key: "msg".to_owned(),
                                 subagent_session_id: None,
                                 kind: TimelineItemKind::AssistantMessage,
@@ -536,6 +538,8 @@ impl HarnessSessionHandle for InteractiveSessionHandle {
                         next_gate.notified().await;
                         let _ = tx
                             .send(HarnessStreamEvent::Delta {
+                                background: false,
+                                display: None,
                                 item_key: format!("msg_{prompt_text}"),
                                 subagent_session_id: None,
                                 kind: TimelineItemKind::AssistantMessage,
@@ -1085,7 +1089,7 @@ async fn create_session_via_client(
 #[test]
 fn cstr_006_in_memory_persistent_idempotency_pruning_and_approval_audit() {
     let store = InMemoryControlStore::new();
-    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+    assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
     let t0 = 1_700_000_000_000_i64;
     let window = DEFAULT_PERSISTENT_IDEMPOTENCY_WINDOW_MS;
@@ -2661,10 +2665,20 @@ impl SnapshotReadSource for StubSnapshotReadSource {
         )
         .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         Ok(SessionHistoryPageResult {
+            boundary_seq: None,
+            recovery_id: None,
+            required_scopes: None,
+            first_turn: None,
+            last_turn: None,
+            first_turn_complete: None,
+            last_turn_complete: None,
+            next_continuation: None,
             session_id: root_session_id.to_owned(),
             generation: Some(gen_val),
             subagent_session_id: subagent_session_id.map(str::to_owned),
             items: vec![TimelineHistoryItem {
+                display: None,
+                details: None,
                 stamp,
                 turn_index: 0,
                 item_key: "cold-item".to_owned(),
@@ -3102,6 +3116,8 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
         .await;
     let _ = ev_tx
         .send(HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key: "msg".to_owned(),
             subagent_session_id: None,
             kind: TimelineItemKind::AssistantMessage,
@@ -3112,6 +3128,8 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
         .await;
     let _ = ev_tx
         .send(HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key: "msg".to_owned(),
             subagent_session_id: Some("sub-alpha".to_owned()),
             kind: TimelineItemKind::AssistantMessage,
@@ -3122,6 +3140,8 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
         .await;
     let _ = ev_tx
         .send(HarnessStreamEvent::Delta {
+            background: false,
+            display: None,
             item_key: "msg".to_owned(),
             subagent_session_id: Some("sub-beta".to_owned()),
             kind: TimelineItemKind::AssistantMessage,
@@ -3233,6 +3253,8 @@ async fn sess_011_single_actor_subagent_tree_normalization_and_interleaved_coale
     ] {
         let _ = ev_tx
             .send(HarnessStreamEvent::Delta {
+                background: false,
+                display: None,
                 item_key: "interleave".to_owned(),
                 subagent_session_id: Some(sub.to_owned()),
                 kind: TimelineItemKind::AssistantMessage,
@@ -3559,6 +3581,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
     for (idx, client) in [&mut admin, &mut notif].into_iter().enumerate() {
         for (sub_idx, cmd) in [
             CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: "cold-sess".to_owned(),
                 generation: None,
                 subagent_session_id: None,
@@ -3595,6 +3622,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
 
     for (idx, bad_cmd) in [
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "missing-sess".to_owned(),
             generation: None,
             subagent_session_id: None,
@@ -3608,6 +3640,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
             parent_session_id: None,
         }),
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "cold-sess".to_owned(),
             generation: None,
             subagent_session_id: Some("   ".to_owned()),
@@ -3616,6 +3653,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
             turns_per_page: None,
         }),
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: None,
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "cold-sess".to_owned(),
             generation: None,
             subagent_session_id: None,
@@ -3624,6 +3666,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
             turns_per_page: None,
         }),
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+            continuation: Some(String::new()),
+            recovery_id: None,
+            recovery_after_seq: None,
+            target_seq: None,
+            expanded_scopes: None,
             session_id: "cold-sess".to_owned(),
             generation: None,
             subagent_session_id: None,
@@ -3660,6 +3707,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
         .send(ClientFrame::Command {
             request_id: "hist-default".to_owned(),
             command: CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: "cold-sess".to_owned(),
                 generation: None,
                 subagent_session_id: Some("sub-cold".to_owned()),
@@ -3684,6 +3736,11 @@ async fn sess_013_zero_process_history_and_subagents_list_with_rbac_and_validati
         .send(ClientFrame::Command {
             request_id: "hist-clamp".to_owned(),
             command: CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: "cold-sess".to_owned(),
                 generation: None,
                 subagent_session_id: None,
@@ -4125,6 +4182,8 @@ mod m2_3_tests {
                         tokio::spawn(async move {
                             let _ = tx
                                 .send(HarnessStreamEvent::Delta {
+                                    background: false,
+                                    display: None,
                                     item_key: format!("msg_{text_owned}"),
                                     subagent_session_id: None,
                                     kind: TimelineItemKind::AssistantMessage,
@@ -4147,6 +4206,8 @@ mod m2_3_tests {
                             gate.notified().await;
                             let _ = tx
                                 .send(HarnessStreamEvent::Delta {
+                                    background: false,
+                                    display: None,
                                     item_key: "held".to_owned(),
                                     subagent_session_id: None,
                                     kind: TimelineItemKind::AssistantMessage,
@@ -4726,7 +4787,7 @@ mod m2_3_tests {
     #[test]
     fn cstr_007_in_memory_v4_session_ops_identity_and_backup_contract() {
         let store = InMemoryControlStore::new();
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
         store
             .register_workspace(WorkspaceRecord {

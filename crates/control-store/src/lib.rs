@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 
 pub mod extensions;
 mod records;
+pub mod recovery;
 use auriga_protocol::ContractErrorCategory;
 mod receipt;
 mod receipt_keys;
@@ -27,7 +28,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params}
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
-pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 8;
+pub const CURRENT_CONTROL_SCHEMA_VERSION: u32 = 9;
 
 /// `v1 -> v2` 增量只前进迁移 SQL（新增持久命令幂等表与权限审批最小来源审计表）。
 const MIGRATION_V1_TO_V2_SQL: &str = "
@@ -111,7 +112,27 @@ ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
 ALTER TABLE sessions ADD COLUMN worktree_cleaned INTEGER NOT NULL DEFAULT 0;
 ";
 
-/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7`）。
+/// 可空登记仅表达已知来源。旧会话没有此行时三项均未知。
+const MIGRATION_V7_TO_V8_SQL: &str = "
+CREATE TABLE session_provenance (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    creation_source TEXT CHECK(creation_source IN ('internal','external')),
+    first_managed_at_ms INTEGER,
+    history_origin TEXT CHECK(history_origin IN ('internal','includes_external'))
+);
+CREATE TABLE transcript_recovery (
+    session_id TEXT PRIMARY KEY,
+    generation TEXT NOT NULL,
+    pair_id TEXT NOT NULL,
+    close_receipt TEXT,
+    watermark INTEGER NOT NULL,
+    pending_action TEXT CHECK(pending_action IN ('active','revert','delete')),
+    run_id TEXT,
+    revert_from_turn INTEGER
+);
+";
+
+/// 默认内置只前进迁移脚本表（`v1 -> v2 -> v3 -> v4 -> v5 -> v6 -> v7 -> v8 -> v9`）。
 pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     MigrationStep {
         target_version: 2,
@@ -139,7 +160,11 @@ pub const DEFAULT_MIGRATIONS: &[MigrationStep<'static>] = &[
     },
     MigrationStep {
         target_version: 8,
-        sql: "-- typed receipts v8",
+        sql: MIGRATION_V7_TO_V8_SQL,
+    },
+    MigrationStep {
+        target_version: 9,
+        sql: "-- typed receipts v9",
     },
 ];
 
@@ -232,6 +257,7 @@ impl std::error::Error for ControlStoreInitError {}
 const PURGE_BATCH: &str = "DELETE FROM command_idempotency WHERE rowid IN (SELECT rowid FROM command_idempotency WHERE created_at_ms<=?1 ORDER BY created_at_ms LIMIT 128)";
 enum ControlDbRequest {
     PurgeReceipts(i64, mpsc::SyncSender<Result<usize, ControlStoreError>>),
+    Transcript(recovery::Request),
     Extension(extensions::Request),
     Readiness {
         reply: mpsc::SyncSender<Result<StoreReadiness, ControlStoreError>>,
@@ -395,7 +421,7 @@ impl SqliteControlStore {
         self.receipt_keys.contains(client, request, now, window)
     }
 
-    /// 以默认支持版本（`v8`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v9`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -1240,7 +1266,7 @@ fn open_exclusive_and_migrate(
 
     let mut current_ver = existing_ver;
     if current_ver == 0 {
-        init_v8_schema(&mut conn)?;
+        init_v9_schema(&mut conn)?;
         current_ver = CURRENT_CONTROL_SCHEMA_VERSION;
     }
 
@@ -1255,7 +1281,7 @@ fn open_exclusive_and_migrate(
     Ok(conn)
 }
 
-fn init_v8_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
+fn init_v9_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     let tx = conn.transaction().map_err(|err| map_open_error(&err))?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -1337,6 +1363,8 @@ fn init_v8_schema(conn: &mut Connection) -> Result<(), ControlStoreInitError> {
     .map_err(|err| map_open_error(&err))?;
     tx.execute_batch(extensions::SCHEMA)
         .map_err(|e| map_open_error(&e))?;
+    tx.execute_batch(MIGRATION_V7_TO_V8_SQL)
+        .map_err(|e| map_open_error(&e))?;
     tx.execute_batch(migrate_receipts::SCHEMA)
         .map_err(|e| map_open_error(&e))?;
     tx.pragma_update(None, "user_version", CURRENT_CONTROL_SCHEMA_VERSION)
@@ -1416,6 +1444,28 @@ fn rotate_backups(backups_dir: &Path, keep: usize) {
     }
 }
 
+fn migrate_v8_receipts(conn: &Connection) -> rusqlite::Result<()> {
+    // 未发布的回执分支和历史恢复分支分别使用过 v8。仅前者已转换回执。
+    let typed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('command_idempotency') WHERE name='receipt_version')",
+        [], |row| row.get(0),
+    )?;
+    if typed {
+        conn.prepare("SELECT client_id,request_id,fingerprint,kind,receipt_version,payload,created_at_ms FROM command_idempotency")?;
+        if !conn.table_exists(None, "transcript_recovery")?
+            && !conn.table_exists(None, "session_provenance")?
+        {
+            conn.execute_batch(MIGRATION_V7_TO_V8_SQL)?;
+        } else {
+            conn.prepare("SELECT session_id, generation, pair_id FROM transcript_recovery")?;
+            conn.prepare("SELECT session_id, creation_source FROM session_provenance")?;
+        }
+        Ok(())
+    } else {
+        migrate_receipts::migrate(conn)
+    }
+}
+
 fn apply_forward_migrations(
     conn: &mut Connection,
     current_ver: u32,
@@ -1436,13 +1486,10 @@ fn apply_forward_migrations(
             });
         };
 
-        if next_ver == 8
-            && sql == "-- typed receipts v8"
-            && migrate_receipts::migrate(conn).is_err()
-        {
+        if next_ver == 9 && sql == "-- typed receipts v9" && migrate_v8_receipts(conn).is_err() {
             let _ = conn.execute_batch("ROLLBACK;");
             return Err(ControlStoreInitError::MigrationFailed {
-                target_version: 8,
+                target_version: 9,
                 reason: "回执转换失败".into(),
             });
         }
@@ -1497,6 +1544,10 @@ fn handle_db_request(conn: &mut Connection, req: ControlDbRequest, keys: &Receip
                     Ok(count)
                 }),
             );
+            false
+        }
+        ControlDbRequest::Transcript(request) => {
+            request.run(conn);
             false
         }
         ControlDbRequest::Extension(request) => {
@@ -2584,6 +2635,11 @@ fn exec_delete_session_hard(
     session_id: &str,
 ) -> Result<bool, ControlStoreError> {
     let tx = conn.transaction().map_err(|e| map_unavailable(&e))?;
+    tx.execute(
+        "DELETE FROM transcript_recovery WHERE session_id=?1",
+        [session_id],
+    )
+    .map_err(|e| map_unavailable(&e))?;
     let affected = tx
         .execute(
             "DELETE FROM sessions WHERE session_id = ?1",

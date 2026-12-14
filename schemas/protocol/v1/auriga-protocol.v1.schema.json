@@ -708,6 +708,23 @@
           "type": "object"
         },
         {
+          "description": "逐段读取仍获授权的文本详情。",
+          "properties": {
+            "action": {
+              "const": "history_detail",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HistoryDetailParams"
+            }
+          },
+          "required": [
+            "action",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
           "description": "只读查询目标主会话（或嵌套子会话）的子 Agent 委派侧表索引（零进程拉起）。",
           "properties": {
             "action": {
@@ -1511,6 +1528,23 @@
           "type": "object"
         },
         {
+          "description": "逐段读取仍获授权的文本详情。",
+          "properties": {
+            "action": {
+              "const": "history_detail",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HistoryDetailResult"
+            }
+          },
+          "required": [
+            "action",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`session_subagents_list` 只读子 Agent 侧表响应。",
           "properties": {
             "action": {
@@ -2271,6 +2305,170 @@
           "type": "string"
         }
       ]
+    },
+    "DisplayFacts": {
+      "description": "只包含可公开展示的事实。禁止放入原始帧、授权参数或上下文。",
+      "properties": {
+        "blockIndex": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "callId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failureNames": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firstOutputAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputLoss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryFieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputLoss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryFieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasoningSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sizeDecimal": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testCount": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "DriverTrackWire": {
       "anyOf": [
@@ -3740,6 +3938,172 @@
       ],
       "type": "object"
     },
+    "HistoryDetailParams": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/HistoryField"
+        },
+        "generation": {
+          "$ref": "#/$defs/TimelineGeneration"
+        },
+        "itemKey": {
+          "type": "string"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "subagentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "generation",
+        "itemKey",
+        "field",
+        "revision",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "HistoryDetailResult": {
+      "properties": {
+        "dataBase64": {
+          "type": "string"
+        },
+        "nextOffset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/HistoryStatus"
+        }
+      },
+      "required": [
+        "dataBase64",
+        "status"
+      ],
+      "type": "object"
+    },
+    "HistoryField": {
+      "description": "只接受允许展示的文本。对象路径和附件没有对应的选择器。",
+      "enum": [
+        "message",
+        "reasoning",
+        "tool_input",
+        "tool_output",
+        "diff_text"
+      ],
+      "type": "string"
+    },
+    "HistoryFieldRef": {
+      "properties": {
+        "discardedBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "discardedFrom": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "discardedThrough": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "field": {
+          "$ref": "#/$defs/HistoryField"
+        },
+        "rawBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revision": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/HistoryStatus"
+        }
+      },
+      "required": [
+        "field",
+        "revision",
+        "status"
+      ],
+      "type": "object"
+    },
+    "HistoryScopeRange": {
+      "description": "固定边界内必须完整覆盖的轮次，两端均含。空作用域的两个端点均为 null。",
+      "properties": {
+        "requiredFromTurn": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requiredThroughTurn": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subagentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HistoryStatus": {
+      "enum": [
+        "complete",
+        "available",
+        "source_missing",
+        "write_gap",
+        "truncated",
+        "compacted",
+        "read_failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "HostBackupCreateParams": {
       "description": "`host_backup_create` 宿主在线一致性备份创建参数（仅本机管理/所有者授权可用）。",
       "properties": {
@@ -4556,6 +4920,14 @@
       ],
       "type": "object"
     },
+    "ReasoningSource": {
+      "enum": [
+        "text",
+        "summary",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "RemoteEnableParams": {
       "description": "`remote_enable` 热开启免配证书 Direct TLS 1.3 远程网关参数（仅本机管理/所有者授权可用）。",
       "properties": {
@@ -5297,6 +5669,12 @@
     "SessionHistoryPageParams": {
       "description": "`session_history_page` 只读历史分页查询参数（零进程拉起）。",
       "properties": {
+        "continuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cursorTurn": {
           "description": "可选轮次游标起点。",
           "format": "uint32",
@@ -5317,6 +5695,15 @@
           ],
           "description": "可选分页方向（主会话默认 `backward_from_latest`，子会话默认 `forward_from_first`）。"
         },
+        "expandedScopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "generation": {
           "anyOf": [
             {
@@ -5328,6 +5715,20 @@
           ],
           "description": "可选目标时间线代际（省略时取当前快照水位最新代际）。"
         },
+        "recoveryAfterSeq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "recoveryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "目标根主会话标识。",
           "type": "string"
@@ -5336,6 +5737,14 @@
           "description": "可选子会话作用域标识（省略查询根主会话；传 `Some(\"\")` 或空白返回非法请求）。",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "targetSeq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -5358,6 +5767,28 @@
     "SessionHistoryPageResult": {
       "description": "`session_history_page` 只读历史分页查询响应载荷。",
       "properties": {
+        "boundarySeq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "firstTurn": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "firstTurnComplete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "generation": {
           "anyOf": [
             {
@@ -5380,6 +5811,26 @@
           },
           "type": "array"
         },
+        "lastTurn": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastTurnComplete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "nextContinuation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "nextCursorTurn": {
           "description": "下一页轮次游标（无更多页时为 `None`）。",
           "format": "uint32",
@@ -5394,6 +5845,21 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "recoveryId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requiredScopes": {
+          "items": {
+            "$ref": "#/$defs/HistoryScopeRange"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "sessionId": {
           "description": "目标根主会话标识。",
@@ -6534,6 +7000,16 @@
           ],
           "description": "可选只读诊断提示卡载荷（非诊断提示条目省略序列化，兼容旧版缺失时默认为 `None`）。"
         },
+        "display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "elicitationCard": {
           "anyOf": [
             {
@@ -6700,6 +7176,15 @@
           ],
           "description": "可选委派卡片载荷（仅 `SubagentDelegation` 条目携带）。"
         },
+        "details": {
+          "items": {
+            "$ref": "#/$defs/HistoryFieldRef"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "diagnosticNotice": {
           "anyOf": [
             {
@@ -6710,6 +7195,16 @@
             }
           ],
           "description": "可选只读诊断提示卡载荷（仅 `DiagnosticNotice` 条目携带）。"
+        },
+        "display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "elicitationCard": {
           "anyOf": [

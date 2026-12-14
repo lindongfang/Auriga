@@ -251,6 +251,7 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
         ],
     };
     let checklist_delta = TimelineDelta {
+        display: None,
         item_key: "plan:t1".to_owned(),
         kind: TimelineItemKind::PlanChecklist,
         turn_index: 1,
@@ -268,6 +269,8 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
         created_at_ms: None,
     };
     let checklist_history = TimelineHistoryItem {
+        display: None,
+        details: None,
         stamp: stamp1(),
         turn_index: 1,
         item_key: "plan:t1".to_owned(),
@@ -352,6 +355,7 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
         ..pending_card.clone()
     };
     let card_delta = TimelineDelta {
+        display: None,
         item_key: "elicit:el-1".to_owned(),
         kind: TimelineItemKind::ElicitationCard,
         turn_index: 2,
@@ -369,6 +373,8 @@ fn prot_033_034_035_workbench_c02_contracts_compat_and_redaction() {
         created_at_ms: None,
     };
     let card_history = TimelineHistoryItem {
+        display: None,
+        details: None,
         stamp: stamp1(),
         turn_index: 2,
         item_key: "elicit:el-1".to_owned(),

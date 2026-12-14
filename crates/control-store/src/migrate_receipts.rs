@@ -1,4 +1,4 @@
-//! Only v7 conversion knows how to extract historical response fields.
+//! Only legacy conversion knows how to extract historical response fields.
 use super::Receipt;
 use auriga_protocol::{
     ElicitationCardStatus, ExtensionKind, PairingRequestStatusWire, RemotePeerRole,

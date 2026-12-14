@@ -980,16 +980,27 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
     let tmp = TempTestDir::new("desk005-blob-proto");
-    let blobs_dir = tmp.sub("blobs");
-    fs::create_dir_all(&blobs_dir).expect("create blobs_dir");
-
+    let (paths, _) = build_test_paths(&tmp);
+    let mut test_cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("config");
+    test_cfg.keyvault_prefer_hardware = false;
+    let exe = std::env::current_exe().expect("exe");
+    test_cfg.trusted_desktop_executables =
+        Some(vec![canonicalize_workspace_path(&exe).unwrap_or(exe)]);
+    let read_host = HeadlessHost::start(test_cfg).expect("reader host");
+    let blobs_dir = paths.blobs_dir;
     let write_sample = |blob_id: &str, bytes: &[u8]| -> PathBuf {
-        let p = blob_file_path(&blobs_dir, blob_id).expect("shard blob path");
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent).expect("create shard dir");
-        }
-        fs::write(&p, bytes).expect("write sample blob");
-        p
+        read_host
+            .transcript_store()
+            .expect("store")
+            .put_blob(
+                blob_id,
+                Some("desk005"),
+                "application/octet-stream",
+                bytes,
+                None,
+            )
+            .expect("registered fixture");
+        blob_file_path(&blobs_dir, blob_id).expect("path")
     };
 
     // 1. 魔法字节判定（PNG / JPEG / GIF / WebP）与未知非 UTF-8 降级为 application/octet-stream。
@@ -1266,6 +1277,7 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         .expect("finish reading unlinked blob");
     assert_eq!(read_back, b"read-after-unlink-ok");
 
+    read_host.shutdown().await;
     // 6. LocalBlobIngressEndpoint 分配前超限防线（元数据 > 4096 B 拒绝、载荷声明 > 16 MiB 拒绝）。
     let tmp_ing = TempTestDir::new("desk005-ingress-guard");
     let (ing_paths, _) = build_test_paths(&tmp_ing);
@@ -1359,6 +1371,8 @@ async fn desk_005_auriga_blob_protocol_security_range_and_ingress_bypass() {
         .expect("wait managed blob probe")
         .expect("managed blob probe must exit");
     assert_ne!(exit_ing, 0, "受管子进程连 Blob 旁路必须被拒绝");
+    // 主进程已退出时组登记仍可能在途，停机前归还本测试持有的组与管道。
+    drop(spawned_ing);
 
     // 6.5 慢速半开连接触发 5s 读超时被服务端断开。
     {
@@ -1487,6 +1501,7 @@ async fn desk_007_bidirectional_frame_bridge_emitter_isolation_and_raw_blob_ipc(
                 merge_mode: DeltaMergeMode::Append,
                 coalesced: false,
                 delta: TimelineDelta {
+                    display: None,
                     item_key: "msg-1".to_owned(),
                     kind: TimelineItemKind::AssistantMessage,
                     turn_index: 0,
@@ -2247,6 +2262,11 @@ async fn desk_008_attached_pipe_external_ops_close_guard_and_reconnect_e2e() {
     let history = match probe_client
         .send_command(
             CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
                 session_id: ext_prompt.session_id.clone(),
                 generation: Some(ext_prompt.generation),
                 subagent_session_id: None,

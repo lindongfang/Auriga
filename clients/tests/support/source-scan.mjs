@@ -1,26 +1,18 @@
-/**
- * 前端工作区源码静态扫描工具（零第三方依赖）。
- *
- * 在引入 ESLint 与 eslint-plugin-solid 之前，承担跨端安全红线与分层边界的可执行门禁：
- * 原始 HTML 注入拦截、纯协议内核零 Tauri/DOM 耦合、工作区包单向依赖与桌面工作台内部三层单向导入校验。
- */
-
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** 前端工作区根目录（`clients/`）。 */
 export const CLIENTS_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** 纳入扫描的源码扩展名。 */
-const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|html)$/;
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|html|vue)$/;
 
 /** 扫描时跳过的目录名。 */
 const SKIPPED_DIRS = new Set(["node_modules", "dist", ".turbo", "coverage"]);
 
 /**
  * 会把字符串按 HTML 解析并注入 DOM 的危险接口。
- * 注意：SolidJS 的 JSX 支持 `innerHTML` 属性，因此按标识符匹配而非仅匹配属性赋值。
  */
 export const FORBIDDEN_HTML_SINKS = Object.freeze([
   { name: "innerHTML", re: /\binnerHTML\b/ },
@@ -39,7 +31,7 @@ export const FORBIDDEN_TAURI_MARKERS = Object.freeze([
   { name: "__TAURI__ / __TAURI_INTERNALS__", re: /__TAURI/ },
 ]);
 
-/** 桌面工作台禁止使用的原生分裂外观表单控件（统一改用 `@kobalte/core` 无样式原语）。 */
+/** 桌面工作台禁止使用的原生分裂外观表单控件（统一改用 受控 Vue 控件）。 */
 export const FORBIDDEN_NATIVE_SELECT = Object.freeze([
   { name: "native <select>", re: /<select(?:\s|>)/i },
 ]);
@@ -63,12 +55,6 @@ export const FORBIDDEN_HARDCODED_MODELS = Object.freeze([
     re: /["'`]gemini-(?:[123](?:\.\d+)?|pro|flash|ultra)(?:-[a-z0-9._-]+)?["'`]/i,
   },
 ]);
-
-/** 判断路径是否属于桌面工作台 Mock / 开发预览夹具文件（严禁误跳过生产组件如 ExternalPreviewList）。 */
-export function isDesktopPreviewOrMockFixture(filePath) {
-  const norm = normalize(filePath).split(sep).join("/");
-  return /(?:^|\/)mock-transport\.ts$/.test(norm) || /(?:^|\/)[^/]*(?:Preview|PreviewApp)\.tsx$/.test(norm);
-}
 
 /**
  * 去除 JS/TS 源码中的注释，保留字符串字面量与换行（便于按行号报告）。
@@ -139,66 +125,6 @@ export function findViolations(source, rules, filePath = "file.ts") {
     }
   });
   return hits;
-}
-
-/** 提取 JS/TS 源码（去注释后）中所有静态与动态模块导入说明符及行号。 */
-export function extractModuleSpecifiers(source) {
-  const cleaned = stripJsComments(source);
-  const specs = [];
-  const patterns = [
-    /\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const re of patterns) {
-    for (const match of cleaned.matchAll(re)) {
-      const line = cleaned.slice(0, match.index).split("\n").length;
-      specs.push({ specifier: match[1], line });
-    }
-  }
-  return specs;
-}
-
-/**
- * 判定 `desktop-workbench/src` 下的相对路径所属内部架构层：
- * 1 (`styles`) -> 2 (`components`) -> 3 (`workbench` 或入口)。
- */
-export function classifyWorkbenchLayer(relFromSrc) {
-  const norm = normalize(relFromSrc).split(sep).join("/");
-  if (norm === "styles" || norm.startsWith("styles/")) return { rank: 1, name: "styles" };
-  if (norm === "components" || norm.startsWith("components/")) {
-    return { rank: 2, name: "components" };
-  }
-  if (norm === "workbench" || norm.startsWith("workbench/")) {
-    return { rank: 3, name: "workbench" };
-  }
-  return { rank: 4, name: "entry" };
-}
-
-/** 扫描桌面工作台源码内部目录是否存在违反 `styles -> components -> workbench` 单向分层的反向相对导入。 */
-export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
-  const fromRel = relative(srcRoot, filePath);
-  const fromLayer = classifyWorkbenchLayer(fromRel);
-  const violations = [];
-  for (const { specifier, line } of extractModuleSpecifiers(source)) {
-    if (!specifier.startsWith(".")) continue;
-    const targetAbs = resolve(dirname(filePath), specifier);
-    const targetRel = relative(srcRoot, targetAbs);
-    if (targetRel.startsWith("..")) {
-      violations.push({
-        line,
-        detail: `${fromLayer.name} 不得越出 src 目录导入 "${specifier}"`,
-      });
-      continue;
-    }
-    const targetLayer = classifyWorkbenchLayer(targetRel);
-    if (targetLayer.rank > fromLayer.rank) {
-      violations.push({
-        line,
-        detail: `禁止反向导入 (${fromLayer.name} -> ${targetLayer.name}): "${specifier}"`,
-      });
-    }
-  }
-  return violations;
 }
 
 /** 递归列出目录下的源码文件（跳过构建产物与依赖目录）。 */

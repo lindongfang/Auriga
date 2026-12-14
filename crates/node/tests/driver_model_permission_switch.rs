@@ -1356,6 +1356,7 @@ async fn acp_044_real_pi_acp_probe() {
         })
         .expect("ACP-044(pi) 前提缺失：未找到可执行 pi 二进制或 AURIGA_PI_ACP_CMD");
     let args = reg.get("pi").map(|s| s.args.clone()).unwrap_or_default();
+    let probe_args = args.clone();
 
     let mut proc_spec = ManagedProcessSpec::new(&program);
     proc_spec.args = args;
@@ -1367,7 +1368,8 @@ async fn acp_044_real_pi_acp_probe() {
     let (conn, _updates) = connect_acp(ManagedProcessRegistry::new(), acp_cfg)
         .await
         .expect("ACP-044(pi) 无法以 stdio ACP 协议握手 pi");
-    let _discovered = AcpDiscoveredSessionConfig::from_initialize(conn.initialize_result());
+    let discovered = conn.negotiated_info();
+    let expected_resume = discovered.supports_resume_session || discovered.supports_load_session;
     drop(conn);
     let adapter = HostHarnessAdapter::with_env_provider_and_timeout(
         ManagedProcessRegistry::new(),
@@ -1378,7 +1380,16 @@ async fn acp_044_real_pi_acp_probe() {
     .expect("driver catalog")
     .with_data_dir(&tmp.sub("data"))
     .expect("valid config");
+    let audit = harness_audit::Audit::default();
+    audit.attach(adapter.process_registry());
+    audit.begin(probe_args, false);
+    adapter
+        .probe_single_acp_handshake_for_doctor("pi")
+        .await
+        .expect("production pi handshake");
     let caps = adapter.capabilities("pi").await;
+    assert!(audit.finish(false), "ACP-107 pi");
+    assert_eq!(caps.supports_native_resume, expected_resume);
     assert_eq!(caps.driver_track, DriverTrackWire::StandardAcp);
     assert!(!caps.supports_effort);
     adapter.shutdown().await;
@@ -3852,6 +3863,12 @@ fn acp_061_wire(ws: &Path, methods: &[&str]) -> Vec<ProbeLogEntry> {
     );
     for event in &rpc {
         assert_eq!(event.pid, spawn.pid);
+        if matches!(
+            event.method.as_deref(),
+            Some("session/new" | "session/resume" | "session/load")
+        ) {
+            assert!(event.params["cwd"].as_str().is_some_and(|s| !s.is_empty()));
+        }
         for key in [
             "model",
             "modelId",
@@ -5047,3 +5064,6 @@ async fn acp_093_session_modes() {
         }
     }
 }
+
+#[path = "support/harness_audit/mod.rs"]
+mod harness_audit;

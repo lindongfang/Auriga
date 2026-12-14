@@ -563,8 +563,8 @@ fn assert_schema_definitions_complete(root: &serde_json::Value) {
         .expect("CommandPayload 必须为 oneOf/anyOf 判别联合");
     assert_eq!(
         cmd_branches.len(),
-        47,
-        "CommandPayload 必须覆盖全部 47 个指令变体"
+        48,
+        "CommandPayload 必须覆盖全部 48 个指令变体"
     );
     let cmd_resp_schema = defs
         .get("CommandResponse")
@@ -576,9 +576,24 @@ fn assert_schema_definitions_complete(root: &serde_json::Value) {
         .expect("CommandResponse 必须为 oneOf/anyOf 判别联合");
     assert_eq!(
         resp_branches.len(),
-        47,
-        "CommandResponse 必须覆盖全部 47 个响应变体"
+        48,
+        "CommandResponse 必须覆盖全部 48 个响应变体"
     );
+    let actions = |branches: &[serde_json::Value]| {
+        branches
+            .iter()
+            .map(|b| {
+                b["properties"]["action"]["const"]
+                    .as_str()
+                    .expect("action")
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let requests = actions(cmd_branches);
+    assert_eq!(requests.len(), 48);
+    assert!(requests.contains("history_detail"));
+    assert_eq!(requests, actions(resp_branches));
     for required_def in [
         "HelloFrame",
         "WelcomeFrame",
@@ -686,4 +701,53 @@ fn schema_validates_wire_samples_and_rejects_invalid_samples() {
 
     assert_schema_definitions_complete(&root);
     assert_invalid_samples_rejected(&root);
+}
+
+#[test]
+fn tsref_001_detail_closed_contract() {
+    let root = render_schema_value();
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/v1/wire_samples.json"))
+            .expect("fixtures");
+    let select = |key: &str| {
+        fixtures[key]
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|f| f["requestId"] == "req-detail")
+            .expect("detail")
+            .clone()
+    };
+    let cmd = select("clientFrames")["command"].clone();
+    let res = select("serverFrames")["outcome"]["response"].clone();
+    for (name, sample, body, field) in [
+        ("CommandPayload", cmd, "payload", "offset"),
+        ("CommandResponse", res, "data", "dataBase64"),
+    ] {
+        let schema = &root["$defs"][name];
+        let valid = |val: &serde_json::Value| validate_schema_node(&root, schema, val, "$").is_ok();
+        assert!(valid(&sample));
+        let mut bad = sample.clone();
+        bad[body].as_object_mut().expect("object").remove(field);
+        assert!(!valid(&bad));
+        bad[body][field] = serde_json::json!(false);
+        assert!(!valid(&bad));
+        bad = sample.clone();
+        bad["action"] = serde_json::json!("unknown_action");
+        assert!(!valid(&bad));
+        if name == "CommandPayload" {
+            for key in ["blobId", "path", "attachment", "media"] {
+                bad = sample.clone();
+                bad[body][key] = serde_json::json!("forbidden");
+                assert!(!valid(&bad));
+                assert!(serde_json::from_value::<CommandPayload>(bad).is_err());
+            }
+            for kind in ["attachment", "media", "blob", "bytes"] {
+                bad = sample.clone();
+                bad[body]["field"] = serde_json::json!(kind);
+                assert!(!valid(&bad));
+                assert!(serde_json::from_value::<CommandPayload>(bad).is_err());
+            }
+        }
+    }
 }

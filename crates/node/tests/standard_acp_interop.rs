@@ -1423,6 +1423,40 @@ async fn verify_acp022_v2_watchdog() {
         .await;
     f_v2.expect_terminal(None).await;
     f_v2.expect_stop_reason("end_turn");
+    let CommandResponse::SessionHistoryPage(page) = f_v2
+        .client
+        .send_command(CommandPayload::SessionHistoryPage(
+            auriga_protocol::SessionHistoryPageParams {
+                session_id: f_v2.session_id.clone(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: None,
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
+            },
+        ))
+        .await
+        .expect("history")
+    else {
+        panic!("page")
+    };
+    assert!(
+        page.items
+            .iter()
+            .any(|item| item.text.contains("assistant-part-2"))
+    );
+    assert!(
+        !page
+            .items
+            .iter()
+            .any(|item| item.text.contains("drain-step-") || item.text.contains("drain-started|")),
+        "自主活动混入后续本地执行"
+    );
     f_v2.stop().await;
 }
 

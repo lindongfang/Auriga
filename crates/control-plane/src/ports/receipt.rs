@@ -207,6 +207,7 @@ impl Receipt {
                 | CommandResponse::WorkspaceReadFile(_)
                 | CommandResponse::HostListDirectories(_)
                 | CommandResponse::HostCreateDirectory(_)
+                | CommandResponse::HistoryDetail(_)
                 | CommandResponse::SessionHistoryPage(_)
                 | CommandResponse::SessionSubagentsList(_)
                 | CommandResponse::SessionList(_)

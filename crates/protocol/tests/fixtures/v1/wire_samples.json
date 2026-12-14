@@ -2,6 +2,37 @@
   "clientFrames": [
     {
       "type": "command",
+      "requestId": "req-detail",
+      "command": {
+        "action": "history_detail",
+        "payload": {
+          "sessionId": "sess-01",
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "itemKey": "item-1",
+          "field": "reasoning",
+          "revision": "rev-1",
+          "offset": 0
+        }
+      }
+    },
+    {
+      "type": "command",
+      "requestId": "req-recovery",
+      "command": {
+        "action": "session_history_page",
+        "payload": {
+          "sessionId": "sess-01",
+          "generation": "tg1_00000000000000a1_0000000000000001",
+          "recoveryAfterSeq": 1,
+          "targetSeq": 5,
+          "expandedScopes": [
+            "child"
+          ]
+        }
+      }
+    },
+    {
+      "type": "command",
       "requestId": "ext-future_operation",
       "command": {
         "action": "read_only_extension",
@@ -757,6 +788,53 @@
     }
   ],
   "serverFrames": [
+    {
+      "type": "command_result",
+      "requestId": "req-detail",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "history_detail",
+          "data": {
+            "dataBase64": "YWJj",
+            "status": "available",
+            "nextOffset": 3
+          }
+        }
+      }
+    },
+    {
+      "type": "command_result",
+      "requestId": "req-recovery",
+      "outcome": {
+        "status": "ok",
+        "response": {
+          "action": "session_history_page",
+          "data": {
+            "sessionId": "sess-01",
+            "generation": "tg1_00000000000000a1_0000000000000001",
+            "items": [],
+            "persistedWatermarkSeq": 5,
+            "hasWriteGap": false,
+            "boundarySeq": 5,
+            "recoveryId": "r1",
+            "firstTurnComplete": true,
+            "lastTurnComplete": true,
+            "requiredScopes": [
+              {
+                "requiredFromTurn": null,
+                "requiredThroughTurn": null
+              },
+              {
+                "subagentSessionId": "child",
+                "requiredFromTurn": 1,
+                "requiredThroughTurn": 1
+              }
+            ]
+          }
+        }
+      }
+    },
     {
       "type": "command_result",
       "requestId": "ext-status",

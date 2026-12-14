@@ -951,7 +951,7 @@ impl InMemoryControlStore {
     /// 构造与当前控制库结构版本一致的内存存储。
     #[must_use]
     pub const fn new() -> Self {
-        Self::with_schema_version(8)
+        Self::with_schema_version(9)
     }
 
     /// 以指定结构版本号构造纯内存控制面存储。

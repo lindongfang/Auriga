@@ -1,4 +1,4 @@
-//! Codex `localImage` 只读临时目录构建、预算校验与旧版 `codex-attachments/` 兼容清扫。
+//! Codex `localImage` 私有读写临时目录构建、预算校验与旧版 `codex-attachments/` 兼容清扫。
 //!
 //! 统一复用 `kernel::attachments::StagedAttachmentManager` 与协议中立校验原语，
 //! 仅保留旧版 `runtime/codex-attachments/` 残留目录的启动兼容清扫逻辑。
@@ -64,16 +64,19 @@ pub fn legacy_codex_attachments_runtime_dir_for_data_dir(data_dir: &Path) -> Pat
 /// 在宿主机持有 `host.lock` 启动时兼容清空当前实例旧版 `<data_dir>/runtime/codex-attachments/` 遗留孤儿残渣。
 ///
 /// 绝不跟随符号链接，绝不触碰 `blobs/` 正本或其他 `--data-dir` 并发实例目录。
-pub fn sweep_legacy_orphan_codex_attachments(data_dir: &Path) {
-    let runtime_dir = data_dir.join("runtime");
-    if std::fs::symlink_metadata(&runtime_dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return;
-    }
-    sweep_orphan_directory_contents(&legacy_codex_attachments_runtime_dir_for_data_dir(data_dir));
+pub fn sweep_legacy_orphan_codex_attachments(lock: &auriga_platform::lock::DirectoryLock) {
+    sweep_orphan_directory_contents(lock, LEGACY_CODEX_ATTACHMENTS_RUNTIME_SUBDIR);
 }
 
 /// 构造 `turn/start` 或 `turn/steer` 所需的输入块与本回合新生成的受控临时图路径列表。
-#[derive(Debug)]
+impl std::fmt::Debug for CodexTurnInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodexTurnInputs")
+            .field("input_count", &self.inputs.len())
+            .field("staged_count", &self.staged_local_images.len())
+            .finish()
+    }
+}
 pub struct CodexTurnInputs {
     pub inputs: Vec<Box<RawValue>>,
     pub staged_local_images: Vec<PathBuf>,
@@ -98,6 +101,7 @@ fn build_single_codex_attachment_item(
     single_inline_limit: u64,
     remaining_frame_budget: usize,
     staged_local_images: &mut Vec<PathBuf>,
+    stop: &tokio_util::sync::CancellationToken,
 ) -> Result<(Box<RawValue>, u64), DriverError> {
     let (_path, mut file, len, mime) =
         validate_and_open_claimed_attachment(root_session_id, blob_id, access_guard)?;
@@ -125,7 +129,7 @@ fn build_single_codex_attachment_item(
         if let Some(inlined) = inline_candidate {
             return Ok(inlined);
         }
-        let staged_path = temp_dir.stage_readonly_file(&mut file, blob_id, ext)?;
+        let staged_path = temp_dir.stage_until(&mut file, blob_id, ext, stop)?;
         staged_local_images.push(staged_path.clone());
         let item = to_raw_value_block(&serde_json::json!({
             "type": "localImage",
@@ -170,6 +174,29 @@ pub fn build_codex_turn_inputs_with_attachments(
     temp_dir: &StagedAttachmentManager,
     budget: BlobPromptBudget,
 ) -> Result<CodexTurnInputs, DriverError> {
+    build_checked(
+        raw_thread_id,
+        root_session_id,
+        text,
+        attachment_blob_ids,
+        access_guard,
+        temp_dir,
+        budget,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_checked(
+    raw_thread_id: &str,
+    root_session_id: Option<&str>,
+    text: &str,
+    attachment_blob_ids: &[String],
+    access_guard: Option<&dyn AttachmentAccessGuard>,
+    temp_dir: &StagedAttachmentManager,
+    budget: BlobPromptBudget,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<CodexTurnInputs, DriverError> {
     let text_block = build_text_prompt_block(text)?;
     let mut inputs = Vec::with_capacity(1 + attachment_blob_ids.len());
     inputs.push(text_block);
@@ -197,6 +224,10 @@ pub fn build_codex_turn_inputs_with_attachments(
     let mut staged_local_images = Vec::new();
 
     for blob_id in attachment_blob_ids {
+        if stop.is_cancelled() {
+            temp_dir.remove_staged_files(&staged_local_images);
+            return Err(DriverError::InternalUnavailable);
+        }
         let single_inline_limit = budget.max_single_inline_bytes.min(remaining_inline_bytes);
         let (item, consumed_inline_bytes) = match build_single_codex_attachment_item(
             root_session_id,
@@ -206,6 +237,7 @@ pub fn build_codex_turn_inputs_with_attachments(
             single_inline_limit,
             remaining_frame_budget,
             &mut staged_local_images,
+            stop,
         ) {
             Ok(v) => v,
             Err(err) => {
@@ -230,8 +262,46 @@ pub fn build_codex_turn_inputs_with_attachments(
         temp_dir.remove_staged_files(&staged_local_images);
         return Err(err);
     }
+    verify_images(temp_dir, &staged_local_images, stop.is_cancelled())?;
     Ok(CodexTurnInputs {
         inputs,
         staged_local_images,
     })
+}
+fn verify_images(
+    temp_dir: &StagedAttachmentManager,
+    paths: &[std::path::PathBuf],
+    cancelled: bool,
+) -> Result<(), DriverError> {
+    let delivery = if cancelled {
+        Err(DriverError::InternalUnavailable)
+    } else {
+        temp_dir.verify_delivery(paths)
+    };
+    if delivery.is_err() {
+        temp_dir.remove_staged_files(paths);
+    }
+    delivery
+}
+#[test]
+fn changed_delivery_identity_reaches_consumer() {
+    let base = &std::env::temp_dir().join(format!(
+        "auri-verify-{}",
+        auriga_platform::random::generate_host_boot_id().unwrap()
+    ));
+    std::fs::create_dir(base).unwrap();
+    let mgr = StagedAttachmentManager::for_data_dir(base, "codex");
+    let src = base.join("original");
+    std::fs::write(&src, b"safe").unwrap();
+    let path = mgr
+        .stage_file(&mut std::fs::File::open(src).unwrap(), "image", "png")
+        .unwrap();
+    std::fs::rename(&path, path.with_extension("old")).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    assert!(
+        matches!(verify_images(&mgr,std::slice::from_ref(&path),false),Err(DriverError::Staging(f)) if f.kind==crate::api::Kind::Identity)
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"replacement");
+    drop(mgr);
+    std::fs::remove_dir_all(base).unwrap();
 }

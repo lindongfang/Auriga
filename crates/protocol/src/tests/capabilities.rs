@@ -356,6 +356,7 @@ fn d10b_diagnostic_notice_contract_compat_and_redaction() {
     assert!(notice_dbg.contains("[REDACTED]"));
 
     let diag_delta = TimelineDelta {
+        display: None,
         item_key: "diag:diag-1".to_owned(),
         kind: TimelineItemKind::DiagnosticNotice,
         turn_index: 1,
@@ -373,6 +374,8 @@ fn d10b_diagnostic_notice_contract_compat_and_redaction() {
         created_at_ms: None,
     };
     let diag_history = TimelineHistoryItem {
+        display: None,
+        details: None,
         stamp: stamp1(),
         turn_index: 1,
         item_key: "diag:diag-1".to_owned(),

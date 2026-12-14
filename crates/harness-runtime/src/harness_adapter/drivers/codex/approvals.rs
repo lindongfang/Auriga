@@ -19,6 +19,7 @@ use auriga_harness_protocol::{
     CodexUserInputRequest, CodexUserInputRouter, DriverElicitationDecision,
     DriverError as ProtocolError, is_codex_active_turn_not_steerable,
 };
+use auriga_platform::random::generate_host_boot_id;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 
@@ -30,7 +31,6 @@ use crate::logging::redact_sensitive_text;
 
 use super::session::NativeThreadRoute;
 
-pub(crate) static NEXT_CODEX_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_CODEX_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn reverse_target(
@@ -164,8 +164,14 @@ pub(crate) async fn forward_codex_approval(
     mut req: CodexApprovalRequest,
     target: ReverseTarget,
 ) -> CodexApprovalDecision {
-    let seq = NEXT_CODEX_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let approval_id = format!("appr_codex_{seq}");
+    // 审计随会话跨进程保留，r 前缀将新编号与旧十进制序号隔离。
+    let Ok(hi) = generate_host_boot_id() else {
+        return CodexApprovalDecision::Cancel;
+    };
+    let Ok(lo) = generate_host_boot_id() else {
+        return CodexApprovalDecision::Cancel;
+    };
+    let approval_id = format!("appr_codex_r{hi:016x}{lo:016x}");
     let tool_name = match req.meta.kind {
         CodexApprovalKind::CommandExecution => "终端命令执行".to_owned(),
         CodexApprovalKind::FileChange => "工作区文件修改".to_owned(),
@@ -415,6 +421,7 @@ pub(crate) fn map_codex_driver_error(err: &ProtocolError) -> DriverFault {
         return DriverFault::InvalidRequest;
     }
     match err {
+        ProtocolError::Launch(f) => crate::failure::launch(*f),
         ProtocolError::CapabilityUnsupported { .. } => DriverFault::CapabilityUnsupported,
         ProtocolError::InvalidPayload { .. } | ProtocolError::LineTooLarge { .. } => {
             DriverFault::InvalidRequest
