@@ -46,7 +46,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 文件与线程 [Lens-Contract] 续读 [Lens-Security] 撤权 [Lens-Frontend] 应用进度 [Lens-Governance] 验收真伪 [Lens-Harness] 缓存 | PV1 通过且六份产物审查收敛 | passed | ea934a25 上六份规划产物，PV1 通过。R1 四项原提出者核销，R1 -> R2 (clean-pass)，独立 Tech/Sec、Spec/QA 均零新增问题 |
-| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | blocked | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。追加检查器及编辑修复 R1 -> R2 同会话扫尾通过（`8de8beb2`）。宿主联测追加审查 R1 -> R2 同会话扫尾通过（a12739a5），四项已核销。独立验收尚缺真实负载、真实驱动及其他平台结果 |
+| 集成交付门禁 | 独立 Tech/Sec 与 Spec/QA | [Lens-Platform] 句柄 [Lens-Contract] 帧与代际 [Lens-Security] 对象 [Lens-Frontend] 主子恢复 [Lens-Governance] 红测与实测 [Lens-Harness] 零覆写 | 同一干净 SHA 独立验收通过且有效高危闭环 | passed | `6c4678cb` 双视角 R1 -> R2 (clean-pass)，原提出者已核销全部 12 项。追加检查器及编辑修复 R1 -> R2 同会话扫尾通过（`8de8beb2`）。宿主联测追加审查 R1 -> R2 同会话扫尾通过（a12739a5），四项已核销。Vue 合并 R1 原提出者核销四项，独立 R2 双视角 clean-pass，独立验收通过（c9a13e66）。合入仍须三平台 CI 通过 |
 
 两道门禁分别执行 R1，独立提出者核销，有有效 blocker 或 major 才进入唯一一次 R2 冷审。R2 局部遗漏同会话复核，结构性错误停手交用户裁决。
 
@@ -92,6 +92,10 @@ TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双
 | HOST-QA-01 | 联测 R1 Spec/QA | major | 29f9e7f3 | 被拦截的回显长度只有修复前基线 | 2558c6e9 | closed | 原审查人核销，两内核按订阅和事件号在实际投递前测量 |
 | HOST-QA-02 | 联测 R1 Spec/QA | blocker | 29f9e7f3 | 续订后回放可能掩盖补页未应用 | 2558c6e9 | closed | 原审查人核销，首次历史未就绪后才触发标记，核验补页、续订发出时页面内容与后续实时帧 |
 | HOST-R2-QA-01 | 联测 R2 Spec/QA | major | 2558c6e9 | 旧页可能不含等待期标记，无法证明断开和换代后未应用 | a12739a5 | closed | R2 原审查人增量核销，投递前核实旧页恰含一个标记，投递后页面未显示且无续订 |
+| VQA-01 | Vue 合并 R1 双视角 | major | a403a27c | 局部恢复错误标记普通子历史已加载 | 4a256a44 | closed | 子首读被打断后可重试或重开，迟到页无效 |
+| VQA-02 | Vue 合并 R1 双视角 | major | a403a27c | 范围外待决误判缺口 | 4a256a44 | closed | 按必要轮次核对，保留未变化待决 |
+| VQA-03 | Vue 合并 R1 Spec/QA | major | a403a27c | 显式强度失效后静默省略 | 4a256a44 | closed | 不再支持时保稿并停止重发 |
+| VTECH-03 | Vue 合并 R1 Tech/Sec | major | a403a27c | 普通主子续读复用过期位置 | 4a256a44 | closed | 失效从可靠起点重读，临时错误保留位置 |
 
 ## Verification Results
 
@@ -132,4 +136,10 @@ TSREF-010 按 [联测指南](../../../testing/guides/transcript-store.md) 将双
 | TRNS-038 | 独立 tester | 6c4678cb | not-run | 缺获准的脱敏真实负载及对应界面首屏和工作集测量。早期合成数据不替代 |
 | TSREF-006 | 独立 tester | 6c4678cb | not-run | 无专用测试账号与模型回合授权，未调用真实模型 |
 
-macOS、Linux 未运行。保留集成任务 2.1 未勾选，尚未归档或发布。
+### Vue 主线合并复验
+
+合并 e20b27c2 后，Windows 独立 tester 在 a403a27c 执行 npm run check:web 通过，双内核 501 项首轮通过，WebKit VPRD-002 自动重试通过。真实宿主第一轮 WebKit 一项创建页面失败，第二轮完整 46/46 通过。Rust 专项 TSREF-007、009、010 共 4 项通过。最终修复未改 Rust 和构建配置。
+
+最终独立验收提交 c9a13e6617d5f2f0ebb551ba218b066ccfe6228d。前端静态测试 17 项、单测 541 项、生产构建测试 2 项通过。双内核定向回归 172/172（含 VPRD-002 六项）、真实宿主 46/46 均零重试。 两位原审查人核销，独立 R2 双视角均无新增问题。日志位于 `testing/runs/refactor-transcript-store/` 下各受测提交目录。
+
+工作台使用 UUID 标识，真实请求 262138、262143、262144 B 分别对应 262338、262343、262344 B 候选回显。超限不下发，恢复期间仅目标订阅暂停，补齐后续订，无重复执行。采用 Windows 真实宿主、测试通信桥和受控驱动，未调用真实模型或运行原生桌面壳。前表两项 not-run 已按用户确认移交后续变更。macOS、Linux 未在本机运行，合入要求 PR 的三平台 CI 通过。

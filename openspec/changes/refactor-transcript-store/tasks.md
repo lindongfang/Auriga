@@ -12,7 +12,7 @@
 
 ## 2. 集成验收与交付检视
 
-- [ ] 2.1 WP6 同一受测提交经独立 tester 验收及 reviewer 双视角检视，必需项通过、阻断项关闭，纯文档回填 plan.md 后勾选。
+- [x] 2.1 WP6 同一受测提交经独立 tester 验收及 reviewer 双视角检视，必需项通过、阻断项关闭，纯文档回填 plan.md 后勾选。
 
 ## Workflow follow-up
 
