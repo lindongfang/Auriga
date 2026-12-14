@@ -31,13 +31,14 @@
 |---|---|---|
 | 调整存储职责 | [双库存储边界](architecture/backend/overview.md#双库存储边界)与 [ADR-0043](architecture/decisions.md#adr-0043-控制库与展示库独立存储边界) | 调整节点适配器查[存储边界验收](plans/backend-refactor/overview.md#存储边界验收) |
 | 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 与 [扩展投递边界](architecture/decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重) |
+| 设计插件或确定接入模块 | [四种接入方式](architecture/backend/overview.md#43-后端扩展边界)与[九类插件的职责分工](architecture/backend/overview.md#九类插件的职责分工) | 取舍见 [ADR-0045](architecture/decisions.md#adr-0045-插件接入与模块职责)。事件授权查[只读扩展规格](../openspec/specs/read-only-extensions/spec.md)，影响输入或驱动时查[缓存判据](architecture/backend/harness.md#插件的缓存影响判定) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
 | 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 多节点读写查[节点间的数据边界](architecture/overview.md#节点间的数据边界)，结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
 | 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[驱动运行库的职责边界](architecture/backend/overview.md#驱动运行库的职责边界) | 涉及建连、消息分流或审批通信查[原生协议客户端的职责边界](architecture/backend/overview.md#原生协议客户端的职责边界)，进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
-| 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
+| 调整安装交付、进程启停或桌面附着 | [交付与运行形态](architecture/backend/platform.md#交付与运行形态)与[运行形态验收](plans/backend-refactor/overview.md#运行形态验收) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
 
 ### 前端开发
 
@@ -80,7 +81,7 @@
 |---|---|---|
 | [后端架构](architecture/backend/overview.md) | Rust 工作区划分、模块职责、跨模块执行流程、内部分层、依赖方向、数据读写与事务一致性边界 | 重构查[目标模块与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)，平台差异与生命周期归平台专题，实现约束归后端编码规范 |
 | [后端编码](architecture/backend/coding.md) | Rust 模块与类型设计、错误处理、资源所有权、异步并发、安全编码与测试 | 各模块权限和事务边界归后端架构，停机顺序归平台专题 |
-| [平台与生命周期](architecture/backend/platform.md) | 系统原语、宿主运行形态、桌面接入、进程组、任务所有权、停机与网关启停 | 驱动原生行为归 Harness 专题 |
+| [平台与生命周期](architecture/backend/platform.md) | 系统原语、节点与桌面交付、运行形态、桌面接入、进程组、任务所有权、停机与网关启停 | 驱动原生行为归 Harness 专题 |
 | [Harness 管控](architecture/backend/harness.md) | 驱动接入、双生命周期与资源归属、原生流程和缓存保护、显式覆写、能力探测与前后端分工 | 界面交互按对应规格验收 |
 
 ### 前端架构

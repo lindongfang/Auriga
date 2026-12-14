@@ -32,10 +32,11 @@ cargo test -p auriga-node --locked --test workspace_dependency_rules --test harn
 
 | 位置 | 何时需要改动 |
 | --- | --- |
-| [描述符](../../crates/node/src/harness_adapter/descriptor.rs) | 现有声明式 ACP 可直接配置。新增内置 ACP 条目时维护内置描述符清单 |
-| [插件注册](../../crates/node/src/harness_adapter/drivers/mod.rs) | 新原生驱动在独立模块实现 [插件接口](../../crates/node/src/harness_adapter/spi.rs)，在工厂登记唯一标识与前缀，认领已有保留前缀时同步移出未认领清单 |
+| [描述符](../../crates/harness-runtime/src/harness_adapter/descriptor.rs) | 现有声明式 ACP 可直接配置。新增内置 ACP 条目时维护内置描述符清单 |
+| [内置驱动注册](../../crates/harness-runtime/src/harness_adapter/drivers/mod.rs) | 内置原生驱动实现[运行库内部接口](../../crates/harness-runtime/src/harness_adapter/spi.rs)，登记唯一标识与前缀，认领已有保留前缀时同步移出未认领清单 |
+| [独立驱动](../../crates/harness-api/examples/independent.rs) | 实现 `harness-api` 公开契约，用[注册示例](../../crates/harness-runtime/examples/registered.rs)验证工厂接入，无须实现运行库内部接口 |
 | [驱动治理](../../crates/node/tests/harness_governance_rules.rs) | 复核最小协议入口白名单、纯净冷态、固定选路与方言隔离。确有新通信入口时才补充精确允许值和负例 |
-| [依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs) | 复核下行驱动的工作区依赖仅指向平台层，宿主负责与控制面端口适配。沿用现有分层无需放宽门禁 |
+| [依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs) | 按[模块职责表](../../docs/architecture/backend/overview.md#41-模块职责与依赖方向)分别核对驱动契约、原生协议客户端和运行库的依赖上限。宿主负责与控制面端口适配 |
 
 ## 保留的专项
 
