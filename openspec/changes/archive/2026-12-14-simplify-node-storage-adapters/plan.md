@@ -39,7 +39,7 @@ WP1 → WP2 → WP3 → WP4。跨包重复触及的适配与集成测试在 WP3 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 分层与依赖 [Lens-Contract] 适配无损 [Lens-Security] 权威、事务与失败证据 | PV1 通过，方案和验收独立审查收敛 | passed | 0f344105 加本变更，storage_pre6 独立 R1 零发现，PV1 复验通过 |
-| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | pending | 审查 passed，R1 -> R2 出口②复核关闭。Windows 七项完成，macOS 与 Linux 待验 |
+| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | passed | 审查 passed，R1 -> R2 出口②复核关闭。Windows 七项完成，macOS 与 Linux 待验；用户确认按当前已完成范围先行归档，未运行项保留 not-run 并转后端重构计划持续跟踪 |
 
 ## Main E2E
 
@@ -63,7 +63,7 @@ NSA-003 的协议错误由 CommandOutcome::Err 提供分类和消息，无独立
 
 ## Handoff
 
-受测干净提交 4d7cb6d6db0f3161e870de1aa130bebb0e8c4005。生产实现固定于 6babf89a，后续只改测试及规划。2.1 保持未勾选，待 macOS 和 Linux 独立运行 NSA-001 至 NSA-007，尤其验证文件锁、排空和进程回收。未归档、不推送。
+受测干净提交 4d7cb6d6db0f3161e870de1aa130bebb0e8c4005。生产实现固定于 6babf89a，后续只改测试及规划。用户确认按已完成范围先行归档，待 macOS 和 Linux 独立运行 NSA-001 至 NSA-007，尤其验证文件锁、排空和进程回收。未运行项保留 not-run，不推送。
 
 ## Findings
 

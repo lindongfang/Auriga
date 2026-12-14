@@ -2,7 +2,7 @@
 
 ## Context
 
-基线 0f344105。依照[后端模块职责](../../../docs/architecture/backend/overview.md#双库存储边界)、ADR-0043 与存储边界验收。control-store 实际只直接依赖工作区的 protocol，工作区测试白名单额外允许 platform。control_store.rs 双向转换同一条会话记录时在解构和构造中共维护四遍字段。snapshot_adapter/history.rs 已复用 stored_item_to_history。
+基线 0f344105。依照[后端模块职责](../../../../docs/architecture/backend/overview.md#双库存储边界)、ADR-0043 与存储边界验收。control-store 实际只直接依赖工作区的 protocol，工作区测试白名单额外允许 platform。control_store.rs 双向转换同一条会话记录时在解构和构造中共维护四遍字段。snapshot_adapter/history.rs 已复用 stored_item_to_history。
 
 ## Goals / Non-Goals
 
