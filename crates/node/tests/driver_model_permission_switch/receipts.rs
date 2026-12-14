@@ -506,11 +506,31 @@ fn reject(category: DriverError, p: Patch) -> Failure {
     Failure::with_applied_patch(category, p)
 }
 
+// 两个主题有独立的修订通道。可见值相同的摘要会在入口去重，仍要核对发布时点。
+#[derive(Clone)]
+struct Revisions {
+    host: tokio::sync::watch::Receiver<u64>,
+    summary: tokio::sync::watch::Receiver<u64>,
+}
+
+impl Revisions {
+    fn new(hub: &auriga_node::test_support::session_hub::SessionHub) -> Self {
+        Self {
+            host: hub.subscribe_watch_revisions(),
+            summary: hub.summary_revisions_for_test(),
+        }
+    }
+
+    fn current(&self) -> [u64; 2] {
+        [*self.host.borrow(), *self.summary.borrow()]
+    }
+}
+
 async fn active(declared: bool) {
     let mut rig = Rig::new(declared, false).await;
     let sid = rig.first().await;
     let hub = rig.host.app().session_hub().clone();
-    let revisions = hub.subscribe_watch_revisions();
+    let revisions = Revisions::new(&hub);
     let mut watch = rig.observer().await;
     let before = hub.session_configs()[&sid].clone();
     let baseline = rig.listed(&sid).await;
@@ -537,7 +557,7 @@ async fn active(declared: bool) {
             patch(MODEL, MODE, &[(KEY, VALUE), ("extra-marker", "x")]),
         ),
     ] {
-        let rev = *revisions.borrow();
+        let rev = revisions.current();
         let expected = if reported.is_empty() {
             ContractErrorCategory::CapabilityUnsupported
         } else {
@@ -547,7 +567,7 @@ async fn active(declared: bool) {
         let outcome = rig.update(&sid, sent.clone()).await;
         calls += 1;
         let same = hub.session_configs()[&sid] == before && rig.live(&sid) == baseline;
-        let unchanged = *revisions.borrow() == rev;
+        let unchanged = revisions.current() == rev;
         assert!(
             rig.sample.calls().sent.last() == Some(&sent),
             "actual active patch"
@@ -580,7 +600,7 @@ async fn active(declared: bool) {
             true,
         ),
     ] {
-        let rev = *revisions.borrow();
+        let rev = revisions.current();
         let mut snap = hub.session_configs()[&sid].clone();
         if !ok {
             rig.sample.calls().reject = Some(reject(DriverError::InvalidRequest, applied.clone()));
@@ -604,7 +624,7 @@ async fn active(declared: bool) {
         snap.observed_session_options
             .extend(applied.session_options);
         assert!(hub.session_configs()[&sid] == snap, "confirmed snapshot");
-        assert_eq!(*revisions.borrow(), rev + 1);
+        assert_eq!(revisions.current(), rev.map(|n| n + 1));
         let live = rig.live(&sid);
         assert!(
             live.model == snap.observed_model
@@ -881,8 +901,9 @@ async fn persistent_partial(declared: bool) {
         .unwrap();
     let hub = rig.host.app().session_hub().clone();
     let before = hub.session_configs()[&sid].clone();
-    let revisions = hub.subscribe_watch_revisions();
-    let rev = *revisions.borrow();
+    let revisions = Revisions::new(&hub);
+    let closing_revisions = revisions.clone();
+    let published_revision = revisions.current().map(|n| n + 1);
     let staged = rig.listed(&sid).await;
     let mut watch = rig.observer().await;
     let closing = Arc::downgrade(&hub);
@@ -893,7 +914,7 @@ async fn persistent_partial(declared: bool) {
         let hub = closing.upgrade().expect("hub");
         let snapshot = hub.session_configs();
         published.store(
-            *hub.subscribe_watch_revisions().borrow() == rev + 1
+            closing_revisions.current() == published_revision
                 && snapshot[&closing_id].observed_model.as_deref() == Some("next"),
             std::sync::atomic::Ordering::SeqCst,
         );
@@ -912,7 +933,7 @@ async fn persistent_partial(declared: bool) {
         store.get_session(&sid).unwrap().unwrap() == bound,
         "failed binding"
     );
-    assert_eq!(*revisions.borrow(), rev + 1);
+    assert_eq!(revisions.current(), published_revision);
     assert!(
         rig.sample.calls().sent == [patch("next", "edit", &[(KEY, "next"), ("other", "second")])],
         "resumed fields"
@@ -974,8 +995,8 @@ async fn dcr_006_current_change_publishes_visible_partial_before_recovery() {
         .await
         .unwrap();
     let mut watch = rig.observer().await;
-    let revisions = rig.host.app().session_hub().subscribe_watch_revisions();
-    let before = *revisions.borrow();
+    let revisions = Revisions::new(rig.host.app().session_hub());
+    let before = revisions.current();
     {
         let mut c = rig.sample.calls();
         c.runtime_volatile = false;
@@ -988,7 +1009,7 @@ async fn dcr_006_current_change_publishes_visible_partial_before_recovery() {
         rig.update(&sid, patch("next", "edit", &[])).await,
         Err(ContractErrorCategory::InvalidRequest)
     );
-    assert_eq!(*revisions.borrow(), before + 1);
+    assert_eq!(revisions.current(), before.map(|n| n + 1));
     let update = observed(&mut watch, &sid).await;
     assert!(
         update == patch("next", "edit", &[(KEY, "staged"), ("other", "second")])
@@ -1041,8 +1062,8 @@ async fn failed_open(declared: bool, resume: bool, volatile: bool, rejection: Re
     let store = rig.host.control_store().clone();
     let bound = store.get_session(&sid).unwrap().unwrap();
     let snapshot = hub.session_configs()[&sid].clone();
-    let revisions = hub.subscribe_watch_revisions();
-    let rev = *revisions.borrow();
+    let revisions = Revisions::new(&hub);
+    let rev = revisions.current();
     let before = rig.sample.calls().closed;
     let sent = if resume {
         patch("next", "edit", &[(KEY, "updated"), ("other", "second")])
@@ -1081,7 +1102,7 @@ async fn failed_open(declared: bool, resume: bool, volatile: bool, rejection: Re
     let mut watch = rig.observer().await;
     let result = rig.open(&sid).await;
     assert_eq!(result, Err(expected));
-    assert_eq!(*revisions.borrow(), rev);
+    assert_eq!(revisions.current(), rev);
     assert!(
         hub.session_configs()[&sid] == snapshot,
         "unconfirmed configuration"

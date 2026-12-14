@@ -2295,6 +2295,13 @@ impl SessionHub {
         self.watch_tx.summaries.subscribe()
     }
 
+    /// 供外部集成测试在去重前核对会话摘要的发布时序。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn summary_revisions_for_test(&self) -> watch::Receiver<u64> {
+        self.subscribe_summary_revisions()
+    }
+
     pub(crate) fn notify_host_updated(&self) {
         self.watch_tx.host_changed();
     }

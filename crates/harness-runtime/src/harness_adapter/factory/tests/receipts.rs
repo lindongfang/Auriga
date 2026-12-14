@@ -61,6 +61,7 @@ struct Probe {
     reply: Mutex<Option<Failure>>,
     sent: Mutex<Vec<Patch>>,
     calls: Mutex<Vec<&'static str>>,
+    health: Mutex<Option<HarnessConnectionHealth>>,
 }
 
 fn register(
@@ -108,7 +109,7 @@ impl HarnessSessionHandle for Probe {
         HarnessConnectionHealth::Disconnected
     }
     fn reported_health(&self) -> Option<HarnessConnectionHealth> {
-        None
+        *self.health.lock().unwrap()
     }
     fn structured(&self) -> Option<&dyn StructuredSession> {
         Some(self)
@@ -550,6 +551,12 @@ async fn dcr_003_legacy_methods_are_transparent_and_isolated() {
         assert!(!h.requires_initial_config_reapply_on_resume());
         assert!(h.requires_runtime_config_reapply_on_resume());
         assert_eq!(h.connection_health(), HarnessConnectionHealth::Disconnected);
+        assert_eq!(h.reported_health(), None);
+        let disconnected = Some(HarnessConnectionHealth::Disconnected);
+        *first.health.lock().unwrap() = disconnected;
+        assert_eq!(h.reported_health(), disconnected);
+        assert_eq!(sibling.reported_health(), None);
+        *first.health.lock().unwrap() = None;
         assert_eq!(h.reported_health(), None);
         let ids = ["file".into()];
         h.prompt(TEXT, &ids).await.unwrap();
