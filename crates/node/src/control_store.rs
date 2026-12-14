@@ -7,6 +7,8 @@ use auriga_control_plane::ports::control_store::{
     TrustRecordSignFn, WorkspaceRecord,
 };
 use auriga_control_store as db;
+#[path = "receipt.rs"]
+mod receipt;
 use auriga_protocol::ContractErrorCategory;
 #[cfg(feature = "test-support")]
 pub use db::{CURRENT_CONTROL_SCHEMA_VERSION, DEFAULT_MIGRATIONS, MigrationStep};
@@ -27,7 +29,7 @@ impl SqliteControlStore {
             })
         })
     }
-    /// 以默认支持版本（`v7`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
+    /// 以默认支持版本（`v9`）及内置 [`DEFAULT_MIGRATIONS`] 打开、迁移或初始化 `control.db` 并获取运行期独占锁。
     ///
     /// # Errors
     ///
@@ -142,6 +144,17 @@ impl ControlStore for SqliteControlStore {
         self.0
             .bind_native_session_id(session_id, native_session_id, updated_at_ms)
             .map(port_session_record)
+            .map_err(port_control_store_error)
+    }
+    fn has_persistent_key(
+        &self,
+        client: &str,
+        request: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<bool, ControlStoreError> {
+        self.0
+            .has_persistent_key(client, request, now, window)
             .map_err(port_control_store_error)
     }
     fn check_persistent_idempotency(
@@ -442,7 +455,7 @@ fn port_persistent_idempotency_lookup(
     match value {
         db::PersistentIdempotencyLookup::Fresh => port::PersistentIdempotencyLookup::Fresh,
         db::PersistentIdempotencyLookup::Replay(text) => {
-            port::PersistentIdempotencyLookup::Replay(text)
+            port::PersistentIdempotencyLookup::Replay(receipt::from_db(text))
         }
         db::PersistentIdempotencyLookup::Conflict => port::PersistentIdempotencyLookup::Conflict,
     }
@@ -455,14 +468,14 @@ pub(super) fn db_persistent_idempotency_entry(
         client_id,
         request_id,
         fingerprint,
-        outcome_json,
+        receipt,
         created_at_ms,
     } = value;
     db::PersistentIdempotencyEntry {
         client_id,
         request_id,
         fingerprint,
-        outcome_json,
+        receipt: receipt::to_db(receipt),
         created_at_ms,
     }
 }
@@ -820,8 +833,16 @@ mod tests {
         drop(bak_conn);
 
         assert!(matches!(
-            store.check_persistent_idempotency("cli-legacy", "req-legacy", "fp-legacy", 130, 60_000),
-            Ok(PersistentIdempotencyLookup::Replay(ref outcome)) if outcome.contains("ok")
+            store.check_persistent_idempotency(
+                "local:owner",
+                "req-legacy",
+                "fp-legacy",
+                130,
+                60_000
+            ),
+            Ok(PersistentIdempotencyLookup::Replay(
+                port::Receipt::SessionCancel(_)
+            ))
         ));
 
         let found = store
@@ -1067,7 +1088,7 @@ mod tests {
                  );
                  INSERT INTO workspaces VALUES ('ws-1', 'D:/ws/1', 'WS 1', 100);
                  INSERT INTO sessions VALUES ('s-legacy', 'ws-1', 'mock', 'nat-legacy', 'Legacy', 0, 100, 100);
-                 INSERT INTO command_idempotency VALUES ('cli-legacy', 'req-legacy', 'fp-legacy', '{\"status\":\"ok\"}', 110);
+                 INSERT INTO command_idempotency VALUES ('local:owner', 'req-legacy', 'fp-legacy', '{\"status\":\"ok\",\"response\":{\"action\":\"session_cancel\",\"data\":{\"accepted\":true}}}', 110);
                  INSERT INTO approval_audit (session_id, subagent_session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)
                  VALUES ('s-legacy', NULL, 'appr-legacy', 'selected', 'allow', 'local_owner_ipc', 'local:owner', 120);
                  PRAGMA user_version = 3;",
@@ -1320,7 +1341,7 @@ mod tests {
                VALUES ('ws-v4', '/tmp/ws-v4', 'WS V4', 100);
              INSERT INTO sessions (session_id, workspace_id, harness_id, native_session_id, title, archived, created_at_ms, updated_at_ms)
                VALUES ('sess-v4', 'ws-v4', 'codex', 'nat-v4', 'V4', 0, 100, 100);
-             INSERT INTO command_idempotency VALUES ('cli-v4', 'req-v4', 'fp-v4', '{\"status\":\"ok\"}', 100);
+             INSERT INTO command_idempotency VALUES ('cli-v4', 'req-v4', 'fp-v4', '{\"status\":\"ok\",\"response\":{\"action\":\"session_cancel\",\"data\":{\"accepted\":true}}}', 100);
              INSERT INTO approval_audit (session_id, subagent_session_id, approval_id, decision, selected_option_id, source_channel, source_actor, decided_at_ms)
                VALUES ('sess-v4', NULL, 'appr-v4', 'selected', 'allow', 'local_owner_ipc', 'local:owner', 100);
              INSERT INTO node_identity (singleton, node_id, identity_fingerprint, created_at_ms, rotated_at_ms)
@@ -1893,7 +1914,7 @@ mod tests {
         // 1. v5 -> v6 自动在线备份并迁移，历史会话保留且 Worktree 4 列回填默认值。
         let store = SqliteControlStore::open(&db_v5_path, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 8 }));
+        assert_eq!(store.readiness(), Ok(StoreReadiness { schema_version: 9 }));
 
         let backups: Vec<PathBuf> = std::fs::read_dir(dir.0.join("backups"))
             .unwrap_or_else(|e| panic!("{e}"))

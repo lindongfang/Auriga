@@ -1239,9 +1239,7 @@
           "data": {
             "deviceId": "dev-phone-1",
             "role": "client",
-            "revoked": false,
-            "authGeneration": 2,
-            "publicKeyFingerprint": "44556677"
+            "authGeneration": 2
           }
         }
       }
@@ -1366,9 +1364,7 @@
             "approvedDevice": {
               "deviceId": "dev-phone-2",
               "role": "client",
-              "revoked": false,
-              "authGeneration": 1,
-              "publicKeyFingerprint": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+              "authGeneration": 1
             }
           }
         }
@@ -1926,49 +1922,7 @@
         "response": {
           "action": "session_rename",
           "data": {
-            "sessionId": "sess-01",
-            "workspacePath": "D:/Project/Auriga",
-            "harnessId": "codex",
-            "title": "重构并发池",
-            "generation": "tg1_00000000000000a1_0000000000000001",
-            "isRunning": false,
-            "pendingApprovals": 0,
-            "queuedInputs": 0,
-            "archived": false,
-            "capabilities": {
-              "driverTrack": "native",
-              "supportsEffort": true,
-              "supportedEfforts": ["low", "high"],
-              "supportsSteer": true,
-              "supportsFork": true,
-              "supportsRevert": true,
-              "supportsReview": true,
-              "supportsStructuredDiff": true,
-              "supportsUsageTelemetry": true,
-              "models": ["gpt-5.4", "o4-mini"],
-              "defaultModel": "gpt-5.4",
-              "permissionModes": [
-                {
-                  "id": "workspace-write",
-                  "label": "工作区写入",
-                  "description": "受控修改工作区",
-                  "dangerous": false
-                },
-                {
-                  "id": "danger-full-access",
-                  "label": "完全访问",
-                  "description": "免确认执行",
-                  "dangerous": true
-                }
-              ],
-              "defaultPermissionMode": "workspace-write"
-            },
-            "model": "gpt-5.4",
-            "permissionMode": "workspace-write",
-            "gitBranch": "feat/wt-sample",
-            "isWorktree": true,
-            "worktreePath": "D:/Project/Auriga/.worktrees/wt-sample",
-            "worktreeCleaned": false
+            "sessionId": "sess-01"
           }
         }
       }
@@ -1981,34 +1935,7 @@
         "response": {
           "action": "session_config_update",
           "data": {
-            "sessionId": "sess-01",
-            "workspacePath": "D:/Project/Auriga",
-            "harnessId": "codex",
-            "title": "重构并发池",
-            "generation": "tg1_00000000000000a1_0000000000000001",
-            "isRunning": false,
-            "pendingApprovals": 0,
-            "queuedInputs": 0,
-            "archived": false,
-            "capabilities": {
-              "driverTrack": "native",
-              "supportsEffort": false,
-              "supportedEfforts": [],
-              "supportsSteer": true,
-              "supportsFork": true,
-              "supportsRevert": true,
-              "supportsReview": true,
-              "supportsStructuredDiff": true,
-              "supportsUsageTelemetry": true,
-              "models": ["gpt-5.4"],
-              "defaultModel": "gpt-5.4",
-              "permissionModes": [],
-              "defaultPermissionMode": null
-            },
-            "model": "gpt-5.4",
-            "permissionMode": "workspace-write",
-            "isWorktree": false,
-            "worktreeCleaned": false
+            "sessionId": "sess-01"
           }
         }
       }

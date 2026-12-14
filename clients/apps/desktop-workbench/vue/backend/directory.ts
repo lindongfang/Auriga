@@ -1,3 +1,4 @@
+import { nextRequestId } from "./request-id";
 import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryNode, DirectoryStatus } from "../shared/directory";
@@ -81,7 +82,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       publish(nodeId, "restricted");
       return;
     }
-    const prefix = crypto.randomUUID() + "-";
+    const prefix = nextRequestId() + "-";
     const entry: Connection = { epoch: prefix };
     const active = () => !closed && connections.get(nodeId) === entry;
     connections.set(nodeId, entry);
@@ -134,7 +135,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       entry.api = sessionApi(manager, nodeId, valid, local, bridge.stage, async () => {
         if (!valid()) throw new Error("连接已变更");
         const ticket = ++revision;
-        const result = await manager.sendCommand(nodeId, crypto.randomUUID(), "session_list", { includeArchived: false });
+        const result = await manager.sendCommand(nodeId, nextRequestId(), "session_list", { includeArchived: false });
         if (valid() && ticket === revision) publish(nodeId, "ready", result.sessions);
       });
       entry.unsubscribe = manager.subscribeWatch(nodeId, "sessions_summary", ({ state }) => {
@@ -144,7 +145,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
         publish(nodeId, "ready", state);
       }, { onError: failWatch, onClose: failWatch });
       if (!active()) return;
-      const result = await manager.sendCommand(nodeId, prefix + "list", "session_list", { includeArchived: false });
+      const result = await manager.sendCommand(nodeId, nextRequestId(), "session_list", { includeArchived: false });
       if (active() && !pushed && !watchFailed) publish(nodeId, "ready", result.sessions);
     } catch {
       if (active() && !pushed) {

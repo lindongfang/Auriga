@@ -123,3 +123,23 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(errors).toEqual([]);
   });
 });
+
+test("IID-003 跨启动审阅使用独立请求号", async ({ page }) => {
+  const ids = new Set<string>();
+  for (const fallback of [false, true]) {
+    if (fallback) await page.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
+    for (let i = 0; i < 2; i++) {
+      const { open, button, probe, stage } = await candidate(page);
+      await open();
+      await button("src/a.ts").click();
+      await expect(stage.locator(".code")).toContainText("file-marker");
+      const trace = await probe();
+      expect(trace.targets).toContain("L/workspace_read_file/a/src/a.ts");
+      expect(trace.calls).toContain("workspace_files_list");
+      for (const id of trace.ids) {
+        expect(ids.has(id)).toBe(false);
+        ids.add(id);
+      }
+    }
+  }
+});

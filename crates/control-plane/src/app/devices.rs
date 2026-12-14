@@ -252,7 +252,7 @@ impl ControlPlaneApp {
             Ok(PairingRequestDecidedResult {
                 request_id: params.request_id,
                 status,
-                approved_device: Some(summary),
+                approved_device: Some(summary.into()),
             })
         } else {
             let status = self

@@ -148,8 +148,12 @@ fn prot_030_031_032_workbench_c01_contracts_compat_and_redaction() {
     }
 
     let responses = vec![
-        CommandResponse::SessionRename(summary_full.clone()),
-        CommandResponse::SessionConfigUpdate(summary_full.clone()),
+        CommandResponse::SessionRename(SessionMutationAck {
+            session_id: summary_full.session_id.clone(),
+        }),
+        CommandResponse::SessionConfigUpdate(SessionMutationAck {
+            session_id: summary_full.session_id.clone(),
+        }),
         CommandResponse::HarnessConfigList(HarnessConfigListResult {
             harnesses: Vec::new(),
             available_catalog: Vec::new(),

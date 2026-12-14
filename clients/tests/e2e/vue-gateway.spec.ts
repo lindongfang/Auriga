@@ -70,7 +70,7 @@ async function candidate(page: Page, admin = false, disconnect = "") {
             : action === "pairing_requests_list" ? { requests }
             : action === "pairing_request_decide" ? { requestId: payload.requestId,
               status: payload.approve ? "approved" : "rejected", approvedDevice: payload.approve ?
-                { deviceId: target?.deviceId, role: payload.grantedRole, revoked: false, publicKeyFingerprint: key } : null }
+                { deviceId: target?.deviceId, role: payload.grantedRole, authGeneration: 1 } : null }
             : action === "remote_pairing_code" ? { pairingCode, nodeId: "L", advertiseUrl: url, tlsSpkiFingerprint: key, expiresAtMs }
             : { enabled, listenAddr: addr, tlsMode: "self_signed_spki_pinned", tlsSpkiFingerprint: key,
               activeRemoteConnections: 1, activePairingWindows: 0 };

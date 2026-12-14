@@ -1,3 +1,4 @@
+import { nextRequestId } from "../request-id";
 import { bindMessageEdit, type EditTarget } from "./message-edit";
 import { folders } from "./folders";
 import type { TreeRequest } from "../../shared/worktree";
@@ -30,7 +31,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   localOwner: boolean, stage: DirectoryBridge["stage"], refresh: () => Promise<void>) {
   function id(): string {
     if (!valid()) throw new Error("连接已变更");
-    return crypto.randomUUID();
+    return nextRequestId();
   }
 
   async function confirm(run: () => Promise<boolean>) {
