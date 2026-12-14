@@ -977,27 +977,30 @@ impl ManagedProcessGroup {
                 if self.try_wait()?.is_some() && self.finish_unix()? {
                     return Ok(());
                 }
-                if let Err(err) = send(self.pgid, signal)
-                    && err.raw_os_error() != Some(libc::ESRCH)
-                {
-                    // Darwin 可能在组长退出、管道或子孙尚未排空时返回 EPERM。
-                    // 只在仍持有退出凭据时继续原期限内的整组核验。
-                    if self.try_wait()?.is_none() {
-                        return Err(PlatformError::io("终止进程组", err));
-                    }
-                    if err.raw_os_error() != Some(libc::EPERM) {
-                        if self.finish_unix()? {
+                // Darwin 在退出状态可观察之前也可能拒绝给正在退出的组发信号。
+                // EPERM 只允许继续等，成功仍须确认组长、管道和组成员全部退出。
+                let denied = match send(self.pgid, signal) {
+                    Ok(()) => None,
+                    Err(err) if err.raw_os_error() == Some(libc::ESRCH) => None,
+                    Err(err) if err.raw_os_error() == Some(libc::EPERM) => Some(err),
+                    Err(err) => {
+                        if self.try_wait()?.is_some() && self.finish_unix()? {
                             return Ok(());
                         }
                         return Err(PlatformError::io("终止进程组", err));
                     }
-                }
+                };
                 let start = Instant::now();
                 loop {
                     if self.try_wait()?.is_some() && self.finish_unix()? {
                         return Ok(());
                     }
                     if start.elapsed() >= budget {
+                        if signal == libc::SIGKILL
+                            && let Some(err) = denied
+                        {
+                            return Err(PlatformError::io("终止进程组", err));
+                        }
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
@@ -3183,6 +3186,45 @@ mod tests {
             "EOF 投递等待耗时过长：{:?}",
             start.elapsed()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_denied_before_exit_requires_observed_drain() {
+        let scope = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.args = vec![
+            "--exact".into(),
+            "process::tests::helper_anchor".into(),
+            "--nocapture".into(),
+        ];
+        spec.stdin = ProcessStdio::Piped;
+        spec.env_overrides.insert(
+            HELPER_MODE_ENV.to_owned(),
+            "stdin_echo_until_eof".to_owned(),
+        );
+        let mut child = scope.spawn_captured(&spec).unwrap();
+        let mut writer = Some(child.stdin.take().unwrap());
+        let denied = || std::io::Error::from_raw_os_error(libc::EPERM);
+        // 写端未关闭时不得用权限错误推断退出。
+        let result = child
+            .group
+            .terminate_unix_with(Duration::from_millis(80), true, |_, _| Err(denied()));
+        assert!(result.is_err());
+        assert_eq!(child.group.try_wait().unwrap(), None);
+        assert_eq!(scope.snapshot().registered, 1);
+        // 首次拒绝时组长仍在等待输入，第二次拒绝后才让它自然退出。
+        child
+            .group
+            .terminate_unix_with(Duration::ZERO, false, |_, signal| {
+                if signal == libc::SIGKILL {
+                    drop(writer.take());
+                }
+                Err(denied())
+            })
+            .unwrap();
+        assert!(writer.is_none());
+        assert!(scope.snapshot().drained());
     }
 
     #[cfg(unix)]
