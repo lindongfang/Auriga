@@ -6,7 +6,7 @@
 
 - **产品行为**以[长期规格](../openspec/specs/)和适用的[活动变更](../openspec/changes/)为准。先确认变更范围和取代关系。
 - **技术设计**查对应架构专题，决策记录用于追溯取舍。确认当前是否已实现，还需核对实际入口、代码和测试。
-- **阶段性方案与原型**用于协调实施和对照设计。当前工作台以 Vue 3 为唯一生产入口，历史迁移计划仅供对照。
+- **阶段性方案与原型**用于协调实施和对照设计。涉及工作台时先区分现行 SolidJS 入口与 Vue 目标架构。
 
 ## 按任务阅读
 
@@ -18,9 +18,10 @@
 |---|---|---|
 | 调查实现或排查故障 | 受影响的[架构专题](#文件职责)、相关[产品规格](../openspec/specs/)和实际调用路径 | 涉及运行环境查[诊断](architecture/operations.md#23-诊断)，确认回归范围查[长期用例](../testing/suites/) |
 | 理解系统、调整架构 | [总体架构](architecture/overview.md)与受影响专题 | 涉及架构取舍或旧决策修订时查[决策速查表](architecture/decisions.md#决策速查)并核对原文 |
+| 划分 Desktop、Client、Node | [三个模块的职责](architecture/overview.md#三个模块的职责)、[客户端访问边界](architecture/backend/overview.md#客户端访问边界)与[统一节点服务](architecture/backend/overview.md#46-统一节点服务) | 迁移查[Desktop 工程迁移](plans/frontend-refactor/overview.md#desktop-工程迁移)、[整合顺序与验收](plans/backend-refactor/overview.md#三个模块的整合顺序)及[隔离目标](architecture/security.md#节点合包后的隔离目标) |
 | 新增或调整技术选型 | [决策记录](architecture/decisions.md)与对应的[后端架构](architecture/backend/overview.md)或[前端架构](architecture/frontend/overview.md) | 引入或替换依赖时查[依赖准入](architecture/dependencies.md) |
 | 辨析领域概念 | [术语表](architecture/glossary.md) | 涉及对象归属时查[数据权威边界](architecture/overview.md#3-核心领域对象与数据权威边界) |
-| 新增或调整依赖 | [依赖准入](architecture/dependencies.md)与对应包清单 | 涉及跨模块引用时查所在端的依赖方向 |
+| 新增或调整依赖 | [依赖准入](architecture/dependencies.md)与对应包清单 | 节点整合查[模块准入](architecture/dependencies.md#节点整合后的模块准入)与[客户端解耦验收](plans/backend-refactor/overview.md#客户端解耦验收) |
 | 修改客户端通信 | [客户端协议](architecture/protocol.md)与[契约源码](../crates/protocol/) | 变更线上行为时核对[通信规格](../openspec/specs/client-protocol/spec.md)与各端用例 |
 | 调整权限或信任边界 | [安全模型](architecture/security.md) | 设备授权查[信任规格](../openspec/specs/device-trust/spec.md)，调用权限查[协议](architecture/protocol.md) |
 
@@ -28,13 +29,14 @@
 
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
+| 调整存储职责 | [双库存储边界](architecture/backend/overview.md#双库存储边界)与 [ADR-0043](architecture/decisions.md#adr-0043-控制库与展示库独立存储边界) | 调整节点适配器查[存储边界验收](plans/backend-refactor/overview.md#存储边界验收) |
 | 推进后端重构 | [分层复用与扩展边界](architecture/backend/overview.md#4-分层复用与扩展边界)与[迁移计划](plans/backend-refactor/overview.md) | 追溯取舍查 [ADR-0038](architecture/decisions.md#adr-0038-后端分层复用与扩展边界) 与 [扩展投递边界](architecture/decisions.md#adr-0039-可信只读扩展的接收确认与持久化去重) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
 | 修改数据库或存储 | [数据归属](architecture/overview.md#3-核心领域对象与数据权威边界)与[模块职责](architecture/backend/overview.md) | 多节点读写查[节点间的数据边界](architecture/overview.md#节点间的数据边界)，结构升级查[迁移规则](architecture/operations.md#1-数据结构迁移)，按库核对[控制面存储](../openspec/specs/control-store/spec.md)或[展示快照](../openspec/specs/session-transcript/spec.md) |
 | 追踪跨模块调用 | [核心业务执行流程](architecture/backend/overview.md#3-核心业务执行流程)与对应实现 | 核对[连接授权](architecture/backend/overview.md#31-建立连接与授权)、[消息定序](architecture/backend/overview.md#33-发送消息与增量发布)或[审批裁决](architecture/backend/overview.md#34-权限审批与唯一裁决)时查对应规格 |
 | 调整会话生命周期 | [创建会话](architecture/backend/overview.md#32-创建会话)、[取消与卸载](architecture/backend/overview.md#36-取消卸载与宿主停机)与[会话执行规格](../openspec/specs/session-execution/spec.md) | 续聊查[恢复流程](architecture/backend/overview.md#35-历史读取与原生恢复)与[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，进程回收查[平台生命周期](architecture/backend/platform.md) |
-| 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[模块边界](architecture/backend/overview.md) | 涉及进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
+| 新增驱动或修改能力入口 | [驱动能力分工](architecture/backend/harness.md#驱动能力的前后端分工)与[驱动运行库的职责边界](architecture/backend/overview.md#驱动运行库的职责边界) | 涉及建连、消息分流或审批通信查[原生协议客户端的职责边界](architecture/backend/overview.md#原生协议客户端的职责边界)，进程复用查[生命周期对照](architecture/backend/harness.md#三驱动生命周期与资源归属)，核对[驱动规格](../openspec/specs/acp-driver/spec.md)，接入后查[一致性测试](../testing/guides/driver-conformance.md) |
 | 修改进程启停或桌面附着 | [平台与生命周期](architecture/backend/platform.md) | 启动监督与受控文件操作迁移查[平台能力调整方案](plans/backend-refactor/platform.md)，涉及对端身份、凭据或隔离时查[安全模型](architecture/security.md) |
 
 ### 前端开发
@@ -52,7 +54,7 @@
 |---|---|---|
 | 定位性能瓶颈或优化性能 | [性能基线](architecture/operations.md#3-性能与资源质量基线)与受影响的[架构专题](#文件职责) | 采集运行证据查[诊断](architecture/operations.md#23-诊断)，Vue 工作台查[性能验收场景](../testing/guides/vue-workbench.md#性能验收场景) |
 | 设计回归测试或执行验收 | 对应[产品规格](../openspec/specs/)与[长期用例](../testing/suites/) | 按环境选择[实机验收](../testing/guides/harness-verification.md)、[Vue 验证](../testing/guides/vue-workbench.md)或[视觉验收](../testing/ai-qa/README.md) |
-| 验证 Vue 生产工作台 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#单入口构建) |
+| 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
 | 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 验证发布与回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
 
@@ -100,6 +102,7 @@
 | [后端模块迁移计划](plans/backend-refactor/overview.md) | 提取顺序、过渡期约束、阶段验收及跨资源故障验证 |
 | [platform 平台能力调整方案](plans/backend-refactor/platform.md) | 进程启动监督、受控目录、权限、安全清理、平台错误与敏感输出的迁移及验收 |
 | [harness-api 驱动契约调整方案](plans/backend-refactor/harness-api.md) | 基础契约、标准可选能力和驱动自定义能力的划分、兼容迁移与验收 |
+| [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台进程与目录原语、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
 | [control-store 持久化回执调整方案](plans/backend-refactor/control-store.md) | 命令重放、回执最小化、节点身份隔离、旧数据迁移与验收 |
 | [transcript-store 展示历史与执行记录调整方案](plans/backend-refactor/transcript-store.md) | 历史保存粒度、执行记录、回退与删除、分层读取、故障处理及迁移验收 |
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |

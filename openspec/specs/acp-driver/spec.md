@@ -177,12 +177,12 @@
 
 ### Requirement: Codex 原生附件安全透传（image Data URL 与受控临时 localImage）
 
-原生 Codex 驱动 MUST 校验 `root_session_id` 与 `session_blob_refs` 附件归属并拒绝内部或非法 ID、超限和不支持的附件。预算内光栅图以 `image` Data URL 下发，超出内联预算的光栅图以带安全扩展名的独立 `localImage { path }` 副本下发，写入及交付后均保持宿主启动普通用户私有读写（Unix 为 `0600`），不得将副本回写正本或跨交付复用，合法 UTF-8 文本转 `text`，主动载荷不得伪装为图片。暂存目录为受 `host.lock` 保护的 `runtime/staged-attachments/codex/`，支持受控回退。正常或取消终态后 MUST 按回合独立保留副本 30 秒（测试可缩时）再异步清理。停机或下行断连 MUST 收束会话清理任务，有界处理占用的文件。启动 MUST 持锁清扫本实例受控及旧版暂存目录中的孤儿。所有清理 MUST 保留原文件、永久 Blob 和其他实例的副本。
+原生 Codex 驱动 MUST 校验 `root_session_id` 与 `session_blob_refs` 附件归属并拒绝内部或非法 ID、超限和不支持的附件。预算内光栅图以 `image` Data URL 下发，超出内联预算的光栅图以带安全扩展名的只读 `localImage { path }` 副本下发，合法 UTF-8 文本转 `text`，主动载荷不得伪装为图片。暂存目录为受 `host.lock` 保护的 `runtime/staged-attachments/codex/`，支持受控回退。正常或取消终态后 MUST 按回合独立保留副本 30 秒（测试可缩时）再异步清理。停机或下行断连 MUST 收束会话清理任务，有界处理占用的文件。启动 MUST 持锁清扫本实例受控及旧版暂存目录中的孤儿。所有清理 MUST 保留原文件、永久 Blob 和其他实例的副本。
 
 #### Scenario: 小图 Data URL、大图受控临时 localImage 清理与主动载荷拦截
 
 - **WHEN** 已授权原生 Codex 会话提交携带（1）预算内小尺寸光栅图与合法 UTF-8 文本，（2）超出内联预算的大尺寸合法光栅图，或（3）伪造扩展名的 SVG 或 HTML 主动载荷、跨会话、未转正、`cm-*` 或 `tz-*` 附件的回合
-- **THEN** 场景（1）下发 `image` Data URL 与 `text` 项。场景（2）可读写副本位于 `<data_dir>/runtime/staged-attachments/codex/`，经 `localImage` 下发，改写副本不影响原件、永久 Blob、其他回合或下一次交付，工作区和系统临时目录不产生副本。场景（3）的合法 UTF-8 主动文本仅可作为 `text` 下发，越权或非法附件在出站前拒绝，活跃连接保持健康
+- **THEN** 场景（1）下发 `image` Data URL 与 `text` 项。场景（2）只读副本位于 `<data_dir>/runtime/staged-attachments/codex/`，经 `localImage` 下发，工作区和系统临时目录不产生副本。场景（3）的合法 UTF-8 主动文本仅可作为 `text` 下发，越权或非法附件在出站前拒绝，活跃连接保持健康
 
 #### Scenario: 正常终态、取消与连续回合的副本隔离
 

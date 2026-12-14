@@ -1,6 +1,6 @@
 //! 仅供 Playwright 启动。无监听端口，单一受控驱动，传递真实 Owner 通道的帧。
 mod support;
-use auriga_client::host_paths::HostPaths;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{
     HeadlessHost, HeadlessHostConfig,
     harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig},
@@ -62,14 +62,14 @@ fn start(tmp: &TempTestDir) -> HeadlessHost {
 }
 
 fn install_observers() {
-    auriga_control_plane::ingress::session::CANDIDATE_OBSERVER
+    auriga_node::test_support::CANDIDATE_OBSERVER
         .set(|id, seq, bytes| {
             use sha2::{Digest, Sha256};
             let key = format!("{:x}", Sha256::digest(id.as_bytes()));
             emit(&json!({"candidate":{"key":key,"seq":seq,"bytes":bytes}}));
         })
         .expect("one observer");
-    auriga_control_plane::ports::snapshot::PENDING_OBSERVER
+    auriga_node::test_support::snapshot::PENDING_OBSERVER
         .set(|| emit(&json!({"pending":true})))
         .expect("one observer");
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::ports::harness::{
+use auriga_node::test_support::harness::{
     BoxFuture, HarnessConnectionHealth, HarnessLaunchSpec, HarnessPort,
 };
 use auriga_node::test_support::harness_adapter::descriptor::{

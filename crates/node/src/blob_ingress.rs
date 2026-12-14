@@ -6,14 +6,15 @@
 //! - 彻底忽略客户端元数据中的任何自报 `ownerClientId`，租约归属恒由权威 `grant.client_id()` 确定；
 //! - 对长度头（`<= 4096 B`）、附件大小（`<= 16 MiB`）与读写超（`5 s`）实施内存分配前硬守卫。
 
-use std::io::{self, Write};
+use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use auriga_control_plane::app::ControlPlaneApp;
-use auriga_control_plane::domain::trust::{LocalPeerEvidence, OsUserId};
+use crate::app::ControlPlaneApp;
+use crate::domain::trust::{LocalPeerEvidence, OsUserId};
 
 use auriga_platform::PlatformError;
 use auriga_platform::ipc::{
@@ -28,12 +29,20 @@ use auriga_transcript_store::validate_blob_id;
 use tokio::runtime::Handle;
 use tracing::warn;
 
-use auriga_client::blob_ingress::read_exact_with_timeout;
-#[cfg(feature = "test-support")]
-pub use auriga_client::blob_ingress::upload_ephemeral_blob_via_ingress;
-pub use auriga_client::blob_ingress::{
-    DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES, blob_ingress_endpoint_for_data_dir,
-};
+pub use auriga_platform::ipc::read_exact_with_timeout;
+pub use auriga_protocol::sideband::{DEFAULT_INGRESS_IO_TIMEOUT, MAX_INGRESS_METADATA_BYTES};
+/// 为宿主数据目录派生确定性的本机 `Blob` 上行旁路短路径端点（`"b-{hash:016x}"`）。
+///
+/// # Errors
+///
+/// 数据目录为空或路径超限时返回 [`PlatformError`]。
+pub fn blob_ingress_endpoint_for_data_dir(
+    data_dir: &Path,
+) -> Result<LocalOwnerEndpoint, PlatformError> {
+    let hash = LocalOwnerEndpoint::data_dir_hash(data_dir)?;
+    LocalOwnerEndpoint::from_tag(&format!("b-{hash:016x}"))
+}
+
 use auriga_protocol::sideband::{BlobIngressRequestMeta, BlobIngressResponse};
 
 /// 在已核验的旁路连接上处理单次 `Blob` 暂存请求。
@@ -74,7 +83,18 @@ fn run_blob_ingress_accept_loop(
                 let stop = Arc::clone(stop_flag);
                 if let Ok(handle) = std::thread::Builder::new()
                     .name("auriga-blob-ingress-conn".to_owned())
-                    .spawn(move || handle_blob_ingress_connection(stream, peer, &app, &stop, &rt))
+                    .spawn(move || {
+                        handle_blob_ingress_connection(
+                            stream,
+                            peer,
+                            &app,
+                            &stop,
+                            &rt,
+                            |stream, flag, resp| {
+                                let _ = write_ingress_response(stream, flag, resp);
+                            },
+                        );
+                    })
                     && let Ok(mut guard) = conn_threads.lock()
                 {
                     guard.retain(|h| !h.is_finished());
@@ -114,6 +134,7 @@ fn read_validated_ingress_meta(
     if meta_len == 0 || meta_len > MAX_INGRESS_METADATA_BYTES {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("元数据长度越界".to_owned()),
@@ -139,6 +160,7 @@ fn read_validated_ingress_meta(
     let Ok(meta) = serde_json::from_slice::<BlobIngressRequestMeta>(&meta_bytes) else {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("旁路元数据 JSON 非法".to_owned()),
@@ -151,6 +173,7 @@ fn read_validated_ingress_meta(
     if validate_blob_id(&meta.blob_id).is_err() || meta.media_type.trim().is_empty() {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("blobId 或 mediaType 非法".to_owned()),
@@ -162,6 +185,7 @@ fn read_validated_ingress_meta(
     if meta.byte_len > DEFAULT_MAX_EPHEMERAL_BLOB_BYTES {
         let _ = write_ingress_response(
             stream,
+            stop_flag,
             &BlobIngressResponse {
                 ok: false,
                 error: Some("临时附件超过 16 MiB 上限".to_owned()),
@@ -179,6 +203,7 @@ fn handle_blob_ingress_connection(
     app: &Arc<ControlPlaneApp>,
     stop_flag: &AtomicBool,
     rt_handle: &Handle,
+    reply: impl FnOnce(&mut LocalOwnerStream, &AtomicBool, &BlobIngressResponse),
 ) {
     if stop_flag.load(Ordering::Acquire) {
         return;
@@ -229,11 +254,12 @@ fn handle_blob_ingress_connection(
                 _ => 0,
             };
             let response = BlobRangeHeader { outcome, byte_len };
-            if auriga_protocol::write_frame(&mut stream, &response).is_ok()
-                && let BlobReadOutcome::Found { body, .. } = response.outcome
-            {
-                let _ = stream.write_all(&body).and_then(|()| stream.flush());
-            }
+            let _ = write_range_response(
+                &mut stream,
+                &response,
+                stop_flag,
+                DEFAULT_INGRESS_IO_TIMEOUT,
+            );
             return;
         }
         None => return,
@@ -275,18 +301,34 @@ fn handle_blob_ingress_connection(
             blob: None,
         },
     };
-    let _ = write_ingress_response(&mut stream, &resp);
+    reply(&mut stream, stop_flag, &resp);
+}
+
+fn write_range_response(
+    stream: &mut LocalOwnerStream,
+    response: &auriga_protocol::sideband::BlobRangeHeader,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> io::Result<()> {
+    let end = std::time::Instant::now() + timeout;
+    let header = auriga_protocol::encode_frame_bytes(response).map_err(io::Error::other)?;
+    stream.write_until(&header, end, stop)?;
+    if let auriga_protocol::sideband::BlobReadOutcome::Found { body, .. } = &response.outcome {
+        stream.write_until(body, end, stop)?;
+    }
+    Ok(())
 }
 
 fn write_ingress_response(
     stream: &mut LocalOwnerStream,
+    stop_flag: &AtomicBool,
     resp: &BlobIngressResponse,
 ) -> io::Result<()> {
     let json = serde_json::to_vec(&resp).map_err(io::Error::other)?;
     let len = u32::try_from(json.len()).map_err(io::Error::other)?;
-    stream.write_all(&len.to_be_bytes())?;
-    stream.write_all(&json)?;
-    stream.flush()
+    let end = std::time::Instant::now() + DEFAULT_INGRESS_IO_TIMEOUT;
+    stream.write_until(&len.to_be_bytes(), end, stop_flag)?;
+    stream.write_until(&json, end, stop_flag)
 }
 
 fn current_unix_ms() -> i64 {
@@ -306,4 +348,119 @@ fn blob_ingress_clamps_explicit_ttl() {
         [0, 60, 600, 3601].map(blob_ttl_ms),
         [1_000, 60_000, 600_000, 3_600_000]
     );
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_upload_survives_failed_reply_until_expiry() {
+    use super::{HeadlessHost, HeadlessHostConfig, host_paths::HostPaths};
+    use std::io::Write as _;
+    let root = std::env::temp_dir().join(format!(
+        "auriga-upload-{}-{}",
+        std::process::id(),
+        current_unix_ms()
+    ));
+    let paths = HostPaths::from_data_dir(root.join("data"), root.join("logs")).expect("paths");
+    let id = "reply-0000000001";
+    let file = auriga_transcript_store::blob_file_path(&paths.blobs_dir, id).expect("path");
+    let mut cfg = HeadlessHostConfig::for_paths(paths).expect("config");
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().expect("exe")]);
+    cfg.keyvault_prefer_hardware = false;
+    let host = HeadlessHost::start(cfg).expect("start");
+    let app = Arc::clone(host.app());
+    let endpoint = blob_ingress_endpoint_for_data_dir(&root).expect("endpoint");
+    let mut listener =
+        LocalOwnerListener::bind(endpoint.clone(), Arc::clone(host.process_registry()))
+            .expect("listen");
+    let rt = Handle::current();
+    let worker = std::thread::spawn(move || {
+        let (stream, peer) = listener.accept().expect("accept");
+        let stop = AtomicBool::new(false);
+        let mut failed = false;
+        handle_blob_ingress_connection(stream, peer, &app, &stop, &rt, |stream, flag, resp| {
+            assert!(resp.ok);
+            flag.store(true, Ordering::Release);
+            failed = write_ingress_response(stream, flag, resp).is_err();
+        });
+        assert!(failed, "reply must fail after staging");
+    });
+    let mut client = LocalOwnerStream::connect(&endpoint).expect("connect");
+    let meta = serde_json::to_vec(
+        &serde_json::json!({"blobId":id,"mediaType":"application/octet-stream","byteLen":4}),
+    )
+    .expect("meta");
+    client
+        .write_all(&u32::try_from(meta.len()).expect("len").to_be_bytes())
+        .expect("length");
+    client.write_all(&meta).expect("body header");
+    client.write_all(b"done").expect("body");
+    worker.join().expect("worker");
+    let store = host.transcript_store().expect("store");
+    let now = current_unix_ms();
+    store
+        .purge_expired_ephemeral_blobs(now + 500_000)
+        .expect("before");
+    assert_eq!(std::fs::read(&file).expect("retained"), b"done");
+    store
+        .purge_expired_ephemeral_blobs(now + 610_000)
+        .expect("after");
+    assert!(!file.exists());
+    drop(client);
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn blob_range_stalled_reader_obeys_deadline_and_shutdown() -> Result<(), Box<dyn std::error::Error>>
+{
+    use auriga_protocol::sideband::{BlobRangeHeader, BlobReadOutcome, MAX_BLOB_RESPONSE_BYTES};
+    for cancel in [false, true] {
+        let endpoint =
+            LocalOwnerEndpoint::from_tag(&format!("br-{}-{cancel}", std::process::id()))?;
+        let mut listener =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new())?;
+        let client = std::thread::spawn(move || LocalOwnerStream::connect(&endpoint));
+        let (mut server, _) = listener.accept()?;
+        let reader = client.join().map_err(|_| "client panicked")??;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let response = BlobRangeHeader {
+                outcome: BlobReadOutcome::Found {
+                    status: 200,
+                    content_type: "application/octet-stream".into(),
+                    content_range: None,
+                    body: vec![1; MAX_BLOB_RESPONSE_BYTES],
+                },
+                byte_len: MAX_BLOB_RESPONSE_BYTES,
+            };
+            let timeout = if cancel {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(200)
+            };
+            let result = write_range_response(&mut server, &response, &flag, timeout);
+            let _ = tx.send(result.err().map(|e| e.kind()));
+        });
+        if cancel {
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(80)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            stop.store(true, Ordering::Release);
+        }
+        let result = rx.recv_timeout(Duration::from_secs(3));
+        drop(reader);
+        writer.join().map_err(|_| "writer panicked")?;
+        assert_eq!(
+            result?,
+            Some(if cancel {
+                io::ErrorKind::Interrupted
+            } else {
+                io::ErrorKind::TimedOut
+            })
+        );
+    }
+    Ok(())
 }

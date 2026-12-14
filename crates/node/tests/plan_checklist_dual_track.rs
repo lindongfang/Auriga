@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
 use auriga_node::test_support::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig};
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::env::LoginEnvSnapshot;

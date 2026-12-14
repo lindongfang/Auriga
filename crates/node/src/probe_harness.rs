@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use auriga_control_plane::ports::harness::{
+use crate::ports::harness::{
     BoxFuture, ExternalPreviewEntry, ExternalPreviewResult, ExternalSessionEntry,
     ExternalSessionPage, HarnessAvailabilityError, HarnessConnectionHealth,
     HarnessElicitationDecision, HarnessElicitationRequest, HarnessInitialSessionConfig,

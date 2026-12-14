@@ -124,8 +124,42 @@ impl Intent {
     }
 }
 
+/// 调用方选择的每连接历史编号上限，按 UTF-8 文本字节计量。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdentifierBudget {
+    pub max_count: Option<usize>,
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdentifierUsage {
+    pub count: usize,
+    pub bytes: usize,
+}
+
+impl IdentifierUsage {
+    pub(crate) fn add(self, id: &str, budget: IdentifierBudget) -> Result<Self, crate::Error> {
+        let count = self
+            .count
+            .checked_add(1)
+            .ok_or(crate::Error::BudgetExceeded)?;
+        let bytes = self
+            .bytes
+            .checked_add(id.len())
+            .ok_or(crate::Error::BudgetExceeded)?;
+        if budget.max_count.is_some_and(|max| count > max)
+            || budget.max_bytes.is_some_and(|max| bytes > max)
+        {
+            return Err(crate::Error::BudgetExceeded);
+        }
+        Ok(Self { count, bytes })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    pub budget: IdentifierBudget,
+    pub usage: IdentifierUsage,
     pub requests: BTreeSet<String>,
     pub active: BTreeMap<String, Intent>,
     pub used_subscriptions: BTreeSet<String>,

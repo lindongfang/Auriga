@@ -599,8 +599,8 @@ PRAGMA user_version=6;"
     assert_eq!(fs::read_dir(root.sub("backups")).unwrap().count(), 1);
 }
 
-use auriga_control_plane::domain::extensions::{Broadcast, Publisher, Recipient};
 use auriga_extension::runtime::Outbox;
+use auriga_node::test_support::extensions::{Broadcast, Publisher, Recipient};
 use auriga_protocol::{TimelineEventStamp, TimelineGeneration};
 use std::sync::{Weak, mpsc};
 use tokio_util::sync::CancellationToken;

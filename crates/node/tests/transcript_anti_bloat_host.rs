@@ -10,12 +10,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::ports::control_store::{
+use auriga_node::test_support::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
+use auriga_node::test_support::control_port::{
     ControlStore as _, PersistentIdempotencyEntry, PersistentIdempotencyLookup,
 };
-use auriga_node::test_support::blob_read::{BlobReadOutcome, read_blob_range_from_dir};
 use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+use auriga_node::test_support::extract_cert_spki_der;
+use auriga_node::test_support::host_paths::HostPaths;
+use auriga_node::test_support::sha256_hex as rg_sha256_hex;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_platform::lock::DirectoryLock;
 use auriga_protocol::{
@@ -23,8 +25,6 @@ use auriga_protocol::{
     SessionCreateParams, SessionPromptParams, TimelineDelta, TimelineEventStamp,
     TimelineGeneration, TimelineItemKind,
 };
-use auriga_remote_gateway::extract_cert_spki_der;
-use auriga_remote_gateway::sha256_hex as rg_sha256_hex;
 use auriga_transcript_store::{
     TranscriptDeltaEntry, TranscriptStore, TranscriptStoreConfig, TurnPageDirection,
 };
@@ -761,7 +761,7 @@ fn trns_018_control_store_large_bindings_regression() {
     let store = SqliteControlStore::open(&db_path, ControlStoreConfig::default())
         .expect("open control store");
 
-    let big_outcome = auriga_control_plane::ports::control_store::Receipt::SessionRename(
+    let big_outcome = auriga_node::test_support::control_port::Receipt::SessionRename(
         auriga_protocol::SessionMutationAck {
             session_id: "B".repeat(70_000),
         },
@@ -805,8 +805,8 @@ fn trns_018_control_store_large_bindings_regression() {
 
 #[tokio::test]
 async fn trns_030_two_queues_and_async_feedback() {
-    use auriga_control_plane::ports::snapshot::SnapshotWriteSink;
     use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
     use auriga_transcript_store::store::FailureStage;
     use std::sync::Arc;
     let tmp = support::TempTestDir::new("two-queues");
@@ -896,8 +896,8 @@ async fn trns_030_two_queues_and_async_feedback() {
 
 #[tokio::test]
 async fn trns_031_timeout_revokes_late_clean() {
-    use auriga_control_plane::ports::snapshot::SnapshotWriteSink;
     use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
     let tmp = support::TempTestDir::new("late-clean");
     let store = std::sync::Arc::new(
         TranscriptStore::open(
@@ -967,8 +967,8 @@ fn history_entry(g: TimelineGeneration, seq: u64) -> TranscriptDeltaEntry {
     reason = "同一快照跨主子分页与并发写入的完整时序"
 )]
 fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
-    use auriga_control_plane::ports::snapshot::{HistoryError, SnapshotReadSource};
     use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::{HistoryError, SnapshotReadSource};
     use auriga_protocol::SessionHistoryPageParams;
     use std::sync::Arc;
     let tmp = support::TempTestDir::new("fixed-view");
@@ -1016,6 +1016,17 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
                 .expect("page");
             assert_eq!(page.boundary_seq, Some(20000));
             assert_eq!(page.items.len(), 1000);
+            // NSA-004 同一轮拆成十页。主域从后往前取，子域从前往后取。
+            let forward = scope.is_some();
+            assert_eq!((page.first_turn, page.last_turn), (Some(0), Some(0)));
+            assert_eq!(
+                page.first_turn_complete,
+                Some(if forward { n == 0 } else { n == 9 })
+            );
+            assert_eq!(
+                page.last_turn_complete,
+                Some(if forward { n == 9 } else { n == 0 })
+            );
             assert!(page.next_cursor_turn.is_none());
             assert_eq!(page.next_continuation.is_some(), n < 9);
             let first = if scope.is_some() {
@@ -1079,6 +1090,20 @@ fn tsref_003_ten_thousand_per_scope_and_bound_snapshot() {
             2
         );
     }
+    request.subagent_session_id = None;
+    request.recovery_id = None;
+    request.continuation = None;
+    let first = reader
+        .bound_page(Arc::downgrade(&owner), &request)
+        .expect("split");
+    request.continuation = Some(first.next_continuation.expect("continuation"));
+    store
+        .revert_session_turns("r", TimelineGeneration::new(42, 4), 1)
+        .expect("new generation");
+    assert!(matches!(
+        reader.bound_page(Arc::downgrade(&owner), &request),
+        Err(HistoryError::Restart)
+    ));
     store.shutdown().expect("stop");
 }
 
@@ -1090,8 +1115,8 @@ fn tsref_001_detail_cross_node_stale_and_sliced() {
 }
 #[allow(clippy::too_many_lines)]
 fn long_details(scope: Option<&str>) {
-    use auriga_control_plane::ports::snapshot::SnapshotReadSource;
     use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::SnapshotReadSource;
     use auriga_protocol::{HistoryDetailParams, HistoryField, SessionHistoryPageParams};
     let tmp = support::TempTestDir::new("verified-detail");
     let store = std::sync::Arc::new(
@@ -1197,8 +1222,8 @@ fn long_details(scope: Option<&str>) {
 
 #[test]
 fn trns_033_sealed_and_duplicate_execution() {
-    use auriga_control_plane::ports::snapshot::SnapshotWriteSink;
     use auriga_node::test_support::HostSnapshotWriteAdapter;
+    use auriga_node::test_support::snapshot::SnapshotWriteSink;
     let tmp = support::TempTestDir::new("sealed-run");
     let store = std::sync::Arc::new(
         TranscriptStore::open(
@@ -1248,8 +1273,8 @@ fn trns_038_profile() {
 
 #[test]
 fn tsref_002_active_views_reject_mismatches_and_release_completed_slots() {
-    use auriga_control_plane::ports::snapshot::{HistoryError, SnapshotReadSource};
     use auriga_node::test_support::HostSnapshotReadAdapter;
+    use auriga_node::test_support::snapshot::{HistoryError, SnapshotReadSource};
     use auriga_protocol::{SessionHistoryPageParams, TurnPageDirectionWire};
     let tmp = TempTestDir::new("view-slots");
     let store = Arc::new(

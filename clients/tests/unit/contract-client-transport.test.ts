@@ -778,3 +778,34 @@ describe("PROT-059: 原始扩展状态", () => {
     await expect(late).rejects.toMatchObject({ category: "internal_unavailable" });
   });
 });
+
+it("IMB-028 文件清单可用性只接受布尔值或缺省", async () => {
+  const mock = createMockChannel();
+  const transport = new FrameSessionTransport(mock.channel);
+  const ready = transport.handshake(createHello());
+  mock.emitFrame({ type: "welcome", welcome: createWelcome() });
+  await ready;
+  const request = (requestId: string, fields: Record<string, unknown>) => {
+    const pending = transport.sendCommand(requestId, "workspace_files_list", {
+      sessionId: "session-1", changedOnly: false,
+    });
+    mock.emitFrame({
+      type: "command_result", requestId,
+      outcome: { status: "ok", response: {
+        action: "workspace_files_list",
+        data: { sessionId: "session-1", files: [], truncated: false, ...fields },
+      } },
+    } as unknown as ServerFrame);
+    return pending;
+  };
+  for (const value of [null, "false", 1]) {
+    await expect(request(String(value), { changesAvailable: value })).rejects.toMatchObject({
+      category: "protocol_incompatible",
+    });
+  }
+  expect((await request("legacy", {})).changesAvailable).toBeUndefined();
+  for (const value of [true, false]) {
+    expect((await request("valid-" + value, { changesAvailable: value })).changesAvailable).toBe(value);
+  }
+  transport.dispose();
+});

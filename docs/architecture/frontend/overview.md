@@ -21,7 +21,11 @@
 
 [协议客户端](../../../clients/packages/contract-client/src/index.ts)继续提供 Rust 生成的类型、握手、连接恢复、多节点协调和时间线投影，保持零 DOM、零 Vue、零 Tauri 依赖。桌面工作台以 Vue 3 为唯一目标视图运行时，生产窗口只装配一套应用、协议客户端与生命周期管理。预览可以替换传输端口，生产入口不能通过运行时开关加载其他视图框架或模拟实现。
 
-下列目录描述`clients/apps/desktop-workbench/vue/`，不增加工作区包。
+[Desktop 工作台](../../../clients/apps/desktop/) 与 [Tauri 壳](../../../clients/apps/desktop/src-tauri/) 共用应用根目录。原生壳保持独立 Rust 包，使用相邻的 `dist/web` 构建产物。下列两包指前端工作区的工作台和协议客户端，原生壳仍由 Cargo 构建。
+
+工作台负责视图、用户操作和窗口内状态。原生壳负责窗口权限、系统通知、文件选择、桌面偏好落盘、附件代理和本机节点拉起。通用连接逻辑按[客户端访问边界](../backend/overview.md#客户端访问边界)复用。界面可汇总多节点信息，远程业务数据只驻留内存。
+
+下列目录描述目标 `clients/apps/desktop/src/`，不增加前端工作区包。
 
 ```text
 main.ts                       创建应用并启动
@@ -52,7 +56,7 @@ models/
   permissions/  capabilities/  drafts/  attachments/  preferences/
 backend/
   index.ts  client.ts         公共入口与窗口级客户端工厂
-  api/                        会话、回合、审批、历史等受限接口
+  api/                        会话、回合、审批、历史及本机界面偏好等受限接口
   events/                     类型化快照、增量与连接事件
   runtime/                    连接、订阅和通信资源管理
   transport/                  Tauri 通道与 Blob 旁路适配

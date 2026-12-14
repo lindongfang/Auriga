@@ -1,4 +1,7 @@
 //! 远程端固定公钥、升级与首帧校验。
+pub mod access;
+pub mod https;
+pub mod pump;
 use crate::Connected;
 use auriga_protocol::{
     ClientFrame, ClientKind, DeviceAssertion, DisconnectReason, FEATURE_ATTENTION_DIGEST_HPKE_V1,
@@ -19,7 +22,23 @@ use std::{
 use tokio::net::TcpStream;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_ROUTE_PATH: &str = "/api/access/v1/ws";
-pub type Socket = tokio_tungstenite::WebSocketStream<TlsStream<TcpStream>>;
+#[cfg(not(test))]
+type TransportIo = TlsStream<TcpStream>;
+#[cfg(test)]
+trait TestIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin {}
+#[cfg(test)]
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin> TestIo for T {}
+#[cfg(test)]
+type TransportIo = Box<dyn TestIo>;
+type Wire = tokio_tungstenite::WebSocketStream<TransportIo>;
+
+/// 已握手的远程控制通道。读写中断后不得复用底层流。
+pub struct RemoteConnection {
+    inner: Option<Wire>,
+}
+
+/// 保留原类型名称，调用方通过连接方法收发协议帧。
+pub type Socket = RemoteConnection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 #[allow(deprecated)]
 use rustls::crypto::ring::default_provider;
@@ -192,7 +211,7 @@ pub enum ConnectFailure {
 
 /// # Errors
 /// 建连、握手或证书固定失败。
-pub async fn connect_tls13_pinned(
+async fn connect_tls13_pinned(
     authority: &str,
     server_host: &str,
     expected_spki_hex: &str,
@@ -272,7 +291,7 @@ pub async fn connect(
     node: &str,
     kind: ClientKind,
     sign: impl FnOnce() -> Option<DeviceAssertion>,
-) -> Result<Connected<Socket>, ConnectFailure> {
+) -> Result<Connected<RemoteConnection>, ConnectFailure> {
     if !kind.is_known_remote() {
         return Err(ConnectFailure::AuthRejected("无效远程角色".into()));
     }
@@ -287,10 +306,11 @@ pub async fn connect(
     ws_cfg.max_frame_size = Some(MAX_CONTROL_FRAME_BYTES);
     ws_cfg.max_message_size = Some(MAX_CONTROL_FRAME_BYTES);
 
-    let (mut ws, _resp) = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_cfg)),
-    )
+    let (mut ws, _resp) = tokio::time::timeout(CONNECT_TIMEOUT, {
+        #[cfg(test)]
+        let tls_stream = Box::new(tls_stream) as TransportIo;
+        tokio_tungstenite::client_async_with_config(request, tls_stream, Some(ws_cfg))
+    })
     .await
     .map_err(|_| ConnectFailure::Network("WS 升级握手超时".to_owned()))?
     .map_err(|err| match err {
@@ -316,39 +336,151 @@ pub async fn connect(
         hello,
         device_assertion: Some(assertion),
     };
-    let json = serde_json::to_string(&first)
-        .map_err(|_| ConnectFailure::ProtocolIncompatible("首帧编码失败".into()))?;
-    if json.len() > MAX_CONTROL_FRAME_BYTES {
-        return Err(ConnectFailure::ProtocolIncompatible("首帧过大".into()));
-    }
-    tokio::time::timeout(CONNECT_TIMEOUT, ws.send(Message::Text(json.into())))
-        .await
-        .map_err(|_| ConnectFailure::Network("首帧发送超时".into()))?
-        .map_err(|_| ConnectFailure::Network("发送失败".into()))?;
-    let frame = tokio::time::timeout(CONNECT_TIMEOUT, receive(&mut ws))
+    let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    write_message(&mut ws, encode_wire(&first)?, deadline).await?;
+    let frame = tokio::time::timeout_at(deadline, receive(&mut ws))
         .await
         .map_err(|_| ConnectFailure::Network("握手超时".into()))??;
     match frame {
-        ServerFrame::Welcome { welcome } => Connected::verify(ws, welcome, kind, Some(node))
-            .map_err(ConnectFailure::ProtocolIncompatible),
+        ServerFrame::Welcome { welcome } => Connected::verify(
+            RemoteConnection { inner: Some(ws) },
+            welcome,
+            kind,
+            Some(node),
+        )
+        .map_err(ConnectFailure::ProtocolIncompatible),
         ServerFrame::Goodbye { reason } => Err(map_goodbye_failure(reason)),
         _ => Err(ConnectFailure::ProtocolIncompatible(
             "握手帧类型错误".into(),
         )),
     }
 }
-pub(crate) async fn receive(ws: &mut Socket) -> Result<ServerFrame, ConnectFailure> {
+/// 主动关闭，超时后释放流。
+pub async fn close(ws: RemoteConnection) {
+    ws.close().await;
+}
+
+impl RemoteConnection {
+    /// # Errors
+    /// 编码或上限检查失败时未发送。写入中断后执行结果未知。
+    pub async fn send(&mut self, frame: &ClientFrame) -> Result<(), crate::Error> {
+        let message = encode(frame).map_err(|_| crate::Error::NotSent)?;
+        self.send_message(message).await
+    }
+
+    pub(super) async fn send_message(&mut self, message: Message) -> Result<(), crate::Error> {
+        let mut ws = self.inner.take().ok_or(crate::Error::Closed)?;
+        write_message(
+            &mut ws,
+            message,
+            tokio::time::Instant::now() + CONNECT_TIMEOUT,
+        )
+        .await
+        .map_err(|_| crate::Error::WriteInterrupted)?;
+        self.inner = Some(ws);
+        Ok(())
+    }
+
+    /// # Errors
+    /// 连接中断或协议错误时释放连接。取消等待同样不能复用流。
+    pub async fn receive(&mut self) -> Result<ServerFrame, ConnectFailure> {
+        let mut ws = self
+            .inner
+            .take()
+            .ok_or_else(|| ConnectFailure::Network("连接已关闭".into()))?;
+        let frame = receive(&mut ws).await?;
+        if matches!(frame, ServerFrame::Welcome { .. }) {
+            return Err(ConnectFailure::ProtocolIncompatible("重复握手响应".into()));
+        }
+        if !matches!(frame, ServerFrame::Goodbye { .. }) {
+            self.inner = Some(ws);
+        }
+        Ok(frame)
+    }
+
+    /// 仅等待有限时间完成关闭握手。
+    pub async fn close(self) {
+        if let Some(mut ws) = self.inner {
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, ws.close(None)).await;
+        }
+    }
+}
+
+pub(super) fn encode(frame: &ClientFrame) -> Result<Message, ConnectFailure> {
+    if matches!(frame, ClientFrame::Hello { .. }) {
+        return Err(ConnectFailure::ProtocolIncompatible("连接已经握手".into()));
+    }
+    encode_wire(frame)
+}
+
+fn encode_wire(frame: &ClientFrame) -> Result<Message, ConnectFailure> {
+    let json = serde_json::to_string(frame)
+        .map_err(|_| ConnectFailure::ProtocolIncompatible("上行帧编码失败".into()))?;
+    if json.len() > MAX_CONTROL_FRAME_BYTES {
+        return Err(ConnectFailure::ProtocolIncompatible("上行帧超限".into()));
+    }
+    Ok(Message::Text(json.into()))
+}
+
+async fn write_message<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    message: Message,
+    deadline: tokio::time::Instant,
+) -> Result<(), ConnectFailure> {
+    let end = deadline.min(tokio::time::Instant::now() + CONNECT_TIMEOUT);
+    if tokio::time::Instant::now() >= end {
+        return Err(ConnectFailure::Network("控制帧写入超时".into()));
+    }
+    tokio::time::timeout_at(end, ws.send(message))
+        .await
+        .map_err(|_| ConnectFailure::Network("控制帧写入超时".into()))?
+        .map_err(|_| ConnectFailure::Network("控制帧写入中断".into()))
+}
+
+enum Inbound {
+    Frame(Box<ServerFrame>),
+    Ping(bytes::Bytes),
+    Pong,
+}
+
+fn decode(
+    input: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+) -> Result<Inbound, ConnectFailure> {
+    use tokio_tungstenite::tungstenite::Error as WsError;
+    match input {
+        Some(Ok(Message::Text(txt))) if txt.len() <= MAX_CONTROL_FRAME_BYTES => {
+            serde_json::from_str(&txt)
+                .map(Inbound::Frame)
+                .map_err(|_| ConnectFailure::ProtocolIncompatible("无效控制帧".into()))
+        }
+        Some(Ok(Message::Ping(bytes))) => Ok(Inbound::Ping(bytes)),
+        Some(Ok(Message::Pong(_))) => Ok(Inbound::Pong),
+        Some(Ok(Message::Close(_))) | None => Err(ConnectFailure::Network("远程连接关闭".into())),
+        Some(Err(WsError::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        ))) => Err(ConnectFailure::Network("远程连接中断".into())),
+        Some(Ok(_) | Err(WsError::Capacity(_) | WsError::Utf8(_) | WsError::Protocol(_))) => Err(
+            ConnectFailure::ProtocolIncompatible("远端控制帧非法或超限".into()),
+        ),
+        Some(Err(_)) => Err(ConnectFailure::Network("远程读取失败".into())),
+    }
+}
+
+async fn receive<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+) -> Result<ServerFrame, ConnectFailure> {
     loop {
-        match ws.next().await {
-            Some(Ok(Message::Text(txt))) => {
-                return serde_json::from_str(&txt)
-                    .map_err(|_| ConnectFailure::ProtocolIncompatible("无效控制帧".into()));
+        match decode(ws.next().await)? {
+            Inbound::Frame(frame) => return Ok(*frame),
+            Inbound::Ping(data) => {
+                write_message(
+                    ws,
+                    Message::Pong(data),
+                    tokio::time::Instant::now() + CONNECT_TIMEOUT,
+                )
+                .await?;
             }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(Message::Binary(_) | Message::Frame(_))) => {
-                return Err(ConnectFailure::ProtocolIncompatible("非法帧类型".into()));
-            }
-            _ => return Err(ConnectFailure::Network("连接中断".into())),
+            Inbound::Pong => {}
         }
     }
 }
@@ -403,4 +535,70 @@ pub fn inspect_certificate(
         .map_err(|_| "自定义 TLS 私钥与叶证书公钥不匹配".to_owned())?;
 
     Ok(spki_fingerprint_hex)
+}
+#[cfg(test)]
+fn test_command() -> ClientFrame {
+    ClientFrame::Command {
+        request_id: "partial".into(),
+        command: auriga_protocol::CommandPayload::SessionList(auriga_protocol::SessionListParams {
+            include_archived: false,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt as _;
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+    async fn pair() -> (RemoteConnection, tokio::io::DuplexStream) {
+        let (stream, peer) = tokio::io::duplex(1);
+        let ws =
+            WebSocketStream::from_raw_socket(Box::new(stream) as TransportIo, Role::Client, None)
+                .await;
+        (RemoteConnection { inner: Some(ws) }, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_commands_release_the_original_connection() {
+        for mode in ["cancel", "disconnect", "timeout"] {
+            let (mut conn, mut peer) = pair().await;
+            let frame = test_command();
+            let start = tokio::time::Instant::now();
+            {
+                let mut send = Box::pin(conn.send(&frame));
+                tokio::select! {
+                    result=&mut send=>panic!("early result {result:?}"),
+                    header=peer.read_u8()=>assert_eq!(header.expect("partial")&15,1),
+                }
+                if mode == "disconnect" {
+                    drop(peer);
+                }
+                if mode != "cancel" {
+                    assert_eq!(send.await, Err(crate::Error::WriteInterrupted));
+                    if mode == "timeout" {
+                        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+                    }
+                }
+            }
+            assert_eq!(conn.send(&frame).await, Err(crate::Error::Closed));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_close_is_bounded_and_idle_sdk_does_not_probe() {
+        let (conn, mut peer) = pair().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(120), peer.read_u8())
+                .await
+                .is_err()
+        );
+        let start = tokio::time::Instant::now();
+        conn.close().await;
+        assert_eq!(start.elapsed(), CONNECT_TIMEOUT);
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).await.expect("released");
+        assert_eq!(bytes[0] & 15, 8);
+    }
 }

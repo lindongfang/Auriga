@@ -4,7 +4,7 @@
 
 ## 1. 连接与握手
 
-本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-control-plane` 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
+本机进程内通道、本机 Owner 通道（CLI 及附着模式桌面端）与远程 WSS 通道全部汇入 `auriga-node` 内部控制面 的 `ingress` 共享入口。外部独立项目（移动端 App、推送中继）与本仓库之间**仅通过公开版本化客户端协议通信**，不共享内部业务 Crate；桌面工作台连接远程节点时同样只使用这套公开协议，是仓库内第一个远程协议消费方（见 [ADR-0006](decisions.md)）。
 
 配对提交响应的 `pollToken` 仅用于申请端轮询，调试输出隐藏其值。客户端首帧发送 `hello`。版本、客户端类型和可选能力位于 `hello` 对象内。远程设备签名断言 `deviceAssertion` 与该对象同级，本机连接传 `null`。宿主按平台凭据或信任账本授权，客户端自报的 `clientKind` 只用于交叉校验。网关使用信任闸门返回的角色核对握手，`Welcome.grantedScope` 由控制面的 `ConnectionGrant` 提供。
 
@@ -153,6 +153,20 @@
 ### 工作区文件列表可用性
 
 `workspace_files_list` 的 `changesAvailable` 为可选布尔值。成功获取完整 Git 状态时为 true，非仓库、状态读取失败或输出损坏时为 false，旧消息缺省时为未知。该字段显式传入 null 或其他非布尔值时拒绝解码，其他允许 null 的字段保持原约定。仅 true 且未截断的空变更集表示查询范围内无变化。行数统计单独失败时保留变更类型。不可用时仍可读取授权范围内的普通文件，仅变更列表为空。完整响应连同请求标识和外层信封严格小于 256 KiB，优先保留变更条目。协议编码器提供含帧头的线长测量，控制面按业务优先级增量裁剪后再次核验完整帧。
+
+## Rust 客户端控制通道
+
+仅开启 `auriga-client` 的 `remote` 特性即可使用 [remote::access](../../crates/client/src/remote/access.rs)，无需本机平台密钥库。用 `parse_pairing_code` 读取地址和公钥指纹，调用 `ParsedPairingCode::submit` 提交客户端申请。每次 `poll_pairing` 只查询一次，调用方保管轮询令牌，沿用同一节点地址和指纹，决定何时再次查询。令牌不得交给前端或写入日志。
+
+每次请求使用 `assertion` 构造新的设备断言。应用保管私钥，签名回调只接收待签字节并返回 64 字节 ES256 签名。控制握手选择 `Scope::Ws`，附件请求选择 `Scope::Blob`。单次附件响应上限由 [sideband::MAX_BLOB_RESPONSE_BYTES](../../crates/protocol/src/sideband.rs) 统一定义，本机只读、节点读取与远程下载共用。使用 `BlobAccess::download` 检查 HTTP 状态后读取正文和区间信息，`BlobAccess::stage` 成功时返回已核对标识与长度的租约信息和本地摘要。节点访问操作在收到成功响应头后最多等待 10 秒读完正文。非成功状态不返回错误正文，416 保留区间信息。提交、查询和暂存的 HTTP 拒绝通过 `AccessError::Http` 返回。调用方不得将迟到结果用于新连接，不自动重发。
+
+`remote::connect` 完成握手。独立使用时将结果传给 `Client::from`，由 Client 匹配请求和订阅。桌面通过 `into_parts` 取走握手结果及 `RemoteConnection` 交给连接泵，不重复握手。原名 `Socket` 作为别名保留。直接调用底层网络库的消费者应改用连接的 `send`、`receive` 和 `close`。固定证书的 TLS 建连函数仅供内部使用。独立连接在接收期间应答心跳，空闲时无后台任务。
+
+桌面 Rust 调用方须等待 `send_frame` 或 `send_frame_for_generation` 完成。连接泵通过 `NodeCommandControl::send` 在入队前校验帧，写完才通知成功，命令执行结果由服务端回执另行确认。排队失败或超限时明确未发送，写入中断时结果未知。
+
+命令提交返回 `Denied`、`Duplicate`、`BudgetExceeded` 或 `NotSent` 时本次操作未发送。写入中断返回 `WriteInterrupted`，已发送后等待期间的 `Closed`、`Protocol` 或 `Goodbye` 不说明命令是否已执行。不要自动重发。取消读写会释放该连接，`cancel_wait` 只移除本地等待。穷举匹配错误的调用方需处理新增分支。
+
+独立客户端可在首次操作前用 `set_identifier_budget` 设置 `IdentifierBudget`。通过 `identifier_usage` 查看已用条数与 UTF-8 文本字节数。请求和订阅分别判重并合并计量。未设上限时已用编号会随连接存续积累。配置上限后恰好达到上限仍可用，超过任一上限时拒绝新增，仍可接收、取消等待或退订。完成和退订不会释放编号。需要换连接时先核实未确认命令，再按新连接预算恢复获准订阅。预算不足时整批拒绝恢复。
 
 ### 固定历史边界和详情读取
 

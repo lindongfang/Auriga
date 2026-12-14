@@ -1,3 +1,4 @@
+import { createWorkbenchStore, historyPosition } from "../../apps/desktop/src/workbench/workbench-store.js";
 import { describe, expect, it } from "vitest";
 import {
   FrameSessionTransport,
@@ -1702,4 +1703,96 @@ it("TSREF-008 同代主首屏推进时旧子页需要补读，不能复用旧续
     hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null, items: [{text:"preview"}],
   });
   expect(before.subagentTimelines.child?.hasLoadedHistory).toBe(true);
+});
+
+it("TSREF-004 keeps separate anchors when executions reuse an item key", () => {
+  let state = applyHistoryPage(createEmptySessionTimeline("node-a", "sess-1", GEN1), {
+    sessionId: "sess-1",
+    generation: GEN1,
+    subagentSessionId: null,
+    items: [makeHistItem(1, 1, "shared", "history"), makeHistItem(2, 2, "shared", "history")],
+    nextCursorTurn: null,
+    persistedWatermarkSeq: 2,
+    hasWriteGap: false,
+  });
+  for (const [seq, anchor] of [[3, 1], [4, 2], [5, 2]] as const) {
+    state = applyStreamDelta(state, makeDelta(seq, anchor, "shared", "x"));
+  }
+  expect(state.mainItems.map(i => [i.anchorSeq, i.text, i.lastItemEventSeq])).toEqual([
+    [1, "historyx", 3],
+    [2, "historyxx", 5],
+  ]);
+});
+
+it("IMB-QA-02 工作台按执行锚点更新同名条目", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    items: [makeHistItem(1, 1, "shared", "history"), makeHistItem(2, 2, "shared", "history")],
+    nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+  };
+  store.mergeHistoryPage("node-a", page);
+  for (const [seq, anchor] of [[3, 1], [4, 2], [5, 2]] as const) {
+    store.mergeStreamDelta("node-a", makeDelta(seq, anchor, "shared", "x"));
+  }
+  store.mergeHistoryPage("node-a", page);
+  const items = store.state.timelinesByKey["node-a::sess-1"]!.mainItems;
+  expect(items.map(i => [i.anchorSeq, i.text, i.lastItemEventSeq])).toEqual([
+    [1, "historyx", 3], [2, "historyxx", 5],
+  ]);
+});
+
+it("IMB-QA-03 工作台独立保存主子同轮续读位置，刷新不覆盖", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    items: [], nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+  };
+  store.mergeHistoryPage("node-a", { ...page, nextContinuation: "main" });
+  store.mergeHistoryPage("node-a", { ...page, subagentSessionId: "child", nextContinuation: "sub" });
+  store.mergeHistoryPage("node-a", page, { updateCursorTurn: false });
+  const state = store.state.timelinesByKey["node-a::sess-1"]!;
+  expect(state.mainNextContinuation).toBe("main");
+  expect(historyPosition(0, state.mainNextContinuation)).toEqual({ continuation: "main", cursorTurn: null });
+  expect(historyPosition(0, null)).toEqual({ cursorTurn: 0 });
+  expect(state.subagentTimelines.child?.nextContinuation).toBe("sub");
+  store.mergeHistoryPage("node-a", { ...page, nextCursorTurn: 0 });
+  expect(state.mainNextContinuation).toBeNull();
+  expect(state.mainNextCursorTurn).toBe(0);
+});
+
+it("IMB-TECH-02 工作台不拼接截断的正文预览，完整替换才移除引用", () => {
+  const store = createWorkbenchStore();
+  store.mergeHistoryPage("node-a", {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
+    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
+    items: [{ ...makeHistItem(1, 1, "m", "preview"), details: [
+      { field: "message", revision: "1-1-0", status: "available", rawBytes: 65536 },
+    ] }],
+  });
+  const item = () => store.state.timelinesByKey["node-a::sess-1"]!.mainItems[0]!;
+  store.mergeStreamDelta("node-a", makeDelta(2, 1, "m", "tail"));
+  expect(item().text).toBe("preview");
+  expect(item().details?.[0]).toMatchObject({ revision: "1-2-0", rawBytes: null });
+  store.mergeStreamDelta("node-a", makeDelta(3, 1, "m", "full", { mergeMode: "replace" }));
+  expect(item().text).toBe("full");
+  expect(item().details?.length ?? 0).toBe(0);
+});
+
+it("IMB-QA-04 主首屏换代重置子域，迟到的主子分页不能恢复旧代", () => {
+  const store = createWorkbenchStore();
+  const page = {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: null, items: [],
+    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
+  };
+  const sub = { ...page, subagentSessionId: "child", nextContinuation: "sub" };
+  const timeline = () => store.state.timelinesByKey["node-a::sess-1"]!;
+  store.mergeHistoryPage("node-a", sub);
+  expect(timeline().subagentTimelines.child?.hasLoadedHistory).toBe(true);
+  store.mergeHistoryPage("node-a", { ...page, generation: GEN2 });
+  expect(timeline().subagentTimelines.child).toBeUndefined();
+  store.mergeHistoryPage("node-a", sub, { expectedGeneration: GEN1 });
+  store.mergeHistoryPage("node-a", page, { expectedGeneration: GEN1 });
+  expect(timeline().generation).toBe(GEN2);
+  expect(timeline().subagentTimelines.child).toBeUndefined();
 });

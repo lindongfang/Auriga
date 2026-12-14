@@ -10,9 +10,9 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::domain::session_hub::SessionResourcePolicy;
-use auriga_control_plane::ports::blob::BlobLeasePort;
+use auriga_node::test_support::blob::BlobLeasePort;
+use auriga_node::test_support::host_paths::HostPaths;
+use auriga_node::test_support::session_hub::SessionResourcePolicy;
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig};
 use auriga_protocol::{
     ApprovalCardStatus, CommandPayload, CommandResponse, ContractErrorCategory,

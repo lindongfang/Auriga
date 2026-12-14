@@ -2,8 +2,8 @@ use super::{
     Arc, ControlStoreConfig, Duration, SqliteControlStore, TimelineGeneration, TranscriptStore,
     TranscriptStoreConfig, history_entry, support,
 };
-use auriga_control_plane::ports::snapshot::SnapshotWriteSink;
 use auriga_node::test_support::HostSnapshotWriteAdapter;
+use auriga_node::test_support::snapshot::SnapshotWriteSink;
 use auriga_transcript_store::store::FailureStage;
 
 fn stores(

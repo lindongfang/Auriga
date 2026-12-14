@@ -1,8 +1,8 @@
 # control-store 长期验收套件
 
 - 对应长期规格：openspec/specs/control-store/spec.md
-- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010, CSTR-011, CSTR-012, CSTR-013, CSTR-014, CSTR-015, CSTR-016, CSTR-017, CSTR-018
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-13-control-store-receipts/tests.md, openspec/changes/archive/2026-12-13-harden-command-idempotency/tests.md
+- Stable IDs: CSTR-001, CSTR-002, CSTR-003, CSTR-004, CSTR-005, CSTR-006, CSTR-007, CSTR-008, CSTR-009, CSTR-010
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-04-m4-keyvault-trust-and-pairing/tests.md, openspec/changes/archive/2026-12-05-m5-remote-notifier-and-hpke/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md
 
 ## 需求关联
 
@@ -17,12 +17,6 @@
 | openspec/specs/control-store/spec.md | 信任账本持久化事务端口与内存替身一致性 | 信任账本增改查撤与身份轮转在内存与 SQLite 存储间语义一致 | CSTR-008 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v5 在线迁移、带签名推送目标表与级联清理端口 | v4 控制面库升级 v5 及推送绑定增删查、撤销级联与跨机轮转清空一致性 | CSTR-009 |
 | openspec/specs/control-store/spec.md | 控制面数据库 v6 在线迁移与会话 Worktree 元数据端口 | v5 控制面库升级 v6、高版本拒启与双轨 Worktree 元数据一致性 | CSTR-010 |
-| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 静默期间改名及重放 | SESS-026、CSTR-011 |
-| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 异参冲突与结果不可用 | CSTR-012、CSTR-015 |
-| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 扩展变更原子提交与恢复 | CSTR-013、CSTR-015 |
-| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 开发库迁移与节点身份隔离 | CSTR-014、CSTR-015 |
-| openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 硬删除后的有限重放 | CSTR-016 |
-| openspec/specs/control-store/spec.md | 回执与原命令的语义一致性 | 合法结构中存在错配 | CSTR-017、CSTR-018 |
 
 ## Cases
 
@@ -83,53 +77,5 @@
 ### CSTR-010 `control.db` `v5 -> v6` 在线备份单事务迁移、高版本零触碰拒启与双轨 Worktree 元数据一致性
 
 - 用例级别：L3/L4/L5（Windows/macOS/Linux）
-- 操作步骤：在隔离临时目录中执行 `cargo test -p auriga-control-plane --locked` 与 `cargo test -p auriga-node control_store --locked` 覆盖以下四组核查：① **`v5 -> v6` 在线备份与无损单事务升级**：使用显式 SQLite DDL 构造带有真实 `workspaces`、`sessions`、`command_idempotency`、`approval_audit`、`node_identity`、`paired_devices` 与 `push_targets` 业务数据的 `v5`（`PRAGMA user_version = 5`）`control.db`，关闭写连接后调用 `SqliteControlStore::open` 触发内置迁移至 `v6`（`CURRENT_CONTROL_SCHEMA_VERSION == 6`），核对 `backups/` 下在线备份副本可用独立只读 SQLite 打开且保留迁移前 `v5` 结构与数据、升级后主库 `PRAGMA user_version == 6`、`sessions` 新增 `git_branch` / `is_worktree` / `worktree_path` / `worktree_cleaned` 四列，以及既有 `v5` 会话记录全部保留且默认回填 `git_branch = NULL`、`is_worktree = 0`、`worktree_path = NULL`、`worktree_cleaned = 0`；另在空目录初始化全新 `control.db` 校验直接建成 `v6` 且无多余初始备份；② **失败迁移原子回滚与高版本零字节触碰拒启**：另取 `v5` 副本通过 `open_with_migrations` 注入含至少一条产生 DDL 副作用（如新增列或创建临时表）后第 2 条触发约束错误/语法错误的 `v6` 迁移步骤验证整体回滚；另分别将非空有效 `control.db` 的 `PRAGMA user_version` 设为 `7`（紧邻高版本）与 `99`（确保闭合写连接且无 `-wal`/`-shm`），计算打开前后整库完整字节级 SHA-256 哈希并列举所在目录文件；③ **双轨（`InMemoryControlStore` vs `SqliteControlStore`）Worktree 元数据一致性**：用完全相同的操作序列先后驱动 `InMemoryControlStore` 与 `SqliteControlStore`（v6）：创建普通非 Worktree 会话（`is_worktree = false`）与受管 Worktree 会话（含 `git_branch = Some("feat/wt-1")`、`is_worktree = true`、`worktree_path = Some("worktrees/abcd/feat_wt-1-12345678")`、`worktree_cleaned = false`），分别验证 `get_session`、`list_sessions(false/true)`、`get_session_by_native` 与 `mark_session_worktree_cleaned`（含标记为 `true`、`false` 切换，以及传入不存在 `session_id` 时返回 `ControlStoreError::NotFound`）；随后重启 `SqliteControlStore` 重新读取验证跨重启持久化保真；④ **脱敏边界检查**：构造带哨兵敏感字符串（如 `SENTINEL_SECRET_TITLE`、`/secret/abs/path_SENTINEL`）的 `SessionRecord`、`WorktreeCreateRequest`、`WorktreePrepared` 与 `SessionSummary`，逐一校验 `format!("{:?}", ...)` 输出与持久化结果是否严格隐藏敏感路径与标题原文，完成后关闭存储并清理临时目录。
+- 操作步骤：在隔离临时目录中执行 `cargo test -p auriga-node --locked` 与 `cargo test -p auriga-node control_store --locked` 覆盖以下四组核查：① **`v5 -> v6` 在线备份与无损单事务升级**：使用显式 SQLite DDL 构造带有真实 `workspaces`、`sessions`、`command_idempotency`、`approval_audit`、`node_identity`、`paired_devices` 与 `push_targets` 业务数据的 `v5`（`PRAGMA user_version = 5`）`control.db`，关闭写连接后调用 `SqliteControlStore::open` 触发内置迁移至 `v6`（`CURRENT_CONTROL_SCHEMA_VERSION == 6`），核对 `backups/` 下在线备份副本可用独立只读 SQLite 打开且保留迁移前 `v5` 结构与数据、升级后主库 `PRAGMA user_version == 6`、`sessions` 新增 `git_branch` / `is_worktree` / `worktree_path` / `worktree_cleaned` 四列，以及既有 `v5` 会话记录全部保留且默认回填 `git_branch = NULL`、`is_worktree = 0`、`worktree_path = NULL`、`worktree_cleaned = 0`；另在空目录初始化全新 `control.db` 校验直接建成 `v6` 且无多余初始备份；② **失败迁移原子回滚与高版本零字节触碰拒启**：另取 `v5` 副本通过 `open_with_migrations` 注入含至少一条产生 DDL 副作用（如新增列或创建临时表）后第 2 条触发约束错误/语法错误的 `v6` 迁移步骤验证整体回滚；另分别将非空有效 `control.db` 的 `PRAGMA user_version` 设为 `7`（紧邻高版本）与 `99`（确保闭合写连接且无 `-wal`/`-shm`），计算打开前后整库完整字节级 SHA-256 哈希并列举所在目录文件；③ **双轨（`InMemoryControlStore` vs `SqliteControlStore`）Worktree 元数据一致性**：用完全相同的操作序列先后驱动 `InMemoryControlStore` 与 `SqliteControlStore`（v6）：创建普通非 Worktree 会话（`is_worktree = false`）与受管 Worktree 会话（含 `git_branch = Some("feat/wt-1")`、`is_worktree = true`、`worktree_path = Some("worktrees/abcd/feat_wt-1-12345678")`、`worktree_cleaned = false`），分别验证 `get_session`、`list_sessions(false/true)`、`get_session_by_native` 与 `mark_session_worktree_cleaned`（含标记为 `true`、`false` 切换，以及传入不存在 `session_id` 时返回 `ControlStoreError::NotFound`）；随后重启 `SqliteControlStore` 重新读取验证跨重启持久化保真；④ **脱敏边界检查**：构造带哨兵敏感字符串（如 `SENTINEL_SECRET_TITLE`、`/secret/abs/path_SENTINEL`）的 `SessionRecord`、`WorktreeCreateRequest`、`WorktreePrepared` 与 `SessionSummary`，逐一校验 `format!("{:?}", ...)` 输出与持久化结果是否严格隐藏敏感路径与标题原文，完成后关闭存储并清理临时目录。
 - 预期结果：① `v5` 控制面库先生成独立可读的在线备份副本再单事务升级至 `user_version == 6`，原有业务记录及推送绑定表零丢失，旧版会话精确回填 `is_worktree = false`、`worktree_cleaned = false`；② 失败迁移整体回滚，主库 `user_version` 保持 `5`、半成品列/表不存在、备份完好且明确返回 `ControlStoreInitError::MigrationFailed`；`v7` 与 `v99` 高版本数据库均被立即拒启返回 `ControlStoreInitError::IncompatibleNewerSchema`，拒启前后 `control.db` 字节级 SHA-256 `100%` 一致且无新增 `-wal`、`-shm` 或备份文件；③ `InMemoryControlStore` 与 `SqliteControlStore` 在 Worktree 元数据落盘、列表/原生索引回读、`mark_session_worktree_cleaned` 状态更新及 `NotFound` 错误映射上语义 `100%` 一致，且跨进程重启无损保留；④ `SessionRecord`、`WorktreeCreateRequest`、`WorktreePrepared` 与 `SessionSummary` 的 `Debug` 实现严格隐藏物理工作区路径、脱敏展示路径及会话标题原文（均不包含哨兵明文）。
-
-### CSTR-011 全量持久结果映射与敏感信息
-
-- 用例级别：L2/L5
-- 操作步骤：从命令持久性分类逐项枚举全部持久操作，含扩展四种变更、可空结果和确定失败。依设计操作表独立构造期望，比较首次、端口与宿主双向转换、落库再读、状态改变后重放。注入标题、路径、凭据、推送目标、附件正文、原始 JSON、SQL 和驱动异常标记，检查记录、工作区、设备、查找结果 Debug、错误与日志。检索生产读写和恢复 SQL。
-- 预期结果：分类无遗漏，逐项仅保留允许事实。会话 generation 按原 tg1 令牌逐字重放（如 tg1_00000000000000a1_0000000000000001），取消仅确认 accepted=true，设备批准和配对批准的设备只重放 deviceId、authGeneration、实际批准的 role。失败类别与安全提示稳定。诊断仅有安全分类和阶段，无标记进入回执或诊断。运行期命令不写库，存储不依赖协议响应字段路径或整帧兜底，旧结果解析仅限迁移。
-
-### CSTR-012 两种存储的冲突、取消、损坏与故障
-
-- 用例级别：L5
-- 操作步骤：内存与 SQLite 共跑同键同参并发、取消一个等待者、异参或换命令、不同客户端同号。注入坏载荷、多余字段、类别错配、未知版本和仅去重标记，分别同参与异参重试。另测瞬态失败、审批已应用而回执写失败并补写、普通外部操作完成后写失败。
-- 预期结果：存活等待者共享一次执行结果，不同客户端互不干扰。窗口内异参优先 InvalidRequest，同参坏记录 ReceiptUnavailable，无执行或披露。InternalUnavailable 不缓存，已应用审批由内存防重至补写成功，重试不重复交付。其他写失败明确结果未知，不推断外部动作回滚。
-
-### CSTR-013 扩展事务与发布标记
-
-- 用例级别：L5
-- 操作步骤：协商后交错 status 与变更复用请求键，预置积压和失败计数，执行启停与授撤权。制造过期修订，在更新授权后、计数读取和回执写入处分别注入故障，对比两种存储前后状态。成功授权后撤权，再重放授权并用新键查询。淘汰命令后重投原事件。
-- 预期结果：两窗口互查冲突，过期修订与故障无部分写入。成功保存提交修订，首次和重放计数等于原事务值，查询仍为撤权。发布标记独立保留，原事件不扩展受众、不重复投递。
-
-### CSTR-014 开发库和历史备份前向迁移
-
-- 用例级别：L5
-- 操作步骤：生成含旧成功摘要、无 action 失败、无修订扩展、未知主体和其他业务行的 v7 库及备份。另测含历史恢复记录的主线 v8 和已转换回执的开发分支 v8。分别直接启动和经隔离恢复升级，核对在线备份与轮转。另测无法转换、迁移中途失败、备份失败、高版本库，对比原表、版本与文件。
-- 预期结果：先备份再一次事务升 v9，保留键、指纹、原时间和其他业务行，仅提取允许字段，未知修订不伪造。主体无据或失败归属未知保留去重且不披露。备份本地有界保留，旧字段不进入新回执。转换或中途失败回滚拒启并保留备份，备份失败不迁移，高版本拒启且字节不变。
-
-### CSTR-015 双节点、恢复与重配
-
-- 用例级别：L5/L6
-- 操作步骤：两个独立节点以同本机客户端和请求号分别创建，备份后再执行新命令。同身份、跨机和丢密钥分别恢复，另令副本校验失败。远端撤权后复用设备标识，按同公钥同角色有权、换公钥、换角色、失去权限和本机同号测试已落库、在途和待补写审批。
-- 预期结果：两节点各自分配并仅重放本节点结果。相同身份保留有效普通回执，清除扩展授权、积压及对应回执。轮换身份在隔离副本清除全部旧回执、配对和绑定，校验通过才安装，保留原库与备份，不推断备份之后的操作。撤权断连，无权限先拒绝，只有当前有权且主体连续才能重放。已获命令权限但同参主体不符返回 ReceiptUnavailable，不共享或再执行。
-
-### CSTR-016 硬删除、最小审计和窗口淘汰
-
-- 用例级别：L5
-- 操作步骤：在内存与 SQLite 创建、审批、分叉，分组硬删除源或派生会话，重发创建、分叉和删除，核对双方登记与审计。控制时钟跨过 24 小时，在另一组同客户端写满 512 条再新增一条，穿插其他客户端请求，观察启动与低负载分批清理。
-- 预期结果：窗口内只重放最小标识、代际及结果标志，不重建、不再次删除，不破坏另一端结果。最小审批审计仍可追溯。重放不续期，按原时间和每客户端容量独立淘汰，过期即使未物理清理也不命中，分批清理不误删有效行或审计。
-
-### CSTR-017 同类回执错目标、空标识与冲突优先级
-
-- 用例级别：L5/L6
-- 操作步骤：按持久命令枚举合法成功样本，保持请求键、参数摘要、版本和回执类别不变，逐一替换可从原请求确定的会话、派生源、审批、提问、设备、配对请求和扩展标识为另一合法值。将必填标识逐项改为空串和纯空白，含生成的会话、运行、回合及嵌套设备标识。内存端口逐项重放，另在真实库离线改写改名回执中的目标会话，重启后经授权连接同参重试、改标题重试并换无权连接测试。对照组保留正确回执，在后续改名和硬删除后重试原请求。另用独立审批样本使首次裁决已交付且 applied=true，但回执写入失败。保留待补写状态，在端口分别注入同键同指纹、同会话的错审批 ID 或 applied=false 回执，再同参重试。对照组让读取临时失败，恢复读取且确认无记录后连续重试两次，核对交付、补写计数及诊断。
-- 预期结果：同参命中错配均返回 ReceiptUnavailable，不泄露替换值或原载荷，不覆盖记录、重新派发或自动重试。异参仍返回 InvalidRequest，无权调用先被拒绝。正确历史回执按原值重放，即使目标已删除也不重建会话、不回退当前摘要。待补写审批命中任一损坏记录也返回 ReceiptUnavailable，不补写覆盖、不披露审批标识或裁决内容。对照组临时读失败仍返回首次已应用结果，读恢复后仅补写一次，后续重放结果一致。各组审批总交付次数均为一次。
-
-### CSTR-018 结果组合约束与合法可空值
-
-- 用例级别：L5
-- 操作步骤：以匹配原命令的合法记录为对照，每次只改变一个字段，覆盖分叉源与派生标识相同、归档方向相反、回退边界不符、未尝试原生删除却报告成功、审批未应用、提问结果仍待决、批准配对缺设备或拒绝却附设备、撤销结果与认证代际有无矛盾、注销结果与推送目标有无矛盾、停用扩展仍有授权。分别重放正常和异常样本，含合法的未撤销、未移除、原生删除尝试失败、按授权降级配对及后续扩展状态变化。
-- 预期结果：结构合法但组合不可能的成功记录一律返回 ReceiptUnavailable，处理函数调用数为零，诊断不含原记录。合法可空和否定结果保持原值，合法降级角色及扩展历史计数按当时事实返回，不从当前状态推断或补写。

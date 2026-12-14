@@ -268,6 +268,16 @@ async fn delivery(detail: bool, case: &str) {
         res=tokio::task::spawn_blocking(move||{rx.recv_timeout(WAIT).expect("dispatch");rx})=>res.expect("join"),
     };
     {
+        // NSA-004：取消一个已进入等待的同键请求，保留原读取和其他等待者。
+        if case == "valid" {
+            let cancelled = read();
+            tokio::pin!(cancelled);
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => panic!("reader bypassed delivery barrier"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
         let same = read();
         let second = app.execute_idempotent_command(&other, "read", command.clone());
         tokio::pin!(same, second);
@@ -304,9 +314,15 @@ async fn delivery(detail: bool, case: &str) {
         }
         host.set_history_delivery_hook(None);
         release.send(()).expect("release");
-        let (leader, waiter, external) = tokio::join!(&mut lead, &mut same, &mut second);
+        let (leader, waiter, external) = tokio::time::timeout(WAIT, async {
+            tokio::join!(&mut lead, &mut same, &mut second)
+        })
+        .await
+        .expect("delivery after releasing barrier");
         assert!(rx.try_recv().is_err());
-        let retry = read().await;
+        let retry = tokio::time::timeout(WAIT, read())
+            .await
+            .expect("same-key retry");
         for result in [leader, waiter, retry, retry_success().await] {
             match (case, detail) {
                 ("valid", _) => assert!(matches!(result, CommandOutcome::Ok { .. })),

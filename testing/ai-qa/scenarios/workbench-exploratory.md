@@ -1,7 +1,7 @@
 # Auriga Desktop Workbench — AI 探索性交互与视觉验收剧本（v1.0）
 
 > **对齐基线**：`main`（`b268e2d`，含 F-02~F-07、FE-01、CLN-01、`#350/#370`、`#360/#371`、`#361/#372`）
-> **适用目标**：`clients/apps/desktop-workbench`（Web Mock 预览或本地真实 Host 联调模式）
+> **适用目标**：`clients/apps/desktop`（Web Mock 预览或本地真实 Host 联调模式）
 > **视觉基准**：`.agents/skills/design-system/SKILL.md` & `docs/prototypes/auriga_agent.html`
 > **功能基准**：`openspec/specs/desktop-workbench/spec.md`
 > **执行方式**：由挂载 Playwright MCP 的独立 QA Agent 按 `.agents/skills/ai-ui-qa/SKILL.md` 逐条执行；每个剧本必须产出可复现证据，严禁仅靠读代码推断结论。

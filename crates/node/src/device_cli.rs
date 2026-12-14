@@ -12,13 +12,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use auriga_client::device_auth::format_fingerprint_grouped;
-use auriga_control_plane::domain::trust::{
+use crate::domain::trust::{
     compute_spki_fingerprint_hex, decode_and_canonicalize_p256_spki_b64,
     decode_and_validate_p256_hpke_public_key_b64, resolve_pairing_granted_role, sign_trust_record,
     verify_push_target_record_signature, verify_trust_record_signature,
 };
-use auriga_control_plane::ports::control_store::{
+use crate::management::format_fingerprint_grouped;
+use crate::ports::control_store::{
     ControlStore, ControlStoreError, PairedDeviceWrite, validate_push_target_record,
 };
 use auriga_platform::ipc::LocalOwnerEndpoint;

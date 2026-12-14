@@ -10,8 +10,8 @@
 //!   写入内部保留所有者拥有的短期 TTL `ws-*` 只读 `Blob`，接入既有共享下行端点安全读取与周期过期 GC；
 //! - **零敏感信息泄漏**：严禁向 `tracing` 日志、错误文案或 `Debug` 输出写入工作区路径或源码正文。
 
-use auriga_control_plane::ports::blob::BlobLeasePort;
-use auriga_control_plane::ports::workspace::{
+use crate::ports::blob::BlobLeasePort;
+use crate::ports::workspace::{
     HostCreateDirectoryError, HostDirectoriesListRequest, HostDirectoryCreateRequest,
     WorkspaceFilesListRequest, WorkspaceFsPort, WorkspaceReadFileRequest,
 };
@@ -352,12 +352,9 @@ type StagedWorkspacePair = (
 impl WorkspaceFsPort for HostWorkspaceFsAdapter {
     fn begin_query(
         &self,
-    ) -> auriga_control_plane::ports::harness::BoxFuture<
+    ) -> crate::ports::harness::BoxFuture<
         '_,
-        Result<
-            Option<auriga_control_plane::ports::workspace::WorkspaceQuery>,
-            ContractErrorCategory,
-        >,
+        Result<Option<crate::ports::workspace::WorkspaceQuery>, ContractErrorCategory>,
     > {
         Box::pin(async move {
             if let Some(provider) = &self.login_env {
@@ -369,14 +366,10 @@ impl WorkspaceFsPort for HostWorkspaceFsAdapter {
                 .ok_or(ContractErrorCategory::InternalUnavailable)?;
             let mut port = self.clone();
             port.operation = Some(op.clone());
-            Ok(Some(
-                auriga_control_plane::ports::workspace::WorkspaceQuery {
-                    port: Arc::new(port),
-                    cancel_on_drop: Box::new(crate::worktree_adapter::CancelQuery(Arc::downgrade(
-                        &op,
-                    ))),
-                },
-            ))
+            Ok(Some(crate::ports::workspace::WorkspaceQuery {
+                port: Arc::new(port),
+                cancel_on_drop: Box::new(crate::worktree_adapter::CancelQuery(Arc::downgrade(&op))),
+            }))
         })
     }
 
@@ -756,7 +749,7 @@ mod tests {
     fn adapter_debug_redacts_internal_state() {
         let adapter = HostWorkspaceFsAdapter::new(
             ManagedProcessRegistry::new(),
-            Arc::new(auriga_control_plane::ports::blob::NoopBlobLeasePort),
+            Arc::new(crate::ports::blob::NoopBlobLeasePort),
         );
         let dbg = format!("{adapter:?}");
         assert!(dbg.contains("HostWorkspaceFsAdapter"));

@@ -1,12 +1,12 @@
 //! #559 独立样本，不在设置和恢复之间列举或预览。运行条件见实机指南。
 mod support;
 
-use auriga_control_plane::ports::harness::{
-    HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, SessionOptionPatch,
-};
 use auriga_harness_protocol::{
     AcpDiscoveredSessionConfig, AcpLaunchConfig, SessionLoadParams, SessionNewParams,
     SessionPromptParams, SessionResumeParams, SessionSetModeParams, connect_acp,
+};
+use auriga_node::test_support::harness::{
+    HarnessLaunchSpec, HarnessPort, HarnessStreamEvent, SessionOptionPatch,
 };
 use auriga_node::test_support::harness_adapter::{
     HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,

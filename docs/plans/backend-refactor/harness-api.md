@@ -119,7 +119,7 @@ struct ForkRequest {
 | 仅末尾 | 从历史回合分叉 | 明确拒绝，不能改为从末尾分叉。 |
 | 指定已完成回合 | 目标可唯一对应本会话原生回合 | 未来可按原生标识调用。找不到对应关系时拒绝，禁止用界面位置猜测或用本地历史重建。 |
 
-当前[客户端命令](../../../crates/protocol/src/lib.rs)和运行库的 `fork_thread` 都不携带历史位置。[控制面](../../../crates/control-plane/src/domain/session_hub.rs)通过 `HarnessLaunchSpec` 传递目标工作目录并协调工作树创建与失败补偿，驱动只执行原生分叉。
+当前[客户端命令](../../../crates/protocol/src/lib.rs)和运行库的 `fork_thread` 都不携带历史位置。[控制面](../../../crates/node/src/domain/session_hub.rs)通过 `HarnessLaunchSpec` 传递目标工作目录并协调工作树创建与失败补偿，驱动只执行原生分叉。
 
 ### 调用路径
 
@@ -144,7 +144,7 @@ struct ForkRequest {
 
 当前 [`Driver::start`](../../../crates/harness-api/src/lib.rs) 只返回打开的会话。[运行库适配器](../../../crates/harness-runtime/src/harness_adapter/factory.rs)在 `start_session_with_config` 中写死 `initial_config_applied: true`，直接调用 `DriverPluginRegistry::open` 也拿不到消费结果。两条路径都需要传递驱动报告，不能让运行库猜测。
 
-优先保留旧 `start()` 签名，新增能返回 [`StartedHarnessSession`](../../../crates/harness-api/src/session.rs) 的入口。消费范围只覆盖**本次实际传给驱动的显式补丁**。[控制面主动延迟的配置](../../../crates/control-plane/src/domain/session_config.rs)单独保留，即便驱动报告收到的空补丁已全部生效，也不能清除尚未交给驱动的配置。
+优先保留旧 `start()` 签名，新增能返回 [`StartedHarnessSession`](../../../crates/harness-api/src/session.rs) 的入口。消费范围只覆盖**本次实际传给驱动的显式补丁**。[控制面主动延迟的配置](../../../crates/node/src/domain/session_config.rs)单独保留，即便驱动报告收到的空补丁已全部生效，也不能清除尚未交给驱动的配置。
 
 | 驱动报告 | 调用方处理 |
 |---|---|

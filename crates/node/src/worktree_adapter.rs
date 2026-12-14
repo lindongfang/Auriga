@@ -7,8 +7,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use auriga_control_plane::ports::harness::BoxFuture;
-use auriga_control_plane::ports::worktree::{
+use crate::ports::harness::BoxFuture;
+use crate::ports::worktree::{
     WorktreeCreateRequest, WorktreePort, WorktreePortError, WorktreePrepared,
 };
 use auriga_protocol::ContractErrorCategory;

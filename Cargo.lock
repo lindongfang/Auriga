@@ -129,9 +129,14 @@ dependencies = [
  "auriga-platform",
  "auriga-protocol",
  "base64 0.23.1",
+ "bytes",
  "der",
  "futures-util",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
  "ring",
  "rustls",
  "serde",
@@ -139,24 +144,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "auriga-control-plane"
-version = "0.1.0"
-dependencies = [
- "auriga-protocol",
- "base64 0.23.1",
- "getrandom 0.4.3",
- "hpke",
- "p256",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
  "tokio-util",
- "zeroize",
 ]
 
 [[package]]
@@ -187,10 +175,8 @@ dependencies = [
  "hyper-util",
  "p256",
  "rcgen",
- "ring",
  "rusqlite",
  "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -200,10 +186,9 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
- "tungstenite",
- "zeroize",
 ]
 
 [[package]]
@@ -254,7 +239,6 @@ name = "auriga-node"
 version = "0.1.0"
 dependencies = [
  "auriga-client",
- "auriga-control-plane",
  "auriga-control-store",
  "auriga-extension",
  "auriga-harness-api",
@@ -263,12 +247,13 @@ dependencies = [
  "auriga-node",
  "auriga-platform",
  "auriga-protocol",
- "auriga-remote-gateway",
  "auriga-transcript-store",
  "auriga-workspace",
  "base64 0.23.1",
  "bytes",
+ "der",
  "futures-util",
+ "getrandom 0.4.3",
  "hpke",
  "http",
  "http-body-util",
@@ -283,10 +268,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-util",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "tungstenite",
@@ -314,31 +301,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
-]
-
-[[package]]
-name = "auriga-remote-gateway"
-version = "0.1.0"
-dependencies = [
- "auriga-protocol",
- "bytes",
- "der",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rcgen",
- "ring",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tokio-util",
- "tungstenite",
 ]
 
 [[package]]

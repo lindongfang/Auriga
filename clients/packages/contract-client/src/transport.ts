@@ -100,8 +100,6 @@ export interface WatchSubscribeOptions {
 
 /** 底层控制帧双工抽象通道（与 Tauri IPC、WSS 或内存 Mock 解耦）。 */
 export interface RawFrameChannel {
-  /** 复用事件总线时，以连接实例区分迟到的订阅帧。 */
-  readonly subscriptionPrefix?: string;
   send(frame: ClientFrame): Promise<void>;
   onFrame(handler: (frame: ServerFrame) => void): () => void;
   onDisconnect?(handler: (reason: string) => void): () => void;
@@ -506,7 +504,7 @@ export class FrameSessionTransport implements SessionTransportPort {
 
   private nextSubscriptionId(prefix: "watch" | "stream"): string {
     this.subscriptionSeq += 1;
-    return `${this.channel.subscriptionPrefix ?? ""}${prefix}-${this.subscriptionSeq}`;
+    return `${prefix}-${this.subscriptionSeq}`;
   }
 
   private handleServerFrame(frame: ServerFrame): void {
@@ -557,6 +555,16 @@ export class FrameSessionTransport implements SessionTransportPort {
             return;
           }
           const { response } = frame.outcome;
+          if (
+            response.action === "workspace_files_list" &&
+            (!response.data || (Object.prototype.hasOwnProperty.call(response.data, "changesAvailable") &&
+              typeof response.data.changesAvailable !== "boolean"))
+          ) {
+            pending.reject(new ContractCommandError(
+              "protocol_incompatible", frame.requestId, pending.action, "文件变更清单可用性格式无效",
+            ));
+            return;
+          }
           if (response.action === "read_only_extension") {
             const subscriptions = normalizeExtensionKinds(response.data?.subscriptions);
             const grants = normalizeExtensionKinds(response.data?.grants);
@@ -689,7 +697,12 @@ export class FrameSessionTransport implements SessionTransportPort {
     this.pendingCommands.clear();
     for (const [requestId, entry] of pending) {
       entry.reject(
-        new ContractCommandError("internal_unavailable", requestId, entry.action, reason),
+        new ContractCommandError(
+          "internal_unavailable",
+          requestId,
+          entry.action,
+          `命令未收到确认，执行结果未知。${reason}`,
+        ),
       );
     }
 

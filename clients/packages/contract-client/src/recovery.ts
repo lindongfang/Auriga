@@ -21,7 +21,6 @@ export interface RecoverLaggedStreamParams {
   readonly notice: StreamLaggedNotice;
   readonly localAppliedSeq: number;
   readonly expandedSubagentIds?: readonly string[] | undefined;
-  readonly includeSubagentIndex?: boolean | undefined;
   readonly turnsPerPage?: number | undefined;
   readonly maxPages?: number | undefined;
   readonly cancelled?: () => boolean;
@@ -149,7 +148,7 @@ export async function recoverLaggedStream(
     }
     if (scopeIndex < scopes.length) return { outcome: "paused", resume };
     if (params.cancelled?.() || boundary === undefined) return gap();
-    const subagentIndexResult = expanded.length || params.includeSubagentIndex ? await transport.sendCommand(
+    const subagentIndexResult = expanded.length ? await transport.sendCommand(
       createRequestId(), "session_subagents_list", { sessionId, generation: notice.generation, parentSessionId: null },
     ) : null;
     if (subagentIndexResult && (subagentIndexResult.generation !== notice.generation || subagentIndexResult.sessionId !== sessionId)) return gap();
@@ -170,8 +169,6 @@ export interface StreamWithRecoveryOptions {
     | null
     | undefined;
   readonly getExpandedSubagentIds?: (() => readonly string[]) | undefined;
-  readonly includeSubagentIndex?: boolean;
-  readonly onLagged?: (notice: StreamLaggedNotice, appliedSeq: number) => void;
   readonly createRequestId: () => string;
   readonly onDelta: (frame: CursorStreamFrame<TimelineDelta>) => void;
   readonly onReset: (newGeneration: TimelineGenerationToken) => void | Promise<void>;
@@ -260,7 +257,6 @@ export function createStreamWithRecovery(
         oldUnsub?.();
 
         const snapshotAppliedSeq = appliedSeq;
-        options.onLagged?.(notice, snapshotAppliedSeq);
         if (stopped) return;
         const epoch = ++revision;
         const cancelled = () => stopped || epoch !== revision;
@@ -271,7 +267,6 @@ export function createStreamWithRecovery(
             notice,
             localAppliedSeq: snapshotAppliedSeq,
             expandedSubagentIds: options.getExpandedSubagentIds?.(),
-            includeSubagentIndex: options.includeSubagentIndex,
             createRequestId: options.createRequestId,
             maxPages: options.maxPages,
             cancelled,

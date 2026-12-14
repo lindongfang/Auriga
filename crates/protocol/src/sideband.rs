@@ -97,6 +97,11 @@ pub struct BlobIngressRequestMeta {
 
 /// 本机旁路元数据与桌面暂存请求省略租约时的默认秒数。
 pub const DEFAULT_STAGE_BLOB_TTL_SECONDS: i64 = 600;
+/// 旁路 JSON 元数据头部最大允许字节数（先校验再分配）。
+pub const MAX_INGRESS_METADATA_BYTES: usize = 4096;
+
+/// 旁路单次读写的默认期限。
+pub const DEFAULT_INGRESS_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 const fn default_ttl_seconds() -> i64 {
     DEFAULT_STAGE_BLOB_TTL_SECONDS
@@ -172,6 +177,9 @@ pub struct BlobRangeHeader {
 
 /// 旁路单附件默认字节上限。存储实例可另设更低上限。
 pub const DEFAULT_MAX_EPHEMERAL_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
+/// 单次附件读取的响应正文上限。更大内容须分段获取。
+pub const MAX_BLOB_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[must_use]
 pub fn is_valid_blob_id(id: &str) -> bool {

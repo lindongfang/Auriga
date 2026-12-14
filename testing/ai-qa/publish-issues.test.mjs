@@ -150,7 +150,7 @@ test('renderIssueBody 与 findDuplicateIssue 正确生成结构并识别重复�
       actual: '浮层超出顶部边界',
       expected: '浮层紧贴输入框且不裁切',
       consoleEvidence: 'TypeError: x is undefined',
-      suspectedModule: 'clients/apps/desktop-workbench/src/workbench/composer/',
+      suspectedModule: 'clients/apps/desktop/src/workbench/composer/',
       e2eTarget: 'clients/tests/e2e/workbench-composer.spec.ts',
       e2eAssertion: '断言浮层 top >= 0',
     },

@@ -2154,6 +2154,32 @@ mod tests {
         }
     }
 
+    fn reload_and_verify(
+        purpose: KeyPurpose,
+        policy: &KeyVaultPolicy,
+        key: PlatformSigningKey,
+    ) -> PlatformSigningKey {
+        let original = key.metadata().clone();
+        drop(key);
+        let loaded = load_key_if_exists(purpose, policy)
+            .expect("load")
+            .expect("existing identity");
+        assert_eq!(loaded.metadata().spki_der, original.spki_der);
+        assert_eq!(loaded.metadata().spki_b64, original.spki_b64);
+        assert_eq!(
+            loaded.metadata().fingerprint_sha256,
+            original.fingerprint_sha256
+        );
+        assert_eq!(loaded.metadata().derived_node_id, original.derived_node_id);
+        let proof = loaded.sign_es256(b"auriga-keyvault-check").expect("sign");
+        assert!(verify_es256_spki(
+            &original.spki_der,
+            b"auriga-keyvault-check",
+            &proof
+        ));
+        loaded
+    }
+
     #[test]
     fn plat_017_directory_and_purpose_isolation_fingerprint_rotation_and_redaction() {
         let dir_a = TempTestDir::new("dir-a");
@@ -2208,22 +2234,11 @@ mod tests {
             &sig_a
         ));
 
-        // 释放后重新加载，100% 保持相同 SPKI、指纹与 nodeId。
+        reload_and_verify(KeyPurpose::DesktopDevice, &pol_a, desk_a);
+        reload_and_verify(KeyPurpose::NodeIdentity, &pol_b, node_b);
+        reload_and_verify(KeyPurpose::DesktopDevice, &pol_b, desk_b);
         let expected_meta = node_a1.metadata().clone();
-        drop(node_a1);
-        let reloaded = load_key_if_exists(KeyPurpose::NodeIdentity, &pol_a)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .unwrap_or_else(|| panic!("已初始化密钥必须可重新加载"));
-        assert_eq!(reloaded.metadata().spki_der, expected_meta.spki_der);
-        assert_eq!(reloaded.metadata().spki_b64, expected_meta.spki_b64);
-        assert_eq!(
-            reloaded.metadata().fingerprint_sha256,
-            expected_meta.fingerprint_sha256
-        );
-        assert_eq!(
-            reloaded.metadata().derived_node_id,
-            expected_meta.derived_node_id
-        );
+        let reloaded = reload_and_verify(KeyPurpose::NodeIdentity, &pol_a, node_a1);
 
         // 调试脱敏输出不得含私钥或 PKCS#8 DER 字节片段。
         let debug_str = format!("{reloaded:?}");

@@ -1,0 +1,51 @@
+[package]
+name = "auriga-desktop"
+description = "Auriga 原生桌面与守护进程附着"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "auri-desktop"
+path = "src/bin/auri_desktop.rs"
+
+[features]
+in-process = ["dep:auriga-node"]
+
+[dependencies]
+auriga-node = {workspace=true,optional=true}
+auriga-client = { workspace = true, features = ["local", "remote"] }
+auriga-protocol.workspace = true
+auriga-platform.workspace = true
+bytes = { workspace = true }
+http = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "custom-protocol", "x11"] }
+tokio.workspace = true
+tokio-util.workspace = true
+toml_edit = { version = "0.25.21", default-features = false, features = ["parse"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", default-features = false, features = ["config-json"] }
+
+[dev-dependencies]
+base64.workspace = true
+sha2.workspace = true
+futures-util = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true }
+p256.workspace = true
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+rusqlite.workspace=true
+auriga-node = { workspace=true, features=["test-support"] }
+rcgen.workspace = true
+
+[lints]
+workspace=true

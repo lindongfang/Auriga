@@ -18,19 +18,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use auriga_client::host_paths::HostPaths;
-use auriga_control_plane::domain::session_hub::{
-    DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
-    DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
-};
-use auriga_control_plane::domain::trust::LocalPeerEvidence;
-use auriga_control_plane::ports::control_store::ControlStore;
+use auriga_node::test_support::LocalPeerEvidence;
+use auriga_node::test_support::control_port::ControlStore;
 use auriga_node::test_support::harness_adapter::{
     DEFAULT_TURN_IDLE_TIMEOUT, HarnessCommandSpec, HarnessRegistryConfig, HostHarnessAdapter,
     PluginHostOptions,
 };
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
+use auriga_node::test_support::session_hub::{
+    DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
+    DEFAULT_SHARED_SERVER_IDLE_RECLAIM_SECONDS,
+};
 use auriga_node::test_support::{HeadlessHost, HeadlessHostConfig, SharedDaemonIdleSleepOverride};
 use auriga_platform::env::LoginEnvSnapshot;
 use auriga_platform::paths::canonicalize_workspace_path;
@@ -1997,7 +1997,7 @@ async fn verify_generation_swap(reject_start: bool) {
     let ws_swap_gen2 = tmp_swap.sub("swap-ws-gen2");
     fs::create_dir_all(&ws_swap_gen2).expect("mkdir ws_swap_gen2");
     if reject_start {
-        use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+        use auriga_node::test_support::harness::{HarnessLaunchSpec, HarnessPort};
         let failed = host_swap
             .harness_adapter()
             .start_session(HarnessLaunchSpec {
@@ -2520,7 +2520,7 @@ async fn upgrade_legacy_sample() {
 }
 #[cfg(windows)]
 async fn verify_upgrade_drivers(host: &HeadlessHost, root: &Path, old: bool) {
-    use auriga_control_plane::ports::harness::{HarnessLaunchSpec, HarnessPort};
+    use auriga_node::test_support::harness::{HarnessLaunchSpec, HarnessPort};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let adapter = host.harness_adapter();
     let counter = Arc::new(AtomicUsize::new(0));

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
 const NEW_PERMISSION_ID: &str = "new-root-approval";
 
-use auriga_client::host_paths::HostPaths;
+use auriga_node::test_support::host_paths::HostPaths;
 use auriga_node::test_support::{
     HeadlessHost, HeadlessHostConfig,
     harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig},
@@ -339,6 +339,8 @@ fn mock_stdin() -> mpsc::Receiver<String> {
                 .open(path)
                 .expect("open fixture log")
         });
+        // 仅为计数夹具记录方法，覆盖内层等待和外层循环之间的重复取消。
+        let count_input = env::var_os("AURIGA_MOCK_COUNT_DISPATCH").is_some();
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
@@ -347,6 +349,14 @@ fn mock_stdin() -> mpsc::Receiver<String> {
             buf.clear();
             if let Some(file) = &mut capture {
                 writeln!(file, "{trimmed}").expect("capture fixture request");
+            }
+            if count_input && let Ok(message) = serde_json::from_str::<Value>(&trimmed) {
+                match message["method"].as_str() {
+                    Some("session/cancel") => record_counter_event("wire_cancel"),
+                    Some("session/new") => record_counter_event("wire_new"),
+                    Some("session/prompt") => record_counter_event("wire_prompt"),
+                    _ => {}
+                }
             }
             if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
                 break;
@@ -2627,6 +2637,9 @@ fn handle_slow_cancel_prompt(
                 if let Ok(v) = serde_json::from_str::<Value>(&line)
                     && v["method"].as_str() == Some("session/cancel")
                 {
+                    if env::var_os("AURIGA_MOCK_COUNT_DISPATCH").is_some() {
+                        record_counter_event("slow_cancel_received");
+                    }
                     cancelled = true;
                     break;
                 }

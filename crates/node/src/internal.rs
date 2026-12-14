@@ -1,43 +1,36 @@
 //! 节点装配仅供本包和集成测试。
+#[path = "adapters.rs"]
+mod adapters;
+pub use adapters::{
+    blob_adapter, control_store, harness_adapter, keyvault_adapter, remote_gateway_adapter,
+    snapshot_adapter, storage_ops, workspace_fs, worktree_adapter,
+};
 #[path = "backup.rs"]
 pub mod backup;
-pub use auriga_client::logging;
-#[path = "blob_adapter.rs"]
-pub mod blob_adapter;
 #[path = "blob_ingress.rs"]
 pub mod blob_ingress;
 #[path = "blob_read.rs"]
 pub mod blob_read;
+#[path = "host_paths.rs"]
+pub mod host_paths;
+#[path = "transport/mod.rs"]
+mod transport;
 
-#[path = "control_store.rs"]
-pub mod control_store;
-#[path = "extensions.rs"]
-mod extensions;
+#[path = "log_summary.rs"]
+pub mod log_summary;
+
+use adapters::extensions;
 #[cfg(feature = "test-support")]
 pub use extensions::probe as extension_probe;
 
-#[path = "harness_adapter/mod.rs"]
-pub mod harness_adapter;
 #[path = "harness_guardrails.rs"]
 pub mod harness_guardrails;
-#[path = "keyvault_adapter.rs"]
-pub mod keyvault_adapter;
 
 #[path = "login_env.rs"]
 pub mod login_env;
 
-#[path = "remote_gateway_adapter.rs"]
-pub mod remote_gateway_adapter;
 #[path = "runtime.rs"]
 pub mod runtime;
-#[path = "snapshot_adapter.rs"]
-pub mod snapshot_adapter;
-#[path = "storage_ops.rs"]
-pub mod storage_ops;
-#[path = "workspace_fs.rs"]
-pub mod workspace_fs;
-#[path = "worktree_adapter.rs"]
-pub mod worktree_adapter;
 
 #[cfg(feature = "test-support")]
 pub use blob_adapter::HostBlobLeaseAdapter;
@@ -65,10 +58,13 @@ pub use worktree_adapter::{DEFAULT_MANAGED_WORKTREES_DIR_NAME, HostWorktreeAdapt
 use auriga_protocol::AccessScope;
 
 #[cfg(feature = "test-support")]
-pub use auriga_remote_gateway::RemoteBackend;
-#[cfg(feature = "test-support")]
-pub use auriga_remote_gateway::{
+pub use transport::remote::{
     AdmittedRemotePeer, RemoteGateway, RemoteGatewayMode, RemotePeerRole, TlsProvisioningMode,
+};
+#[cfg(feature = "test-support")]
+pub use transport::remote::{
+    PAIR_ROUTE_PATH, RemoteBackend, RemoteGatewayConfig, RemotePairingPollOutcome,
+    RemotePairingSubmitOutcome, extract_cert_spki_der, server::FRAME_OBSERVER, sha256_hex,
 };
 
 /// 默认节点配置文件名。
@@ -125,13 +121,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
-    use auriga_control_plane::domain::trust::{
+    use crate::app::{AppConfig, ControlPlaneApp};
+    use crate::domain::trust::{
         DeviceSignatureVerifier, LocalPeerEvidence, OsUserId, PairedDevice, PairedDeviceKind,
         RejectAllDeviceSignatures, TrustGate,
     };
-    use auriga_control_plane::ingress::ConnectionRegistry;
-    use auriga_control_plane::ports::control_store::ControlStore;
+    use crate::ingress::ConnectionRegistry;
+    use crate::ports::control_store::ControlStore;
     use auriga_platform::process::ManagedProcessRegistry;
     use auriga_protocol::{ClientKind, ContractErrorCategory, DeviceAssertion, HelloFrame};
     use tokio_util::sync::CancellationToken;
@@ -236,7 +232,7 @@ mod tests {
         let (app, registry) = test_app_and_registry(&tmp, Arc::clone(&trust));
         let backend = HostRemoteBackend::new(
             Arc::clone(&trust),
-            app,
+            &app,
             registry,
             tmp.0.clone(),
             CancellationToken::new(),
@@ -334,7 +330,7 @@ mod tests {
         let (app, registry) = test_app_and_registry(&tmp, Arc::clone(&trust));
         let backend = HostRemoteBackend::new(
             trust,
-            app,
+            &app,
             registry,
             tmp.0.clone(),
             CancellationToken::new(),
