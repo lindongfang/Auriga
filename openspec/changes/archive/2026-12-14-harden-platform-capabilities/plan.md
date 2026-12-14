@@ -16,7 +16,7 @@ WP1 先固定错误和脱敏边界。WP2 与 WP3 可独立设计，实际共用�
 | WP2 | SC1 P01～P17 | WP1 | coder | crates/platform/src/ipc.rs、crates/platform/src/process.rs、crates/platform/src/process/、crates/harness-protocol/src/、docs/architecture/backend/platform.md | 整组回收、双预算、同步监督与异步桥 | PV2、PV3 |
 | WP3 | SC2、SC3 D01～D16 F01～F12 C01～C17 | WP1 | coder | crates/platform/src/、Cargo.toml、docs/architecture/backend/platform.md | 受控句柄、三平台权限、流式清理及故障注入 | PV2、PV5 |
 | WP4 | SC1～SC3 实例收束与附件读写 | WP2、WP3 | coder | crates/harness-runtime/src/、crates/node/src/、crates/node/tests/、docs/architecture/backend/overview.md、docs/architecture/security.md | 探测、守护、暂存、锁与退出路径迁移 | PV3、PV5 |
-| WP5 | SC1～SC4 综合验证与交接 | WP4 | coder、独立 tester、独立 reviewer | crates/node/tests/、testing/guides/、openspec/changes/harden-platform-capabilities/ | 入库探针、开发勾选、集成快照、独立证据 | PV1～PV6 |
+| WP5 | SC1～SC4 综合验证与交接 | WP4 | coder、独立 tester、独立 reviewer | crates/node/tests/、testing/guides/、openspec/changes/archive/2026-12-14-harden-platform-capabilities/ | 入库探针、开发勾选、集成快照、独立证据 | PV1～PV6 |
 
 ## Merge Order
 
@@ -135,7 +135,7 @@ mode: required
 
 - R01 宿主测试先复现解除故障后 12 秒仍不恢复。接入实例恢复线程后，运行期每路 8 件、停机期每路 9 件均自动确认。超时期间另取目录锁失败，收束后可重新取得。R07 真实标准管道的首等待者取消、并发重入、故障回执不随资源恢复改变及另一连接独立关闭通过。
 - R02 普通锁不授权清扫。旧夹具首次失败后改用与宿主相同的注册目录范围。D11 多实例及旧孤儿清扫通过。R03 结构化字段、准入分型与 R06 私有异步桥单测通过。R05 真实连接并行采样及失败请求分报通过。
-- R04 临时导出 ea934a25，旧版宿主通过替身生成三个运行目录和 1 MiB 只读副本，退出后重新取得锁。手工兼容目录只放未知文件。新版清理已确认的只读孤儿，拒用继承权限的目录。重复启动后剩余 7 项比对无变化。新根探测与交付通过。见[复测指南](../../../testing/guides/harness-verification.md)。
+- R04 临时导出 ea934a25，旧版宿主通过替身生成三个运行目录和 1 MiB 只读副本，退出后重新取得锁。手工兼容目录只放未知文件。新版清理已确认的只读孤儿，拒用继承权限的目录。重复启动后剩余 7 项比对无变化。新根探测与交付通过。见[复测指南](../../../../testing/guides/harness-verification.md)。
 - 开发阶段 Windows 工作区 Clippy 与库单测通过。首次全量集成链接耗尽磁盘，清理本工作树增量缓存后关闭增量编译重跑。既有平台限制继续单列。以上未代签独立门禁。
 
 ### 修订前的 Windows 集成验收（2026-12-14）

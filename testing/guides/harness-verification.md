@@ -98,7 +98,7 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 
 - Pi 的普通命令入口可用 RPC 的 `get_state` 验证。Auriga 的标准 ACP 探针另需适配器。Windows 已验证 Node 直启 pi-acp 0.0.36 的 dist/index.js，按前文配置入口，并将 PI_CODING_AGENT_DIR 指向新建空目录。分别运行 ACP-009 与 ACP-044，后者核对探测只发送 initialize。
 - Codex 运行 ACP-038 生命周期探针，检查 app-server --stdio 和 thread/start。只有使用独立账号且获准推理时才运行真实 turn 探针。前置检查可用 `cargo test -p auriga-node --locked --all-features --test real_acp_matrix harness_audit` 验证错误帧会被拒绝。
-- 恢复路径分别检查 session/resume、session/load 的 sessionId 与 cwd，thread/resume 的 threadId。多轮、显式设置、取消及恢复按[ACP-107](../../openspec/changes/harden-platform-capabilities/tests.md)单列。握手、无提示空会话、替身和真实推理分别记录。
+- 恢复路径分别检查 session/resume、session/load 的 sessionId 与 cwd，thread/resume 的 threadId。多轮、显式设置、取消及恢复按[ACP-107](../../openspec/changes/archive/2026-12-14-harden-platform-capabilities/tests.md)单列。握手、无提示空会话、替身和真实推理分别记录。
 
 平台故障与交接竞争另运行 `cargo test -p auriga-platform --locked --all-features`，记录原生系统、执行用户、命令和受测提交。交叉编译只证明类型和条件编译分支。
 

@@ -2,7 +2,7 @@
 
 ## Context
 
-见[提案](proposal.md)及[编号基线](../../../docs/plans/backend-refactor/platform.md)。transport/spawner.rs 中异步等待者持有信号量，发送失败忽略返回值。process.rs 用 terminated 布尔量折叠终止失败。node 的 shutdown 和 Drop 各有退出路径。attachments.rs 同时承担回合策略与系统权限操作。client 已依赖 platform，桌面配对及轮询已用 new 和 expose_secret。
+见[提案](proposal.md)及[编号基线](../../../../docs/plans/backend-refactor/platform.md)。transport/spawner.rs 中异步等待者持有信号量，发送失败忽略返回值。process.rs 用 terminated 布尔量折叠终止失败。node 的 shutdown 和 Drop 各有退出路径。attachments.rs 同时承担回合策略与系统权限操作。client 已依赖 platform，桌面配对及轮询已用 new 和 expose_secret。
 
 ## Goals / Non-Goals
 
@@ -76,7 +76,7 @@ ManagedProcessSpec 仅显示数量、继承和工作目录开关及流策略。�
 
 ## 出站启动参数与线缆 JSON 对照表
 
-依据 [Harness 管控](../../../docs/architecture/backend/harness.md)，比对真实进程参数与出站帧，观测值仅更新界面。
+依据 [Harness 管控](../../../../docs/architecture/backend/harness.md)，比对真实进程参数与出站帧，观测值仅更新界面。
 
 | 阶段 | 参数或载荷 | 断言 |
 |---|---|---|
@@ -128,7 +128,7 @@ Node 持有每实例唯一的恢复执行者。运行中发现失败即调度，
 
 Harness Runtime 依据注册驱动和兼容规则选择当前及历史目录。仅宿主启动阶段持有的独占锁所有者可为该实例绑定不可扩大的用途范围。平台只验证锁文件、物理根、逐级父子关系、目标身份与授权范围。普通借用锁、持父目录、提交相对路径或任意回调均不能自行签发或扩展历史权限。清扫凭据不可复制，不能晚于锁存活，每次使用重新核验。不得把原有路径白名单替换为任意同根目录均可清理的接口。保留 TEST-110 的错父、错用途、目标替换和未知项反例。
 
-用途上限由运行库维护的[历史清理清单](../../../crates/history-scopes.txt)确定。平台编译时嵌入，获锁时仅冻结清单内的精确子集。运行库通过注册表一致性测试检查新增和遗留项，不从启动参数、环境或运行目录读取授权。普通锁无清扫范围。
+用途上限由运行库维护的[历史清理清单](../../../../crates/history-scopes.txt)确定。平台编译时嵌入，获锁时仅冻结清单内的精确子集。运行库通过注册表一致性测试检查新增和遗留项，不从启动参数、环境或运行目录读取授权。普通锁无清扫范围。
 
 ### R03 内部失败语义
 
