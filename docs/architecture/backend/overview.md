@@ -1,6 +1,6 @@
 # 后端架构总览
 
-本文说明 Rust 工作区的[模块职责与依赖方向](#41-模块职责与依赖方向)、[节点内部分层](#46-统一节点服务)和[九类插件的职责分工](#九类插件的职责分工)。总体拓扑见[总体系统架构](../overview.md)，工作台分工见[前端模块与样式架构](../frontend/overview.md)，实施安排见[后端模块迁移计划](../../plans/backend-refactor/overview.md)。
+本文说明 Rust 工作区的[模块职责与依赖方向](#41-模块职责与依赖方向)、[节点内部分层](#46-统一节点服务)和[九类插件的职责分工](#九类插件的职责分工)。总体拓扑见[总体系统架构](../overview.md)，工作台分工见[前端模块与样式架构](../frontend/overview.md)，实施安排见[后端模块重构计划](../../plans/backend-refactor/overview.md#逐模块重构清单)。
 
 追踪请求、事务与资源释放时查[核心业务执行流程](#3-核心业务执行流程)。编写 Rust 代码时查[后端编码规范](coding.md)，处理跨平台调用、任务与进程回收时查[平台与生命周期](platform.md)，接入驱动或调整能力探测时查[Harness 管控原则](harness.md)。
 
@@ -81,7 +81,7 @@ flowchart BT
 | 审批与提问 | 解析原生选项并保留原文，关联请求、取消和答复提交结果。无有效路由、重复请求或格式错误按协议安全结束，绝不代用户同意。 | 运行库转换为 `harness-api` 交互事件，关联选项与原始决策。控制面复核答复者权限、请求有效性和选择范围，作出业务裁决。 |
 | 错误与授权链接 | 校验协议输入，隔离敏感原文，输出结构化错误与稳定原因码。 | 运行库适配脱敏诊断，面向用户的文案和展示截断规则由上层维护。 |
 
-**当前实现与迁移目标**　[启动监督池](../../../crates/platform/src/process/spawner.rs)已迁入平台，协议层通过[适配器](../../../crates/harness-protocol/src/transport/process_adapter.rs)接入。预算与回收见[常驻进程启动监督](../../plans/backend-refactor/harness-protocol-runtime.md#31-常驻进程启动监督)。[Codex 分流器](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs)和[运行库适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs)目前分别登记子线程。迁移时应验证跨树冲突不会产生委派事件，合法委派后的首个审批仍能正确送达。运行库中剩余的原生字段解析与帧长度计算、协议层中剩余的展示逻辑也需按上表归位。
+**连接与路由**　协议层通过[适配器](../../../crates/harness-protocol/src/transport/process_adapter.rs)接入平台的[进程级监督池](platform.md#启动监督与实例责任)。[Codex 分流器](../../../crates/harness-protocol/src/engines/codex_app_server/mux.rs)确认子线程归属，[运行库适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/codex/session.rs)据此发布委派。跨树冲突不得产生错误委派，合法委派后的首个审批仍须正确送达。改动顺序与验证见[驱动联合方案](../../plans/backend-refactor/harness-protocol-runtime.md#2-实施顺序)。
 
 外部授权链接被拒绝时，[ACP 协议层](../../../crates/harness-protocol/src/engines/acp/external_auth.rs)只提供结构化错误和稳定原因码。[运行时审批适配器](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/approvals.rs)根据错误枚举生成脱敏中文提示，按主子会话归属投递诊断事件。提示转换不接收原始链接。
 
@@ -89,7 +89,7 @@ flowchart BT
 
 **核心职责**　独占管理所属节点的 `transcript.db` 和大载荷目录 `blobs/`，负责结构化会话历史与执行记录的有序持久化、完整性标识、受限查询、引用一致性与存储生命周期维护。查看已纳管会话的历史无须启动或唤醒 AI 驱动。遵守[节点间的数据边界](../overview.md#节点间的数据边界)，不为其他节点建立历史或附件镜像。
 
-**记录粒度**　按 [ADR-0041](../decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 的目标，按回合组织稳定条目，区分公开推理文本与摘要，分别保存工具调用元数据、有界输入参数和输出。新增字段、分层读取和保留规则的实施差距见[调整方案](../../plans/backend-refactor/transcript-store.md)。
+**记录粒度**　按 [ADR-0041](../decisions.md#adr-0041-会话历史与执行记录的粒度及生命周期) 的目标，按回合组织稳定条目，区分公开推理文本与摘要，分别保存工具调用元数据、有界输入参数和输出。存储与保留规则见[展示快照规格](../../../openspec/specs/session-transcript/spec.md)，续读和详情查询见[客户端协议](../protocol.md#固定历史边界和详情读取)。
 
 - **时间线写入**　通过有界队列和专用单写线程接收增量，按上游签发的 `TimelineEventStamp` 定序信息，在有限时间窗内合并同一代际、同一锚点的更新。保持正文追加顺序和原位替换语义，在事务内维护时间线与子 Agent 委派索引（`session_subagents`）。
 - **历史查询与完整性**　提供主会话和子 Agent 的分轮分页、委派索引和回合锚点查询。记录写入水位（已保存的事件进度）、写入缺口（`has_write_gap`）和活跃会话的未正常关闭状态（`active_dirty_sessions`）。队列满或写盘失败时标记受影响会话的缺口，不阻塞实时会话执行。快照不可读时向控制面报告不可用。
@@ -169,7 +169,7 @@ flowchart BT
 
 `harness-api` 定义 AI 驱动如何声明原生能力和使用限制，以及 Auriga 如何调用驱动、接收结果。第三方驱动和测试替身在 Auriga 工作区内只需依赖本包，见[独立驱动示例](../../../crates/harness-api/examples/independent.rs)。
 
-驱动契约按以下三类职责组织和演进。接口缺口、迁移步骤与验收条件见[驱动契约调整方案](../../plans/backend-refactor/harness-api.md)。
+驱动契约按以下三类职责组织和演进。接入与验证见[驱动一致性指南](../../../testing/guides/driver-conformance.md)。
 
 | 类别 | 定义范围 |
 |---|---|
@@ -177,7 +177,7 @@ flowchart BT
 | 标准可选能力 | 按实际需求逐项定义可跨驱动复用的语义、支持范围、调用参数和结果。涵盖模型与配置、原生恢复与分叉、结构化输入输出、受限附件读取、交互请求与答复等。驱动只声明真实支持的范围。例如，分叉能力需要区分仅从末尾分叉和从指定历史回合分叉。 |
 | 驱动自定义能力 | 通过受控声明表达驱动特有选项，明确作用域和取值约束。已有标准语义优先复用。自定义能力同样受原生流程、配置和授权边界约束。 |
 
-**能力声明原则**　开发时能确定的支持范围由驱动静态声明。只有依赖原生环境、连接或会话的部分才需要协商。`Unknown` 只表示协商结果尚未确定。运行库结合声明和适用的原生观测计算有效能力，控制面另行判断本次操作是否获准。详见[能力声明与调用方案](../../plans/backend-refactor/harness-api.md#3-能力如何声明和调用)。
+**能力声明原则**　开发时能确定的支持范围由驱动静态声明。只有依赖原生环境、连接或会话的部分才需要协商。`Unknown` 只表示协商结果尚未确定。运行库结合声明和适用的原生观测计算有效能力，控制面另行判断本次操作是否获准。详见[独立驱动的声明与执行契约](../../../openspec/specs/acp-driver/spec.md#L473)。
 
 **职责边界**　本包定义能力的表达方式。读取静态描述或已有能力快照不得构造驱动实例、触发探测或唤醒进程。观测值与用户显式覆写分离，不通过拼接提示词或回灌历史模拟原生能力，详见[Harness 管控原则](harness.md)。
 
@@ -212,10 +212,10 @@ flowchart BT
 
 **实现分工**　`registry` 与 `factory` 负责登记和独立驱动接入，`topology` 区分独占进程与共享守护，`kernel` 仅放跨驱动共用的运行逻辑。`drivers/acp` 和 `drivers/codex` 分别实现适配，不相互导入。具体策略见 [Harness 管控原则](harness.md)和[驱动接入与状态归属](#驱动接入与状态归属)。
 
-**待迁移与验证**　以下为审查发现的实现差距。
+**适配与验证边界**
 
 - 按[原生协议客户端的职责边界](#原生协议客户端的职责边界)收口消息编码、帧长度计算、原生事件与审批选项解析。运行库只使用协议层确认的子线程归属，保留事件发布顺序与终态去重。
-- 将[附件暂存](../../../crates/harness-runtime/src/harness_adapter/kernel/attachments.rs)中的平台特有权限和路径操作下沉。核验 ACP 探针及 Codex 守护的中立目录真实、受控且为空，禁止清空来源不明的目录。为[启动配置和注册表](../../../crates/harness-runtime/src/harness_adapter/mod.rs)补齐调试输出脱敏。
+- [附件暂存](../../../crates/harness-runtime/src/harness_adapter/kernel/attachments.rs)使用平台的受控目录和文件操作。核验 ACP 探针及 Codex 守护的中立目录真实、受控且为空，禁止清空来源不明的目录。[启动配置和注册表](../../../crates/harness-runtime/src/harness_adapter/mod.rs)的调试输出须脱敏。
 - 在[独立驱动适配器](../../../crates/harness-runtime/src/harness_adapter/factory/session.rs)校验部分成功报告的字段和值属于本次交付补丁。明确的能力否定只收窄对应绑定，参数错误不得导致整项能力失效。复核直接获取驱动实例的入口，避免绕过统一校验。
 
 ### 2.13 桌面原生包（`auriga-desktop`）
@@ -634,7 +634,7 @@ Client 面向调用节点的应用，节点 SDK 面向创建和管理节点实�
 
 ### 4.6 统一节点服务
 
-按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，原控制面包已拆入准入、应用、领域及端口，`transport::remote` 已承担远程传输。两项合包完成后，按合包前基线计算，Rust 工作区由 14 个包减至 12 个，包含两个独立存储包和桌面原生壳，桌面原生壳位于工作台的 src-tauri 目录。以下为 `crates/node/src/` 的目标职责。
+按 [ADR-0042](../decisions.md#adr-0042-统一节点服务与入站传输)，Node 统一管理控制面与远程网关。下表列出 `crates/node/src/` 内部职责。
 
 | 模块 | 状态和操作 | 约束 |
 |---|---|---|

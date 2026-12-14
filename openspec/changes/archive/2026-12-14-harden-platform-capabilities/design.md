@@ -2,7 +2,7 @@
 
 ## Context
 
-见[提案](proposal.md)及[编号基线](../../../../docs/plans/backend-refactor/platform.md)。transport/spawner.rs 中异步等待者持有信号量，发送失败忽略返回值。process.rs 用 terminated 布尔量折叠终止失败。node 的 shutdown 和 Drop 各有退出路径。attachments.rs 同时承担回合策略与系统权限操作。client 已依赖 platform，桌面配对及轮询已用 new 和 expose_secret。
+见[提案](proposal.md)及[编号基线](https://github.com/lindongfang/Auriga/blob/0a35c160199771456e131764cb079c4ce8de648e/docs/plans/backend-refactor/platform.md)。transport/spawner.rs 中异步等待者持有信号量，发送失败忽略返回值。process.rs 用 terminated 布尔量折叠终止失败。node 的 shutdown 和 Drop 各有退出路径。attachments.rs 同时承担回合策略与系统权限操作。client 已依赖 platform，桌面配对及轮询已用 new 和 expose_secret。
 
 ## Goals / Non-Goals
 

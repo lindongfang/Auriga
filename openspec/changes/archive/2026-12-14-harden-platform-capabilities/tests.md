@@ -4,7 +4,7 @@
 
 独立 tester 按干净集成提交在 Windows、Linux、macOS 普通用户下分别运行 `cargo test --locked -p auriga-platform -p auriga-harness-protocol -p auriga-harness-runtime -p auriga-node -p auriga-client -p auriga-desktop`，逐项对照下列步骤与实跑断言。并发用屏障、代次、条件通知和可控单调时钟，故障或永久挂起用独立子进程。每例独享数据目录、工作区、临时根、回环动态端口和本轮受管进程。先建回归反例，再验证修复。无论成功、失败或取消，由外层监督者按持有身份核收测试进程树、管道、线程和临时资源，不清理用户文件。
 
-L5 走生产入口、真实操作系统及受管子进程，模拟对端和故障点单列。L6 真实宿主与真实 CLI 分开记证据。缺实际入口、凭据、权限、平台或零命中均记 not-run。仅存脱敏证据至 `testing/runs/harden-platform-capabilities/`，按平台、提交、用例及分支记录执行数、结果和限制。既有 acp-driver 用例 ACP-037、ACP-102、STAGE-001、STAGE-005 原位修订，保留其他长期回归。编号依据 `docs/plans/backend-refactor/platform.md`。日志轮转除外。
+L5 走生产入口、真实操作系统及受管子进程，模拟对端和故障点单列。L6 真实宿主与真实 CLI 分开记证据。缺实际入口、凭据、权限、平台或零命中均记 not-run。仅存脱敏证据至 `testing/runs/harden-platform-capabilities/`，按平台、提交、用例及分支记录执行数、结果和限制。既有 acp-driver 用例 ACP-037、ACP-102、STAGE-001、STAGE-005 原位修订，保留其他长期回归。编号依据 [原始编号表](https://github.com/lindongfang/Auriga/blob/0a35c160199771456e131764cb079c4ce8de648e/docs/plans/backend-refactor/platform.md)。日志轮转除外。
 
 ## 需求关联
 

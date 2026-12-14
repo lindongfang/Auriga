@@ -30,7 +30,7 @@
 
 ## Project Verify
 
-按用户确认拆分验收范围。本次集成以 Windows 受控驱动、真实运行库和控制面测试、进程替身实收、独立消费者、治理与依赖门禁、独立审查及验收为准。PV3 的真实双轨 HAPI-011、跨平台实机及独立供应链等未完成证据转入[后续变更 verify-harness-api-live](../../../../docs/plans/backend-refactor/harness-api.md#6-后续验证)。保留全部用例和历史失败记录。CI 另行检查多平台构建与测试。
+按用户确认拆分验收范围。本次集成以 Windows 受控驱动、真实运行库和控制面测试、进程替身实收、独立消费者、治理与依赖门禁、独立审查及验收为准。PV3 的真实双轨 HAPI-011、跨平台实机及独立供应链等未完成证据转入[后续变更 verify-harness-api-live](https://github.com/lindongfang/Auriga/blob/0a35c160199771456e131764cb079c4ce8de648e/docs/plans/backend-refactor/harness-api.md#L199)。保留全部用例和历史失败记录。CI 另行检查多平台构建与测试。
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
