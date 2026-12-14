@@ -594,13 +594,38 @@ impl LocalOwnerStream {
                         ) => {}
                     Err(e) => return Err(e),
                 }
+                #[cfg(windows)]
                 std::thread::sleep(rem.min(Duration::from_millis(5)));
+                #[cfg(unix)]
+                self.wait_for_writable(end)?;
             }
             Ok(())
         })();
         #[cfg(unix)]
         self.set_pipe_nonblocking(false)?;
         result
+    }
+
+    // 小发送缓冲会频繁写满。等到可写立即继续，同时定期回到写循环检查取消和总期限。
+    #[cfg(unix)]
+    fn wait_for_writable(&self, end: Instant) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+
+        let mut fd = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let remaining = end.saturating_duration_since(Instant::now());
+        let wait_ms = i32::try_from(remaining.as_millis().min(5)).unwrap_or(5);
+        // SAFETY: fd 指向一个有效的栈上 pollfd，借用期间 UnixStream 持有描述符。
+        if unsafe { libc::poll(&raw mut fd, 1, wait_ms) } < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -1689,6 +1714,50 @@ mod tests {
         };
         assert_eq!(normal_status.code(), Some(0));
         assert_eq!(server_thread.join().ok(), Some(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn small_socket_buffer_allows_full_blob_transfer_before_deadline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (stream, peer) = UnixStream::pair()?;
+        let capacity: libc::c_int = 4096;
+        // SAFETY: stream 持有描述符，参数指向有效的整数且长度与类型一致。
+        let rc = unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const capacity).cast(),
+                libc::socklen_t::try_from(std::mem::size_of_val(&capacity))?,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        let mut writer = LocalOwnerStream { stream };
+        let mut reader = LocalOwnerStream { stream: peer };
+        let stop = AtomicBool::new(false);
+        for len in [2 * 1024 * 1024, 16 * 1024 * 1024] {
+            let payload = vec![0x42; len];
+            let mut received = vec![0; len];
+            let timeout = Duration::from_secs(5);
+            std::thread::scope(|scope| -> io::Result<()> {
+                let task = scope
+                    .spawn(|| read_exact_with_timeout(&mut reader, &mut received, timeout, &stop));
+                writer.write_until(&payload, Instant::now() + timeout, &stop)?;
+                task.join()
+                    .map_err(|_| io::Error::other("reader panicked"))?
+            })?;
+            assert_eq!(
+                received.iter().zip(&payload).position(|(a, b)| a != b),
+                None
+            );
+        }
+        Ok(())
     }
 
     #[test]
