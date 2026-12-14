@@ -235,7 +235,7 @@ impl Subscriber for Counter {
         Box::pin(std::future::ready(Receipt::Accepted))
     }
 }
-pub(super) fn prepare(
+pub(in crate::internal) fn prepare(
     app: &ControlPlaneApp,
     db: Arc<SqliteControlStore>,
     stop: &CancellationToken,

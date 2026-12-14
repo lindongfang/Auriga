@@ -133,6 +133,8 @@ flowchart BT
 ### 2.7 `auriga-node`（[crates/node](../../../crates/node/Cargo.toml)）
 节点库装配后端适配器并管理其生命周期，管理二进制 `auri` 负责命令入口。
 
+两个入口共用私有的 [internal](../../../crates/node/src/internal.rs)。[runtime](../../../crates/node/src/runtime.rs) 持有监听器、取得对端凭据并调用统一准入。[transport](../../../crates/node/src/transport/mod.rs) 中的 local 处理本机控制帧读写和取消排空，embedded 只接受创建未握手通道的回调，停机期间返回已关闭的通道。[adapters](../../../crates/node/src/adapters.rs) 组织存储、密钥、驱动、扩展和网关等适配器。库仅在 `test-support` 下列举测试导出。控制面及远程网关仍分包，网关管理与入站回调的拆分见[统一节点服务](#46-统一节点服务)。
+
 - **运行时装配**。宿主持有 `host.lock`、任务树和脱敏日志。宿主将 `ControlStore` 端口适配到本地控制库，`SnapshotRecoverySource` 连接展示库，`RemoteBackend` 将远程网关接入控制面。启动环境和停机顺序见[平台生命周期](platform.md)。
 - **驱动适配**。宿主负责配置文件、附件授权与读取、运行库装配和 `HarnessPort` 类型转换。
 - **驱动装配**。通用 ACP 通过声明式配置接入。原生方言的协议实现归 `auriga-harness-protocol`，适配器、描述符和插件注册归宿主。主 ID、别名与内置 ACP ID 共享名称空间，前缀由主项独占。别名指向已有主项，取消和停机按后端实例去重。扩展点见 [ADR-0029](../decisions.md)与[驱动接入指南](../../../testing/guides/driver-conformance.md#新驱动如何接入)。共享业务模块不得按驱动硬编码。

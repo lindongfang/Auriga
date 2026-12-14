@@ -67,3 +67,5 @@ mode: required
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | NLI-001 至 NLI-005 | 独立 tester | 无 | not-run | 待实施 |
+
+开发自测已在 Windows 通过。early2.log 记录库与 auri 构建、3 项嵌入生命周期、3 项本机启动信任及 1 项握手拒绝。pv2.log 记录分层检查 6 项（含 test-support 重跑）、工作区依赖 17 项、Node 编译反例 7 项、控制面文档测试 14 项及生产特性树。full.log 记录离线 cargo deny、构建和全仓 Rust 检查。工程检查分组件执行。未执行 Linux、macOS、真实驱动及硬件探针。

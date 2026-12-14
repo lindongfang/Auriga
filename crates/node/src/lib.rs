@@ -23,8 +23,25 @@ use internal::{
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use crate::internal::*;
-    pub use crate::management::*;
+    pub use crate::internal::{
+        AdmittedRemotePeer, BLOB_RESPONSE_SECURITY_HEADERS, BlobReadOutcome, DEFAULT_CONFIG_FILE,
+        DEFAULT_MANAGED_WORKTREES_DIR_NAME, DesktopConnectionBacking, HeadlessHost,
+        HeadlessHostConfig, HostBlobLeaseAdapter, HostRemoteBackend, HostRemoteGatewayController,
+        HostRunMode, HostSnapshotReadAdapter, HostSnapshotRecoveryAdapter,
+        HostSnapshotWriteAdapter, HostStartError, HostStorageMaintenanceAdapter,
+        HostWorkspaceFsAdapter, HostWorktreeAdapter, LOCAL_IPC_NAMESPACE, MAX_BLOB_RESPONSE_BYTES,
+        PlatformTlsIdentitySigner, RemoteBackend, RemoteGateway, RemoteGatewayMode, RemotePeerRole,
+        SharedDaemonIdleSleepOverride, StorageOpsConfig, TlsProvisioningMode, backup, blob_adapter,
+        blob_ingress, blob_read, control_store, extension_probe, harness_adapter,
+        harness_guardrails, host_paths, keyvault_adapter, load_storage_ops_config, log_summary,
+        login_env, read_blob_range_from_dir, remote_gateway_adapter, runtime, snapshot_adapter,
+        storage_ops, workspace_fs, worktree_adapter,
+    };
+    pub use crate::management::{
+        CLI_NAME, LocalAdminRpcError, device_cli, execute_local_admin_rpc,
+        execute_local_admin_rpc_detailed, format_cli_version, format_fingerprint_grouped, logging,
+        probe_harness, remote_cli,
+    };
     pub use auriga_control_plane::domain::trust::{
         ConnectionGrant, DeviceSignatureVerifier, LocalPeerEvidence, PairedDevice, PairedDeviceKind,
     };
@@ -93,6 +110,15 @@ impl std::error::Error for NodeError {}
 /// ```
 /// ```compile_fail
 /// use auriga_node::run_cli;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::transport;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::adapters;
+/// ```
+/// ```compile_fail,E0603
+/// use auriga_node::internal::runtime::HeadlessHost;
 /// ```
 pub struct Node {
     host: std::sync::Arc<HeadlessHost>,

@@ -7,13 +7,17 @@
 //! 确保活跃连接送出 `Goodbye`、全部 `SessionActor` 与受管子进程树归零、双轨 SQLite 安全排空并释放目录锁。
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::transport::{
+    embedded,
+    local::{pump_local_owner_stream, write_contract_frame},
+};
 use crate::internal::host_paths::HostPaths;
 use auriga_control_plane::app::{AppConfig, ControlPlaneApp};
 use auriga_control_plane::domain::session_hub::{SessionResourcePolicy, WorkspacePathError};
@@ -47,7 +51,6 @@ use auriga_platform::lock::DirectoryLock;
 use auriga_platform::paths::canonicalize_workspace_path;
 use auriga_platform::process::ManagedProcessRegistry;
 use auriga_platform::random::generate_host_boot_id;
-use auriga_protocol::codec::{FrameCodecError, encode_frame_bytes};
 use auriga_protocol::{
     ClientFrame, ContractErrorCategory, HostDoctorSummary, HostLogLevel, KeyProtectionLevel,
     MAX_CONTROL_FRAME_BYTES, ServerFrame,
@@ -557,16 +560,13 @@ impl HeadlessHost {
     pub fn open_in_process_channel(
         &self,
     ) -> (mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>) {
-        if self.shutdown_started.load(Ordering::Acquire) {
-            let (tx, _) = mpsc::channel(1);
-            let (_, rx) = mpsc::channel(1);
-            return (tx, rx);
-        }
-        open_in_process_channel(
-            Arc::clone(&self.app),
-            Arc::clone(&self.registry),
-            self.shutdown_token.child_token(),
-        )
+        embedded::open(self.shutdown_started.load(Ordering::Acquire), || {
+            open_in_process_channel(
+                Arc::clone(&self.app),
+                Arc::clone(&self.registry),
+                self.shutdown_token.child_token(),
+            )
+        })
     }
 
     /// 以已由 `TrustGate` 预授权的不可伪造 [`ConnectionGrant`] 开启受控协议通道（测试多客户端协同专用）。
@@ -1772,103 +1772,6 @@ fn open_transcript_adapters(
             )
         }
     }
-}
-
-fn pump_local_owner_stream(
-    mut stream: LocalOwnerStream,
-    in_tx: &mpsc::Sender<ClientFrame>,
-    mut out_rx: mpsc::Receiver<ServerFrame>,
-    cancel: &CancellationToken,
-) {
-    let mut cancel_deadline: Option<Instant> = None;
-    loop {
-        let mut channel_disconnected = false;
-        let mut goodbye_sent = false;
-        loop {
-            match out_rx.try_recv() {
-                Ok(frame) => {
-                    let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
-                    if write_contract_frame(&mut stream, &frame).is_err() {
-                        return;
-                    }
-                    if is_goodbye {
-                        goodbye_sent = true;
-                        break;
-                    }
-                }
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    channel_disconnected = true;
-                    break;
-                }
-            }
-        }
-        if goodbye_sent || channel_disconnected {
-            break;
-        }
-        if cancel.is_cancelled() {
-            let deadline =
-                cancel_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
-            if Instant::now() >= *deadline {
-                break;
-            }
-        }
-        match read_client_frame_poll(&mut stream, Duration::from_millis(20)) {
-            Ok(Some(client_frame)) => {
-                if in_tx.blocking_send(client_frame).is_err() {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(PollReadOutcome::Eof | PollReadOutcome::ProtocolError) => break,
-        }
-    }
-}
-
-enum PollReadOutcome {
-    Eof,
-    ProtocolError,
-}
-
-fn read_client_frame_poll(
-    stream: &mut LocalOwnerStream,
-    timeout: Duration,
-) -> Result<Option<ClientFrame>, PollReadOutcome> {
-    let mut first = [0u8; 1];
-    match stream.read_with_timeout(&mut first, timeout) {
-        Ok(Some(0)) => return Err(PollReadOutcome::Eof),
-        Ok(Some(_)) => {}
-        Ok(None) => return Ok(None),
-        Err(_) => return Err(PollReadOutcome::ProtocolError),
-    }
-
-    let mut hdr = [0u8; 4];
-    hdr[0] = first[0];
-    if stream.read_exact(&mut hdr[1..]).is_err() {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    let len = usize::try_from(u32::from_be_bytes(hdr)).unwrap_or(usize::MAX);
-    // 分配载荷缓冲前严格按契约硬上限检查（防恶意长度头 OOM）。
-    if len == 0 || len > MAX_CONTROL_FRAME_BYTES {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    let mut payload = vec![0u8; len];
-    if stream.read_exact(&mut payload).is_err() {
-        return Err(PollReadOutcome::ProtocolError);
-    }
-    serde_json::from_slice::<ClientFrame>(&payload)
-        .map(Some)
-        .map_err(|_| PollReadOutcome::ProtocolError)
-}
-
-fn write_contract_frame<T: serde::Serialize>(
-    stream: &mut LocalOwnerStream,
-    frame: &T,
-) -> Result<(), FrameCodecError> {
-    let bytes = encode_frame_bytes(frame)?;
-    stream.write_all(&bytes).map_err(FrameCodecError::Io)?;
-    stream.flush().map_err(FrameCodecError::Io)?;
-    Ok(())
 }
 
 /// 同步通过本机 Owner 通道完成 `LocalAdminCli` 握手并发送一条单发控制指令，随后等待并关闭连接。

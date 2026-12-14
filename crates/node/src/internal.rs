@@ -1,48 +1,36 @@
 //! 节点装配仅供本包和集成测试。
+#[path = "adapters.rs"]
+mod adapters;
+pub use adapters::{
+    blob_adapter, control_store, harness_adapter, keyvault_adapter, remote_gateway_adapter,
+    snapshot_adapter, storage_ops, workspace_fs, worktree_adapter,
+};
 #[path = "backup.rs"]
 pub mod backup;
-#[path = "blob_adapter.rs"]
-pub mod blob_adapter;
 #[path = "blob_ingress.rs"]
 pub mod blob_ingress;
 #[path = "blob_read.rs"]
 pub mod blob_read;
 #[path = "host_paths.rs"]
 pub mod host_paths;
-#[path = "keyvault.rs"]
-mod keyvault;
+#[path = "transport/mod.rs"]
+mod transport;
+
 #[path = "log_summary.rs"]
 pub mod log_summary;
 
-#[path = "control_store.rs"]
-pub mod control_store;
-#[path = "extensions.rs"]
-mod extensions;
+use adapters::extensions;
 #[cfg(feature = "test-support")]
 pub use extensions::probe as extension_probe;
 
-#[path = "harness_adapter/mod.rs"]
-pub mod harness_adapter;
 #[path = "harness_guardrails.rs"]
 pub mod harness_guardrails;
-#[path = "keyvault_adapter.rs"]
-pub mod keyvault_adapter;
 
 #[path = "login_env.rs"]
 pub mod login_env;
 
-#[path = "remote_gateway_adapter.rs"]
-pub mod remote_gateway_adapter;
 #[path = "runtime.rs"]
 pub mod runtime;
-#[path = "snapshot_adapter.rs"]
-pub mod snapshot_adapter;
-#[path = "storage_ops.rs"]
-pub mod storage_ops;
-#[path = "workspace_fs.rs"]
-pub mod workspace_fs;
-#[path = "worktree_adapter.rs"]
-pub mod worktree_adapter;
 
 #[cfg(feature = "test-support")]
 pub use blob_adapter::HostBlobLeaseAdapter;
