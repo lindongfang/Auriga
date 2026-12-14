@@ -1673,6 +1673,21 @@ async fn rmtg_003_blobs_jws_auth_range_svg_downgrade_upload_limit_and_revocation
             .unwrap()
             .exists()
     );
+
+    let db = rusqlite::Connection::open_with_flags(
+        &host.paths().transcript_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM blobs WHERE blob_id=?1)",
+            [interrupted_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!exists, "no lease or persistent blob after revoke");
+    drop(db);
     let jws_after_rev = sign_device_es256_jws(
         &client_sign,
         "blob-cli",
@@ -1950,6 +1965,37 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
         "expected Welcome, got {first_frame:?}"
     );
 
+    let id = "abcd0123456789ef0123456789abcdef";
+    let path = blob_file_path(&host.paths().blobs_dir, id).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"paired").unwrap();
+    let blob_call = async |jti: &str| {
+        let token = sign_device_es256_jws(
+            &dev_sign,
+            "dev-2a",
+            host.node_id(),
+            &spki,
+            now_s,
+            now_s + 60,
+            jti,
+            "blob",
+        );
+        http_remote_call(
+            addr,
+            &spki,
+            Method::GET,
+            &format!("/api/access/v1/blobs/{id}"),
+            &[
+                ("X-Auriga-Device-Id", "dev-2a"),
+                ("Authorization", &format!("Bearer {token}")),
+            ],
+            vec![],
+        )
+        .await
+    };
+    let (status, _, bytes) = blob_call("pairing-approved-00000001").await;
+    assert_eq!(status, 200);
+    assert_eq!(bytes, b"paired");
     let _ = owner
         .send_command(CommandPayload::DeviceRevoke(
             auriga_protocol::DeviceRevokeParams {
@@ -1965,6 +2011,20 @@ async fn rmtg_004_2a_pairing_window_rate_limit_poll_and_instant_revoke() {
         })
     );
 
+    assert_eq!(blob_call("pairing-revoked-00000002").await.0, 401);
+    // 先达到八条待审容量，尚未达到每分钟十六次的请求限制。
+    for idx in 0..9 {
+        let (status, _, _) = http_remote_call(
+            addr,
+            &spki,
+            Method::POST,
+            "/api/access/v1/pair",
+            &[("Content-Type", "application/json")],
+            submit_payload(&code.pairing_token, &format!("queue-{idx}")),
+        )
+        .await;
+        assert_eq!(status, if idx < 8 { 202 } else { 429 });
+    }
     // 5. 高频错令牌触发 429 限流，并在独立宿主演示 1s 短窗口过期后返回 404
     for _ in 0..16 {
         let _ = http_remote_call(
@@ -3161,22 +3221,70 @@ async fn rngw_005_default_wss_hello_deadline_and_fragment_limit() {
             Some(ServerFrame::Goodbye { reason })
         );
     }
-    let mut ws = connect_remote_wss(addr, &spki).await.unwrap();
-    let mut part = build_masked_ws_text_frame(&vec![b' '; 131_073]);
-    part[0] = 0x01;
-    ws.get_mut().write_all(&part).await.unwrap();
-    part[0] = 0x80;
-    ws.get_mut().write_all(&part).await.unwrap();
-    match tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .unwrap()
-    {
-        Some(Ok(Message::Close(_)) | Err(_)) | None => {}
-        Some(Ok(Message::Text(text))) => assert!(matches!(
-            serde_json::from_str::<ServerFrame>(&text),
-            Ok(ServerFrame::Goodbye { .. })
-        )),
-        _ => panic!("expected rejection"),
-    }
+    verify_fragment_limit(&host, &mut owner, addr, &spki).await;
     host.shutdown().await;
+}
+
+async fn verify_fragment_limit(
+    host: &HeadlessHost,
+    owner: &mut InProcessProtocolClient,
+    addr: SocketAddr,
+    spki: &str,
+) {
+    let (key, public, _) = generate_p256_device_material(71);
+    approve_device_via_owner(owner, "fragment-device", RemotePeerRole::Client, &public).await;
+    let limit = 256 * 1024;
+    for size in [limit, limit + 1] {
+        let now = current_unix_secs();
+        let mut payload = serde_json::to_vec(&ClientFrame::Hello {
+            hello: HelloFrame::current(ClientKind::RemoteSessionClient),
+            device_assertion: Some(DeviceAssertion {
+                device_id: "fragment-device".into(),
+                compact_jws: sign_device_es256_jws(
+                    &key,
+                    "fragment-device",
+                    host.node_id(),
+                    spki,
+                    now,
+                    now + 60,
+                    &format!("fragment-jti-0000-{size}"),
+                    "ws",
+                ),
+            }),
+        })
+        .unwrap();
+        assert!(payload.len() < size);
+        payload.resize(size, b' ');
+        assert!(serde_json::from_slice::<ClientFrame>(&payload).is_ok());
+        let mut ws = connect_remote_wss(addr, spki).await.unwrap();
+        let (first, last) = payload.split_at(limit / 2);
+        for (opcode, data) in [(0x01, first), (0x80, last)] {
+            let mut part = build_masked_ws_text_frame(data);
+            part[0] = opcode;
+            ws.get_mut().write_all(&part).await.unwrap();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .expect("fragment reply deadline");
+        if size == limit {
+            let Some(Ok(Message::Text(text))) = response else {
+                panic!("expected welcome at limit")
+            };
+            assert!(
+                matches!(serde_json::from_str::<ServerFrame>(&text),Ok(ServerFrame::Welcome{welcome}) if welcome.granted_scope==AccessScope::RemoteClient)
+            );
+            ws.close(None).await.unwrap();
+        } else {
+            match response {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => {}
+                Some(Ok(Message::Text(text))) => assert!(matches!(
+                    serde_json::from_str::<ServerFrame>(&text),
+                    Ok(ServerFrame::Goodbye {
+                        reason: DisconnectReason::Unauthorized
+                    })
+                )),
+                _ => panic!("expected oversize rejection"),
+            }
+        }
+    }
 }
