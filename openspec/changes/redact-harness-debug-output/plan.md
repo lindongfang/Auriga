@@ -17,6 +17,7 @@
 | [HDBG-009](tests.md#hdbg-009-宿主配置缓存与诊断回归) 五组宿主回归 | Codex 互操作 4、驱动切换 7、提问 2、驱动治理 2、标准 ACP 互操作 1，共 16 通过。独占 `target` 中另已编译一致性夹具与两种受管程序 |
 | 驱动三个包 `cargo check --locked --offline --all-targets` 分别指定 `--target x86_64-unknown-linux-gnu` 与 `--target aarch64-apple-darwin` | 两目标静态编译检查通过，原生执行 not-run。既有用例没有直接覆盖全部敏感字段、未过滤的辅助帧及握手计数，WP1 在未改生产代码上补齐 |
 | 并行复核 | `node testing/ci/client-consumers.mjs` 六组合通过。`cargo test --locked --offline -p auriga-platform --all-features --lib process::spawner::tests::plat_104_all_handoffs_failed_then_scoped_retry -- --ignored --exact --test-threads=1` 独占回收测试 1 通过。在 WP3 后以单独目标目录 `cargo build --locked --offline -j 3 --release -p auriga-node --bin auri` 成功，SHA-256 `46C881DF6897273C8DA62021D8DDEDC15F30689E3E609B6616BA328A9D433654`。生产依赖仅含 10 个内部包，无 Client 或桌面图形依赖。只作为第 8 批前置对照，尚未验收安装和附着 |
+| 工作区外接口 | `9c0f72cf` 上另建三个临时 Cargo 工程，独立 `cargo run --offline` 和 `cargo tree --locked --offline --edges normal` 均通过。协议库 Hello 往返、空帧、超长及无效帧拒绝正常，无网络、异步、数据库或日志依赖。扩展默认仅接口和调用方，启用 `runtime` 后带 Tokio 及其工具包，重复注册被拒绝。仅为第 7 批前置对照，见 `testing/runs/backend-baseline/standalone-api-consumers.txt` |
 
 ## Parallel Assessment
 
@@ -150,3 +151,22 @@ Windows x86_64 MSVC，Rust 1.98.1，干净受测提交 `b7e17a80281a80e2fda6474d
 | HDBG-010 | tester | fad65756 | not-run | Windows 工程项通过。补核 `b7e17a80` 全量 Rust 1751 次标准通过、40 次忽略、另 27 个自定义用例通过。前端、构建与 PV4 未受影响。新提交全特性 Clippy、两包单测、关联集成测试、规格与已核公告快照离线检查通过。保留在线 Git 失败与两平台原生缺口 |
 
 依原问题继续修复三处遗漏和相关授权地址、原文比较、协议集成断言。`r1-label-tests.txt` 两包单测 63+116、协议集成 14+6+7 通过，`r1-label-clippy.txt` 两包严格静态检查通过。隔离副本分别反转审批理由、授权域名、预览正文及合成凭据断言，四处均按预期失败，固定类别合计 4 次、标记和左右值均为 0，见 `r1-label-controls.txt`。以上为开发对照，等待独立复验。
+
+### 集成 R1 第二次增量复验
+
+受测提交 `9c0f72cf3bf105f7863e306dddb55c213725170e`，Windows。tester、tech、spec 均核对 `r1-label-retest-handoff.txt`、`r1-label-retest-binaries.txt` 和 `r1-label-retest-controls.txt`。51 项故障对照均检出固定提示，敏感标记 0 次，13 个测试程序未命中原先识别的敏感诊断。HD-T01、HD-S02 维持关闭，HD-T02、HD-S03 保持 open。两平台原生各例仍为 not-run。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HDBG-001 | tester | 9c0f72cf | passed | 两包 `redact` 26+4，修复前失败的 17 项全部命中 |
+| HDBG-002 | tester | 9c0f72cf | passed | ACP-006、预览正文和合成凭据正反向通过 |
+| HDBG-003 | tester | 9c0f72cf | passed | 审批理由、原生决策、目标与嵌套检查通过 |
+| HDBG-004 | tester | 9c0f72cf | failed | 第 7 个故障对照打印两行枚举比较值。无敏感内容，仍违反断言格式，spec 确认同一用例的超长地址断言也需处理 |
+| HDBG-005 | tester | 9c0f72cf | passed | ACP-031、错误分类和事件流通过 |
+| HDBG-006 | tester | 9c0f72cf | passed | ACP-006 重跑，参数及环境核对后沿用 `fad65756` |
+| HDBG-007 | tester | 9c0f72cf | passed | 核对 `fad65756` 的恢复、完整序列和关闭排空 |
+| HDBG-008 | tester | 9c0f72cf | passed | 沿用同版 89 帧及 20 个进程，重跑 CMUX-004。tech 另确认公共读取函数在意外字段和超时时可输出整帧与编号，原 51 项未覆盖，交付仍阻断 |
+| HDBG-009 | tester | 9c0f72cf | passed | 复核 `b7e17a80` 的 16 项宿主证据 |
+| HDBG-010 | tester | 9c0f72cf | not-run | Windows 两包默认及全特性各 63+116，集成三种特性各 14+6+7。全工作区严格 Clippy、格式、规格通过，复核旧版构建、双内核、Rust、独立消费者和供应链快照。保留在线拉取失败及两平台缺口 |
+
+开发者对照 `9c0f72cf` 和修复后隔离副本，以含意外 `jsonrpc` 字段的报文经过模拟桩读入、指定响应超时、反转授权拒绝类别和超长地址判定分别触发故障。原版前两项各输出标记一次，后两项各输出两行左右值。修复后四次均退出 101、固定类别各一次，标记及左右值均为零，见 `r1-wire-controls.txt`。同一测试文件的实收字段、审批、配置和增量断言一并使用固定提示。协议单测 63 和共享连接集成 6 通过，拆出恢复结果比对后严格 Clippy 通过，见 `r1-wire-check-final.txt`、`r1-wire-clippy-final.txt`。未改生产。

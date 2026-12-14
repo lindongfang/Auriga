@@ -232,8 +232,8 @@ mod tests {
             (ExternalAuthUrlError::InvalidPort, "invalid_port"),
             (ExternalAuthUrlError::NonAsciiHost, "non_ascii_host"),
         ] {
-            assert_eq!(reason.reason_code(), code);
-            assert_eq!(reason.to_string(), code);
+            assert!(reason.reason_code() == code, "授权地址拒绝原因码异常");
+            assert!(reason.to_string() == code, "授权地址拒绝原因展示异常");
         }
     }
 
@@ -243,7 +243,7 @@ mod tests {
             "HTTPS://Auth.Example.COM:443/oauth/authorize?code=SECRET_OAUTH_999&state=XYZ#frag",
         )
         .expect("valid https url");
-        assert_eq!(https.scheme(), "https");
+        assert!(https.scheme() == "https", "授权地址协议异常");
         assert!(
             https.display_host() == "auth.example.com"
                 && https.display_origin() == "https://auth.example.com"
@@ -271,13 +271,13 @@ mod tests {
 
         let localhost = validate_external_auth_url("http://localhost:8080/callback?token=abc")
             .expect("http localhost");
-        assert_eq!(localhost.scheme(), "http");
+        assert!(localhost.scheme() == "http", "回环授权协议异常");
         assert!(
             localhost.display_origin() == "http://localhost:8080",
             "本机授权来源展示异常"
         );
 
-        let v4_loopback = validate_external_auth_url("http://127.0.0.1/cb").expect("127.0.0.1");
+        let v4_loopback = validate_external_auth_url("http://127.0.0.1/cb").expect("IPv4 loopback");
         assert!(
             v4_loopback.display_origin() == "http://127.0.0.1",
             "IPv4 回环授权来源展示异常"
@@ -393,9 +393,8 @@ mod tests {
         ];
 
         for (index, (raw, expected)) in cases.into_iter().enumerate() {
-            assert_eq!(
-                validate_external_auth_url(raw).err(),
-                Some(expected),
+            assert!(
+                validate_external_auth_url(raw).err() == Some(expected),
                 "授权地址校验类别错误，样本序号 {index}"
             );
         }
@@ -404,9 +403,9 @@ mod tests {
             "https://example.com/{}",
             "a".repeat(MAX_EXTERNAL_AUTH_URL_BYTES)
         );
-        assert_eq!(
-            validate_external_auth_url(&too_long).err(),
-            Some(ExternalAuthUrlError::TooLong)
+        assert!(
+            validate_external_auth_url(&too_long).err() == Some(ExternalAuthUrlError::TooLong),
+            "超长授权地址校验类别错误"
         );
     }
 }
