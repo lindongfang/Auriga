@@ -4615,7 +4615,7 @@ mod superset_control_tests {
         PairedDeviceKind, TrustGate,
     };
     use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
-    use crate::ports::control_store::InMemoryControlStore;
+    use crate::ports::control_store::{ControlStore, InMemoryControlStore};
     use crate::ports::harness::{
         BoxFuture, HarnessFileDiffItem, HarnessLaunchSpec, HarnessPort, HarnessSessionHandle,
         HarnessStreamEvent, OpenedHarnessSession,
@@ -4974,6 +4974,8 @@ mod superset_control_tests {
             _target: ReviewTargetWire,
         ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
             self.review_calls.fetch_add(1, Ordering::Relaxed);
+            let hold = self.block_first_turn.swap(false, Ordering::AcqRel);
+            let release = self.release_active_turn.clone();
             let tx = self.events_tx.clone();
             Box::pin(async move {
                 let _ = tx
@@ -4981,17 +4983,28 @@ mod superset_control_tests {
                         native_turn_id: "review-turn-1".to_owned(),
                     })
                     .await;
-                let _ = tx
-                    .send(HarnessStreamEvent::TurnFinished {
-                        stop_reason: "end_turn".to_owned(),
-                    })
-                    .await;
+                if hold {
+                    tokio::spawn(async move {
+                        release.notified().await;
+                        let _ = tx
+                            .send(HarnessStreamEvent::TurnFinished {
+                                stop_reason: "cancelled".to_owned(),
+                            })
+                            .await;
+                    });
+                } else {
+                    let _ = tx
+                        .send(HarnessStreamEvent::TurnFinished {
+                            stop_reason: "end_turn".to_owned(),
+                        })
+                        .await;
+                }
                 Ok("review-turn-1".to_owned())
             })
         }
 
         fn cancel(&self) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
-            self.release_active_turn.notify_waiters();
+            self.release_active_turn.notify_one();
             Box::pin(async { Ok(()) })
         }
 
@@ -5629,7 +5642,7 @@ mod superset_control_tests {
             ControlPlaneApp::with_blob_lease(
                 cfg,
                 Arc::clone(&trust),
-                store,
+                store.clone(),
                 rec,
                 snap.clone(),
                 harness.clone(),
@@ -5836,9 +5849,35 @@ mod superset_control_tests {
         assert_eq!(harness.fork_calls.load(Ordering::Relaxed), 0);
         assert_eq!(harness.review_calls.load(Ordering::Relaxed), 0);
 
-        // 释放活跃回合。
-        harness.release_active_turn.notify_waiters();
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let summary = async || {
+            app.session_list(
+                owner.read_token().expect("read"),
+                SessionListParams {
+                    include_archived: false,
+                },
+            )
+            .await
+            .expect("list")
+            .sessions
+            .into_iter()
+            .find(|s| s.session_id == created.session_id)
+            .expect("source")
+        };
+        let wait_idle = async || {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    let state = summary().await;
+                    if !state.is_running && state.queued_inputs == 0 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("session returns to idle");
+        };
+        harness.release_active_turn.notify_one();
+        wait_idle().await;
 
         // 5. 越界 beforeTurnIndex 拒收。
         let oob_rev = app
@@ -5952,6 +5991,111 @@ mod superset_control_tests {
             "SessionReview 必须发射脱敏合成 UserPrompt"
         );
 
+        wait_idle().await;
+        let fork = || {
+            CommandPayload::SessionFork(SessionForkParams {
+                session_id: created.session_id.clone(),
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+            })
+        };
+        let review = || {
+            CommandPayload::SessionReview(SessionReviewParams {
+                session_id: created.session_id.clone(),
+                target: ReviewTargetWire::UncommittedChanges,
+            })
+        };
+        let source_snapshot = || {
+            let state = snap.state.lock().expect("snapshot");
+            (
+                state
+                    .deltas
+                    .iter()
+                    .filter(|(sid, _, _)| sid == &created.session_id)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                state
+                    .anchors
+                    .get(&(created.session_id.clone(), created.generation))
+                    .cloned(),
+            )
+        };
+        let before = source_snapshot();
+        assert!(!before.0.is_empty());
+        let source = store.get_session(&created.session_id).unwrap().unwrap();
+        let CommandOutcome::Ok {
+            response: auriga_protocol::CommandResponse::SessionFork(child),
+        } = app
+            .execute_idempotent_command(&remote_client, "remote-fork", fork())
+            .await
+        else {
+            panic!("remote fork")
+        };
+        let derived = store
+            .get_session(&child.forked_session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(child.source_session_id, created.session_id);
+        assert_ne!(child.forked_session_id, created.session_id);
+        assert_ne!(child.generation, created.generation);
+        assert!(source.native_session_id.is_some() && derived.native_session_id.is_some());
+        assert_ne!(source.native_session_id, derived.native_session_id);
+        assert_eq!(
+            store.get_session(&created.session_id).unwrap().unwrap(),
+            source
+        );
+        assert_eq!(summary().await.generation, created.generation);
+        assert_eq!(source_snapshot(), before);
+
+        // 保持审查在途，再排入一条输入，拒绝派生和第二次审查。
+        harness.block_first_turn.store(true, Ordering::Release);
+        assert!(matches!(
+            app.execute_idempotent_command(&remote_client, "remote-review", review())
+                .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert!(summary().await.is_running);
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "queue-during-review",
+                CommandPayload::SessionPrompt(SessionPromptParams {
+                    session_id: created.session_id.clone(),
+                    text: "queued".to_owned(),
+                    attachment_blob_ids: vec![],
+                    effort: None,
+                    turn_options: BTreeMap::new()
+                })
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        assert_eq!(summary().await.queued_inputs, 1);
+        for (key, cmd) in [("queued-fork", fork()), ("queued-review", review())] {
+            assert!(matches!(
+                app.execute_idempotent_command(&remote_client, key, cmd)
+                    .await,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(harness.review_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(harness.fork_calls.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            app.execute_idempotent_command(
+                &owner,
+                "cancel-review",
+                CommandPayload::SessionCancel(auriga_protocol::SessionCancelParams {
+                    session_id: created.session_id.clone()
+                })
+            )
+            .await,
+            CommandOutcome::Ok { .. }
+        ));
+        wait_idle().await;
         app.shutdown_sessions().await;
     }
 }

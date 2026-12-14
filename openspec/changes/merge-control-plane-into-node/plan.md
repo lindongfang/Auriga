@@ -39,7 +39,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 用例和写范围 [Lens-Security] 签发与层级 | PV1 通过且问题闭环 | passed | 818a8562 加六产物，PV1 通过，独立 R1 零发现，归档来源同步范围增量核对通过 |
-| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 准入、签发和撤权 [Lens-Contract] 审批定序 [Lens-Platform] 生产特性与依赖 | 必需用例通过且问题闭环 | pending | 待交接 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 准入、签发和撤权 [Lens-Contract] 审批定序 [Lens-Platform] 生产特性与依赖 | 必需用例通过且问题闭环 | pending | 244bc235 首轮发现验收缺口，补测后交增量复核和 R2 |
 
 ## Main E2E
 
@@ -61,11 +61,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| CPN-R1-001 | reviewer | major | 244bc235 | 异常关闭后未验证迟到裁决 | 本轮补测 | open | 见 appr_002 |
+| CPN-T01 | tester | blocker | 244bc235 | 排队拒绝、派生隔离、取消恢复 | 本轮补测 | open | 见 control_plane_busy_guards_revert_failures_remote_rbac_and_effort_default |
+| CPN-T02 | tester | blocker | 244bc235 | 同 CPN-R1-001 | 本轮补测 | open | 见 appr_002 |
+| CPN-T03 | tester | minor | 244bc235 | IPC 拒绝后关闭 | 本轮补测 | open | 见 issue_532 |
 
 ## Verification Results
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| CPN-001 至 CPN-007 | 独立 tester | 无 | not-run | 待实施 |
+| CPN-001 至 CPN-007 | 独立 tester | 244bc235 | blocked | Windows 307 项通过，5 项探针忽略，004、006、007 断言待复验。其余平台 not-run |
 
 Windows 后端开发自测通过。backend2.log 记录普通库和 auri 构建、14 项驱动护栏、离线 cargo deny、全后端 Clippy、全特性回归（Node 库 241 项，含 5 秒真实超时、撤权与审批）及文档测试。三种原始控制通道拒绝首帧改名，随后合法订阅核对数据未变。fin.log 包含默认构建检查、旧授权与两种只读角色各五条拒绝、25 项文档测试与 17 项依赖门禁。late2.log 覆盖收紧后的 HPKE 导入、默认和全特性分层规则各 7 项、生产特性树及后端 Clippy。测试夹具已归入 src/tests，生产护栏未豁免。核验样本服务的断言，未执行真实厂商探针、硬件、Linux、macOS 和前端。

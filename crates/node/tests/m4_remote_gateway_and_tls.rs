@@ -2706,6 +2706,10 @@ async fn assert_first_command_rejected(
     let mut ipc = LocalOwnerStream::connect(host.endpoint()).unwrap();
     write_frame(&mut ipc, &frame).unwrap();
     assert_eq!(read_owner_frame(&mut ipc), rejected);
+    assert_eq!(
+        tokio::task::block_in_place(|| ipc.read_with_timeout(&mut [0; 1], wait)).expect("IPC EOF"),
+        Some(0)
+    );
     let mut ws = connect_remote_wss(addr, spki).await.unwrap();
     ws_send_frame(&mut ws, &frame).await.unwrap();
     assert_eq!(ws_recv_server_frame(&mut ws, wait).await, Some(rejected));

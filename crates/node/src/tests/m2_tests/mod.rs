@@ -701,13 +701,26 @@ fn build_env(
     policy: SessionResourcePolicy,
     ephemeral_cap: usize,
 ) -> TestEnv {
+    build_env_with_store(
+        script,
+        policy,
+        ephemeral_cap,
+        Arc::new(FaultyControlStore::new()),
+    )
+}
+
+fn build_env_with_store(
+    script: InteractiveScript,
+    policy: SessionResourcePolicy,
+    ephemeral_cap: usize,
+    store: Arc<FaultyControlStore>,
+) -> TestEnv {
     let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
     let trust = Arc::new(TrustGate::new(
         0xCAFE,
         owner_id,
         Box::new(AlwaysValidVerifier),
     ));
-    let store = Arc::new(FaultyControlStore::new());
     let blob_lease = Arc::new(InMemoryBlobLeasePort::new());
     let idempotency = Arc::new(TwoTierIdempotencyService::with_limits(
         Arc::clone(&store) as Arc<dyn ControlStore>,
@@ -2166,7 +2179,7 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
             })
             .await;
         let _ = client.recv_cmd_outcome("p-fc").await;
-        let _pending = client.wait_for_approval_card(false).await;
+        let pending = client.wait_for_approval_card(false).await;
         let (rev_pending, pending_sum) = client
             .wait_for_session_summary(&sid, 0, |s| s.pending_approvals == 1)
             .await;
@@ -2214,7 +2227,63 @@ async fn appr_002_cancel_driver_disconnect_and_shutdown_fail_close_pending_appro
             _ => unreachable!(),
         }
 
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut restarted = None;
+        if mode == "shutdown" {
+            tokio::time::timeout(Duration::from_secs(3), client.tx.closed())
+                .await
+                .expect("old ingress closed");
+            let fresh = build_env_with_store(
+                InteractiveScript::Immediate,
+                SessionResourcePolicy::standard(),
+                DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+                env.store.clone(),
+            );
+            let (tx, rx) = connect_local_owner(&fresh).await;
+            client = TestClient::new(tx, rx);
+            restarted = Some(fresh);
+        }
+        client
+            .send(ClientFrame::Command {
+                request_id: "late-allow".to_owned(),
+                command: CommandPayload::ApprovalDecide(ApprovalDecideParams {
+                    session_id: sid.clone(),
+                    approval_id: pending.approval_id,
+                    decision: PermissionDecisionInput::Selected {
+                        option_id: "allow".to_owned(),
+                    },
+                }),
+            })
+            .await;
+        let late = client.recv_cmd_outcome("late-allow").await;
+        assert!(
+            matches!(
+                late,
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    ..
+                }
+            ),
+            "{mode}: {late:?}"
+        );
+        assert!(
+            env.store
+                .list_approval_audits(&sid)
+                .expect("audits")
+                .iter()
+                .all(|a| a.selected_option_id.is_none())
+        );
+        if let Some(restart) = restarted {
+            assert!(
+                restart
+                    .harness_probe
+                    .recorded_decisions
+                    .lock()
+                    .expect("decisions")
+                    .is_empty()
+            );
+            restart.shutdown.cancel();
+            restart.app.shutdown_sessions().await;
+        }
         let decisions = env
             .harness_probe
             .recorded_decisions
