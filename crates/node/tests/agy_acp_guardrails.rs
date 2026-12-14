@@ -176,6 +176,20 @@ fn assert_zero_credential_touch_in_production_src() {
     );
     collect_source_files_under(&root.join("clients/apps/desktop/src"), &mut src_files);
 
+    let native = root.join("clients/apps/desktop/src-tauri/src");
+    collect_source_files_under(&native, &mut src_files);
+    for entry in [
+        native.join("lib.rs"),
+        native.join("bin/auri_desktop.rs"),
+        root.join("clients/apps/desktop/src/main.ts"),
+    ] {
+        assert!(
+            src_files.contains(&entry),
+            "生产凭据检查未覆盖 {}",
+            entry.display()
+        );
+    }
+
     let forbidden = [".config/antigravity", "antigravity-cli"];
     for file in src_files {
         let content = fs::read_to_string(&file).expect("read source file");
