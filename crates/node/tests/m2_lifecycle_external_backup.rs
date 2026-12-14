@@ -2843,6 +2843,7 @@ async fn daem_010_auri_backup_create_verify_online_offline_and_tamper_e2e() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e() {
+    const BLOB_MARKER: &[u8] = b"nsa005-synthetic-display-only-body";
     let tmp = TempTestDir::new("daem011");
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
@@ -2879,6 +2880,16 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let receipt_id = create_with_receipt(&mut owner, &ws, "mock").await;
     let (saved_sid, _) = create_session_and_sub(&mut owner, &ws, "sub-11").await;
+    let store = host.transcript_store().expect("transcript");
+    store
+        .put_blob(
+            "nsa005-1234567890",
+            Some(&saved_sid),
+            "application/octet-stream",
+            BLOB_MARKER,
+            None,
+        )
+        .expect("display blob");
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: saved_sid.clone(),
@@ -2895,6 +2906,12 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
 
     let bak_v4 = tmp.sub("bak_v4.aurigabk");
     create_offline_backup(&data_dir, &bak_v4).expect("create offline bak_v4");
+    assert!(
+        !fs::read(&bak_v4)
+            .expect("backup")
+            .windows(BLOB_MARKER.len())
+            .any(|part| part == BLOB_MARKER)
+    );
     assert!(verify_backup(&bak_v4).is_ok());
 
     // 同样构造一份真实旧版 v3 备份包 bak_v3（无 node_identity / paired_devices）：
@@ -3140,6 +3157,10 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
             "{tag} 必须将原 paired_devices 真实清空至 0 行"
         );
 
+        // NSA-005 在启动新宿主创建空展示库前，核对恢复目录。
+        assert!(!cross_data.join("transcript.db").exists());
+        let blobs = cross_data.join("blobs");
+        assert!(!blobs.exists() || fs::read_dir(blobs).expect("blobs").next().is_none());
         let re_host = start_e2e_host(
             &cross_data,
             &cross_log,

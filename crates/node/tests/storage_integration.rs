@@ -561,6 +561,18 @@ fn cstr_004_parity_between_in_memory_and_sqlite_plus_recovery_degradation() {
     );
     sql.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
+    let reopened =
+        SqliteControlStore::open(&db_path, ControlStoreConfig::default()).expect("reopen control");
+    assert_eq!(reopened.get_workspace("ws-1"), mem.get_workspace("ws-1"));
+    assert_eq!(
+        reopened
+            .get_session("s-1")
+            .expect("query")
+            .expect("persisted session"),
+        mem_trace.update_ok.expect("updated session")
+    );
+    reopened.shutdown().expect("close control");
+
     verify_snapshot_recovery_adapter(&root);
     let _ = fs::remove_dir_all(&root);
 }
@@ -630,6 +642,41 @@ fn normalize_err<T>(res: Result<T, ControlStoreError>) -> Result<T, ControlStore
     })
 }
 
+// NSA-004：无代际空页显式声明零边界，普通分页没有固定视图的完整性承诺。
+fn verify_page_boundaries(store: &Arc<TranscriptStore>, generation: TimelineGeneration) {
+    use auriga_node::test_support::{HostSnapshotReadAdapter, snapshot::SnapshotReadSource};
+    use auriga_protocol::TurnPageDirectionWire::BackwardFromLatest;
+    let reader = HostSnapshotReadAdapter::new(Arc::clone(store));
+    let query = |id| {
+        reader
+            .query_history_page(id, None, None, BackwardFromLatest, None, 1)
+            .expect("query page")
+    };
+    let empty = query("never-written");
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.generation, None);
+    assert_eq!(empty.persisted_watermark_seq, 0);
+    assert_eq!(empty.boundary_seq, Some(0));
+    assert_eq!(
+        (empty.first_turn_complete, empty.last_turn_complete),
+        (Some(true), Some(true))
+    );
+    let ordinary = query("sess-clean");
+    assert_eq!(ordinary.generation, Some(generation));
+    assert_eq!(ordinary.persisted_watermark_seq, 1);
+    assert_eq!(ordinary.items.len(), 1);
+    assert_eq!(ordinary.items[0].item_key, "k1");
+    assert_eq!(ordinary.boundary_seq, None);
+    assert_eq!(
+        (ordinary.first_turn_complete, ordinary.last_turn_complete),
+        (None, None)
+    );
+    for page in [empty, ordinary] {
+        assert!(!page.has_write_gap);
+        assert!(page.recovery_id.is_none() && page.next_continuation.is_none());
+    }
+}
+
 fn verify_snapshot_recovery_adapter(root: &Path) {
     let t_db = root.join("transcript.db");
     let t_blobs = root.join("blobs");
@@ -671,6 +718,7 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
 
+    verify_page_boundaries(&store, gen1);
     let clean_state = adapter.recovery_state("sess-clean");
     assert_eq!(clean_state.dirty, SessionDirtyState::Clean);
     let wm_clean = clean_state

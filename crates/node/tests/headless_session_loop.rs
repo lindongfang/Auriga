@@ -714,10 +714,141 @@ async fn daem_003_log_rotation_and_zero_secret_leakage() {
     assert_dir_zero_secret_occurrences(&log_dir, &forbidden);
 }
 
+async fn await_storage_event(
+    client: &mut InProcessProtocolClient,
+    sid: &str,
+    after: u64,
+    end: bool,
+) -> u64 {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut seq = after;
+        loop {
+            let frame = client.recv_frame().await.expect("stream open");
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                assert_eq!(frame.stream_id, sid);
+                let next = frame.stamp.event_seq().get();
+                assert!(next > seq);
+                seq = next;
+                if (end && frame.delta.item_key.ends_with(":turn_end"))
+                    || (!end && frame.delta.text_delta.as_deref() == Some("started-work "))
+                {
+                    return seq;
+                }
+            }
+        }
+    })
+    .await
+    .expect("ordered event before deadline")
+}
+
+async fn storage_prompt(client: &mut InProcessProtocolClient, sid: &str, text: &str) {
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid.into(),
+            text: text.into(),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("prompt accepted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nsa_006_snapshot_failure_preserves_create_receipt() {
+    let tmp = TempTestDir::new("nsa006");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("workspace");
+    let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let create = || {
+        CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: ws.to_string_lossy().into_owned(),
+            harness_id: "mock".into(),
+            title: Some("one session".into()),
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: BTreeMap::new(),
+        })
+    };
+    let CommandResponse::SessionCreate(created) = client
+        .send_command_with_id("nsa-create", create())
+        .await
+        .expect("create")
+    else {
+        panic!("create response")
+    };
+    let sid = created.session_id;
+    let control = host.control_store();
+    assert!(control.get_session(&sid).expect("control read").is_some());
+    assert!(
+        client
+            .subscribe_cursor("nsa-sub", &sid, None)
+            .await
+            .is_none()
+    );
+    let store = host.transcript_store().expect("real transcript");
+    assert!(
+        !store
+            .recovery_snapshot(&sid)
+            .expect("before")
+            .watermark
+            .is_some_and(|w| w.has_write_gap)
+    );
+    store.inject_fail_next_write_for_test();
+    storage_prompt(&mut client, &sid, "first").await;
+    let seq = await_storage_event(&mut client, &sid, 0, true).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if store
+                .recovery_snapshot(&sid)
+                .expect("after")
+                .watermark
+                .is_some_and(|w| w.generation == created.generation && w.has_write_gap)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("failed write must mark the active generation");
+    let before = control
+        .session_catalog_revision()
+        .expect("catalog revision");
+    let mut other = InProcessProtocolClient::connect_local_owner(&host).await;
+    let CommandResponse::SessionCreate(replayed) = other
+        .send_command_with_id("nsa-create", create())
+        .await
+        .expect("replay")
+    else {
+        panic!("create receipt")
+    };
+    assert_eq!(replayed.session_id, sid);
+    assert_eq!(control.list_sessions(true).expect("sessions").len(), 1);
+    assert_eq!(control.session_catalog_revision(), Some(before));
+    storage_prompt(&mut client, &sid, "second").await;
+    await_storage_event(&mut client, &sid, seq, true).await;
+    drop(other);
+    drop(client);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
     // 场景 A：TranscriptStore 阻塞写线程导致队列饱和，实时流依然零卡顿且五步停机正常排空
     {
+        // NSA-007 断言失败或超时也必须先解除屏障，再析构宿主。
+        struct ResumeWriter<'a>(&'a auriga_transcript_store::TranscriptStore);
+        impl Drop for ResumeWriter<'_> {
+            fn drop(&mut self) {
+                self.0.set_block_writer_for_test(false);
+            }
+        }
+
         let tmp = TempTestDir::new("daem004-backpressure");
         let data_dir = tmp.sub("data");
         let log_dir = tmp.sub("logs");
@@ -750,6 +881,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
 
         // 阻塞后台落盘写线程并瞬间注入超出 1024+2048 容量的突发增量
         ts.set_block_writer_for_test(true);
+        let resume = ResumeWriter(&ts);
         let t0 = Instant::now();
         let _ = client
             .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -763,7 +895,7 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
             .expect("burst prompt");
 
         let mut delta_count = 0usize;
-        loop {
+        let last = loop {
             let frame = client
                 .next_frame(Duration::from_secs(5))
                 .await
@@ -771,17 +903,52 @@ async fn daem_004_transcript_backpressure_and_clean_shutdown_process_reap() {
             if let ServerFrame::StreamDelta { frame: df, .. } = frame {
                 delta_count += 1;
                 if df.delta.item_key.ends_with(":turn_end") {
-                    break;
+                    break df;
                 }
             }
-        }
+        };
         assert!(delta_count >= 10);
         assert!(
             t0.elapsed() < Duration::from_secs(4),
             "实时增量流不应被阻塞的 TranscriptStore 卡住"
         );
 
-        ts.set_block_writer_for_test(false);
+        // 在另一个根上探测真实队列拒收，不能由探针制造目标会话的缺口。
+        let last_seq = last.stamp.event_seq().get();
+        let capacity = auriga_transcript_store::TranscriptStoreConfig::default().queue_capacity;
+        // 写线程可能刚从 recv 取走一条，允许额外一次投递。
+        let saturated = (1..=capacity + 2).any(|index| {
+            let seq =
+                std::num::NonZeroU64::new(u64::try_from(index).expect("seq")).expect("nonzero");
+            let probe = auriga_transcript_store::TranscriptDeltaEntry {
+                root_session_id: "nsa-queue-probe".into(),
+                stamp: auriga_protocol::TimelineEventStamp::try_new_anchor(
+                    last.stamp.generation(),
+                    seq,
+                )
+                .expect("stamp"),
+                merge_mode: last.merge_mode,
+                delta: last.delta.clone(),
+            };
+            ts.append_delta(probe).expect("probe")
+                == auriga_transcript_store::WriteAcceptance::DroppedWithWriteGap
+        });
+        assert!(saturated, "writer queue must reject before cancel");
+        storage_prompt(&mut client, &sid, "[SLOW_CANCEL] busy writer").await;
+        let started = await_storage_event(&mut client, &sid, last_seq, false).await;
+        // 受控驱动自然结束需 10 秒，取消必须先完成。
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client
+                .send_command(CommandPayload::SessionCancel(SessionCancelParams {
+                    session_id: sid.clone(),
+                }))
+                .await
+                .expect("cancel before releasing writer");
+            await_storage_event(&mut client, &sid, started, true).await;
+        })
+        .await
+        .expect("cancel must precede natural completion");
+        drop(resume);
         // 在宿主停机前显式卸载会话，真实验证运行期 FlushClean 未被满队丢弃并保留 has_write_gap == true。
         host.app().unload_session(&sid).await;
         let check_deadline = Instant::now() + Duration::from_secs(5);

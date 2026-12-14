@@ -357,35 +357,29 @@ fn port_store_readiness(value: db::StoreReadiness) -> port::StoreReadiness {
     port::StoreReadiness { schema_version }
 }
 
-fn db_workspace_record(value: port::WorkspaceRecord) -> db::WorkspaceRecord {
-    let port::WorkspaceRecord {
-        workspace_id,
-        canonical_path,
-        display_name,
-        created_at_ms,
-    } = value;
-    db::WorkspaceRecord {
-        workspace_id,
-        canonical_path,
-        display_name,
-        created_at_ms,
-    }
+// 仅用于同名、同义字段。双向穷尽解构使任一侧新增字段时都必须复核映射。
+macro_rules! map_record {
+    ($record:ident, $to_db:ident, $to_port:ident, { $($field:ident),+ $(,)? }) => {
+        fn $to_db(value: port::$record) -> db::$record {
+            let port::$record { $($field),+ } = value;
+            db::$record { $($field),+ }
+        }
+
+        fn $to_port(value: db::$record) -> port::$record {
+            let db::$record { $($field),+ } = value;
+            port::$record { $($field),+ }
+        }
+    };
 }
 
-fn port_workspace_record(value: db::WorkspaceRecord) -> port::WorkspaceRecord {
-    let db::WorkspaceRecord {
-        workspace_id,
-        canonical_path,
-        display_name,
-        created_at_ms,
-    } = value;
-    port::WorkspaceRecord {
-        workspace_id,
-        canonical_path,
-        display_name,
-        created_at_ms,
-    }
-}
+map_record!(WorkspaceRecord, db_workspace_record, port_workspace_record, {
+    workspace_id, canonical_path, display_name, created_at_ms,
+});
+
+map_record!(SessionRecord, db_session_record, port_session_record, {
+    session_id, workspace_id, harness_id, native_session_id, title, archived,
+    git_branch, is_worktree, worktree_path, worktree_cleaned, created_at_ms, updated_at_ms,
+});
 
 fn port_control_store_error(value: db::ControlStoreError) -> port::ControlStoreError {
     match value {
@@ -393,68 +387,6 @@ fn port_control_store_error(value: db::ControlStoreError) -> port::ControlStoreE
         db::ControlStoreError::NotFound(text) => port::ControlStoreError::NotFound(text),
         db::ControlStoreError::InvalidInput(text) => port::ControlStoreError::InvalidInput(text),
         db::ControlStoreError::Unavailable(text) => port::ControlStoreError::Unavailable(text),
-    }
-}
-
-fn db_session_record(value: port::SessionRecord) -> db::SessionRecord {
-    let port::SessionRecord {
-        session_id,
-        workspace_id,
-        harness_id,
-        native_session_id,
-        title,
-        archived,
-        git_branch,
-        is_worktree,
-        worktree_path,
-        worktree_cleaned,
-        created_at_ms,
-        updated_at_ms,
-    } = value;
-    db::SessionRecord {
-        session_id,
-        workspace_id,
-        harness_id,
-        native_session_id,
-        title,
-        archived,
-        git_branch,
-        is_worktree,
-        worktree_path,
-        worktree_cleaned,
-        created_at_ms,
-        updated_at_ms,
-    }
-}
-
-fn port_session_record(value: db::SessionRecord) -> port::SessionRecord {
-    let db::SessionRecord {
-        session_id,
-        workspace_id,
-        harness_id,
-        native_session_id,
-        title,
-        archived,
-        git_branch,
-        is_worktree,
-        worktree_path,
-        worktree_cleaned,
-        created_at_ms,
-        updated_at_ms,
-    } = value;
-    port::SessionRecord {
-        session_id,
-        workspace_id,
-        harness_id,
-        native_session_id,
-        title,
-        archived,
-        git_branch,
-        is_worktree,
-        worktree_path,
-        worktree_cleaned,
-        created_at_ms,
-        updated_at_ms,
     }
 }
 
@@ -737,6 +669,95 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn nsa_002_record_fields_are_preserved_in_each_direction() {
+        let workspace = port::WorkspaceRecord {
+            workspace_id: "w".into(),
+            canonical_path: "path".into(),
+            display_name: "name".into(),
+            created_at_ms: 17,
+        };
+        let stored = db::WorkspaceRecord {
+            workspace_id: "w".into(),
+            canonical_path: "path".into(),
+            display_name: "name".into(),
+            created_at_ms: 17,
+        };
+        assert_eq!(db_workspace_record(workspace.clone()), stored);
+        assert_eq!(port_workspace_record(stored), workspace);
+        for flags in [
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
+            let opt = |v: &str| flags.1.then(|| v.to_owned());
+            let session = port::SessionRecord {
+                session_id: "s".into(),
+                workspace_id: "w".into(),
+                harness_id: "driver".into(),
+                native_session_id: opt("native"),
+                title: opt("title"),
+                archived: flags.0,
+                git_branch: opt("branch"),
+                is_worktree: flags.1,
+                worktree_path: opt("tree"),
+                worktree_cleaned: flags.2,
+                created_at_ms: 11,
+                updated_at_ms: 23,
+            };
+            let stored = db::SessionRecord {
+                session_id: "s".into(),
+                workspace_id: "w".into(),
+                harness_id: "driver".into(),
+                native_session_id: opt("native"),
+                title: opt("title"),
+                archived: flags.0,
+                git_branch: opt("branch"),
+                is_worktree: flags.1,
+                worktree_path: opt("tree"),
+                worktree_cleaned: flags.2,
+                created_at_ms: 11,
+                updated_at_ms: 23,
+            };
+            assert_eq!(db_session_record(session.clone()), stored);
+            assert_eq!(port_session_record(stored), session);
+        }
+    }
+
+    #[test]
+    fn nsa_003_store_errors_keep_their_category() {
+        use ContractErrorCategory::{InternalUnavailable, InvalidRequest};
+        use db::ControlStoreError as D;
+        use port::ControlStoreError as P;
+        for (source, stored, category) in [
+            (
+                P::AlreadyExists("fixture".into()),
+                D::AlreadyExists("fixture".into()),
+                InvalidRequest,
+            ),
+            (
+                P::NotFound("fixture".into()),
+                D::NotFound("fixture".into()),
+                InvalidRequest,
+            ),
+            (
+                P::InvalidInput("fixture".into()),
+                D::InvalidInput("fixture".into()),
+                InvalidRequest,
+            ),
+            (
+                P::Unavailable("fixture".into()),
+                D::Unavailable("fixture".into()),
+                InternalUnavailable,
+            ),
+        ] {
+            assert_eq!(db_control_store_error(source.clone()), stored);
+            let restored = port_control_store_error(stored);
+            assert_eq!(restored, source);
+            assert_eq!(ContractErrorCategory::from(&restored), category);
+        }
+    }
 
     struct TempTestDir(PathBuf);
 

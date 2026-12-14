@@ -53,6 +53,14 @@ mode: required
 
 三平台分别记录文件锁、排空、迁移结果，缺环境记 not-run。测试不得读取用户实际数据库，日志仅存 `testing/runs/simplify-node-storage-adapters/`，不输出密钥或敏感正文。
 
+## 开发验证口径
+
+NSA-003 的协议错误由 CommandOutcome::Err 提供分类和消息，无独立重试布尔字段。核查四种分类、同键重放和损坏回执处理，不增加线字段。NSA-004 通过交付屏障取消同键等待者并验证后续读取。NSA-007 单靠事件数无法证明展示库写队列已满，因为 Node 还有独立队列。阻塞写线程后用独立根的有界探针确认实际拒收，再验证目标会话继续定序及取消，解除屏障后核查目标缺口。
+
+### Windows 开发结果
+
+日志位于 `testing/runs/simplify-node-storage-adapters/`。dep-red.log 记录原白名单放行，dep-green.log 记录收紧后依赖 18 和分层 7 项通过。before.log 固定四向与重开基线。pv3.log 包含适配后 Node 单测 270、存储集成 11 与两库测试。failure.log 验证展示失败后同键重放。queue.log 证明只统计突发事件无法证明底层队列满，queue2.log 记录实际拒收后定序和取消。pv4b.log 四组专项 60 项通过、6 忽略。barrier.log 取消等待与交付复验、全仓 Clippy 通过。full.log 规格、Web 单测 206 与双内核 114 项通过后因并发编辑期间格式差异停止，格式化后从 check:rust 重跑，结果另记。
+
 ## Handoff
 
 实施提交勾选开发任务，保留 2.1 未勾选。固定本地干净 SHA，交独立角色验收，不推送。

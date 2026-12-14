@@ -44,10 +44,8 @@ const RULES: &[(&str, &[&str])] = &[
         "auriga-transcript-store",
         &["auriga-protocol", "auriga-platform"],
     ),
-    (
-        "auriga-control-store",
-        &["auriga-protocol", "auriga-platform"],
-    ),
+    // ADR-0043：控制库不直接依赖平台、宿主或展示库。
+    ("auriga-control-store", &["auriga-protocol"]),
     (
         "auriga-node",
         &[
@@ -270,16 +268,14 @@ fn closure(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> BTreeSet<S
     seen
 }
 
-#[test]
-fn every_workspace_member_follows_declared_dependency_direction() {
-    let graphs = load_metadata_graphs();
+fn workspace_violations(direct: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
     let rules: BTreeMap<&str, BTreeSet<&str>> = RULES
         .iter()
         .map(|(name, allowed)| (*name, allowed.iter().copied().collect()))
         .collect();
 
     let mut violations = Vec::new();
-    for (member, deps) in &graphs.workspace_direct {
+    for (member, deps) in direct {
         let Some(allowed) = rules.get(member.as_str()) else {
             violations.push(format!(
                 "工作区成员 {member} 未在依赖方向规则中登记，请先在 RULES 中声明其允许的依赖"
@@ -293,10 +289,30 @@ fn every_workspace_member_follows_declared_dependency_direction() {
         }
     }
     for name in rules.keys() {
-        if !graphs.workspace_direct.contains_key(*name) {
+        if !direct.contains_key(*name) {
             violations.push(format!("规则中的 {name} 已不是工作区成员，请清理过期规则"));
         }
     }
+    violations
+}
+
+#[test]
+fn nsa_001_control_store_rejects_platform() {
+    let mut direct = load_metadata_graphs().workspace_direct.clone();
+    let deps = direct
+        .get_mut("auriga-control-store")
+        .expect("控制库工作区成员");
+    assert_eq!(deps, &BTreeSet::from([String::from("auriga-protocol")]));
+    deps.insert("auriga-platform".to_owned());
+    assert_eq!(
+        workspace_violations(&direct),
+        ["auriga-control-store 不得依赖工作区成员 auriga-platform"]
+    );
+}
+
+#[test]
+fn every_workspace_member_follows_declared_dependency_direction() {
+    let violations = workspace_violations(&load_metadata_graphs().workspace_direct);
     assert!(
         violations.is_empty(),
         "工作区依赖方向违规：\n{}",
