@@ -107,19 +107,21 @@ pub(super) fn verify(file: &File, dir: bool) -> Result<(), Fault> {
     }
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: 传入有效描述符并仅查询扩展访问列表长度。
-        let n = unsafe {
-            libc::fgetxattr(
-                file.as_raw_fd(),
-                c"com.apple.system.Security".as_ptr(),
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-            )
-        };
-        if n > 0 || (n < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOATTR)) {
+        unsafe extern "C" {
+            fn acl_get_fd(fd: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+        }
+        // SAFETY: Darwin acl_get_fd 查询存活描述符的扩展 ACL，不通过保留的安全属性推测权限。
+        let acl = unsafe { acl_get_fd(file.as_raw_fd()) };
+        if !acl.is_null() {
+            // SAFETY: 唯一持有查询结果，释放一次，不再使用。
+            unsafe { acl_free(acl) };
             return Err(Fault::new(Kind::Permission));
+        }
+        let err = io::Error::last_os_error();
+        // Darwin filesec_get_property 对没有 FILESEC_ACL 的有效描述符返回 ENOENT。
+        if err.raw_os_error() != Some(libc::ENOENT) {
+            return Err(err.into());
         }
     }
     Ok(())
@@ -148,4 +150,27 @@ pub(super) fn unlink(
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_private_file_rejects_extended_grant() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("auriga-acl-{}", std::process::id()));
+    let file = File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    let private = verify(&file, false);
+    let grant = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone allow read"])
+        .arg(&path)
+        .status();
+    let extended = verify(&file, false);
+    std::fs::remove_file(path).unwrap();
+    private.unwrap();
+    assert!(grant.unwrap().success());
+    assert_eq!(extended.unwrap_err().kind, Kind::Permission);
 }

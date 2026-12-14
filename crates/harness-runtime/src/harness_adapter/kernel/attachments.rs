@@ -777,7 +777,9 @@ mod tests {
         let staged_evil = mgr_evil
             .stage_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage sanitized");
-        assert!(staged_evil.starts_with(staged_attachments_root_for_data_dir(&root_a)));
+        let physical_root = auriga_platform::paths::canonicalize_workspace_path(&root_a)
+            .expect("physical staging root");
+        assert!(staged_evil.starts_with(staged_attachments_root_for_data_dir(&physical_root)));
         mgr_evil.cleanup();
         assert!(!staged_evil.exists());
 
@@ -794,7 +796,10 @@ mod tests {
             .stage_file(&mut src_file, "00aa000000000001", "png")
             .expect("stage p2");
         assert_ne!(p1, p2);
-        assert!(p1.starts_with(staged_attachments_dir_for_harness(&root_a, "mock-driver")));
+        assert!(p1.starts_with(staged_attachments_dir_for_harness(
+            &physical_root,
+            "mock-driver"
+        )));
         assert!(
             !std::fs::metadata(&p1)
                 .expect("meta p1")

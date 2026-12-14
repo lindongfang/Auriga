@@ -241,6 +241,8 @@ pub struct ManagedProcessRegistry {
     resources: std::sync::atomic::AtomicUsize,
     closed: std::sync::atomic::AtomicBool,
     inner: Mutex<RegistryState>,
+    #[cfg(unix)]
+    registration: std::sync::Condvar,
     #[cfg(feature = "test-support")]
     fault: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-support")]
@@ -267,6 +269,8 @@ pub struct ManagedProcessRegistry {
 
 #[derive(Debug, Default)]
 struct RegistryState {
+    #[cfg(unix)]
+    creating: std::collections::HashSet<u64>,
     uncertain: std::collections::HashSet<u64>,
     #[cfg(windows)]
     jobs: HashMap<u64, Arc<OwnedWindowsHandle>>,
@@ -391,13 +395,21 @@ impl ManagedProcessRegistry {
         #[cfg(unix)]
         {
             let pid_i32 = libc::pid_t::try_from(pid).ok()?;
-            // SAFETY: 仅读取内核进程组编号，未知时拒绝准入。
-            let group = unsafe { libc::getpgid(pid_i32) };
-            if group <= 0 {
+            // 登录环境预热等创建可能与首次连接重叠。只等待登记窗口，超时或身份失证仍拒绝。
+            let (guard, _) = self
+                .registration
+                .wait_timeout_while(
+                    self.inner.lock().ok()?,
+                    Duration::from_millis(250),
+                    |state| state.uncertain.is_empty() && !state.creating.is_empty(),
+                )
+                .ok()?;
+            if !guard.uncertain.is_empty() || !guard.creating.is_empty() {
                 return None;
             }
-            let guard = self.inner.lock().ok()?;
-            if !guard.uncertain.is_empty() {
+            // SAFETY: 登记稳定后重新读取内核进程组编号，不使用等待之前的结果。
+            let group = unsafe { libc::getpgid(pid_i32) };
+            if group <= 0 {
                 return None;
             }
             Some(guard.pgids.values().any(|&id| id == group))
@@ -560,7 +572,8 @@ impl ManagedProcessRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.pgids.insert(token, pgid);
-        guard.uncertain.remove(&token);
+        guard.creating.remove(&token);
+        self.registration.notify_all();
     }
 
     #[cfg(unix)]
@@ -2003,15 +2016,16 @@ fn spawn_platform_process(
         .inner
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .uncertain
+        .creating
         .insert(token);
     let mut child = cmd.spawn().map_err(|err| {
         registry
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .uncertain
+            .creating
             .remove(&token);
+        registry.registration.notify_all();
         PlatformError::io("拉起 Unix 受管进程", err)
     })?;
 
@@ -2464,6 +2478,28 @@ mod tests {
         assert!(scope.claim_sync(late).is_err());
         assert!(scope.snapshot().drained());
     }
+    #[cfg(unix)]
+    #[test]
+    fn peer_waits_for_registration_and_rechecks_membership() {
+        let scope = ManagedProcessRegistry::new();
+        let pid = std::process::id();
+        // SAFETY: getpgrp 仅读取当前进程组。
+        let group = unsafe { libc::getpgrp() };
+        scope.inner.lock().unwrap().creating.insert(1);
+        assert_eq!(scope.peer_membership(pid), None);
+        for (pgid, expected) in [(group, true), (i32::MAX, false)] {
+            scope.inner.lock().unwrap().creating.insert(1);
+            std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    scope.register_pgid(1, pgid);
+                });
+                assert_eq!(scope.peer_membership(pid), Some(expected));
+            });
+            scope.unregister_pgid(1);
+        }
+    }
+
     #[test]
     fn uncertain_scope_cannot_exclude_local_peer() {
         let scope = ManagedProcessRegistry::new();

@@ -2174,8 +2174,8 @@ fn release_attachment_gate(tmp: &TempTestDir, action: &str, turn: &str) {
 fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
     assert!(
         path.starts_with(
-            host.paths()
-                .data_dir
+            auriga_platform::paths::canonicalize_workspace_path(&host.paths().data_dir)
+                .expect("physical host root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
@@ -6114,7 +6114,8 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
     );
     assert!(
         staged_path.starts_with(
-            data_dir_d11
+            auriga_platform::paths::canonicalize_workspace_path(&data_dir_d11)
+                .expect("physical host root")
                 .join("runtime")
                 .join("staged-attachments")
                 .join("codex")
