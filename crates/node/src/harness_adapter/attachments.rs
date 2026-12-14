@@ -394,6 +394,12 @@ mod codex_tests {
         sweep_orphan_staged_attachments_for_harness,
     };
 
+    fn physical_staging_dir(root: &std::path::Path) -> std::path::PathBuf {
+        let physical = auriga_platform::paths::canonicalize_workspace_path(root)
+            .expect("physical staging root");
+        staged_attachments_dir_for_harness(&physical, "codex")
+    }
+
     fn open_test_guard_store(
         tag: &str,
     ) -> (
@@ -486,10 +492,9 @@ mod codex_tests {
         assert_eq!(parsed[3]["type"], "localImage");
         let p2 = PathBuf::from(parsed[2]["path"].as_str().expect("path 2"));
         let p3 = PathBuf::from(parsed[3]["path"].as_str().expect("path 3"));
-        let physical_root = auriga_platform::paths::canonicalize_workspace_path(&root)
-            .expect("physical staging root");
-        assert!(p2.starts_with(staged_attachments_dir_for_harness(&physical_root, "codex")));
-        assert!(p3.starts_with(staged_attachments_dir_for_harness(&physical_root, "codex")));
+        let staging = physical_staging_dir(&root);
+        assert!(p2.starts_with(&staging));
+        assert!(p3.starts_with(&staging));
         assert_ne!(p2, p3);
         assert!(p2.is_file());
         assert!(p3.is_file());
@@ -634,11 +639,7 @@ mod codex_tests {
         .expect("build inputs");
         assert_eq!(built.staged_local_images.len(), 1);
         let staged_file = built.staged_local_images[0].clone();
-        let physical_root = auriga_platform::paths::canonicalize_workspace_path(&root_a)
-            .expect("physical staging root");
-        assert!(
-            staged_file.starts_with(staged_attachments_dir_for_harness(&physical_root, "codex"))
-        );
+        assert!(staged_file.starts_with(physical_staging_dir(&root_a)));
         assert!(
             !std::fs::metadata(&staged_file)
                 .expect("meta")
