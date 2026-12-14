@@ -1,0 +1,69 @@
+# Plan
+
+## Execution Model
+
+基于独立工作树 818a8562。独立 tester 起草用例，Rust reviewer 审查，coder 实施。只做后端。
+
+## Parallel Assessment
+
+模块导入和测试类型共同切换，串行编码；集成在同一提交并行验收与检视。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1、SC3 | none | coder | Cargo.toml、Cargo.lock、crates/control-plane、crates/node、docs/architecture、docs/plans/backend-refactor、AGENTS.md、testing/suites | 四层与测试迁移、两入口、依赖与授权约束、更新路径 | PV1、PV2 |
+| WP2 | SC2、SC3 | WP1 | coder | crates/node/src、crates/node/tests、docs/architecture、testing/suites | 三通道与会话裁决回归和说明 | PV2、PV3 |
+| WP3 | SC1 至 SC3 | WP2 | tester、reviewer、主执行者 | openspec/changes/merge-control-plane-into-node/plan.md、openspec/changes/merge-control-plane-into-node/tasks.md | 受测快照与结论 | PV1 至 PV3 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 共同切换根模块与依赖 | 两入口、可见性、原有用例 |
+| 2 | WP2 | 真实准入和裁决 | 全量后端 |
+| 3 | WP3 | 固定受测提交 | 独立验收 |
+
+## Project Verify
+
+在仓库根按 [tests.md](tests.md) 执行，按用例记录命中数与语义。零命中不得计通过。
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `node testing/suites/verify-suite.mjs --change merge-control-plane-into-node`、`npm run check:spec` | CPN-001 至 CPN-007 结构完整 |
+| PV2 | `cargo build --locked -p auriga-node --lib --bin auri`、`cargo test --locked -p auriga-node --all-features --test node_layer_rules --test workspace_dependency_rules`、`cargo test --locked -p auriga-node --features test-support --doc` 及 tests.md 定向命令 | CPN-001 至 CPN-007 各项断言通过 |
+| PV3 | `cargo fmt --all --check`、`cargo clippy --workspace --exclude auriga-desktop --all-targets --all-features --locked -- -D warnings`、`cargo test --workspace --exclude auriga-desktop --all-features --locked -- --test-threads=2`、`git diff --check` | CPN-001 至 CPN-007 全后端回归通过，按用户要求排除桌面和前端，按平台记录 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | 独立 reviewer | [Lens-Governance] 用例和写范围 [Lens-Security] 签发与层级 | PV1 通过且问题闭环 | passed | 818a8562 加六产物，PV1 通过，独立 R1 零发现 |
+| 集成交付门禁 | 独立 tester 与 reviewer | [Lens-Security] 准入、签发和撤权 [Lens-Contract] 审批定序 [Lens-Platform] 生产特性与依赖 | 必需用例通过且问题闭环 | pending | 待交接 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+本机隔离目录、嵌入通道、回环 WSS 及测试设备。无真实凭据。
+
+## Risks
+
+缺平台记 not-run。宏展开和间接能力仍需审查，证据目录 `testing/runs/merge-control-plane-into-node/`。
+
+## Handoff
+
+提交开发勾选，2.1 保留未勾选，交同一干净提交。
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Verification Results
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| CPN-001 至 CPN-007 | 独立 tester | 无 | not-run | 待实施 |
