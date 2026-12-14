@@ -39,7 +39,7 @@ WP1 → WP2 → WP3 → WP4。跨包重复触及的适配与集成测试在 WP3 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | 独立 reviewer | [Lens-Governance] 分层与依赖 [Lens-Contract] 适配无损 [Lens-Security] 权威、事务与失败证据 | PV1 通过，方案和验收独立审查收敛 | passed | 0f344105 加本变更，storage_pre6 独立 R1 零发现，PV1 复验通过 |
-| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | pending | 6babf89a 集成 R1 后补强验收断言，待销单 |
+| 集成交付门禁 | 独立 reviewer 和 tester | [Lens-Governance] 反例 [Lens-Contract] 记录和缺口 [Lens-Security] 库隔离及重试 | 同一干净提交独立验收与审查闭环 | pending | R1 复核关闭，R2 局部补强待核对 |
 
 ## Main E2E
 
@@ -69,11 +69,12 @@ NSA-003 的协议错误由 CommandOutcome::Err 提供分类和消息，无独立
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| NSA-R1-01 | reviewer R1 | major | 6babf89a | 缺少派发计数 | 本次补强 | open | gate3.log |
-| NSA-T01 | tester | major | 6babf89a | 未断言拆轮完整性与旧位置失效 | 本次补强 | open | gate1.log |
-| NSA-T02 | tester | major | 6babf89a | 未排除取消期间重复派发 | 本次补强 | open | gate3.log |
-| NSA-T03 | tester | minor | 6babf89a | 迁移失败未对照另一库 | 本次补强 | open | paired.log |
-| NSA-T04 | tester | minor | 6babf89a | 内存命中无法证明回执持久化 | 本次补强 | open | gate3.log |
+| NSA-R1-01 | reviewer R1 | major | 6babf89a | 缺少派发计数 | fb265020 | closed | gate3.log |
+| NSA-T01 | tester | major | 6babf89a | 未断言拆轮完整性与旧位置失效 | fb265020 | closed | gate1.log |
+| NSA-T02 | tester | major | 6babf89a | 未排除取消期间重复派发 | fb265020 | closed | gate3.log |
+| NSA-T03 | tester | minor | 6babf89a | 迁移失败未对照另一库 | fb265020 | closed | paired.log |
+| NSA-T04 | tester | minor | 6babf89a | 内存命中无法证明回执持久化 | fb265020 | closed | gate3.log |
+| NSA-R2-01 | reviewer R2 | major | fb265020 | 外层重复取消未纳入计数 | 本次补强 | open | 补分发前计数与慢回合接收对照 |
 
 ## Verification Results
 

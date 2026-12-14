@@ -718,16 +718,22 @@ fn counted_host(tmp: &TempTestDir, counters: &Path) -> HeadlessHost {
     start_test_host(
         &tmp.sub("data"),
         &tmp.sub("logs"),
-        BTreeMap::from([(
-            "AURIGA_MOCK_COUNTERS_FILE".into(),
-            counters.to_string_lossy().into_owned(),
-        )]),
+        BTreeMap::from([
+            (
+                "AURIGA_MOCK_COUNTERS_FILE".into(),
+                counters.to_string_lossy().into_owned(),
+            ),
+            ("AURIGA_MOCK_COUNT_DISPATCH".into(), "1".into()),
+        ]),
     )
 }
 
 fn assert_dispatches(path: &Path, prompts: usize, cancels: usize) {
     let events = support::read_mock_counters(path);
     let count = |tag| events.iter().filter(|event| event.as_str() == tag).count();
+    assert_eq!(count("wire_new"), 1);
+    assert_eq!(count("wire_prompt"), prompts);
+    assert_eq!(count("wire_cancel"), cancels);
     assert_eq!(count("session_new"), 1);
     assert_eq!(count("session_prompt"), prompts);
     assert_eq!(count("slow_cancel_received"), cancels);

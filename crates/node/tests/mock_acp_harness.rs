@@ -339,6 +339,8 @@ fn mock_stdin() -> mpsc::Receiver<String> {
                 .open(path)
                 .expect("open fixture log")
         });
+        // 仅为计数夹具记录方法，覆盖内层等待和外层循环之间的重复取消。
+        let count_input = env::var_os("AURIGA_MOCK_COUNT_DISPATCH").is_some();
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
@@ -347,6 +349,14 @@ fn mock_stdin() -> mpsc::Receiver<String> {
             buf.clear();
             if let Some(file) = &mut capture {
                 writeln!(file, "{trimmed}").expect("capture fixture request");
+            }
+            if count_input && let Ok(message) = serde_json::from_str::<Value>(&trimmed) {
+                match message["method"].as_str() {
+                    Some("session/cancel") => record_counter_event("wire_cancel"),
+                    Some("session/new") => record_counter_event("wire_new"),
+                    Some("session/prompt") => record_counter_event("wire_prompt"),
+                    _ => {}
+                }
             }
             if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
                 break;
@@ -2624,18 +2634,14 @@ fn handle_slow_cancel_prompt(
     while Instant::now() < deadline {
         match line_rx.recv_timeout(Duration::from_millis(20)) {
             Ok(line) => {
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    match v["method"].as_str() {
-                        Some("session/cancel") => {
-                            record_counter_event("slow_cancel_received");
-                            cancelled = true;
-                            break;
-                        }
-                        // 此处直接读取管道，重复请求不会经过外层派发计数。
-                        Some("session/prompt") => record_counter_event("session_prompt"),
-                        Some("session/new") => record_counter_event("session_new"),
-                        _ => {}
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && v["method"].as_str() == Some("session/cancel")
+                {
+                    if env::var_os("AURIGA_MOCK_COUNT_DISPATCH").is_some() {
+                        record_counter_event("slow_cancel_received");
                     }
+                    cancelled = true;
+                    break;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
