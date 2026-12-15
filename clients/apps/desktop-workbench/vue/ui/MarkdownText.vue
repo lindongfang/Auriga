@@ -4,13 +4,13 @@ import { streamingMarkdown } from "../../markdown/parser";
 import CodeFence from "./CodeFence.vue";
 import InlineText from "./InlineText.vue";
 
-const props = defineProps<{ text: string }>();
+const props = defineProps<{ text: string; compact?: boolean }>();
 const parse = streamingMarkdown();
 const blocks = computed(() => parse(props.text));
 </script>
 
 <template>
-  <div class="prose">
+  <div class="prose" :class="{ 'is-compact': compact }">
     <template v-if="blocks">
       <template v-for="(block, i) in blocks" :key="i">
         <CodeFence v-if="block.kind === 'code'" :block="block" />
@@ -38,9 +38,13 @@ const blocks = computed(() => parse(props.text));
 <style scoped>
 .prose {
   font-size: 14px;
-  line-height: 1.66;
+  line-height: 1.65;
   overflow-wrap: anywhere;
   user-select: text;
+}
+.prose.is-compact {
+  font-size: 12px;
+  line-height: 1.55;
 }
 .prose > * {
   margin: 0;

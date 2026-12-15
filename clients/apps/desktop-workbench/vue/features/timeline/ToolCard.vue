@@ -1,12 +1,32 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { toolDisplay, type Message } from "../../models";
+import { toolDisplay, type DisplayMode, type Message } from "../../models";
 import type { ToolOutput } from "../../actions/management";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-const props = defineProps<{ item: Message; expanded?: boolean | undefined; read?: ToolOutput | undefined }>();
+const props = defineProps<{
+  item: Message;
+  expanded?: boolean | undefined;
+  mode?: DisplayMode | undefined;
+  duration?: string | undefined;
+  read?: ToolOutput | undefined;
+}>();
 const display = computed(() => toolDisplay(props.item.text));
+const isRunning = computed(() => !props.item.isComplete);
+const isError = computed(() => props.item.isComplete && isRunningOrErrorTimelineItem(props.item));
+const plainMode = computed(() => props.mode === "zen");
+const userOpen = ref<boolean | null>(null);
+const isOpen = computed(() => userOpen.value ?? Boolean(props.expanded || isRunning.value));
+function toggleOpen() {
+  userOpen.value = !isOpen.value;
+}
+watch(() => props.item.isComplete, (done, prev) => {
+  if (done && prev === false) userOpen.value = null;
+});
+watch([() => props.item.itemKey, () => props.mode, () => props.expanded], () => {
+  userOpen.value = null;
+});
 const full = ref(false);
 const active = ref("");
 const output = ref("");
@@ -57,15 +77,47 @@ async function load(id: string, next = false) {
 </script>
 
 <template>
-  <details :open="expanded" class="tool-card"
-           :class="{ 'is-running': !item.isComplete, 'is-error': item.isComplete && isRunningOrErrorTimelineItem(item) }">
-    <summary>
-      <span class="tool-spark"><WorkbenchIcon name="terminal" :size="12" /></span>
-      <span class="tool-label"><span class="tool-tag">工具调用</span> · {{ display.name }}</span>
+  <div v-if="plainMode && display.hasDetail" class="tool-card is-plain"
+       :class="{ 'is-running': isRunning, 'is-error': isError }">
+    <div class="tool-row">
+      <span class="tool-spark"><WorkbenchIcon :name="display.isSearch ? 'search' : 'terminal'" :size="12" /></span>
+      <span class="tool-label" :class="{ mono: display.isMonoTitle }">{{ display.name }}</span>
+      <span v-if="isRunning || isError || duration" class="tool-tail">
+        <small v-if="isRunning" class="status-tag running">· 进行中</small>
+        <small v-else-if="isError" class="status-tag warning">· 可能失败</small>
+        <span v-if="duration" class="dur mono">{{ duration }}</span>
+      </span>
+    </div>
+    <div class="tool-body">
+      <pre>{{ full ? item.text : display.summary.previewText }}</pre>
+      <div v-if="display.summary.isTruncated || (read && display.resources.length)" class="tool-controls">
+        <button v-if="display.summary.isTruncated" :aria-expanded="full" @click="full = !full">
+          {{ full ? "收起原文" : "展开原文" }} · {{ display.summary.totalLines }} 行
+        </button>
+        <template v-if="read">
+          <button v-for="(id, i) of display.resources" :key="id" :disabled="loading" @click="load(id)">
+            {{ active === id ? "重新加载" : "加载输出" }} {{ i + 1 }}
+          </button>
+        </template>
+      </div>
+      <template v-if="read">
+        <pre v-if="output" class="chunk-out" aria-label="分段输出">{{ output }}</pre>
+        <p v-if="status" role="status">{{ status }}</p>
+        <button v-if="more" class="more-btn" @click="load(active, true)">继续读取</button>
+      </template>
+    </div>
+  </div>
+  <details v-else-if="display.hasDetail" :open="isOpen" class="tool-card"
+           :class="{ 'is-running': isRunning, 'is-error': isError }">
+    <summary class="tool-row" @click.prevent="toggleOpen">
+      <span class="tool-spark"><WorkbenchIcon :name="display.isSearch ? 'search' : 'terminal'" :size="12" /></span>
+      <span class="tool-label" :class="{ mono: display.isMonoTitle }">{{ display.name }}</span>
       <WorkbenchIcon name="chevron-right" :size="11" class="tool-caret" />
-      <small v-if="!item.isComplete" class="running"> · 进行中</small>
-      <small v-else-if="isRunningOrErrorTimelineItem(item)" class="warning"> · 可能失败</small>
-      <small v-else class="done">已完成</small>
+      <span v-if="isRunning || isError || duration" class="tool-tail">
+        <small v-if="isRunning" class="status-tag running">· 进行中</small>
+        <small v-else-if="isError" class="status-tag warning">· 可能失败</small>
+        <span v-if="duration" class="dur mono">{{ duration }}</span>
+      </span>
     </summary>
     <div class="tool-body">
       <pre>{{ full ? item.text : display.summary.previewText }}</pre>
@@ -86,6 +138,18 @@ async function load(id: string, next = false) {
       </template>
     </div>
   </details>
+  <div v-else class="tool-card is-static"
+       :class="{ 'is-running': isRunning, 'is-error': isError }">
+    <div class="tool-row">
+      <span class="tool-spark"><WorkbenchIcon :name="display.isSearch ? 'search' : 'terminal'" :size="12" /></span>
+      <span class="tool-label" :class="{ mono: display.isMonoTitle }">{{ display.name }}</span>
+      <span v-if="isRunning || isError || duration" class="tool-tail">
+        <small v-if="isRunning" class="status-tag running">· 进行中</small>
+        <small v-else-if="isError" class="status-tag warning">· 可能失败</small>
+        <span v-if="duration" class="dur mono">{{ duration }}</span>
+      </span>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -95,16 +159,14 @@ async function load(id: string, next = false) {
   background: transparent;
 }
 
-summary {
+.tool-row {
   list-style: none;
   min-height: 26px;
   padding: 3px 8px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
-  cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   user-select: none;
   display: flex;
@@ -112,28 +174,31 @@ summary {
   gap: 7px;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
-summary::-webkit-details-marker {
+summary.tool-row {
+  cursor: pointer;
+}
+summary.tool-row::-webkit-details-marker {
   display: none;
 }
-summary:hover {
+summary.tool-row:hover {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
-.tool-card.is-running > summary {
+.tool-card.is-running > .tool-row {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--text-primary);
 }
 
-.tool-card.is-error > summary {
+.tool-card.is-error > .tool-row {
   background: var(--rose-soft);
   border-color: var(--rose-border);
   color: var(--danger-text);
 }
 
 .tool-spark {
-  color: var(--accent-text);
+  color: var(--accent);
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -145,15 +210,8 @@ summary:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.tool-tag {
-  font-family: var(--font-sans);
-  font-weight: 550;
-  color: var(--text-secondary);
-}
-
-.tool-name {
-  color: var(--text-primary);
+.tool-label.mono {
+  font-size: 11.5px;
 }
 
 .tool-caret {
@@ -165,31 +223,40 @@ summary:hover {
   transform: rotate(90deg);
 }
 
-small {
+.tool-tail {
   margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-family: var(--font-sans);
-  font-size: 10.5px;
-  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.status-tag {
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dur {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tool-card.is-running .dur {
+  color: var(--accent-text);
 }
 .running {
   color: var(--accent-text);
-  background: var(--accent-soft);
 }
 .warning {
-  color: var(--amber-text);
-  background: var(--amber-soft);
-}
-.done {
-  color: var(--text-muted);
-  background: var(--bg-surface);
-  font-weight: 450;
+  color: var(--danger-text);
 }
 
 .tool-body {
-  margin: 2px 4px 5px 22px;
+  margin: 2px 6px 4px 24px;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-hairline);
@@ -198,7 +265,7 @@ small {
 
 pre {
   margin: 0;
-  max-height: 176px;
+  max-height: 160px;
   overflow: auto;
   padding: 0;
   border-radius: 0;
@@ -206,7 +273,7 @@ pre {
   border: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 11.5px/1.55 var(--font-mono);
+  font: 11px/1.5 var(--font-mono);
   color: var(--text-secondary);
   user-select: text;
 }

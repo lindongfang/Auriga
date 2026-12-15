@@ -3,7 +3,12 @@ export function messageTime(ms: number | null) {
   const date = new Date(ms);
   if (!Number.isFinite(date.getTime())) return "";
   const two = (n: number) => String(n).padStart(2, "0");
-  return two(date.getMonth() + 1) + "-" + two(date.getDate()) + " " + two(date.getHours()) + ":" + two(date.getMinutes());
+  const clock = two(date.getHours()) + ":" + two(date.getMinutes());
+  const now = new Date();
+  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+    return clock;
+  }
+  return two(date.getMonth() + 1) + "-" + two(date.getDate()) + " " + clock;
 }
 
 export function editable(item: {

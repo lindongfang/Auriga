@@ -7,7 +7,7 @@ import ModalFrame from "../../ui/ModalFrame.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
 const props = defineProps<{ item: Message; model?: string | null | undefined; turn?: Turn | undefined;
-  revisionBlock?: string | null | undefined; forkable?: boolean; alignEnd?: boolean }>();
+  revisionBlock?: string | null | undefined; forkable?: boolean; alignEnd?: boolean; interim?: boolean }>();
 defineEmits<{ fork: [origin: EventTarget | null] }>();
 const user = computed(() => props.item.kind === "user_prompt");
 const stamp = computed(() => messageTime(props.item.createdAtMs));
@@ -63,37 +63,37 @@ function submit() {
 </script>
 
 <template>
-  <div class="actions" :class="{ shown: feedback, 'is-end': alignEnd }">
-    <time v-if="user && stamp" class="mono" :title="item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : undefined">{{ stamp }}</time>
-    <span v-if="!user && model" class="model-tag mono" :title="model">{{ model }}</span>
+  <div class="actions" :class="{ shown: feedback, 'is-end': alignEnd, 'is-interim': interim }">
+    <time v-if="user && stamp" class="msg-meta mono" :title="item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : undefined">{{ stamp }}</time>
+    <span v-if="!user && !interim && model" class="model-tag mono" :title="model">{{ model }}</span>
     <span class="action-btns">
-      <button v-if="item.text" class="act-btn icon-only" aria-label="复制消息" title="复制消息" @click="copy">
+      <button v-if="item.text" type="button" class="act-btn icon-only" aria-label="复制消息" title="复制消息" @click="copy">
         <WorkbenchIcon name="copy" :size="13" />
       </button>
-      <button v-if="turn && user && item.subagentSessionId == null && item.promptStatus === 'cancelled_queued' && item.text.trim()"
-              class="act-btn" :disabled="!turn.canRefill(item)" aria-label="重新编辑未发送消息" @click="turn.refill(item)">
-        <WorkbenchIcon name="rotate-ccw" :size="11.5" />放回输入框
+      <button v-if="editable(item) && revisionBlock != null" ref="trigger" type="button" class="act-btn"
+              aria-label="重新编辑" :title="revisionBlock || '回退该轮对话并重新编辑（不改动磁盘文件）'" :disabled="!!revisionBlock" @click="edit">
+        <WorkbenchIcon name="edit" :size="12" /><span aria-hidden="true">编辑</span>
       </button>
-      <button v-if="editable(item) && revisionBlock != null" ref="trigger" class="act-btn"
-              :title="revisionBlock || '重新编辑'" :disabled="!!revisionBlock" @click="edit">
-        <WorkbenchIcon name="edit" :size="12" />重新编辑
-      </button>
-      <button v-if="!user && forkable" class="act-btn" @click="$emit('fork', $event.currentTarget)">
-        <WorkbenchIcon name="git-fork" :size="12" />派生当前会话
+      <button v-if="!user && forkable" type="button" class="act-btn"
+              aria-label="派生当前会话" title="从当前会话末尾创建新会话" @click="$emit('fork', $event.currentTarget)">
+        <WorkbenchIcon name="git-fork" :size="12" /><span aria-hidden="true">Fork</span>
       </button>
     </span>
-    <time v-if="!user && stamp" class="mono" :title="item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : undefined">{{ stamp }}</time>
+    <time v-if="!user && stamp" class="msg-meta mono" :title="item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : undefined">{{ stamp }}</time>
     <span v-if="feedback" class="copy-toast" role="status">{{ feedback }}</span>
   </div>
 
   <ModalFrame v-if="editing" title="重新编辑消息" :return-to="trigger ?? null"
               @cancel="confirming ? confirming = false : editing = false">
-    <textarea v-model="draft" class="edit-textarea" aria-label="编辑正文" rows="6" :readonly="confirming" />
-    <p v-if="confirming" class="revert-warn">将回退本轮及后续对话，磁盘文件保持不变。只重发新正文，不附带历史附件或当前草稿。</p>
+    <textarea v-model="draft" class="edit-textarea" aria-label="编辑正文" rows="5" :readonly="confirming" />
+    <div v-if="confirming" class="revert-warn">
+      <WorkbenchIcon name="alert-triangle" :size="14" class="warn-ico" />
+      <span>将回退本轮及后续对话，<strong>磁盘文件保持不变。</strong>只重发新正文，不附带历史附件或当前草稿。</span>
+    </div>
     <p v-if="blocked" class="revert-alert" role="alert">{{ blocked }}</p>
     <footer>
-      <button class="btn-secondary" @click="confirming ? confirming = false : editing = false">{{ confirming ? "返回编辑" : "取消" }}</button>
-      <button :key="String(confirming)" class="btn-primary" :disabled="!draft.trim() || !!blocked" @click="submit">
+      <button type="button" class="btn-secondary" @click="confirming ? confirming = false : editing = false">{{ confirming ? "返回编辑" : "取消" }}</button>
+      <button :key="String(confirming)" type="button" class="btn-primary" :disabled="!draft.trim() || !!blocked" @click="submit">
         {{ confirming ? "确认重新发送" : "下一步" }}
       </button>
     </footer>
@@ -102,15 +102,23 @@ function submit() {
 
 <style scoped>
 .actions {
-  margin-top: 2px;
-  min-height: 24px;
+  min-height: 22px;
+  max-width: 100%;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 2px 8px;
-  font-size: 11.5px;
   color: var(--text-muted);
+  opacity: var(--msg-actions-opacity, 1);
   transition: opacity 120ms ease;
+}
+
+.actions:not(.is-end) {
+  padding-inline: 6px;
+}
+
+.actions.shown {
+  opacity: 1;
 }
 
 .actions.is-end {
@@ -124,31 +132,29 @@ function submit() {
   gap: 2px;
 }
 
-time {
+.msg-meta {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
   font-size: 11.5px;
+  white-space: nowrap;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .model-tag {
-  max-width: 24ch;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 5px;
+  max-width: 28ch;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-size: 11px;
-  color: var(--text-secondary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  display: inline-flex;
-  align-items: center;
+  color: var(--text-muted);
 }
 
 .act-btn {
   min-width: 24px;
-  height: 24px;
+  height: 22px;
   padding: 0 5px;
   border-radius: 5px;
   display: inline-flex;
@@ -162,9 +168,18 @@ time {
   width: 24px;
   padding: 0;
 }
-.act-btn:hover:not(:disabled) {
+.act-btn:hover:not(:disabled),
+.act-btn:focus-visible:not(:disabled) {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
+}
+.act-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.act-btn:disabled:hover {
+  color: var(--text-muted);
+  background: transparent;
 }
 
 .copy-toast {
@@ -178,15 +193,17 @@ time {
 
 .edit-textarea {
   width: 100%;
+  min-height: 112px;
+  max-height: min(40vh, 420px);
+  overflow-y: auto;
   resize: vertical;
-  max-height: 40dvh;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  border-radius: 8px;
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.65;
   outline: none;
 }
 .edit-textarea:focus {
@@ -196,14 +213,22 @@ time {
 
 .revert-warn,
 .revert-alert {
-  margin: 10px 0 0;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  line-height: 1.55;
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--amber-text);
   background: var(--amber-soft);
   border: 1px solid var(--amber-border);
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.warn-ico {
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .revert-alert {
@@ -213,9 +238,11 @@ time {
 }
 
 footer {
-  margin-top: 14px;
+  margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
 }
 </style>

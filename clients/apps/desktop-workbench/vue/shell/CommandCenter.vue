@@ -22,7 +22,12 @@ const query = ref("");
 const list = ref<HTMLElement>();
 const selected = ref("");
 const names = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
-const aliases = { compact: "隐藏工具调用", zen: "极简对话", expanded: "", all: "" };
+const aliases = {
+  expanded: "全部展开 全展开",
+  all: "汇总步骤",
+  compact: "折叠步骤 隐藏工具调用",
+  zen: "聚焦对话 极简对话",
+};
 
 onMounted(() => {
   void scope.archives().then(rows => {

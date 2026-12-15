@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CardTarget } from "../shared/cards";
-import { modes as displayModes, themes, useAppearance, type Message } from "../models";
+import { modeMeta, modes as displayModes, themes, useAppearance, type Message } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CommandCenter from "./CommandCenter.vue";
 import { filters } from "../shared/sidebar";
@@ -736,14 +736,16 @@ const chatStatusDot = computed(() => {
                         <WorkbenchIcon v-else name="bot" :size="13" class="leaf-harness" />
                         <span class="row-title">{{ row.title || "未命名会话" }}</span>
                       </span>
-                      <span v-if="priority || row.gitBranch || (!s.archived && row.badgeText)" class="leaf-r2">
+                      <span class="leaf-r2">
                         <span v-if="priority" class="s-stream-location" :title="row.workspacePath || undefined">
                           {{ labels.get(row.workspacePath ?? "") || "未指定目录" }}
                         </span>
-                        <span v-else-if="row.gitBranch" class="leaf-branch"
-                              :title="'分支：' + row.gitBranch + (row.isWorktree ? '（独立工作树）' : '')">
-                          <WorkbenchIcon :name="row.isWorktree ? 'git-fork' : 'git-branch'" :size="12" class="branch-ico" />
-                          <span class="branch-name mono">{{ row.gitBranch }}</span>
+                        <span v-else class="leaf-branch" :class="{ 'is-empty': !row.gitBranch }"
+                              :title="row.gitBranch ? ('分支：' + row.gitBranch + (row.isWorktree ? '（独立工作树）' : '')) : '非 Git 目录'">
+                          <span class="branch-ico-slot" aria-hidden="true">
+                            <WorkbenchIcon :name="row.gitBranch && row.isWorktree ? 'git-fork' : 'git-branch'" :size="12" class="branch-ico" />
+                          </span>
+                          <span class="branch-name mono">{{ row.gitBranch || "—" }}</span>
                           <span v-if="s.archived && row.isWorktree && row.worktreeCleaned" class="wt-cleaned">· 已清理</span>
                         </span>
                         <span v-if="!s.archived && (row.badgeText || (priority && row.timeText))" class="session-meta-tail">
@@ -861,25 +863,23 @@ const chatStatusDot = computed(() => {
                 </button>
                 <div v-if="cacheTipOpen" class="chat-metric-tip" role="tooltip">
                   <div class="metric-tip-head">
-                    <span>{{ cacheMetrics.warmingOnly ? "最近一轮命中率（预热）" : "连续对话命中率" }}<span class="sr-only"> · Prompt 缓存命中率</span></span>
+                    <span class="metric-tip-title">{{ cacheMetrics.warmingOnly ? "最近一轮命中率（预热）" : "连续对话命中率" }}<span class="sr-only"> · Prompt 缓存命中率</span></span>
                     <span class="metric-tip-rate mono" :class="{ 'is-ok': cacheMetrics.isHealthy }">{{ cacheMetrics.continuousHitRate }}%</span>
                   </div>
-                  <div v-if="!cacheMetrics.warmingOnly" class="metric-tip-row">
-                    <span>统计轮次</span>
-                    <b class="mono">{{ cacheMetrics.continuousTurnCount }} 轮</b>
-                  </div>
-                  <div class="metric-tip-row">
-                    <span>会话累计复用</span>
-                    <b class="mono">{{ formatTokenExact(cacheMetrics.totalReusedTokens) }} tok</b>
-                  </div>
-                  <div v-if="!cacheMetrics.warmingOnly" class="metric-tip-row">
-                    <span>最近一轮命中率</span>
-                    <b class="mono">{{ cacheMetrics.latestHitRate }}%</b>
-                  </div>
-                  <div class="metric-tip-row">
-                    <span>最近一轮复用 / 输入</span>
-                    <b class="mono">{{ formatTokenShort(cacheMetrics.latestCached) }} / {{ formatTokenShort(cacheMetrics.latestInput) }}</b>
-                  </div>
+                  <dl class="metric-tip-dl">
+                    <template v-if="!cacheMetrics.warmingOnly">
+                      <dt>统计轮次</dt>
+                      <dd>{{ cacheMetrics.continuousTurnCount }} 轮</dd>
+                    </template>
+                    <dt>会话累计复用</dt>
+                    <dd class="mono">{{ formatTokenExact(cacheMetrics.totalReusedTokens) }} tok</dd>
+                    <template v-if="!cacheMetrics.warmingOnly">
+                      <dt>最近一轮命中率</dt>
+                      <dd class="mono">{{ cacheMetrics.latestHitRate }}%</dd>
+                    </template>
+                    <dt>最近一轮复用 / 输入</dt>
+                    <dd class="mono">{{ formatTokenShort(cacheMetrics.latestCached) }} / {{ formatTokenShort(cacheMetrics.latestInput) }} tok</dd>
+                  </dl>
                   <p class="metric-tip-note">{{ cacheMetrics.note }}</p>
                 </div>
               </div>
@@ -895,6 +895,7 @@ const chatStatusDot = computed(() => {
                 <div v-if="densityOpen" class="chat-density-menu" role="menu" aria-label="执行过程显示模式">
                   <button v-for="[id, label] of displayModes" :key="id" type="button" role="menuitemradio"
                           class="density-item" :class="{ active: appearance.mode === id }"
+                          :title="modeMeta[id].label + '：' + modeMeta[id].desc"
                           :aria-checked="appearance.mode === id" @click="pickDensity(id)">
                     <WorkbenchIcon :name="displayIcons[id]" :size="13" />
                     <span>{{ label }}</span>
@@ -903,14 +904,14 @@ const chatStatusDot = computed(() => {
               </div>
 
               <button v-if="width < 640" type="button" class="icon-btn" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)">
-                <WorkbenchIcon name="panel-right" :size="15" />
+                <WorkbenchIcon name="panel-right" :size="14" />
               </button>
               <button v-else type="button" class="icon-btn" :class="{ 'is-open': !!page }"
                       :aria-label="page ? '关闭协作区' : '打开协作区'"
                       :title="(page ? '收起' : '展开') + '右侧面板（' + modHint + 'J）'"
                       :disabled="!s.history"
                       @click="page ? closeStage() : showStage('任务', $event.currentTarget)">
-                <WorkbenchIcon name="panel-right" :size="15" />
+                <WorkbenchIcon name="panel-right" :size="14" />
               </button>
             </div>
           </header>
@@ -935,7 +936,7 @@ const chatStatusDot = computed(() => {
               <button type="button" :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
             </p>
             <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
-                            :session-row="s.selected" :node-label="node.label" :archived="s.archived"
+                            :session-running="s.selected.isRunning"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
             <ComposerDock v-if="actions.turn" :key="'input-' + s.selected.sessionId" :turn="actions.turn" @locate="locate"
@@ -977,6 +978,7 @@ const chatStatusDot = computed(() => {
                 <div v-if="densityOpen" class="chat-density-menu" role="menu" aria-label="执行过程显示模式">
                   <button v-for="[id, label] of displayModes" :key="id" type="button" role="menuitemradio"
                           class="density-item" :class="{ active: appearance.mode === id }"
+                          :title="modeMeta[id].label + '：' + modeMeta[id].desc"
                           :aria-checked="appearance.mode === id" @click="pickDensity(id)">
                     <WorkbenchIcon :name="displayIcons[id]" :size="13" />
                     <span>{{ label }}</span>
@@ -1811,9 +1813,9 @@ button.search-kbd:hover:not(:disabled) {
   position: absolute;
   right: 4px;
   bottom: 4px;
-  width: 21px;
+  width: 24px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1822,14 +1824,6 @@ button.search-kbd:hover:not(:disabled) {
   border: 1px solid var(--border-hairline);
   opacity: 0;
   transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
-}
-.tree-leaf:not(:has(.leaf-r2)) .row-more-btn {
-  top: 50%;
-  bottom: auto;
-  transform: translateY(-50%);
-}
-.tree-leaf:not(:has(.leaf-r2)):is(:hover, :focus-within, .menu-open) .leaf-r1 {
-  padding-right: 24px;
 }
 .tree-leaf:hover .row-more-btn,
 .tree-leaf:focus-within .row-more-btn,
@@ -1845,7 +1839,7 @@ button.search-kbd:hover:not(:disabled) {
 .tree-leaf:hover .leaf-r2,
 .tree-leaf:focus-within .leaf-r2,
 .tree-leaf.menu-open .leaf-r2 {
-  padding-right: 26px;
+  padding-right: 28px;
 }
 
 .leaf-r1 {
@@ -1898,15 +1892,18 @@ button.search-kbd:hover:not(:disabled) {
   font-weight: 600;
 }
 
-/* 第二行从驱动图标列起对齐 */
+/* 第二行从驱动图标列起对齐，固定保留两行节奏 */
 .leaf-r2 {
   padding-left: 13px;
   min-height: 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
+}
+.stream-session .leaf-r2 {
+  gap: 4px;
 }
 
 .leaf-branch,
@@ -1915,12 +1912,16 @@ button.search-kbd:hover:not(:disabled) {
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.leaf-branch.is-empty {
+  opacity: 0.72;
 }
 
 .s-stream-location {
@@ -1930,6 +1931,9 @@ button.search-kbd:hover:not(:disabled) {
 .row[aria-current="true"] .leaf-branch,
 .row[aria-current="true"] .s-stream-location {
   color: var(--text-secondary);
+}
+.row[aria-current="true"] .leaf-branch.is-empty {
+  opacity: 0.85;
 }
 
 .session-meta-tail {
@@ -1944,6 +1948,13 @@ button.search-kbd:hover:not(:disabled) {
   font-size: 11px;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+.branch-ico-slot {
+  display: inline-flex;
+  flex: 0 0 13px;
+  align-items: center;
+  justify-content: center;
 }
 
 .branch-ico {
@@ -2056,9 +2067,11 @@ button.search-kbd:hover:not(:disabled) {
 }
 
 .chat-title-col {
+  --icon-track: 16px;
+  --track-gap: 6px;
   display: grid;
-  grid-template-columns: 7px 16px minmax(0, 1fr);
-  gap: 3px 6px;
+  grid-template-columns: 7px var(--icon-track) minmax(0, 1fr);
+  gap: 3px var(--track-gap);
   align-items: center;
   min-width: 0;
   flex: 1;
@@ -2117,26 +2130,37 @@ button.search-kbd:hover:not(:disabled) {
 .chat-header-right {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
+.chat-header-left > .icon-btn,
+.chat-header-right > .icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.chat-header-right > .icon-btn:hover:not(:disabled),
 .chat-header-right .icon-btn.is-open {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
 }
 
 /* 顶栏 Prompt 缓存命中率透明轻盈胶囊与悬停详情卡（对齐原型 .chat-cache-pill） */
 .chat-cache-wrap {
   position: relative;
-  display: inline-flex;
+  display: flex;
   align-items: center;
 }
 
 .chat-cache-pill {
   height: 26px;
   padding: 0 8px;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
@@ -2152,19 +2176,14 @@ button.search-kbd:hover:not(:disabled) {
 .chat-cache-pill:hover,
 .chat-cache-pill:focus-visible {
   background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  border-color: var(--border-hairline);
   color: var(--text-primary);
 }
-.chat-cache-pill.is-healthy .cache-ico,
-.chat-cache-pill.is-healthy .cache-rate {
+.chat-cache-pill.is-healthy .cache-ico {
   color: var(--emerald-text);
-}
-.chat-cache-pill:not(.is-healthy):not(.is-warming) .cache-ico {
-  color: var(--amber-text);
 }
 
 .cache-rate {
-  font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2179,28 +2198,57 @@ button.search-kbd:hover:not(:disabled) {
     display: none;
   }
   .chat-cache-pill {
-    padding-inline: 4px;
+    padding-inline: 3px;
   }
   .chat-header {
     gap: 6px;
   }
 }
 
+@container conversation (max-width: 335px) {
+  .chat-header-left,
+  .chat-title-line {
+    gap: 4px;
+  }
+  .chat-header-right {
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 0 4px;
+  }
+  .chat-header-right > .icon-btn,
+  .chat-density-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .chat-density-btn > svg:last-child {
+    display: none;
+  }
+  .chat-title-col {
+    --track-gap: 4px;
+  }
+  .chat-cache-wrap {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+  .chat-cache-pill {
+    height: 22px;
+  }
+}
+
 .chat-metric-tip {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 3px);
   right: 0;
-  width: min(296px, calc(100vw - 28px));
+  width: min(296px, calc(100vw - 24px));
   padding: 12px 14px;
   border-radius: 12px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
   box-shadow: var(--shadow-popover);
   z-index: var(--level-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 11.5px;
   color: var(--text-secondary);
 }
 
@@ -2210,8 +2258,11 @@ button.search-kbd:hover:not(:disabled) {
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 8px;
-  margin-bottom: 2px;
+  margin-bottom: 8px;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.metric-tip-title {
   font-size: 13px;
   font-weight: 650;
   color: var(--text-primary);
@@ -2226,26 +2277,28 @@ button.search-kbd:hover:not(:disabled) {
   color: var(--emerald-text);
 }
 
-.metric-tip-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.metric-tip-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 8px;
+  font-size: 11.5px;
 }
-.metric-tip-row span {
+.metric-tip-dl dt {
   color: var(--text-muted);
   font-weight: 500;
 }
-.metric-tip-row b {
-  font-weight: 550;
+.metric-tip-dl dd {
+  margin: 0;
   color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
+  text-align: right;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .metric-tip-note {
-  margin: 4px 0 0;
-  padding-top: 7px;
-  border-top: 1px solid var(--border-hairline);
+  margin: 10px 0 0;
   font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
@@ -2260,8 +2313,8 @@ button.search-kbd:hover:not(:disabled) {
   height: 26px;
   padding: 0 8px;
   border-radius: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -2274,7 +2327,7 @@ button.search-kbd:hover:not(:disabled) {
 .chat-density-btn:hover,
 .chat-density-btn.open {
   background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  border-color: var(--border-hairline);
   color: var(--text-primary);
 }
 
@@ -2288,33 +2341,34 @@ button.search-kbd:hover:not(:disabled) {
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  min-width: 88px;
+  width: 100%;
+  min-width: 76px;
   padding: 4px;
   border-radius: 9px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
   z-index: var(--level-popover);
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
 
 .density-item {
   width: 100%;
-  height: 27px;
-  padding: 0 8px;
+  padding: 6px 4px;
   border-radius: 6px;
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: 5px;
   white-space: nowrap;
+}
+.density-item svg {
+  flex-shrink: 0;
 }
 .density-item:hover {
   background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 .density-item.active {
   background: var(--accent-soft);
@@ -2378,23 +2432,25 @@ button.search-kbd:hover:not(:disabled) {
   min-width: 0;
 }
 .idle button {
-  height: 24px;
+  height: 26px;
   padding: 0 9px;
   border-radius: 6px;
   font-size: 11.5px;
-  font-weight: 600;
-  color: var(--amber-text);
+  font-weight: 550;
+  color: var(--text-primary);
   background: var(--bg-elevated);
-  border: 1px solid var(--amber-border);
+  border: 1px solid var(--border-hairline);
   flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 .idle button:hover:not(:disabled) {
-  background: var(--amber-soft);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
 }
 
 .archived-dock-wrap {
   flex-shrink: 0;
-  padding: 8px clamp(12px, 4vw, 52px) 14px;
+  padding: 8px 16px 14px;
   background: var(--bg-canvas);
 }
 
@@ -2404,7 +2460,7 @@ button.search-kbd:hover:not(:disabled) {
   border-radius: 12px;
   background: var(--bg-surface);
   border: 1px dashed var(--border-strong);
-  padding: 10px 14px;
+  padding: 10px 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2412,16 +2468,27 @@ button.search-kbd:hover:not(:disabled) {
 }
 
 .composer-archived-info {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
   min-width: 0;
 }
 
 .archived-restore-btn {
   flex-shrink: 0;
+}
+
+@media (max-width: 767px) {
+  .chat-header {
+    padding-left: 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+  .archived-dock-wrap {
+    padding: 6px 10px 10px;
+  }
 }
 
 @media (max-width: 639px) {

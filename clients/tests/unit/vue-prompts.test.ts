@@ -220,13 +220,14 @@ it.each(["remove", "delete", "dispose", "accepted", "switch", "reconnect"])("VPR
   f.finish();
 });
 
-it.each([false, undefined])("VPRM-001 未获停止确认 %s", async accepted => {
+it.each([true, false, undefined])("VPRM-001 停止结果 %s", async accepted => {
   const f = await fixture();
   f.update({ isRunning: true });
   const task = f.turn.submit();
   f.reply("session_cancel", { accepted });
   await task;
-  expect(f.state.notice).not.toBe("已请求停止");
+  if (accepted === true) expect(f.state.notice).toBe("");
+  else expect(f.state.notice).not.toBe("");
   expect(f.state.uncertain).toBe(accepted === undefined);
   f.finish();
 });
@@ -269,7 +270,7 @@ it.each(["ok", "reject", "unknown", "mismatch", "reconnect", "delete", "restrict
   await task;
   expect(b.turn.state.text).toBe("other");
   if (mode === "reconnect") expect(f.open().turn.state.text).toBe("fresh");
-  if (mode === "ok") { expect(f.state.text).toBe(""); expect(f.feed.following).toBe(true); }
+  if (mode === "ok") { expect(f.state.text).toBe(""); expect(f.state.notice).toBe(""); expect(f.feed.following).toBe(true); }
   if (mode === "reject" || mode === "unknown" || mode === "mismatch") {
     expect(f.state.notice).not.toContain("private-marker");
     expect(f.state.text).toBe("first");

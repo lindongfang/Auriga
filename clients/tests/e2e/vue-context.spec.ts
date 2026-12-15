@@ -62,7 +62,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       isWorktree: true, worktreePath: "/work/tree", worktreeCleaned: false, capabilities: { supportsFork: true } });
     await trigger.click();
     for (const value of [path, "branch", "custom", "/work/tree"]) await expect(dialog).toContainText(value);
-    for (const name of ["全展开", "精简", "专注", "标准"]) {
+    for (const name of ["详尽", "精简", "专注", "标准"]) {
       const mode = dialog.getByRole("button", { name, exact: true });
       await mode.click();
       await expect(mode).toHaveAttribute("aria-pressed", "true");

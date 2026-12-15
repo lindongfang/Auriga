@@ -47,7 +47,7 @@ test("VAGT-002 四档过滤、只读待办与复制范围", async ({ page }) => 
   await expect(button("标准")).toHaveAttribute("aria-pressed", "true");
   const early = stage.getByText(/权限审批 · early-task/);
   await expect(early).toBeVisible();
-  await button("全展开").click();
+  await button("详尽").click();
   await expect(early).toBeVisible();
   await expect(stage.getByText("one", { exact: true })).toBeVisible();
   await button("精简").click();

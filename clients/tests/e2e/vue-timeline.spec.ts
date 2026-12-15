@@ -30,7 +30,9 @@ async function open(page: Page, large = false) {
         const n = older ? i + 1 : i + 31;
         return item(n, "row-" + n + " " + "variable ".repeat(1 + n % 9));
       }) : id === "A" ? [
-        item(1, md), item(2, "reasoning text", "reasoning_block"), item(3, "tool output", "tool_call"),
+        item(1, md),
+        { ...item(2, "reasoning text", "reasoning_block"), isComplete: true },
+        { ...item(3, "tool output", "tool_call"), isComplete: true },
         { ...item(4, "", "approval_card"), approvalCard: { approvalId: "p", toolName: "tool", status: "pending" } },
         { ...item(5, "", "elicitation_card"), elicitationCard: { elicitationId: "q", questions: [{}], status: "pending" } },
       ] : [item(1, "B-only")];

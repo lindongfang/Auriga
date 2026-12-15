@@ -137,7 +137,7 @@ onBeforeUnmount(() => {
             :title="(nodeLabel ? '节点 ' + nodeLabel + ' · ' : '') + (row.gitBranch || row.workspacePath || '点击查看工作区详情')"
             @click="toggleCard">
       <span class="chat-node-ico">
-        <WorkbenchIcon :name="localNode === false ? 'server' : 'laptop'" :size="13.5" />
+        <WorkbenchIcon :name="nodeOffline ? 'wifi-off' : (localNode === false ? 'server' : 'laptop')" :size="14" />
       </span>
       <span class="topo-label mono">{{ pillText }}</span>
       <span v-if="nodeOffline" class="topo-offline-tag">断连</span>
@@ -234,9 +234,9 @@ onBeforeUnmount(() => {
 
 .chat-topology-pill {
   height: 24px;
-  max-width: min(100%, 420px);
+  max-width: 100%;
   min-width: 0;
-  padding: 0 5px 0 0;
+  padding: 0 4px 0 0;
   border-radius: var(--radius-sm);
   background: transparent;
   border: 0;
@@ -245,7 +245,7 @@ onBeforeUnmount(() => {
   font-weight: 400;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--track-gap, 6px);
   transition: background 120ms ease, box-shadow 120ms ease, color 120ms ease;
 }
 .chat-topology-pill:hover,
@@ -259,7 +259,7 @@ onBeforeUnmount(() => {
 }
 
 .chat-node-ico {
-  width: 16px;
+  width: var(--icon-track, 16px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -299,6 +299,11 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   padding-left: 2px;
 }
+@container conversation (max-width: 470px) {
+  .topo-diff {
+    display: none;
+  }
+}
 .diff-add {
   color: var(--diff-add-text);
 }
@@ -315,13 +320,12 @@ onBeforeUnmount(() => {
   position: absolute;
   top: calc(100% + 4px);
   left: 14px;
-  width: min(344px, calc(100% - 24px));
+  width: min(320px, calc(100% - 20px));
   max-height: min(440px, calc(100dvh - 76px));
   overflow-y: auto;
-  padding: 11px 13px;
-  border-radius: 11px;
+  padding: 10px 12px;
+  border-radius: 10px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
   z-index: var(--level-popover);
   outline: none;
@@ -332,14 +336,14 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   padding-bottom: 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border-hairline);
 }
 
 .chat-pop-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--text-primary);
 }
@@ -352,7 +356,7 @@ onBeforeUnmount(() => {
 }
 
 .chat-pop-tag {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 5px;
@@ -399,12 +403,12 @@ onBeforeUnmount(() => {
 
 .chat-pop-note {
   margin-top: 8px;
-  padding: 6px 9px;
+  padding: 7px 9px;
   border-radius: 7px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 1.48;
   color: var(--text-secondary);
 }
 
@@ -439,8 +443,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 9px;
+  gap: 6px;
+  margin-top: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--border-hairline);
 }
@@ -450,8 +454,8 @@ onBeforeUnmount(() => {
 }
 
 .chat-pop-btn {
-  height: 25px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 6px;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
@@ -460,7 +464,7 @@ onBeforeUnmount(() => {
   font-weight: 550;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }

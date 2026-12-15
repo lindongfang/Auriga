@@ -14,6 +14,7 @@ export function draft(row: SessionRow, saved?: SavedDraft) {
     uncertain: saved?.uncertain ?? false, notice: saved?.notice ?? "",
     get filled(): boolean { return !!(this.text.trim() || this.attachments.length || this.references.length); },
     get full(): boolean { return (this.row.queuedInputs ?? 0) >= 3; },
-    get locked(): boolean { return this.configuring || this.pending || this.disposed || this.uncertain; },
+    get draftLocked(): boolean { return this.pending || this.disposed || this.uncertain; },
+    get locked(): boolean { return this.configuring || this.draftLocked; },
   });
 }

@@ -1,29 +1,34 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from "vue";
 import { runningParents, type OpenCard } from "../../shared/cards";
+import {
+  computeStepDurations,
+  formatStepDuration,
+  isStepInProgress,
+  isTimedStepKind,
+  sumStepDurations,
+  syncLiveStepTimings,
+  type StepTimingRecord,
+} from "../../shared/timing";
 import { display } from "./display";
+import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import { useAppearance, type Timeline } from "../../models";
 import { bindWindow, WINDOW_SIZE } from "./window";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
 import GateCard from "./GateCard.vue";
-import HarnessIcon from "../../ui/HarnessIcon.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 import type { Turn } from "../../actions/turn";
 import type { ApprovalActions } from "../../actions/approval";
-import type { SessionRow } from "../../shared/directory";
-import { formatHarnessLabel } from "../../shared/telemetry";
 
 const props = defineProps<{
   timeline: Timeline;
+  sessionRunning?: boolean | undefined;
   openCard?: OpenCard;
   readTool?: ToolOutput | undefined;
   canLocate?: boolean;
   turn?: Turn | undefined;
   model?: string | null | undefined;
-  sessionRow?: SessionRow | null | undefined;
-  nodeLabel?: string | undefined;
-  archived?: boolean | undefined;
   revisionBlock?: string | null;
   forkable?: boolean;
   approvals: ApprovalActions | undefined;
@@ -34,6 +39,49 @@ const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
 const pinned = ref(false);
 const appearance = useAppearance();
+const stepTimings = new Map<string, StepTimingRecord>();
+const nowMs = ref(Date.now());
+let tickTimer: ReturnType<typeof setInterval> | undefined;
+function stopStepTicker() {
+  if (tickTimer !== undefined) {
+    clearInterval(tickTimer);
+    tickTimer = undefined;
+  }
+}
+const rawItems = computed(() => bound.value?.state.cells.map(cell => cell.item.value) ?? []);
+watchEffect(() => {
+  const hasLive = syncLiveStepTimings(rawItems.value, stepTimings, Date.now());
+  if (hasLive) {
+    tickTimer ??= setInterval(() => { nowMs.value = Date.now(); }, 100);
+  } else {
+    stopStepTicker();
+    nowMs.value = Date.now();
+  }
+});
+const stepDurations = computed(() => computeStepDurations(rawItems.value, stepTimings, nowMs.value));
+function itemDuration(key: string): string {
+  return formatStepDuration(stepDurations.value.get(key)?.ms);
+}
+function groupDuration(keys: readonly string[]): string {
+  return formatStepDuration(sumStepDurations(keys, stepDurations.value)?.ms);
+}
+const deferCompactTail = computed(() => {
+  if (appearance.mode !== "compact") return false;
+  const items = rawItems.value;
+  if (!items.length) return false;
+  let tailStart = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.kind === "user_prompt" || (it.kind === "assistant_message" && it.isComplete && it.text.trim().length > 0)) {
+      tailStart = i + 1;
+      break;
+    }
+  }
+  if (tailStart >= items.length) return false;
+  const tail = items.slice(tailStart);
+  if (!tail.some(it => isTimedStepKind(it.kind))) return false;
+  return Boolean(props.sessionRunning) || tail.some(isStepInProgress);
+});
 const running = computed(() => {
   const history = props.timeline.history;
   void bound.value?.state.gates;
@@ -43,7 +91,7 @@ const entries = computed(() => {
   const state = bound.value?.state;
   if (!state) return [];
   const positions = new Map(state.cells.map((cell, i) => [cell.key, i]));
-  return display(state.cells.map(cell => cell.item.value), appearance.mode, state.gates)
+  return display(rawItems.value, appearance.mode, state.gates, deferCompactTail.value)
     .map(entry => ({
       key: JSON.stringify([entry.kind, entry.key]),
       kind: entry.kind,
@@ -52,6 +100,138 @@ const entries = computed(() => {
         return { cell: state.cells[i]!, i };
       }),
     }));
+});
+type Entry = (typeof entries.value)[number];
+
+const collapsedStacks = ref<Record<string, boolean>>({});
+function toggleProcessStack(key: string) {
+  collapsedStacks.value = { ...collapsedStacks.value, [key]: !collapsedStacks.value[key] };
+}
+
+function isProcessEntry(entry: Entry) {
+  if (entry.kind !== "item") return true;
+  const kind = entry.rows[0]?.cell.item.value.kind;
+  return kind === "reasoning_block" || kind === "tool_call" || kind === "plan_checklist" || kind === "subagent_delegation";
+}
+
+function isLiveEntry(entry: Entry) {
+  const gates = bound.value?.state.gates;
+  return entry.rows.some(({ cell }) => {
+    const item = cell.item.value;
+    if (isRunningOrErrorTimelineItem(item)) return true;
+    if (item.kind === "reasoning_block" && item.isComplete === false) return true;
+    if (item.delegation) {
+      const scope = item.delegation.subagentSessionId;
+      if (item.delegation.status === "running" || running.value.has(scope)) return true;
+      if (gates && (gates.pendingApprovalCountBySubagent[scope] || gates.pendingElicitationCountBySubagent[scope])) return true;
+    }
+    return false;
+  });
+}
+
+const lastCompletedAssistantKey = computed(() => {
+  const state = bound.value?.state;
+  if (!state || state.start + state.cells.length < state.total) return "";
+  for (let i = entries.value.length - 1; i >= 0; i--) {
+    const entry = entries.value[i]!;
+    if (entry.kind === "item") {
+      const item = entry.rows[0]!.cell.item.value;
+      if (item.kind === "assistant_message" && item.isComplete) return item.itemKey;
+    }
+  }
+  return "";
+});
+
+const interimAssistantKeys = computed(() => {
+  const list = entries.value;
+  const set = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const cur = list[i]!;
+    if (cur.kind !== "item") continue;
+    const item = cur.rows[0]!.cell.item.value;
+    if (item.kind !== "assistant_message") continue;
+    for (let j = i + 1; j < list.length; j++) {
+      const next = list[j]!;
+      const nextItem = next.rows[0]!.cell.item.value;
+      if (nextItem.turnIndex !== item.turnIndex) break;
+      if (next.kind !== "item" || nextItem.kind === "assistant_message" || nextItem.kind === "tool_call" ||
+          nextItem.kind === "reasoning_block" || nextItem.kind === "plan_checklist" || nextItem.kind === "subagent_delegation") {
+        set.add(item.itemKey);
+        break;
+      }
+    }
+  }
+  return set;
+});
+
+type Segment =
+  | {
+      kind: "process";
+      key: string;
+      entries: Entry[];
+      stepKeys: string[];
+      showSummary: boolean;
+      readOnlyCount: number;
+      toolCount: number;
+      planText: string;
+      hasDivider: boolean;
+    }
+  | { kind: "standalone"; key: string; entry: Entry };
+
+const segments = computed<Segment[]>(() => {
+  const list = entries.value;
+  const out: Segment[] = [];
+  let i = 0;
+  while (i < list.length) {
+    const cur = list[i]!;
+    if (!isProcessEntry(cur)) {
+      out.push({ kind: "standalone", key: cur.key, entry: cur });
+      i += 1;
+      continue;
+    }
+    const batch: Entry[] = [cur];
+    let j = i + 1;
+    while (j < list.length && isProcessEntry(list[j]!)) {
+      batch.push(list[j]!);
+      j += 1;
+    }
+    let readOnlyCount = 0;
+    let toolCount = 0;
+    let planText = "";
+    let hasCompactFold = false;
+    const stepKeys: string[] = [];
+    for (const e of batch) {
+      for (const row of e.rows) stepKeys.push(row.cell.key);
+      if (e.kind === "compact_work_fold") {
+        hasCompactFold = true;
+      } else if (e.kind === "readonly_tool_group") {
+        readOnlyCount += e.rows.length;
+      } else {
+        const item = e.rows[0]!.cell.item.value;
+        if (item.kind === "tool_call") toolCount += 1;
+        else if (item.planChecklist && item.planChecklist.items.length) {
+          const done = item.planChecklist.items.filter(t => t.status === "completed").length;
+          planText = done + "/" + item.planChecklist.items.length;
+        }
+      }
+    }
+    const next = list[j];
+    const nextKind = next?.kind === "item" ? next.rows[0]?.cell.item.value.kind : undefined;
+    const hasDivider = nextKind === "assistant_message" || nextKind === "file_diff";
+    out.push({
+      kind: "process",
+      key: "proc:" + batch[0]!.key,
+      entries: batch,
+      stepKeys,
+      showSummary: appearance.mode === "all" && batch.length > 1 && !hasCompactFold,
+      readOnlyCount,
+      toolCount,
+      planText,
+      hasDivider,
+    });
+    i = j;
+  }
+  return out;
 });
 function rowFor(key: string | undefined) {
   const i = bound.value?.state.cells.findIndex(c => c.key === key);
@@ -107,6 +287,9 @@ function schedule(flush: () => void) {
 }
 watch(() => props.timeline.index, index => {
   bound.value?.dispose();
+  stepTimings.clear();
+  stopStepTicker();
+  collapsedStacks.value = {};
   anchor = undefined;
   updating = true;
   pinned.value = live() || props.timeline.mode === "recovering";
@@ -139,18 +322,42 @@ const targets = computed(() => {
     return [{ id: JSON.stringify([entry.subagentSessionId, entry.itemKey]), key: entry.itemKey, child, position }];
   });
 });
+const gateCursor = ref(0);
 let lastTarget: string | undefined;
-async function locate() {
-  const keys = targets.value;
-  const target = keys[(keys.findIndex(t => t.id === lastTarget) + 1) % keys.length];
-  if (!target) return;
-  const { key, position, child } = target;
+let flashTimer: ReturnType<typeof setTimeout> | undefined;
+let flashedCard: HTMLElement | undefined;
+
+function flashGate(el: HTMLElement | null | undefined) {
+  if (!el) return;
+  clearTimeout(flashTimer);
+  flashedCard?.classList.remove("highlight-flash");
+  flashedCard = el;
+  el.classList.add("highlight-flash");
+  flashTimer = setTimeout(() => {
+    el.classList.remove("highlight-flash");
+    if (flashedCard === el) flashedCard = undefined;
+  }, 1400);
+}
+
+watch(() => targets.value.length, count => {
+  if (count <= 0) {
+    gateCursor.value = 0;
+    lastTarget = undefined;
+  } else if (gateCursor.value >= count) {
+    gateCursor.value = 0;
+  }
+});
+
+async function focusTarget(target: (typeof targets.value)[number], idx: number) {
+  gateCursor.value = idx;
   lastTarget = target.id;
+  const { key, position, child } = target;
   if (child >= 0) {
     pinned.value = false;
     const el = box.value?.querySelectorAll<HTMLElement>(".child-gate")[child];
     el?.scrollIntoView({ block: "start" });
     el?.focus({ preventScroll: true });
+    flashGate(el);
     return;
   }
   if (position === undefined) return;
@@ -158,8 +365,27 @@ async function locate() {
   await nextTick();
   const row = rowFor(key);
   row?.scrollIntoView({ block: "start" });
-  row?.querySelector<HTMLElement>(".decision")?.focus({ preventScroll: true });
+  const card = row?.querySelector<HTMLElement>(".decision");
+  card?.focus({ preventScroll: true });
+  flashGate(card);
 }
+
+async function locate() {
+  const keys = targets.value;
+  if (!keys.length) return;
+  const idx = (keys.findIndex(t => t.id === lastTarget) + 1) % keys.length;
+  await focusTarget(keys[idx]!, idx);
+}
+
+async function stepGate(delta: -1 | 1) {
+  const keys = targets.value;
+  if (!keys.length) return;
+  const idx = (gateCursor.value + delta + keys.length) % keys.length;
+  await focusTarget(keys[idx]!, idx);
+}
+
+const showLatest = computed(() =>
+  Boolean(bound.value) && ((live() && !pinned.value) || bound.value!.state.start + WINDOW_SIZE < bound.value!.state.total));
 function earlier() {
   pinned.value = false;
   capture();
@@ -171,6 +397,9 @@ onMounted(() => {
   restore();
 });
 onBeforeUnmount(() => {
+  stopStepTicker();
+  clearTimeout(flashTimer);
+  flashedCard?.classList.remove("highlight-flash");
   observer?.disconnect();
   bound.value?.dispose();
 });
@@ -179,92 +408,105 @@ onBeforeUnmount(() => {
 <template>
   <template v-if="bound">
     <div v-if="bound.state.gates.pendingApprovals.length || bound.state.gates.pendingElicitations.length" class="notice" role="status">
-      <span class="notice-text">
+      <div class="notice-text">
         <span class="status-dot warn pulse" aria-hidden="true" />
         <template v-if="bound.state.gates.pendingApprovals.length === 0 && bound.state.gates.pendingElicitations.length > 0">
-          <span>{{ (bound.state.gates.pendingElicitations.length === 1 && bound.state.gates.pendingElicitations[0]?.elicitationCard.questions?.length)
+          <span class="notice-label">{{ (bound.state.gates.pendingElicitations.length === 1 && bound.state.gates.pendingElicitations[0]?.elicitationCard.questions?.length)
             ? bound.state.gates.pendingElicitations[0].elicitationCard.questions.length + " 个问题待回答"
-            : bound.state.gates.pendingElicitations.length + " 个问题待回答" }}</span>
+            : bound.state.gates.pendingElicitations.length + " 个问题待回答" }}{{ targets.length > 1 ? "（" + (gateCursor + 1) + "/" + targets.length + "）" : "" }}</span>
           <span class="sr-only"> · 待审批 0 · 待回答 {{ bound.state.gates.pendingElicitations.length }}</span>
         </template>
         <template v-else-if="bound.state.gates.pendingElicitations.length === 0 && bound.state.gates.pendingApprovals.length > 0">
-          <span>{{ bound.state.gates.pendingApprovals.length === 1 ? "命令执行待审批" : bound.state.gates.pendingApprovals.length + " 项权限待审批" }}</span>
+          <span class="notice-label">{{ bound.state.gates.pendingApprovals.length === 1 ? "命令执行待审批" : bound.state.gates.pendingApprovals.length + " 项权限待审批" }}{{ targets.length > 1 ? "（" + (gateCursor + 1) + "/" + targets.length + "）" : "" }}</span>
           <span class="sr-only"> · 待审批 {{ bound.state.gates.pendingApprovals.length }} · 待回答 0</span>
         </template>
-        <span v-else>待审批 {{ bound.state.gates.pendingApprovals.length }} · 待回答 {{ bound.state.gates.pendingElicitations.length }}</span>
-      </span>
-      <button v-if="targets.length" type="button" class="locate-btn" aria-label="定位待办" @click="locate">
-        <span>{{ bound.state.gates.pendingApprovals.length === 0 ? "定位问题" : (bound.state.gates.pendingElicitations.length === 0 ? "定位审批" : "定位待办") }}</span>
-        <WorkbenchIcon name="arrow-down" :size="12" />
-      </button>
+        <span v-else class="notice-label">待审批 {{ bound.state.gates.pendingApprovals.length }} · 待回答 {{ bound.state.gates.pendingElicitations.length }}{{ targets.length > 1 ? "（" + (gateCursor + 1) + "/" + targets.length + "）" : "" }}</span>
+      </div>
+      <div v-if="targets.length" class="notice-actions">
+        <template v-if="targets.length > 1">
+          <button type="button" class="attention-nav-btn" aria-label="上一项待办" title="上一项待办" @click="stepGate(-1)">
+            <WorkbenchIcon name="chevron-left" :size="12" />
+          </button>
+          <button type="button" class="attention-nav-btn" aria-label="下一项待办" title="下一项待办" @click="stepGate(1)">
+            <WorkbenchIcon name="chevron-right" :size="12" />
+          </button>
+        </template>
+        <button type="button" class="locate-btn" aria-label="定位待办" @click="locate">
+          <span>{{ bound.state.gates.pendingApprovals.length === 0 ? "定位问题" : (bound.state.gates.pendingElicitations.length === 0 ? "定位审批" : "定位待办") }}</span>
+          <WorkbenchIcon name="arrow-down" :size="12" />
+        </button>
+      </div>
     </div>
 
     <div class="reader-stage">
       <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
-        <div ref="content">
-          <div v-if="bound.state.start || (timeline.history && timeline.history.mainNextCursorTurn !== null)" class="pager-row">
-            <button v-if="bound.state.start" class="pager-pill" @click="jump(bound.state.start - WINDOW_SIZE)">
+        <div ref="content" class="timeline-inner">
+          <div v-if="bound.state.start || (timeline.history && timeline.history.mainNextCursorTurn !== null)"
+               class="timeline-history" :class="{ 'is-loading': timeline.reading }" role="status">
+            <button v-if="bound.state.start" type="button" @click="jump(bound.state.start - WINDOW_SIZE)">
               <WorkbenchIcon name="chevron-up" :size="13" /><span>上一组消息</span>
             </button>
-            <button v-else-if="timeline.history && timeline.history.mainNextCursorTurn !== null" class="pager-pill"
+            <button v-else-if="timeline.history && timeline.history.mainNextCursorTurn !== null" type="button"
                     :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">
-              <WorkbenchIcon name="chevron-up" :size="13" /><span>加载更早消息</span>
+              <WorkbenchIcon v-if="!timeline.reading" name="chevron-up" :size="13" />
+              <span>{{ timeline.reading ? "正在加载历史消息…" : "加载更早消息" }}</span>
             </button>
           </div>
           <p v-if="timeline.reading && !timeline.history" class="tl-empty" role="status">正在读取历史…</p>
-          <div v-else-if="timeline.history && !bound.state.total" class="tl-welcome">
-            <div class="tl-welcome-head">
-              <span class="tl-welcome-icon">
-                <HarnessIcon v-if="sessionRow?.harnessId" :harness="sessionRow.harnessId" :size="20" />
-                <WorkbenchIcon v-else name="bot" :size="20" />
-              </span>
-              <div class="tl-welcome-titles">
-                <p class="tl-welcome-title">{{ sessionRow?.title || "新会话已就绪" }}</p>
-                <p class="tl-welcome-empty">暂无历史消息</p>
+          <p v-else-if="timeline.history && !bound.state.total" class="tl-empty">暂无历史消息</p>
+          <template v-for="seg in segments" :key="seg.key">
+            <div v-if="seg.kind === 'process'" class="tl-process-stack" :class="{ 'has-divider': seg.hasDivider }">
+              <div v-if="seg.showSummary" class="tl-process-summary">
+                <button type="button" class="tl-process-toggle" :aria-expanded="!collapsedStacks[seg.key]"
+                        @click="toggleProcessStack(seg.key)">
+                  <WorkbenchIcon :name="collapsedStacks[seg.key] ? 'chevron-right' : 'chevron-down'" :size="12" />
+                  <span>执行过程</span>
+                  <span v-if="seg.readOnlyCount" class="tl-process-stat">只读操作 {{ seg.readOnlyCount }} 次</span>
+                  <span v-if="seg.toolCount" class="tl-process-stat">工具 {{ seg.toolCount }} 次</span>
+                  <span v-if="seg.planText" class="tl-process-stat">本轮任务 {{ seg.planText }}</span>
+                </button>
+                <span v-if="groupDuration(seg.stepKeys)" class="tl-process-dur mono">{{ groupDuration(seg.stepKeys) }}</span>
               </div>
-            </div>
-            <div v-if="sessionRow" class="tl-welcome-meta">
-              <span v-if="sessionRow.harnessId" class="welcome-chip is-accent">
-                {{ formatHarnessLabel(sessionRow.harnessId) }}
-              </span>
-              <span v-if="nodeLabel" class="welcome-chip">
-                <WorkbenchIcon name="laptop" :size="11.5" /><span>{{ nodeLabel }}</span>
-              </span>
-              <span v-if="sessionRow.gitBranch" class="welcome-chip mono">
-                <WorkbenchIcon :name="sessionRow.isWorktree ? 'git-fork' : 'git-branch'" :size="11.5" />
-                <span>{{ sessionRow.gitBranch }}</span>
-              </span>
-              <span v-if="sessionRow.model || sessionRow.options?.defaultModel" class="welcome-chip mono">
-                <WorkbenchIcon name="cpu" :size="11.5" />
-                <span>{{ sessionRow.model || sessionRow.options?.defaultModel }}</span>
-              </span>
-            </div>
-            <p v-if="sessionRow?.workspacePath" class="tl-welcome-path mono">{{ sessionRow.workspacePath }}</p>
-            <p v-if="!archived" class="tl-welcome-hint">在下方输入任务指令开始对话，输入 <kbd class="mono">@</kbd> 可引用当前工作区文件。</p>
-          </div>
-          <template v-for="entry in entries" :key="entry.key">
-            <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-if="entry.kind === 'item'" :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
-                        :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
-                        :forkable="forkable" @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock" :expanded="appearance.mode === 'expanded'"
-                        :approvals="approvals" :gates="bound.state.gates"
-                        @inspect="(key, origin) => emit('inspect', key, origin)" />
-            <details v-else class="group">
-              <summary :aria-posinset="entry.rows[0]!.i + 1">
-                <span class="group-spark">
-                  <WorkbenchIcon :name="entry.kind === 'compact_work_fold' ? 'layers' : 'search'" :size="12" />
-                </span>
-                <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.rows.length + " 步工作流" : "只读探索 · " + entry.rows.length }}</span>
-                <WorkbenchIcon name="chevron-right" :size="11.5" class="group-caret" />
-              </summary>
-              <div class="group-body">
-                <MessageRow :running="running" :open-card="openCard" :read-tool="readTool" v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
+              <template v-for="entry in seg.entries" :key="entry.key">
+                <MessageRow v-if="entry.kind === 'item'" v-show="!collapsedStacks[seg.key] || isLiveEntry(entry)"
+                            :running="running" :open-card="openCard" :read-tool="readTool"
+                            :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
+                            :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
+                            :forkable="false" @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock"
+                            :expanded="appearance.mode === 'expanded'" :mode="appearance.mode" :duration="itemDuration(entry.rows[0]!.cell.key)"
                             :approvals="approvals" :gates="bound.state.gates"
                             @inspect="(key, origin) => emit('inspect', key, origin)" />
-              </div>
-            </details>
+                <details v-else v-show="!collapsedStacks[seg.key] || isLiveEntry(entry)" class="group">
+                  <summary :aria-posinset="entry.rows[0]!.i + 1">
+                    <span class="group-spark">
+                      <WorkbenchIcon :name="entry.kind === 'compact_work_fold' ? 'layers' : 'search'" :size="12" />
+                    </span>
+                    <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.rows.length + " 步工作流" : "只读探索 · " + entry.rows.length }}</span>
+                    <WorkbenchIcon name="chevron-right" :size="11" class="group-caret" />
+                    <span v-if="groupDuration(entry.rows.map(r => r.cell.key))" class="group-dur mono">{{ groupDuration(entry.rows.map(r => r.cell.key)) }}</span>
+                  </summary>
+                  <div class="group-body">
+                    <MessageRow :running="running" :open-card="openCard" :read-tool="readTool"
+                                v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
+                                :mode="appearance.mode" :duration="itemDuration(cell.key)"
+                                :approvals="approvals" :gates="bound.state.gates"
+                                @inspect="(key, origin) => emit('inspect', key, origin)" />
+                  </div>
+                </details>
+              </template>
+            </div>
+            <MessageRow v-else :running="running" :open-card="openCard" :read-tool="readTool"
+                        :cell="seg.entry.rows[0]!.cell" :position="seg.entry.rows[0]!.i"
+                        :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
+                        :forkable="Boolean(forkable && seg.entry.rows[0]!.cell.item.value.itemKey === lastCompletedAssistantKey)"
+                        :interim="interimAssistantKeys.has(seg.entry.rows[0]!.cell.item.value.itemKey)"
+                        @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock"
+                        :expanded="appearance.mode === 'expanded'" :mode="appearance.mode" :duration="itemDuration(seg.entry.rows[0]!.cell.key)"
+                        :approvals="approvals" :gates="bound.state.gates"
+                        @inspect="(key, origin) => emit('inspect', key, origin)" />
           </template>
-          <div v-if="bound.state.start + WINDOW_SIZE < bound.state.total" class="pager-row">
-            <button class="pager-pill" @click="jump(bound.state.start + WINDOW_SIZE)">
+          <div v-if="bound.state.start + WINDOW_SIZE < bound.state.total" class="timeline-history">
+            <button type="button" @click="jump(bound.state.start + WINDOW_SIZE)">
               <WorkbenchIcon name="arrow-down" :size="12" /><span>下一组消息</span>
             </button>
           </div>
@@ -273,8 +515,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <button v-if="(live() && !pinned) || bound.state.start + WINDOW_SIZE < bound.state.total"
-              class="latest" @click="jump(Infinity, true)">
+      <div v-if="showLatest" class="timeline-bottom-fade" aria-hidden="true" />
+      <button v-if="showLatest" type="button" class="latest" @click="jump(Infinity, true)">
         <WorkbenchIcon name="arrow-down" :size="12" /><span>回到最新</span>
       </button>
     </div>
@@ -287,11 +529,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
   font-size: 12px;
-  font-weight: 550;
-  color: var(--amber-text);
   background: var(--amber-soft);
   border-bottom: 1px solid var(--amber-border);
   flex-shrink: 0;
@@ -310,14 +549,45 @@ onBeforeUnmount(() => {
 }
 
 .notice-text {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 7px;
+  color: var(--amber-text);
+  font-weight: 550;
+  min-width: 0;
+}
+
+.notice-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.attention-nav-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--amber-border);
+  color: var(--amber-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 120ms ease;
+}
+.attention-nav-btn:hover {
+  background: var(--amber-soft);
 }
 
 .locate-btn {
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 8px;
   border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
@@ -326,7 +596,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: background 120ms ease;
+  flex-shrink: 0;
+  transition: background 120ms ease, opacity 120ms ease;
 }
 .locate-btn:hover {
   background: var(--amber-soft);
@@ -347,178 +618,146 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-x: hidden;
   overflow-anchor: none;
-  padding: 12px clamp(12px, 4vw, 52px) 20px;
+  overscroll-behavior-y: contain;
+  padding: 12px 16px;
+  user-select: text;
   outline: none;
 }
 
-.reader > div {
-  display: flow-root;
+@container conversation (max-width: 420px) {
+  .reader {
+    padding-inline: 10px;
+  }
 }
 
-.pager-row {
+.timeline-inner {
+  width: 100%;
   max-width: var(--reading-width);
-  margin: 4px auto 8px;
+  margin: 0 auto;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.pager-pill {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--radius-pill);
-  font-size: 11.5px;
-  font-weight: 500;
+.timeline-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
   color: var(--text-muted);
-  background: transparent;
+  font-size: 11px;
+  font-weight: 400;
+  gap: 5px;
+}
+.timeline-history.is-loading::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--accent-hover);
+  border-radius: 50%;
+  animation: history-spin 750ms linear infinite;
+}
+@keyframes history-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.timeline-history button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 4px 10px;
+  color: var(--text-muted);
+  border-radius: var(--radius-pill);
   transition: background 120ms ease, color 120ms ease;
 }
-.pager-pill:hover:not(:disabled) {
+.timeline-history button:is(:hover, :focus-visible):not(:disabled) {
   background: var(--bg-surface);
   color: var(--text-primary);
 }
 
 .tl-empty {
-  max-width: var(--reading-width);
-  margin: 32px auto;
+  margin: 28px auto;
   text-align: center;
   color: var(--text-muted);
-  font-size: 13px;
-}
-
-.tl-welcome {
-  max-width: min(520px, var(--reading-width));
-  margin: 36px auto 20px;
-  padding: 16px 18px;
-  border-radius: 12px;
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border-hairline);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.tl-welcome-head {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-}
-
-.tl-welcome-icon {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.tl-welcome-titles {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tl-welcome-title {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tl-welcome-empty {
-  margin: 0;
   font-size: 12px;
-  color: var(--text-muted);
 }
 
-.tl-welcome-meta {
+.tl-process-stack {
+  width: 100%;
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  padding: 4px 0;
+}
+.tl-process-stack.has-divider {
+  border-bottom: 1px solid var(--border-hairline);
+  margin-bottom: 2px;
+}
+
+.tl-process-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.tl-process-toggle {
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.welcome-chip {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
+  gap: 7px;
+  min-height: 26px;
+  padding: 3px 5px;
+  border-radius: 7px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--text-secondary);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-  display: inline-flex;
-  align-items: center;
-  gap: 4.5px;
+  transition: background 120ms ease, color 120ms ease;
 }
-.welcome-chip.is-accent {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
+.tl-process-toggle > span {
+  white-space: nowrap;
 }
-
-.tl-welcome-path {
-  margin: 0;
-  padding: 6px 9px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  background: var(--bg-chrome);
-  overflow-wrap: anywhere;
-}
-
-.tl-welcome-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-.tl-welcome-hint kbd {
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 11px;
+.tl-process-toggle:hover {
+  background: var(--bg-surface-hover);
   color: var(--text-primary);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
+}
+
+.tl-process-stat {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.tl-process-stat::before {
+  content: "·";
+  margin-right: 7px;
 }
 
 .group,
 .child-gate {
   width: 100%;
-  max-width: var(--reading-width);
-  margin: 4px auto;
   overflow-wrap: anywhere;
-}
-
-.child-gate {
-  margin: 10px auto;
 }
 
 .group > summary {
   list-style: none;
+  width: 100%;
+  text-align: left;
   min-height: 26px;
   padding: 3px 8px;
   border-radius: 7px;
+  border: 1px solid transparent;
   cursor: pointer;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--text-secondary);
   user-select: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 7px;
-  max-width: 100%;
   transition: background 120ms ease, color 120ms ease;
 }
 .group > summary::-webkit-details-marker {
@@ -530,7 +769,7 @@ onBeforeUnmount(() => {
 }
 
 .group-spark {
-  color: var(--accent-text);
+  color: var(--accent);
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -545,10 +784,33 @@ onBeforeUnmount(() => {
   transform: rotate(90deg);
 }
 
+.tl-process-dur,
+.group-dur {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
 .group-body {
-  margin: 2px 0 4px 13px;
-  padding: 2px 0 4px 10px;
-  border-left: 1px solid var(--border-hairline);
+  margin: 2px 0 2px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.timeline-bottom-fade {
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 0;
+  height: 46px;
+  background: var(--timeline-fade-bg);
+  pointer-events: none;
+  z-index: var(--level-fade);
 }
 
 .latest {
@@ -570,11 +832,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  transition: transform 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: transform 120ms ease, border-color 120ms ease;
 }
 .latest:hover {
   border-color: var(--accent);
-  color: var(--accent-text);
   transform: translate(-50%, -1px);
 }
 </style>

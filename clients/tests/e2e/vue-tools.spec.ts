@@ -111,7 +111,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await nested.locator("summary").click();
     await nested.getByText(/展开原文/).click();
     await expect(nested).toContainText("last-line");
-    for (const mode of ["全展开", "精简", "专注", "标准"]) await stage.getByRole("button", { name: mode }).click();
+    for (const mode of ["详尽", "精简", "专注", "标准"]) await stage.getByRole("button", { name: mode }).click();
     expect(await calls()).toEqual([]);
     await check();
   });

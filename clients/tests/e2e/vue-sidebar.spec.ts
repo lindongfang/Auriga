@@ -102,6 +102,12 @@ test("VSBR-001 目录、搜索与原路径", async ({ page }) => {
   const { check, button, probe, search, folders } = await setup(page);
   await expect(folders).toHaveText(["C:/work/app", "D:/work/app", "share/app", "a/sub/app", "b/sub/app"]);
   await expect(button("Demo03")).toHaveCount(0);
+  // 非 Git 且空闲会话（如 Demo11 / Demo20）同样保持原型两行结构与行高，不退化成单行
+  const idleRow = button("Demo11");
+  const runningRow = button("Demo00");
+  await expect(idleRow.locator(".leaf-r2 .leaf-branch")).toContainText("—");
+  const [idleBox, runningBox] = await Promise.all([idleRow.boundingBox(), runningRow.boundingBox()]);
+  expect(idleBox && runningBox && Math.abs(idleBox.height - runningBox.height)).toBeLessThan(2);
   await check();
   await button("再显示 1 条").click();
   await expect(button("Demo03")).toBeVisible();

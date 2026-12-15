@@ -87,7 +87,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         unknown("回退已完成，重新发送结果待核对。");
       } else {
         state.revisionText = "";
-        state.notice = "对话已回退，宿主已接收新正文。";
+        state.notice = "";
         follow();
       }
     } catch {

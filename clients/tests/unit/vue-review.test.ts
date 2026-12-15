@@ -59,6 +59,7 @@ for (const result of [ack, { ...ack, sessionId: "wrong" }, { ...ack, runId: " " 
     await tick();
     expect(f.state.uncertain).toBe(result !== ack);
     expect(f.feed.following).toBe(result === ack);
+    if (result === ack) expect(f.state.notice).toBe("");
     expect(f.state.text).toBe("draft");
     expect(f.state.attachments).toHaveLength(1);
     expect(f.commands("session_prompt")).toHaveLength(0);

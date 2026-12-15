@@ -20,11 +20,12 @@ a {
   text-underline-offset: 2px;
 }
 code {
-  background: var(--bg-code);
-  border: 1px solid var(--border-hairline);
-  font: 0.91em var(--font-mono);
-  padding: 1.5px 5px;
-  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
   color: var(--text-primary);
 }
 </style>

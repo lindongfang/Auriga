@@ -4,16 +4,13 @@ import ComposerSelect from "./ComposerSelect.vue";
 import AttachmentPreview from "./AttachmentPreview.vue";
 import WorkbenchIcon from "../../../ui/WorkbenchIcon.vue";
 import type { Turn } from "../../../actions/turn";
-import { formatTokenExact, formatTokenShort, type ContextWindowMetrics } from "../../../shared/telemetry";
+import { formatTokenExact, type ContextWindowMetrics } from "../../../shared/telemetry";
 
 const props = defineProps<{ turn: Turn; ready: boolean; contextUsage?: ContextWindowMetrics }>();
 defineEmits<{ locate: [path: string, target: EventTarget | null] }>();
-const RING_CIRCUMFERENCE = 56.55;
 const contextTipOpen = ref(false);
-const ringOffset = computed(() => {
-  const pct = props.contextUsage?.known ? Math.max(0, Math.min(100, props.contextUsage.percent)) : 0;
-  return Number((RING_CIRCUMFERENCE * (1 - pct / 100)).toFixed(2));
-});
+const contextPercent = computed(() =>
+  props.contextUsage?.known ? Math.max(0, Math.min(100, props.contextUsage.percent)) : 0);
 const s = props.turn.state;
 const previewId = ref<string>();
 const preview = computed(() => s.attachments.find(item => item.blobId === previewId.value));
@@ -42,13 +39,21 @@ watchPostEffect(onCleanup => {
   const box = input.value;
   if (!box) return;
   let width = 0;
+  let frame: number | undefined;
   const observer = new ResizeObserver(([entry]) => {
     if (!entry || entry.contentRect.width === width) return;
     width = entry.contentRect.width;
-    fitDraft();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      fitDraft();
+    });
   });
   observer.observe(box);
-  onCleanup(() => observer.disconnect());
+  onCleanup(() => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    observer.disconnect();
+  });
 });
 watch(() => s.refillCount, () => input.value?.focus(), { flush: "post" });
 const picker = ref<HTMLInputElement>();
@@ -60,13 +65,15 @@ const matches = computed(() => (s.paths ?? []).filter(p =>
 const running = computed(() => s.row.isRunning);
 const stop = computed(() => running.value && !s.filled);
 const blocked = computed(() => !props.ready || s.locked || !!s.uploading || (!stop.value && (!s.filled || s.full)));
+const configuringOnlyBlocked = computed(() =>
+  s.configuring && props.ready && !s.draftLocked && !s.uploading && (stop.value || (s.filled && !s.full)));
 
 function search() {
   const box = input.value!;
   const end = box.selectionStart;
   const match = box.value.slice(0, end).match(/(?:^|\s)@([^\s@]*)$/);
   query.value = undefined;
-  if (!match || composing.value || s.locked) return;
+  if (!match || composing.value || s.draftLocked) return;
   const value = match[1] ?? "";
   query.value = { start: end - value.length - 1, end, value };
   index.value = 0;
@@ -143,11 +150,11 @@ function paste(event: ClipboardEvent) {
 
       <div v-if="s.attachments.length || s.references.length" class="chips">
         <div v-for="path in s.references" :key="path" class="chip-pair">
-          <button class="chip-jump mono" :title="'预览引用 · ' + path" :disabled="!ready || s.locked"
+          <button class="chip-jump mono" :title="'预览引用 · ' + path" :disabled="!ready || s.draftLocked"
                   @click="$emit('locate', path, $event.currentTarget)">
             <span>@{{ path }}</span>
           </button>
-          <button class="chip-close" :aria-label="'移除引用 @' + path" :disabled="s.locked" @click="turn.removeRef(path)">
+          <button class="chip-close" :aria-label="'移除引用 @' + path" :disabled="s.draftLocked" @click="turn.removeRef(path)">
             <WorkbenchIcon name="x" :size="11.5" />
           </button>
         </div>
@@ -157,7 +164,7 @@ function paste(event: ClipboardEvent) {
             <WorkbenchIcon name="paperclip" :size="11.5" />
             <span>{{ a.name }}</span>
           </button>
-          <button class="chip-close" :aria-label="a.name + ' 移除附件'" :disabled="s.locked" @click="turn.remove(a.blobId)">
+          <button class="chip-close" :aria-label="a.name + ' 移除附件'" :disabled="s.draftLocked" @click="turn.remove(a.blobId)">
             <WorkbenchIcon name="x" :size="11.5" />
           </button>
         </div>
@@ -168,11 +175,11 @@ function paste(event: ClipboardEvent) {
       <details v-if="s.revisionText && !s.reverting" class="revision-backup">
         <summary>查看上次编辑的正文</summary>
         <textarea aria-label="保留的编辑正文" readonly :value="s.revisionText" />
-        <button class="clear-rev" :disabled="s.locked" @click="turn.clearRevision">清除这份副本</button>
+        <button class="clear-rev" :disabled="s.draftLocked" @click="turn.clearRevision">清除这份副本</button>
       </details>
 
       <textarea ref="input" class="composer-input" rows="1" aria-label="消息正文" placeholder="输入消息，@ 引用文件" :value="s.text"
-                :readonly="s.locked" @input="turn.edit(input!.value); search()" @click="search" @paste="paste"
+                :readonly="s.draftLocked" @input="turn.edit(input!.value); search()" @click="search" @paste="paste"
                 @keydown="keydown" @compositionstart="composing = true; query = undefined"
                 @compositionend="composing = false" @blur="query = undefined" />
 
@@ -180,60 +187,55 @@ function paste(event: ClipboardEvent) {
         <div class="left-tools">
           <input ref="picker" type="file" multiple hidden aria-label="选择附件"
                  @change="add(picker?.files); picker!.value = ''" />
-          <button class="tool-btn plus-btn" aria-label="添加附件" title="添加附件" :disabled="s.locked" @click="picker?.click()">
+          <button class="tool-btn plus-btn" aria-label="添加附件" title="添加附件" :disabled="s.draftLocked" @click="picker?.click()">
             <WorkbenchIcon name="plus" :size="15" />
           </button>
           <template v-if="s.row.options">
             <ComposerSelect label="模型" :items="models" :value="s.row.model" :fallback="s.row.options.defaultModel"
-                            :disabled="!ready || !turn.configurable()" @select="turn.configure('model', $event)" />
+                            :disabled="!ready || !turn.configurable()" :configuring="s.configuring"
+                            @open="turn.probeOptions()" @select="turn.configure('model', $event)" />
             <ComposerSelect v-if="s.row.options.efforts.length" label="推理强度" icon="sliders" :items="efforts"
-                            :value="s.effort" :disabled="!ready || s.locked" :overridden="!!s.effort" @select="turn.effort" />
+                            :value="s.effort" :disabled="!ready || s.locked" :configuring="s.configuring"
+                            :overridden="!!s.effort" @select="turn.effort" />
             <ComposerSelect label="权限模式" icon="shield" :items="s.row.options.permissions" :value="s.row.permissionMode"
                             :fallback="s.row.options.defaultPermission" :disabled="!ready || !turn.configurable()"
-                            @select="turn.configure('permissionMode', $event)" />
+                            :configuring="s.configuring" @open="turn.probeOptions()" @select="turn.configure('permissionMode', $event)" />
           </template>
         </div>
 
         <div class="right-tools">
-          <span v-if="running || s.row.queuedInputs" class="queue-pill mono">排队 {{ s.row.queuedInputs ?? 0 }}/3</span>
           <button v-if="s.uncertain" class="verify-btn" @click="turn.checked">已核对</button>
           <div v-if="contextUsage" class="composer-context" :class="[contextUsage.level, { 'is-known': contextUsage.known }]"
                tabindex="0" :aria-label="'上下文窗口占用 ' + contextUsage.label"
                @mouseenter="contextTipOpen = true" @mouseleave="contextTipOpen = false"
                @keydown.esc="if (contextTipOpen) { $event.stopPropagation(); contextTipOpen = false }"
                @focus="contextTipOpen = true" @blur="contextTipOpen = false">
-            <svg class="ctx-ring" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <circle class="ctx-track" cx="12" cy="12" r="9" fill="none" stroke-width="2.7" />
-              <circle v-if="contextUsage.known" class="ctx-fill" cx="12" cy="12" r="9" fill="none" stroke-width="2.7"
-                      stroke-linecap="round" :stroke-dasharray="RING_CIRCUMFERENCE" :stroke-dashoffset="ringOffset" />
+            <svg class="ctx-ring" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke-width="2" aria-hidden="true">
+              <circle class="ctx-track" cx="8" cy="8" r="6.7" :stroke-dasharray="contextUsage.known ? undefined : '3 2'" />
+              <circle v-if="contextUsage.known" class="ctx-fill" cx="8" cy="8" r="6.7" pathLength="100"
+                      :stroke-dasharray="contextPercent + ' 100'" />
             </svg>
             <span class="ctx-pct">{{ contextUsage.label }}</span>
             <div v-if="contextTipOpen" class="composer-context-tip" role="tooltip">
               <div class="ctx-tip-head">
                 <span>上下文窗口</span>
-                <b class="mono">{{ contextUsage.known ? contextUsage.label : "待上报" }}</b>
+                <strong class="mono">{{ contextUsage.label }}</strong>
               </div>
               <template v-if="contextUsage.known">
-                <div class="ctx-bar-track" aria-hidden="true">
-                  <span class="ctx-bar-fill" :class="contextUsage.level" :style="{ width: Math.min(100, contextUsage.percent) + '%' }" />
-                </div>
-                <div class="ctx-tip-row">
-                  <span>最近输入</span>
-                  <b class="mono">{{ formatTokenExact(contextUsage.used) }} tok</b>
-                </div>
-                <div class="ctx-tip-row">
-                  <span>窗口上限</span>
-                  <b class="mono">{{ formatTokenShort(contextUsage.capacity) }} ({{ formatTokenExact(contextUsage.capacity) }})</b>
-                </div>
-                <div class="ctx-tip-row">
-                  <span>预计剩余</span>
-                  <b class="mono">{{ formatTokenShort(contextUsage.remaining) }} tok</b>
-                </div>
+                <dl class="ctx-tip-dl">
+                  <dt>最近输入</dt>
+                  <dd class="mono">{{ formatTokenExact(contextUsage.used) }} tok</dd>
+                  <dt>窗口上限</dt>
+                  <dd class="mono">{{ formatTokenExact(contextUsage.capacity) }} tok</dd>
+                  <dt>预计剩余</dt>
+                  <dd class="mono">{{ formatTokenExact(contextUsage.remaining) }} tok</dd>
+                </dl>
+                <p class="ctx-tip-note">按最近一次输入估算，未计入当前草稿。</p>
               </template>
               <p v-else class="ctx-tip-note">{{ contextUsage.note }}</p>
             </div>
           </div>
-          <button class="main" :class="{ stop }"
+          <button class="main" :class="{ stop, 'is-configuring': configuringOnlyBlocked }"
                   :aria-label="stop ? '停止' : running ? '排队' : '发送'"
                   :title="stop ? '停止生成 (Ctrl+C)' : running ? '加入排队队列' : '发送消息 (Enter)'"
                   :disabled="blocked" @click="submit">
@@ -254,6 +256,12 @@ function paste(event: ClipboardEvent) {
   flex-shrink: 0;
   padding: 8px 16px 14px;
   background: var(--bg-canvas);
+}
+
+@media (max-width: 767px) {
+  .dock-area {
+    padding: 6px 10px 10px;
+  }
 }
 
 .dock {
@@ -430,9 +438,9 @@ function paste(event: ClipboardEvent) {
 .tools {
   container: composer / inline-size;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
   padding: 5px 9px 8px;
   min-width: 0;
@@ -444,20 +452,21 @@ function paste(event: ClipboardEvent) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px 5px;
   min-width: 0;
-  flex: 1;
+  min-height: 30px;
+  padding-block: 2px;
+  flex: 1 1 0%;
 }
 
 .right-tools {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 100%;
-  flex-wrap: wrap;
+  min-height: 30px;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   flex-shrink: 0;
-  margin-left: auto;
 }
 
 .tool-btn {
@@ -477,19 +486,6 @@ function paste(event: ClipboardEvent) {
   background: var(--bg-surface-hover);
   border-color: var(--border-strong);
   color: var(--text-primary);
-}
-
-.queue-pill {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius-pill);
-  display: inline-flex;
-  align-items: center;
-  font-size: 11px;
-  font-weight: 550;
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
 }
 
 .verify-btn {
@@ -514,13 +510,10 @@ function paste(event: ClipboardEvent) {
   gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--context-tone);
   cursor: default;
   user-select: none;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.composer-context.is-known {
-  color: var(--context-tone);
+  transition: background 120ms ease, color 120ms ease;
 }
 .composer-context.is-high {
   color: var(--context-tone-high);
@@ -537,31 +530,20 @@ function paste(event: ClipboardEvent) {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
+  transform: rotate(-90deg);
 }
 
 .ctx-track {
-  stroke: var(--border-strong);
-  opacity: 0.55;
+  stroke: var(--border-default);
 }
 
 .ctx-fill {
   stroke: currentColor;
-  transform: rotate(-90deg);
-  transform-origin: 50% 50%;
-  transition: stroke-dashoffset 220ms ease;
 }
 
 .ctx-pct {
   font-variant-numeric: tabular-nums;
   line-height: 1;
-}
-.composer-context.is-high .ctx-pct {
-  color: var(--amber-text);
-  font-weight: 650;
-}
-.composer-context.is-critical .ctx-pct {
-  color: var(--danger-text);
-  font-weight: 650;
 }
 
 .composer-context-tip {
@@ -569,14 +551,12 @@ function paste(event: ClipboardEvent) {
   bottom: calc(100% + 8px);
   right: -28px;
   width: min(260px, calc(100cqi - 12px));
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
   z-index: var(--level-popover);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   font-size: 11.5px;
   font-weight: 400;
   color: var(--text-secondary);
@@ -609,50 +589,72 @@ function paste(event: ClipboardEvent) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 13px;
   font-weight: 650;
   color: var(--text-primary);
 }
-
-.ctx-bar-track {
-  width: 100%;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--bg-chrome);
-  overflow: hidden;
+.ctx-tip-head strong {
+  color: var(--context-tone);
+}
+.composer-context.is-high .ctx-tip-head strong {
+  color: var(--context-tone-high);
+}
+.composer-context.is-critical .ctx-tip-head strong {
+  color: var(--context-tone-critical);
 }
 
-.ctx-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--context-tone);
-  transition: width 200ms ease;
-}
-.ctx-bar-fill.is-high {
-  background: var(--context-tone-high);
-}
-.ctx-bar-fill.is-critical {
-  background: var(--context-tone-critical);
-}
-
-.ctx-tip-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.ctx-tip-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 8px;
+  font-size: 11.5px;
 }
-.ctx-tip-row b {
-  font-weight: 600;
+.ctx-tip-dl dt {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.ctx-tip-dl dd {
+  margin: 0;
   color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
+  text-align: right;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .ctx-tip-note {
-  margin: 0;
+  margin: 10px 0 0;
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-muted);
+}
+
+@container composer (max-width: 560px) {
+  .left-tools {
+    gap: 5px 4px;
+  }
+  .right-tools {
+    gap: 5px;
+  }
+  .composer-context {
+    padding-inline: 3px;
+    gap: 4px;
+    font-size: 12px;
+  }
+}
+
+@container conversation (max-width: 520px) {
+  .left-tools {
+    gap: 5px 3px;
+  }
+  .tools {
+    padding-inline: 6px;
+    gap: 5px 4px;
+  }
 }
 
 .main {
@@ -676,6 +678,11 @@ function paste(event: ClipboardEvent) {
   opacity: 0.38;
   cursor: not-allowed;
   transform: none;
+}
+.main.is-configuring:disabled {
+  opacity: 1;
+  cursor: progress;
+  transition: opacity 150ms ease 180ms, transform 120ms ease, background 120ms ease;
 }
 .main.stop {
   background: var(--rose-solid);

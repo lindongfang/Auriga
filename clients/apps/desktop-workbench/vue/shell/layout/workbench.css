@@ -435,7 +435,7 @@
     padding-right: calc(var(--safe-right) - var(--right) + 6px);
   }
   [data-platform="tauri-windows"] .stage-hidden .chat-header {
-    padding-right: calc(var(--safe-right) - var(--right) + 12px);
+    padding-right: calc(var(--safe-right) - var(--right) + 8px);
   }
 }
 

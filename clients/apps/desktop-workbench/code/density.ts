@@ -36,6 +36,10 @@ export interface BuildTimelineDisplayOptions {
   readonly subagentTimelines?: Readonly<Record<string, SubagentTimelineState>> | undefined;
   readonly pendingGates?: SessionTreePendingGates | null | undefined;
   readonly expandedWorkFolds?: Readonly<Record<string, boolean>> | undefined;
+  /**
+   * 精简模式下是否在当前末尾活跃过程区间先按单步折叠、待步骤流式执行完毕或进入最终回复后再整体折叠。
+   */
+  readonly deferCompactTail?: boolean | undefined;
 }
 
 const ERROR_TEXT_RE =
@@ -128,7 +132,7 @@ function isFoldableActivityItem(
   switch (item.kind) {
     case "reasoning_block":
     case "plan_checklist":
-      return true;
+      return item.isComplete;
     case "tool_call":
       return !isRunningOrErrorTimelineItem(item);
     case "subagent_delegation":
@@ -136,6 +140,22 @@ function isFoldableActivityItem(
     default:
       return false;
   }
+}
+
+/**
+ * 定位精简模式下末尾仍在流式推进的活跃过程区间起点（最后一条用户消息或已完成助手答复之后）。
+ * 若末尾并无活跃过程步骤则返回 `items.length`，避免误影响历史已完成轮次的整体折叠。
+ */
+function findCompactTailDeferStart(items: readonly ProjectedTimelineItem[]): number {
+  let start = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.kind === "user_prompt" || (it.kind === "assistant_message" && it.isComplete)) {
+      start = i + 1;
+      break;
+    }
+  }
+  return start < items.length ? start : items.length;
 }
 
 function isPendingGateItem(item: ProjectedTimelineItem): boolean {
@@ -259,14 +279,17 @@ export function buildTimelineDisplayEntries(
 
   if (mode === "compact") {
     const expandedFolds = options?.expandedWorkFolds ?? {};
+    const deferStart = options?.deferCompactTail
+      ? findCompactTailDeferStart(visibleItems)
+      : visibleItems.length;
     let i = 0;
     while (i < visibleItems.length) {
       const cur = visibleItems[i]!;
-      if (isFoldableActivityItem(cur, options)) {
+      if (i < deferStart && isFoldableActivityItem(cur, options)) {
         const foldBatch: ProjectedTimelineItem[] = [cur];
         let j = i + 1;
         while (
-          j < visibleItems.length &&
+          j < deferStart &&
           isFoldableActivityItem(visibleItems[j]!, options)
         ) {
           foldBatch.push(visibleItems[j]!);

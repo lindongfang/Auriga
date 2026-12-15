@@ -22,6 +22,7 @@
   --safe-bottom: 0px;
   --safe-left: 0px;
 
+  --level-fade: 13;
   --level-float: 15;
   --level-sash: 25;
   --level-right-rail: 30;
@@ -53,9 +54,13 @@
 
   /* 对话消息与门禁卡片 */
   --msg-user-bg: #f0f0fc;
-  --msg-user-border: rgba(83, 70, 223, 0.14);
+  --msg-user-border: rgba(83, 70, 223, 0.10);
   --gate-bg: #ffffff;
-  --gate-approval-border: rgba(217, 119, 6, 0.28);
+  --gate-approval-border: rgba(217, 119, 6, 0.26);
+  --q-opt-bg: var(--bg-surface-subtle);
+  --q-opt-selected-bg: var(--accent-soft);
+  --cmd-prompt-opacity: 0.65;
+  --timeline-fade-bg: linear-gradient(to top, var(--bg-canvas) 18%, transparent);
 
   /* 边框与分割线 */
   --border-subtle: rgba(15, 23, 42, 0.09);
@@ -72,6 +77,7 @@
   /* 品牌强调色 */
   --accent: #5346df;
   --accent-text: #5346df;
+  --accent-hover: #4336ca;
   --accent-solid: #5346df;
   --accent-solid-hover: #4336ca;
   --on-accent: #ffffff;
@@ -117,6 +123,9 @@
   --tok-typ: #0369a1;
   --tok-num: #9a5200;
 
+  --file-added: #047857;
+  --file-modified: #9a5200;
+
   /* 遮罩、阴影与组件衍生变量 */
   --modal-mask: rgba(15, 23, 42, 0.42);
   --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.15), 0 0 0 1px var(--border-strong);
@@ -137,10 +146,11 @@
   --reject-once-border: rgba(217, 119, 6, 0.26);
   --reject-always-bg: rgba(225, 29, 72, 0.06);
   --reject-always-border: rgba(225, 29, 72, 0.24);
+  --reject-always-hover-border: rgba(244, 63, 94, 0.48);
 
   --context-tone: var(--text-muted);
-  --context-tone-high: var(--amber-text);
-  --context-tone-critical: var(--danger-text);
+  --context-tone-high: #af4b06;
+  --context-tone-critical: #c52c2c;
 
   /* 第四栏协作面板（任务卡 / 子代理列表 / 双栏对比空槽）语义衍生令牌 */
   --stage-card-bg: var(--bg-elevated);
@@ -183,10 +193,13 @@
 
   --secondary-control-bg: var(--bg-chrome);
 
-  --msg-user-bg: rgba(124, 110, 246, 0.12);
-  --msg-user-border: rgba(124, 110, 246, 0.22);
+  --msg-user-bg: rgba(124, 110, 246, 0.11);
+  --msg-user-border: rgba(124, 110, 246, 0.20);
   --gate-bg: #1e212d;
-  --gate-approval-border: rgba(245, 158, 11, 0.26);
+  --gate-approval-border: rgba(245, 158, 11, 0.24);
+  --q-opt-bg: var(--bg-surface-subtle);
+  --q-opt-selected-bg: rgba(124, 110, 246, 0.11);
+  --cmd-prompt-opacity: 0.8;
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-default: rgba(255, 255, 255, 0.12);
@@ -196,12 +209,13 @@
   --text-secondary: #aeb6cb;
   --text-muted: #9099b1;
 
-  --accent: #a99cff;
+  --accent: #8577f8;
   --accent-text: #a99cff;
+  --accent-hover: #998dfa;
   --accent-solid: #6250ee;
   --accent-solid-hover: #5340e5;
   --on-accent: #ffffff;
-  --accent-soft: rgba(124, 110, 246, 0.16);
+  --accent-soft: rgba(124, 110, 246, 0.15);
   --accent-border: rgba(133, 119, 248, 0.44);
 
   --emerald: #10b981;
@@ -212,7 +226,7 @@
   --emerald-border: rgba(16, 185, 129, 0.32);
 
   --amber: #f59e0b;
-  --on-amber: #1a1102;
+  --on-amber: #111827;
   --amber-text: #fbbf24;
   --amber-soft: rgba(245, 158, 11, 0.14);
   --amber-border: rgba(245, 158, 11, 0.36);
@@ -240,6 +254,9 @@
   --tok-typ: #7ec8e3;
   --tok-num: #ebb963;
 
+  --file-added: #5cc99a;
+  --file-modified: #ebb46b;
+
   --modal-mask: rgba(5, 6, 10, 0.72);
   --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--border-strong);
   --shadow-drawer: -12px 0 32px rgba(0, 0, 0, 0.45);
@@ -253,10 +270,15 @@
   --brand-border: var(--accent-border);
   --brand-shadow: 0 4px 14px rgba(124, 110, 246, 0.25);
 
-  --reject-once-bg: rgba(245, 158, 11, 0.08);
-  --reject-once-border: rgba(245, 158, 11, 0.28);
-  --reject-always-bg: rgba(244, 63, 94, 0.08);
-  --reject-always-border: rgba(244, 63, 94, 0.28);
+  --reject-once-bg: rgba(245, 158, 11, 0.07);
+  --reject-once-border: rgba(245, 158, 11, 0.26);
+  --reject-always-bg: rgba(244, 63, 94, 0.07);
+  --reject-always-border: rgba(244, 63, 94, 0.26);
+  --reject-always-hover-border: rgba(244, 63, 94, 0.48);
+
+  --context-tone: #95969e;
+  --context-tone-high: #fb923c;
+  --context-tone-critical: #ff6868;
 
   --stage-card-bg: var(--bg-surface);
   --stage-step-card-bg: var(--bg-surface);
@@ -287,10 +309,13 @@
 
   --secondary-control-bg: var(--bg-surface);
 
-  --msg-user-bg: rgba(86, 161, 224, 0.13);
-  --msg-user-border: rgba(106, 174, 226, 0.26);
+  --msg-user-bg: rgba(86, 161, 224, 0.115);
+  --msg-user-border: rgba(106, 174, 226, 0.24);
   --gate-bg: #1a273b;
-  --gate-approval-border: rgba(251, 191, 36, 0.28);
+  --gate-approval-border: rgba(245, 158, 11, 0.24);
+  --q-opt-bg: var(--bg-canvas);
+  --q-opt-selected-bg: var(--accent-soft);
+  --cmd-prompt-opacity: 0.8;
 
   --border-subtle: rgba(148, 163, 184, 0.15);
   --border-default: rgba(148, 163, 184, 0.20);
@@ -302,10 +327,11 @@
 
   --accent: #38bdf8;
   --accent-text: #38bdf8;
+  --accent-hover: #7dd3fc;
   --accent-solid: #38bdf8;
   --accent-solid-hover: #7dd3fc;
   --on-accent: #071324;
-  --accent-soft: rgba(56, 189, 248, 0.13);
+  --accent-soft: rgba(56, 189, 248, 0.12);
   --accent-border: rgba(56, 189, 248, 0.44);
 
   --emerald: #34d399;
@@ -316,7 +342,7 @@
   --emerald-border: rgba(52, 211, 153, 0.34);
 
   --amber: #fbbf24;
-  --on-amber: #1a1102;
+  --on-amber: #0f172a;
   --amber-text: #fcd34d;
   --amber-soft: rgba(251, 191, 36, 0.14);
   --amber-border: rgba(251, 191, 36, 0.38);
@@ -344,6 +370,9 @@
   --tok-typ: #38bdf8;
   --tok-num: #fbbf24;
 
+  --file-added: #34d399;
+  --file-modified: #fbbf24;
+
   --modal-mask: rgba(6, 11, 22, 0.74);
   --shadow-popover: 0 16px 38px rgba(2, 6, 23, 0.58), 0 0 0 1px var(--border-strong);
   --shadow-drawer: -12px 0 32px rgba(2, 6, 23, 0.52);
@@ -357,10 +386,15 @@
   --brand-border: var(--accent-border);
   --brand-shadow: 0 4px 14px rgba(56, 189, 248, 0.24);
 
-  --reject-once-bg: rgba(251, 191, 36, 0.08);
-  --reject-once-border: rgba(251, 191, 36, 0.28);
-  --reject-always-bg: rgba(251, 113, 133, 0.08);
-  --reject-always-border: rgba(251, 113, 133, 0.28);
+  --reject-once-bg: rgba(245, 158, 11, 0.07);
+  --reject-once-border: rgba(245, 158, 11, 0.26);
+  --reject-always-bg: rgba(244, 63, 94, 0.07);
+  --reject-always-border: rgba(244, 63, 94, 0.26);
+  --reject-always-hover-border: rgba(244, 63, 94, 0.48);
+
+  --context-tone: #95969e;
+  --context-tone-high: #fb923c;
+  --context-tone-critical: #ff6868;
 
   --stage-card-bg: var(--bg-surface);
   --stage-step-card-bg: var(--bg-surface);

@@ -2,7 +2,7 @@ export type DirectoryStatus = "connecting" | "disconnected" | "restricted" | "lo
 
 export interface RunOptions {
   models: readonly string[];
-  permissions: readonly { id: string; label: string; dangerous: boolean }[];
+  permissions: readonly { id: string; label: string; dangerous: boolean; description?: string | null | undefined }[];
   efforts: readonly string[];
   defaultModel: string | null;
   defaultPermission: string | null;

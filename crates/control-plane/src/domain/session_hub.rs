@@ -571,6 +571,8 @@ fn merge_display_session_options(
 /// 会话跨空闲卸载内存配置快照（严格隔离“仅用于展示的底层观测态”、“尚未落定的显式覆写态”与“仅句柄内存生效需跨 `resume` 保持的显式覆写态”，D2）。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionConfigSnapshot {
+    /// 所属驱动标识（供按需能力探测完成后定向补齐冷态快照）。
+    pub(crate) harness_id: String,
     /// 底层观测或已生效落定的模型标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
     pub observed_model: Option<String>,
     /// 底层观测或已生效落定的权限模式标识（仅用于界面展示，绝不在 `resume` 时作为显式覆写回传）。
@@ -626,6 +628,8 @@ impl SessionConfigSnapshot {
 /// 单个活跃会话在控制面内存中的实时运行摘要快照。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionLiveSummary {
+    /// 所属驱动标识（供按需能力探测完成后定向补齐冷态摘要）。
+    pub(crate) harness_id: String,
     /// 当前会话定序器代际。
     pub generation: TimelineGeneration,
     /// 是否正在运行轮次。
@@ -1341,6 +1345,7 @@ impl ActorContext {
     }
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
+            harness_id: self.harness_id.clone(),
             observed_model: self.observed_model.clone(),
             observed_permission_mode: self.observed_permission_mode.clone(),
             observed_session_options: self.observed_session_options.clone(),
@@ -1359,6 +1364,7 @@ impl ActorContext {
 
     fn sync_live_state_and_bump_watch(&self) {
         let summary = SessionLiveSummary {
+            harness_id: self.harness_id.clone(),
             generation: self.sequencer.generation(),
             is_running: self.active_run_id.is_some(),
             pending_approvals: u32::try_from(self.pending_approvals.len()).unwrap_or(u32::MAX),
@@ -2176,6 +2182,57 @@ impl SessionHub {
         self.watch_tx.sessions_changed();
     }
 
+    /// 将按需探测获得的驱动级能力（推理强度与模型列表）无损补齐到冷态会话摘要快照并广播刷新。
+    pub fn refresh_probed_harness_capabilities(
+        &self,
+        probed: &HashMap<String, HarnessCapabilities>,
+    ) {
+        fn merge_discovered(target: &mut HarnessCapabilities, src: &HarnessCapabilities) -> bool {
+            let mut changed = false;
+            if target.supported_efforts.is_empty() && !src.supported_efforts.is_empty() {
+                target.supported_efforts.clone_from(&src.supported_efforts);
+                target.supports_effort = src.supports_effort;
+                changed = true;
+            }
+            for model in &src.models {
+                if !target.models.iter().any(|existing| existing == model) {
+                    target.models.push(model.clone());
+                    changed = true;
+                }
+            }
+            if target.default_model.is_none() && src.default_model.is_some() {
+                target.default_model.clone_from(&src.default_model);
+                changed = true;
+            }
+            changed
+        }
+
+        if let Ok(mut guard) = self.live_summaries.lock() {
+            for (_, summary) in guard.values_mut() {
+                if let Some(src) = probed.get(&summary.harness_id)
+                    && let Some(existing) = summary.capabilities.as_mut()
+                {
+                    let _ = merge_discovered(existing, src);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.session_configs.lock() {
+            for snap in guard.values_mut() {
+                if let Some(src) = probed.get(&snap.harness_id)
+                    && let Some(existing) = snap.capabilities.as_mut()
+                {
+                    let _ = merge_discovered(existing, src);
+                }
+            }
+        }
+        if probed
+            .values()
+            .any(|c| !c.models.is_empty() || !c.supported_efforts.is_empty())
+        {
+            self.notify_watch_updated();
+        }
+    }
+
     /// 返回监督器持有的待关注差分聚合器。
     #[must_use]
     pub const fn attention_tracker(&self) -> &Arc<AttentionTracker> {
@@ -2625,6 +2682,7 @@ impl SessionHub {
             || !pending_session_options.is_empty()
         {
             Some(SessionConfigSnapshot {
+                harness_id: stored.harness_id.clone(),
                 observed_model: None,
                 observed_permission_mode: None,
                 observed_session_options: BTreeMap::new(),
@@ -3580,6 +3638,7 @@ impl SessionHub {
                 (
                     actor_instance_id,
                     SessionLiveSummary {
+                        harness_id: record.harness_id.clone(),
                         generation: initial_gen,
                         is_running: false,
                         pending_approvals: 0,

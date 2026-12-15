@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watchEffect } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
 import { runningParents } from "../../shared/cards";
+import {
+  computeStepDurations,
+  formatStepDuration,
+  isStepInProgress,
+  isTimedStepKind,
+  sumStepDurations,
+  syncLiveStepTimings,
+  type StepTimingRecord,
+} from "../../shared/timing";
 import { display } from "./display";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
@@ -28,6 +37,47 @@ function refresh() {
   hidden.value = Math.max(0, total - limit.value);
 }
 const hidden = ref(0);
+const stepTimings = new Map<string, StepTimingRecord>();
+const nowMs = ref(Date.now());
+let tickTimer: ReturnType<typeof setInterval> | undefined;
+function stopStepTicker() {
+  if (tickTimer !== undefined) {
+    clearInterval(tickTimer);
+    tickTimer = undefined;
+  }
+}
+watchEffect(() => {
+  const hasLive = syncLiveStepTimings(items.value, stepTimings, Date.now());
+  if (hasLive) {
+    tickTimer ??= setInterval(() => { nowMs.value = Date.now(); }, 100);
+  } else {
+    stopStepTicker();
+    nowMs.value = Date.now();
+  }
+});
+const stepDurations = computed(() => computeStepDurations(items.value, stepTimings, nowMs.value));
+function itemDuration(key: string): string {
+  return formatStepDuration(stepDurations.value.get(key)?.ms);
+}
+function groupDuration(keys: readonly string[]): string {
+  return formatStepDuration(sumStepDurations(keys, stepDurations.value)?.ms);
+}
+const deferCompactTail = computed(() => {
+  if (mode.value !== "compact") return false;
+  const list = items.value;
+  if (!list.length) return false;
+  let tailStart = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const it = list[i]!;
+    if (it.kind === "user_prompt" || (it.kind === "assistant_message" && it.isComplete && it.text.trim().length > 0)) {
+      tailStart = i + 1;
+      break;
+    }
+  }
+  if (tailStart >= list.length) return false;
+  const tail = list.slice(tailStart);
+  return tail.some(it => isTimedStepKind(it.kind)) && tail.some(isStepInProgress);
+});
 let frame: number | undefined;
 const stop = index.subscribe(change => {
   gates.value = index.gates;
@@ -38,6 +88,7 @@ const stop = index.subscribe(change => {
   });
 });
 onBeforeUnmount(() => {
+  stopStepTicker();
   stop();
   if (frame !== undefined) cancelAnimationFrame(frame);
 });
@@ -51,7 +102,7 @@ const pendingOutside = computed(() => {
       entry.elicitationCard === item.elicitationCard) ? [item] : [];
   });
 });
-const entries = computed(() => display(items.value, mode.value, gates.value));
+const entries = computed(() => display(items.value, mode.value, gates.value, deferCompactTail.value));
 const cell = (item: Message) => ({ key: item.itemKey, item: shallowRef(item) });
 async function copy() {
   const all = index.range(props.scope, 0, index.range(props.scope, 0, 0).total).items;
@@ -80,7 +131,9 @@ async function copy() {
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+        <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail
+                    :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(entry.item.itemKey)"
+                    :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file mono"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
       </template>
@@ -91,10 +144,12 @@ async function copy() {
           </span>
           <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</span>
           <WorkbenchIcon name="chevron-right" :size="11" class="fold-caret" />
+          <span v-if="groupDuration(entry.items.map(it => it.itemKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(it => it.itemKey)) }}</span>
         </summary>
         <div class="child-fold-body">
           <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
-                      :expanded="mode === 'expanded'" :approvals="undefined" :gates="gates" />
+                      :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(item.itemKey)"
+                      :approvals="undefined" :gates="gates" />
         </div>
       </details>
     </template>
@@ -184,6 +239,8 @@ async function copy() {
 }
 .child-fold > summary {
   list-style: none;
+  width: 100%;
+  text-align: left;
   min-height: 26px;
   padding: 3px 8px;
   border-radius: 7px;
@@ -192,10 +249,9 @@ async function copy() {
   color: var(--text-secondary);
   cursor: pointer;
   user-select: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
+  gap: 7px;
 }
 .child-fold > summary::-webkit-details-marker {
   display: none;
@@ -205,7 +261,7 @@ async function copy() {
   color: var(--text-primary);
 }
 .fold-spark {
-  color: var(--accent-text);
+  color: var(--accent);
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -218,14 +274,27 @@ async function copy() {
 .child-fold[open] > summary .fold-caret {
   transform: rotate(90deg);
 }
+.fold-dur {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .child-fold-body {
-  margin: 2px 0 4px 12px;
-  padding: 2px 0 4px 10px;
-  border-left: 1px solid var(--border-hairline);
+  margin: 2px 0 2px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 section {
   min-width: 0;
   user-select: text;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 </style>

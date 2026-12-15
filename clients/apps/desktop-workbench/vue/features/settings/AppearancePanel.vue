@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { modes, themes, useAppearance, usePreferences, widths } from "../../models";
+import { modeMeta, modes, themes, useAppearance, usePreferences, widths } from "../../models";
+import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
 const preferences = usePreferences();
 const appearance = useAppearance();
@@ -38,14 +39,19 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
     </div>
   </fieldset>
 
-  <fieldset class="app-card row-card">
-    <div class="row-info">
-      <legend>对话过程</legend>
-      <span class="row-sub">控制思考块、只读探索与工作流步骤的默认折叠密度</span>
-    </div>
-    <div class="st-seg">
-      <button v-for="[id, title] in modes" :key="id" class="st-seg-btn" :aria-pressed="appearance.mode === id"
-              @click="appearance.selectMode(id)">{{ title }}</button>
+  <fieldset class="app-card">
+    <legend>执行过程显示模式</legend>
+    <p class="card-sub">设置对话中执行过程的显示方式。显示模式仅影响对话展示，不会删除执行记录。</p>
+    <div class="density-grid">
+      <button v-for="[id, title] in modes" :key="id" type="button" class="density-card"
+              :aria-label="title" :aria-pressed="appearance.mode === id"
+              @click="appearance.selectMode(id)">
+        <span class="density-card-head">
+          <span class="density-card-title">{{ title }} · {{ modeMeta[id].label }}</span>
+          <WorkbenchIcon v-if="appearance.mode === id" name="check" :size="13" class="density-check" />
+        </span>
+        <span class="density-card-desc">{{ modeMeta[id].desc }}</span>
+      </button>
     </div>
   </fieldset>
 </template>
@@ -185,6 +191,71 @@ legend {
 }
 .row-sub {
   font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.card-sub {
+  clear: both;
+  margin: -4px 0 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.density-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .density-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.density-card {
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1.5px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  text-align: left;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.density-card:hover {
+  border-color: var(--accent-border);
+}
+.density-card[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.density-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.density-card-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+.density-card[aria-pressed="true"] .density-card-title {
+  color: var(--accent-text);
+}
+
+.density-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.density-card-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
   color: var(--text-muted);
 }
 </style>

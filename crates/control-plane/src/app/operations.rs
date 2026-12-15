@@ -2,10 +2,10 @@ use super::{
     AccessScope, Arc, CancellationToken, ConnectionGrant, ContractErrorCategory, ControlPlaneApp,
     HarnessConfigListResult, HarnessConfigRemoveParams, HarnessConfigRemoveResult,
     HarnessConfigUpdateParams, HarnessReloadEnvParams, HarnessReloadEnvResult,
-    HarnessRuntimeConfigItem, HostBackupCreateParams, HostBackupCreatedResult, HostDoctorSummary,
-    HostLogLevel, HostStatusSnapshot, KeyProtectionLevel, LocalAdminToken, PRODUCT_VERSION,
-    PROTOCOL_VERSION, StorageCompactColdParams, StorageCompactColdResult, StorageStatsResult,
-    current_unix_ms, spawn_blocking, validate_host_backup_output_path,
+    HarnessRuntimeConfigItem, HashMap, HostBackupCreateParams, HostBackupCreatedResult,
+    HostDoctorSummary, HostLogLevel, HostStatusSnapshot, KeyProtectionLevel, LocalAdminToken,
+    PRODUCT_VERSION, PROTOCOL_VERSION, StorageCompactColdParams, StorageCompactColdResult,
+    StorageStatsResult, current_unix_ms, spawn_blocking, validate_host_backup_output_path,
 };
 
 impl ControlPlaneApp {
@@ -115,6 +115,13 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::Unauthorized);
         }
         let mut harnesses = self.harness_port.list_harness_configs().await?;
+        let probed_caps: HashMap<_, _> = harnesses
+            .iter()
+            .filter(|h| h.enabled)
+            .map(|h| (h.harness_id.clone(), h.capabilities.clone()))
+            .collect();
+        self.session_hub
+            .refresh_probed_harness_capabilities(&probed_caps);
         let mut available_catalog = self.harness_port.list_harness_catalog().await?;
         // 失败关闭：无本机管理令牌（如 RemoteClient）一律抹除宿主机本地物理路径与自定义启动参数。
         if grant.admin_token().is_none() {
