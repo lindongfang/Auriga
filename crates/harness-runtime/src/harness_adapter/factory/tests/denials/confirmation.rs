@@ -3,6 +3,8 @@ use super::*;
 use futures_util::FutureExt;
 use std::time::Duration;
 
+mod handoff;
+
 async fn confirm_while_reading(
     fixture: &Fixture,
     meter: &Arc<Meter>,

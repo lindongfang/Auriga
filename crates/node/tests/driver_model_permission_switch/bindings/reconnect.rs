@@ -1,6 +1,9 @@
 //! 跟踪驱动事件端的寿命，分别验证卸载、失败事件和事件通道结束。
 use super::*;
 
+#[path = "catalog.rs"]
+mod catalog;
+
 #[derive(Clone, Copy)]
 enum Disconnect {
     Unload,

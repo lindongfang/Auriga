@@ -1521,14 +1521,8 @@ impl ActorContext {
             }
             _ => {}
         }
-        self.refresh_cold_capabilities_if_needed(
-            crate::ports::harness::ColdOperation::Review,
-            |c| c.supports_review,
-        )
-        .await?;
-        if !self.capabilities.supports_review {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
+        self.operation_capabilities(crate::ports::harness::ColdOperation::Review)
+            .await?;
         let handle = self.ensure_harness_ready().await?;
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
@@ -1653,14 +1647,11 @@ impl ActorContext {
         let Some(native_id) = self.native_session_id.clone() else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        self.refresh_cold_capabilities_if_needed(crate::ports::harness::ColdOperation::Fork, |c| {
-            c.supports_fork
-        })
-        .await?;
-        if !self.capabilities.supports_fork {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        Ok((native_id, self.capabilities.clone()))
+        self.operation_capabilities(crate::ports::harness::ColdOperation::Fork)
+            .await?;
+        let mut caps = self.capabilities.clone();
+        caps.supports_fork = true;
+        Ok((native_id, caps))
     }
 
     async fn cold_session_capabilities(&self) -> SessionCapabilities {
@@ -1699,10 +1690,11 @@ impl ActorContext {
                 self.publish_config_update();
                 return Ok(());
             }
-            self.capabilities = snapshot.capabilities;
+            validate_session_override_patch(&mut patch, &snapshot.capabilities)?;
+        } else {
+            validate_session_override_patch(&mut patch, &self.capabilities)?;
         }
 
-        validate_session_override_patch(&mut patch, &self.capabilities)?;
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
             match handle.set_session_config(&patch).await {

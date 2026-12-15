@@ -56,9 +56,15 @@ impl ActorContext {
         options: &BTreeMap<String, String>,
         scope: SessionOptionScopeWire,
     ) -> Result<(), ContractErrorCategory> {
-        if let Some(original) = &self.original_options
-            && !options.is_empty()
-        {
+        if options.is_empty() {
+            return Ok(());
+        }
+        // 冷态时即使从未隐藏过选项，已有握手的首项也优先于目录中的同名项。
+        let original = self.original_options.as_deref().or_else(|| {
+            let descriptors = &self.capabilities.option_descriptors;
+            (self.harness.is_none() && !descriptors.is_empty()).then_some(descriptors.as_slice())
+        });
+        if let Some(original) = original {
             validate_option_descriptors(options, scope, original, false)
                 .map_err(SessionConfigValidationError::category)?;
             if self.harness.is_some()

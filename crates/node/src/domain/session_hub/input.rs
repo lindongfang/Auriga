@@ -6,6 +6,8 @@ use super::{
     current_unix_ms, validate_options_for_scope_detailed, validate_options_syntax_detailed,
     validate_turn_options,
 };
+use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
+use std::borrow::Cow;
 
 impl ActorContext {
     pub(super) async fn admit_execution(&mut self, run: &str) -> Result<(), ContractErrorCategory> {
@@ -104,62 +106,68 @@ impl ActorContext {
         }
     }
 
-    pub(super) async fn refresh_cold_capabilities_if_needed<F>(
+    // 旧端口缺少显式确认时，目录只为本次操作提供候选。接纳握手才可替换会话能力。
+    pub(super) async fn operation_capabilities(
         &mut self,
-        operation: crate::ports::harness::ColdOperation,
-        has_capability: F,
-    ) -> Result<(), PromptError>
-    where
-        F: Fn(&HarnessCapabilities) -> bool,
-    {
-        use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
-        if self.harness.is_some() {
-            return Ok(());
-        }
-        let spec = HarnessLaunchSpec {
-            harness_id: self.harness_id.clone(),
-            workspace_path: self.workspace_path.clone(),
-            root_session_id: Some(self.session_id.clone()),
+        operation: ColdOperation,
+    ) -> Result<Cow<'_, HarnessCapabilities>, PromptError> {
+        let supported = |caps: &HarnessCapabilities| match operation {
+            ColdOperation::Fork => caps.supports_fork,
+            ColdOperation::Review => caps.supports_review,
+            ColdOperation::Effort => caps.supports_effort,
         };
-        if let Some(supported) = self
-            .harness_port
-            .confirm_operation(spec, self.native_session_id.clone(), operation)
-            .await?
-        {
-            if !supported {
-                match operation {
-                    ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
-                    ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
-                    ColdOperation::Effort => self.refresh_effort_denial(),
+        if self.harness.is_none() {
+            let spec = HarnessLaunchSpec {
+                harness_id: self.harness_id.clone(),
+                workspace_path: self.workspace_path.clone(),
+                root_session_id: Some(self.session_id.clone()),
+            };
+            match self
+                .harness_port
+                .confirm_operation(spec, self.native_session_id.clone(), operation)
+                .await?
+            {
+                Some(false) => {
+                    match operation {
+                        ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
+                        ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
+                        ColdOperation::Effort => self.refresh_effort_denial(),
+                    }
+                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
                 }
-                return Err(ContractErrorCategory::CapabilityUnsupported.into());
+                Some(true) if matches!(operation, ColdOperation::Fork) => {
+                    self.capabilities.supports_fork = true;
+                }
+                Some(true) => {
+                    self.ensure_harness_ready().await?;
+                }
+                None if !supported(&self.capabilities) => {
+                    let catalog = self.cold_session_capabilities().await.capabilities;
+                    if supported(&catalog) {
+                        return Ok(Cow::Owned(catalog));
+                    }
+                    self.ensure_harness_ready().await?;
+                }
+                None => {}
             }
-            if matches!(operation, ColdOperation::Fork) {
-                self.capabilities.supports_fork = true;
-            } else {
-                let _ = self.ensure_harness_ready().await?;
-            }
-            return Ok(());
         }
-        if has_capability(&self.capabilities) {
-            return Ok(());
+        if !supported(&self.capabilities) {
+            return Err(ContractErrorCategory::CapabilityUnsupported.into());
         }
-        self.capabilities = self.cold_session_capabilities().await.capabilities;
-        if !has_capability(&self.capabilities) {
-            let _ = self.ensure_harness_ready().await?;
-        }
-        Ok(())
+        Ok(Cow::Borrowed(&self.capabilities))
     }
 
     // 强度确认也可能恢复会话。先核对原始作用域和值，默认项保留到新握手核验后。
     async fn precheck_turn_options(
-        &mut self,
+        &self,
         options: &BTreeMap<String, String>,
     ) -> Result<(), ContractErrorCategory> {
         if options.is_empty() {
             return Ok(());
         }
-        if self.original_options.is_some() {
+        if self.original_options.is_some()
+            || (self.harness.is_none() && !self.capabilities.option_descriptors.is_empty())
+        {
             return self.check_original_options(options, SessionOptionScopeWire::Turn);
         }
         if self.harness.is_some() {
@@ -168,15 +176,13 @@ impl ActorContext {
                 .map(|_| ())
                 .map_err(SessionConfigValidationError::category);
         }
-        if self.capabilities.option_descriptors.is_empty() {
-            validate_options_syntax_detailed(options)
-                .map_err(SessionConfigValidationError::category)?;
-            self.capabilities = self.cold_session_capabilities().await.capabilities;
-        }
+        validate_options_syntax_detailed(options)
+            .map_err(SessionConfigValidationError::category)?;
+        let catalog = self.cold_session_capabilities().await;
         validate_options_for_scope_detailed(
             options,
             SessionOptionScopeWire::Turn,
-            &self.capabilities,
+            &catalog.capabilities,
             false,
         )
         .map(|_| ())
@@ -201,17 +207,9 @@ impl ActorContext {
                 if trimmed.is_empty() {
                     return Err(ContractErrorCategory::InvalidRequest.into());
                 }
-                self.refresh_cold_capabilities_if_needed(
-                    crate::ports::harness::ColdOperation::Effort,
-                    |c| c.supports_effort,
-                )
-                .await?;
-                if !self.capabilities.supports_effort {
-                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
-                }
-                if !self.capabilities.supported_efforts.is_empty()
-                    && !self
-                        .capabilities
+                let caps = self.operation_capabilities(ColdOperation::Effort).await?;
+                if !caps.supported_efforts.is_empty()
+                    && !caps
                         .supported_efforts
                         .iter()
                         .any(|allowed| allowed == trimmed)

@@ -159,14 +159,22 @@ impl FactoryBackend {
             D::Negotiated => {}
         }
         let slot = binding.flight(op);
+        let current_denial = || {
+            if !self.observations.current(spec, id, binding) {
+                return Err(DriverError::InternalUnavailable);
+            }
+            Ok(binding.denied(op))
+        };
         let observed = slot
             .get_or_try_init(|| async {
-                // 前一次确认取消或失败后，等待者可能已持有过期租约。
-                if !self.observations.current(spec, id, binding) {
-                    return Err(DriverError::InternalUnavailable);
+                // 取消或失败后，等待者仍可能持有已被实发否定替换的旧槽。
+                if current_denial()? {
+                    return Ok(O::Unsupported);
                 }
                 let driver = self.instance()?;
-                if !Self::implements(driver.as_ref(), op) {
+                let implemented = Self::implements(driver.as_ref(), op);
+                // 自定义入口检查允许回调，期间原记录可能被替换或收窄。
+                if current_denial()? || !implemented {
                     return Ok(O::Unsupported);
                 }
                 let answer = match driver.negotiate(op, spec, id).await {
@@ -179,20 +187,14 @@ impl FactoryBackend {
                 let denied = answer == O::Unsupported
                     || !Self::implements(driver.as_ref(), op)
                     || (op == C::StructuredContent && !binding.has_content_entry());
-                if !self.observations.current(spec, id, binding) {
-                    return Err(DriverError::InternalUnavailable);
-                }
-                Ok(if denied || binding.denied(op) {
+                Ok(if current_denial()? || denied {
                     O::Unsupported
                 } else {
                     answer
                 })
             })
             .await?;
-        if !self.observations.current(spec, id, binding) {
-            return Err(DriverError::InternalUnavailable);
-        }
-        if binding.denied(op) {
+        if current_denial()? {
             return Ok(Some(false));
         }
         Ok(match observed {

@@ -20,6 +20,7 @@ struct Fixture {
     probes: AtomicUsize,
     answered: std::sync::atomic::AtomicBool,
     after_negotiation: Mutex<Option<Box<dyn FnOnce() -> bool + Send>>>,
+    effort_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pending_probe: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     negotiated: Mutex<Option<Result<O, DriverError>>>,
     reader: Arc<Mutex<Option<Arc<dyn AttachmentReader>>>>,
@@ -53,6 +54,12 @@ impl DriverFactory for Factory {
 }
 impl Driver for Fixture {
     fn contradicts(&self, c: Capability) -> bool {
+        if c == Capability::Effort {
+            let hook = self.effort_check.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         if self.answered.load(Ordering::Acquire)
             && matches!(c, Capability::Models | Capability::StructuredContent)
         {

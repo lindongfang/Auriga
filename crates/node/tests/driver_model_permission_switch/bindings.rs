@@ -33,6 +33,7 @@ pub(super) struct Dispatch {
     pub(super) effort_answer: Option<Result<Observation, DriverError>>,
     pub(super) fork_barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub(super) forks: usize,
+    pub(super) reviews: usize,
     pub(super) reject_resume: bool,
     pub(super) failed_resumes: usize,
     pub(super) inputs: Vec<(String, Vec<String>)>,

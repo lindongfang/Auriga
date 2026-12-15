@@ -53,6 +53,7 @@ struct Calls {
 #[derive(Clone)]
 struct Sample {
     state: Arc<Mutex<Calls>>,
+    catalog_reads: Arc<std::sync::atomic::AtomicUsize>,
     declared: bool,
     pending_mode: bool,
     binding_scope: Option<api::SessionOptionScope>,
@@ -143,6 +144,8 @@ impl api::Driver for Sample {
             .then_some(self)
     }
     fn capabilities(&self) -> api::HarnessCapabilities {
+        self.catalog_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut caps = api::HarnessCapabilities {
             driver_track: api::DriverTrack::Native,
             supports_native_resume: true,
@@ -332,6 +335,10 @@ impl api::HarnessSessionHandle for Session {
         let rejected = calls.reject.take();
         Box::pin(async move { rejected.map_or(Ok(()), Err) })
     }
+    fn start_review(&self, _: api::ReviewTarget) -> BoxFuture<'_, Result<String, DriverError>> {
+        self.sample.calls().binding.reviews += 1;
+        Box::pin(async { Err(DriverError::CapabilityUnsupported) })
+    }
     fn requires_initial_config_reapply_on_resume(&self) -> bool {
         self.initial_volatile
     }
@@ -448,6 +455,7 @@ impl Rig {
         .expect("host");
         let sample = Sample {
             state: Arc::default(),
+            catalog_reads: Arc::default(),
             declared,
             pending_mode,
             binding_scope,
