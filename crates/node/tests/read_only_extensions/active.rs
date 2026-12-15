@@ -61,6 +61,56 @@ async fn park(pair: &Pair, o: &mut Owner, root: &TempTestDir) -> String {
     sid
 }
 
+const DEADLINE: Duration = Duration::from_secs(5);
+const TOLERANCE: Duration = Duration::from_millis(400);
+
+fn expired_on_time(start: Instant, released: Instant) -> bool {
+    released.duration_since(start).abs_diff(DEADLINE) <= TOLERANCE
+}
+
+#[test]
+fn dreg_004_timeout_excludes_backoff_and_rejects_late_reclamation() {
+    let start = Instant::now();
+    let early = start + Duration::from_secs(4);
+    let reentry = early + Duration::from_secs(1);
+    assert_eq!(reentry.duration_since(start), DEADLINE);
+    assert!(!expired_on_time(start, early));
+    assert!(!expired_on_time(start, start + Duration::from_secs(6)));
+    assert!(expired_on_time(start, start + DEADLINE));
+}
+
+async fn observe_timeout(pair: &Pair, held: &tokio::sync::oneshot::Sender<Receipt>) {
+    let sink = &pair.sink;
+    let (start, _) = sink.timing(0);
+    tokio::time::sleep_until((start + Duration::from_millis(4300)).into()).await;
+    assert!(!held.is_closed());
+    assert!(sink.timing(0).1.is_none());
+    assert_eq!(sink.returned.load(Ordering::SeqCst), 0);
+    assert_eq!(sink.active.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.events().len(), 1);
+    let before = start.elapsed();
+    assert!(
+        before < DEADLINE.checked_sub(TOLERANCE).unwrap(),
+        "inconclusive pre-deadline sample"
+    );
+    until(|| held.is_closed() && sink.timing(0).1.is_some()).await;
+    let after = start.elapsed();
+    let released = sink.timing(0).1.unwrap();
+    eprintln!(
+        "DREG-004 {:?} before_ms={} released_ms={} after_ms={} tolerance_ms={}",
+        pair.first,
+        before.as_millis(),
+        released.duration_since(start).as_millis(),
+        after.as_millis(),
+        TOLERANCE.as_millis()
+    );
+    assert!(expired_on_time(start, released), "outside receive timeout");
+    assert!(
+        after <= DEADLINE + TOLERANCE,
+        "inconclusive post-deadline sample"
+    );
+}
+
 async fn disrupt(
     cut: Cut,
     pair: &Pair,
@@ -73,15 +123,28 @@ async fn disrupt(
             if cut == Cut::Retry {
                 held.send(Receipt::Retry).unwrap();
             } else {
-                until(|| held.is_closed()).await;
+                observe_timeout(pair, &held).await;
                 assert!(held.send(Receipt::Accepted).is_err());
             }
             o.wait(ID, 3).await;
             let events = pair.sink.events();
             let witness = pair.peer.events();
             assert!(
+                witness[0].id.ne(&witness[1].id),
+                "missing independent event"
+            );
+            assert!(
                 events.eq(&[witness[0].clone(), witness[1].clone(), witness[0].clone()]),
                 "unexpected event identity or order"
+            );
+            let (start, released) = pair.sink.timing(0);
+            let (reentry, _) = pair.sink.timing(2);
+            let gap = reentry.checked_duration_since(released.unwrap()).unwrap();
+            eprintln!(
+                "DREG-004 {:?} {cut:?} reentry_ms={} after_release_ms={}",
+                pair.first,
+                reentry.duration_since(start).as_millis(),
+                gap.as_millis()
             );
             assert_eq!(
                 pair.sink.returned.load(Ordering::SeqCst),
@@ -127,7 +190,6 @@ async fn exercise(first: First, cut: Cut) {
     }
     o.change("also", ID, Op::Grant, Some(K::TurnFailed)).await;
     let held = pair.sink.hold();
-    let start = Instant::now();
     let sid = park(&pair, &mut o, &root).await;
     let old = pair.peer.events();
     let before = backup(&root, &host, "before");
@@ -137,9 +199,6 @@ async fn exercise(first: First, cut: Cut) {
         assert_eq!(row(&before, &e.id), Some((epoch, 0, 0, false)));
     }
     let count = disrupt(cut, &pair, &mut o, &root, held).await;
-    if cut == Cut::Timeout {
-        assert!(start.elapsed() >= Duration::from_secs(5));
-    }
     check_running(&pair, &sid);
     o.state(&sid, true, 0).await;
     o.wait(PEER, 2).await;
@@ -221,8 +280,14 @@ async fn dreg_004_live_turn_remains_bound_through_receiver_changes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dreg_004_resolved_approval_is_retried_only_for_its_original_audience() {
+    for order in ORDERS {
+        resolved_approval(order).await;
+    }
+}
+
+async fn resolved_approval(order: First) {
     let root = TempTestDir::new("dreg-pending");
-    let pair = Pair::new(First::Factory);
+    let pair = Pair::new(order);
     let host = pair.start(&root).await;
     let mut o = owner(&host, true).await;
     enable(&mut o, PEER).await;

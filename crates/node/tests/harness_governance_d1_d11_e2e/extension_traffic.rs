@@ -1,5 +1,6 @@
 //! Codex 共享守护的实收比较。PID 和每个进程的请求号分别归一化。
 use super::*;
+use auriga_platform::process::spawner::Snapshot as RegistrySnapshot;
 use support::process_identity::{self, Launch, Snapshot};
 
 pub(super) fn launches(meta: &Path) -> Vec<Launch> {
@@ -19,6 +20,7 @@ pub(super) fn launches(meta: &Path) -> Vec<Launch> {
 }
 
 pub(super) fn live(host: &HeadlessHost, launch: Launch) {
+    assert_eq!(host.process_registry().snapshot().registered, 1);
     assert!(host.process_registry().is_pid_managed(launch.pid));
     assert!(Snapshot::read(&[launch]).unwrap().confirms(launch));
 }
@@ -31,6 +33,7 @@ pub(super) fn reaped(host: &HeadlessHost, expected: &[Launch]) {
             .pids()
             .any(|pid| host.process_registry().is_pid_managed(pid))
     );
+    assert!(empty(host.process_registry().snapshot()));
     process_identity::report("DREG-006 shared", expected);
 }
 
@@ -143,6 +146,61 @@ fn check_window(
     assert!(elapsed + MARGIN < period + changed, "idle period restarted");
 }
 
+fn empty(state: RegistrySnapshot) -> bool {
+    state.registered == 0 && state.resources == 0 && state.drained()
+}
+
+async fn wait_for_reclaim(host: &HeadlessHost, original: Launch, start: Instant, managed: bool) {
+    let (mut exit, mut clear) = (None, None);
+    loop {
+        if exit.is_none()
+            && Snapshot::read(&[original])
+                .unwrap()
+                .remaining(&[original])
+                .is_empty()
+        {
+            exit = Some(start.elapsed());
+        }
+        let state = host.process_registry().snapshot();
+        if empty(state) {
+            assert!(!host.process_registry().is_pid_managed(original.pid));
+            clear.get_or_insert_with(|| start.elapsed());
+        } else {
+            assert!(
+                clear.is_none(),
+                "registration returned without a wake request"
+            );
+        }
+        if let (Some(exited), Some(cleared)) = (exit, clear) {
+            eprintln!(
+                "DREG-006 managed={managed} exit_ms={} clear_ms={} registered={} resources={} drained={}",
+                exited.as_millis(),
+                cleared.as_millis(),
+                state.registered,
+                state.resources,
+                state.drained()
+            );
+            for elapsed in [exited, cleared] {
+                assert!(elapsed.abs_diff(DAEMON) <= MARGIN);
+            }
+            assert!(!empty(RegistrySnapshot {
+                registered: 1,
+                ..state
+            }));
+            assert!(!empty(RegistrySnapshot {
+                resources: 1,
+                ..state
+            }));
+            return;
+        }
+        assert!(
+            start.elapsed() <= DAEMON + MARGIN,
+            "reclaim incomplete: {exit:?} {clear:?} {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn intervene(
     host: &HeadlessHost,
     tmp: &TempTestDir,
@@ -232,7 +290,7 @@ async fn under_capacity(work: &Path, managed: bool) -> Vec<(usize, Value)> {
     let observed = drained.elapsed();
     live(&host, original);
     assert_eq!(codex_requests(&wire).len(), idle.len());
-    wait_for_process_release(&host, original.pid).await;
+    wait_for_reclaim(&host, original, drained, managed).await;
     check_window(managed, "daemon", zero, drained, DAEMON, action, observed);
     reaped(&host, &[original]);
     browse(
@@ -245,6 +303,7 @@ async fn under_capacity(work: &Path, managed: bool) -> Vec<(usize, Value)> {
     )
     .await;
     assert_eq!(launches(&meta), [original]);
+    reaped(&host, &[original]);
     let (out, next) = send_prompt_and_collect_with_cursor(&mut c, &sid, "  resumed\n  ").await;
     assert_eq!(next.generation, cursor.generation);
     assert!(next.last_event_seq > cursor.last_event_seq);

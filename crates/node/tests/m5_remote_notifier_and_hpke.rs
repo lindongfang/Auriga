@@ -13,6 +13,9 @@ mod history;
 mod local_pump;
 #[path = "m5_remote_notifier_and_hpke/receipts.rs"]
 mod receipts;
+#[allow(dead_code, reason = "此目标复用双注册夹具，不驱动回合或挂起接收者")]
+#[path = "read_only_extensions/registration.rs"]
+mod registration;
 mod support;
 
 use std::collections::BTreeMap;

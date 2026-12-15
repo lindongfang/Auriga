@@ -6,12 +6,19 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU32, Ordering},
 };
+use std::time::Instant;
 use tokio::sync::oneshot;
 
-pub(super) struct Sink {
+struct Attempt {
+    event: Event,
+    entered: Instant,
+    released: Option<Instant>,
+}
+
+pub(crate) struct Sink {
     pub declaration: Declaration,
     pub count: Arc<AtomicU32>,
-    events: Mutex<Vec<Event>>,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
     next: Mutex<Option<oneshot::Receiver<Receipt>>>,
     pub active: Arc<AtomicU32>,
     pub returned: Arc<AtomicU32>,
@@ -30,7 +37,7 @@ impl Sink {
                 subscriptions,
             },
             count: Arc::default(),
-            events: Mutex::default(),
+            attempts: Arc::default(),
             next: Mutex::default(),
             active: Arc::default(),
             returned: Arc::default(),
@@ -47,15 +54,32 @@ impl Sink {
     }
 
     pub fn events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
+        self.attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.event.clone())
+            .collect()
+    }
+
+    pub fn timing(&self, index: usize) -> (Instant, Option<Instant>) {
+        let attempts = self.attempts.lock().unwrap();
+        let a = &attempts[index];
+        (a.entered, a.released)
     }
 }
 
-struct Pending(Arc<AtomicU32>);
+struct Pending {
+    active: Arc<AtomicU32>,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
+    index: usize,
+}
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let released = Instant::now();
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        self.attempts.lock().unwrap()[self.index].released = Some(released);
     }
 }
 
@@ -65,17 +89,30 @@ impl Subscriber for Sink {
     }
 
     fn receive(&self, event: Event) -> Reception {
+        let entered = Instant::now();
         self.count.fetch_add(1, Ordering::SeqCst);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);
-        let pending = Pending(self.active.clone());
         let returned = self.returned.clone();
         let next = self.next.lock().unwrap().take();
         let record = self
             .directory
             .get()
             .map(|dir| (dir.clone(), event.clone(), self.effects.clone()));
-        self.events.lock().unwrap().push(event);
+        let pending = {
+            let mut attempts = self.attempts.lock().unwrap();
+            let index = attempts.len();
+            attempts.push(Attempt {
+                event,
+                entered,
+                released: None,
+            });
+            Pending {
+                active: self.active.clone(),
+                attempts: self.attempts.clone(),
+                index,
+            }
+        };
         Box::pin(async move {
             let _pending = pending;
             if let Some((dir, event, count)) = record {

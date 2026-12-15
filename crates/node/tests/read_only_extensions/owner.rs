@@ -11,11 +11,32 @@ use std::{
 };
 use tokio::sync::mpsc::{Receiver, Sender};
 
+pub(super) fn query_id(name: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{name}-query-{seq}")
+}
+
+#[test]
+#[should_panic(expected = "DREG duplicate ordinary status key")]
+fn dreg_005_detects_reset_ordinary_query_sequence() {
+    remember_query("reset-check", "status-1");
+    remember_query("reset-check", "status-1");
+}
+
+type Queries = std::collections::BTreeSet<(String, String)>;
+
+fn remember_query(node: &str, id: &str) {
+    // 此夹具的普通查询全部属于 local:owner。节点重启不清除已发号。
+    static SEEN: std::sync::Mutex<Queries> = std::sync::Mutex::new(Queries::new());
+    let fresh = SEEN.lock().unwrap().insert((node.into(), id.into()));
+    assert!(fresh, "DREG duplicate ordinary status key");
+}
+
 pub(super) struct Owner {
     node: String,
     pub(super) tx: Sender<ClientFrame>,
     pub(super) rx: Receiver<ServerFrame>,
-    pub(super) seq: u32,
 }
 impl Owner {
     pub(super) async fn handshake(
@@ -57,7 +78,6 @@ impl Owner {
             node: node_id.into(),
             tx,
             rx,
-            seq: 0,
         }
     }
     pub(super) async fn send(&mut self, id: &str, command: CommandPayload) -> CommandOutcome {
@@ -106,9 +126,10 @@ impl Owner {
         status
     }
     pub(super) async fn status(&mut self, name: &str) -> ExtensionStatus {
-        self.seq += 1;
-        self.change(&format!("status-{}", self.seq), name, Op::Status, None)
-            .await
+        let key = query_id("status");
+        let reply = self.change(&key, name, Op::Status, None).await;
+        remember_query(&self.node, &key);
+        reply
     }
     pub(super) async fn wait(&mut self, name: &str, count: u32) {
         tokio::time::timeout(Duration::from_secs(12), async {
@@ -128,14 +149,11 @@ impl Owner {
 }
 
 pub(super) async fn owner(host: &HeadlessHost, feature: bool) -> Owner {
-    static BLOCK: AtomicU32 = AtomicU32::new(1);
-    let mut o = Owner::handshake(
+    Owner::handshake(
         host.node_id(),
         host.open_in_process_channel(),
         ClientKind::LocalWorkbench,
         feature,
     )
-    .await;
-    o.seq = BLOCK.fetch_add(1, Ordering::Relaxed) * 100_000;
-    o
+    .await
 }

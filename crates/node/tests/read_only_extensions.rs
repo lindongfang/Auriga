@@ -3,7 +3,10 @@
 mod dual;
 #[path = "read_only_extensions/owner.rs"]
 mod extension_owner;
+#[path = "read_only_extensions/registration.rs"]
+mod registration;
 use extension_owner::{Owner, owner};
+use registration::record_once;
 mod support;
 use auriga_extension::api::{Event, Kind, Reception};
 use auriga_node::test_support::extension_probe::{Probe, observe_next_start};
@@ -98,10 +101,9 @@ impl Owner {
     async fn state(&mut self, id: &str, running: bool, pending: u32) {
         tokio::time::timeout(Duration::from_secs(12), async {
             loop {
-                self.seq += 1;
                 let result = self
                     .send(
-                        &format!("list-{}", self.seq),
+                        &extension_owner::query_id("list"),
                         CommandPayload::SessionList(SessionListParams {
                             include_archived: false,
                         }),
@@ -195,13 +197,23 @@ async fn roext_003_004_owner_negotiation_and_restart() {
     let status = owner.op("counter", Op::Status, None);
     assert!(matches!(
         owner.send("grant", status).await,
-        CommandOutcome::Err { .. }
+        CommandOutcome::Err {
+            category: auriga_protocol::ContractErrorCategory::InvalidRequest,
+            ..
+        }
     ));
-    owner.status("counter").await;
+    // 双向占键用例显式指定相同请求号，不依赖轮询次数。
+    assert_eq!(
+        owner.change("status-2", "counter", Op::Status, None).await,
+        granted
+    );
     let mutating = owner.op("counter", Op::Disable, None);
     assert!(matches!(
         owner.send("status-2", mutating).await,
-        CommandOutcome::Err { .. }
+        CommandOutcome::Err {
+            category: auriga_protocol::ContractErrorCategory::InvalidRequest,
+            ..
+        }
     ));
     owner.change("revoke", "counter", Op::Revoke, k).await;
     node.shutdown().await;
@@ -351,20 +363,6 @@ fn grant(id: &str) -> auriga_control_store::extensions::Mutation {
         },
         max_per_client: 512,
         prune_before_ms: 0,
-    }
-}
-
-// 受控业务替身以创建空文件为唯一效果。原子创建和持久去重共用一个结果。
-fn record_once(dir: &std::path::Path, event: &Event) -> bool {
-    assert!(event.id.len() == 64 && event.id.bytes().all(|b| b.is_ascii_hexdigit()));
-    let path = dir.join(&event.id);
-    match fs::File::create_new(path) {
-        Ok(file) => {
-            file.sync_all().unwrap();
-            true
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
-        Err(err) => panic!("effect failed {:?}", err.kind()),
     }
 }
 

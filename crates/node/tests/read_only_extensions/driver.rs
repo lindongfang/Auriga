@@ -4,20 +4,20 @@ use auriga_harness_api::{
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub(super) const ID: &str = "observer";
+pub(crate) const ID: &str = "observer";
 const PREFIX: &str = "observer:";
 
 type Tx = api::mpsc::Sender<Frame>;
 type ResultFut<'a> = BoxFuture<'a, Result<(), DriverError>>;
 
 #[derive(Clone, Default)]
-pub(super) struct Factory {
+pub(crate) struct Factory {
     pub spec: Option<api::DriverDescriptor>,
     calls: Arc<Mutex<Calls>>,
 }
 
 #[derive(Default)]
-pub(super) struct Calls {
+pub(crate) struct Calls {
     pub descriptions: u32,
     pub creates: u32,
     pub opens: u32,

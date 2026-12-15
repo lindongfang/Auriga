@@ -5,6 +5,9 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "replay_check.rs"]
+mod replay_check;
+
 const FAILED: Option<K> = Some(K::TurnFailed);
 
 struct Saved {
@@ -74,12 +77,6 @@ impl Saved {
             self.key
         );
         time
-    }
-
-    async fn replay(&self, o: &mut Owner, db: &Connection) {
-        let result = o.change(self.key, ID, self.op, self.kind).await;
-        assert_eq!(result, self.status);
-        assert_eq!(self.verify(db, o), self.time);
     }
 }
 
@@ -182,7 +179,7 @@ fn inject(root: &TempTestDir) {
         .unwrap();
 }
 
-async fn change_policy(root: &TempTestDir) -> (Vec<Saved>, Event) {
+async fn change_policy(root: &TempTestDir) -> (Vec<Saved>, Event, CancellationToken) {
     inject(root);
     let pair = Pair::new(First::Factory);
     let host = pair.start(root).await;
@@ -233,7 +230,7 @@ async fn change_policy(root: &TempTestDir) -> (Vec<Saved>, Event) {
         .unwrap()
         .execute_batch("DROP TRIGGER reject_one")
         .unwrap();
-    (records, original)
+    (records, original, token)
 }
 
 async fn eviction(s: &mut Session<'_>, bus: &Broadcast, original: &Event) {
@@ -289,7 +286,7 @@ async fn eviction(s: &mut Session<'_>, bus: &Broadcast, original: &Event) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn dreg_009_replay_returns_prior_counts_without_reviving_grants() {
     let root = TempTestDir::new("tx-ledger");
-    let (records, original) = change_policy(&root).await;
+    let (mut records, original, token) = change_policy(&root).await;
     let pair = Pair::new(First::Subscriber);
     let host = pair.start(&root).await;
     let bus = pair.bus.get().unwrap().upgrade().unwrap();
@@ -303,10 +300,9 @@ async fn dreg_009_replay_returns_prior_counts_without_reviving_grants() {
     let current = s.o.status(ID).await;
     assert_eq!(current.grants, [K::TurnFailed]);
     assert_eq!(current.failures, 0);
-    let db = backup(&root, &host, "first-replay");
-    for rec in &records {
-        rec.replay(&mut s.o, &db).await;
-    }
+    assert!(current.enabled);
+    let access = replay_check::Access::new(&bus, token);
+    access.group(&mut s, &records, &current).await;
     denied(&mut s.o, "K", ID, Op::Grant, FAILED, Error::InvalidRequest).await;
     assert_eq!(s.o.status(ID).await, current);
     assert!(bus.admission(ID, K::TurnCompleted, 3).is_none());
@@ -315,12 +311,12 @@ async fn dreg_009_replay_returns_prior_counts_without_reviving_grants() {
     assert_eq!(s.o.status(ID).await, current);
     let retry = s.commit("reject", Op::Revoke, FAILED, 5, (0, 0, 1)).await;
     let off = s.commit("off", Op::Disable, None, 6, (0, 0, 1)).await;
-    let db = backup(&root, &host, "after-replay");
-    for rec in records.iter().chain([&retry, &off]) {
-        rec.replay(&mut s.o, &db).await;
-    }
-    assert_eq!(s.o.status(ID).await, off.status);
-    assert_eq!(ledger(&db), (6, 0, 0));
+    let disabled = off.status.clone();
+    assert!(disabled.grants.is_empty());
+    records.extend([retry, off]);
+    access.group(&mut s, &records, &disabled).await;
+    assert_eq!(s.o.status(ID).await, disabled);
+    assert_eq!(ledger(&backup(&root, &host, "after-replay")), (6, 0, 0));
     eviction(&mut s, &bus, &original).await;
     drop((s, bus));
     host.shutdown().await;

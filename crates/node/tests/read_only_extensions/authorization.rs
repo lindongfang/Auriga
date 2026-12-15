@@ -75,37 +75,38 @@ fn check_tables(db: &rusqlite::Connection) {
     }
 }
 
-fn check_log(dir: &std::path::Path) {
-    for file in fs::read_dir(dir).unwrap() {
-        let path = file.unwrap().path();
-        if path.is_file() {
-            minimal(&String::from_utf8_lossy(&fs::read(&path).unwrap()));
-        } else if path.is_dir() {
-            check_log(&path);
-        }
-    }
-}
+#[path = "diagnostics.rs"]
+mod diagnostics;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dreg_002_reject_wrong_node_category_or_enum_before_idempotency() {
     let roots = [TempTestDir::new("rights-a"), TempTestDir::new("rights-b")];
     let a = Pair::new(First::Factory).start(&roots[0]).await;
     let b = Pair::new(First::Subscriber).start(&roots[1]).await;
-    let mut o = owner(&a, true).await;
-    let mut other = owner(&b, true).await;
     assert!(a.node_id().ne(b.node_id()), "unexpected node identity");
-    let remote = other.status(ID).await;
-    let before = o.status(ID).await;
+    check_target(&a, &b).await;
+    check_target(&b, &a).await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+async fn check_target(host: &HeadlessHost, remote: &HeadlessHost) {
+    use crate::registration::Baseline;
+    let mut o = owner(host, true).await;
+    let mut other = owner(remote, true).await;
+    let there = Baseline::read(remote, &mut other, ID).await;
+    let before = Baseline::read(host, &mut o, ID).await;
+    assert!(!before.status.enabled);
     let wrong = other.op(ID, Op::Enable, None);
     assert!(matches!(
-        o.send("other", wrong).await,
+        o.send("other", wrong.clone()).await,
         CommandOutcome::Err {
             category: Error::InvalidRequest,
             ..
         }
     ));
-    assert_eq!(other.status(ID).await, remote);
-    assert_eq!(o.status(ID).await, before);
+    there.unchanged(remote, &mut other).await;
+    before.unchanged(host, &mut o).await;
     denied(
         &mut o,
         "missing",
@@ -115,8 +116,19 @@ async fn dreg_002_reject_wrong_node_category_or_enum_before_idempotency() {
         Error::InvalidRequest,
     )
     .await;
+    before.unchanged(host, &mut o).await;
+    let db = backup(&TempTestDir::new("dreg-absent"), host, "absent");
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM extension_policy WHERE id='missing'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
     enable(&mut o, PEER).await;
-    let peer = o.status(PEER).await;
+    let peer = Baseline::read(host, &mut o, PEER).await;
     for kind in [FAILED, PENDING] {
         denied(
             &mut o,
@@ -127,10 +139,19 @@ async fn dreg_002_reject_wrong_node_category_or_enum_before_idempotency() {
             Error::InvalidRequest,
         )
         .await;
+        peer.unchanged(host, &mut o).await;
     }
-    assert_eq!(o.status(PEER).await, peer);
     o.change("enable", ID, Op::Enable, None).await;
-    let old = o.status(ID).await;
+    let enabled = Baseline::read(host, &mut o, ID).await;
+    assert!(matches!(
+        o.send("enable", wrong).await,
+        CommandOutcome::Err {
+            category: Error::InvalidRequest,
+            ..
+        }
+    ));
+    enabled.unchanged(host, &mut o).await;
+    there.unchanged(remote, &mut other).await;
     for (op, kind) in [
         (Op::Unknown, None),
         (Op::Grant, Some(K::Unknown)),
@@ -138,16 +159,15 @@ async fn dreg_002_reject_wrong_node_category_or_enum_before_idempotency() {
     ] {
         for key in ["enable", "retry"] {
             denied(&mut o, key, ID, op, kind, Error::InvalidRequest).await;
+            enabled.unchanged(host, &mut o).await;
         }
     }
-    assert_eq!(o.status(ID).await, old);
     assert_eq!(
         o.change("retry", ID, Op::Grant, COMPLETED).await.grants,
         [K::TurnCompleted]
     );
-    assert_eq!(other.status(ID).await, remote);
-    a.shutdown().await;
-    b.shutdown().await;
+    peer.unchanged(host, &mut o).await;
+    there.unchanged(remote, &mut other).await;
 }
 
 pub(super) async fn pending(
@@ -245,88 +265,92 @@ async fn tool_sample(root: &TempTestDir, host: &HeadlessHost, o: &mut Owner) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dreg_002_003_owner_approves_while_events_remain_minimal() {
-    for first in ORDERS {
-        let root = TempTestDir::new("dreg-disclosure");
-        let pair = Pair::new(first);
-        let host = pair.start(&root).await;
-        let mut o = owner(&host, true).await;
-        enable(&mut o, PEER).await;
-        o.change("enable", ID, Op::Enable, None).await;
-        assert_eq!(
-            o.change("failed", ID, Op::Grant, FAILED).await.grants,
-            [K::TurnFailed]
-        );
-        let failed = o
-            .prompt_via(&root, "failure", "[FAIL_RUN] dreg-error-S79", "mock")
-            .await;
-        o.state(&failed, false, 0).await;
-        o.wait(ID, 1).await;
-        o.wait(PEER, 0).await;
-        o.change("pending", ID, Op::Grant, PENDING).await;
-        let (c, sid, approval) = pending(&root, &host, &mut o, "approve").await;
-        o.wait(ID, 2).await;
-        o.wait(PEER, 0).await;
-        o.change("done", ID, Op::Grant, COMPLETED).await;
-        approve(c, &sid, &approval).await;
-        o.state(&sid, false, 0).await;
-        o.wait(ID, 3).await;
-        o.wait(PEER, 1).await;
-        let (mut c, cancel, id) = pending(&root, &host, &mut o, "cancel").await;
-        o.wait(ID, 4).await;
-        assert!(matches!(
-            o.send(
-                "stop",
-                CommandPayload::SessionCancel(SessionCancelParams {
-                    session_id: cancel.clone()
-                })
-            )
-            .await,
-            CommandOutcome::Ok { .. }
-        ));
-        o.state(&cancel, false, 0).await;
-        let (_, msg) = c
-            .approval_decide(
-                &cancel,
-                &id,
-                PermissionDecisionInput::Selected {
-                    option_id: "allow_once".into(),
-                },
-            )
-            .await
-            .expect_err("cancelled");
-        minimal(&msg);
-        o.wait(ID, 4).await;
-        o.wait(PEER, 1).await;
-        tool_sample(&root, &host, &mut o).await;
-        o.wait(ID, 5).await;
-        o.wait(PEER, 2).await;
-        for name in [ID, PEER] {
-            let status = o.status(name).await;
-            minimal(&serde_json::to_string(&status).unwrap());
-            assert_eq!(status.failures + status.enqueue_errors + status.pending, 0);
-        }
-        let db = backup(&root, &host, "ledger");
-        let events = pair.sink.events();
-        assert_delivered(&db, &events, &pair.peer.events());
-        effects::verify(&root, &events[4]);
-        assert!(
-            pair.driver.calls().inputs.eq(&["dreg-body-S71"]),
-            "unexpected driver input sequence"
-        );
-        check_acp(&root);
-        host.shutdown().await;
-        check_log(&root.sub("logs"));
-        let history = rusqlite::Connection::open_with_flags(
-            root.sub("data").join("transcript.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    diagnostics::run().await;
+}
+
+async fn exercise(first: First) {
+    let root = TempTestDir::new("dreg-disclosure");
+    let writer = diagnostics::install(&root);
+    let pair = Pair::new(first);
+    let host = pair.start(&root).await;
+    let mut o = owner(&host, true).await;
+    enable(&mut o, PEER).await;
+    o.change("enable", ID, Op::Enable, None).await;
+    assert_eq!(
+        o.change("failed", ID, Op::Grant, FAILED).await.grants,
+        [K::TurnFailed]
+    );
+    let failed = o
+        .prompt_via(&root, "failure", "[FAIL_RUN] dreg-error-S79", "mock")
+        .await;
+    o.state(&failed, false, 0).await;
+    o.wait(ID, 1).await;
+    o.wait(PEER, 0).await;
+    o.change("pending", ID, Op::Grant, PENDING).await;
+    let (c, sid, approval) = pending(&root, &host, &mut o, "approve").await;
+    o.wait(ID, 2).await;
+    o.wait(PEER, 0).await;
+    o.change("done", ID, Op::Grant, COMPLETED).await;
+    approve(c, &sid, &approval).await;
+    o.state(&sid, false, 0).await;
+    o.wait(ID, 3).await;
+    o.wait(PEER, 1).await;
+    let (mut c, cancel, id) = pending(&root, &host, &mut o, "cancel").await;
+    o.wait(ID, 4).await;
+    assert!(matches!(
+        o.send(
+            "stop",
+            CommandPayload::SessionCancel(SessionCancelParams {
+                session_id: cancel.clone()
+            })
         )
-        .unwrap();
-        let facts:String=history.query_row(
+        .await,
+        CommandOutcome::Ok { .. }
+    ));
+    o.state(&cancel, false, 0).await;
+    let (_, msg) = c
+        .approval_decide(
+            &cancel,
+            &id,
+            PermissionDecisionInput::Selected {
+                option_id: "allow_once".into(),
+            },
+        )
+        .await
+        .expect_err("cancelled");
+    minimal(&msg);
+    o.wait(ID, 4).await;
+    o.wait(PEER, 1).await;
+    tool_sample(&root, &host, &mut o).await;
+    o.wait(ID, 5).await;
+    o.wait(PEER, 2).await;
+    for name in [ID, PEER] {
+        let status = o.status(name).await;
+        minimal(&serde_json::to_string(&status).unwrap());
+        assert_eq!(status.failures + status.enqueue_errors + status.pending, 0);
+    }
+    let db = backup(&root, &host, "ledger");
+    let events = pair.sink.events();
+    assert_delivered(&db, &events, &pair.peer.events());
+    effects::verify(&root, &events[4]);
+    assert!(
+        pair.driver.calls().inputs.eq(&["dreg-body-S71"]),
+        "unexpected driver input sequence"
+    );
+    check_acp(&root);
+    diagnostics::fault(&root, &host, &mut o, &pair).await;
+    host.shutdown().await;
+    diagnostics::verify(&root, &writer);
+    let history = rusqlite::Connection::open_with_flags(
+        root.sub("data").join("transcript.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let facts:String=history.query_row(
             "SELECT payload_json FROM transcript_events WHERE json_extract(payload_json,'$.display.callId')=?1",
             [MARKERS[1]],|row|row.get(0)).unwrap();
-        assert!(
-            MARKERS[1..6].iter().all(|marker| facts.contains(marker)),
-            "structured tool control missing from host history"
-        );
-    }
+    assert!(
+        MARKERS[1..6].iter().all(|marker| facts.contains(marker)),
+        "structured tool control missing from host history"
+    );
 }

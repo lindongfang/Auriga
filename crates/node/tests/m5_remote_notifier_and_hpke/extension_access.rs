@@ -5,15 +5,15 @@ use auriga_protocol::{
 };
 use extension_owner::{Owner, owner};
 
-const ID: &str = "counter";
+use crate::registration::{Baseline, ID, ORDERS, Pair};
 const COMPLETED: Option<K> = Some(K::TurnCompleted);
 
-fn extension_commands(o: &Owner) -> [(&'static str, CommandPayload); 4] {
+fn extension_commands(o: &Owner, target: &str) -> [(&'static str, CommandPayload); 4] {
     [
-        ("status-ok", o.op(ID, Op::Status, None)),
-        ("grant-ok", o.op(ID, Op::Grant, COMPLETED)),
-        ("fresh-query", o.op(ID, Op::Status, None)),
-        ("fresh-disable", o.op(ID, Op::Disable, None)),
+        ("status-ok", o.op(target, Op::Status, None)),
+        ("grant-ok", o.op(target, Op::Grant, COMPLETED)),
+        ("fresh-query", o.op(target, Op::Status, None)),
+        ("fresh-disable", o.op(target, Op::Disable, None)),
     ]
 }
 
@@ -22,11 +22,11 @@ fn assert_unauthorized(frame: ServerFrame, key: &str) {
         outcome:CommandOutcome::Err{category:ContractErrorCategory::Unauthorized,..}} if request_id==key));
 }
 
-async fn reject_without_hello(host: &HeadlessHost, o: &Owner) {
+async fn reject_without_hello(host: &HeadlessHost, o: &Owner, target: &str) {
     let (tx, mut rx) = host.open_in_process_channel();
     tx.send(ClientFrame::Command {
         request_id: "grant-ok".into(),
-        command: o.op(ID, Op::Grant, COMPLETED),
+        command: o.op(target, Op::Grant, COMPLETED),
     })
     .await
     .unwrap();
@@ -39,7 +39,7 @@ async fn reject_without_hello(host: &HeadlessHost, o: &Owner) {
     assert!(rx.recv().await.is_none());
 }
 
-fn admin(host: &HeadlessHost, o: &Owner) {
+async fn admin(host: &HeadlessHost, o: &mut Owner, granted: &Baseline) {
     use local_pump::{receive, send};
     let mut stream = auriga_platform::ipc::LocalOwnerStream::connect(host.endpoint()).unwrap();
     let mut hello = HelloFrame::current(ClientKind::LocalAdminCli);
@@ -56,7 +56,7 @@ fn admin(host: &HeadlessHost, o: &Owner) {
     };
     assert_eq!(welcome.granted_scope, AccessScope::LocalAdmin);
     assert_eq!(welcome.accepted_features, [FEATURE]);
-    for (id, command) in extension_commands(o) {
+    for (id, command) in extension_commands(o, &granted.status.extension_id) {
         send(
             &mut stream,
             &ClientFrame::Command {
@@ -65,6 +65,7 @@ fn admin(host: &HeadlessHost, o: &Owner) {
             },
         );
         assert_unauthorized(receive(&mut stream), id);
+        granted.unchanged(host, o).await;
     }
 }
 
@@ -93,7 +94,12 @@ pub(super) fn relay_commands() -> [(&'static str, CommandPayload); 2] {
     ]
 }
 
-async fn remote_roles(host: &HeadlessHost, o: &Owner, manager: &mut InProcessProtocolClient) {
+async fn remote_roles(
+    host: &HeadlessHost,
+    o: &mut Owner,
+    manager: &mut InProcessProtocolClient,
+    granted: &Baseline,
+) {
     let (addr, spki) = enable_gateway_via_owner(manager).await;
     let ep = WsEndpoint {
         addr,
@@ -136,7 +142,7 @@ async fn remote_roles(host: &HeadlessHost, o: &Owner, manager: &mut InProcessPro
         )
         .await;
         assert_eq!(accepted, features);
-        let mut commands = Vec::from(extension_commands(o));
+        let mut commands = Vec::from(extension_commands(o, &granted.status.extension_id));
         if role == RemotePeerRole::Notifier {
             commands.extend(relay_commands());
         }
@@ -153,37 +159,81 @@ async fn remote_roles(host: &HeadlessHost, o: &Owner, manager: &mut InProcessPro
                 .await
                 .unwrap();
             assert_unauthorized(frame, request_id);
+            granted.unchanged(host, o).await;
         }
         ws.close(None).await.unwrap();
     }
 }
 
-async fn exercise_roles(host: &HeadlessHost) {
+async fn exercise_roles(host: &HeadlessHost, target: &str) {
     let mut o = owner(host, true).await;
     let mut manager = InProcessProtocolClient::connect_local_owner(host).await;
-    o.change("enable", ID, Op::Enable, None).await;
-    let given = o.change("grant-ok", ID, Op::Grant, COMPLETED).await;
+    o.change("enable", target, Op::Enable, None).await;
+    let given = o.change("grant-ok", target, Op::Grant, COMPLETED).await;
     assert_eq!(given.grants, [K::TurnCompleted]);
-    assert_eq!(o.change("status-ok", ID, Op::Status, None).await, given);
-    reject_without_hello(host, &o).await;
-    for (key, cmd) in extension_commands(&o) {
+    assert_eq!(o.change("status-ok", target, Op::Status, None).await, given);
+    let granted = Baseline::read(host, &mut o, target).await;
+    assert_eq!(granted.status, given);
+    assert_eq!(granted.policy, Some((true, 2)));
+    assert_eq!(granted.grants, [(1, 2)]);
+    reject_without_hello(host, &o, target).await;
+    granted.unchanged(host, &mut o).await;
+    let mut plain = owner(host, false).await;
+    for (key, cmd) in extension_commands(&o, target) {
         assert!(matches!(
-            manager.send_command_with_id(key, cmd).await,
-            Err((ContractErrorCategory::InvalidRequest, _))
+            plain.send(key, cmd).await,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
         ));
+        granted.unchanged(host, &mut o).await;
     }
-    admin(host, &o);
-    remote_roles(host, &o, &mut manager).await;
-    assert_eq!(o.status(ID).await, given);
-    o.wait(ID, 0).await;
-    assert_eq!(o.change("grant-ok", ID, Op::Grant, COMPLETED).await, given);
+    admin(host, &mut o, &granted).await;
+    remote_roles(host, &mut o, &mut manager, &granted).await;
+    o.wait(target, 0).await;
+    assert_eq!(
+        o.change("grant-ok", target, Op::Grant, COMPLETED).await,
+        given
+    );
+    granted.unchanged(host, &mut o).await;
+    assert!(
+        o.change("final", target, Op::Revoke, COMPLETED)
+            .await
+            .grants
+            .is_empty()
+    );
+    let revoked = Baseline::read(host, &mut o, target).await;
+    assert_eq!(revoked.policy, Some((true, 3)));
+    assert!(revoked.grants.is_empty() && revoked.status.grants.is_empty());
+}
+
+async fn check_roles(pair: Option<&Arc<Pair>>) {
+    let tmp = TempTestDir::new("dreg-roles");
+    let cfg = new_host_config(build_test_paths(&tmp), "dreg-roles");
+    let (host, target) = if let Some(pair) = pair {
+        (pair.start_with(cfg).await, ID)
+    } else {
+        (HeadlessHost::start(cfg).unwrap(), "counter")
+    };
+    let result = tokio::time::timeout(Duration::from_secs(40), exercise_roles(&host, target)).await;
+    host.shutdown().await;
+    result.expect("role checks");
+    if let Some(pair) = pair {
+        assert!(pair.sink.events().is_empty() && pair.peer.events().is_empty());
+        assert_eq!(pair.driver.calls().creates, 0);
+        pair.assert_rejected();
+        eprintln!(
+            "DREG-002 {:?} roles=4 first_frame=denied owner_revoke=true",
+            pair.first
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dreg_002_003_real_roles_cannot_manage_subscriptions_or_reuse_owner_keys() {
-    let tmp = TempTestDir::new("dreg-roles");
-    let host = HeadlessHost::start(new_host_config(build_test_paths(&tmp), "dreg-roles")).unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(40), exercise_roles(&host)).await;
-    host.shutdown().await;
-    result.expect("role checks");
+    check_roles(None).await;
+    for order in ORDERS {
+        check_roles(Some(&Pair::new(order))).await;
+    }
 }
