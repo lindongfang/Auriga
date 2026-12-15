@@ -7,6 +7,8 @@
   "license": "Apache-2.0",
   "engines": { "node": ">=22.12.0" },
   "scripts": {
+    "package:windows": "node testing/ci/windows/package.mjs build",
+    "check:package:windows": "node testing/ci/windows/package.mjs check",
     "build:rust": "npm run build:web && cargo build --workspace --locked",
     "build:web": "npm --prefix clients run build",
     "check": "npm run check:spec && npm run check:web && npm run check:rust",

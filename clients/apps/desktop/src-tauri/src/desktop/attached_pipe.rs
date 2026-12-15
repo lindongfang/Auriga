@@ -26,6 +26,9 @@ use serde::Serialize;
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress};
 use crate::desktop::client_config::RemoteNodeSnapshot;
 
+#[cfg(test)]
+mod timing;
+
 /// 桌面壳主窗口标签常量。
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
@@ -289,8 +292,15 @@ impl AttachedOwnerClient {
         config: &AttachedClientConfig,
         on_disconnect: Option<DisconnectCallback>,
     ) -> Result<Self, String> {
+        #[cfg(test)]
+        timing::note("enter", config.attach_deadline);
         let deadline = Instant::now() + config.attach_deadline;
         let stream = connect_or_spawn_stream(config)?;
+        #[cfg(test)]
+        timing::note(
+            "connected",
+            deadline.saturating_duration_since(Instant::now()),
+        );
         let (stream, welcome) = auriga_client::local::handshake(
             stream,
             ClientKind::LocalWorkbench,
@@ -768,11 +778,15 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
     let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)
         .map_err(|err| format!("计算本机 Owner 通道端点失败：{err}"))?;
 
+    #[cfg(test)]
+    timing::note("search", config.attach_deadline);
     let mut spawned_daemon = false;
     let deadline = Instant::now() + config.attach_deadline;
     let mut backoff_idx = 0_usize;
 
     loop {
+        #[cfg(test)]
+        timing::note("attempt", Duration::ZERO);
         match LocalOwnerStream::try_connect(&endpoint) {
             Ok(stream) => return Ok(stream),
             Err(_) if !spawned_daemon => {
@@ -780,6 +794,8 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                 // 若锁已被持有（如刚启动尚在绑定通道或孤立占位），绝不删锁，进入退避等待或超时报错。
                 match DirectoryLock::try_acquire(&config.paths.lock_file, None) {
                     Ok(probe_lock) => {
+                        #[cfg(test)]
+                        timing::note("spawn", Duration::ZERO);
                         drop(probe_lock);
                         let daemon_exe = resolve_daemon_executable(config.daemon_exe.as_deref())?;
                         let mut args = vec![
@@ -799,6 +815,8 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                         spawned_daemon = true;
                     }
                     Err(PlatformError::LockContention { .. }) => {
+                        #[cfg(test)]
+                        timing::note("held", Duration::ZERO);
                         // 锁已被其他进程持有：不拉起新进程，也绝不删锁，尝试等待其通道就绪。
                         spawned_daemon = true;
                     }
@@ -822,6 +840,8 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                 let wait = deadline
                     .saturating_duration_since(now)
                     .min(Duration::from_millis(step_ms));
+                #[cfg(test)]
+                timing::note("wait", wait);
                 std::thread::sleep(wait);
             }
         }

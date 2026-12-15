@@ -15,7 +15,7 @@ fn status(endpoint: &LocalOwnerEndpoint) -> Option<HostStatusSnapshot> {
 }
 
 // 断言失败时只报告比较结果，不打印节点标识或公钥指纹。
-fn same_identity(a: &HostStatusSnapshot, b: &HostStatusSnapshot) -> bool {
+pub(super) fn same_identity(a: &HostStatusSnapshot, b: &HostStatusSnapshot) -> bool {
     a.node_id == b.node_id
         && a.identity_fingerprint == b.identity_fingerprint
         && a.key_protection == b.key_protection

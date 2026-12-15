@@ -16,9 +16,13 @@
 
 pub mod browser;
 pub mod cmd_shim;
+#[cfg(windows)]
+pub mod dialog;
 pub mod env;
 pub mod error;
 pub mod fs;
+#[cfg(windows)]
+pub mod installation;
 pub mod ipc;
 pub mod keyvault;
 pub mod lock;

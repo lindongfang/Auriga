@@ -591,6 +591,11 @@ fn empty_status_response(status: StatusCode) -> Response<Vec<u8>> {
 
 fn main() -> ExitCode {
     let boot_t0 = Instant::now();
+    #[cfg(windows)]
+    let Ok(_installation) = auriga_platform::installation::guard_current_image() else {
+        eprintln!("auri-desktop: 安装维护尚未完成或无法确认安装状态。");
+        return ExitCode::from(1);
+    };
     let opts = match parse_desktop_args(env::args().skip(1)) {
         ParseOutcome::Run(o) => o,
         ParseOutcome::Help => {
@@ -650,16 +655,17 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let mut attach_cfg = AttachedClientConfig::for_paths(paths.clone());
     attach_cfg.allow_linux_keyfile_fallback = allow_linux_fallback;
 
-    let initial_client = match AttachedOwnerClient::connect_or_spawn(
-        &attach_cfg,
-        Some(Arc::clone(&on_disconnect)),
-    ) {
-        Ok(client) => Arc::new(client),
-        Err(err) => {
-            eprintln!("auri-desktop: 附着本机宿主失败：{err}");
-            return ExitCode::from(1);
+    let Ok(client) =
+        AttachedOwnerClient::connect_or_spawn(&attach_cfg, Some(Arc::clone(&on_disconnect)))
+    else {
+        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
+        #[cfg(windows)]
+        if !opts.smoke_exit_after_ready {
+            auriga_platform::dialog::show_attachment_failure();
         }
+        return ExitCode::from(1);
     };
+    let initial_client = Arc::new(client);
     let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
     let local_slot = Arc::new(DesktopClientSlot::new(
         attach_cfg,

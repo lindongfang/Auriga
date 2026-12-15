@@ -27,6 +27,10 @@ use auriga_transcript_store::{TranscriptDeltaEntry, TranscriptStore, TranscriptS
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+#[path = "storage_integration/long_paths.rs"]
+mod long_paths;
+
 const CONCURRENT_WRITE_CHILD_ENV: &str = "AURIGA_CSTR001_CONCURRENT_DB";
 
 fn unique_temp_dir(label: &str) -> PathBuf {
@@ -746,21 +750,8 @@ fn verify_page_boundaries(store: &Arc<TranscriptStore>, generation: TimelineGene
     }
 }
 
-fn verify_snapshot_recovery_adapter(root: &Path) {
-    let t_db = root.join("transcript.db");
-    let t_blobs = root.join("blobs");
-    let store = Arc::new(
-        TranscriptStore::open(&t_db, &t_blobs, TranscriptStoreConfig::default())
-            .unwrap_or_else(|e| panic!("{e}")),
-    );
-    let adapter = HostSnapshotRecoveryAdapter::new(Arc::clone(&store));
-
-    let gen1 = TimelineGeneration::new(0xABCD, 1);
-    let seq1 = NonZeroU64::new(1).unwrap_or(NonZeroU64::MIN);
-    store
-        .mark_session_active("sess-clean")
-        .unwrap_or_else(|e| panic!("{e}"));
-    let _ = store.append_delta(TranscriptDeltaEntry {
+fn clean_delta(gen1: TimelineGeneration, seq1: NonZeroU64) -> TranscriptDeltaEntry {
+    TranscriptDeltaEntry {
         root_session_id: "sess-clean".to_owned(),
         stamp: TimelineEventStamp::try_new_anchor(gen1, seq1).unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
@@ -782,7 +773,26 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             diagnostic_notice: None,
             created_at_ms: None,
         },
-    });
+    }
+}
+
+fn verify_snapshot_recovery_adapter(root: &Path) {
+    let t_db = root.join("transcript.db");
+    let t_blobs = root.join("blobs");
+    let store = Arc::new(
+        TranscriptStore::open(&t_db, &t_blobs, TranscriptStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+    let adapter = HostSnapshotRecoveryAdapter::new(Arc::clone(&store));
+
+    let gen1 = TimelineGeneration::new(0xABCD, 1);
+    let seq1 = NonZeroU64::new(1).unwrap_or(NonZeroU64::MIN);
+    store
+        .mark_session_active("sess-clean")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .append_delta(clean_delta(gen1, seq1))
+        .expect("submit clean delta");
     store
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));

@@ -34,8 +34,14 @@ fn history_items() -> Value {
     ])
 }
 
+#[path = "fixtures/desktop/mod.rs"]
+mod package_driver;
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if package_driver::run_if_selected("codex", &args) {
+        return;
+    }
     if args.iter().any(|a| a == "--role=grandchild-sleep") {
         if let Some(pid_path) = env::var_os("AURIGA_GRANDCHILD_PID_FILE") {
             let _ = fs::write(pid_path, std::process::id().to_string());

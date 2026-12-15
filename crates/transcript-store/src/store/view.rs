@@ -1,7 +1,7 @@
 //! 固定边界的只读事务。位置属于上层连接，数据库仅接受复合键。
 use super::{
-    Connection, OpenFlags, StoredTimelineItem, TranscriptError as Error, TranscriptStore,
-    decode_turn_row, decompress_tz_blob_bounded, map_turn_raw_row, params, segments,
+    Connection, StoredTimelineItem, TranscriptError as Error, TranscriptStore, decode_turn_row,
+    decompress_tz_blob_bounded, map_turn_raw_row, params, segments,
 };
 use auriga_protocol::{
     HISTORY_DETAIL_BYTES as SIZE, HistoryDetailParams, HistoryField, HistoryScopeRange,
@@ -31,11 +31,7 @@ impl TranscriptStore {
     /// # Errors
     /// 展示库不可用或代际改变。
     pub fn history_view(&self, root: &str) -> Result<Option<ReadView>, Error> {
-        let db = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(failed)?;
+        let db = crate::connection::reader(&self.db_path).map_err(failed)?;
         db.execute_batch("BEGIN").map_err(failed)?;
         let point=db.query_row("SELECT generation,last_event_seq,has_write_gap FROM transcript_sessions WHERE root_session_id=?1",[root],
       |r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?))).optional().map_err(failed)?;

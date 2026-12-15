@@ -5,6 +5,10 @@
 #[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 
+#[cfg(windows)]
+#[path = "m3_desktop_shell/attachment.rs"]
+mod attachment;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -87,6 +91,7 @@ fn shutdown_daemon_and_wait(data_dir: &Path, log_dir: &Path) {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+    panic!("后台宿主未按期释放端点和数据锁");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -633,11 +638,8 @@ fn parse_smoke_metrics(stdout: &[u8]) -> (f64, f64) {
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or_else(|| {
-            panic!("auri-desktop --smoke-exit-after-ready 未输出耗时 JSON: {text:?}")
-        });
-    let json: Value = serde_json::from_str(line)
-        .unwrap_or_else(|err| panic!("解析 auri-desktop 耗时 JSON 失败 ({err}): {line:?}"));
+        .unwrap_or_else(|| panic!("auri-desktop --smoke-exit-after-ready 未输出耗时 JSON"));
+    let json: Value = serde_json::from_str(line).expect("解析 auri-desktop 耗时 JSON 失败");
     let attach = json["attachHandshakeMs"]
         .as_f64()
         .expect("missing attachHandshakeMs");
@@ -645,168 +647,16 @@ fn parse_smoke_metrics(stdout: &[u8]) -> (f64, f64) {
     (attach, ready)
 }
 
+#[path = "m3_desktop_shell/disconnect.rs"]
+mod disconnect;
+
+#[path = "m3_desktop_shell/startup.rs"]
+mod startup;
+
 #[test]
 #[ignore = "DESK-003: M3 desktop shell release startup/attach baseline"]
 fn desk_003_release_cold_start_and_hot_attach_baseline() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .ancestors()
-        .find(|dir| {
-            dir.join("Cargo.lock").is_file() && dir.join("crates/node/Cargo.toml").is_file()
-        })
-        .expect("workspace root")
-        .to_path_buf();
-    let release_dir = PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("target dir")
-        .join("release");
-    let desktop_bin = if cfg!(windows) {
-        release_dir.join("auri-desktop.exe")
-    } else {
-        release_dir.join("auri-desktop")
-    };
-    let daemon_bin = if cfg!(windows) {
-        release_dir.join("auri.exe")
-    } else {
-        release_dir.join("auri")
-    };
-
-    // 防假阳性断言：缺失对应 Release 产物立即显式失败。
-    assert!(
-        desktop_bin.is_file(),
-        "DESK-003 前置失败：未找到 Release 桌面二进制 {}（请先执行 `npm run build:web && cargo build --release -p auriga-node -p auriga-desktop --bin auri-desktop --bin auri --locked`）",
-        desktop_bin.display()
-    );
-    assert!(
-        daemon_bin.is_file(),
-        "DESK-003 前置失败：未找到 Release 守护二进制 {}",
-        daemon_bin.display()
-    );
-
-    // 5 轮冷启动样本：每轮从全新隔离 data/log 目录冷启 auri-desktop（自动拉起 auri daemon 并完成 WebView 首屏就绪）到 --smoke-exit-after-ready 退出。
-    let mut cold_attach_ms = Vec::with_capacity(5);
-    let mut cold_total_ms = Vec::with_capacity(5);
-    let mut cold_first_ready_ms = Vec::with_capacity(5);
-    for round in 0..5 {
-        let tmp = TempTestDir::new(&format!("desk003-cold-{round}"));
-        let data_dir = tmp.sub("data");
-        let log_dir = tmp.sub("logs");
-        let t0 = Instant::now();
-        let output = Command::new(&desktop_bin)
-            .args([
-                "--data-dir",
-                &data_dir.display().to_string(),
-                "--log-dir",
-                &log_dir.display().to_string(),
-                "--smoke-exit-after-ready",
-            ])
-            .output()
-            .expect("spawn release auri-desktop cold");
-        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            output.status.success(),
-            "DESK-003 冷启动第 {round} 轮失败: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let (attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
-        cold_attach_ms.push(attach_ms);
-        cold_total_ms.push(total_ms);
-        cold_first_ready_ms.push(first_ready_ms);
-        shutdown_daemon_and_wait(&data_dir, &log_dir);
-    }
-
-    // 5 轮热附着样本：预先存在健康后台守护时连续启动 auri-desktop，记录热附着握手耗时与完整首屏/进程退出耗时。
-    let tmp_hot = TempTestDir::new("desk003-hot");
-    let hot_data = tmp_hot.sub("data");
-    let hot_logs = tmp_hot.sub("logs");
-    let warmup = Command::new(&desktop_bin)
-        .args([
-            "--data-dir",
-            &hot_data.display().to_string(),
-            "--log-dir",
-            &hot_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("warmup hot daemon");
-    assert!(
-        warmup.status.success(),
-        "DESK-003 热附着预热失败: stderr={}",
-        String::from_utf8_lossy(&warmup.stderr)
-    );
-
-    let mut hot_attach_handshake_ms = Vec::with_capacity(5);
-    let mut hot_first_ready_ms = Vec::with_capacity(5);
-    let mut hot_total_process_ms = Vec::with_capacity(5);
-    for round in 0..5 {
-        let t0 = Instant::now();
-        let output = Command::new(&desktop_bin)
-            .args([
-                "--data-dir",
-                &hot_data.display().to_string(),
-                "--log-dir",
-                &hot_logs.display().to_string(),
-                "--smoke-exit-after-ready",
-            ])
-            .output()
-            .expect("spawn release auri-desktop hot");
-        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            output.status.success(),
-            "DESK-003 热附着第 {round} 轮失败: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let (attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
-        hot_attach_handshake_ms.push(attach_ms);
-        hot_first_ready_ms.push(first_ready_ms);
-        hot_total_process_ms.push(total_ms);
-    }
-    shutdown_daemon_and_wait(&hot_data, &hot_logs);
-
-    let cold_total_median = median_ms(&mut cold_total_ms.clone());
-    let cold_ready_median = median_ms(&mut cold_first_ready_ms.clone());
-    let hot_handshake_median = median_ms(&mut hot_attach_handshake_ms.clone());
-    let hot_ready_median = median_ms(&mut hot_first_ready_ms.clone());
-    let hot_total_median = median_ms(&mut hot_total_process_ms.clone());
-
-    let out_dir = repo_root
-        .join("testing")
-        .join("runs")
-        .join("m3-desktop-shell-and-foundation");
-    fs::create_dir_all(&out_dir).expect("create testing runs dir");
-    let record = serde_json::json!({
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "coldAttachHandshakeMs": cold_attach_ms,
-        "coldTotalProcessMs": cold_total_ms,
-        "coldTotalProcessMedianMs": cold_total_median,
-        "coldFirstReadyMs": cold_first_ready_ms,
-        "coldFirstReadyMedianMs": cold_ready_median,
-        "coldBudgetMs": 1500.0,
-        "hotAttachHandshakeMs": hot_attach_handshake_ms,
-        "hotAttachHandshakeMedianMs": hot_handshake_median,
-        "hotFirstReadyMs": hot_first_ready_ms,
-        "hotFirstReadyMedianMs": hot_ready_median,
-        "hotTotalProcessMs": hot_total_process_ms,
-        "hotTotalProcessMedianMs": hot_total_median,
-        "hotAttachBudgetMs": 300.0,
-    });
-    fs::write(
-        out_dir.join("desk-003-baseline.json"),
-        serde_json::to_vec_pretty(&record).expect("serialize desk-003 baseline"),
-    )
-    .expect("write desk-003-baseline.json");
-    println!("DESK-003 baseline: {record}");
-
-    assert!(
-        cold_ready_median <= 1500.0 && cold_total_median <= 1500.0,
-        "DESK-003 冷启动中位数超标：ready={cold_ready_median:.2} ms, total={cold_total_median:.2} ms > 1500 ms"
-    );
-    assert!(
-        hot_handshake_median <= 300.0,
-        "DESK-003 守护就绪时桌面热附着握手中位数超标：{hot_handshake_median:.2} ms > 300 ms（样本：{hot_attach_handshake_ms:?}）"
-    );
+    startup::baseline();
 }
 
 #[test]

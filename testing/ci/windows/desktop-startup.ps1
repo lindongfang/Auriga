@@ -1,0 +1,155 @@
+#Requires -Version 7.4
+# NPKG-007。启动到可操作及完成首次交互，单列于 boot_t0 起算的 DESK-003 之外。
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$ReleaseDir,
+    [Parameter(Mandatory)][string]$AcpMock,
+    [Parameter(Mandatory)][string]$CodexMock,
+    [Parameter(Mandatory)][string]$PeerTest,
+    [Parameter(Mandatory)][string]$EvidenceRoot,
+    [switch]$Diagnostic,
+    [switch]$Recovery
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$PSScriptRoot/../windows-owner.ps1"
+. "$PSScriptRoot/desktop-observation.ps1"
+. "$PSScriptRoot/desktop-drivers.ps1"
+. "$PSScriptRoot/workbench-controls.ps1"
+. "$PSScriptRoot/node-observation.ps1"
+if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'Interactive desktop required' }
+New-AurigaTestRoot $EvidenceRoot
+$other = Join-Path $EvidenceRoot 'other'
+New-AurigaTestRoot $other
+$test = @{
+    Node=(Get-Item -LiteralPath (Join-Path $ReleaseDir 'auri.exe')).FullName
+    Desktop=(Get-Item -LiteralPath (Join-Path $ReleaseDir 'auri-desktop.exe')).FullName
+    Peer=(Get-Item -LiteralPath $PeerTest).FullName
+    Run=$null; Owner=$null; App=$null; Status=$null; UI=$null; Other=$other
+}
+$rounds = if ($Diagnostic) { 1 } else { 5 }
+$archive = Join-Path $EvidenceRoot 'timings.jsonl'
+
+function Write-AurigaTiming([hashtable]$Facts) {
+    $Facts.diagnostic = [bool]$Diagnostic
+    $Facts.at = [DateTime]::UtcNow.ToString('o')
+    $Facts | ConvertTo-Json -Compress | Tee-Object -FilePath $archive -Append
+}
+
+function Start-AurigaRunningNode {
+    $data = $test.Run.Data
+    $info = New-AurigaTestCommand $test.Node @('daemon','start','--foreground','--data-dir',$data,'--log-dir',(Join-Path $data 'logs'))
+    $test.Owner = [Diagnostics.Process]::Start($info)
+    $test.Out = $test.Owner.StandardOutput.ReadToEndAsync()
+    $test.Err = $test.Owner.StandardError.ReadToEndAsync()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Get-AurigaTestStatus $test.Node $data)) {
+        if ($test.Owner.WaitForExit(50) -or $clock.ElapsedMilliseconds -gt 12000) { throw 'Missing foreground node' }
+    }
+    Assert-AurigaDaemon $test -CheckFiles
+    Write-AurigaTiming @{event='existing'; pid=$test.Owner.Id; created=$test.Owner.StartTime.ToFileTimeUtc().ToString()}
+}
+
+function Measure-AurigaWindow([string]$Group,[int]$Round) {
+    if ($Group -eq 'initial') {
+        $test.Run = New-AurigaDriverRun $EvidenceRoot $AcpMock $CodexMock
+        $test.Status = $null
+        if (Get-ChildItem -LiteralPath $test.Run.Data -Force | Where-Object Name -ne 'harness-config.json') { throw 'Not a fresh root' }
+    }
+    if ($Group -eq 'hot') { Assert-AurigaDaemon $test }
+    elseif ($test.Owner) { throw 'Old node still present' }
+    $observed = @(Read-AurigaDriverEvents $test.Run 'agy' | Where-Object event -eq 'session/prompt').Count
+    $title = "Npkg$Group$Round"
+    $test.Run.Workspace = Join-Path $test.Run.Root $title
+    New-AurigaTestRoot $test.Run.Workspace
+    Open-AurigaWorkbench $test
+    New-AurigaConversation $test $title 'agy'
+    Assert-AurigaDaemon $test -CheckFiles
+    if ($Group -ne 'hot' -and $test.Owner.StartTime -lt $test.App.StartTime) { throw 'Already running' }
+    if ($Group -ne 'initial') {
+        # 逐轮观察上一轮的会话，避免更早的条目被滚到可见区之外。
+        $null = Wait-AurigaControl $test "*$($test.PreviousTitle)*" 'aw-thread-select-btn'
+    }
+    $test.PreviousTitle = $title
+    Send-AurigaSyntheticPrompt $test 'acp-resume'
+    $null = Wait-AurigaControl $test '*acp-resume-started*'
+    $records = @(Read-AurigaDriverEvents $test.Run 'agy')
+    $all = @($records | Where-Object event -eq 'session/prompt')
+    $done = @($records | Where-Object event -eq 'terminal')
+    if ($all.Count -ne $observed+1 -or $done.Count -ne $all.Count -or
+        @($all | Where-Object {!$_.noOverrides -or !$_.oneText}).Count -or
+        @($done | Where-Object cancel).Count) { throw 'Wrong number of accepted turns' }
+    $entry = @{event='window'; group=$Group; round=$Round; pid=$test.Owner.Id
+        created=$test.Owner.StartTime.ToFileTimeUtc().ToString(); desktopPid=$test.App.Id
+        desktopCreated=$test.App.StartTime.ToFileTimeUtc().ToString(); sameUser=$true; exclusiveFiles=3
+        version=$test.Status.productVersion; protocol=$test.Protocol; protection=$test.Status.keyProtection
+        enabledMs=$test.ReadyMs; dialogMs=$test.InteractionMs; accepted=$all.Count; otherRootOffline=$true}
+    Close-AurigaIdleWindow $test
+    Assert-AurigaDaemon $test
+    Write-AurigaTiming $entry
+    if ($Group -ne 'hot' -or $Round -eq $rounds) {
+        Stop-AurigaObservedNode $test
+        Write-AurigaTiming @{event='exit'; group=$Group; round=$Round; pid=$entry.pid; endpoint=$false; lockReleased=$true}
+    }
+}
+
+function Test-AurigaExplicitReconnect {
+    $test.Run = New-AurigaDriverRun $EvidenceRoot $AcpMock $CodexMock
+    foreach ($choice in 'leave','reconnect') {
+        Open-AurigaWorkbench $test
+        Assert-AurigaDaemon $test -CheckFiles
+        $before = $test.Owner.StartTime.ToFileTimeUtc().ToString()
+        $old = $test.Owner.Id
+        Stop-AurigaObservedNode $test
+        $null = Wait-AurigaControl $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
+        $null = Wait-AurigaControl $test '*后台宿主连接已断开*'
+        if ($test.App.WaitForExit(500) -or (Get-AurigaTestStatus $test.Node $test.Run.Data)) { throw 'Unexpected exit or automatic reconnect' }
+        Get-AurigaEndpointProcess $test -Exited
+        Write-AurigaTiming @{event='offline'; choice=$choice; oldPid=$old; created=$before; desktop=$test.App.Id; automatic=$false}
+        if ($choice -eq 'leave') {
+            Close-AurigaIdleWindow $test
+            Get-AurigaEndpointProcess $test -Exited
+            Write-AurigaTiming @{event='leftOffline'; exited=$true; restart=$false}
+            continue
+        }
+        Invoke-AurigaButton $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (!(Get-AurigaTestStatus $test.Node $test.Run.Data)) {
+            if ($test.App.WaitForExit(70) -or $clock.ElapsedMilliseconds -gt 9000) { throw 'Missing replacement host' }
+        }
+        Assert-AurigaDaemon $test -CheckFiles
+        if ($test.Owner.StartTime.ToFileTimeUtc().ToString() -ceq $before) { throw 'Expected replacement' }
+        New-AurigaConversation $test 'NpkgAfterReattach' 'agy'
+        Send-AurigaSyntheticPrompt $test 'acp-resume'
+        $null = Wait-AurigaControl $test '*acp-resume-started*'
+        $records = @(Read-AurigaDriverEvents $test.Run 'agy')
+        if (@($records | Where-Object event -eq 'session/prompt').Count -ne 1 -or
+            @($records | Where-Object event -eq 'terminal').Count -ne 1) { throw 'Missing or duplicate response' }
+        Write-AurigaTiming @{event='reconnected'; pid=$test.Owner.Id; created=$test.Owner.StartTime.ToFileTimeUtc().ToString()
+            desktop=$test.App.Id; sameIdentity=$true; received=1}
+        Close-AurigaIdleWindow $test
+        Stop-AurigaObservedNode $test
+    }
+    Write-AurigaTiming @{event='finished'; offlineClose=$true; explicitReconnect=$true}
+}
+
+try {
+    $invalid = [Diagnostics.Process]::Start((New-AurigaTestCommand $test.Desktop @('--mode','remote-only','--data-dir',$other)))
+    try {
+        if (!$invalid.WaitForExit(5000) -or $invalid.ExitCode -ne 2 -or (Get-ChildItem -LiteralPath $other -Force)) { throw 'Removed --mode accepted' }
+    } finally { $invalid.Dispose() }
+    Write-AurigaTiming @{event='start'; modeExit=2; nodeSha256=(Get-FileHash $test.Node).Hash
+        desktopSha256=(Get-FileHash $test.Desktop).Hash; acpSha256=(Get-FileHash $AcpMock).Hash; codexSha256=(Get-FileHash $CodexMock).Hash}
+    if ($Recovery) { Test-AurigaExplicitReconnect; return }
+    foreach ($kind in 'initial','cold','hot') {
+        if ($kind -eq 'hot') { Start-AurigaRunningNode }
+        foreach ($round in 1..$rounds) { Measure-AurigaWindow $kind $round }
+    }
+    Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds}
+} finally {
+    if ($test.App -and !$test.App.HasExited) {
+        if (!$test.App.CloseMainWindow() -or !$test.App.WaitForExit(5000)) { throw 'Test workbench still open' }
+    }
+    if ($test.App) { $test.App.Dispose(); $test.App = $null }
+    if ($test.Run -and (Get-AurigaTestStatus $test.Node $test.Run.Data)) { Stop-AurigaObservedNode $test }
+}

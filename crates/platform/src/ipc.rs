@@ -541,6 +541,37 @@ pub fn read_exact_with_timeout(
 }
 
 impl LocalOwnerStream {
+    /// 在测试中向操作系统核对本机连接所属的服务进程。
+    ///
+    /// # Errors
+    /// 不是客户端连接或系统无法读取对端身份时返回错误。
+    #[cfg(feature = "test-support")]
+    pub fn test_server_pid(&self) -> Result<u32, PlatformError> {
+        #[cfg(unix)]
+        {
+            read_unix_peer_identity(&self.stream).map(|identity| identity.pid)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+            let WindowsPipeStream::Client(file, _) = &self.inner else {
+                return Err(PlatformError::InvalidPath {
+                    context: "需要本机通道客户端",
+                });
+            };
+            let mut id = 0;
+            // SAFETY: 客户端仍持有管道句柄，id 是独立、可写的进程号缓冲区。
+            if unsafe { GetNamedPipeServerProcessId(file.as_raw_handle(), &raw mut id) } == 0 {
+                return Err(PlatformError::io(
+                    "读取管道服务进程编号",
+                    io::Error::last_os_error(),
+                ));
+            }
+            Ok(id)
+        }
+    }
+
     /// 有界写入一帧。Windows 首次写入后保持非阻塞模式，后续使用 `read_with_timeout`。
     /// # Errors
     /// 写入失败、到期或取消均须丢弃连接，不能重发可能已写出的前缀。

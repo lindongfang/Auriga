@@ -32,7 +32,7 @@ use auriga_protocol::{
     TimelineDelta, TimelineEventStamp, TimelineGeneration, TimelineItemKind, TurnUsagePayload,
     UserPromptStatus,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::TurnPageDirection;
 use crate::blob::{
@@ -533,11 +533,8 @@ impl TranscriptStore {
         if validate_blob_id(id).is_err() || id.starts_with("tz-") || owner.is_empty() {
             return Ok(false);
         }
-        let db = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| map_open_or_corrupt("读取旁路引用", e))?;
+        let db = crate::connection::reader(&self.db_path)
+            .map_err(|e| map_open_or_corrupt("读取旁路引用", e))?;
         let kind = if id.starts_with("cm-") {
             "inline_media"
         } else if id.starts_with("df-") {
@@ -579,13 +576,8 @@ impl TranscriptStore {
         exclude_from_cloud_backup(&blobs_dir)?;
         exclude_from_cloud_backup(&db_path)?;
 
-        let mut conn = Connection::open_with_flags(
-            &db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("打开 transcript.db", err))?;
+        let mut conn = crate::connection::writer(&db_path)
+            .map_err(|err| map_open_or_corrupt("打开 transcript.db", err))?;
         initialize_schema(&mut conn)?;
         recover_publications(&mut conn, &blobs_dir)?;
         segments::upgrade(&mut conn, &blobs_dir, &config)?;
@@ -730,11 +722,8 @@ impl TranscriptStore {
                 reason: "transcript.db 文件不存在".to_owned(),
             });
         }
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("只读打开附件归属核验", err))?;
+        let conn = crate::connection::reader(&self.db_path)
+            .map_err(|err| map_open_or_corrupt("只读打开附件归属核验", err))?;
         let _ = conn.busy_timeout(Duration::from_millis(200));
         let found: bool = conn
             .query_row(
@@ -816,11 +805,8 @@ impl TranscriptStore {
         if !self.db_path.exists() {
             return Ok(Vec::new());
         }
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("只读打开轮次锚点查询", err))?;
+        let conn = crate::connection::reader(&self.db_path)
+            .map_err(|err| map_open_or_corrupt("只读打开轮次锚点查询", err))?;
         let _ = conn.busy_timeout(Duration::from_millis(200));
         let gen_token = generation.encode_token();
         let mut stmt = conn
@@ -913,11 +899,8 @@ impl TranscriptStore {
                 reason: "transcript.db 文件不存在".to_owned(),
             });
         }
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("只读打开恢复查询", err))?;
+        let conn = crate::connection::reader(&self.db_path)
+            .map_err(|err| map_open_or_corrupt("只读打开恢复查询", err))?;
         let _ = conn.busy_timeout(Duration::from_millis(200));
 
         let is_dirty: bool = conn
@@ -1042,11 +1025,8 @@ impl TranscriptStore {
         };
 
         let limit_turns = i64::from(turns_per_page.max(1));
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("只读打开分页查询", err))?;
+        let conn = crate::connection::reader(&self.db_path)
+            .map_err(|err| map_open_or_corrupt("只读打开分页查询", err))?;
         let gen_token = generation.encode_token();
 
         let mut selected_turns = select_page_turns(
@@ -1119,11 +1099,8 @@ impl TranscriptStore {
             Some(p) => p,
             None => root_session_id,
         };
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| map_open_or_corrupt("只读打开子会话侧表查询", err))?;
+        let conn = crate::connection::reader(&self.db_path)
+            .map_err(|err| map_open_or_corrupt("只读打开子会话侧表查询", err))?;
         let gen_token = generation.encode_token();
 
         let mut stmt = conn
@@ -5047,11 +5024,8 @@ fn query_storage_stats_at(
     let transcript_db_bytes = meta.len();
     let transcript_wal_bytes = std::fs::metadata(wal_sidecar_path(db_path)).map_or(0, |m| m.len());
 
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| map_open_or_corrupt("只读打开存储账单统计", err))?;
+    let conn = crate::connection::reader(db_path)
+        .map_err(|err| map_open_or_corrupt("只读打开存储账单统计", err))?;
     let _ = conn.busy_timeout(Duration::from_millis(200));
 
     let page_size = u64::try_from(

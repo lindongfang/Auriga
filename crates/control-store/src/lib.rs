@@ -24,7 +24,7 @@ pub use receipt::ApprovedDevice;
 use receipt_keys::{ReceiptKeys, delete_keys};
 mod migrate_receipts;
 pub use records::*;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params};
+use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
 use sha2::{Digest, Sha256};
 
 /// 当前程序支持的 `control.db` 结构版本号。
@@ -1163,11 +1163,7 @@ fn check_newer_schema_read_only(
     if meta.len() == 0 {
         return Ok(());
     }
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| map_open_error(&err))?;
+    let conn = crate::connection::reader(db_path).map_err(|err| map_open_error(&err))?;
     let _ = conn.busy_timeout(Duration::ZERO);
     let version: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -1234,13 +1230,7 @@ fn open_exclusive_and_migrate(
     supported_version: u32,
     migrations: &[(u32, String)],
 ) -> Result<Connection, ControlStoreInitError> {
-    let mut conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| map_open_error(&err))?;
+    let mut conn = crate::connection::writer(db_path).map_err(|err| map_open_error(&err))?;
 
     // 严格先设 busy_timeout = 0 再设置独占与 WAL，随后用真实写事务激活并锁定文件句柄。
     conn.execute_batch(
@@ -1394,14 +1384,10 @@ fn backup_before_migration(
     let backup_name = format!("control.db.bak.{now_ms:016}-{seq:06}");
     let backup_path = backups_dir.join(backup_name);
 
-    let mut dst_conn = Connection::open_with_flags(
-        &backup_path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| ControlStoreInitError::BackupFailed {
-        reason: format!("打开在线备份目标文件失败：{err}"),
+    let mut dst_conn = crate::connection::writer(&backup_path).map_err(|err| {
+        ControlStoreInitError::BackupFailed {
+            reason: format!("打开在线备份目标文件失败：{err}"),
+        }
     })?;
 
     {
@@ -3006,13 +2992,8 @@ fn exec_backup_online_to_path(
 
     let existed_before = dest_sqlite_path.exists();
     {
-        let mut dst_conn = Connection::open_with_flags(
-            dest_sqlite_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|err| ControlStoreError::Unavailable(format!("打开导出文件失败：{err}")))?;
+        let mut dst_conn = crate::connection::writer(dest_sqlite_path)
+            .map_err(|err| ControlStoreError::Unavailable(format!("打开导出文件失败：{err}")))?;
 
         let backup = Backup::new(src_conn, &mut dst_conn).map_err(|err| {
             ControlStoreError::Unavailable(format!("创建在线备份上下文失败：{err}"))
@@ -3058,6 +3039,7 @@ fn exec_backup_online_to_path(
     })
 }
 
+mod connection;
 mod readonly;
 pub use readonly::{
     SnapshotError, inspect_staged_sqlite_readonly, read_archived_session_ids_readonly,

@@ -27,14 +27,24 @@ use auriga_protocol::{
 };
 use serde_json::Value;
 
+#[path = "fixtures/desktop/mod.rs"]
+mod package_driver;
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if package_driver::run_if_selected("agy", &args) {
+        return;
+    }
     if args.iter().any(|a| a == "--role=grandchild-sleep") {
         run_grandchild_sleep();
         return;
     }
     if args.iter().any(|a| a == "--role=crash-worker") {
-        run_crash_worker();
+        run_crash_worker(false);
+        return;
+    }
+    if args.iter().any(|a| a == "--role=crash-store-worker") {
+        run_crash_worker(true);
         return;
     }
     if args.iter().any(|a| a == "--role=pi-mock") {
@@ -78,11 +88,50 @@ fn run_grandchild_sleep() {
     }
 }
 
-fn run_crash_worker() {
+fn crash_registry(
+    mock_exe: PathBuf,
+    ids_out: &std::path::Path,
+    grandchild_lock: &std::path::Path,
+) -> HarnessRegistryConfig {
+    let mut harness_reg = HarnessRegistryConfig::new();
+    let mut envs = std::collections::BTreeMap::new();
+    envs.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        ids_out
+            .with_added_extension("pids")
+            .to_str()
+            .expect("PID log path")
+            .to_owned(),
+    );
+    envs.insert(
+        "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
+        grandchild_lock.to_string_lossy().into_owned(),
+    );
+    harness_reg.register(
+        "mock",
+        HarnessCommandSpec {
+            program: mock_exe,
+            args: Vec::new(),
+            env_overrides: envs,
+            ..HarnessCommandSpec::default()
+        },
+    );
+    harness_reg
+}
+
+fn run_crash_worker(distinct_workspace: bool) {
     let data_dir = PathBuf::from(env::var_os("AURIGA_CRASH_DATA_DIR").expect("data_dir"));
     let mock_exe = PathBuf::from(env::var_os("AURIGA_CRASH_MOCK_EXE").expect("mock_exe"));
     let signal_file = PathBuf::from(env::var_os("AURIGA_CRASH_SIGNAL_FILE").expect("signal"));
     let ids_out = PathBuf::from(env::var_os("AURIGA_CRASH_IDS_OUT").expect("ids_out"));
+    let workspace = if distinct_workspace {
+        let ws = ids_out.with_added_extension("workspace");
+        fs::create_dir(&ws).expect("independent workspace");
+        ws
+    } else {
+        data_dir.clone()
+    };
     let grandchild_lock = PathBuf::from(
         env::var_os("AURIGA_CRASH_GRANDCHILD_LOCK")
             .unwrap_or_else(|| data_dir.join("gc.lock").into()),
@@ -94,22 +143,7 @@ fn run_crash_worker() {
         .expect("tokio rt");
 
     rt.block_on(async move {
-        let mut harness_reg = HarnessRegistryConfig::new();
-        let mut envs = std::collections::BTreeMap::new();
-        envs.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
-        envs.insert(
-            "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
-            grandchild_lock.to_string_lossy().into_owned(),
-        );
-        harness_reg.register(
-            "mock",
-            HarnessCommandSpec {
-                program: mock_exe,
-                args: Vec::new(),
-                env_overrides: envs,
-                ..HarnessCommandSpec::default()
-            },
-        );
+        let harness_reg = crash_registry(mock_exe, &ids_out, &grandchild_lock);
         let paths = HostPaths::from_data_dir(&data_dir, data_dir.join("logs")).expect("paths");
         let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
         cfg.keyvault_prefer_hardware = false;
@@ -128,16 +162,16 @@ fn run_crash_worker() {
         let mut buffered: VecDeque<ServerFrame> = VecDeque::new();
 
         // 会话 B：完成一整轮后卸载排空，确保从 active_dirty_sessions 移除。
-        let sid_b = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "clean-b").await;
+        let sid_b = create_session_rpc(&tx, &mut rx, &mut buffered, &workspace, "clean-b").await;
         sub_session_rpc(&tx, "sub-b", &sid_b, None).await;
         send_prompt_rpc(&tx, &mut rx, &mut buffered, &sid_b, "hello clean").await;
-        wait_turn_done(&mut rx, &mut buffered, "sub-b").await;
+        let last_b = wait_turn_done(&mut rx, &mut buffered, "sub-b").await;
         host.app().unload_session(&sid_b).await;
         let ts = host.transcript_store().expect("transcript");
-        wait_until_dirty_state(ts, &sid_b, false).await;
+        let mark_b = wait_for_persisted(ts, &sid_b, false, last_b).await;
 
         // 会话 A：发送阻塞慢提示词，收到首条流式输出且确认落入 active_dirty_sessions 后挂起等待被强杀。
-        let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "dirty-a").await;
+        let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &workspace, "dirty-a").await;
         sub_session_rpc(&tx, "sub-a", &sid_a, None).await;
         send_prompt_rpc(
             &tx,
@@ -147,27 +181,38 @@ fn run_crash_worker() {
             "[SLOW_HOLD] keep active",
         )
         .await;
-        loop {
+        let last_a = loop {
             let next = if let Some(f) = buffered.pop_front() {
                 Some(f)
             } else {
                 rx.recv().await
             };
-            let Some(frame) = next else {
-                break;
-            };
             if let ServerFrame::StreamDelta {
-                subscription_id, ..
-            } = frame
+                subscription_id,
+                frame,
+            } = next.expect("live dirty stream")
                 && subscription_id == "sub-a"
+                && frame.delta.text_delta.as_deref() == Some("holding-chunk-1")
             {
-                break;
+                break frame.stamp;
             }
-        }
-        wait_until_dirty_with_watermark(ts, &sid_a).await;
-
+        };
+        let mark_a = wait_for_persisted(ts, &sid_a, true, last_a).await;
         fs::write(&ids_out, format!("{sid_a}\n{sid_b}")).expect("write ids");
-        fs::write(&signal_file, "READY").expect("write signal");
+        fs::write(
+            ids_out.with_added_extension("points"),
+            format!(
+                "{} {}\n{} {}\n",
+                mark_a.generation.encode_token(),
+                mark_a.last_event_seq,
+                mark_b.generation.encode_token(),
+                mark_b.last_event_seq
+            ),
+        )
+        .expect("save observed watermarks");
+        let pending = signal_file.with_added_extension("pending");
+        fs::write(&pending, "READY").expect("write signal");
+        fs::rename(pending, &signal_file).expect("publish ready");
 
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -175,38 +220,27 @@ fn run_crash_worker() {
     });
 }
 
-async fn wait_until_dirty_with_watermark(ts: &auriga_transcript_store::TranscriptStore, sid: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(snap) = ts.recovery_snapshot(sid)
-            && snap.is_dirty
-            && snap.watermark.is_some()
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "等待会话 {sid} dirty=true 且写入水位落盘超时"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn wait_until_dirty_state(
+// 读取真正落盘的水位，不主动排空 A，也不把仅有脏标当作首条输出已落盘。
+async fn wait_for_persisted(
     ts: &auriga_transcript_store::TranscriptStore,
     sid: &str,
-    expected_dirty: bool,
-) {
+    dirty: bool,
+    observed: auriga_protocol::TimelineEventStamp,
+) -> auriga_transcript_store::TranscriptWatermark {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(snap) = ts.recovery_snapshot(sid)
-            && snap.is_dirty == expected_dirty
+            && snap.is_dirty == dirty
+            && let Some(mark) = snap.watermark
+            && mark.generation == observed.generation()
+            && mark.last_event_seq >= observed.event_seq().get()
+            && !mark.has_write_gap
         {
-            return;
+            return mark;
         }
         assert!(
             Instant::now() < deadline,
-            "等待会话 {sid} dirty={expected_dirty} 超时"
+            "等待真实落盘水位超时，dirty={dirty}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -239,14 +273,19 @@ async fn create_session_rpc(
     while let Some(frame) = rx.recv().await {
         if let ServerFrame::CommandResult {
             request_id,
-            outcome:
-                CommandOutcome::Ok {
-                    response: CommandResponse::SessionCreate(res),
-                },
+            outcome,
         } = &frame
             && request_id == &req_id
         {
-            return res.session_id.clone();
+            match outcome {
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionCreate(res),
+                } => return res.session_id.clone(),
+                CommandOutcome::Err { category, .. } => {
+                    panic!("DAEM-005 create rejected {category:?}")
+                }
+                CommandOutcome::Ok { .. } => panic!("unexpected create response"),
+            }
         }
         buffered.push_back(frame);
     }
@@ -292,29 +331,34 @@ async fn send_prompt_rpc(
     .await
     .expect("send prompt");
     while let Some(frame) = rx.recv().await {
-        if let ServerFrame::CommandResult { request_id, .. } = &frame
+        if let ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        } = &frame
             && request_id == &req_id
         {
+            if let CommandOutcome::Err { category, .. } = outcome {
+                panic!("DAEM-005 prompt rejected {category:?}");
+            }
             return;
         }
         buffered.push_back(frame);
     }
+    panic!("prompt channel closed");
 }
 
 async fn wait_turn_done(
     rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
     buffered: &mut VecDeque<ServerFrame>,
     sub_id: &str,
-) {
+) -> auriga_protocol::TimelineEventStamp {
     loop {
         let next = if let Some(f) = buffered.pop_front() {
             Some(f)
         } else {
             rx.recv().await
         };
-        let Some(frame) = next else {
-            break;
-        };
+        let frame = next.expect("clean terminal delta");
         if let ServerFrame::StreamDelta {
             subscription_id,
             frame: f,
@@ -322,7 +366,7 @@ async fn wait_turn_done(
             && subscription_id == sub_id
             && f.delta.item_key.ends_with(":turn_end")
         {
-            return;
+            return f.stamp;
         }
     }
 }

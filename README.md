@@ -49,6 +49,7 @@ npm run check
 - `npm run check:rust` 先构建前端产物，再检查 Rust 工作区格式、Clippy、单元与集成测试、文档测试、架构依赖边界及契约漂移。
 - `npm run build:web` 构建 `clients/` 前端产物。
 - `npm run build:rust` 先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）。
+- Windows x64 可在干净提交上运行 `npm run package:windows -- --out D:\npkg-a --offline`，从单独的节点和普通桌面构建当前用户 MSI。另用 `npm run check:package:windows -- --out D:\npkg-a --scratch D:\npkg-read --sha256 <独立留存的摘要>` 读回。输出和复核目录须位于工作树外且尚不存在。详见[组包与隔离验收](testing/guides/windows-node-desktop.md)。构建通过不代表已实装或发布。
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
 - Rust 客户端连接与历史编号配置见[控制通道使用说明](docs/architecture/protocol.md#rust-客户端控制通道)。
 - 独立客户端检查运行 `cargo fetch --locked` 后执行 `node testing/ci/client-consumers.mjs`，覆盖无特性、本机、远程、双传输、默认和原生组合。

@@ -1340,6 +1340,9 @@ async fn daem_027_headless_tls13_dual_notifier_hpke_desktop_race_and_log_scan() 
 #[path = "m5_remote_notifier_and_hpke/shared_client/recovery.rs"]
 mod recovery;
 
+#[path = "m5_remote_notifier_and_hpke/external_client.rs"]
+mod external_client;
+
 mod shared_client {
     use super::*;
     use auriga_client::{

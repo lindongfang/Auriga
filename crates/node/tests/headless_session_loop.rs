@@ -38,6 +38,8 @@ use support::{
 
 #[path = "headless_session_loop/backpressure.rs"]
 mod backpressure;
+#[path = "headless_session_loop/dirty_recovery.rs"]
+mod dirty_recovery;
 #[path = "support/local_pump.rs"]
 mod local_pump;
 
@@ -1158,123 +1160,112 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
         data_dir.to_string_lossy().len() > 120,
         "深层测试路径必须 > 120 字节"
     );
+    run_dirty_recovery(&tmp, data_dir, "--role=crash-worker").await;
+}
+
+#[cfg(windows)]
+#[path = "support/windows_paths.rs"]
+mod windows_paths;
+
+// 单列数据与工作区本来就分开的用户场景，不能代替原例同一长根兼作工作区。
+#[cfg(windows)]
+#[tokio::test]
+async fn npkg_005_recovery_with_distinct_workspace() {
+    let samples = windows_paths::TestRoot::new();
+    for target in [264, 282, 1060, 1120, 480] {
+        let tmp = TempTestDir::new("separate");
+        let data = samples.sample(target, target == 480);
+        eprintln!(
+            "NPKG-005 distinct_workspace=true target={target} observed={:?}",
+            windows_paths::lengths(&data)
+        );
+        run_dirty_recovery(&tmp, data, "--role=crash-store-worker").await;
+    }
+}
+
+async fn run_dirty_recovery(tmp: &TempTestDir, data_dir: PathBuf, role: &str) {
     let log_dir = data_dir.join("logs");
     let signal_file = tmp.sub("ready.sig");
     let ids_out = tmp.sub("ids.txt");
     let mock_exe = find_mock_acp_exe();
 
     // 1. 拉起测试自举强杀工作子进程
-    let mut worker = Command::new(&mock_exe)
-        .arg("--role=crash-worker")
-        .env("AURIGA_CRASH_DATA_DIR", &data_dir)
-        .env("AURIGA_CRASH_MOCK_EXE", &mock_exe)
-        .env("AURIGA_CRASH_SIGNAL_FILE", &signal_file)
-        .env("AURIGA_CRASH_IDS_OUT", &ids_out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn crash-worker");
-
-    let wait_ready = Instant::now() + Duration::from_secs(10);
+    let mut worker = BaselineDaemon(
+        Command::new(&mock_exe)
+            .arg(role)
+            .env("AURIGA_CRASH_DATA_DIR", &data_dir)
+            .env("AURIGA_CRASH_MOCK_EXE", &mock_exe)
+            .env("AURIGA_CRASH_SIGNAL_FILE", &signal_file)
+            .env("AURIGA_CRASH_IDS_OUT", &ids_out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn crash-worker"),
+    );
+    let start = Instant::now();
     while !signal_file.exists() {
-        assert!(Instant::now() < wait_ready, "等待 crash-worker 就绪超时");
+        if let Some(exit) = worker.0.try_wait().expect("worker status") {
+            #[cfg(windows)]
+            dirty_recovery::check_cwd(&mock_exe, &data_dir, &tmp.path);
+            panic!("crash-worker 在就绪前退出 {exit}");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等待 crash-worker 就绪超时"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
-
-    // 读取两个会话 ID 并立即硬强杀工作子进程模拟系统断电/崩溃
+    let ready = start.elapsed();
+    assert!(ready < Duration::from_secs(10));
+    assert_eq!(fs::read(&signal_file).expect("read signal"), b"READY");
+    let before = dirty_recovery::status(&data_dir).await;
+    let launched = dirty_recovery::active_launches(&ids_out);
     let ids_raw = fs::read_to_string(&ids_out).expect("read ids");
     let mut lines = ids_raw.lines();
     let sid_a = lines.next().expect("sid_a").to_owned();
     let sid_b = lines.next().expect("sid_b").to_owned();
+    assert!(lines.next().is_none() && sid_a != sid_b);
+    eprintln!(
+        "DAEM-005 root_bytes={} ready_ms={} lock=held status=received protection={:?}",
+        data_dir.as_os_str().len(),
+        ready.as_millis(),
+        before.key_protection
+    );
+    worker.0.kill().expect("kill crash-worker");
+    assert!(!worker.0.wait().expect("reap worker").success());
+    dirty_recovery::confirm_reaped(&launched);
+    drop(
+        DirectoryLock::try_acquire(&data_dir.join("host.lock"), None)
+            .expect("released after crash"),
+    );
 
-    worker.kill().expect("kill crash-worker");
-    let _ = worker.wait();
+    // 2. 与工作进程实际看到的水位对照，不能通过读写打开清除脏标。
+    let [a, b] = dirty_recovery::read_points(&data_dir, &ids_out, [&sid_a, &sid_b]);
+    let (old_gen_a, old_gen_b, old_seq_b) = (a.generation, b.generation, b.last_event_seq);
+    eprintln!(
+        "DAEM-005 reaped=true lock=reacquired dirty=A a_seq={} b_seq={} persisted=matched",
+        a.last_event_seq, old_seq_b
+    );
 
-    // 2. 重启前先以纯只读 SQLite 确认持久化脏表与水印（不可调用读写库 shutdown，以免误清崩溃脏标）：A 为脏，B 为干净
-    let (old_gen_a, old_gen_b, old_seq_b) = {
-        use auriga_protocol::TimelineGeneration;
-        let conn = rusqlite::Connection::open_with_flags(
-            data_dir.join("transcript.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .expect("readonly probe transcript.db");
-        let is_dirty_a: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
-                [&sid_a],
-                |r| r.get(0),
-            )
-            .expect("dirty_a");
-        let is_dirty_b: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
-                [&sid_b],
-                |r| r.get(0),
-            )
-            .expect("dirty_b");
-        assert!(
-            is_dirty_a,
-            "强杀后活跃会话 A 必须留在 active_dirty_sessions"
-        );
-        assert!(!is_dirty_b, "已完成排空会话 B 必须保持干净");
-        let gen_a_str: String = conn
-            .query_row(
-                "SELECT generation FROM transcript_sessions WHERE root_session_id = ?1",
-                [&sid_a],
-                |r| r.get(0),
-            )
-            .expect("gen_a");
-        let (gen_b_str, seq_b_i64): (String, i64) = conn
-            .query_row(
-                "SELECT generation, last_event_seq FROM transcript_sessions WHERE root_session_id = ?1",
-                [&sid_b],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .expect("gen_b");
-        (
-            TimelineGeneration::decode_token(&gen_a_str).expect("decode gen_a"),
-            TimelineGeneration::decode_token(&gen_b_str).expect("decode gen_b"),
-            u64::try_from(seq_b_i64).expect("seq_b"),
-        )
-    };
-
-    // 3. 在超 120 字节深层目录重启新宿主并验证本地 IPC 连通及两类恢复语义
+    // 3. 重新走正式管理通道，核实同一身份、版本和保护策略。
     let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
-    let ep = LocalOwnerEndpoint::for_data_dir(&data_dir).expect("ep");
+    let after = dirty_recovery::status(&data_dir).await;
     assert!(
-        LocalOwnerStream::connect(&ep).is_ok(),
-        "超 120 字节深层目录必须成功建连本机 Owner 通道"
+        startup::same_identity(&before, &after),
+        "崩溃恢复后身份或密钥保护改变"
     );
 
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
-    let frame_a = client
-        .subscribe_cursor(
-            "sub-a",
-            &sid_a,
-            Some(StreamResumeCursor {
-                generation: old_gen_a,
-                last_event_seq: 1,
-            }),
-        )
-        .await;
+    let frame_a = client.subscribe_cursor("sub-a", &sid_a, Some(a)).await;
     let new_gen_a = match frame_a {
         Some(ServerFrame::StreamReset { generation, .. }) => generation,
         other => panic!("脏会话 A 带着旧代际游标订阅必须下发 StreamReset，实际={other:?}"),
     };
     assert_ne!(new_gen_a, old_gen_a, "脏会话 A 必须强制分配全新代际");
 
-    let frame_b = client
-        .subscribe_cursor(
-            "sub-b",
-            &sid_b,
-            Some(StreamResumeCursor {
-                generation: old_gen_b,
-                last_event_seq: old_seq_b,
-            }),
-        )
-        .await;
+    let frame_b = client.subscribe_cursor("sub-b", &sid_b, Some(b)).await;
     assert!(
         frame_b.is_none(),
         "干净冷会话 B 带着匹配旧代际与精确水位续订不得触发换代或滞后，实际={frame_b:?}"
@@ -1289,34 +1280,39 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
         }))
         .await
         .expect("prompt b");
-    let mut gen_b_live = None;
+    let mut last = old_seq_b;
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let frame = client
-            .next_frame(Duration::from_secs(5))
+            .next_frame(deadline.saturating_duration_since(Instant::now()))
             .await
             .expect("等待干净会话 B 增量帧超时");
-        if let ServerFrame::StreamDelta {
-            subscription_id,
-            frame: df,
-        } = frame
-            && subscription_id == "sub-b"
-        {
-            if gen_b_live.is_none() {
-                gen_b_live = Some(df.stamp.generation());
+        match frame {
+            ServerFrame::StreamDelta {
+                subscription_id,
+                frame: df,
+            } if subscription_id == "sub-b" => {
+                assert!(df.stamp.generation() == old_gen_b, "干净会话 B 不得换代");
+                let seq = df.stamp.event_seq().get();
+                assert!(seq > last, "B 必须从实际水位之后顺序续接");
+                last = seq;
+                if df.delta.item_key.ends_with(":turn_end") {
+                    break;
+                }
             }
-            if df.delta.item_key.ends_with(":turn_end") {
-                break;
-            }
+            ServerFrame::StreamReset { .. }
+            | ServerFrame::StreamLagged { .. }
+            | ServerFrame::SubscriptionRejected { .. } => panic!("恢复订阅异常重置、滞后或拒绝"),
+            _ => {}
         }
     }
-    assert_eq!(
-        gen_b_live,
-        Some(old_gen_b),
-        "干净冷会话 B 必须保持原代际续接"
-    );
-
     drop(client);
     host.shutdown().await;
+    let _released = DirectoryLock::try_acquire(&data_dir.join("host.lock"), None)
+        .expect("release after shutdown");
+    eprintln!(
+        "DAEM-005 status=matched a=reset b=same-generation terminal_seq={last} shutdown=released"
+    );
 }
 
 #[test]

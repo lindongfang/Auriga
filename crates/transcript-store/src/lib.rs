@@ -11,6 +11,7 @@
 
 pub mod blob;
 pub mod compaction;
+mod connection;
 pub mod error;
 #[cfg(feature = "performance-probe")]
 pub mod performance;

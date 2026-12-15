@@ -30,5 +30,10 @@ pub use management::*;
 #[path = "../cli.rs"]
 mod cli;
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    let Ok(_installation) = auriga_platform::installation::guard_current_image() else {
+        eprintln!("auri: 安装维护尚未完成或无法确认安装状态。");
+        return std::process::ExitCode::from(1);
+    };
     cli::run_cli(std::env::args().skip(1))
 }
