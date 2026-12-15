@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 dual_tech_next、dual_spec_next，R2 dual_pre_r2_tech、dual_pre_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 受信装配、撤权、事务与恢复、真实生命周期证据 | 结构检查及独立双视角审查通过，问题全部闭环 | passed | pre-code pre-a → pre-b。五项问题均由原提出者核实关闭，R2 双视角通过。 |
-| 集成交付门禁 | dual_tech_next、dual_spec_next | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 双向隔离、最小事件、实际回执、失败及直接消费者 | 同版必验全部通过，独立验收与检视通过，问题全部闭环 | blocked | `d502602f` 原轮复验、两份检视均未放行。S06 待回修，保留第 8 批长路径、历史和缺环境项。 |
+| 集成交付门禁 | dual_tech_next、dual_spec_next → dual_r2_tech、dual_r2_spec | [Lens-Harness] [Lens-Security] [Lens-Contract] [Lens-Platform] 双向隔离、最小事件、实际回执、失败及直接消费者 | 同版必验全部通过，独立验收与检视通过，问题全部闭环 | blocked | `b3d45ed5` 原轮回修与全新独立 R2 检视通过。S06 已关闭。Windows 11 项通过、1 项失败、2 项未完整执行，保留长路径、历史和实机等缺项。 |
 
 ## Main E2E
 
@@ -82,7 +82,7 @@ mode: required
 | DREG-S03 | 集成 R1 Spec/QA dual_spec_next | minor | 7685761d512255ff24201b87073db122f45637bc | 004。等待重试确认后才验总耗时，无法区分五秒接收和重试。与 T03 同源。 | d502602f419bd157dad465f88fd573e2204f350d | closed | 原提出者 dual_spec_next 复核。按实际回收与同标识重入分别核实。四秒加退避及六秒回收反例拒绝。 |
 | DREG-S04 | 集成 R1 Spec/QA dual_spec_next | major | 7685761d512255ff24201b87073db122f45637bc | 002、004。错误目标与枚举、审批已解决后原受众重试仅在工厂先登记时触发。真实角色反例只针对内置计数器。 | d502602f419bd157dad465f88fd573e2204f350d | closed | 原提出者 dual_spec_next 复核。错误节点、对象、类别、枚举、两序角色及已解决审批的原受众均命中。清理另列 S06。 |
 | DREG-S05 | 集成 R1 Spec/QA dual_spec_next | minor | 7685761d512255ff24201b87073db122f45637bc | 006。重唤醒前缺少该宿主的受管登记数对照。与 T02 同源。 | d502602f419bd157dad465f88fd573e2204f350d | closed | 原提出者 dual_spec_next 复核。两组两轮退出和登记均在原窗口内，浏览后到唤醒前保持零登记与零资源。 |
-| DREG-S06 | 集成 R1 Spec/QA dual_spec_next | minor | d502602f419bd157dad465f88fd573e2204f350d | 002。调用备份时临时根仅存活到语句末，Windows 上只读连接尚未释放，删除失败被目录守卫忽略。两序各残留一个合成副本。 | 待修复 | open | `tester-R1-retest1-samples.txt` 从 0 到 2 再到 4。原提出者待复核。 |
+| DREG-S06 | 集成 R1 Spec/QA dual_spec_next | minor | d502602f419bd157dad465f88fd573e2204f350d | 002。调用备份时临时根仅存活到语句末，Windows 上只读连接尚未释放，删除失败被目录守卫忽略。两序各残留一个合成副本。 | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | closed | `tester-R1-retest1-samples.txt` 从 0 到 2 再到 4。原提出者 dual_spec_next 核实两序均先关闭再回收，三组 6 个目录逐一删除，5 个临时根退出后均空。见第二次复验。 |
 
 ## Verification Results
 
@@ -247,3 +247,36 @@ Tech/Sec `dual_tech_next` 与 Spec/QA `dual_spec_next` 原轮增量核查均为 
 
 - `r1fix2-only-a` 因宏括号位置未能编译，不计命中。修正后 `r1fix2-only-b` 精确命中 1 项。默认特性 `r1fix2-pv1-a` 的只读扩展 20、嵌入生命周期 4、回环 10 项通过。全特性 `r1fix2-pv3-a` 的只读扩展 20 项通过。每次只读组各两条清理确认，三个独立空目录的 `clean.txt` 记录各测试程序退出时顶层条目及目标临时目录均为 0。两种构建的实际程序与哈希见对应 `artifacts.txt`。
 - `r1fix2-lint-a` 通过。`r1fix2-pv6-a-cross-codes.txt` 两个目标各重新检查一项、复用 77 项，均退出 0。运行范围限本次变动，未重跑 `d502602f` 未受影响的全仓检查。功能、授权及验收判据不变。S06 与集成交付均待独立复核。
+
+#### 集成 R1 第二次局部回修独立复验
+
+原测试者 `dual_tester_next` 在干净提交 `b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c` 复验。Windows 同版 11 项通过、1 项失败、2 项未完整执行。见 `testing/runs/verify-independent-extension-lifecycles/tester-R1-retest2-summary.md`，SHA-256 `81603324A73FFF053C2DA0E9BC512AE928A3A2E1BFDE42054C3144E413C63D94`。`independent-r1-retest2-pack.tsv` 绑定 12 份共 35,002 字节，清单 SHA-256 `2CFEF49560D671E7CE6CE6AFA95E1FC0BD3ED5985167B11680EB4AFB9E919FC1`。下表同一目录省略 `tester-R1-retest2-` 和后缀。首版指 `7685761d`，上版指 `d502602f`。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| DREG-001 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | pv1-extensions、pv3-extensions-all。两序冲突拒绝、登记保留和启动失败探针一次消耗。 |
+| DREG-002 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | exact、两只读组、pv1-loopback。双向拒绝后同名目标和内置目标正常。两序各四阶段完成数 0、0、1、0。清理计数见下。 |
+| DREG-003 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 两只读组各序真实诊断三阶段各一条、标记零条，缺失与污染反例通过。回环角色重测，编译拒绝沿用首版。 |
+| DREG-004 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 两只读组工厂先 5,015、接收者先 5,005 毫秒回收，重入再等 1,021 至 1,026 毫秒。主动重试、单类撤权、停用和原审批受众成立。分发沿用上版。 |
+| DREG-005 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 两只读组、pv1-embedded、static。重启、重连、单路停用、重号与实收成立。沿用上版正常断开重连与旧连接尚未结束时的并发观察。 |
+| DREG-006 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 沿用上版 pv2-runtime、pv2-node、pv3-l6。换名、参数、容量、原守护退出和登记清空、浏览与唤醒核对通过。 |
+| DREG-007 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 沿用上版 pv3-node、pv2-node、pv3-l6。19 类共 39 行各两次，首次派发 38、重放 0。两种线程配置各一次 D8 执行及一次等待。扩展四类重测。 |
+| DREG-008 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 沿用上版 pv3-node、pv3-l6。两端的等待取消、冲突、损坏、期限、容量和重开均适用。 |
+| DREG-009 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | 两只读组首四键和末六键各核独立副本、授权、时间及实际准入，末键反例、淘汰和占键核实。两种库五处回滚沿用上版 pv3-control。 |
+| DREG-010 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | pv1-loopback。握手及撤权告别各 5、同主体重放 2、异主体 1、提醒拒绝 2。预检、补写、未知效果和跨节点沿用上版。 |
+| DREG-011 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | not-run | pv1-loopback。四种历史布局、12 组合成确认及失败回滚通过。沿用上版实际命令行拒绝结果，三项真人确认未执行。 |
+| DREG-012 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | passed | pv1-loopback。两端按已应用 4、已收 5 恢复，派发 1、恢复订阅 2，退订、自动重发与跨节点继承 0。受管输入、桌面和双内核沿用。 |
+| DREG-013 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | failed | 沿用首版 pv5-238、pv5-long-path。237 字节完整通过，238 展示库写前日志缺失，264 和 282 控制库失败且完整组超时。第 8 批复验，异属主未执行。 |
+| DREG-014 | dual_tester_next | b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c | not-run | static、reuse。单变更 14 例与完整 376 个场景校验通过。保留 Q04、实装和三平台原生验收缺项。 |
+
+- S06 的 `cleanup-audit`、`cleanup`、`artifacts` 分别核对真实进程、目录与选用程序。原触发精确 1、默认只读 20、全特性只读 20 项通过，每组两序各有一次路径已消失的内部断言和一对同名目录创建与删除记录，共 6 对。嵌入 4、回环 10 项通过。五个独立临时根在运行前、程序退出和执行器清理前均为空。
+- `reuse` 复算 1,809 个未改对象及原 46 份和 17 份证据。PV1、PV3 的直接目标如上。PV2、PV4、PV5 保留未改范围与原限制。PV6 两个交叉目标各重查一项并复用 77 项，上版全仓 Rust 结果仅适用未改范围。`r1fix2-post-a` 从 `08422674` 增量 43 个提交无命中，全历史退出 1，13 个既有提交共 20 条定位，两行换序，按 Ordinal 排序后逐行相同。HINTG-Q04 仍开放。
+- 原轮 Tech/Sec `dual_tech_next`、Spec/QA `dual_spec_next` 在同一提交独立复核 S06 的原触发、未知策略未写入、关闭与释放顺序、原双向拒绝、直接回归和证据适用性。两人均通过本次增量检视，由原提出者 `dual_spec_next` 关闭 S06。T01 至 T04 和 S01 至 S05 保持上版原角色关闭结论。原轮存在有效高危，进入一次全新 R2。
+
+#### 集成 R2 独立复审
+
+R1 `7685761d` → R1 回修 `d502602f` → R1 第二次回修及 R2 `b3d45ed5686dc93b3eccd85632eaf2a78e2fa24c`。独立 Tech/Sec `dual_r2_tech` 和 Spec/QA `dual_r2_spec` 未继承原对话与签字。两者均绑定 [Lens-Harness] [Lens-Security] [Lens-Platform] [Lens-Contract]，覆盖 T01 至 T04、S01 至 S06 修复影响的上下游及各领域 P0。要求原触发与误判反例可信、实际断言和行为相符、直接消费者复验、原证适用范围明确、生产边界不变且无新增有效高危或结构性问题。
+
+- 两者各自复算三份清单，75 份独立证据无重名，共 483,374 字节，长度和 SHA-256 均匹配。复核首版到本版仅 14 份节点测试和 4 份变更产物有改动，第二次回修仅一项测试与两份记录。保留首版桌面缺夹具的失败和补建结果。
+- Tech/Sec 核实两序真实轮转日志三阶段、五次正常与第六次失败、敏感标记零项，双向错目标与回环权限、重复键、同名隔离、回执及原守护退出和登记同时清空。Spec/QA 核实空证据与污染反例、真实拒绝与成功对照、两序回调耗时与后续退避分开、浏览后唤醒前仍空、4+6 键的旧令牌及即时准入、回滚和重放不再派发。两者均核 S06 六对逐名删除和五个空根，无新增问题，本次修复检视均为 `passed`。
+- 同版集成交付仍为 `blocked`。DREG-011、014 未完整执行，013 失败。Linux 和 macOS 各 14 项原生均为 `not-run`。保留 DAEM-005-R1-WIN-LONG / HINTG-Q03 由第 8 批交原提出者复验。保留 HINTG-Q04、不同属主、三项真人确认、实机厂商及实际安装缺口，HAPI-011、TRNS-038、TSREF-006 无新增签字。WP5 不勾选，不归档。
