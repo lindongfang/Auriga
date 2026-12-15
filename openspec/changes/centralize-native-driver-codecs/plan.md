@@ -48,7 +48,7 @@ NDC-001 至 NDC-015 均必验。按[共用执行条件](tests.md#共用执行条
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 codec_tech、codec_spec，R2 codec_pre_r2_tech、codec_pre_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 原生语义、预算、兼容、隔离、回收、验收可行性 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | `f3455e47` 上 R1 -> R2。pre-code NDC-v1 两视角 R1 阻断。NDC-v2 两项结构检查与原轮两视角复核通过，六项关闭。全新 R2 两视角确认修复上下游和四项标签的 P0 风险均通过，未发现新增问题。哈希及检查记录见 `testing/runs/centralize-native-driver-codecs/pre-*.txt` |
-| 集成交付门禁 | R1 codec_tech、codec_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 新旧实际差异、运行时序、原文、资源、消费者和独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 对干净提交 `893c7b2d` 的两视角审查均阻断。独立验收报告 Windows 15 项通过，审查另查出六条问题，含一个重复根因。缺少 Linux、macOS 原生证据。原轮复核 `2eee308f` 关闭六项，新增 NDC-IS04，Windows 11 项通过、4 项失败。修复后继续原轮复核再进入全新 R2 |
+| 集成交付门禁 | R1 codec_tech、codec_spec，R2 codec_int_r2_tech、codec_int_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 新旧实际差异、运行时序、原文、资源、消费者和独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 首版 `893c7b2d` Windows 15 项通过，审查阻断。`2eee308f` 关闭六项，新增 IS04，Windows 11 项通过、4 项失败。`a325ab77` 原轮关闭 IS04，Windows 15 项最终通过，全新 R2 两视角检视均 passed。Linux 和 macOS 各 15 项原生执行 not-run，任务 6.1 保持未勾 |
 
 ## Main E2E
 
@@ -82,7 +82,7 @@ mode: required
 | NDC-IT03 | R1 codec_tech | major | 893c7b2d | 兼容兜底的已知方法缺参或空参和位置数组信封可进入未知通知原文路径 | 2eee308f | closed | 原 Tech/Sec 核对单路和共享的非对象拒绝、17 个已知方法缺参和空参的兼容投影及零复制。保留字段缺失混同另记 IS04 |
 | NDC-IS02 | R1 codec_spec | minor | 893c7b2d | 节点长回合标识探针仅在本地独立目录 | 2eee308f | closed | 原 Spec/QA 核对入库对照在批基线下行与回执失真，两版均按原锚点发送及回执一次 |
 | NDC-IS03 | R1 codec_spec | minor | 893c7b2d | 缺少 ACP v1 二进制与文本和图片的同请求实收对照 | 2eee308f | closed | 原 Spec/QA 核对两代各一帧的正文、图片、文本资源和二进制链接，批基线与两版均通过 |
-| NDC-IS04 | R1 codec_spec，codec_tech 同意 | major | 2eee308f | 信封保留字段的显式空值与缺失混同，畸形通知错误交付，合法转义版本被拒 | 待复核 | open | 复查四入口、冲突响应、反向请求、空结果及下游成功判定和回收 |
+| NDC-IS04 | R1 codec_spec，codec_tech 同意 | major | 2eee308f | 信封保留字段的显式空值与缺失混同，畸形通知错误交付，合法转义版本被拒 | a325ab77 | closed | 原 Spec/QA 核对原探针 38/38、四入口畸形帧零复制、三种直接操作各七组及六种无效删除零归档，正式关闭。原 Tech/Sec 核实影响，全新 R2 双视角均确认 |
 
 ## Verification Results
 
@@ -192,4 +192,45 @@ Windows x64、Rust 1.98.1。以下文件均在 `testing/runs/centralize-native-d
 
 `fix4-dev-codes.txt` 记录 Windows x64 开发验证。Clippy 指出的测试断言和语句结尾已修正。协议、运行库单测 89、133 项，协议独立入口 15、12、7 项，节点单测 270 项，联调 64、7、3、10、3、25 项，一致性、配置、治理 13、37、9 项，隐私 2 项，脱敏 27、4 项，工作区外消费者、两个示例及分层 16、7、18 项均通过。PV2 和 PV3 沿用原忽略项 11 项。`fix4-db.txt` 核对公告库公开提交及完整树与前述快照一致，`fix4-deny.txt` 离线四项通过。两目标驱动三包交叉检查通过。Linux、macOS 原生执行和单列的 HAPI-011、TRNS-038、TSREF-006 仍为 not-run。
 
-`npm run build:rust`、`npm run check:rust`、`npm run check:web` 均退出 0。前端辅助 14 项、单测 206 项、Chromium 和 WebKit 各 57 项通过。七个 Rust 文件的 Git 对象均与开跑前 `is04-dev-hashes.txt` 相同。IS04 保留 open，待原轮独立复验和复核。集成任务 6.1 未勾选。
+`npm run build:rust`、`npm run check:rust`、`npm run check:web` 均退出 0。前端辅助 14 项、单测 206 项、Chromium 和 WebKit 各 57 项通过。七个 Rust 文件的 Git 对象均与开跑前 `is04-dev-hashes.txt` 相同。开发自测未关闭 IS04，独立结论见下。
+
+### R1 第二次增量复验与原轮关闭
+
+原测试者 `codec_tester` 在干净受测提交 `a325ab77a69b06c7c0aea8584c4cfb9e5b6c20c9` 独立执行 Windows PV1 至 PV5。`codec_spec`、`codec_tech` 均复核逐例报告和原始证据，原提出者 `codec_spec` 正式关闭 IS04。报告 `testing/runs/centralize-native-driver-codecs/tester-R1-retest2.md` 的 SHA-256 为 `C50EF1B684A39121523C0600E1A6B6086EF77E1D1525813F6D20CAAB39B8038B`。下文短文件名使用同目录前缀 `tester-R1-retest2-`，旧探针保留 `tester-R1-retest-is04-` 前缀。
+
+| Case ID | Windows | Linux | macOS | 独立证据和限制 |
+| --- | --- | --- | --- | --- |
+| NDC-001 | passed | not-run | not-run | 两代 ACP 各 3 条、Codex 4 条实收。四项 4 MiB 边界与相应拒绝路径 |
+| NDC-002 | passed | not-run | not-run | 837、736 字节整帧边界、超一、续用、两代各四块混排，单件与累计 2 MiB。首次停机异常见下 |
+| NDC-003 | passed | not-run | not-run | 828 字节整帧边界，发起和追加的 1024、1025 字节对照，长号锚点、回执、取消和未知结果宽限 |
+| NDC-004 | passed | not-run | not-run | 大帧和转义、两树、旧别名、即时子请求 |
+| NDC-005 | passed | not-run | not-run | 实时、重放与 16 次预览，数组和节点上限分别 163840、163820 字节。首次超时及进程检查异常见下 |
+| NDC-006 | passed | not-run | not-run | Codex 16 次读取，数组和节点上限分别 163840、163807 字节，摘要、过滤与观测隔离 |
+| NDC-007 | passed | not-run | not-run | 歧义与非法组取消，无可裁决卡或审计，合法非首项及词法保真 |
+| NDC-008 | passed | not-run | not-run | 动态选项按请求隔离，错选不消费，合法重选仅一次，原决策保持 |
+| NDC-009 | passed | not-run | not-run | 反向提交回执、提问屏障 7 项、双树归属、取消和补偿 |
+| NDC-010 | passed | not-run | not-run | 单路新旧入口原探针同样本复测，非法通知零投递，转义版本和空扩展合法 |
+| NDC-011 | passed | not-run | not-run | 两个共享入口完成创建、恢复、观察器与接收端一致、未归属不广播、重绑和满队列隔离 |
+| NDC-012 | passed | not-run | not-run | 显式单路及共享各 28 组，默认入口各 19 组。三种直接操作及六组节点删除见下 |
+| NDC-013 | passed | not-run | not-run | 四入口原文计数、隐私 2 项、脱敏 27 与 4 项，内置路径不传原文给客户端或存储 |
+| NDC-014 | passed | not-run | not-run | 100 帧、12 个进程均回收。配置 4 组各 5 种、双树 2 组各 7 种、附件 5 组各 6 种变异均检出 |
+| NDC-015 | passed | not-run | not-run | 外部正例 6 个、两组各 6 个反例、示例 2 个，分层 16、7、18 项。12 包、依赖和生成物未变 |
+
+`hashes.txt` 和 `case-counts.txt` 分列各版差异、探针哈希及执行数。旧探针两版输入标签逐项一致，上一版 18/38，本版 38/38。16 次误投、其中 8 次原文误交付和 4 次误拒均归零。四入口各 21 个非法信封零复制、零释放，四个合法样本在显式入口各复制、释放 4 次，默认入口均为零。`observe-lib.txt` 和 `observe-wire.txt` 只在隔离测试内增加观测与反例，生产文件和清单 288 个对象核对一致。
+
+删除、归档、等待响应的中断各 7 组直接调用中只有有效空对象成功。`old-delete.txt` 对照 `delete.txt`、`controls.txt`，六组非法删除每组只发一次、零归档，全部返回 `InvalidRequest`。合法 `-32601` 降级、单独空结果拒绝及非阻塞取消隔离仍符合原约束。
+
+`pv2-node.txt` 首次退出 101。SESS-016 在模拟外部调用错误后仍观察到进程号，事后该编号已消失。ACP-022 缺回执终态耗时 4.38 秒，超过 2.8 秒断言。ACP-025 4a 在健康回合后关闭返回 `InternalUnavailable`。`retry-codes.txt`、`pv2-repeat.txt` 和 `check-rust.txt` 记录三项各自单跑、相同双线程组及完整工程均通过，未改变任何断言。首次原因未确定，缺创建身份，不能断言是编号复用或并行负载。进程身份由第 5 批核实，后两项时序和关闭由第 6 批跟踪。
+
+`engineering-codes.txt`、`extra-codes.txt` 记录构建、Rust 全量、规格和前端均退出 0。辅助 14 项、单测 206 项、双内核各 57 项通过。独立重算固定公告库 1668 个对象和完整树，原策略离线四项通过，未独立在线刷新。构建的前端包体积和类型生成器属性提示保留。真实 HAPI-011、冻结 TRNS-038、TSREF-006 仍分列 not-run。
+
+### 集成 R1 → R2 及后续归属
+
+原轮从 `893c7b2d` 发现六项，经 `2eee308f` 修复并复核，新增 IS04 在 `a325ab77` 修复并由原提出者关闭。两位全新独立审查者在同一干净提交 `a325ab77a69b06c7c0aea8584c4cfb9e5b6c20c9` 复核修复上下游及四个绑定视角的 P0 风险，核实报告哈希及独立原始记录。仅此一次 R2，无新增正式问题。
+
+| 视角 | 独立结论 | 核实范围 |
+| --- | --- | --- |
+| Tech/Sec `codec_int_r2_tech` | passed | 对照批基线 56 个路径，核对审批对象与投影唯一性、原始词法、内置路径零原文、绑定隔离、帧分类、原文复制与释放、回收和首次异常复跑 |
+| Spec/QA `codec_int_r2_spec` | passed | 复核原审批同号和位置数组、12 组取消与正常非首项、长号回执、两代混排、38 组原探针、删除与归档和等待中断的实收、原始日志和 15 项结果 |
+
+本批规划 `486bd5ea`、实现 `893c7b2d` 与两次修复组成同一交付单元，实际产品和测试差异截至受测版共 56 个文件、增加 6382 行、删除 1020 行，含规划与验证文档。回退按[迁移计划](design.md#Migration-Plan)保持前批路由、配置及脱敏保护。`NDC-R1-ENV-01` 持续阻断集成和归档。Linux、macOS 须在同一受测版补齐 PV1 至 PV5，再由独立角色复核。后续按第 5 批复核有效能力、实例及进程身份，不以该批结果代替本批门禁。
