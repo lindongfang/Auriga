@@ -145,7 +145,7 @@ fn hintg_015_wake_before_and_during_wait_spurious_and_sender_close() {
                 out_rx,
                 || None,
                 #[cfg(feature = "test-support")]
-                |_, _, _| {},
+                |_, _, _, _| {},
             );
             finish.send(()).unwrap();
         });
@@ -189,7 +189,7 @@ fn hintg_015_shutdown_budget_can_expire_after_dequeue_before_first_write() {
         out_rx,
         || (out.capacity() == 1).then_some(expired),
         #[cfg(feature = "test-support")]
-        |_, _, _| {},
+        |_, _, _, _| {},
     );
     assert!(out.is_closed());
     assert_eq!(client.read_with_timeout(&mut [0], WAIT).unwrap(), Some(0));
@@ -212,7 +212,7 @@ fn hintg_015_full_input_allows_output_and_shutdown_without_consumer() {
             out_rx,
             || clock.get().copied(),
             #[cfg(feature = "test-support")]
-            |_, _, _| {},
+            |_, _, _, _| {},
         );
     });
     send(

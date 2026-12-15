@@ -44,8 +44,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 | whole_tech_next、whole_spec_next | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 旧入口、饱和关闭与跨实例证据，真实专项边界 | 结构检查与两视角独立审查通过，正式问题全部关闭 | passed | pre-code e500caf3 / pre-a。两项结构验证及 R1 Tech/Sec、Spec/QA 独立审查均通过，无正式问题 |
-| 集成交付门禁 | whole_tech_next、whole_spec_next | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 上下游、消费者、资源、缓存和实测 | 必验项全过，同版独立验收与审查通过，问题闭环 | pending | 待干净受测提交 |
+| 编码前门禁 | whole_tech_next、whole_spec_next | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 旧入口、饱和关闭与跨实例证据，真实专项边界 | 结构检查与两视角独立审查通过，正式问题全部关闭 | passed | 集成 R1 首次回修增量 pre-code b2b80bdb / r1fix1-pre-a，结构及原两视角复核通过。保留原结论 passed，pre-code e500caf3 / pre-a。两项结构验证及 R1 Tech/Sec、Spec/QA 独立审查均通过，无正式问题 |
+| 集成交付门禁 | whole_tech_next、whole_spec_next | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 上下游、消费者、资源、缓存和实测 | 必验项全过，同版独立验收与审查通过，问题闭环 | blocked | R1 `b2b80bdb`。独立验收 failed，两视角 blocked，Q01 至 Q04、T01 至 T02、S01 至 S02 待复核 |
 
 ## Main E2E
 
@@ -67,6 +67,14 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| HINTG-Q01 | 集成 R1 tester whole_tester_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 新根受硬件保护时五次中三次超过 500 毫秒。按原入口复测并分列初始化、常规冷启动和在线附着。 | 待修复 | open | 015，`release-pv4-daem006`。原门槛保留，跨受支持硬件的独占验证仍缺。 |
+| HINTG-Q02 | 集成 R1 tester whole_tester_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 九轮资源对照的后两轮出现新的线程身份。按当前运行时核分类，保留原身份和句柄判据。 | 待修复 | open | 006，`cycles` 与 `windows-observations`。当前不能判定线程来自实例或运行时。 |
+| HINTG-Q03 | 集成 R1 tester whole_tester_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | Windows 282 字节数据根时工作进程打开控制库失败，无法就绪。按双库真实写入及崩溃恢复复验。 | 待修复 | open | 019，`long-profile`。与 DAEM-005-R1-WIN-LONG 同源，随第 8 批处理，交原提出者复验。 |
+| HINTG-Q04 | 集成 R1 tester whole_tester_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 全历史扫描在 13 个原有提交中命中 20 条，必须按原策略复核。 | 待修复 | open | 020，`gitleaks`。保留既有命中，未判定任何值是否有效，不改规则和历史。 |
+| HINTG-T01 | 集成 R1 Tech/Sec whole_tech_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 多慢端有一端部分恢复。当前帧剩余不足 32 KiB 时合法出队会腾出告别槽，按宿主判断会误归给其余两端。按每端实际进度验证。 | 待修复 | open | 015，`support/local_pump.rs` 与 `headless_session_loop/backpressure.rs`。Windows 初始偏移 65536 未命中临界分支，其他平台未实测。 |
+| HINTG-T02 | 集成 R1 Tech/Sec whole_tech_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 普通最后一条连接在清理前关闭通道，收到结束信号后同主体重连，旧清理可能删除新临时附件。恢复非停机路径顺序。 | 待修复 | open | 008、015，`ingress/session.rs`、`app/workspace.rs` 与 `transcript-store/src/store.rs`。与 S01 同源，静态交错待复现。 |
+| HINTG-S01 | 集成 R1 Spec/QA whole_spec_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 与 T02 同一缺陷。普通所有者连接先结束，旧任务尚未清理该主体所有未转正项。用屏障复核结束信号、同一主体重新准入和新暂存。 | 待修复 | open | 008、015，`session.rs` 的最后连接注销路径。停机时另保留 12 组已取得资格的事务对照。 |
+| HINTG-S02 | 集成 R1 Spec/QA whole_spec_next | major | b2b80bdb00d02355230a32d96b42d03ecc60241f | 慢端只验最后写入不晚于 500 毫秒和退出下界，所有端一起延至 750 毫秒仍可能通过。核实首次实际预算和到期后无新写入。 | 待修复 | open | 015，`support/local_pump.rs`、`headless_session_loop/backpressure.rs`。与 T01 分开复核，调度尾差另列。 |
 
 ## Verification Results
 
@@ -281,5 +289,107 @@ R1 无有效高危或待关闭编号，编码前门禁 `passed`。集成验收�
 
 计时结论限本次 Windows 环境。保留五轮 500 毫秒判据、资源对照差异、长目录开库失败及其他普通属主、Linux 与 macOS 原生执行、真实硬件故障、历史错误和实机授权缺口。开发回归、诊断和前批证据分列。下表记录独立角色针对实际受测 SHA 的结论，当前集成交付任务未勾选。
 
+### 集成交付 R1 独立验收
+
+独立测试者 `whole_tester_next` 于 2026-12-15 22:47:53（UTC+8）在 `b2b80bdb00d02355230a32d96b42d03ecc60241f` 完成首轮验收。工作树前后干净，`tests.md` 对象为 `04bad3aa48e036ba9fc33c7d902cbbfbe66728a6`。Windows x64（10.0.26300，Ryzen 9 7945HX，31.7 GiB，Rust 1.98.1 MSVC）受控范围共 12 项通过、4 项失败、4 项未完整执行，独立结论 `failed`。以下只列 Windows，Linux 和 macOS 各 20 项原生执行均为 `not-run`。
+
+证据相对 `testing/runs/verify-driver-integration-boundaries/`。下表文件省略 `tester-R1-` 前缀和 `.txt` 后缀。独立 `summary.md`、`issues.md`、`final-check.txt`、`manifest.txt` 同一前缀。清单 SHA-256 为 `A6DD84454FA433E9AD324DEEC2B4E76D33D8BE636BFE2529A1F75119EDCD39BB`。主执行者按路径逐一核对 272 份文件的字节数和摘要，共 1,477,689 字节。测试者另确认 008 的整体 Windows 状态为 `not-run`。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| HINTG-001 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `base-pv1-consumers` 八组编译、六组执行，旧消费者两次调用一次构造，保留同一实例。两组各六个负向编译断言，两个独立示例退出 0。 |
+| HINTG-002 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `closures/results.txt` 清点 12 包，9 个相关包共 27 组特性和生产依赖树通过。逐条旧入口消费者、现行权威和兼容理由见独立摘要。公共契约规模另行评估。 |
+| HINTG-003 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `exact-handoff`、`plat-supervision` 的 A 四创建、六十排队已占满，B 原连接仍回显，退回请求仅复投一次，双方排空。 |
+| HINTG-004 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `platform-lib`、`plat-supervision` 验证中断、半初始化、钩子异常、取消与并发唤醒，取消排队不产生第 65 个许可。 |
+| HINTG-005 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `plat-pv2-handoffs` 单独命中 128 槽对照，核对组长先退出、未确认组保留、按范围重试和整组排空。 |
+| HINTG-006 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | failed | `cycles`、`windows-observations` 的实例和共享线程断言成立，严格进程级观察失败，见 Q02。两组原进程身份反例分别命中。 |
+| HINTG-007 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | not-run | `controlled`、`plat-pv2-platform` 的现用户权限、链接、替换和工作目录受控分支通过。缺另一普通属主的实际访问。 |
+| HINTG-008 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | not-run | `claims`、`immediate`、`trace-checks` 的 33 项认领及下行暂存受控分支通过。普通最后一条连接断开后重连的租约竞争未动态复现，见 S01、T02。不同属主同 007。 |
+| HINTG-009 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `legacy/control.txt` 的原版 314 个文件与 `ea934a25` 匹配，独有样本生成与升级各 1 项，八个对照对象零变化。`plat-pv2-peak` 独占命中。 |
+| HINTG-010 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `wire-standard` 与 `isolated/driver_conformance-conformance.txt` 各 13 项，逐笔核实参数、环境、恢复、审批、取消，识别虚报和乱序。 |
+| HINTG-011 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `regression-map` 按六轮 10、6、11、9、9、6 核对 51 项全命中。`cases-comparison` 的 17 类 398 个样本见下。 |
+| HINTG-012 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `receipts-runtime` 10、`receipts-node` 15、`isolated-config` 17、`isolated-config-codex` 3，覆盖初值与增量、非法回执、卸载恢复和同次数异参。 |
+| HINTG-013 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `wire-ndc` 三个自定义入口 15、12、7 项，`authority` 15、`authority-runtime` 37、路由 13，检查未知字段、原始精度、反向响应与缓冲边界。 |
+| HINTG-014 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | `isolated-acp-{single,healthy,parallel}` 单例和双线程原断言通过。`a325ab77` 两项既有并发失败原因未确定。另核对带图追加 20 组和端点 7 组。 |
+| HINTG-015 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | failed | `release-pv4-daem006` 三轮超过 500 毫秒，见 Q01。`release-pv4-daem012` 通过。`group-transport` 的多慢端及停机断言限制见 T01、S02。 |
+| HINTG-016 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | passed | 合成样本 `protocol-redact` 32、`api-privacy` 2，单独核对 ACP-006、031 和 CMUX-004。角色、摘要、宿主、只读投递与隔离共 43 项。 |
+| HINTG-017 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | not-run | 原两次错误缺授权脱敏细节，未能分别归因。第一例的清理未知，第二例仅核实既有清理结论，保留历史失败。 |
+| HINTG-018 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | not-run | 三平台真实 ACP 与 Codex 均无本次实机授权。未启动真实程序或模型，审计及受控样本不作替代。 |
+| HINTG-019 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | failed | `engine-codes` 工程八项通过，`long-profile` 的 282 字节原始恢复失败，见 Q03。跨目标检查、实机与安装分开记录。 |
+| HINTG-020 | whole_tester_next | b2b80bdb00d02355230a32d96b42d03ecc60241f | failed | `policy-codes` 两份 npm 审计通过，Rust 离线通过、在线获取未完成。`gitleaks` 增量干净，全历史命中 20 条，见 Q04。独立验收未通过。 |
+
+#### 独立实测与限制
+
+- 原 Debug 目录实用的两份替身带额外 `transcript-performance`。按 Cargo 对本版的报告另取仅 `test-support` 的 ACP 和 Codex 程序，与 16 个消费者一同放入独立目录。原件和副本 36 处摘要吻合。见 `isolated/codes.txt`。两组复跑 76 项通过、6 忽略及 255 项通过、13 忽略。另有角色与交付组 13 个程序的原件和副本核对，不与前述计数相加。
+- `tester-cases/own-a-codes.txt` 的 8 阶段共 18 项。按实际提交导出，无工作树覆盖，非独占功能对照。第 5 批后续修复涉及协商和能力 212 组、热绑定等 126 组及边界 39 组、写方与租约等 21 组。17 类 398 行无判定或归一化差异，夹具摘要未变、隔离根清空。另核实 33 项中 54 组时钟边界各 27 组提交与拒绝。认领后登记失败时可能保留正式引用，仍按原跨库限制处理。
+- 周期采样从 0 编号，六个共享线程始终保持原身份。第 2 轮为 15 线程、143 句柄，第 3 至 6 轮均 13/142，第 7、8 轮分别 14/142、13/140。两轮新增身份分别为两个其他类和一个无名称，未判定为持续泄漏。Rust 子项 1 通过，严格采样抛出异常，包装器记 -1，未采集外层进程退出码。测试者复核锁定的 Tokio 1.54.1 默认 `tokio-rt-worker`，旧脚本只匹配 `tokio-runtime-worker`，原记录不能回推线程名。
+- `pv4-{prod,test}-identity` 分列常规版与集成版。DAEM-006 正式新根 547.9754、579.1525、487.5504、575.9293、455.173 毫秒，均硬件不可导出。退出 101，后两段未触达。`tail` 独立验证 110 条增量的第 95 百分位 3.650 毫秒，三轮强制回收均在 589 毫秒内，父子和登记排空、锁重获。DAEM-012 独立退出 0，每会话增量 1,230,438 字节，缩时回收 284 毫秒，启动与身份 5、5、10，末项为第二阶段累计。
+- `startup` 附加诊断首次 592.087 毫秒，同根进程冷启动 73.118、94.565、84.138、84.259、78.291 毫秒，在线管理附着分别 16.434、11.180、15.609、15.455、15.878、15.744 毫秒。未执行普通桌面和已安装程序的真实附着。外部已有实例出现后，另加的独占插桩未执行。非独占隔离 `cold-profile-stages` 的五轮平均 564.264 毫秒，身份 462.675 毫秒，约占 82%，其中硬件固化平均 340.543 毫秒。`idle-profile` 无连接和已连空闲的处理器占用分别 0%、0.31247%，唤醒 0、319 次。释放后登记归零且重获锁，句柄 153 到 156 再至 154。保持硬件保护、自检、就绪顺序及门槛，保留首次初始化未通过，其他独立任务继续。
+- 两种停机顺序、三慢端和事务交错共检测 20 项。三端退出各为 500.6214、500.4784、500.4666 毫秒。12 组直发、排队、追加与提交、失败及可写、停读的组合中，150 毫秒外层超时后保留锁，另条会话通道收到告别并在放行前关闭，事务在 5.25 秒后按实际结果结束。此结果不能证明普通运行期断开与旧租约清理顺序。
+- `engine-pv6-rust` 的 89 份报告含重复单测共 2,098 次通过、43 次忽略，另有 34 个自定义检查。保留三条 serde 属性解析警告。协议 45 项，外部客户程序 6 组，前端脚本 14、单测 206，Chromium 与 WebKit 各 57 项。两个交叉目标各六包、66 个目标均复用缓存。Windows 237 字节根通过，282 字节根等待 10064 毫秒未就绪，单独启动工作程序 62 毫秒在控制库阶段退出 101，两库未建、无残留。
+- `source-proof`、`source-retry`、`source-final`、`source-http1` 和对应 `policy` 日志分别记录 300052 毫秒超时、域名解析失败、传输中断及单进程 HTTP/1.1 连接重置。原在线命令四次均退出 1，未能执行在线断言。离线同策略四项通过，`e38d1f95` 的 1,630 份公告及 Git 完整性复核通过。两次 npm 原命令均为 0。
+- 开发方 `r1-main-{delta,history}-{metadata,stats}.txt` 与独立 `tester-R1-gitleaks.txt`、`tester-R1-gitleaks-history.tsv` 对照。增量 35 个提交退出 0，全历史可达 652，工具报告 643，退出 1。20 条均在 `08422674` 及以前，规则及定位元数据差异为零。未接触命中值，不据此推断有效性。
+
+#### 集成交付 R1 独立检视
+
+产品基线 `62ad4e35`，编码前基线 `2fde6ba7`。两位原审查者分别对同一干净提交 `b2b80bdb00d02355230a32d96b42d03ecc60241f` 核对四个风险领域、修复前 `wp3-red-b-stalls.txt`、`wp3-claims-red-d-interleave.txt`、`wp3-deadline-red-before.txt` 与实际差异。在原轮末逐一复核独立测试者 20 例、四项问题和 272 件清单，长度与摘要均通过。检视未另行启动实机测试。
+
+- Tech/Sec `whole_tech_next` 为 `blocked`。核对平台、本机通道、统一准入、宿主、受管驱动、展示库与直接消费者。HINTG-T01 的边界为首帧 245895 字节，七个窗口写后余 16519 字节，恢复 32768 字节可能跨帧后再次受阻。Windows 22 个实际偏移均为 65536，未触发这个分支。T02 由普通最后一条连接主动等待通道结束后重连触发。未等待旧连接结束就重连的窗口在旧版已存在。
+- Spec/QA `whole_spec_next` 为 `blocked`。核对成功条件、用例、原生流程和缓存、权限、附件归属、停机期限及断言。HINTG-S01 与 T02 指同一缺陷，按两个独立编号复核，不重复计为两次产品故障。S02 是断言不能识别统一超时，并未观察到产品预算实际延至 750 毫秒。上述具体反例均待回修时动态核实。
+
+四个独立测试问题和两视角各两个问题均保留 `open`。集成任务不勾选。原提出者核实问题关闭和影响后按规则进入一次独立 R2。现有门禁及环境限制不阻止独立的后续批次。
+
+#### 集成 R1 回修范围
+
+按[断连和停机设计](design.md#断连清理与停机证据复核)增量核对 WP2、WP3。回归入口限现有节点测试、`crates/node/src/tests/m2_tests/`、`ingress/session.rs`、本机帧泵及其测试、资源采样器与直接指南。运行 PV2 的周期采样和 PV3 的普通断连、重新准入、租约、停机组，验证同一所有者临时项和正式引用。以首轮实现确认原故障，核对跨帧和未跨帧两类部分写入、两种取消次序和重复广播。PV4 原命令仍按独占条件执行。按 PV1 至 PV6 核实影响与可沿用范围。对已有多份测试程序的目录，按 Cargo 实际输出单独核实原件及唯一副本。
+
+#### 集成 R1 首次回修编码前复核
+
+受审版本 `pre-code b2b80bdb00d02355230a32d96b42d03ecc60241f / r1fix1-pre-a`。在本批运行记录 `testing/runs/verify-driver-integration-boundaries/`中，`r1fix1-pre-a-objects.txt` 记录六个对象，SHA-256 `C69E22151AF8851511A0110368096DCF908F73A2FECE4F0C95695416FD562958`。原 tester `whole_tester_next` 补 HINTG-006、008、015，`tests.md` 对象 `b9a67ca280b978432ec522dc0bd3ddb7494a7d24`。`r1fix1-pre-a-suite.txt` 的 20 项与 `r1fix1-pre-a-spec.txt` 的全仓检查通过，前后对象一致，差异格式检查通过。
+
+两位原审查者分别核实快照，沿用 [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform]。Tech/Sec `whole_tech_next` 对照入口、租约与展示库、帧泵、管道线程及采样器。Spec/QA `whole_spec_next` 核对成功条件、两道清理屏障、两类恢复、截止反例与逐轮资源判据。通过条件为能独立检出原偏差，安全和资源门槛不变，保留直接消费者与停机交错回归。两者均为 `passed`，无新增正式问题，仅覆盖回修规划。集成交付仍为 `blocked`，上述八个编号保持 `open`。
+
+#### 集成 R1 首次回修开发验证
+
+开发基线 `b2b80bdb`。以下证据相对 `testing/runs/verify-driver-integration-boundaries/`。原三位独立执行者在应用更新后均确认可恢复原轮次。以下是开发自验，独立结论仍待原提出者核实。
+
+**普通断开与停机**
+
+- HINTG-S01、T02 同源。原版将宿主停机时的提前关闭用于普通连接。最后一条连接注销后，旧清理若还未进入写线程，客户端可先看到通道结束、重新准入、创建新附件，旧清理会按同一主体把它一起删除。修复限于[统一连接循环](../../../crates/node/src/ingress/session.rs)，仅在本次确因宿主停机退出且已经登记截止时才提前释放通道。普通断开保持原任务等清理返回。撤权和重配对仍立即使授权失效。不改变主体、存储、事务资格和未等待旧连接结束的并发重连窗口。
+- [同主体回归](../../../crates/node/tests/driver_model_permission_switch/bindings/owner.rs)用两条已握手连接和真实展示库。原连接归零后，先阻塞它的唯一阻塞工作线程，再让清理实际进入写线程并等写队列排空，异步续体另行放行。两处分别检查注册表可访问、清理计数和接收端状态。任一等待超时均判失败。`r1fix1-red-a` 宿主关闭签名编译错误、`red-b` 未等到清理返回观测即统计，均为测试准备错误。保留旧版实际释放次序的 `r1fix1-red-c-driver-model-permission-switch.txt` 命中 1 项，退出 101。清理入队前收到结束，重连新图已落地，随后被旧任务移除。
+- `r1fix1-green-a` 同名 1 项通过。两条减为一条不清理，归零才清理一次。两处屏障内均未收到结束。原正式引用及其他主体的临时文件和记录保持，旧临时件清除。结束后重连的新图可实际认领。对照原文和附件顺序，驱动只收到一次。再次断开和重开后两件正式附件、引用和文件仍在。
+- `r1fix1-interleave-a` 的测试借用冲突在夹具内修正。`r1fix1-interleave-b` 按 Cargo 报告校验 8 个程序，隔离 5 个测试目标和两个受管程序，前后摘要一致。分别执行本机 16 过、2 忽略，进程内满队列 1 过，DAEM-009 1 过，远程网关和撤权 3 过，驱动与事务 3 过。直发、排队、追加各测原事务提交或失败与管理端恢复或停读，12/12 组在放行前所有者告别和通道结束，清理仍挂起。放行后观察实际清理返回，核对原关闭任务、持锁、两库重开与引用。
+
+**逐条慢连接和共同截止**
+
+- HINTG-T01。旧版在固定读取量后按全宿主统计每个慢端的告别槽位，合规的跨帧推进也会误报。`r1fix1-t01-red-a-headless-session-loop.txt` 实际帧长 245895，写头 65536。放读 32768 字节时仍在原帧，放读 213127 字节时完成原帧、再出队一次并再次受阻。原断言失败，退出 101。按本宿主准入顺序关联槽位及告别入队，结合独立帧泵的写头、帧长、出队及冻结清单逐字节比对。[多端测试](../../../crates/node/tests/headless_session_loop/backpressure.rs)另对写头 229376、仅余 16519 字节的边界样本验证判定。该样本与实际 Windows 写头分列。
+- HINTG-S02。`r1fix1-t01-green-a` 13 过、2 忽略。两个持续停读端始终无新出队、取槽及告别入队。短暂恢复仅在跨帧后各取得一次槽位与入队，健康端独立实收唯一告别。两组实际退出在 500.626 至 501.060 毫秒间。对照实际首次登记时刻、最终截止、广播、各端取槽、帧泵再次等待与写前所用的截止点。到期后才放读，冻结前缀与已写字节完全相同，之后无新增字节。`r1fix1-interleave-b` 在广播与取消两序和两种恢复条件的四份实际轨迹副本中注入整体 750 毫秒及迟到广播续期，均检出。实际产品期限未改变，观测只在测试特性下启用。
+
+**资源周期**
+
+`r1fix1-res-a-cycles.txt` 与 `r1fix1-res-a-cycles-summary.txt`。Windows 独占 PowerShell 7 子进程。17 个角色对照、稳定组、新增线程、总数不变但同号不同创建时间、单句柄增长反例均符合预期。真实 Rust 子项命中一次通过，九轮排空、重获锁及六条共享线程身份一致，程序摘要不变。以零为起点，第 2 轮基线 13 线程、144 句柄。第 3 至 5 轮各多 1 个句柄，第 6 轮多 3 个句柄及两个运行时线程身份，第 7 轮回落，第 8 轮出现一个新的无名线程。严格采样退出 1。没有观察到新增的已命名驱动管道线程。相同运行时名称不能区分常驻和临时工作线程，无名线程无法定归属。保留 HINTG-Q02，不反推旧样本，不改变阈值或生产资源策略。
+
+
+**启动与回收**
+
+Windows 独占串行 PV4 见 `r1fix1-perf-a-*`。普通生产节点无测试特性，SHA-256 前缀 `F124E7E5`。随后集成构建的节点含 `test-support`，前缀 `B4BC61B3`。测试节点、两份测量程序和受管 ACP 程序前后四份摘要相符。只用合成数据，完成后无残留进程。保留硬件不可导出的保护级别。
+
+| 条件 | 实际毫秒 | 判定 |
+| --- | --- | --- |
+| DAEM-006 预热后的五个新目录 | 561.890、560.437、570.670、529.832、535.144 | 5/5 超过 500，退出 101。空闲三次驻留均 18128896 字节，CPU 0.000%。平稳停止 64.335 至 84.243 |
+| 分组诊断的首次初始化 | 604.814 | 独立合成目录首轮，未并入正式五轮 |
+| 同一目录常规冷启动 | 67.833、84.636、58.048、83.400、67.790 | 五次均退出后重获锁再拉起，身份与保护状态一致 |
+| 附着该轮已就绪节点 | 15.450、15.964、16.065、16.079、16.030、15.909 | 每轮新建本机管理连接、握手、状态回执。桌面原生窗口另测 |
+
+分组与[此前定位](#分别核对三种启动条件)一致。硬件首次固化与必要校验是已观察到的主要耗时。保留 HINTG-Q01 与原门槛，未跳过校验、推迟身份建立或引入预热。下一步建议在不同受支持硬件与系统上按同一策略对照，独立检查其他批次。
+
+正式 DAEM-006 中断后的两段仍为 `not-run`。`tail.txt` 单独命中一次，单向传输 P95 为 3.068 毫秒，三轮强制回收 578.355、586.786、576.689 毫秒，均核实两进程身份、登记归零与重获锁。DAEM-012 单独命中一次，单会话增量 1182924 字节，五会话闲置回收 267 毫秒。
+
+**工程检查、范围与回退**
+
+- `r1fix1-dev-a` 的节点定向组 11 过。Clippy 报三处测试常量缺少分隔符，更正书写后 `r1fix1-dev-b` 的全工作区 Clippy、格式和单窗口跨帧边界 1 项通过。
+- `r1fix1-profiles/results.txt` 记录 12 包元数据与九包三组独立依赖图和编译，27 组通过。`r1fix1-edges` 的六包默认、最小及全部特性、八组外部驱动消费者、两个示例、三组分层规则 44 项通过。平台 96 过、4 忽略，独占交接和峰值各 1 过。驱动三包 263 过，节点库 285 过，展示库 50 过。
+- `r1fix1-fw` 的审计自检 5 项、单变更及全仓结构、普通节点、工作区外客户端六组、协议 45 项和工作区构建均通过。Rust 全检 89 份报告含重复单测，共 2,100 次通过、43 次忽略，另有 ACP 15、Codex 12 和事件流 7 项通过。保留三条原有 serde 属性解析警告。按前五批原名称映射，`r1fix1-fw-regression-map.txt` 51 项均有实际通过记录。PV3 集成范围按本轮定向隔离组和工作区全特性检查分列，未重复执行所有默认特性组合。前端检查 14 项、单测 206 项，Chromium 与 WebKit 各 57 项通过。
+- `r1fix1-a-cross-codes.txt` 的 Linux x86_64 和 macOS arm64 六包全部特性、全部目标交叉检查通过，两边均实际重查 Node。两平台的原生编译、运行、资源和权限验证仍为 `not-run`。未运行真实厂商或触及用户数据。历史归因、异属主目录、Windows 长路径和真实环境缺口均保留。
+- 根目录和客户端的 npm 审计退出 0。`r1fix1-fw-pv6-deny.txt` 和 `r1fix1-deny-a-online.txt` 在获取公告时分别遇到连接重置和无法连接，两次退出 1。仅离线四项通过。前后 RustSec 均为 `e38d1f95`，Git 完整性通过。`r1fix1-deny-a-advisory-check.txt` 的 1,630 份文件按仓库换行规则核对 Git 对象，均相符。按路径排序后的清单摘要与 R1 一致。保留联网缺口，提交后另查历史增量。
+- 生产差异仅在统一连接收尾与首次登记截止点，诊断和测试装配均受测试特性限制。无锁文件、协议、启动参数、缓存策略、授权或存储变更。回退时按原连接循环、帧泵和直接测试整体核查。退回 `b2b80bdb` 会重新暴露已复现的重连清理竞态。开发任务完成，独立复验、问题关闭及集成交付仍待核对。

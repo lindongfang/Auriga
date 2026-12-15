@@ -3,6 +3,8 @@ use super::*;
 use auriga_platform::lock::DirectoryLock;
 use auriga_transcript_store::TranscriptStoreConfig;
 
+#[path = "owner.rs"]
+mod owner;
 #[path = "shutdown.rs"]
 mod shutdown;
 

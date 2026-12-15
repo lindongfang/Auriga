@@ -982,7 +982,7 @@ fn spawn_ipc_connection(
                     registry.shutdown_deadline()
                 },
                 #[cfg(feature = "test-support")]
-                |stage, a, b| registry.sample(stage, a, b),
+                |at, stage, a, b| registry.sample_at(at, stage, a, b),
             );
             #[cfg(feature = "test-support")]
             registry.sample("closed", 0, 0);

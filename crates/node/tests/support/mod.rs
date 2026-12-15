@@ -260,6 +260,12 @@ pub struct InProcessProtocolClient {
 }
 
 impl InProcessProtocolClient {
+    /// 仅关闭发送端，保留对端的通道结束证据。
+    pub fn finish_sending(self) -> mpsc::Receiver<ServerFrame> {
+        drop(self.tx);
+        self.rx
+    }
+
     /// 经由 `HeadlessHost` 开启进程内通道并完成真实 `Hello(LocalWorkbench)` → `Welcome(LocalOwner)` 握手。
     pub async fn connect_local_owner(host: &HeadlessHost) -> Self {
         tokio::time::timeout(Duration::from_secs(5), Self::try_connect_local_owner(host))

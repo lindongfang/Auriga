@@ -149,6 +149,10 @@ pub struct Stalled {
     pub stream: LocalOwnerStream,
     pub trace: Trace,
     pub thread: ThreadId,
+    order: usize,
+    released: usize,
+    pub(super) frame: (usize, usize),
+    pub(super) buffered: usize,
     queued: Vec<u8>,
     delayed: Vec<u8>,
 }
@@ -174,14 +178,31 @@ fn expect_bytes(stream: &mut LocalOwnerStream, expected: &[u8]) {
     );
 }
 
+pub(super) fn shared_deadline(events: &[Sample], start: Instant) -> bool {
+    let expected = start + Duration::from_millis(500);
+    events
+        .iter()
+        .filter(|e| e.2 == "shutdown" && e.0 == start)
+        .count()
+        == 1
+        && events.iter().filter(|e| e.2 == "shutdown").count() == 1
+        && events.iter().filter(|e| e.2 == "shutdown_until").count() == 1
+        && events
+            .iter()
+            .filter(|e| e.2.ends_with("_until"))
+            .all(|e| e.0 == expected)
+}
+
 impl Stalled {
     pub async fn fill(host: &HeadlessHost) -> Self {
-        let mut stream = connect(host);
+        // 每次只准入一条新连接。先订阅登记，再发本端特有的首个超长请求以锁定帧泵。
         let mut trace = Trace::new(host);
+        let mut stream = connect(host);
+        let order = trace.through(|e| e.2 == "registered" && e.4 == OUT).await.3;
         // 空白请求号由入口按序拒绝并回显，保证可生成接近帧上限的确定回复。
         let mut queued = Vec::new();
         let mut lead = 0;
-        let (thread, offset) = loop {
+        let (thread, len, offset) = 'lead: loop {
             assert!(lead < 16, "管道仍可无阻塞写入，未形成部分写入对照");
             let id = " ".repeat(240 * 1024 + lead);
             lead += 1;
@@ -190,29 +211,36 @@ impl Stalled {
             let (_, thread, _, len, _) = trace
                 .through(|(_, _, s, n, _)| s == "taken" && n > 240 * 1024)
                 .await;
-            let (_, _, kind, n, _) = trace
-                .through(|(_, tid, s, n, _)| {
-                    tid == thread && (s == "blocked" || s == "write" && n == len)
-                })
-                .await;
-            if kind == "blocked" {
-                if n != 0 {
-                    break (thread, n);
-                }
-                // 有的平台恰好在两帧间写满。释放一个分块以确认当前帧有非零偏移。
-                expect_bytes(&mut stream, &queued[..32768]);
-                queued.drain(..32768);
-                let (_, _, _, n, _) = trace
-                    .through(|(_, tid, s, n, _)| tid == thread && s == "blocked" && n > 0)
+            let mut after = 0;
+            loop {
+                let (_, _, kind, n, _) = trace
+                    .through(|(_, tid, s, n, _)| {
+                        tid == thread
+                            && ((s == "blocked" && n >= after) || s == "write" && n == len)
+                    })
                     .await;
-                break (thread, n);
+                if kind == "write" {
+                    break;
+                }
+                // 先把写头调整到帧内，给同帧推进保留两个分块的空间。
+                if n > 0 && len - n > 65536 {
+                    break 'lead (thread, len, n);
+                }
+                let buffered = queued.len() - (len - n);
+                assert!(buffered > 0, "未形成可核对的已写前缀");
+                let release = buffered.min(32768);
+                expect_bytes(&mut stream, &queued[..release]);
+                queued.drain(..release);
+                after = n + 1;
             }
         };
 
+        let buffered = queued.len() - (len - offset);
         let mut delayed = Vec::new();
         let mut requests = Vec::new();
         for i in 1..=OUT + 1 + IN + 1 {
-            let id = " ".repeat(i);
+            // 跨帧放读后仍有一条大回复受阻，避免把整个队列都排空。
+            let id = " ".repeat(if i == 1 { 224 * 1024 } else { i });
             requests.extend(encode_frame_bytes(&status(&id)).unwrap());
             if i <= OUT {
                 queued.extend(rejection(id));
@@ -256,13 +284,23 @@ impl Stalled {
             stream,
             trace,
             thread,
+            order,
+            released: 0,
+            frame: (len, offset),
+            buffered,
             queued,
             delayed,
         }
     }
 
+    pub(super) fn read_prefix(&mut self, bytes: usize) {
+        expect_bytes(&mut self.stream, &self.queued[..bytes]);
+        self.queued.drain(..bytes);
+        self.released += bytes;
+    }
+
     pub fn resume(&mut self, closing: bool) {
-        expect_bytes(&mut self.stream, &self.queued);
+        self.read_prefix(self.queued.len());
         if closing {
             assert_goodbye(&mut self.stream);
         } else {
@@ -273,41 +311,82 @@ impl Stalled {
     }
 
     pub async fn closed(&mut self, goodbye: bool) -> Duration {
+        self.closed_after(goodbye, false).await
+    }
+
+    pub(super) async fn closed_after(&mut self, goodbye: bool, crossed: bool) -> Duration {
         let id = self.thread;
-        let end = self
-            .trace
-            .through(|(_, tid, s, _, _)| tid == id && s == "closed")
-            .await
-            .0;
+        let end = self.trace.through(|e| e.1 == id && e.2 == "closed").await.0;
+        self.trace.drain();
         let events = &self.trace.events;
         let start = events.iter().find(|e| e.2 == "shutdown").unwrap().0;
+        let deadline = start + Duration::from_millis(500);
         let elapsed = end.duration_since(start);
-        let slot = events
-            .iter()
-            .find(|e| e.2 == "slot" && e.3 == OUT && e.4 == 0);
-        let sent = events
-            .iter()
-            .find(|e| e.2 == "goodbye" && e.3 == OUT && e.4 == 0);
-        let writes = events
-            .iter()
-            .filter(|e| e.1 == id && e.2 == "write")
-            .collect::<Vec<_>>();
+        let own = |stage: &str| {
+            events
+                .iter()
+                .filter(|e| e.2 == stage && e.3 == self.order)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let pump = |stage: &str| {
+            events
+                .iter()
+                .filter(|e| e.2 == stage && e.1 == id)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert!(shared_deadline(events, start));
+        let reserves = own("reserve_until");
+        assert_eq!(reserves.len(), 1);
+        assert_eq!(reserves[0].4, 0);
+        assert!(!pump("wait_until").is_empty() && !pump("write_until").is_empty());
+        let slot = own("slot");
+        let sent = own("goodbye");
+        let expected = usize::from(goodbye || crossed);
+        assert_eq!(slot.len(), expected);
+        assert_eq!(sent.len(), expected);
+        if expected == 1 {
+            assert!(slot[0].0 >= start && slot[0].0 <= sent[0].0 && sent[0].0 < deadline);
+        }
+        let writes = pump("write");
         let last = writes.last().unwrap();
-        // 持续背压及短暂恢复后再次阻塞的组也不能在截止后补写。
-        assert!(last.0.saturating_duration_since(start) <= Duration::from_millis(500));
+        assert!(last.0 <= deadline);
+        let mut tail = 0;
         if goodbye {
-            assert!(slot.is_some());
-            assert!(sent.is_some());
             assert_eq!(last.3, last.4);
         } else {
-            assert!(slot.is_none() && sent.is_none());
-            assert!(elapsed >= Duration::from_millis(500));
+            assert!(end >= deadline);
+            // 只按本端写头推进计数。到期后才放读，逐字节比对冻结清单，随后必须关闭。
+            let (mut len, mut written) = self.frame;
+            let mut accepted = self.buffered;
+            let mut taken = 0;
+            for e in events.iter().filter(|e| e.0 >= start && e.1 == id) {
+                if e.2 == "taken" {
+                    assert_eq!(written, len);
+                    len = e.3;
+                    written = 0;
+                    taken += 1;
+                } else if e.2 == "write" {
+                    assert_eq!(e.4, len);
+                    assert!(e.3 > written && e.3 <= len);
+                    accepted += e.3 - written;
+                    written = e.3;
+                }
+            }
+            assert_eq!(taken, usize::from(crossed));
+            assert!(written < len);
+            tail = accepted.checked_sub(self.released).unwrap();
+            self.read_prefix(tail);
+            assert_closed(&mut self.stream);
         }
         eprintln!(
-            "HINTG-015 closed_us={} slot_us={:?} queued_us={:?} last_complete={} last_write_us={:?} goodbye={goodbye}",
+            "HINTG-015 order={} budget_ms=500 closed_us={} scheduling_us={:?} slot_us={:?} queued_us={:?} last_complete={} last_write_us={:?} goodbye={goodbye} buffered_at_end={tail}",
+            self.order,
             elapsed.as_micros(),
-            slot.map(|e| e.0.duration_since(start).as_micros()),
-            sent.map(|e| e.0.duration_since(start).as_micros()),
+            end.checked_duration_since(deadline).map(|d| d.as_micros()),
+            slot.first().map(|e| e.0.duration_since(start).as_micros()),
+            sent.first().map(|e| e.0.duration_since(start).as_micros()),
             last.3 == last.4,
             last.0.checked_duration_since(start).map(|d| d.as_micros())
         );

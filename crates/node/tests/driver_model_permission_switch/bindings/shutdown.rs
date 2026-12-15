@@ -84,6 +84,28 @@ async fn drive(route: Route, failure: bool, resume: bool, other: &HeadlessHost) 
         })
     );
     let eof = tokio::time::timeout(Duration::from_millis(150), b.recv_frame()).await;
+    a.trace.drain();
+    let owner = a
+        .trace
+        .events
+        .iter()
+        .find(|e| e.2 == "registered" && e.4 == 64)
+        .unwrap()
+        .3;
+    assert_eq!(
+        a.trace
+            .events
+            .iter()
+            .filter(|e| e.2 == "cleanup" && e.3 == owner && e.4 == 1)
+            .count(),
+        1
+    );
+    assert!(
+        !a.trace
+            .events
+            .iter()
+            .any(|e| e.2 == "cleaned" && e.3 == owner)
+    );
     assert_eq!(
         eof.as_ref().expect("收到告别后通道仍等展示库租约清理"),
         &None
@@ -116,8 +138,25 @@ async fn drive(route: Route, failure: bool, resume: bool, other: &HeadlessHost) 
             .any(|s| matches!(s, Step::Committed | Step::CommitFailed))
     );
     let held = won.elapsed();
+    a.trace.drain();
+    assert!(
+        !a.trace
+            .events
+            .iter()
+            .any(|e| e.2 == "cleaned" && e.3 == owner)
+    );
+    let released = Instant::now();
     gate.resume();
     host.shutdown_with_timeout(WAIT).await.unwrap();
+    let returned = a
+        .trace
+        .through(|e| e.2 == "cleaned" && e.3 == owner && e.4 == 1)
+        .await
+        .0;
+    assert!(returned >= released);
+    eprintln!(
+        "HINTG-015 B order={owner} shutdown=true cleanup_pending_before_resume=true returned_after_resume=true"
+    );
     assert_eq!(
         tokio::time::timeout(WAIT, b.recv_frame()).await.unwrap(),
         None

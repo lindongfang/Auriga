@@ -24,8 +24,10 @@ pub(in crate::internal) fn pump_local_owner_stream(
     in_tx: &mpsc::Sender<ClientFrame>,
     mut out_rx: mpsc::Receiver<ServerFrame>,
     shutdown_deadline: impl Fn() -> Option<Instant>,
-    #[cfg(feature = "test-support")] observe: impl Fn(&'static str, usize, usize),
+    #[cfg(feature = "test-support")] sample_at: impl Fn(Instant, &'static str, usize, usize),
 ) {
+    #[cfg(feature = "test-support")]
+    let observe = |stage, a, b| sample_at(Instant::now(), stage, a, b);
     let waker = Waker::from(Arc::new(PumpThread(thread::current())));
     let mut cx = Context::from_waker(&waker);
     let mut input = Incoming::default();
@@ -33,6 +35,8 @@ pub(in crate::internal) fn pump_local_owner_stream(
     loop {
         let deadline = shutdown_deadline();
         let wait = deadline.map_or(RETRY, |end| {
+            #[cfg(feature = "test-support")]
+            sample_at(end, "wait_until", 0, 0);
             end.saturating_duration_since(Instant::now()).min(RETRY)
         });
         if wait.is_zero() {
@@ -84,6 +88,8 @@ pub(in crate::internal) fn pump_local_owner_stream(
         if let Some(frame) = output.as_mut() {
             // 编码和读取也消耗收尾时间。写前重新核对原截止点。
             let remaining = shutdown_deadline().map_or(wait, |end| {
+                #[cfg(feature = "test-support")]
+                sample_at(end, "write_until", 0, 0);
                 end.saturating_duration_since(Instant::now()).min(wait)
             });
             if remaining.is_zero() {

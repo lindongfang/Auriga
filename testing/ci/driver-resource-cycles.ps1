@@ -38,6 +38,53 @@ namespace Auriga {
 '@
 }
 
+function Get-CycleRole([string]$Name) {
+    # 仅输出已知角色。线程名可能来自运行时，不输出未知名称。
+    switch -CaseSensitive -Regex ($Name) {
+        '^$' { return 'unnamed' }
+        '^tokio-(rt|runtime)-worker$' { return 'runtime' }
+        '^hintg-observer$' { return 'observer' }
+        '^acp-(stdin|stdout|stderr)$' { return "acp-$($Matches[1])" }
+        '^auriga-codex-(stdin|stdout|stderr)$' { return "codex-$($Matches[1])" }
+        '^(host-recovery|auriga-host-drain)$' { return 'host' }
+        '^auriga-(control|transcript)-writer$' { return "$($Matches[1])-writer" }
+        '^auriga-(local-ipc-accept|ipc-conn|blob-ingress-(accept|conn)|node-snapshot-sink)$' { return 'host-io' }
+        '^auriga-' { return 'other-auriga' }
+        default { return 'other' }
+    }
+}
+
+function Compare-CycleSample($Baseline, $Current) {
+    $delta = $Current.Handles - $Baseline.Handles
+    $added = @($Current.Identities | Where-Object { $_ -notin $Baseline.Identities })
+    @{ Added = $added; Delta = $delta; Growth = $delta -gt 0 -or $added.Count -gt 0 }
+}
+
+function Assert-CycleControls {
+    $labels = @{
+        'tokio-rt-worker' = 'runtime'; 'tokio-runtime-worker' = 'runtime'; 'hintg-observer' = 'observer'
+        'acp-stdin' = 'acp-stdin'; 'acp-stdout' = 'acp-stdout'; 'acp-stderr' = 'acp-stderr'
+        'auriga-codex-stdin' = 'codex-stdin'; 'auriga-codex-stdout' = 'codex-stdout'; 'auriga-codex-stderr' = 'codex-stderr'
+        'host-recovery' = 'host'; 'auriga-host-drain' = 'host'; 'auriga-ipc-conn' = 'host-io'
+        'auriga-control-writer' = 'control-writer'; 'auriga-transcript-writer' = 'transcript-writer'
+        '' = 'unnamed'; 'unknown' = 'other'; 'auriga-unclassified' = 'other-auriga'
+    }
+    foreach ($pair in $labels.GetEnumerator()) {
+        if ((Get-CycleRole $pair.Key) -cne $pair.Value) { throw 'Thread classification check failed' }
+    }
+    $baseline = @{ Identities = @('1/11','2/22'); Handles = 10 }
+    $stable = Compare-CycleSample $baseline $baseline
+    $added = Compare-CycleSample $baseline @{ Identities = @('1/11','2/22','3/33'); Handles = 10 }
+    $replaced = Compare-CycleSample $baseline @{ Identities = @('1/11','2/33'); Handles = 9 }
+    $handle = Compare-CycleSample $baseline @{ Identities = @('1/11','2/22'); Handles = 11 }
+    if ($stable.Growth -or !$added.Growth -or !$replaced.Growth -or $replaced.Added[0] -cne '2/33' -or !$handle.Growth) {
+        throw 'Resource comparison control failed'
+    }
+    "controls roles=$($labels.Count) stable=true added=true replaced=true handle=true"
+}
+
+Assert-CycleControls
+
 function Get-CycleSample([Diagnostics.Process]$Child) {
     $Child.Refresh()
     $handles = $Child.HandleCount
@@ -50,13 +97,7 @@ function Get-CycleSample([Diagnostics.Process]$Child) {
             if ($workers.ContainsKey($name)) { throw 'Duplicate shared worker' }
             $workers[$name] = $key
         } else {
-            $roles[$key] = switch -Regex ([string]$name) {
-                '^$' { 'unnamed'; break }
-                '^tokio-runtime-worker$' { 'runtime'; break }
-                '^hintg-observer$' { 'observer'; break }
-                '^auriga-' { 'other-auriga'; break }
-                default { 'other' }
-            }
+            $roles[$key] = Get-CycleRole $name
         }
         $key
     }
@@ -77,6 +118,7 @@ $programs = @{}
 foreach ($line in $build) {
     $m = ConvertFrom-Json -InputObject $line
     if ($m.reason -eq 'compiler-artifact' -and $m.executable -and $m.target.name -in $targets) {
+        if ($programs.ContainsKey($m.target.name)) { throw 'Duplicate test or fixture executable' }
         $programs[$m.target.name] = $m.executable
     }
 }
@@ -123,9 +165,10 @@ try {
             $delta = $new = 'warming'
             if ($n -eq 2) { $warm = $sample }
             if ($n -ge 2) {
-                $delta = $sample.Handles - $warm.Handles
-                $new = @($sample.Identities | Where-Object { $_ -notin $warm.Identities }).Count
-                if ($delta -gt 0 -or $new) { $growth = $true }
+                $comparison = Compare-CycleSample $warm $sample
+                $delta = $comparison.Delta
+                $new = $comparison.Added.Count
+                if ($comparison.Growth) { $growth = $true }
             }
             "round=$n drained=true unlocked=true shared=6 threads=$($sample.Identities.Count) handles=$($sample.Handles) new=$new delta=$delta other=$($sample.Other)"
             $child.StandardInput.WriteLine([string]$n)
@@ -144,4 +187,5 @@ try {
     $child.Dispose()
 }
 if ($before -cne ((Get-CyclePrograms) -join ' ')) { throw 'Build changed during measurement' }
+"unchanged=true rounds=$count growth=$growth"
 if ($growth) { throw 'Resources above warm baseline. Check individual rounds.' }

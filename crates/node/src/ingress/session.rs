@@ -59,7 +59,8 @@ struct RegistryState {
     client_counts: HashMap<String, usize>,
 }
 
-/// 测试专用的阶段记号、单调时刻、线程及两个计数。不得记录帧内容或标识。
+/// 仅测试。阶段时刻（until 为实际截止点）、线程和计数。连接只取本宿主的登记顺序，
+/// 不保留请求标识、客户端身份或帧内容。
 #[cfg(feature = "test-support")]
 pub type FrameSample = (Instant, std::thread::ThreadId, &'static str, usize, usize);
 
@@ -262,17 +263,26 @@ impl ConnectionRegistry {
 
     #[cfg(feature = "test-support")]
     pub(crate) fn sample(&self, stage: &'static str, a: usize, b: usize) {
+        self.sample_at(Instant::now(), stage, a, b);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn sample_at(&self, at: Instant, stage: &'static str, a: usize, b: usize) {
         if let Some(tx) = self.samples.get() {
-            let _ = tx.send((Instant::now(), std::thread::current().id(), stage, a, b));
+            let _ = tx.send((at, std::thread::current().id(), stage, a, b));
         }
     }
 
     /// 全部连接和帧泵共用取消起点。迟到的广播或重复关闭不延长期限。
     pub(crate) fn begin_shutdown(&self) {
         self.shutdown_deadline.get_or_init(|| {
+            let start = Instant::now();
             #[cfg(feature = "test-support")]
-            self.sample("shutdown", 0, 0);
-            Instant::now() + Duration::from_millis(500)
+            self.sample_at(start, "shutdown", 0, 0);
+            let end = start + Duration::from_millis(500);
+            #[cfg(feature = "test-support")]
+            self.sample_at(end, "shutdown_until", 0, 0);
+            end
         });
     }
 
@@ -289,7 +299,10 @@ impl ConnectionRegistry {
         if reason == DisconnectReason::HostShutdown {
             self.begin_shutdown();
             #[cfg(feature = "test-support")]
-            self.sample("broadcast", 0, 0);
+            if let Some(end) = self.shutdown_deadline() {
+                self.sample("broadcast", 0, 0);
+                self.sample_at(end, "broadcast_until", 0, 0);
+            }
         }
         let targets: Vec<_> = {
             let guard = self.state.lock().await;
@@ -345,31 +358,37 @@ fn send_reserved_goodbye(
     false
 }
 
+/// 仅在实际进入宿主停机分支时返回 true，此时收尾不能让租约清理阻塞通道关闭。
 async fn finish_connection(
     tx: &mpsc::Sender<ServerFrame>,
     sent: &AtomicBool,
     reason: DisconnectReason,
     registry: &ConnectionRegistry,
-) {
+    #[cfg(feature = "test-support")] order: usize,
+) -> bool {
     let deadline = registry.shutdown_deadline();
     // 撤权与重配对立即生效。只有宿主停机才等接收端腾出容量。
     if let (DisconnectReason::HostShutdown, Some(end)) = (reason, deadline) {
         #[cfg(feature = "test-support")]
         let initial_capacity = tx.capacity();
+        #[cfg(feature = "test-support")]
+        registry.sample_at(end, "reserve_until", order, initial_capacity);
         if !sent.load(Ordering::Acquire)
             && Instant::now() < end
             && let Ok(Ok(slot)) = tokio::time::timeout_at(end.into(), tx.reserve()).await
             && Instant::now() < end
         {
             #[cfg(feature = "test-support")]
-            registry.sample("slot", tx.max_capacity(), initial_capacity);
+            registry.sample("slot", order, initial_capacity);
             if send_reserved_goodbye(slot, sent, reason) {
                 #[cfg(feature = "test-support")]
-                registry.sample("goodbye", tx.max_capacity(), initial_capacity);
+                registry.sample("goodbye", order, initial_capacity);
             }
         }
+        true
     } else {
         send_goodbye_once(tx, sent, reason);
+        false
     }
 }
 
@@ -492,12 +511,18 @@ async fn run_authenticated_connection_loop(
         )
         .await;
 
+    #[cfg(feature = "test-support")]
+    let order = usize::try_from(conn_id).unwrap_or(usize::MAX);
+    #[cfg(feature = "test-support")]
+    registry.sample("registered", order, tx_frames.max_capacity());
+
     let in_flight = Arc::new(AtomicUsize::new(0));
     let (cmd_done_tx, mut cmd_done_rx) = mpsc::channel::<(String, CommandOutcome)>(64);
     let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<String>(32);
     let mut subscriptions: HashMap<String, CancellationToken> = HashMap::new();
     let is_remote = grant.device_id().is_some();
     let mut invalidation_rx = is_remote.then(|| app.trust().subscribe_invalidations());
+    let mut host_shutdown = false;
 
     // 登记并订阅失效广播后立即二次复核授权有效性，关闭入表与订阅之间的调度间隙漏踢竞态。
     if let Some(reason) = app.trust().check_grant_invalidation(&grant) {
@@ -523,7 +548,11 @@ async fn run_authenticated_connection_loop(
                     .unwrap_or(DisconnectReason::HostShutdown);
                 #[cfg(feature = "test-support")]
                 registry.sample("cancelled",tx_frames.max_capacity(),tx_frames.capacity());
-                finish_connection(&tx_frames, &goodbye_sent, reason, &registry).await;
+                host_shutdown = finish_connection(
+                    &tx_frames, &goodbye_sent, reason, &registry,
+                    #[cfg(feature = "test-support")]
+                    order,
+                ).await;
                 break;
             }
             ev_res = async {
@@ -634,10 +663,16 @@ async fn run_authenticated_connection_loop(
         sub_cancel.cancel();
     }
     if let Some(last_client_id) = registry.unregister(conn_id).await {
-        // 最后一条连接清理临时租约时，展示库可能正提交一笔已认领的事务。
-        // 告别已入队，先释放双向通道，仍由原任务等待清理完成。
-        drop((rx_frames, tx_frames));
+        // 普通断开先等该主体的旧租约清理返回，再让等待通道结束的客户端重连。
+        // 仅宿主停机时提前释放通道，原任务仍等待已获提交资格的事务和租约清理。
+        if host_shutdown {
+            drop((rx_frames, tx_frames));
+        }
+        #[cfg(feature = "test-support")]
+        registry.sample("cleanup", order, usize::from(host_shutdown));
         let _ = app.release_owner_leases(&last_client_id).await;
+        #[cfg(feature = "test-support")]
+        registry.sample("cleaned", order, usize::from(host_shutdown));
     }
 }
 
