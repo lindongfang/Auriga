@@ -2,6 +2,11 @@
 use super::*;
 use auriga_protocol::{ReviewTargetWire, SessionReviewParams};
 
+#[path = "handshake.rs"]
+mod handshake;
+#[path = "initial.rs"]
+mod initial;
+
 const TEXT: &str = "  retry\n";
 const VALUES: [&str; 2] = ["base", "changed"];
 
@@ -433,7 +438,7 @@ async fn dbnd_007_catalog_empty_descriptors_still_require_the_next_handshake() {
     }
 }
 
-async fn session_values(
+async fn check_session_values(
     rig: &mut Rig,
     sid: &str,
     caps: &HarnessCapabilities,
@@ -459,6 +464,18 @@ async fn session_values(
         saved.display_session_options() == expected,
         "display session options"
     );
+}
+
+async fn session_values(
+    rig: &mut Rig,
+    sid: &str,
+    caps: &HarnessCapabilities,
+    staged: Option<&str>,
+    applied: Option<&str>,
+) {
+    check_session_values(rig, sid, caps, staged, applied).await;
+    let update =
+        |value: Option<&str>| value.map_or_else(Patch::default, |v| patch("", "", &[(SHARED, v)]));
     let sent: Vec<_> = applied.map(|v| update(Some(v))).into_iter().collect();
     assert!(
         rig.sample.calls().sent == sent,

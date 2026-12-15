@@ -307,10 +307,10 @@ impl FactoryBackend {
             config.permission_mode = None;
         }
         config.session_options.retain(|key, value| {
-            !caps
-                .option_descriptors
+            caps.option_descriptors
                 .iter()
-                .any(|d| &d.key == key && d.default_value.as_ref() == Some(value))
+                .find(|d| &d.key == key)
+                .is_none_or(|d| d.default_value.as_ref() != Some(value))
         });
         Ok(())
     }

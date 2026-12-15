@@ -1335,6 +1335,98 @@ mod runtime_tests {
         }
     }
 
+    // 同一执行体握手前只有目录承诺，握手后已明确不支持。即使驱动会返回同一错误，
+    // 也不能提前分配序号或调用执行登记，下一条合法发言应拿到第一个运行号。
+    #[tokio::test]
+    async fn dbnd_007_unavailable_at_open_never_admits_execution() {
+        use crate::domain::session_hub::SessionHub;
+        use auriga_protocol::{HarnessCapabilities, ReviewTargetWire};
+
+        struct CatalogOnly(FakeHarnessPort);
+        impl HarnessPort for CatalogOnly {
+            fn capabilities(&self, _: &str) -> BoxFuture<'_, HarnessCapabilities> {
+                Box::pin(async {
+                    HarnessCapabilities {
+                        supports_review: true,
+                        supports_effort: true,
+                        supported_efforts: vec!["high".into()],
+                        ..Default::default()
+                    }
+                })
+            }
+            fn start_session(
+                &self,
+                spec: HarnessLaunchSpec,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async move {
+                    let mut opened = self.0.start_session(spec).await?;
+                    opened.session_capabilities = Some(HarnessCapabilities::default());
+                    Ok(opened)
+                })
+            }
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                native: String,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                self.0.resume_session(spec, native)
+            }
+        }
+
+        for review in [true, false] {
+            let sink = Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            ))));
+            let driver = Arc::new(CatalogOnly(FakeHarnessPort::new(FakeMode::EmitAndFinish {
+                count: 0,
+            })));
+            let hub = SessionHub::new(
+                0xF00D,
+                SessionResourcePolicy::standard(),
+                64,
+                Arc::new(InMemoryControlStore::default()),
+                Arc::new(StaticRecovery(super::fresh_session())),
+                sink.clone(),
+                driver.clone(),
+            );
+            let created = hub
+                .create_session(
+                    env!("CARGO_MANIFEST_DIR").to_owned(),
+                    "codex".to_owned(),
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| unreachable!("create: {e:?}"));
+            let sid = &created.session_id;
+            let error = if review {
+                hub.review_session(sid, ReviewTargetWire::UncommittedChanges)
+                    .await
+                    .err()
+            } else {
+                hub.prompt_session_with_effort(
+                    sid,
+                    "input".into(),
+                    vec![],
+                    Some("high".into()),
+                    "owner".into(),
+                )
+                .await
+                .err()
+            };
+            assert_eq!(error, Some(ContractErrorCategory::CapabilityUnsupported));
+            assert_eq!(driver.0.start_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(sink.active_calls.load(Ordering::Relaxed), 0);
+            assert_eq!(sink.delta_calls.load(Ordering::Relaxed), 0);
+            let accepted = hub
+                .prompt_session(sid, "next".into(), vec![], "owner".into())
+                .await
+                .unwrap_or_else(|e| unreachable!("prompt: {e:?}"));
+            assert_eq!(accepted.run_id, format!("run_{sid}_1"));
+            assert_eq!(sink.active_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(driver.0.start_calls.load(Ordering::Relaxed), 1);
+        }
+    }
+
     type TestAppBundle = (
         Arc<ControlPlaneApp>,
         Arc<ConnectionRegistry>,

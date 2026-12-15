@@ -67,10 +67,17 @@ struct Probe {
 fn register(
     declarations: Option<Declarations>,
 ) -> (DriverPluginRegistry, Arc<Fixture>, Arc<Probe>) {
+    register_with_caps(declarations, caps())
+}
+
+fn register_with_caps(
+    declarations: Option<Declarations>,
+    capabilities: HarnessCapabilities,
+) -> (DriverPluginRegistry, Arc<Fixture>, Arc<Probe>) {
     let handle = Arc::new(Probe::default());
     let fixture = Arc::new(Fixture {
         declarations,
-        session_caps: Some(caps()),
+        session_caps: Some(capabilities),
         session_handle: Mutex::new(Some(handle.clone())),
         ..Default::default()
     });
@@ -340,6 +347,92 @@ async fn dcr_001_legacy_start() {
 #[tokio::test]
 async fn dcr_001_legacy_resume() {
     verify_receipts(None, true).await;
+}
+
+// 首项既决定合法性，也决定是否为初始默认值。保留 beta 防止误删整个补丁。
+#[tokio::test]
+async fn dbnd_004_initial_defaults_follow_the_first_validated_descriptor() {
+    for second_scope in [SessionOptionScope::Session, SessionOptionScope::Turn] {
+        for (first, second) in [(Some("one"), "two"), (None, "two"), (Some("one"), "one")] {
+            let mut capabilities = caps();
+            let mut later = capabilities.option_descriptors[0].clone();
+            later.scope = second_scope;
+            later.default_value = Some(second.into());
+            capabilities.option_descriptors[0].default_value = first.map(str::to_owned);
+            capabilities.option_descriptors.push(later);
+            for declared_driver in [true, false] {
+                for value in ["two", "one"] {
+                    for model in ["custom", "defer"] {
+                        let (registry, fixture, probe) = register_with_caps(
+                            declared_driver.then(declared),
+                            capabilities.clone(),
+                        );
+                        let supplied = config(model, "", &[("alpha", value), ("beta", "two")]);
+                        let mut expected = supplied.clone();
+                        if declared_driver && first == Some(value) {
+                            expected.session_options.remove("alpha");
+                        }
+                        let result = registry
+                            .open_reported(spec(), supplied, None)
+                            .await
+                            .unwrap();
+                        let handle = result.session.handle;
+                        assert_eq!(result.initial_config_applied, model != "defer");
+                        assert!(
+                            fixture.reports.lock().unwrap().as_slice()
+                                == std::slice::from_ref(&expected),
+                            "initial options, first={first:?}, second={second}, value={value}"
+                        );
+                        if declared_driver {
+                            assert!(
+                                handle.delivered_initial_config() == Some(expected.clone()),
+                                "reported creation scope"
+                            );
+                        }
+                        if !result.initial_config_applied {
+                            handle.set_session_config(&expected).await.unwrap();
+                        }
+                        let update = (!result.initial_config_applied).then_some(expected);
+                        assert!(
+                            probe.sent.lock().unwrap().as_slice() == update.as_slice(),
+                            "deferred options"
+                        );
+                        // 用户主动重置不走创建时的剥离。
+                        let reset = config("", "", &[("alpha", "one")]);
+                        handle.set_session_config(&reset).await.unwrap();
+                        assert!(
+                            probe.sent.lock().unwrap().last() == Some(&reset),
+                            "explicit reset"
+                        );
+                        handle.shutdown().await.unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn dbnd_004_later_valid_option_cannot_override_first_rejection() {
+    for wrong_scope in [true, false] {
+        let mut capabilities = caps();
+        let duplicate = capabilities.option_descriptors[0].clone();
+        capabilities.option_descriptors.push(duplicate);
+        let first = &mut capabilities.option_descriptors[0];
+        if wrong_scope {
+            first.scope = SessionOptionScope::Turn;
+        } else {
+            first.choices.truncate(1);
+        }
+        let (registry, fixture, probe) = register_with_caps(Some(declared()), capabilities);
+        let supplied = config("", "", &[("alpha", "two"), ("beta", "two")]);
+        assert_eq!(
+            registry.open_reported(spec(), supplied, None).await.err(),
+            Some(DriverError::InvalidRequest)
+        );
+        assert!(fixture.reports.lock().unwrap().is_empty());
+        assert!(probe.sent.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

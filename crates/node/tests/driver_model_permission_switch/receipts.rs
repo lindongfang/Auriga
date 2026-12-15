@@ -45,6 +45,7 @@ struct Calls {
     initial_volatile: bool,
     runtime_volatile: bool,
     opened_capabilities: Option<api::HarnessCapabilities>,
+    review_turn: Option<&'static str>,
     retained_model: Option<api::CapabilityObservation>,
     on_close: Option<Box<dyn FnOnce() + Send>>,
     binding: bindings::Dispatch,
@@ -54,6 +55,7 @@ struct Calls {
 struct Sample {
     state: Arc<Mutex<Calls>>,
     catalog_reads: Arc<std::sync::atomic::AtomicUsize>,
+    catalog: Arc<std::sync::OnceLock<api::HarnessCapabilities>>,
     declared: bool,
     pending_mode: bool,
     binding_scope: Option<api::SessionOptionScope>,
@@ -126,10 +128,14 @@ impl api::DriverFactory for Sample {
                 None => declarations,
             };
             if self.binding_scope.is_some() {
-                declarations
+                let declarations = declarations
                     .with(C::Models, D::Negotiated)
-                    .with(C::Steer, D::Negotiated)
-                    .with(C::Images, D::Fixed)
+                    .with(C::Steer, D::Negotiated);
+                if self.negotiated == Some(C::Images) {
+                    declarations
+                } else {
+                    declarations.with(C::Images, D::Fixed)
+                }
             } else {
                 declarations.with(C::Models, D::Fixed)
             }
@@ -146,6 +152,9 @@ impl api::Driver for Sample {
     fn capabilities(&self) -> api::HarnessCapabilities {
         self.catalog_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(caps) = self.catalog.get() {
+            return caps.clone();
+        }
         let mut caps = api::HarnessCapabilities {
             driver_track: api::DriverTrack::Native,
             supports_native_resume: true,
@@ -335,8 +344,32 @@ impl api::HarnessSessionHandle for Session {
         let rejected = calls.reject.take();
         Box::pin(async move { rejected.map_or(Ok(()), Err) })
     }
-    fn start_review(&self, _: api::ReviewTarget) -> BoxFuture<'_, Result<String, DriverError>> {
-        self.sample.calls().binding.reviews += 1;
+    fn start_review(
+        &self,
+        target: api::ReviewTarget,
+    ) -> BoxFuture<'_, Result<String, DriverError>> {
+        assert!(matches!(target, api::ReviewTarget::UncommittedChanges));
+        let reply = {
+            let mut calls = self.sample.calls();
+            calls.binding.reviews += 1;
+            calls.review_turn
+        };
+        if let Some(turn) = reply {
+            let tx = self.tx.lock().unwrap().clone().unwrap();
+            return Box::pin(async move {
+                for event in [
+                    api::HarnessStreamEvent::TurnStarted {
+                        native_turn_id: turn.into(),
+                    },
+                    api::HarnessStreamEvent::TurnFinished {
+                        stop_reason: "end_turn".into(),
+                    },
+                ] {
+                    tx.send(event).await.unwrap();
+                }
+                Ok(turn.into())
+            });
+        }
         Box::pin(async { Err(DriverError::CapabilityUnsupported) })
     }
     fn requires_initial_config_reapply_on_resume(&self) -> bool {
@@ -456,6 +489,7 @@ impl Rig {
         let sample = Sample {
             state: Arc::default(),
             catalog_reads: Arc::default(),
+            catalog: Arc::default(),
             declared,
             pending_mode,
             binding_scope,
@@ -475,6 +509,10 @@ impl Rig {
     }
 
     async fn create(&mut self, config: Patch) -> String {
+        self.try_create(config).await.expect("create")
+    }
+
+    async fn try_create(&mut self, config: Patch) -> Result<String, ContractErrorCategory> {
         let result = self
             .client
             .send_command(CommandPayload::SessionCreate(SessionCreateParams {
@@ -489,12 +527,11 @@ impl Rig {
                 new_branch: None,
             }))
             .await
-            .map_err(|e| e.0)
-            .expect("create");
+            .map_err(|e| e.0)?;
         let CommandResponse::SessionCreate(created) = result else {
             panic!("create result")
         };
-        created.session_id
+        Ok(created.session_id)
     }
 
     async fn open(&self, sid: &str) -> Result<(), ContractErrorCategory> {

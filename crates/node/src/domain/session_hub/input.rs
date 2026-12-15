@@ -9,6 +9,21 @@ use super::{
 use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
 use std::borrow::Cow;
 
+fn validate_effort(caps: &HarnessCapabilities, effort: &str) -> Result<(), ContractErrorCategory> {
+    if !caps.supports_effort {
+        return Err(ContractErrorCategory::CapabilityUnsupported);
+    }
+    if !caps.supported_efforts.is_empty()
+        && !caps
+            .supported_efforts
+            .iter()
+            .any(|allowed| allowed == effort)
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(())
+}
+
 impl ActorContext {
     pub(super) async fn admit_execution(&mut self, run: &str) -> Result<(), ContractErrorCategory> {
         let sink = Arc::clone(&self.snapshot_sink);
@@ -208,25 +223,25 @@ impl ActorContext {
                     return Err(ContractErrorCategory::InvalidRequest.into());
                 }
                 let caps = self.operation_capabilities(ColdOperation::Effort).await?;
-                if !caps.supported_efforts.is_empty()
-                    && !caps
-                        .supported_efforts
-                        .iter()
-                        .any(|allowed| allowed == trimmed)
-                {
-                    return Err(ContractErrorCategory::InvalidRequest.into());
-                }
+                validate_effort(&caps, trimmed)?;
                 Some(trimmed.to_owned())
             }
             None => None,
         };
+        // 旧快照或目录只能预检。首次发言以本次握手为准，在认领、入队和执行登记前复核。
+        if self.harness.is_none()
+            && (norm_effort.is_some()
+                || !options.turn_options.is_empty()
+                || !attachment_blob_ids.is_empty())
+        {
+            self.ensure_harness_ready().await?;
+            if let Some(effort) = norm_effort.as_deref() {
+                validate_effort(&self.capabilities, effort)?;
+            }
+        }
         let norm_turn_options = if options.turn_options.is_empty() {
             BTreeMap::new()
         } else {
-            // 即使旧绑定从未拒绝选项，重绑后的首项、候选和默认值也可能改变。
-            if self.harness.is_none() {
-                self.ensure_harness_ready().await?;
-            }
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };
         if !attachment_blob_ids.is_empty() && self.images_denied() {

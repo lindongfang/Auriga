@@ -185,10 +185,11 @@ impl HarnessOpenConfig {
             }
             self.patch.session_options.retain(|key, value| {
                 self.explicit.session_options.contains_key(key)
-                    || !capabilities
+                    || capabilities
                         .option_descriptors
                         .iter()
-                        .any(|d| &d.key == key && d.default_value.as_ref() == Some(value))
+                        .find(|d| &d.key == key)
+                        .is_none_or(|d| d.default_value.as_ref() != Some(value))
             });
         }
         let apply_after_open = (defer_config || !initial_config_applied) && !self.patch.is_empty();

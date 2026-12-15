@@ -1524,6 +1524,9 @@ impl ActorContext {
         self.operation_capabilities(crate::ports::harness::ColdOperation::Review)
             .await?;
         let handle = self.ensure_harness_ready().await?;
+        if !self.capabilities.supports_review {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
         self.admit_execution(&run_id).await?;

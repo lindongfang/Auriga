@@ -78,6 +78,8 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 - [节点用例](../../crates/node/tests/driver_model_permission_switch/bindings.rs)核对两个所有者连接看到的配置、会话列表和摘要。普通输入和外部续聊交叉重试时，在剥离默认值前校验原描述和目标能力。另查附件临时状态与引用数、排队、同号重放、换代屏障和重绑。
 - [自动恢复](../../crates/node/tests/driver_model_permission_switch/bindings/reconnect.rs)分别测健康卸载、拒绝后卸载和健康重绑后再卸载。交叉两种入口、附件有无、两个原值及四种握手，共 96 组。拒绝时比对实际历史及临时附件的零引用，成功时核对原文与本次握手要求的覆写。
 - [冷态目录查询](../../crates/node/tests/driver_model_permission_switch/bindings/catalog.rs)让目录与握手的同名顺序或强度候选不同。分别在配置变动、旧端口查询、空描述预检、再次卸载后检查下一条输入及四个读口。直接修改会话键后连续发两条普通消息，逐次核对完整列表、观测、暂存、保留项和真实配置下行。缺描述与隐藏键分开验证。
+- [新握手准入](../../crates/node/tests/driver_model_permission_switch/bindings/handshake.rs)交叉检查强度 72 组、审查 12 组、首次打开及暂存重试 16 组、图片 80 组。比较原登记和首次登记、拒绝后的附件临时状态、原连接释放、入队、执行登记和紧随的无覆写发言。审查返回相同错误时仍要区分是否调用驱动，以[执行体登记计数](../../crates/node/src/tests.rs)和后续运行号交叉核实。
+- [初始同名选项](../../crates/node/tests/driver_model_permission_switch/bindings/initial.rs)经显式打开和首次发言各测 32 组。与[注册表直调](../../crates/harness-runtime/src/harness_adapter/factory/tests/receipts.rs)分别检查同名首项、不同作用域、无默认值和越界。核实创建实收、实际补交、观测、待交付及主动重置，避免仅凭列表推断已生效。
 - [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
 
