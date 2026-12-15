@@ -1,9 +1,10 @@
 use super::{
     ActorContext, Arc, BTreeMap, ContractErrorCategory, DeltaMergeMode, DispatchPromptError,
     HarnessCapabilities, PromptError, QueuedPrompt, STORE_BRIDGE_TIMEOUT,
-    SessionConfigValidationError, SessionPromptAcceptedResult, SessionSteeredResult, TimelineDelta,
-    TimelineItemKind, TurnPromptOptions, UserPromptStatus, current_unix_ms,
-    validate_options_syntax_detailed, validate_turn_options,
+    SessionConfigValidationError, SessionOptionScopeWire, SessionPromptAcceptedResult,
+    SessionSteeredResult, TimelineDelta, TimelineItemKind, TurnPromptOptions, UserPromptStatus,
+    current_unix_ms, validate_options_for_scope_detailed, validate_options_syntax_detailed,
+    validate_turn_options,
 };
 
 impl ActorContext {
@@ -150,6 +151,38 @@ impl ActorContext {
         Ok(())
     }
 
+    // 强度确认也可能恢复会话。先核对原始作用域和值，默认项保留到新握手核验后。
+    async fn precheck_turn_options(
+        &mut self,
+        options: &BTreeMap<String, String>,
+    ) -> Result<(), ContractErrorCategory> {
+        if options.is_empty() {
+            return Ok(());
+        }
+        if self.original_options.is_some() {
+            return self.check_original_options(options, SessionOptionScopeWire::Turn);
+        }
+        if self.harness.is_some() {
+            // 活跃会话无需唤醒，后续归一化仍以当前绑定为准。
+            return validate_options_syntax_detailed(options)
+                .map(|_| ())
+                .map_err(SessionConfigValidationError::category);
+        }
+        if self.capabilities.option_descriptors.is_empty() {
+            validate_options_syntax_detailed(options)
+                .map_err(SessionConfigValidationError::category)?;
+            self.capabilities = self.cold_session_capabilities().await.capabilities;
+        }
+        validate_options_for_scope_detailed(
+            options,
+            SessionOptionScopeWire::Turn,
+            &self.capabilities,
+            false,
+        )
+        .map(|_| ())
+        .map_err(SessionConfigValidationError::category)
+    }
+
     pub(super) async fn handle_prompt(
         &mut self,
         text: String,
@@ -161,15 +194,7 @@ impl ActorContext {
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest.into());
         }
-        // 强度确认也可能恢复会话。先核对原始作用域和值，默认项保留到新握手核验后。
-        if !options.turn_options.is_empty() {
-            validate_options_syntax_detailed(&options.turn_options)
-                .map_err(SessionConfigValidationError::category)?;
-            self.check_original_options(
-                &options.turn_options,
-                super::SessionOptionScopeWire::Turn,
-            )?;
-        }
+        self.precheck_turn_options(&options.turn_options).await?;
         let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
@@ -200,12 +225,9 @@ impl ActorContext {
         let norm_turn_options = if options.turn_options.is_empty() {
             BTreeMap::new()
         } else {
+            // 即使旧绑定从未拒绝选项，重绑后的首项、候选和默认值也可能改变。
             if self.harness.is_none() {
-                if self.original_options.is_some() {
-                    self.ensure_harness_ready().await?;
-                } else if self.capabilities.option_descriptors.is_empty() {
-                    self.capabilities = self.cold_session_capabilities().await.capabilities;
-                }
+                self.ensure_harness_ready().await?;
             }
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };

@@ -73,7 +73,9 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 ```
 
 - [工厂用例](../../crates/harness-runtime/src/harness_adapter/factory/tests/denials.rs)按绑定核对实际调用。非法值、组合错误、临时失败和带生效项的回执不扩大否定。单项明确拒绝后跨入口重试，新增下行调用应为零。旧句柄与新绑定、目录与具体会话分别比对。
+- [并发确认](../../crates/harness-runtime/src/harness_adapter/factory/tests/denials/confirmation.rs)在驱动答复后暂停反证核验，从同步回调和独立线程核实原句柄仍未决。组合及重试在测试内逐次比对完整参数，只输出差异位置。分叉分别统计协商拒绝、入口消失与实发后拒绝，前两者实际分叉为零。
 - [节点用例](../../crates/node/tests/driver_model_permission_switch/bindings.rs)核对两个所有者连接看到的配置、会话列表和摘要。普通输入和外部续聊交叉重试时，在剥离默认值前校验原描述和目标能力。另查附件临时状态与引用数、排队、同号重放、换代屏障和重绑。
+- [自动恢复](../../crates/node/tests/driver_model_permission_switch/bindings/reconnect.rs)分别测健康卸载、拒绝后卸载和健康重绑后再卸载。交叉两种入口、附件有无、两个原值及四种握手，共 96 组。拒绝时比对实际历史及临时附件的零引用，成功时核对原文与本次握手要求的覆写。
 - [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
 

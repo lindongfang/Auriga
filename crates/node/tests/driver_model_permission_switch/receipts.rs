@@ -138,7 +138,9 @@ impl api::DriverFactory for Sample {
 
 impl api::Driver for Sample {
     fn fork_api(&self) -> Option<&dyn api::ForkApi> {
-        (self.negotiated == Some(api::Capability::ForkLatest)).then_some(self)
+        (self.negotiated == Some(api::Capability::ForkLatest)
+            && !self.calls().binding.fork_entry_missing)
+            .then_some(self)
     }
     fn capabilities(&self) -> api::HarnessCapabilities {
         let mut caps = api::HarnessCapabilities {
@@ -185,6 +187,27 @@ impl api::Driver for Sample {
         _: Option<&'a str>,
     ) -> BoxFuture<'a, Result<api::CapabilityObservation, DriverError>> {
         self.calls().negotiations += 1;
+        if self.negotiated == Some(api::Capability::ForkLatest) && op == api::Capability::ForkLatest
+        {
+            let (barrier, answer) = {
+                let mut calls = self.calls();
+                (
+                    calls.binding.fork_negotiation_barrier.take(),
+                    calls
+                        .binding
+                        .fork_answer
+                        .take()
+                        .unwrap_or(Ok(api::CapabilityObservation::Supported)),
+                )
+            };
+            return Box::pin(async move {
+                if let Some((entered, release)) = barrier {
+                    entered.send(()).unwrap();
+                    release.await.unwrap();
+                }
+                answer
+            });
+        }
         if self.negotiated == Some(api::Capability::Effort) && op == api::Capability::Effort {
             let answer = self
                 .calls()

@@ -141,43 +141,56 @@ impl FactoryBackend {
         if binding.denied(op) {
             return Ok(Some(false));
         }
-        if !self.available(op) {
+        let mode = decl.get(op);
+        // 缓存的肯定仍须有真实入口。检查驱动时不持有索引锁或结果表锁。
+        let needs_content = op == C::StructuredContent
+            && (mode == D::Fixed || binding.observed(op) == O::Supported);
+        let available = self.available(op) && (!needs_content || binding.has_content_entry());
+        if !self.observations.current(spec, id, binding) {
+            return Err(DriverError::InternalUnavailable);
+        }
+        if !available {
             binding.deny(op);
             return Ok(Some(false));
         }
-        match decl.get(op) {
+        match mode {
             D::Unsupported => return Ok(Some(false)),
-            D::Fixed if op == C::StructuredContent && !binding.has_content_entry() => {
-                binding.deny(op);
-                return Ok(Some(false));
-            }
-            D::Fixed => return Ok(Some(true)),
+            D::Fixed => return Ok(Some(!binding.denied(op))),
             D::Negotiated => {}
         }
         let slot = binding.flight(op);
         let observed = slot
             .get_or_try_init(|| async {
+                // 前一次确认取消或失败后，等待者可能已持有过期租约。
+                if !self.observations.current(spec, id, binding) {
+                    return Err(DriverError::InternalUnavailable);
+                }
                 let driver = self.instance()?;
                 if !Self::implements(driver.as_ref(), op) {
                     return Ok(O::Unsupported);
                 }
-                match driver.negotiate(op, spec, id).await {
+                let answer = match driver.negotiate(op, spec, id).await {
                     Ok(O::Unknown) if op == C::Resume => Ok(O::Unknown),
                     Ok(O::Unknown) => Err(DriverError::InternalUnavailable),
                     Err(DriverError::CapabilityUnsupported) => Ok(O::Unsupported),
                     other => other,
+                }?;
+                // 句柄可同步读取此槽。核实反证、入口和原记录之后，才让肯定可见。
+                let denied = answer == O::Unsupported
+                    || !Self::implements(driver.as_ref(), op)
+                    || (op == C::StructuredContent && !binding.has_content_entry());
+                if !self.observations.current(spec, id, binding) {
+                    return Err(DriverError::InternalUnavailable);
                 }
+                Ok(if denied || binding.denied(op) {
+                    O::Unsupported
+                } else {
+                    answer
+                })
             })
             .await?;
         if !self.observations.current(spec, id, binding) {
             return Err(DriverError::InternalUnavailable);
-        }
-        if !self.available(op)
-            || (op == C::StructuredContent
-                && *observed == O::Supported
-                && !binding.has_content_entry())
-        {
-            binding.deny(op);
         }
         if binding.denied(op) {
             return Ok(Some(false));

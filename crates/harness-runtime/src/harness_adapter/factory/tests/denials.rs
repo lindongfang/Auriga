@@ -11,9 +11,34 @@ const NO: DriverError = DriverError::CapabilityUnsupported;
 const BAD: DriverError = DriverError::InvalidRequest;
 
 mod attachments;
+mod confirmation;
+
+#[derive(PartialEq)]
+enum Received {
+    Input(String, Vec<String>, TurnPromptOptions),
+    Steer(String, Vec<String>, String),
+    Config(Patch),
+    Content(Vec<ContentBlock>, TurnPromptOptions),
+}
+
+fn input(text: &str, ids: &[String], options: &TurnPromptOptions) -> Received {
+    Received::Input(text.to_owned(), ids.to_vec(), options.clone())
+}
+
+fn effort(text: &str, ids: &[String], value: Option<&str>) -> Received {
+    input(
+        text,
+        ids,
+        &TurnPromptOptions {
+            effort: value.map(str::to_owned),
+            ..Default::default()
+        },
+    )
+}
 
 #[derive(Default)]
 struct Meter {
+    received: Mutex<Vec<Received>>,
     model: Mutex<O>,
     structured_state: Mutex<Option<O>>,
     reads: AtomicUsize,
@@ -25,6 +50,26 @@ struct Meter {
 }
 
 impl Meter {
+    fn record(&self, args: Received) {
+        self.received.lock().unwrap().push(args);
+    }
+    fn check_received(&self, requests: &[Received]) -> Result<(), usize> {
+        let actual = std::mem::take(&mut *self.received.lock().unwrap());
+        if let Some(i) = actual.iter().zip(requests).position(|(a, b)| a != b) {
+            return Err(i);
+        }
+        if actual.len() != requests.len() {
+            return Err(actual.len().min(requests.len()));
+        }
+        Ok(())
+    }
+    fn expect_received(&self, requests: &[Received]) {
+        assert_eq!(
+            self.check_received(requests),
+            Ok(()),
+            "driver request mismatch"
+        );
+    }
     fn fail(&self, error: DriverError) {
         *self.next.lock().unwrap() = Some(Failure::new(error));
     }
@@ -47,6 +92,36 @@ impl Meter {
     }
 }
 
+#[test]
+fn dbnd_005_argument_comparison_detects_changes_with_the_same_call_count() {
+    let meter = Meter::default();
+    let text = "  original\n";
+    let ids = ["second".to_owned(), "first".to_owned()];
+    let steer = |target: &str| Received::Steer(text.into(), ids.to_vec(), target.into());
+    let option = |key: &str, value: &str| Received::Config(config("", "", &[(key, value)]));
+    for (original, changed) in [
+        (option("alpha", "two"), option("alpha", "one")),
+        (option("alpha", "two"), option("beta", "two")),
+        (
+            input(text, &[], &turn("once", "one")),
+            input(text, &[], &turn("alpha", "one")),
+        ),
+        (
+            effort(text, &ids, Some("low")),
+            effort(text.trim(), &ids, Some("low")),
+        ),
+        (
+            effort(text, &ids, None),
+            effort(text, &["first".into(), "second".into()], None),
+        ),
+        (steer("turn-1"), steer("turn-2")),
+    ] {
+        meter.record(steer("same"));
+        meter.record(changed);
+        assert_eq!(meter.check_received(&[steer("same"), original]), Err(1));
+    }
+}
+
 impl HarnessSessionHandle for Meter {
     fn observed_capability(&self, op: C) -> O {
         if op == C::Models {
@@ -65,35 +140,44 @@ impl HarnessSessionHandle for Meter {
     fn structured(&self) -> Option<&dyn StructuredSession> {
         (!self.no_content.load(Ordering::Relaxed)).then_some(self)
     }
-    fn prompt(&self, _: &str, _: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
+    fn prompt(&self, text: &str, ids: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
+        self.record(input(text, ids, &TurnPromptOptions::default()));
         self.send("plain")
     }
     fn prompt_with_effort<'a>(
         &'a self,
-        _: &'a str,
-        _: &'a [String],
-        _: Option<&'a str>,
+        text: &'a str,
+        ids: &'a [String],
+        value: Option<&'a str>,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.record(effort(text, ids, value));
         self.send("effort")
     }
     fn prompt_with_options<'a>(
         &'a self,
-        _: &'a str,
-        _: &'a [String],
-        _: &'a TurnPromptOptions,
+        text: &'a str,
+        ids: &'a [String],
+        options: &'a TurnPromptOptions,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.record(input(text, ids, options));
         self.send("turn")
     }
-    fn set_session_config<'a>(&'a self, _: &'a Patch) -> BoxFuture<'a, Result<(), Failure>> {
+    fn set_session_config<'a>(&'a self, patch: &'a Patch) -> BoxFuture<'a, Result<(), Failure>> {
+        self.record(Received::Config(patch.clone()));
         let result = self.take("config");
         Box::pin(async move { result })
     }
     fn steer<'a>(
         &'a self,
-        _: &'a str,
-        _: &'a [String],
+        text: &'a str,
+        ids: &'a [String],
         turn: &'a str,
     ) -> BoxFuture<'a, Result<String, DriverError>> {
+        self.record(Received::Steer(
+            text.to_owned(),
+            ids.to_vec(),
+            turn.to_owned(),
+        ));
         Box::pin(async move { self.send("steer").await.map(|()| turn.to_owned()) })
     }
     fn shutdown(&self) -> BoxFuture<'_, Result<(), DriverError>> {
@@ -108,9 +192,10 @@ impl StructuredSession for Meter {
     fn prompt_content<'a>(
         &'a self,
         blocks: &'a [ContentBlock],
-        _: &'a TurnPromptOptions,
+        options: &'a TurnPromptOptions,
         tx: mpsc::Sender<ContentDelta>,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
+        self.record(Received::Content(blocks.to_vec(), options.clone()));
         Box::pin(async move {
             self.send("content").await?;
             tx.send(ContentDelta {
@@ -1063,6 +1148,14 @@ async fn dbnd_004_only_empty_valid_single_field_refusal_narrows_target() {
             );
         }
         meter.expect(&["config"; 6]);
+        meter.expect_received(&[
+            Received::Config(one.clone()),
+            Received::Config(one.clone()),
+            Received::Config(one.clone()),
+            Received::Config(one.clone()),
+            Received::Config(config("x", "ask", &[])),
+            Received::Config(one),
+        ]);
         let mut expected = sample();
         if op == C::Models {
             expected.models.clear();
@@ -1084,60 +1177,88 @@ async fn dbnd_004_only_empty_valid_single_field_refusal_narrows_target() {
 
 #[tokio::test]
 async fn dbnd_005_combined_refusal_does_not_poison_steer_or_inputs() {
-    let (registry, fixture, meter) = rig(sample(), D::Fixed);
-    let handle = open(&registry, &fixture, false).await.handle;
-    let ids = ["blob".into()];
-    meter.fail(NO);
-    assert_eq!(handle.steer("text", &ids, "t").await, Err(NO));
-    assert_eq!(handle.steer("text", &[], "t").await.unwrap(), "t");
-    let opts = TurnPromptOptions {
-        effort: Some("low".into()),
-        ..Default::default()
-    };
-    meter.fail(NO);
-    assert_eq!(handle.prompt_with_options("t", &ids, &opts).await, Err(NO));
-    let mut pair = turn("once", "one");
-    pair.turn_options.insert("other".into(), "two".into());
-    meter.fail(NO);
-    assert_eq!(handle.prompt_with_options("t", &[], &pair).await, Err(NO));
-    meter.fail(NO);
-    assert_eq!(handle.prompt("text", &[]).await, Err(NO));
-    let view = handle.structured().unwrap();
-    for (blocks, options) in [
-        (vec![ContentBlock::Text("t".into())], opts),
-        (vec![ContentBlock::Text("t".into())], turn("once", "one")),
-        (
-            vec![ContentBlock::Attachment {
-                blob_id: "id".into(),
-            }],
-            TurnPromptOptions::default(),
-        ),
-    ] {
+    for resume in [false, true] {
+        let (registry, fixture, meter) = rig(sample(), D::Fixed);
+        let handle = open(&registry, &fixture, resume).await.handle;
+        let ids = ["second".into(), "first".into()];
+        let text = "  original\n message  ";
+        let target = "turn-7";
         meter.fail(NO);
-        assert_eq!(
-            view.prompt_content(&blocks, &options, mpsc::channel(1).0)
-                .await,
-            Err(NO)
+        assert_eq!(handle.steer(text, &ids, target).await, Err(NO));
+        assert_eq!(handle.steer(text, &[], target).await.unwrap(), target);
+        let opts = TurnPromptOptions {
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        meter.fail(NO);
+        assert_eq!(handle.prompt_with_options(text, &ids, &opts).await, Err(NO));
+        let mut pair = turn("once", "one");
+        pair.turn_options.insert("other".into(), "two".into());
+        meter.fail(NO);
+        assert_eq!(handle.prompt_with_options(text, &[], &pair).await, Err(NO));
+        meter.fail(NO);
+        assert_eq!(handle.prompt(text, &[]).await, Err(NO));
+        let view = handle.structured().unwrap();
+        let mut expected = vec![
+            Received::Steer(text.into(), ids.to_vec(), target.into()),
+            Received::Steer(text.into(), Vec::new(), target.into()),
+            input(text, &ids, &opts),
+            input(text, &[], &pair),
+            input(text, &[], &TurnPromptOptions::default()),
+        ];
+        let original = vec![
+            ContentBlock::Text(text.into()),
+            ContentBlock::Text("next".into()),
+        ];
+        let mut attached = original.clone();
+        attached.extend(ids.iter().map(|id| ContentBlock::Attachment {
+            blob_id: id.clone(),
+        }));
+        for (blocks, options) in [
+            (original.clone(), opts),
+            (original.clone(), turn("once", "one")),
+            (attached, TurnPromptOptions::default()),
+        ] {
+            expected.push(Received::Content(blocks.clone(), options.clone()));
+            meter.fail(NO);
+            let (tx, mut rx) = mpsc::channel(1);
+            assert_eq!(view.prompt_content(&blocks, &options, tx).await, Err(NO));
+            assert!(rx.recv().await.is_none());
+        }
+        assert_eq!(handle.effective_capabilities(), Some(sample()));
+        handle
+            .prompt_with_effort(text, &[], Some("low"))
+            .await
+            .unwrap();
+        handle.prompt(text, &ids).await.unwrap();
+        for single in [turn("once", "one"), turn("other", "two")] {
+            handle
+                .prompt_with_options(text, &[], &single)
+                .await
+                .unwrap();
+        }
+        let (tx, mut rx) = mpsc::channel(1);
+        view.prompt_content(&original, &TurnPromptOptions::default(), tx)
+            .await
+            .unwrap();
+        assert!(
+            rx.recv().await.unwrap().blocks == original,
+            "content blocks changed"
         );
+        assert!(rx.recv().await.is_none());
+        meter.expect(&[
+            "steer", "steer", "turn", "turn", "plain", "content", "content", "content", "effort",
+            "plain", "turn", "turn", "content",
+        ]);
+        expected.extend([
+            effort(text, &[], Some("low")),
+            input(text, &ids, &TurnPromptOptions::default()),
+            input(text, &[], &turn("once", "one")),
+            input(text, &[], &turn("other", "two")),
+            Received::Content(original, TurnPromptOptions::default()),
+        ]);
+        meter.expect_received(&expected);
     }
-    assert_eq!(handle.effective_capabilities(), Some(sample()));
-    handle
-        .prompt_with_effort("t", &[], Some("low"))
-        .await
-        .unwrap();
-    handle.prompt("t", &ids).await.unwrap();
-    handle
-        .prompt_with_options("t", &[], &turn("once", "one"))
-        .await
-        .unwrap();
-    let (tx, _rx) = mpsc::channel(1);
-    view.prompt_content(&[], &TurnPromptOptions::default(), tx)
-        .await
-        .unwrap();
-    meter.expect(&[
-        "steer", "steer", "turn", "turn", "plain", "content", "content", "content", "effort",
-        "plain", "turn", "content",
-    ]);
 }
 
 #[tokio::test]
@@ -1341,43 +1462,68 @@ async fn dbnd_009_alias_shares_construction_and_shutdown_not_refusals() {
 
 #[tokio::test]
 async fn dbnd_r1_multiple_keys_temporary_errors_and_cancellation_permit_retry() {
-    let (registry, f, m) = rig(sample(), D::Fixed);
-    let h = open(&registry, &f, false).await.handle;
-    let patch = config("", "", &[("alpha", "two"), ("beta", "two")]);
-    m.fail(NO);
-    assert_eq!(h.set_session_config(&patch).await, Err(Failure::new(NO)));
-    for key in ["alpha", "beta"] {
-        h.set_session_config(&config("", "", &[(key, "two")]))
+    for resume in [false, true] {
+        let (registry, f, m) = rig(sample(), D::Fixed);
+        let h = open(&registry, &f, resume).await.handle;
+        for (both, first, second) in [
+            (
+                config("", "", &[("alpha", "two"), ("beta", "one")]),
+                config("", "", &[("alpha", "two")]),
+                config("", "", &[("beta", "one")]),
+            ),
+            (
+                config("custom", "plan", &[]),
+                config("custom", "", &[]),
+                config("", "plan", &[]),
+            ),
+        ] {
+            m.fail(NO);
+            assert_eq!(h.set_session_config(&both).await, Err(Failure::new(NO)));
+            h.set_session_config(&first).await.unwrap();
+            h.set_session_config(&second).await.unwrap();
+            m.expect(&["config", "config", "config"]);
+            m.expect_received(&[
+                Received::Config(both),
+                Received::Config(first),
+                Received::Config(second),
+            ]);
+        }
+        let text = "  original\n message  ";
+        for rejected in [
+            DriverError::Unauthorized,
+            BAD,
+            DriverError::InternalUnavailable,
+        ] {
+            m.fail(rejected);
+            assert_eq!(
+                h.prompt_with_effort(text, &[], Some("high")).await,
+                Err(rejected)
+            );
+            h.prompt_with_effort(text, &[], Some("high")).await.unwrap();
+            m.expect(&["effort", "effort"]);
+            m.expect_received(&[
+                effort(text, &[], Some("high")),
+                effort(text, &[], Some("high")),
+            ]);
+        }
+        let (release, pending) = tokio::sync::oneshot::channel();
+        *m.pause.lock().unwrap() = Some(pending);
+        m.fail(NO);
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(40),
+                h.prompt_with_effort(text, &[], Some("high"))
+            )
             .await
-            .unwrap();
-    }
-    m.expect(&["config", "config", "config"]);
-    for rejected in [
-        DriverError::Unauthorized,
-        BAD,
-        DriverError::InternalUnavailable,
-    ] {
-        m.fail(rejected);
-        assert_eq!(
-            h.prompt_with_effort("t", &[], Some("high")).await,
-            Err(rejected)
+            .is_err()
         );
-        h.prompt_with_effort("t", &[], Some("high")).await.unwrap();
+        assert!(release.send(()).is_err());
+        h.prompt_with_effort(text, &[], Some("low")).await.unwrap();
         m.expect(&["effort", "effort"]);
+        m.expect_received(&[
+            effort(text, &[], Some("high")),
+            effort(text, &[], Some("low")),
+        ]);
+        assert_eq!(h.effective_capabilities(), Some(sample()));
     }
-    let (release, pending) = tokio::sync::oneshot::channel();
-    *m.pause.lock().unwrap() = Some(pending);
-    m.fail(NO);
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(40),
-            h.prompt_with_effort("t", &[], Some("high"))
-        )
-        .await
-        .is_err()
-    );
-    assert!(release.send(()).is_err());
-    h.prompt_with_effort("t", &[], Some("low")).await.unwrap();
-    m.expect(&["effort", "effort"]);
-    assert_eq!(h.effective_capabilities(), Some(sample()));
 }

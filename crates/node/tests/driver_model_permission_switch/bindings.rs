@@ -25,6 +25,9 @@ pub(super) enum NextTurn {
 
 #[derive(Default)]
 pub(super) struct Dispatch {
+    pub(super) fork_answer: Option<Result<Observation, DriverError>>,
+    pub(super) fork_entry_missing: bool,
+    pub(super) fork_negotiation_barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     pub(super) events: std::sync::Weak<Mutex<Option<api::mpsc::Sender<api::HarnessStreamEvent>>>>,
     pub(super) next_fork: Option<Result<String, DriverError>>,
     pub(super) effort_answer: Option<Result<Observation, DriverError>>,
@@ -67,6 +70,162 @@ impl api::ForkApi for Sample {
             }
             result
         })
+    }
+}
+
+fn fork_request(sid: &str) -> CommandPayload {
+    CommandPayload::SessionFork(auriga_protocol::SessionForkParams {
+        session_id: sid.into(),
+        use_worktree: Some(false),
+        base_branch: None,
+        new_branch: None,
+    })
+}
+
+#[tokio::test]
+async fn dbnd_r1_active_fork_denial_refreshes_only_the_source() {
+    for (answer, lose_entry, expected_forks) in [
+        (Ok(Observation::Unsupported), false, 0),
+        (Err(DriverError::CapabilityUnsupported), false, 0),
+        (Ok(Observation::Supported), true, 0),
+        (Ok(Observation::Supported), false, 1),
+    ] {
+        let mut rig = Rig::configured(
+            true,
+            false,
+            Some(Scope::Turn),
+            Some(api::Capability::ForkLatest),
+        )
+        .await;
+        let sid = rig.first().await;
+        let sibling = rig.first().await;
+        let mut watch = rig.observer().await;
+        let mut reader = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+        let hub = rig.host.app().session_hub().clone();
+        let revisions = Revisions::new(&hub);
+        let before = revisions.current();
+        let adapter = rig.host.harness_adapter();
+        let workspace =
+            auriga_platform::paths::canonicalize_workspace_path(Path::new(&rig.workspace))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+        let source_supports_fork = || {
+            adapter
+                .capabilities_for_binding(
+                    HarnessLaunchSpec {
+                        harness_id: ID.into(),
+                        workspace_path: workspace.clone(),
+                        root_session_id: Some(sid.clone()),
+                    },
+                    Some("receipt:1"),
+                )
+                .unwrap()
+                .supports_fork
+        };
+        assert!(rig.caps(&sid).supports_fork && source_supports_fork());
+        let (entered, started) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        rig.sample.calls().binding.fork_negotiation_barrier = Some((entered, blocked));
+        rig.sample.calls().binding.fork_answer = Some(answer);
+        tokio::join!(
+            rejected(&mut rig.client, fork_request(&sid), UNSUPPORTED),
+            async {
+                tokio::time::timeout(WAIT, started).await.unwrap().unwrap();
+                assert!(read_initial(&mut reader, &sid).await.supports_fork);
+                assert_eq!(revisions.current(), before);
+                assert!(
+                    hub.live_summaries()[&sid]
+                        .capabilities
+                        .as_ref()
+                        .unwrap()
+                        .supports_fork
+                );
+                assert!(source_supports_fork());
+                assert_eq!(rig.sample.calls().binding.forks, 0);
+                rig.sample.calls().binding.fork_entry_missing = lose_entry;
+                release.send(()).unwrap();
+            }
+        );
+        let first = revisions.current();
+        rig.sample.calls().binding.fork_entry_missing = false;
+        assert_eq!(rig.sample.calls().negotiations, 1);
+        assert_eq!(rig.sample.calls().binding.forks, expected_forks);
+        assert!(!source_supports_fork());
+        assert!(!rig.caps(&sid).supports_fork);
+        assert!(!rig.check_reads(&sid, &mut watch).await.supports_fork);
+        let mut fresh = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+        assert!(!read_initial(&mut fresh, &sid).await.supports_fork);
+        assert_eq!(first, [before[0] + 1, before[1] + 1]);
+        rejected(&mut rig.client, fork_request(&sid), UNSUPPORTED).await;
+        assert_eq!(revisions.current(), first);
+        assert!(rig.caps(&sibling).supports_fork);
+        assert_eq!(hub.live_summaries().len(), 2);
+        assert_eq!(rig.sample.calls().binding.forks, expected_forks);
+        assert!(rig.sample.calls().resumes.is_empty());
+        drop((watch, fresh, reader));
+        rig.finish_with_probes(1).await;
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_active_fork_temporary_or_replaced_negotiation_does_not_narrow() {
+    for reload in [true, false] {
+        let mut rig = Rig::configured(
+            true,
+            false,
+            Some(Scope::Turn),
+            Some(api::Capability::ForkLatest),
+        )
+        .await;
+        let sid = rig.first().await;
+        let revisions = Revisions::new(rig.host.app().session_hub());
+        let mut updater = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+        let (entered, started) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        rig.sample.calls().binding.fork_negotiation_barrier = Some((entered, blocked));
+        rig.sample.calls().binding.fork_answer = Some(if reload {
+            Ok(Observation::Unsupported)
+        } else {
+            Err(DriverError::InternalUnavailable)
+        });
+        let ((), before) = tokio::join!(
+            rejected(
+                &mut rig.client,
+                fork_request(&sid),
+                ContractErrorCategory::InternalUnavailable
+            ),
+            async {
+                tokio::time::timeout(WAIT, started).await.unwrap().unwrap();
+                if reload {
+                    let CommandResponse::HarnessReloadEnv(result) = updater
+                        .send_command(CommandPayload::HarnessReloadEnv(HarnessReloadEnvParams {
+                            harness_id: Some(ID.into()),
+                        }))
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("reload")
+                    };
+                    assert_eq!(result.reloaded_harness_ids, [ID]);
+                }
+                let current = revisions.current();
+                release.send(()).unwrap();
+                current
+            }
+        );
+        assert_eq!(revisions.current(), before);
+        assert!(rig.caps(&sid).supports_fork);
+        assert_eq!(rig.sample.calls().binding.forks, 0);
+        rig.sample.calls().binding.next_fork = Some(Ok("receipt:forked".into()));
+        assert!(matches!(
+            rig.client.send_command(fork_request(&sid)).await.unwrap(),
+            CommandResponse::SessionFork(_)
+        ));
+        assert_eq!(rig.sample.calls().binding.forks, 1);
+        assert!(rig.sample.calls().resumes.is_empty());
+        drop(updater);
+        rig.finish_with_probes(2).await;
     }
 }
 
@@ -539,19 +698,20 @@ impl Rig {
         id
     }
 
-    async fn release_unclaimed(&mut self, id: &str) {
-        {
-            let db = rusqlite::Connection::open_with_flags(
-                self.tmp.sub("data").join("transcript.db"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
-            let status: (i64, i64) = db.query_row(
+    fn attachment_state(&self, id: &str) -> (i64, i64) {
+        let db = rusqlite::Connection::open_with_flags(
+            self.tmp.sub("data").join("transcript.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.query_row(
                 "SELECT is_ephemeral, (SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1) FROM blobs WHERE blob_id = ?1",
                 [id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).expect("temporary attachment still present");
-            assert_eq!(status, (1, 0));
-        }
+            ).expect("attachment still present")
+    }
+
+    async fn release_unclaimed(&mut self, id: &str) {
+        assert_eq!(self.attachment_state(id), (1, 0));
         self.client.blob_lease_release(id).await.unwrap();
     }
 

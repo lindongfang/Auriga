@@ -12,11 +12,15 @@ struct Fixture {
     contradiction: std::sync::atomic::AtomicBool,
     resumes: AtomicUsize,
     reject_fork: std::sync::atomic::AtomicBool,
+    hide_fork: std::sync::atomic::AtomicBool,
     temporary_fork: std::sync::atomic::AtomicBool,
     fork_targets: Mutex<Vec<String>>,
     calls: AtomicUsize,
     declarations: Option<Declarations>,
     probes: AtomicUsize,
+    answered: std::sync::atomic::AtomicBool,
+    after_negotiation: Mutex<Option<Box<dyn FnOnce() -> bool + Send>>>,
+    pending_probe: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     negotiated: Mutex<Option<Result<O, DriverError>>>,
     reader: Arc<Mutex<Option<Arc<dyn AttachmentReader>>>>,
     reports: Mutex<Vec<HarnessInitialSessionConfig>>,
@@ -49,6 +53,14 @@ impl DriverFactory for Factory {
 }
 impl Driver for Fixture {
     fn contradicts(&self, c: Capability) -> bool {
+        if self.answered.load(Ordering::Acquire)
+            && matches!(c, Capability::Models | Capability::StructuredContent)
+        {
+            let hook = self.after_negotiation.lock().unwrap().take();
+            if let Some(hook) = hook {
+                return hook();
+            }
+        }
         c == Capability::Resume && self.contradiction.load(Ordering::Relaxed)
     }
     fn resume(
@@ -66,7 +78,7 @@ impl Driver for Fixture {
         })
     }
     fn fork_api(&self) -> Option<&dyn auriga_harness_api::ForkApi> {
-        (!self.missing).then_some(self)
+        (!self.missing && !self.hide_fork.load(Ordering::Relaxed)).then_some(self)
     }
     fn list_api(&self) -> Option<&dyn auriga_harness_api::ListApi> {
         (!self.missing).then_some(self)
@@ -104,8 +116,13 @@ impl Driver for Fixture {
         id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<O, DriverError>> {
         self.probes.fetch_add(1, Ordering::Relaxed);
+        let pending = self.pending_probe.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(release) = pending {
+                release.await.unwrap();
+            }
             tokio::task::yield_now().await;
+            self.answered.store(true, Ordering::Release);
             if let Some(reply) = *self.negotiated.lock().unwrap() {
                 return reply;
             }

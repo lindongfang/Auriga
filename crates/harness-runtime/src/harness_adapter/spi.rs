@@ -365,7 +365,7 @@ pub trait HarnessDriverBackend: Send + Sync {
     ) -> BoxFuture<'_, Result<String, DriverError>> {
         self.fork_thread(target, id, runtime)
     }
-    /// 仅由实际派发方提供拒绝凭据。未跟踪绑定的后端沿用原调用。
+    /// 确认或派发遭明确拒绝时，由持有源记录的后端提供核验。未跟踪绑定的后端沿用原调用。
     fn fork_with_denial_check<'a>(
         &'a self,
         source_workspace: String,

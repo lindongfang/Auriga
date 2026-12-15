@@ -1108,7 +1108,7 @@ pub trait HarnessPort: Send + Sync {
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         self.fork_thread(target, id)
     }
-    /// 直接管理单一源目标的端口保留目标核验，工厂适配器提供实际派发记录的核验。
+    /// 直接管理单一源目标的端口保留目标核验，工厂适配器核验从确认起持有的源记录。
     fn fork_with_denial_check<'a>(
         &'a self,
         source_workspace: String,

@@ -131,6 +131,23 @@ async fn retry_legal_turn(rig: &mut Rig, sid: &str, value: &str, via_external: b
         assert!(!response.newly_registered);
         assert_eq!(response.session_id, sid);
     }
+    wait_retry(rig, sid).await;
+    let calls = rig.sample.calls();
+    assert_eq!(calls.resumes, ["receipt:1"]);
+    assert_eq!(calls.binding.inputs.last().unwrap().0, "  retry\n");
+    assert_eq!(
+        calls
+            .prompts
+            .last()
+            .unwrap()
+            .turn_options
+            .get(SHARED)
+            .map(String::as_str),
+        (value != "base").then_some(value)
+    );
+}
+
+async fn wait_retry(rig: &mut Rig, sid: &str) {
     // 重新订阅会补发断连前的 t0:error。以本次用户消息为起点，随后第一个终态必须成功。
     tokio::time::timeout(WAIT, async {
         loop {
@@ -149,23 +166,256 @@ async fn retry_legal_turn(rig: &mut Rig, sid: &str, value: &str, via_external: b
     let terminal = wait_turn_end(&mut rig.client, sid).await;
     assert!(
         terminal.item_key.ends_with(":turn_end"),
-        "terminal={} value={value} external={via_external} attempts={:?}",
+        "terminal={} attempts={:?}",
         terminal.item_key,
         attempts(rig)
     );
-    let calls = rig.sample.calls();
-    assert_eq!(calls.resumes, ["receipt:1"]);
-    assert_eq!(calls.binding.inputs.last().unwrap().0, "  retry\n");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Previous {
+    Healthy,
+    Refused,
+    Renewed,
+}
+
+#[derive(Clone, Copy)]
+enum Handshake {
+    Reverse,
+    Remove,
+    DefaultChange,
+    Same,
+}
+
+fn next_handshake(
+    rig: &Rig,
+    handshake: Handshake,
+) -> (Option<ContractErrorCategory>, &'static str) {
+    let mut fresh = api::Driver::capabilities(&rig.sample);
+    let (expected_error, default) = match handshake {
+        Handshake::Reverse => {
+            fresh.option_descriptors.reverse();
+            (Some(INVALID), "base")
+        }
+        Handshake::Remove => {
+            fresh.option_descriptors.retain(|d| d.key != SHARED);
+            (Some(UNSUPPORTED), "base")
+        }
+        Handshake::DefaultChange => {
+            for desc in fresh
+                .option_descriptors
+                .iter_mut()
+                .filter(|d| d.key == SHARED)
+            {
+                desc.default_value = Some("changed".into());
+            }
+            (None, "changed")
+        }
+        Handshake::Same => (None, "base"),
+    };
+    rig.sample.calls().opened_capabilities = Some(fresh);
+    (expected_error, default)
+}
+
+async fn first_input_after_rebind(
+    previous: Previous,
+    handshake: Handshake,
+    via_external: bool,
+    attach: bool,
+    value: &str,
+) {
+    let mut rig = Rig::with_scope(true, false, Some(Scope::Turn)).await;
+    let sid = rig.first().await;
+    if previous != Previous::Healthy {
+        first_rejection(&mut rig, &sid, Scope::Turn).await;
+        if previous == Previous::Renewed {
+            rig.host.app().unload_session(&sid).await;
+            rig.open(&sid).await.unwrap();
+        }
+    }
+    disconnect(&mut rig, &sid, Disconnect::Unload, false).await;
+    let (expected_error, default) = next_handshake(&rig, handshake);
+    let before = attempts(&rig);
+    let mut history = rig.history(&sid).await;
+    let blob = if attach {
+        Some(rig.stage("rebind").await)
+    } else {
+        None
+    };
+    let text = "  retry\n";
+    let request = if via_external {
+        external_first(&rig, text, value, blob.clone())
+    } else {
+        prompt(&sid, text, Some(value), blob.clone())
+    };
+    if let Some(category) = expected_error {
+        rejected(&mut rig.client, request, category).await;
+        if let Some(id) = &blob {
+            rig.release_unclaimed(id).await;
+        }
+    } else {
+        match (
+            via_external,
+            rig.client.send_command(request).await.unwrap(),
+        ) {
+            (true, CommandResponse::ExternalSessionPrompt(response)) => {
+                assert!(!response.newly_registered);
+                assert_eq!(response.session_id, sid);
+            }
+            (false, CommandResponse::SessionPrompt(response)) => {
+                assert_eq!(response.session_id, sid);
+            }
+            _ => panic!("unexpected prompt result"),
+        }
+        wait_retry(&mut rig, &sid).await;
+        history.push(text.to_owned());
+        if let Some(id) = &blob {
+            assert_eq!(rig.attachment_state(id), (0, 1));
+        }
+        let calls = rig.sample.calls();
+        let sent = calls.prompts.last().unwrap();
+        assert_eq!(sent.turn_options.len(), usize::from(value != default));
+        assert!(sent.effort.is_none());
+        assert_eq!(
+            sent.turn_options.get(SHARED).map(String::as_str),
+            (value != default).then_some(value)
+        );
+        assert_eq!(
+            calls.binding.inputs.last(),
+            Some(&(text.to_owned(), blob.into_iter().collect()))
+        );
+    }
+    assert_eq!(rig.history(&sid).await, history);
+    let current = rig.caps(&sid);
+    let first = current.option_descriptors.iter().find(|d| d.key == SHARED);
+    match handshake {
+        Handshake::Remove => assert!(first.is_none()),
+        Handshake::Reverse => assert_eq!(first.unwrap().scope, SessionOptionScopeWire::Session),
+        _ => {
+            let desc = first.unwrap();
+            assert_eq!(desc.scope, SessionOptionScopeWire::Turn);
+            assert_eq!(desc.default_value.as_deref(), Some(default));
+        }
+    }
+    assert_eq!(rig.client.read_summary(&sid).await.queued_inputs, 0);
     assert_eq!(
-        calls
-            .prompts
-            .last()
-            .unwrap()
-            .turn_options
-            .get(SHARED)
-            .map(String::as_str),
-        (value != "base").then_some(value)
+        attempts(&rig),
+        (
+            before.0,
+            before.1 + 1,
+            before.2,
+            before.3 + usize::from(expected_error.is_none())
+        )
     );
+    assert!(
+        rig.sample
+            .calls()
+            .resumes
+            .iter()
+            .all(|native| native == "receipt:1")
+    );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn dbnd_r1_rebind_prechecks_options_before_effort_and_reuses_the_opened_handle() {
+    for (scope, hidden, empty) in [
+        (Scope::Session, false, false),
+        (Scope::Turn, true, false),
+        (Scope::Turn, false, false),
+        (Scope::Turn, false, true),
+    ] {
+        let mut rig =
+            Rig::configured(true, false, Some(scope), Some(api::Capability::Effort)).await;
+        if empty {
+            let mut old = api::Driver::capabilities(&rig.sample);
+            old.option_descriptors.clear();
+            rig.sample.calls().opened_capabilities = Some(old);
+        }
+        let sid = rig.first().await;
+        if hidden {
+            first_rejection(&mut rig, &sid, Scope::Turn).await;
+        }
+        disconnect(&mut rig, &sid, Disconnect::Unload, false).await;
+        let before = attempts(&rig);
+        let history = rig.history(&sid).await;
+        let blob = rig.stage("effort-precheck").await;
+        let request = |value| {
+            let mut cmd = prompt(&sid, "  retry\n", Some(value), Some(blob.clone()));
+            if let CommandPayload::SessionPrompt(params) = &mut cmd {
+                params.effort = Some("high".into());
+            }
+            cmd
+        };
+        for value in [" ", "invalid"] {
+            rejected(&mut rig.client, request(value), INVALID).await;
+        }
+        if scope == Scope::Session {
+            rejected(&mut rig.client, request("base"), INVALID).await;
+        }
+        assert_eq!(rig.sample.calls().negotiations, 0);
+        assert_eq!(attempts(&rig), before);
+        assert_eq!(rig.history(&sid).await, history);
+        assert_eq!(rig.attachment_state(&blob), (1, 0));
+        if scope == Scope::Session {
+            rig.release_unclaimed(&blob).await;
+            rig.client
+                .send_command(prompt(&sid, "  retry\n", None, None))
+                .await
+                .unwrap();
+            wait_retry(&mut rig, &sid).await;
+            assert!(
+                rig.sample.calls().prompts.last() == Some(&api::TurnPromptOptions::default()),
+                "ordinary prompt received an override"
+            );
+        } else {
+            let mut fresh = api::Driver::capabilities(&rig.sample);
+            for descriptor in fresh
+                .option_descriptors
+                .iter_mut()
+                .filter(|d| d.key == SHARED)
+            {
+                descriptor.default_value = Some("changed".into());
+            }
+            rig.sample.calls().opened_capabilities = Some(fresh);
+            rig.sample.calls().binding.effort_answer = Some(Ok(Observation::Supported));
+            rig.client.send_command(request("base")).await.unwrap();
+            wait_retry(&mut rig, &sid).await;
+            assert_eq!(rig.attachment_state(&blob), (0, 1));
+            let calls = rig.sample.calls();
+            let sent = calls.prompts.last().unwrap();
+            assert_eq!(sent.effort.as_deref(), Some("high"));
+            assert_eq!(sent.turn_options.len(), 1);
+            assert_eq!(sent.turn_options[SHARED], "base");
+        }
+        assert_eq!(
+            attempts(&rig),
+            (before.0, before.1 + 1, before.2, before.3 + 1)
+        );
+        rig.finish_with_probes(usize::from(scope == Scope::Turn))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_first_input_uses_the_latest_handshake_on_every_rebind() {
+    for previous in [Previous::Healthy, Previous::Refused, Previous::Renewed] {
+        for handshake in [
+            Handshake::Reverse,
+            Handshake::Remove,
+            Handshake::DefaultChange,
+            Handshake::Same,
+        ] {
+            for via_external in [false, true] {
+                for attach in [false, true] {
+                    for value in ["base", "changed"] {
+                        first_input_after_rebind(previous, handshake, via_external, attach, value)
+                            .await;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]

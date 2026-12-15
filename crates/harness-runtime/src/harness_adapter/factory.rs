@@ -407,15 +407,25 @@ impl FactoryBackend {
             return Err(DriverError::InvalidRequest);
         }
         let binding = self.observations.acquire(spec, id);
-        if self.confirm_on(&binding, spec, id, op).await? != Some(true) {
+        let driver = self.operation_on(&binding, spec, id, op).await?;
+        Ok((driver, binding))
+    }
+    async fn operation_on(
+        &self,
+        binding: &Lease,
+        spec: &HarnessLaunchSpec,
+        id: Option<&str>,
+        op: Capability,
+    ) -> Result<Arc<dyn Driver>, DriverError> {
+        if self.confirm_on(binding, spec, id, op).await? != Some(true) {
             return Err(DriverError::CapabilityUnsupported);
         }
         let driver = self.instance()?;
         if !Self::implements(driver.as_ref(), op) {
-            tracing::warn!(?op, "independent driver entry unavailable");
+            binding.deny(op);
             return Err(DriverError::CapabilityUnsupported);
         }
-        Ok((driver, binding))
+        Ok(driver)
     }
     async fn fork(&self, spec: HarnessLaunchSpec, id: String) -> Result<String, DriverError> {
         self.fork_from(spec.workspace_path.clone(), spec, id, None)
@@ -428,23 +438,32 @@ impl FactoryBackend {
         id: String,
         check: Option<&mut Option<ForkDenialCheck>>,
     ) -> Result<String, DriverError> {
+        if id.trim().is_empty() {
+            return Err(DriverError::InvalidRequest);
+        }
         let source = HarnessLaunchSpec {
             workspace_path,
             ..spec.clone()
         };
-        let (driver, binding) = self
-            .operation(&source, Some(&id), Capability::ForkLatest)
-            .await?;
-        let result = binding
-            .record(
-                Capability::ForkLatest,
-                driver
-                    .fork_api()
-                    .ok_or(DriverError::CapabilityUnsupported)?
-                    .fork_latest(spec, id.clone()),
-            )
-            .await;
+        let op = Capability::ForkLatest;
+        let binding = self.observations.acquire(&source, Some(&id));
+        // 协商拒绝和实际分叉拒绝都要回到发起确认时的源记录核验。
+        let result = match self.operation_on(&binding, &source, Some(&id), op).await {
+            Ok(driver) => {
+                binding
+                    .record(op, async {
+                        driver
+                            .fork_api()
+                            .ok_or(DriverError::CapabilityUnsupported)?
+                            .fork_latest(spec, id)
+                            .await
+                    })
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         if matches!(result, Err(DriverError::CapabilityUnsupported))
+            && binding.denied(op)
             && let Some(check) = check
         {
             *check = binding.fork_denial_check();
