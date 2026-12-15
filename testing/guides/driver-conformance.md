@@ -20,7 +20,7 @@ node testing/ci/harness-consumers.mjs
 
 `frames` 统计子进程实收的全部帧。逐连接核对进程、请求编号、方法、参数、通知及审批回复，包括握手、模型列表和取消订阅。`formatted=false` 与 `formatted=true` 分别在直接启动、先格式化命令和注册表后启动，核对同一合成输入的原始字节。声明式样本还核对参数顺序、空参数、环境覆写、透传及内部通信线索剥离。ACP-006 在子进程内另查多块输入、空白、扩展与大整数字面量。只保留计数和断言类别，原始帧随临时目录释放。
 
-[工作区外编译检查](../ci/harness-consumers.mjs) 需要本地已缓存锁文件依赖。它为独立驱动、协议客户端和注册表示例各建一个独立 Cargo 根目录，在启用与关闭路径依赖默认特性时分别执行离线 `cargo check` 和 `cargo tree -e normal`。核对六行 `harness consumer passed`，另行运行示例验证行为。
+[工作区外消费者检查](../ci/harness-consumers.mjs) 需要本地已缓存锁文件依赖。它分别为独立驱动、协议客户端、注册表示例和旧接口调用方建立 Cargo 根目录。启用和关闭路径依赖的默认特性各执行一次离线编译与依赖树检查，共八行 `harness consumer passed`。另核对独立驱动、注册表与旧调用方的六行 `executed`。旧调用方禁止弃用警告，主项和别名共两次取实例，只构造一次，标准 ACP 拒绝取实例。两套协议消费者反例各拒绝六次。生产代码和公开示例只走受检入口。
 
 | 检查 | 标准 ACP（每会话一个进程） | Codex（共享守护进程） |
 | --- | --- | --- |
@@ -63,6 +63,19 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 3. [原生对照](../../crates/node/tests/driver_model_permission_switch/native_receipts.rs)按进程记录解析前的输入。显式空参数测试程序核对环境透传、覆写和内部通信变量剥离。ACP 三组分步对照各收 4、3、4 帧，两种恢复各收 10 帧。Codex 原子更新组收 9 帧，两组双线程分别收 30 帧，含守护休眠后的新连接。总计 100 帧、12 个进程。逐项核对原始字节、顺序、目标、编号和进程回收。四组恢复各须检出多发请求、错误目标、错误配置值、裁剪空白和额外配置五种变化。
 
 对照前后版本时用相同测试代码和不同的构建目录。另跑本指南开头的公共用例，覆盖默认参数、审批、取消、隔离及大整数保真。日志和失败摘要只保留类别、计数及比较结果。受管子进程可验证请求与生命周期，真实厂商缓存命中率须另取证。
+
+## 独立驱动的能力与进程回收
+
+```sh
+cargo test --locked -p auriga-harness-runtime --lib -- harness_adapter::factory::tests dbnd_012
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test m2_lifecycle_external_backup -- --test-threads=2 --nocapture dbnd_ acp_057 acp_058 acp_061 sess_058 sess_059 sess_061 sess_014 sess_015 sess_016 sess_external_preview_frame_budget_ sess_017 sess_018 dcr_007 dcr_008
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test elicitation_barrier_e2e --test codex_app_server_interop -- --test-threads=2 d10b_ issue461_codex_risk_errors_
+```
+
+- [工厂用例](../../crates/harness-runtime/src/harness_adapter/factory/tests/denials.rs)按绑定核对实际调用。非法值、组合错误、临时失败和带生效项的回执不扩大否定。单项明确拒绝后跨入口重试，新增下行调用应为零。旧句柄与新绑定、目录与具体会话分别比对。
+- [节点用例](../../crates/node/tests/driver_model_permission_switch/bindings.rs)核对两个所有者连接看到的配置、会话列表和摘要。普通输入和外部续聊交叉重试时，在剥离默认值前校验原描述和目标能力。另查附件临时状态与引用数、排队、同号重放、换代屏障和重绑。
+- [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
+- 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
 
 ## 原生编解码与原文交付
 

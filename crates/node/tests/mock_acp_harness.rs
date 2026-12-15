@@ -368,10 +368,23 @@ fn mock_stdin() -> mpsc::Receiver<String> {
 }
 
 fn record_mock_pid_log() {
-    if let Some(pid_log) = env::var_os("AURIGA_MOCK_PID_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(pid_log)
+    if let Some(pid_log) = env::var_os("AURIGA_MOCK_PID_LOG").map(PathBuf::from)
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&pid_log)
     {
-        let _ = writeln!(f, "{}", std::process::id());
+        let pid = std::process::id();
+        #[cfg(windows)]
+        {
+            let creation = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+            let mut sidecar = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(pid_log.with_added_extension("creation"))
+                .expect("creation log");
+            sidecar
+                .write_all(format!("{pid} {creation}\n").as_bytes())
+                .expect("creation");
+        }
+        f.write_all(format!("{pid}\n").as_bytes()).expect("PID");
     }
     if let Some(spawn_file) = env::var_os("MOCK_ACP_SPAWN_COUNT_FILE")
         && let Ok(mut f) = OpenOptions::new()
@@ -930,6 +943,11 @@ fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
             "cwd": cwd,
             "argCount": env::args_os().skip(1).count(),
         });
+        #[cfg(windows)]
+        {
+            entry["created"] =
+                serde_json::json!(auriga_platform::process::test_current_process_creation());
+        }
         if env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").is_some() {
             entry["args"] = serde_json::json!(env::args().skip(1).collect::<Vec<_>>());
             entry["environmentMatches"] = serde_json::json!(
@@ -3750,7 +3768,7 @@ fn handle_elicitation_prompt(
                     "mode": "url",
                     "elicitationId": "upstream-oauth-1",
                     "message": "请前往授权站点完成 OAuth 认证",
-                    "url": "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE"
+                    "url": "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE#AURIGA_E2E_HTTPS_FRAGMENT"
                 }
             }),
         );
@@ -3782,7 +3800,7 @@ fn handle_elicitation_prompt(
                     "sessionId": sid,
                     "mode": "url",
                     "message": "本地回环回调认证",
-                    "url": "http://127.0.0.1:4312/callback?code=AURIGA_E2E_URL_LOOPBACK_SECRET"
+                    "url": format!("http://127.0.0.1:4312/callback/{}AURIGA_E2E_PATH_TAIL?code=AURIGA_E2E_URL_LOOPBACK_SECRET#AURIGA_E2E_HTTP_FRAGMENT", "x".repeat(128))
                 }
             }),
         );

@@ -6,7 +6,7 @@ use auriga_harness_api::{
     SessionOptionPatch as Patch, SessionOptionScope, StructuredSession, TurnPromptOptions,
 };
 
-fn config(model: &str, mode: &str, options: &[(&str, &str)]) -> Patch {
+pub(super) fn config(model: &str, mode: &str, options: &[(&str, &str)]) -> Patch {
     Patch {
         model: (!model.is_empty()).then(|| model.into()),
         permission_mode: (!mode.is_empty()).then(|| mode.into()),
@@ -20,7 +20,7 @@ fn declared() -> Declarations {
         .fold(Declarations::default(), |d, op| d.with(op, D::Fixed))
 }
 
-fn caps() -> HarnessCapabilities {
+pub(super) fn caps() -> HarnessCapabilities {
     HarnessCapabilities {
         driver_track: DriverTrack::Native,
         default_model: Some("base".into()),

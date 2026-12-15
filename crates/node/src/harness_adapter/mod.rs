@@ -1121,6 +1121,15 @@ impl HostHarnessAdapter {
 }
 
 impl HarnessPort for HostHarnessAdapter {
+    fn active_fork_capabilities(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<&str>,
+        handle: &dyn crate::ports::harness::HarnessSessionHandle,
+    ) -> Option<HarnessCapabilities> {
+        handle.current_binding_capabilities(spec, id)
+    }
+
     fn capabilities_for_binding(
         &self,
         spec: HarnessLaunchSpec,

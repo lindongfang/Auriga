@@ -419,6 +419,15 @@ pub enum HarnessStreamEvent {
 
 /// 单个已建立的下行受管会话句柄。
 pub trait HarnessSessionHandle: Send + Sync {
+    /// 只在完整目标仍属于本次活跃绑定时返回证据。缺失时保留既有摘要。
+    fn current_binding_capabilities(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        None
+    }
+
     /// 向当前下行会话投递用户输入提示词及已转正附件 `Blob` 标识列表并启动一轮执行。
     fn prompt(
         &self,
@@ -903,6 +912,16 @@ pub enum ColdOperation {
 
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
+    /// 分叉由后端端口执行。直接管理绑定的端口沿用源目标证据，工厂适配器还须核验活跃租约。
+    fn active_fork_capabilities(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<&str>,
+        _handle: &dyn HarnessSessionHandle,
+    ) -> Option<HarnessCapabilities> {
+        self.capabilities_for_binding(spec, id)
+    }
+
     /// 仅查询当前源绑定的有效能力，不能拉起驱动。
     fn capabilities_for_binding(
         &self,

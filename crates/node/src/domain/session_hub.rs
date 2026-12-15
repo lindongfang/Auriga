@@ -1,6 +1,7 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
 mod binding;
+mod denial;
 mod events;
 mod input;
 mod interaction;
@@ -1139,6 +1140,8 @@ struct ActorContext {
     native_lifecycle: HarnessNativeLifecycle,
     native_session_id: Option<String>,
     capabilities: HarnessCapabilities,
+    // 首次隐藏选项时保留建连描述，防止同名的次项变为新的准入依据。
+    original_options: Option<Vec<auriga_protocol::SessionOptionDescriptorWire>>,
     observed_model: Option<String>,
     observed_permission_mode: Option<String>,
     observed_session_options: BTreeMap<String, String>,
@@ -1330,24 +1333,6 @@ impl ActorContext {
         }
     }
 
-    // 只收窄本次操作，避免用冷态未协商字段覆盖其他能力。
-    fn refresh_denial(&mut self, field: fn(&mut HarnessCapabilities) -> &mut bool) {
-        let spec = HarnessLaunchSpec {
-            harness_id: self.harness_id.clone(),
-            workspace_path: self.workspace_path.clone(),
-            root_session_id: Some(self.session_id.clone()),
-        };
-        if let Some(mut current) = self
-            .harness_port
-            .capabilities_for_binding(spec, self.native_session_id.as_deref())
-            && *field(&mut self.capabilities)
-            && !*field(&mut current)
-        {
-            *field(&mut self.capabilities) = false;
-            self.persist_session_config_snapshot();
-            self.sync_live_state_and_bump_watch();
-        }
-    }
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
             observed_model: self.observed_model.clone(),
@@ -1712,6 +1697,7 @@ impl ActorContext {
             self.capabilities = snapshot.capabilities;
         }
 
+        self.check_original_options(&patch.session_options, SessionOptionScopeWire::Session)?;
         validate_session_override_patch(&mut patch, &self.capabilities)?;
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
@@ -1721,6 +1707,8 @@ impl ActorContext {
                     if !error.applied_patch.is_empty() {
                         self.record_applied_config_patch(error.applied_patch, retain_on_resume);
                         self.publish_config_update();
+                    } else if error.category == ContractErrorCategory::CapabilityUnsupported {
+                        self.refresh_config_denial(&patch);
                     }
                     return Err(error.category);
                 }
@@ -1855,7 +1843,7 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             true
         }
         ActorCommand::RefreshFork { reply } => {
-            ctx.refresh_denial(|c| &mut c.supports_fork);
+            ctx.refresh_fork_denial();
             let _ = reply.send(());
             true
         }
@@ -3647,6 +3635,7 @@ impl SessionHub {
             native_lifecycle,
             native_session_id: record.native_session_id,
             capabilities: capabilities.clone(),
+            original_options: None,
             observed_model,
             observed_permission_mode,
             observed_session_options,

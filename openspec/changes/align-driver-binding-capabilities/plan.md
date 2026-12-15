@@ -92,5 +92,18 @@ mode: required
 
 `a325ab77` 的 `testing/runs/centralize-native-driver-codecs/tester-R1-retest2-pv2-node.txt` 再次记录 `SESS-016` 在模拟外部调用错误后超时。事后进程号已经消失，仍缺采样时身份。`tester-R1-retest2-retry-codes.txt` 记录单例、原参数整组复跑通过，完整工程也通过。保留两个旧版的首次证据。另有 `ACP-022` 短超时与 `ACP-025_4a` 停机的首次波动，按原阈值和停机返回复测，驱动整体定位归第 6 批。
 
+### 开发自测与差异
+
+Windows x64 从本地规划提交 `8236ee353969ef589612147bccb98d7e54ea85cf` 开发。下列短文件名均在 `testing/runs/align-driver-binding-capabilities/`。检查结果仅代表开发自测，逐例独立结论另记。
+
+- WP1、WP2 在隔离基线 `f2f9c01e` 上替换兼容测试，生产路径未替换。`red-runtime.txt` 的 6 项、`red-node-valid.txt` 的 7 项在业务断言处失败。早期节点夹具准备错误未计入反向验证。运行库此前按打开快照校验，单项拒绝后仍可派发，带附件追加又可能误封整项。节点过滤同名首项及提前剥默认还会改变准入结果。现按发起租约、原始描述和实际请求维度处理，外部登记前校验不丢键值，重绑与换代隔离旧结果。`wp2-lib.txt` 揭示后端直接分叉仍需端口证据，恢复端口路径并由工厂适配器核实活跃租约，`wp2-lib-fixed.txt`、`wp2-verified.txt` 对应 4 项和 8 项均通过。
+- `red-model.txt`、`red-observation.txt` 分别记录开发中新增反例。运行期直调缺少建连已有的模型语法校验，非法值可能被驱动当作不支持而封住合法请求。结构化入口消失后直接读观测仍可能显示支持。修正后在派发前复用建连校验，读取结构化支持时核查实际入口。`final-pv1-lib.txt` 协议 89 项、运行库 147 项通过，含原 4 组各 61 次回执交付、结构化借用与先读取、模型和两种作用域选项限值。`verified-pv1-privacy.txt` 接口隐私 2 项通过。
+- WP3 `red-pid.txt` 在隔离基线的两条旧检查上以测试进程自身和合成的先前创建时间复现同号误报。历史超时当时没有身份，仍无法据此归因。保留纯编号日志，Windows 另取 UTC 创建时间并核对系统快照。`wp3-reap.txt` 命中 15 加 7 项，挂起时受管登记与进程表都能检出活进程，停机后排空。`ACP-057` 挂起组原异步任务收到通道关闭时会 panic 并被忽略，现等待真实 `initialize` 并核实停机关闭通道。`SESS-016` 三个失败阶段累计身份分别为 5、7、9，恢复健康后 10。加入对应次数断言后 `final-pv2-node.txt` 6、46、11 项通过，5 项忽略。`verified-pv2-lib.txt` 节点 270 项通过。`DAEM-012` 忽略的发布构建专项归第 6 批。
+- WP4 `wp3-reap.txt` 两轨原生回执分别 7 次启动 31 帧、5 次启动 69 帧，逐次有身份。四组恢复各检出五种报文改动。错误分类、协议兼容短标签、运行库提示及受控浏览器投影已有明确分工，保留既有实现。增加回环端口、长路径、查询和片段的授权、历史与落库对照。`verified-pv3-node.txt` 的 64、13、7、9、25 项通过，6 项忽略。`verified-pv3-platform.txt` 监督 6 项通过、1 项忽略。`verified-pv4-*` 两套默认特性组合下共 8 个外部检查和 6 次实际运行，两个示例及 43 项静态门禁均通过。裸实例旧接口仅用于隔离兼容验证。
+- 首轮 `dev-pv3-node.txt` 有 3 个 ACP 一致性用例建连时返回 `InternalUnavailable`。`dev-pv3-overlap.txt` 记录另一轮开发构建在本组运行中重写了同目录的两个夹具，缺少当时的原生错误，不能确定唯一原因。程序稳定后哈希不变，`pv3-conformance-frozen.txt` 和原参数完整 PV3 均 13 项通过。受管运行期间不得在同一目标目录重建这些夹具。
+- PV5 `verified-codes.txt`、`verified-pv5-*.txt` 记录结构、构建及 Windows 工程命令。单变更 12 项与全仓结构检查通过。`npm run build:rust`、`npm run check:rust` 均成功，工作区格式、严格静态检查、全特性测试与文档测试共输出 89 份测试结果，重复运行一并计入为 1929 次通过、40 次忽略。协议 TypeScript 类型、JSON Schema 及合法和非法样本均实际执行。`npm run check:web` 静态检查、26 个文件的 206 项单测、构建、Chromium 57 项及 WebKit 57 项均通过。
+- 供应链 `cargo deny --all-features --locked check` 自动拉取公告时连接被重置，常规重试与临时 HTTP/1.1 重试均未完成刷新。`deny-upstream.txt`、`deny-comparison.txt`、`deny-fetch.txt` 和 `deny-db-verified.txt` 记录从 RustSec 公开主线单独拉取 `e38d1f9528843c0beafa140dfd9f646e74728dec`，文件树 `a8b0e2bb2f16b4ba26e01be85dc65d5298933d1b` 与上游一致，`git fsck --full` 通过，快照干净。与前批相比涉及的 5 个包均不在锁文件。临时配置仅指定已验证库的位置，按仓库原策略运行 `cargo deny --all-features --locked --offline --config target/dbnd-advisories-e38d1f95/deny.toml check`，公告、禁用依赖、许可证、来源均通过，见 `pv5-supply.txt`、`pv5-deny-e38d1f95.txt`。该结果限于指定快照，标准命令联网刷新仍失败。
+- 本批按单元回退运行库、接口、节点、平台测试支持、消费者、验收资产及说明。保留前四批路由、回执、编解码与脱敏约束。无新增包、锁文件、厂商配置、线上协议或存储迁移。Linux、macOS 无原生执行环境，均 `not-run`。真实厂商及冻结专项未执行。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

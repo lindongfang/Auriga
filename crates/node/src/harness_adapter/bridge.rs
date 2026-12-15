@@ -677,6 +677,16 @@ impl IntoHost for ext::ExternalPreviewResult {
 }
 struct SessionHandle(Arc<dyn api::HarnessSessionHandle>);
 impl cp::HarnessSessionHandle for SessionHandle {
+    fn current_binding_capabilities(
+        &self,
+        spec: cp::HarnessLaunchSpec,
+        native: Option<&str>,
+    ) -> Option<wire::HarnessCapabilities> {
+        self.0
+            .current_binding_capabilities(&spec.into_driver(), native)
+            .map(IntoHost::into_host)
+    }
+
     fn prompt(
         &self,
         text: &str,

@@ -7,6 +7,9 @@ use auriga_harness_api as api;
 use auriga_node::test_support::control_port::ControlStore;
 use std::sync::Mutex;
 
+#[path = "bindings.rs"]
+mod bindings;
+
 const ID: &str = "receipt-sample";
 const MODEL: &str = "synthetic-model-marker";
 const MODE: &str = "synthetic-mode-marker";
@@ -44,6 +47,7 @@ struct Calls {
     opened_capabilities: Option<api::HarnessCapabilities>,
     retained_model: Option<api::CapabilityObservation>,
     on_close: Option<Box<dyn FnOnce() + Send>>,
+    binding: bindings::Dispatch,
 }
 
 #[derive(Clone)]
@@ -51,6 +55,7 @@ struct Sample {
     state: Arc<Mutex<Calls>>,
     declared: bool,
     pending_mode: bool,
+    binding_scope: Option<api::SessionOptionScope>,
 }
 
 impl Sample {
@@ -100,8 +105,7 @@ impl api::DriverFactory for Sample {
     fn capability_declarations(&self) -> Option<api::DriverCapabilityDeclarations> {
         use api::{Capability as C, CapabilityDeclaration as D};
         self.declared.then(|| {
-            api::DriverCapabilityDeclarations::default()
-                .with(C::Models, D::Fixed)
+            let declarations = api::DriverCapabilityDeclarations::default()
                 .with(
                     C::PermissionModes,
                     if self.pending_mode {
@@ -112,14 +116,22 @@ impl api::DriverFactory for Sample {
                 )
                 .with(C::Options, D::Fixed)
                 .with(C::Effort, D::Fixed)
-                .with(C::Resume, D::Fixed)
+                .with(C::Resume, D::Fixed);
+            if self.binding_scope.is_some() {
+                declarations
+                    .with(C::Models, D::Negotiated)
+                    .with(C::Steer, D::Negotiated)
+                    .with(C::Images, D::Fixed)
+            } else {
+                declarations.with(C::Models, D::Fixed)
+            }
         })
     }
 }
 
 impl api::Driver for Sample {
     fn capabilities(&self) -> api::HarnessCapabilities {
-        api::HarnessCapabilities {
+        let mut caps = api::HarnessCapabilities {
             driver_track: api::DriverTrack::Native,
             supports_native_resume: true,
             supports_effort: true,
@@ -149,7 +161,11 @@ impl api::Driver for Sample {
                 })
                 .to_vec(),
             ..Default::default()
+        };
+        if let Some(scope) = self.binding_scope {
+            bindings::configure(&mut caps, scope);
         }
+        caps
     }
     fn negotiate<'a>(
         &'a self,
@@ -192,7 +208,13 @@ impl api::Driver for Sample {
         native: String,
         _: Option<Arc<dyn api::AttachmentReader>>,
     ) -> BoxFuture<'_, Result<api::OpenedHarnessSession, DriverError>> {
-        self.calls().resumes.push(native.clone());
+        let mut calls = self.calls();
+        calls.resumes.push(native.clone());
+        if std::mem::take(&mut calls.binding.reject_resume) {
+            calls.binding.failed_resumes += 1;
+            return Box::pin(async { Err(DriverError::InternalUnavailable) });
+        }
+        drop(calls);
         Box::pin(async move { Ok(self.open(native)) })
     }
     fn shutdown(&self) -> BoxFuture<'_, ()> {
@@ -208,6 +230,16 @@ struct Session {
 }
 
 impl api::HarnessSessionHandle for Session {
+    fn observed_capability(&self, capability: api::Capability) -> api::CapabilityObservation {
+        if capability == api::Capability::Models {
+            return self
+                .sample
+                .calls()
+                .retained_model
+                .unwrap_or(api::CapabilityObservation::Supported);
+        }
+        api::CapabilityObservation::Unknown
+    }
     fn accepts_retained_model(&self) -> Option<bool> {
         match self.sample.calls().retained_model {
             Some(api::CapabilityObservation::Unknown) => None,
@@ -215,16 +247,41 @@ impl api::HarnessSessionHandle for Session {
             _ => Some(true),
         }
     }
-    fn prompt(&self, _: &str, _: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
-        self.turn(api::TurnPromptOptions::default())
+    fn prompt(&self, text: &str, ids: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
+        self.turn(text, ids, api::TurnPromptOptions::default())
     }
     fn prompt_with_options<'a>(
         &'a self,
-        _: &'a str,
-        _: &'a [String],
+        text: &'a str,
+        ids: &'a [String],
         options: &'a api::TurnPromptOptions,
     ) -> BoxFuture<'a, Result<(), DriverError>> {
-        self.turn(options.clone())
+        self.turn(text, ids, options.clone())
+    }
+    fn steer<'a>(
+        &'a self,
+        text: &'a str,
+        ids: &'a [String],
+        turn: &'a str,
+    ) -> BoxFuture<'a, Result<String, DriverError>> {
+        let mut calls = self.sample.calls();
+        let dispatch = &mut calls.binding;
+        dispatch
+            .steers
+            .push((text.to_owned(), ids.len(), turn.to_owned()));
+        let block = dispatch.steer_barrier.take();
+        let reject = std::mem::take(&mut dispatch.reject_steer);
+        Box::pin(async move {
+            if let Some((started, release)) = block {
+                started.send(()).unwrap();
+                tokio::time::timeout(WAIT, release).await.unwrap().unwrap();
+            }
+            if reject {
+                Err(DriverError::CapabilityUnsupported)
+            } else {
+                Ok(turn.to_owned())
+            }
+        })
     }
     fn set_session_config<'a>(&'a self, patch: &'a Patch) -> BoxFuture<'a, Result<(), Failure>> {
         let mut calls = self.sample.calls();
@@ -256,13 +313,28 @@ impl api::HarnessSessionHandle for Session {
 }
 
 impl Session {
-    fn turn(&self, options: api::TurnPromptOptions) -> BoxFuture<'_, Result<(), DriverError>> {
-        let n = {
+    fn turn(
+        &self,
+        text: &str,
+        ids: &[String],
+        options: api::TurnPromptOptions,
+    ) -> BoxFuture<'_, Result<(), DriverError>> {
+        let (n, action) = {
             let mut calls = self.sample.calls();
             calls.prompts.push(options);
-            calls.prompts.len()
+            let n = calls.prompts.len();
+            let dispatch = &mut calls.binding;
+            dispatch.inputs.push((text.to_owned(), ids.to_vec()));
+            let action = std::mem::take(&mut dispatch.next_turn);
+            if action == bindings::NextTurn::Hold {
+                dispatch.held = Some(self.tx.clone());
+            }
+            (n, action)
         };
         Box::pin(async move {
+            if action == bindings::NextTurn::Reject {
+                return Err(DriverError::CapabilityUnsupported);
+            }
             for event in [
                 api::HarnessStreamEvent::TurnStarted {
                     native_turn_id: format!("turn-{n}"),
@@ -275,6 +347,22 @@ impl Session {
                     .send(event)
                     .await
                     .map_err(|_| DriverError::InternalUnavailable)?;
+                if action == bindings::NextTurn::Hold {
+                    self.tx
+                        .send(api::HarnessStreamEvent::Delta {
+                            background: false,
+                            display: None,
+                            item_key: format!("held-{n}"),
+                            subagent_session_id: None,
+                            kind: api::TimelineItemKind::AssistantMessage,
+                            is_complete: true,
+                            merge_mode: api::DeltaMergeMode::Replace,
+                            text_delta: Some("ready".into()),
+                        })
+                        .await
+                        .map_err(|_| DriverError::InternalUnavailable)?;
+                    break;
+                }
             }
             Ok(())
         })
@@ -291,6 +379,14 @@ struct Rig {
 
 impl Rig {
     async fn new(declared: bool, pending_mode: bool) -> Self {
+        Self::with_scope(declared, pending_mode, None).await
+    }
+
+    async fn with_scope(
+        declared: bool,
+        pending_mode: bool,
+        binding_scope: Option<api::SessionOptionScope>,
+    ) -> Self {
         let tmp = TempTestDir::new("dcr");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
@@ -303,6 +399,7 @@ impl Rig {
             state: Arc::default(),
             declared,
             pending_mode,
+            binding_scope,
         };
         host.harness_adapter()
             .register_factory(Arc::new(sample.clone()))
@@ -479,7 +576,10 @@ impl Rig {
         assert_eq!(c.constructs, 1);
         assert_eq!(c.negotiations, 0);
         assert_eq!(c.cancelled, 0);
-        assert_eq!(c.closed, c.starts.len() + c.resumes.len());
+        assert_eq!(
+            c.closed + c.binding.failed_resumes,
+            c.starts.len() + c.resumes.len()
+        );
     }
 }
 

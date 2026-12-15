@@ -340,6 +340,14 @@ fn run_mock_codex_app_server(args: &[String]) {
         let cwd = env::current_dir().map_or_else(|_| String::new(), |p| p.display().to_string());
         let args_json = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_owned());
         append_log(Some(&meta_path), &format!("PID={}", std::process::id()));
+        #[cfg(windows)]
+        {
+            let time = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+            append_log(
+                Some(&meta_path),
+                &format!("CREATED={} {time}", std::process::id()),
+            );
+        }
         append_log(Some(&meta_path), &format!("CWD={cwd}"));
         append_log(Some(&meta_path), &format!("ARGS={args_json}"));
         if env::var_os("AURIGA_TEST_PASSTHROUGH").is_some() {

@@ -18,6 +18,8 @@ struct Fixture {
     reports: Mutex<Vec<HarnessInitialSessionConfig>>,
     session_handle: Mutex<Option<Arc<dyn HarnessSessionHandle>>>,
     session_caps: Option<HarnessCapabilities>,
+    initial_model: Option<String>,
+    closes: AtomicUsize,
     created: AtomicUsize,
     starts: AtomicUsize,
 }
@@ -136,7 +138,7 @@ impl Driver for Fixture {
                         .unwrap_or_else(|| Arc::new(Handle)),
                     events: mpsc::channel(1).1,
                     session_capabilities: Some(self.capabilities()),
-                    initial_model: None,
+                    initial_model: self.initial_model.clone(),
                     initial_permission_mode: None,
                     initial_session_options: std::collections::BTreeMap::default(),
                 },
@@ -144,6 +146,7 @@ impl Driver for Fixture {
         })
     }
     fn shutdown(&self) -> BoxFuture<'_, ()> {
+        self.closes.fetch_add(1, Ordering::Relaxed);
         Box::pin(async {})
     }
 }
@@ -723,16 +726,17 @@ impl HarnessSessionHandle for UnknownHandle {
 #[tokio::test]
 async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() {
     for declaration in [D::Negotiated, D::Fixed] {
-        let handle = super::session::BoundSession::new(
+        let handle = super::session::BoundSession::bind(
             Arc::new(UnknownHandle),
-            Lease::default(),
-            HarnessCapabilities::default(),
+            &mut HarnessCapabilities::default(),
             &Declarations::default()
                 .with(Capability::StructuredContent, declaration)
                 .with(Capability::Models, declaration),
             None,
             |_| declaration == D::Negotiated,
-        );
+            |_| Some(Lease::default()),
+        )
+        .unwrap();
         assert!(handle.structured().is_none());
         assert_eq!(
             handle.observed_capability(Capability::Models),
@@ -757,5 +761,6 @@ async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() 
     }
 }
 
+mod denials;
 mod receipts;
 mod revision;

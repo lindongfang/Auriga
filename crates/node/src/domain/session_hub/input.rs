@@ -197,8 +197,15 @@ impl ActorContext {
             if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
                 self.capabilities = self.cold_session_capabilities().await.capabilities;
             }
+            self.check_original_options(
+                &options.turn_options,
+                super::SessionOptionScopeWire::Turn,
+            )?;
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };
+        if !attachment_blob_ids.is_empty() && self.images_denied() {
+            return Err(ContractErrorCategory::CapabilityUnsupported.into());
+        }
         let norm_options = TurnPromptOptions {
             effort: norm_effort,
             turn_options: norm_turn_options,
@@ -304,6 +311,9 @@ impl ActorContext {
             .await
         {
             self.active_run_id = None;
+            if err == ContractErrorCategory::CapabilityUnsupported {
+                self.refresh_input_denial(!attachment_blob_ids.is_empty(), &options);
+            }
             self.sync_live_state_and_bump_watch();
             return Err(DispatchPromptError::AfterUserPrompt(err));
         }
@@ -339,7 +349,9 @@ impl ActorContext {
             .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
             .await
             .inspect_err(|e| {
-                if *e == ContractErrorCategory::CapabilityUnsupported {
+                if *e == ContractErrorCategory::CapabilityUnsupported
+                    && attachment_blob_ids.is_empty()
+                {
                     self.refresh_denial(|c| &mut c.supports_steer);
                 }
             })?;

@@ -88,10 +88,9 @@ impl HarnessSessionHandle for Reject {
 #[tokio::test]
 async fn session_denials_are_visible_and_not_reissued() {
     let inner = Arc::new(Reject(AtomicUsize::new(0)));
-    let handle = super::super::session::BoundSession::new(
+    let handle = super::super::session::BoundSession::bind(
         inner.clone(),
-        Lease::default(),
-        HarnessCapabilities {
+        &mut HarnessCapabilities {
             supports_review: true,
             supports_revert: true,
             supports_steer: true,
@@ -103,7 +102,9 @@ async fn session_denials_are_visible_and_not_reissued() {
             .with(C::Revert, D::Fixed),
         None,
         |_| true,
-    );
+        |_| Some(Lease::default()),
+    )
+    .unwrap();
     for _ in 0..2 {
         assert_eq!(
             handle.start_review(ReviewTarget::UncommittedChanges).await,

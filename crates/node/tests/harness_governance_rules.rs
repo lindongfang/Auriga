@@ -840,6 +840,94 @@ fn production_driver_sources_contain_no_unsolicited_tuning_flags() {
 }
 
 #[test]
+fn dbnd_009_no_unchecked_instance_access_in_products_or_examples() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut packages = vec![root.join("clients/apps/desktop/src-tauri")];
+    packages.extend(
+        std::fs::read_dir(root.join("crates"))
+            .expect("packages")
+            .map(|entry| entry.expect("package").path())
+            .filter(|path| path.join("Cargo.toml").is_file()),
+    );
+    let mut files = Vec::new();
+    for package in packages {
+        collect_rust_files(&package.join("src"), &mut files);
+        if package.join("examples").is_dir() {
+            collect_rust_files(&package.join("examples"), &mut files);
+        }
+        if package.join("build.rs").is_file() {
+            files.push(package.join("build.rs"));
+        }
+    }
+    let mut definitions = 0;
+    let mut violations = Vec::new();
+    for file in files {
+        let path = file
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = std::fs::read_to_string(&file).expect("Rust source");
+        let (count, found) = unchecked_instance_access(&path, &source);
+        definitions += count;
+        violations.extend(found);
+    }
+    assert!(violations.is_empty(), "裸驱动实例访问：{violations:?}");
+    assert_eq!(definitions, 2, "保留原声明与工厂实现");
+}
+
+fn unchecked_instance_access(path: &str, source: &str) -> (usize, Vec<String>) {
+    let code = mask_rust_literals(&strip_cfg_test_items(&strip_rust_comments(source)));
+    let tokens = tokenize_path_tokens(&code);
+    let mut definitions = 0;
+    let mut violations = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.text != "independent_driver" {
+            continue;
+        }
+        if matches!(
+            path,
+            "crates/harness-runtime/src/harness_adapter/spi.rs"
+                | "crates/harness-runtime/src/harness_adapter/factory.rs"
+        ) && i > 0
+            && tokens[i - 1].text == "fn"
+            && definitions == 0
+        {
+            definitions += 1;
+        } else {
+            violations.push(format!("{path}:{}", token.line));
+        }
+    }
+    (definitions, violations)
+}
+
+#[test]
+fn dbnd_009_detects_calls_qualified_paths_and_method_references() {
+    let owner = "crates/harness-runtime/src/harness_adapter/spi.rs";
+    let definition = "fn independent_driver(&self) {}";
+    assert_eq!(unchecked_instance_access(owner, definition), (1, vec![]));
+    assert_eq!(
+        unchecked_instance_access("examples/a.rs", definition)
+            .1
+            .len(),
+        1
+    );
+    for source in [
+        "x.independent_driver();",
+        "x. /* ignore */ r#independent_driver();",
+        "<T as HarnessDriverBackend>::independent_driver(x);",
+        "let f = HarnessDriverBackend::independent_driver;",
+        "let f = T::\nindependent_driver;",
+    ] {
+        assert_eq!(unchecked_instance_access(owner, source).1.len(), 1);
+    }
+    let safe = r#"// x.independent_driver()
+        fn checked() { let _ = "independent_driver"; }
+        #[cfg(test)] fn fixture() { x.independent_driver(); }"#;
+    assert_eq!(unchecked_instance_access(owner, safe), (0, vec![]));
+}
+
+#[test]
 fn rust_source_scanner_self_check_ignores_comments_and_cfg_test_and_catches_injections() {
     let benign_source = r##"
         // 严禁私加 -c thread_unload_delay_secs=5、--config 或 --dangerously-skip-permissions

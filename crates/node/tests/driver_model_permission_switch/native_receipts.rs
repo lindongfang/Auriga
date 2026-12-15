@@ -11,32 +11,53 @@ struct Capture {
 }
 
 impl Capture {
-    fn read(tmp: &TempTestDir, acp: bool, host: &HeadlessHost) -> Self {
-        let meta = std::fs::read_to_string(tmp.sub("meta")).expect("launch metadata");
-        let (mut pids, mut args) = (vec![], 0);
+    fn launches(meta: &str, acp: bool) -> Vec<Launch> {
+        let (mut launches, mut args) = (vec![], 0);
         for line in meta.lines() {
             if acp {
                 let e: Value = serde_json::from_str(line).expect("launch event");
                 if e["event"] == "spawn" {
-                    pids.push(serde_json::from_value(e["pid"].clone()).expect("PID"));
+                    launches.push(Launch::new(
+                        serde_json::from_value(e["pid"].clone()).expect("PID"),
+                        e["created"].as_u64(),
+                    ));
                     assert!(e["args"] == json!([]) && e["argCount"] == 0, "ACP argv");
                     assert!(e["environmentMatches"] == true, "ACP environment");
                     args += 1;
                 }
-            } else if let Some(pid) = line.strip_prefix("PID=") {
-                pids.push(pid.parse().expect("PID"));
             } else if let Some(argv) = line.strip_prefix("ARGS=") {
                 assert!(argv == "[]", "registered Codex argv");
                 args += 1;
             }
         }
-        assert!(!pids.is_empty());
-        assert_eq!(args, pids.len());
         if !acp {
+            launches = codex_launches(meta);
             assert_eq!(
                 meta.lines().filter(|s| *s == "ENV_MATCH=true").count(),
-                pids.len()
+                launches.len()
             );
+        }
+        assert!(!launches.is_empty());
+        assert_eq!(args, launches.len());
+        launches
+    }
+
+    fn read(tmp: &TempTestDir, acp: bool, host: &HeadlessHost) -> Self {
+        let meta = std::fs::read_to_string(tmp.sub("meta")).expect("launch metadata");
+        let launches = Self::launches(&meta, acp);
+        let pids: Vec<_> = launches.iter().map(|launch| launch.pid).collect();
+        #[cfg(windows)]
+        {
+            let missing = if acp {
+                meta.replacen("\"created\":", "\"omitted\":", 1)
+            } else {
+                meta.replacen("CREATED=", "OMITTED=", 1)
+            };
+            let incomplete = Self::launches(&missing, acp);
+            assert_eq!(incomplete[0], Launch::new(pids[0], None));
+            let reused = Snapshot::from_sample(Ok(vec![(pids[0], Some(1))])).unwrap();
+            assert!(reused.remaining(&launches).is_empty());
+            assert!(reused.remaining(&incomplete).contains(&pids[0]));
         }
         super::check_receipt_logs(
             tmp,
@@ -50,7 +71,11 @@ impl Capture {
                 MINI,
             ],
         );
-        assert_no_managed_or_recorded_pids_alive(host, &pids, "native receipts");
+        assert_no_managed_or_recorded_pids_alive(
+            host,
+            &launches,
+            if acp { "DCR-007 ACP" } else { "DCR-008 Codex" },
+        );
         assert!(
             pids.iter()
                 .all(|&p| !host.process_registry().is_pid_managed(p))
@@ -66,6 +91,20 @@ impl Capture {
             .collect();
         Self { pids, frames }
     }
+}
+
+fn codex_launches(meta: &str) -> Vec<Launch> {
+    let pids = meta
+        .lines()
+        .filter_map(|s| s.strip_prefix("PID="))
+        .map(|pid| pid.parse().expect("PID"))
+        .collect::<Vec<_>>();
+    let times = meta
+        .lines()
+        .filter_map(|s| s.strip_prefix("CREATED="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    process_identity::pair_launches(&pids, &times)
 }
 
 #[derive(Default)]
@@ -639,15 +678,14 @@ async fn read_without_waking(tmp: &TempTestDir, client: &mut InProcessProtocolCl
 
 async fn wait_for_sleep(tmp: &TempTestDir, host: &HeadlessHost) {
     let meta = std::fs::read_to_string(tmp.sub("meta")).unwrap();
-    let pid: u32 = meta
-        .lines()
-        .find_map(|s| s.strip_prefix("PID="))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let launches = codex_launches(&meta);
+    let pid = launches[0].pid;
     tokio::time::timeout(WAIT, async {
         while host.process_registry().is_pid_managed(pid)
-            || live_os_process_ids().unwrap().contains(&pid)
+            || !Snapshot::read(&launches)
+                .unwrap()
+                .remaining(&launches)
+                .is_empty()
         {
             tokio::time::sleep(Duration::from_millis(75)).await;
         }

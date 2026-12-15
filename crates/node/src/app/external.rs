@@ -162,12 +162,11 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::InvalidRequest.into());
         }
 
-        let turn_options = if params.turn_options.is_empty() {
-            std::collections::BTreeMap::new()
-        } else {
+        if !params.turn_options.is_empty() {
             let caps = self.harness_port.capabilities(&params.harness_id).await;
-            validate_turn_options(&params.turn_options, &caps)?
-        };
+            // 登记前先校验目录。默认值也交给目标执行体核验，避免复用会话时漏过已拒键。
+            validate_turn_options(&params.turn_options, &caps)?;
+        }
 
         let reg = self
             .session_hub
@@ -196,7 +195,7 @@ impl ControlPlaneApp {
                             params.attachment_blob_ids,
                             TurnPromptOptions {
                                 effort: params.effort,
-                                turn_options,
+                                turn_options: params.turn_options,
                             },
                             grant.client_id().to_owned(),
                         )

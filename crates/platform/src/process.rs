@@ -2260,17 +2260,10 @@ pub fn sample_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Platfo
 
 #[cfg(windows)]
 fn sample_windows_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, PlatformError> {
-    use windows_sys::Win32::Foundation::{FALSE, FILETIME};
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    // SAFETY: 使用最小只读权限打开目标进程，`OwnedWindowsHandle` 自动关闭句柄。
-    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-    let proc_guard = OwnedWindowsHandle::from_raw(raw_proc).ok_or_else(|| {
+    let proc_guard = open_windows_query_process(pid).ok_or_else(|| {
         PlatformError::io("打开目标进程采样资源指标", std::io::Error::last_os_error())
     })?;
 
@@ -2286,6 +2279,27 @@ fn sample_windows_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Pl
         ));
     }
 
+    let (_, total_ticks_100ns) = windows_process_times(&proc_guard)?;
+    Ok(ProcessResourceMetrics {
+        rss_bytes: u64::try_from(counters.WorkingSetSize).unwrap_or(u64::MAX),
+        cpu_time: Duration::from_nanos(total_ticks_100ns.saturating_mul(100)),
+    })
+}
+
+#[cfg(windows)]
+fn open_windows_query_process(pid: u32) -> Option<OwnedWindowsHandle> {
+    use windows_sys::Win32::Foundation::FALSE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: 仅请求只读权限，由唯一的 RAII 句柄负责关闭。
+    OwnedWindowsHandle::from_raw(unsafe {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)
+    })
+}
+
+#[cfg(windows)]
+fn windows_process_times(proc_guard: &OwnedWindowsHandle) -> Result<(u64, u64), PlatformError> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
     // SAFETY: `FILETIME` 均为 POD 结构体。
     let (mut creation, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) =
         unsafe { std::mem::zeroed() };
@@ -2310,11 +2324,63 @@ fn sample_windows_process_metrics(pid: u32) -> Result<ProcessResourceMetrics, Pl
         (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
     };
     let total_ticks_100ns = filetime_to_u64(kernel).saturating_add(filetime_to_u64(user));
-    let total_nanos = total_ticks_100ns.saturating_mul(100);
-    Ok(ProcessResourceMetrics {
-        rss_bytes: u64::try_from(counters.WorkingSetSize).unwrap_or(u64::MAX),
-        cpu_time: Duration::from_nanos(total_nanos),
-    })
+    Ok((filetime_to_u64(creation), total_ticks_100ns))
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+fn test_creation_time(pid: u32) -> Option<u64> {
+    let handle = open_windows_query_process(pid)?;
+    let (created, _) = windows_process_times(&handle).ok()?;
+    (created != 0).then_some(created)
+}
+
+/// 返回当前测试夹具的 Windows 创建时间，UTC FILETIME 原始 100 ns 计数。
+#[cfg(all(windows, feature = "test-support"))]
+#[must_use]
+pub fn test_current_process_creation() -> Option<u64> {
+    test_creation_time(std::process::id())
+}
+
+/// 在测试进程内枚举系统进程，并为指定编号采样创建时间。身份不可读时保留编号。
+///
+/// # Errors
+/// 无法枚举、列表不完整或缓冲区超出 API 可表示的大小时返回错误。
+#[cfg(all(windows, feature = "test-support"))]
+pub fn test_windows_processes(tracked: &[u32]) -> std::io::Result<Vec<(u32, Option<u64>)>> {
+    use std::io::Error;
+    use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+    let mut ids = vec![0u32; 1024];
+    loop {
+        let capacity = u32::try_from(std::mem::size_of_val(ids.as_slice()))
+            .map_err(|_| Error::other("系统进程列表过大"))?;
+        let mut used = 0;
+        // SAFETY: 缓冲区按 u32 对齐且可写，capacity 为精确字节数，used 独立有效。
+        if unsafe { EnumProcesses(ids.as_mut_ptr(), capacity, &raw mut used) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        if used == capacity {
+            ids.resize(ids.len() * 2, 0);
+            continue;
+        }
+        if used > capacity || !used.is_multiple_of(4) {
+            return Err(Error::other("系统进程列表长度无效"));
+        }
+        ids.truncate(used as usize / size_of::<u32>());
+        if !ids.contains(&std::process::id()) {
+            return Err(Error::other("系统进程列表缺少当前测试进程"));
+        }
+        return Ok(ids
+            .into_iter()
+            .map(|pid| {
+                let creation = if tracked.contains(&pid) {
+                    test_creation_time(pid)
+                } else {
+                    None
+                };
+                (pid, creation)
+            })
+            .collect());
+    }
 }
 
 #[cfg(target_os = "linux")]

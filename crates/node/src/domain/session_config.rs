@@ -364,13 +364,27 @@ pub fn validate_options_for_scope_detailed(
     caps: &HarnessCapabilities,
     strip_defaults: bool,
 ) -> Result<BTreeMap<String, String>, SessionConfigValidationError> {
+    validate_option_descriptors(
+        options,
+        expected_scope,
+        &caps.option_descriptors,
+        strip_defaults,
+    )
+}
+
+pub(super) fn validate_option_descriptors(
+    options: &BTreeMap<String, String>,
+    expected_scope: SessionOptionScopeWire,
+    descriptors: &[auriga_protocol::SessionOptionDescriptorWire],
+    strip_defaults: bool,
+) -> Result<BTreeMap<String, String>, SessionConfigValidationError> {
     let syntax_ok = validate_options_syntax_detailed(options)?;
     if syntax_ok.is_empty() {
         return Ok(BTreeMap::new());
     }
     let mut out = BTreeMap::new();
     for (key, val) in syntax_ok {
-        let Some(desc) = caps.option_descriptors.iter().find(|d| d.key == key) else {
+        let Some(desc) = descriptors.iter().find(|d| d.key == key) else {
             return Err(SessionConfigValidationError::SessionOptionUnsupported);
         };
         if desc.scope == SessionOptionScopeWire::Unknown {

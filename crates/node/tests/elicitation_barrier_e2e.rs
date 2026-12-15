@@ -1449,6 +1449,10 @@ async fn wait_for_browser_opened_update(
             let serialized = serde_json::to_string(&card).expect("serialize opened card");
             assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_CODE"));
             assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_STATE"));
+            assert!(!serialized.contains("AURIGA_E2E_URL_LOOPBACK_SECRET"));
+            assert!(!serialized.contains("AURIGA_E2E_PATH_TAIL"));
+            assert!(!serialized.contains("AURIGA_E2E_HTTP_FRAGMENT"));
+            assert!(!serialized.contains("AURIGA_E2E_HTTPS_FRAGMENT"));
             return;
         }
     }
@@ -1582,10 +1586,16 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
         panic!("expected ElicitationOpenUrl");
     };
     assert!(open_res.opened);
-    assert_eq!(
-        browser_port.opened_urls.lock().expect("lock").as_slice(),
-        &["https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE".to_owned()]
-    );
+    let https = "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE#AURIGA_E2E_HTTPS_FRAGMENT";
+    // 逐项核实完整地址，失败时也不将授权参数格式化到测试输出。
+    let check_opened = |expected: &[&str]| {
+        let urls = browser_port.opened_urls.lock().expect("lock");
+        assert!(
+            urls.iter().map(String::as_str).eq(expected.iter().copied()),
+            "browser URL mismatch"
+        );
+    };
+    check_opened(&[https]);
     wait_for_browser_opened_update(&mut owner, &sid, &card.elicitation_id).await;
 
     let done = respond_elicitation(
@@ -1607,6 +1617,35 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
     send_prompt(&mut owner, &sid, "[ELICIT_URL_CANCEL] loopback").await;
     let loopback_card = wait_for_pending_elicitation(&mut owner, &sid).await;
     assert_eq!(loopback_card.mode, ElicitationMode::Url);
+    let loopback = loopback_card.url_auth.as_ref().expect("loopback summary");
+    assert_eq!(loopback.scheme, "http");
+    assert_eq!(loopback.display_origin, "http://127.0.0.1:4312");
+    assert_eq!(loopback.display_host, "127.0.0.1:4312");
+    assert!(
+        loopback
+            .display_path
+            .eq(&format!("/callback/{}…", "x".repeat(118))),
+        "display path mismatch"
+    );
+    assert!(loopback.has_query_params && !loopback.browser_opened);
+    let open = CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+        session_id: sid.clone(),
+        elicitation_id: loopback_card.elicitation_id.clone(),
+    });
+    assert_eq!(
+        remote.send_command(open.clone()).await.unwrap_err().0,
+        ContractErrorCategory::Unauthorized
+    );
+    assert_eq!(browser_port.opened_urls.lock().expect("lock").len(), 1);
+    assert!(
+        matches!(owner.send_command(open).await, Ok(CommandResponse::ElicitationOpenUrl(response)) if response.opened)
+    );
+    let http = format!(
+        "http://127.0.0.1:4312/callback/{}AURIGA_E2E_PATH_TAIL?code=AURIGA_E2E_URL_LOOPBACK_SECRET#AURIGA_E2E_HTTP_FRAGMENT",
+        "x".repeat(128)
+    );
+    check_opened(&[https, &http]);
+    wait_for_browser_opened_update(&mut owner, &sid, &loopback_card.elicitation_id).await;
     let cancel_done = respond_elicitation(
         &mut owner,
         &sid,
@@ -1628,13 +1667,13 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
 
     drop(remote);
     drop(owner);
-    let url_pids_before = live_os_process_ids().unwrap_or_default();
+    let url_pids_before = live_os_process_ids().expect("enumerate before shutdown");
     let url_managed_before: Vec<u32> = url_pids_before
         .into_iter()
         .filter(|pid| host.process_registry().is_pid_managed(*pid))
         .collect();
     host.shutdown().await;
-    let url_pids_after = live_os_process_ids().unwrap_or_default();
+    let url_pids_after = live_os_process_ids().expect("enumerate after shutdown");
     for pid in url_managed_before {
         assert!(
             !url_pids_after.contains(&pid),
@@ -1646,7 +1685,16 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
         "AURIGA_E2E_URL_SECRET_CODE",
         "AURIGA_E2E_URL_SECRET_STATE",
         "AURIGA_E2E_URL_LOOPBACK_SECRET",
+        "AURIGA_E2E_HTTPS_FRAGMENT",
+        "AURIGA_E2E_HTTP_FRAGMENT",
+        "AURIGA_E2E_PATH_TAIL",
     ];
+    for marker in forbidden {
+        assert!(!history_json.contains(marker));
+        for card in [&card, &loopback_card] {
+            assert!(!serde_json::to_string(card).unwrap().contains(marker));
+        }
+    }
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), forbidden);
     assert_data_dbs_zero_secret_occurrences(&tmp.sub("data"), forbidden);
 }

@@ -19,7 +19,7 @@ struct Declared {
     capabilities: HarnessCapabilities,
     delivered: Option<SessionOptionPatch>,
     models: CapabilityObservation,
-    structured: bool,
+    structured: CapabilityObservation,
 }
 
 impl BoundSession {
@@ -30,14 +30,14 @@ impl BoundSession {
         }
     }
 
-    pub(super) fn new(
+    pub(super) fn bind(
         inner: Arc<dyn HarnessSessionHandle>,
-        binding: super::Lease,
-        capabilities: HarnessCapabilities,
+        capabilities: &mut HarnessCapabilities,
         decl: &DriverCapabilityDeclarations,
         delivered: Option<SessionOptionPatch>,
         available: impl Fn(Capability) -> bool,
-    ) -> Self {
+        install: impl FnOnce(super::binding::Binding) -> Option<super::Lease>,
+    ) -> Option<Self> {
         let effective = |op| {
             if !available(op) {
                 return CapabilityObservation::Unsupported;
@@ -49,25 +49,91 @@ impl BoundSession {
             }
         };
         let models = effective(Capability::Models);
-        let structured = effective(Capability::StructuredContent)
-            == CapabilityObservation::Supported
-            && inner.structured().is_some();
-        Self {
+        if models == CapabilityObservation::Unsupported {
+            capabilities.models.clear();
+            capabilities.default_model = None;
+        }
+        let mut structured = effective(Capability::StructuredContent);
+        if structured == CapabilityObservation::Supported && inner.structured().is_none() {
+            structured = CapabilityObservation::Unsupported;
+        }
+        // 读取握手观测后再替换索引，打开结果、句柄和绑定共用同一结论。
+        let binding = install(super::binding::Binding::opened(
+            capabilities.clone(),
+            models,
+            structured,
+        ))?;
+        Some(Self {
             inner,
             declared: Some(Declared {
                 binding,
-                capabilities,
+                capabilities: capabilities.clone(),
                 delivered,
                 models,
                 structured,
             }),
-        }
+        })
+    }
+}
+
+// 原生错误没有失败字段。只在整个请求恰好涉及一项时记录，不拆分或补发。
+#[derive(Clone, Copy)]
+enum Feature<'a> {
+    Standard(Capability),
+    Option(SessionOptionScope, &'a str),
+}
+
+impl<'a> Feature<'a> {
+    fn single(
+        fields: &[(bool, Capability)],
+        scope: SessionOptionScope,
+        options: &'a BTreeMap<String, String>,
+    ) -> Option<Self> {
+        let mut requested = fields
+            .iter()
+            .filter_map(|&(used, op)| used.then_some(Self::Standard(op)))
+            .chain(options.keys().map(|key| Self::Option(scope, key)));
+        let first = requested.next()?;
+        requested.next().is_none().then_some(first)
     }
 }
 
 impl Declared {
+    fn record_denial(&self, feature: Option<Feature<'_>>) {
+        match feature {
+            Some(Feature::Standard(op)) => self.binding.deny(op),
+            Some(Feature::Option(scope, key)) => self.binding.deny_option(scope, key),
+            None => {}
+        }
+    }
+
+    fn check_options(
+        &self,
+        options: &BTreeMap<String, String>,
+        scope: SessionOptionScope,
+    ) -> Result<(), DriverError> {
+        validate_options(&self.capabilities, options, scope)?;
+        if options
+            .keys()
+            .any(|key| self.binding.option_denied(scope, key))
+        {
+            return Err(DriverError::CapabilityUnsupported);
+        }
+        Ok(())
+    }
+
     fn validate_config(&self, patch: &SessionOptionPatch) -> Result<(), DriverError> {
-        if patch.model.is_some() && self.models != CapabilityObservation::Supported {
+        if patch
+            .model
+            .as_deref()
+            .is_some_and(super::effective::invalid_model)
+        {
+            return Err(DriverError::InvalidRequest);
+        }
+        if patch.model.is_some()
+            && (self.models != CapabilityObservation::Supported
+                || self.binding.denied(Capability::Models))
+        {
             return Err(DriverError::CapabilityUnsupported);
         }
         if patch.permission_mode.as_ref().is_some_and(|mode| {
@@ -79,11 +145,11 @@ impl Declared {
         }) {
             return Err(DriverError::InvalidRequest);
         }
-        validate_options(
-            &self.capabilities,
-            &patch.session_options,
-            SessionOptionScope::Session,
-        )
+        self.check_options(&patch.session_options, SessionOptionScope::Session)?;
+        if patch.permission_mode.is_some() && self.binding.denied(Capability::PermissionModes) {
+            return Err(DriverError::CapabilityUnsupported);
+        }
+        Ok(())
     }
 
     fn validate_turn(&self, attachments: bool, effort: Option<&str>) -> Result<(), DriverError> {
@@ -97,7 +163,28 @@ impl Declared {
         }) {
             return Err(DriverError::InvalidRequest);
         }
+        if attachments && self.binding.denied(Capability::Images)
+            || effort.is_some() && self.binding.denied(Capability::Effort)
+        {
+            return Err(DriverError::CapabilityUnsupported);
+        }
         Ok(())
+    }
+
+    fn content<'a>(
+        &self,
+        inner: &'a dyn HarnessSessionHandle,
+    ) -> Option<&'a dyn StructuredSession> {
+        if self.structured != CapabilityObservation::Supported
+            || self.binding.denied(Capability::StructuredContent)
+        {
+            return None;
+        }
+        let view = inner.structured();
+        if view.is_none() {
+            self.binding.deny(Capability::StructuredContent);
+        }
+        view
     }
 }
 pub(super) fn validate_options(
@@ -138,22 +225,23 @@ impl StructuredSession for BoundSession {
                 .declared
                 .as_ref()
                 .ok_or(DriverError::CapabilityUnsupported)?;
-            declared.validate_turn(
-                blocks
-                    .iter()
-                    .any(|b| matches!(b, ContentBlock::Attachment { .. })),
-                options.effort.as_deref(),
-            )?;
-            validate_options(
-                &declared.capabilities,
-                &options.turn_options,
-                SessionOptionScope::Turn,
-            )?;
-            self.inner
-                .structured()
+            let attachments = blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Attachment { .. }));
+            declared.validate_turn(attachments, options.effort.as_deref())?;
+            declared.check_options(&options.turn_options, SessionOptionScope::Turn)?;
+            let request = declared
+                .content(self.inner.as_ref())
                 .ok_or(DriverError::CapabilityUnsupported)?
-                .prompt_content(blocks, options, output)
-                .await
+                .prompt_content(blocks, options, output);
+            if attachments || options.effort.is_some() || !options.turn_options.is_empty() {
+                request.await
+            } else {
+                declared
+                    .binding
+                    .record(Capability::StructuredContent, request)
+                    .await
+            }
         })
     }
 }
@@ -166,14 +254,27 @@ impl HarnessSessionHandle for BoundSession {
         declared.binding.restrict(&mut c);
         Some(c)
     }
+    fn current_binding_capabilities(
+        &self,
+        spec: &auriga_harness_api::HarnessLaunchSpec,
+        native: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        self.declared
+            .as_ref()?
+            .binding
+            .current_snapshot(spec, native)
+    }
     fn prompt(&self, text: &str, ids: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
-        if !ids.is_empty()
-            && self
-                .declared
-                .as_ref()
-                .is_some_and(|d| !d.capabilities.supports_image_attachments)
+        if let Some(d) = &self.declared
+            && !ids.is_empty()
         {
-            return Box::pin(async { Err(DriverError::CapabilityUnsupported) });
+            if let Err(error) = d.validate_turn(true, None) {
+                return Box::pin(async move { Err(error) });
+            }
+            return Box::pin(
+                d.binding
+                    .record(Capability::Images, self.inner.prompt(text, ids)),
+            );
         }
         self.inner.prompt(text, ids)
     }
@@ -188,7 +289,12 @@ impl HarnessSessionHandle for BoundSession {
         };
         Box::pin(async move {
             declared.validate_turn(!ids.is_empty(), effort)?;
-            self.inner.prompt_with_effort(text, ids, effort).await
+            let request = self.inner.prompt_with_effort(text, ids, effort);
+            match (!ids.is_empty(), effort.is_some()) {
+                (true, false) => declared.binding.record(Capability::Images, request).await,
+                (false, true) => declared.binding.record(Capability::Effort, request).await,
+                _ => request.await,
+            }
         })
     }
     fn prompt_with_options<'a>(
@@ -202,17 +308,26 @@ impl HarnessSessionHandle for BoundSession {
         };
         Box::pin(async move {
             declared.validate_turn(!ids.is_empty(), options.effort.as_deref())?;
-            validate_options(
-                &declared.capabilities,
-                &options.turn_options,
-                SessionOptionScope::Turn,
-            )?;
-            self.inner.prompt_with_options(text, ids, options).await
+            declared.check_options(&options.turn_options, SessionOptionScope::Turn)?;
+            let result = self.inner.prompt_with_options(text, ids, options).await;
+            if matches!(result, Err(DriverError::CapabilityUnsupported)) {
+                declared.record_denial(Feature::single(
+                    &[
+                        (!ids.is_empty(), Capability::Images),
+                        (options.effort.is_some(), Capability::Effort),
+                    ],
+                    SessionOptionScope::Turn,
+                    &options.turn_options,
+                ));
+            }
+            result
         })
     }
     fn structured(&self) -> Option<&dyn StructuredSession> {
         match &self.declared {
-            Some(d) => d.structured.then_some(self),
+            Some(d) => d
+                .content(self.inner.as_ref())
+                .map(|_| self as &dyn StructuredSession),
             None => self.inner.structured(),
         }
     }
@@ -220,10 +335,10 @@ impl HarnessSessionHandle for BoundSession {
         self.inner.connection_health()
     }
     fn accepts_retained_model(&self) -> Option<bool> {
-        let Some(declared) = &self.declared else {
+        if self.declared.is_none() {
             return self.inner.accepts_retained_model();
-        };
-        match declared.models {
+        }
+        match self.observed_capability(Capability::Models) {
             CapabilityObservation::Unsupported => Some(false),
             CapabilityObservation::Supported => Some(true),
             CapabilityObservation::Unknown => None,
@@ -245,6 +360,14 @@ impl HarnessSessionHandle for BoundSession {
         if op == Capability::Models {
             return declared.models;
         }
+        if op == Capability::StructuredContent {
+            if declared.structured == CapabilityObservation::Supported
+                && declared.content(self.inner.as_ref()).is_none()
+            {
+                return CapabilityObservation::Unsupported;
+            }
+            return declared.structured;
+        }
         self.inner.observed_capability(op)
     }
     fn reported_health(&self) -> Option<HarnessConnectionHealth> {
@@ -264,10 +387,12 @@ impl HarnessSessionHandle for BoundSession {
                 return Err(DriverError::CapabilityUnsupported);
             }
             declared.validate_turn(!ids.is_empty(), None)?;
-            declared
-                .binding
-                .record(Capability::Steer, self.inner.steer(text, ids, turn))
-                .await
+            let request = self.inner.steer(text, ids, turn);
+            if ids.is_empty() {
+                declared.binding.record(Capability::Steer, request).await
+            } else {
+                request.await
+            }
         })
     }
     fn revert_thread<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<(), DriverError>> {
@@ -304,10 +429,25 @@ impl HarnessSessionHandle for BoundSession {
             if let Some(declared) = &self.declared {
                 declared.validate_config(patch)?;
             }
-            self.inner
+            let result = self
+                .inner
                 .set_session_config(patch)
                 .await
-                .map_err(|error| checked_error(patch, error))
+                .map_err(|error| checked_error(patch, error));
+            if let (Some(declared), Err(error)) = (&self.declared, &result)
+                && error.category == DriverError::CapabilityUnsupported
+                && error.applied_patch.is_empty()
+            {
+                declared.record_denial(Feature::single(
+                    &[
+                        (patch.model.is_some(), Capability::Models),
+                        (patch.permission_mode.is_some(), Capability::PermissionModes),
+                    ],
+                    SessionOptionScope::Session,
+                    &patch.session_options,
+                ));
+            }
+            result
         })
     }
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {

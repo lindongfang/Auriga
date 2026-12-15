@@ -44,6 +44,7 @@ use auriga_protocol::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
+use support::process_identity::{self, Launch};
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
@@ -54,52 +55,83 @@ fn auri_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_auri"))
 }
 
-fn is_os_pid_alive(pid: u32) -> bool {
+fn remaining_processes(launches: &[Launch]) -> Vec<u32> {
     #[cfg(windows)]
     {
-        let pid_str = pid.to_string();
-        let out = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output();
-        if let Ok(o) = out {
-            let s = String::from_utf8_lossy(&o.stdout);
-            return s
-                .lines()
-                .any(|line| line.split_whitespace().nth(1) == Some(pid_str.as_str()));
-        }
-        false
+        process_identity::Snapshot::read(launches)
+            .expect("enumerate OS processes")
+            .remaining(launches)
     }
     #[cfg(unix)]
     {
-        let out = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "stat="])
-            .output();
-        if let Ok(o) = out {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-            return !s.is_empty() && !s.starts_with('Z');
-        }
-        false
+        launches
+            .iter()
+            .map(|launch| launch.pid)
+            .filter(|pid| {
+                let out = Command::new("ps")
+                    .args(["-p", &pid.to_string(), "-o", "stat="])
+                    .output()
+                    .expect("enumerate OS processes");
+                let s = String::from_utf8_lossy(&out.stdout);
+                !s.trim().is_empty() && !s.trim().starts_with('Z')
+            })
+            .collect()
     }
 }
 
-fn read_pid_log(path: &Path) -> Vec<u32> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+fn is_os_pid_alive(launch: Launch) -> bool {
+    !remaining_processes(&[launch]).is_empty()
+}
+
+fn read_pid_log(path: &Path) -> Vec<Launch> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("read PID log: {error}"),
     };
-    raw.lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .collect()
+    let pids = raw
+        .lines()
+        .map(|line| line.trim().parse::<u32>().expect("plain PID"))
+        .collect::<Vec<_>>();
+    #[cfg(windows)]
+    let identities = fs::read_to_string(path.with_added_extension("creation")).unwrap_or_default();
+    #[cfg(unix)]
+    let identities = String::new();
+    process_identity::pair_launches(&pids, &identities)
+}
+
+fn reset_pid_log(path: &Path) {
+    let _ = fs::remove_file(path);
+    #[cfg(windows)]
+    let _ = fs::remove_file(path.with_added_extension("creation"));
+}
+
+#[cfg(windows)]
+#[test]
+fn dbnd_011_external_checks_process_identity() {
+    process_identity::assert_identity_controls();
+    let tmp = TempTestDir::new("dbnd-011-external");
+    let path = tmp.sub("pids.log");
+    let pid = std::process::id();
+    fs::write(&path, format!("{pid}\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
+    let created = auriga_platform::process::test_current_process_creation().unwrap();
+    let times = path.with_added_extension("creation");
+    fs::write(&times, format!("{pid} 1\n")).unwrap();
+    assert!(!is_os_pid_alive(read_pid_log(&path)[0]));
+    fs::write(&path, format!("{pid}\n{pid}\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid, pid]);
+    fs::write(&times, format!("{pid} {created}\n{pid} 1\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
 }
 
 async fn assert_all_logged_pids_dead(pid_log: &Path, context: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let pids = read_pid_log(pid_log);
-        let alive: Vec<u32> = pids
-            .into_iter()
-            .filter(|&pid| is_os_pid_alive(pid))
-            .collect();
+        let alive = remaining_processes(&pids);
         if alive.is_empty() {
+            process_identity::report(context, &pids);
             return;
         }
         assert!(
@@ -573,7 +605,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     assert_all_logged_pids_dead(&pid_log, "sess_014 disabled host shutdown").await;
 
     // 2. 缩时空闲覆写 120ms，但发起 [SLOW_HOLD] 保持活跃运行：超过 280ms 绝不可卸载！
-    let _ = fs::remove_file(&pid_log);
+    reset_pid_log(&pid_log);
     let tmp2 = TempTestDir::new("sess014-hold");
     let data2 = tmp2.sub("data");
     let log2 = tmp2.sub("logs");
@@ -606,10 +638,12 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     let pids = read_pid_log(&pid_log);
     assert_eq!(pids.len(), 1);
     assert!(is_os_pid_alive(pids[0]), "活跃底层 ACP 子进程必须存活");
+    assert!(host_hold.process_registry().is_pid_managed(pids[0].pid));
 
     drop(client2);
     host_hold.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "sess_014 hold host shutdown").await;
+    assert!(host_hold.process_registry().snapshot().drained());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1150,7 +1184,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             ContractErrorCategory::InternalUnavailable,
         ),
     ] {
-        // 先确保有一个健康池化连接存活，再热更命令验证立即失效与错误销毁。
+        // 健康命令与失败命令分别只启动一次，两次启动都必须纳入累计退出检查。
+        let before = read_pid_log(&pid_pool).len();
         host_pool.harness_adapter().set_command(
             "mock",
             mock_harness_registry(pool_envs.clone())
@@ -1167,7 +1202,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 },
             ))
             .await
-            .expect("warm healthy pool before error check");
+            .expect("healthy list before error check");
+        assert_eq!(read_pid_log(&pid_pool).len(), before + 1);
 
         let mut bad_envs = pool_envs.clone();
         bad_envs.insert(env_key.to_owned(), env_val.to_owned());
@@ -1189,6 +1225,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             .await
             .unwrap_err();
         assert_eq!(err.0, expected_cat, "env={env_key}");
+        assert_eq!(read_pid_log(&pid_pool).len(), before + 2, "env={env_key}");
         assert_all_logged_pids_dead(&pid_pool, env_key).await;
     }
 
@@ -1210,6 +1247,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ))
         .await
         .expect("healthy list exits immediately without TTL retention");
+    assert_eq!(read_pid_log(&pid_pool).len(), 10);
     assert_all_logged_pids_dead(&pid_pool, "sess_016 healthy list immediate reclaim").await;
 
     drop(owner_p1);
@@ -3322,7 +3360,7 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 stage A").await;
 
     // 阶段 B：5 会话缩时空闲卸载 + session/resume 原代际续轮次无感唤醒：
-    let _ = fs::remove_file(&pid_log);
+    reset_pid_log(&pid_log);
     let data_b = tmp.sub("data-b");
     let log_b = tmp.sub("log-b");
     let ws_b = tmp.sub("ws-b");

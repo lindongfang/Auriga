@@ -12,7 +12,57 @@ const consumers = [
   ['independent', ['harness-api'], 'harness-api/examples/independent.rs'],
   ['protocol', ['harness-protocol']],
   ['registered', ['harness-api', 'harness-runtime'], 'harness-runtime/examples/registered.rs'],
+  ['legacy', ['harness-api', 'harness-runtime']],
 ]
+
+// 仅此工作区外样本保留对旧实例入口的直接调用。
+const legacy = `#![deny(deprecated)]
+use auriga_harness_api::*;
+use auriga_harness_runtime::harness_adapter::{
+    DriverPluginRegistry, drivers::acp::AcpBackend, spi::HarnessDriverBackend,
+};
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+struct Example;
+static CREATED: AtomicUsize = AtomicUsize::new(0);
+impl DriverFactory for Example {
+    fn descriptor(&self) -> DriverDescriptor {
+        DriverDescriptor {
+            id: "legacy".into(), display_name: "Legacy".into(), track: DriverTrack::Native,
+            lifecycle: NativeLifecycle::default(), native_session_prefix: Some("legacy:"),
+        }
+    }
+    fn create(&self) -> Result<Arc<dyn Driver>, DriverError> {
+        CREATED.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(Example))
+    }
+}
+impl Driver for Example {
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities { driver_track: DriverTrack::Native, ..Default::default() }
+    }
+    fn start(&self, _: HarnessLaunchSpec, _: HarnessInitialSessionConfig, _: Option<Arc<dyn AttachmentReader>>)
+        -> BoxFuture<'_, Result<OpenedHarnessSession, DriverError>> { panic!("unexpected start") }
+    fn shutdown(&self) -> BoxFuture<'_, ()> { Box::pin(async {}) }
+}
+fn previous(backend: &dyn HarnessDriverBackend) -> Result<Arc<dyn Driver>, DriverError> {
+    backend.independent_driver()
+}
+fn main() {
+    let mut registry = DriverPluginRegistry::new().unwrap();
+    registry.register_factory(Arc::new(Example)).unwrap();
+    registry.register_alias("old", "legacy").unwrap();
+    let backend = registry.backend_for("legacy").unwrap();
+    assert_eq!(CREATED.load(Ordering::SeqCst), 0);
+    let first = previous(backend.as_ref()).unwrap();
+    let second = previous(registry.backend_for("old").unwrap().as_ref()).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(CREATED.load(Ordering::SeqCst), 1);
+    let acp = AcpBackend::new(Default::default());
+    assert!(matches!(previous(&acp), Err(DriverError::CapabilityUnsupported)));
+    println!("legacy calls=2 created=1 same=true acp=unsupported");
+}
+`
 
 const protocol = `use auriga_harness_protocol::{
     SessionPromptParams, TurnStartParams, SessionSetModeResult, ModelListParams,
@@ -129,7 +179,7 @@ try {
     mkdirSync(join(cwd, 'src'), { recursive: true })
     const main = join(cwd, 'src/main.rs')
     if (example) copyFileSync(join(root, 'crates', example), main)
-    else writeFileSync(main, protocol)
+    else writeFileSync(main, name === 'legacy' ? legacy : protocol)
     for (const defaults of [true, false]) {
       const paths = dependencies.map(dep => {
         const path = JSON.stringify(join(root, 'crates', dep))
@@ -153,8 +203,16 @@ ${paths.join('\n')}
       const actual = new Set([...tree.matchAll(/^auriga-(\S+) /gm)].map(match => match[1]))
       const expected = new Set(dependencies)
       if (name !== 'independent') expected.add('platform')
-      if (name === 'registered') expected.add('harness-protocol')
+      if (name === 'registered' || name === 'legacy') expected.add('harness-protocol')
       assert.deepEqual(actual, expected)
+      if (name !== 'protocol') {
+        const result = cargo(cwd, ['run', '--locked']).trim()
+        if (name === 'legacy') {
+          assert.equal(result, 'legacy calls=2 created=1 same=true acp=unsupported')
+          console.log(result)
+        }
+        console.log(`executed ${name} default-features=${defaults}`)
+      }
       if (name === 'protocol') {
         const rejected = [
           ['E0451', 'fn forge(n: CodexServerNotification) { let _ = CodexRoutedNotification { notification: n, unknown_frame: None, confirmed: None, binding: Arc::new(()) }; }'],

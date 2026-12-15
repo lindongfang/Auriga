@@ -91,25 +91,27 @@ impl FactoryBackend {
                 driver_track: DriverTrack::Native,
                 ..Default::default()
             });
-        let capabilities = self.project(raw, true);
-        let Some(binding) = self.observations.replace(
-            spec,
-            id,
-            previous,
-            opened.native_session_id.as_deref(),
-            capabilities.clone(),
+        let mut capabilities = self.project(raw, true);
+        let Some(handle) = super::session::BoundSession::bind(
+            opened.handle.clone(),
+            &mut capabilities,
+            declarations,
+            delivered,
+            |op| self.available(op),
+            |binding| {
+                self.observations.replace(
+                    spec,
+                    id,
+                    previous,
+                    opened.native_session_id.as_deref(),
+                    binding,
+                )
+            },
         ) else {
             let _ = opened.handle.shutdown().await;
             return Err(DriverError::InternalUnavailable);
         };
-        opened.handle = Arc::new(super::session::BoundSession::new(
-            opened.handle.clone(),
-            binding,
-            capabilities.clone(),
-            declarations,
-            delivered,
-            |op| self.available(op),
-        ));
+        opened.handle = Arc::new(handle);
         opened.session_capabilities = Some(capabilities);
         Ok(())
     }
@@ -173,6 +175,13 @@ impl FactoryBackend {
     }
 }
 
+pub(super) fn invalid_model(value: &str) -> bool {
+    value.trim().is_empty()
+        || value.len() > 512
+        || value.chars().count() > 256
+        || value.chars().any(char::is_control)
+}
+
 pub(super) fn safe_key(key: &str) -> bool {
     if key.is_empty()
         || key.len() > 64
@@ -223,13 +232,7 @@ impl FactoryBackend {
         {
             return Err(DriverError::CapabilityUnsupported);
         }
-        if config.model.as_ref().is_some_and(|s| {
-            s.trim().is_empty()
-                || s.len() > 512
-                || s.chars().count() > 256
-                || s.chars().any(char::is_control)
-        }) || config.session_options.len() > 32
-        {
+        if config.model.as_deref().is_some_and(invalid_model) || config.session_options.len() > 32 {
             return Err(DriverError::InvalidRequest);
         }
         if config.is_empty() {

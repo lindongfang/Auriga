@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod process_identity;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};

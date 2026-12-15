@@ -390,6 +390,16 @@ pub trait HarnessSessionHandle: Send + Sync {
         None
     }
 
+    /// 仅当本句柄仍持有指定目标的当前绑定时返回该绑定的能力。
+    /// 未提供此证据的驱动保持默认值，调用方不得以冷态快照替代。
+    fn current_binding_capabilities(
+        &self,
+        _spec: &crate::HarnessLaunchSpec,
+        _native: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        None
+    }
+
     /// 当前绑定完成握手后的只读观测，仅用于未包含在旧快照中的协商项。
     fn observed_capability(&self, _capability: crate::Capability) -> crate::CapabilityObservation {
         crate::CapabilityObservation::Unknown
