@@ -117,6 +117,30 @@ async fn ndc_011_old_binding_pending_delivery_never_enters_replacement() {
 }
 
 #[tokio::test]
+async fn ndc_013_routed_pipe_checks_reserved_fields_before_delivery() {
+    for preserve in [false, true] {
+        let d = dispatcher();
+        let (a, mut rx) = bind_frames(&d, "A", pending_config(), None, preserve);
+        let (b, other) = bind_frames(&d, "B", pending_config(), None, true);
+        crate::engines::codex_app_server::connection::assert_envelope_delivery(
+            d,
+            preserve,
+            |wire| {
+                let item = rx.try_recv().unwrap();
+                assert!(a.matches_notification(&item));
+                assert!(
+                    item.unknown_frame() == preserve.then_some(wire),
+                    "routed frame mismatch"
+                );
+                assert!(rx.is_empty() && other.is_empty());
+            },
+        );
+        a.unregister();
+        b.unregister();
+    }
+}
+
+#[tokio::test]
 async fn ndc_012_compatibility_fallback_has_no_route_or_raw_copy() {
     use crate::engines::codex_app_server::notification::frame_counts;
     let mut d = dispatcher();

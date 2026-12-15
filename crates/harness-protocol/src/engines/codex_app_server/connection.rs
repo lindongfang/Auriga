@@ -1201,6 +1201,45 @@ pub(crate) fn send_error_response(
 }
 
 #[cfg(test)]
+pub(super) fn assert_envelope_delivery(
+    dispatcher: impl CodexInboundDispatcher,
+    preserve: bool,
+    mut consume: impl FnMut(&[u8]),
+) {
+    use super::notification::{INVALID_ENVELOPES, frame_counts};
+
+    let mut handler = CodexPipeHandler {
+        router: Arc::new(RpcRouter::new(16, CancellationToken::new())),
+        dispatcher,
+    };
+    let before = frame_counts();
+    for (i, raw) in INVALID_ENVELOPES.iter().enumerate() {
+        assert!(
+            matches!(
+                handler.on_frame(raw.as_bytes()),
+                Err(DriverError::InvalidPayload { .. })
+            ),
+            "invalid envelope case {i}"
+        );
+        assert_eq!(frame_counts(), before);
+    }
+    for header in [
+        "",
+        r#""jsonrpc":"2.0","#,
+        r#""jsonrpc":"2\u002e0","#,
+        r#""ext":null,"#,
+    ] {
+        let wire = format!(r#"{{{header}"method":"future","params":{{"threadId":"A"}}}}"#);
+        let (copies, releases) = frame_counts();
+        handler.on_frame(wire.as_bytes()).unwrap();
+        let delta = usize::from(preserve);
+        assert_eq!(frame_counts(), (copies + delta, releases));
+        consume(wire.as_bytes());
+        assert_eq!(frame_counts(), (copies + delta, releases + delta));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::engines::codex_app_server::protocol::{
@@ -1209,6 +1248,43 @@ mod tests {
     };
     use crate::error::DriverErrorHint;
     use crate::transport::framing::JsonlFrameReader;
+
+    #[test]
+    fn ndc_013_single_pipe_checks_reserved_fields_before_delivery() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for preserve in [false, true] {
+            let (tx, mut native) = mpsc::channel(16);
+            let (raw_tx, mut raw) = mpsc::channel(16);
+            let dispatcher = SingleSessionDispatcher {
+                runtime_handle: runtime.handle().clone(),
+                pending_permissions: Arc::default(),
+                stdin_queue: StdinWriterQueue::new(16),
+                conn_cancel: CancellationToken::new(),
+                notification_tx: if preserve {
+                    SingleNotifications::WithUnknownFrames(raw_tx)
+                } else {
+                    SingleNotifications::Native(tx)
+                },
+                approval_handler: None,
+                notification_observer: None,
+                approval_router: None,
+                user_input_handler: None,
+                user_input_router: None,
+                unknown_reverse_request_observer: None,
+            };
+            assert_envelope_delivery(dispatcher, preserve, |wire| {
+                if preserve {
+                    let item = raw.try_recv().unwrap();
+                    assert!(item.unknown_frame() == Some(wire), "single frame mismatch");
+                } else {
+                    assert_eq!(native.try_recv().unwrap().thread_id(), Some("A"));
+                }
+                assert!(native.is_empty() && raw.is_empty());
+            });
+        }
+    }
 
     #[test]
     fn reverse_thread_probe_decodes_escapes_and_rejects_ambiguous_ids() {

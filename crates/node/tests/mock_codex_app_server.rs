@@ -772,6 +772,27 @@ fn run_mock_codex_app_server(args: &[String]) {
             }
             "thread/delete" => match delete_mode.as_str() {
                 "delete" => write_frame(&stdout, &json!({ "id": req_id, "result": {} })),
+                "null" => write_frame(&stdout, &json!({"id":req_id,"result":null})),
+                "conflict" => write_frame(&stdout, &json!({"id":req_id,"result":{},"error":null})),
+                "null_method" => {
+                    write_frame(&stdout, &json!({"id":req_id,"method":null,"result":{}}));
+                }
+                "array_error" => write_frame(
+                    &stdout,
+                    &json!({"id":req_id,"error":[-32601,"unsupported",null]}),
+                ),
+                "null_result_error" => write_frame(
+                    &stdout,
+                    &json!({
+                        "id":req_id,"result":null,"error":{"code":-32601,"message":"unsupported"}
+                    }),
+                ),
+                "null_method_error" => write_frame(
+                    &stdout,
+                    &json!({
+                        "id":req_id,"method":null,"error":{"code":-32601,"message":"unsupported"}
+                    }),
+                ),
                 "archive_only" | "none" => write_frame(
                     &stdout,
                     &json!({

@@ -8,14 +8,15 @@ use super::{
     timeout, wait_for_logged_response_id, write_json_line,
 };
 use auriga_harness_protocol::{
-    CodexRoutedNotificationObserver, connect_codex_app_server_with_unknown_frames,
+    CodexRoutedNotificationObserver, ThreadArchiveParams, ThreadDeleteParams, TurnInterruptParams,
+    connect_codex_app_server_with_unknown_frames,
 };
 use std::fmt::Write as _;
 
 const WAIT: Duration = Duration::from_secs(10);
 const ABSENT: &str = "  {\"method\":\"private/future\"} \t";
 const NULL: &str = "\t{\"params\":null,\"method\":\"private/future\"} ";
-const POSITIONAL: &str = r#"{"method":"private/future","params":["A"]}"#;
+const POSITIONAL: &str = r#"{"jsonrpc":"2.0","method":"private/future","params":["A"]}"#;
 const KNOWN_WITHOUT_PARAMS: &str = concat!(
     "{\"method\":\"turn/started\"}\n{\"method\":\"turn/\\u0073tarted\",\"params\":null}\n",
     "{\"method\":\"item/agentMessage/delta\"}\n{\"method\":\"item/agentMessage/delta\",\"params\":null}\n",
@@ -29,7 +30,7 @@ const FALLBACK_METHODS: [&str; 4] = [
 
 fn original(id: &str) -> String {
     format!(
-        " \t{{\"x\":\"private-top\",\"m\\u0065thod\":\"private/future\", \"params\":{{\"threadId\":\"{id}\",\"private-body\":[900719925474099312345,1.20e+03,\"a\u{2028}b\u{2029}c\"]}}}} \t"
+        " \t{{\"jsonrpc\":\"2\\u002e0\",\"ext\":null,\"x\":\"private-top\",\"m\\u0065thod\":\"private/future\", \"params\":{{\"threadId\":\"{id}\",\"private-body\":[900719925474099312345,1.20e+03,\"a\u{2028}b\u{2029}c\"]}}}} \t"
     )
 }
 
@@ -94,8 +95,24 @@ fn boundary_batch(mode: &str, out: &mut impl Write) {
         "over" | "unfinished" => large(limit + 1),
         "utf8" => vec![0xff],
         "syntax" => br#"{"method":"private-err""#.to_vec(),
-        "version" => br#"{"jsonrpc":"1.0","method":"private-err"}"#.to_vec(),
+        "version" => br#"{"jsonrpc":"1.0","method":"private-err","params":{"threadId":"A"}}"#.to_vec(),
         "conflict" => br#"{"method":"private-err","result":{}}"#.to_vec(),
+        "jsonrpc-null" | "id-null" | "result-null" | "error-null" => {
+            let field = mode.strip_suffix("-null").unwrap();
+            format!(
+                r#"{{"{field}":null,"method":"private-err","params":{{"threadId":"A"}}}}"#
+            )
+            .into_bytes()
+        }
+        "reverse-result" | "reverse-error" => {
+            let field = mode.strip_prefix("reverse-").unwrap();
+            format!(
+                r#"{{"{field}":null,"id":70,"method":"private-err","params":{{"threadId":"A"}}}}"#
+            )
+            .into_bytes()
+        }
+        "reverse-object-result" => br#"{"id":70,"method":"private-err","params":{"threadId":"A"},"result":{}}"#.to_vec(),
+        "reverse-object-error" => br#"{"id":70,"method":"private-err","params":{"threadId":"A"},"error":{"code":-1,"message":"private"}}"#.to_vec(),
         "array" => br#"[null,null,"private-err",{"threadId":"A"},null,null]"#.to_vec(),
         "string" => br#""private-err""#.to_vec(),
         "number" => b"42".to_vec(),
@@ -117,6 +134,20 @@ fn boundary_batch(mode: &str, out: &mut impl Write) {
         }
     }
     let _ = out.flush();
+}
+
+fn reply(mode: &str, id: &serde_json::Value) -> serde_json::Value {
+    let unsupported = json!({"code":-32601,"message":"unsupported"});
+    match mode {
+        "ack" => json!({"id":id,"result":{}}),
+        "ack-null" => json!({"id":id,"result":null}),
+        "ack-method" => json!({"id":id,"result":{"data":[]},"method":null}),
+        "ack-conflict" => json!({"id":id,"result":{"data":[]},"error":null}),
+        "ack-array" => json!({"id":id,"error":[-32601,"unsupported",null]}),
+        "ack-error-method" => json!({"id":id,"error":unsupported,"method":null}),
+        "ack-error-result" => json!({"id":id,"error":unsupported,"result":null}),
+        _ => panic!("unexpected reply"),
+    }
 }
 
 pub(super) fn serve(
@@ -142,6 +173,10 @@ pub(super) fn serve(
                 }
             }
             Some("thread/list") => {
+                if mode.starts_with("ack-") {
+                    write_json_line(out, &reply(mode, &msg["id"]));
+                    continue;
+                }
                 if mode == "routed" {
                     writeln!(
                         out,
@@ -153,11 +188,14 @@ pub(super) fn serve(
                 }
                 if !matches!(mode, "single" | "routed") {
                     boundary_batch(mode, out);
-                    if !matches!(mode, "lf" | "crlf") {
+                    if !matches!(mode, "lf" | "crlf") && !is_field_conflict(mode) {
                         continue;
                     }
                 }
                 write_json_line(out, &json!({"id":msg["id"],"result":{"data":[]}}));
+            }
+            Some("turn/interrupt" | "thread/delete" | "thread/archive") => {
+                write_json_line(out, &reply(mode, &msg["id"]));
             }
             None => assert!(
                 matches!(msg["id"].as_u64(), Some(70 | 71)) && msg["error"]["code"] == -32601
@@ -429,6 +467,24 @@ pub(super) fn routed() {
     });
 }
 
+fn is_field_conflict(mode: &str) -> bool {
+    mode.ends_with("-null") || mode.starts_with("reverse-") || mode.starts_with("ack-")
+}
+
+fn assert_no_reverse_reply(log: &Path, routed: bool) {
+    let wire = fs::read_to_string(log).unwrap();
+    let mut expected = vec!["initialize", "initialized"];
+    if routed {
+        expected.push("thread/start");
+    }
+    expected.push("thread/list");
+    assert_eq!(wire.lines().count(), expected.len());
+    for (line, method) in wire.lines().zip(expected) {
+        let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(frame["method"] == method && frame.get("error").is_none());
+    }
+}
+
 pub(super) fn boundaries() {
     build_rt().block_on(async {
         for mode in [
@@ -441,6 +497,20 @@ pub(super) fn boundaries() {
             "syntax",
             "version",
             "conflict",
+            "jsonrpc-null",
+            "id-null",
+            "result-null",
+            "error-null",
+            "reverse-result",
+            "reverse-error",
+            "reverse-object-result",
+            "reverse-object-error",
+            "ack-null",
+            "ack-method",
+            "ack-conflict",
+            "ack-array",
+            "ack-error-method",
+            "ack-error-result",
             "array",
             "number",
             "string",
@@ -448,12 +518,23 @@ pub(super) fn boundaries() {
             "params",
         ] {
             let registry = ManagedProcessRegistry::new();
-            let config = CodexAppServerLaunchConfig::new(mock_spec(
+            let dir = TempTestDir::new("ndc-invalid");
+            let log = dir.path.join("log");
+            let mut config = CodexAppServerLaunchConfig::new(mock_spec(
                 &format!("ndc-frame-{mode}"),
-                None,
+                Some(&log),
                 None,
                 None,
             ));
+            let seen = Arc::new(AtomicU64::new(0));
+            let count = Arc::clone(&seen);
+            config.notification_observer = Some(Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }));
+            let count = Arc::clone(&seen);
+            config.unknown_reverse_request_observer = Some(Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+            }));
             let (conn, mut rx) =
                 connect_codex_app_server_with_unknown_frames(Arc::clone(&registry), config)
                     .await
@@ -471,7 +552,7 @@ pub(super) fn boundaries() {
                     "boundary {mode}"
                 );
             } else {
-                assert!(result.is_err());
+                assert!(result.is_err(), "accepted {mode}");
                 let error = conn.transport_error();
                 check_debug(&error);
                 if matches!(mode, "over" | "over-crlf" | "unfinished") {
@@ -488,23 +569,41 @@ pub(super) fn boundaries() {
             }
             assert!(rx.is_empty());
             let _ = conn.shutdown().await;
+            assert_no_reverse_reply(&log, false);
+            assert_eq!(
+                seen.load(Ordering::SeqCst),
+                u64::from(matches!(mode, "lf" | "crlf"))
+            );
             assert!(!registry.is_pid_managed(pid));
             check_mux_boundary(mode, true).await;
-            if matches!(mode, "array" | "string" | "number" | "null") {
+            if matches!(mode, "array" | "string" | "number" | "null" | "version")
+                || is_field_conflict(mode)
+            {
                 check_legacy_boundary(mode).await;
                 check_mux_boundary(mode, false).await;
             }
         }
+        check_ignored_payloads().await;
     });
 }
 
 async fn check_legacy_boundary(mode: &str) {
     let registry = ManagedProcessRegistry::new();
-    let mut config =
-        CodexAppServerLaunchConfig::new(mock_spec(&format!("ndc-frame-{mode}"), None, None, None));
+    let dir = TempTestDir::new("ndc-legacy-invalid");
+    let log = dir.path.join("log");
+    let mut config = CodexAppServerLaunchConfig::new(mock_spec(
+        &format!("ndc-frame-{mode}"),
+        Some(&log),
+        None,
+        None,
+    ));
     let seen = Arc::new(AtomicU64::new(0));
     let count = Arc::clone(&seen);
     config.notification_observer = Some(Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    let count = Arc::clone(&seen);
+    config.unknown_reverse_request_observer = Some(Arc::new(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
     }));
     let (conn, rx) = connect_codex_app_server(Arc::clone(&registry), config)
@@ -518,23 +617,43 @@ async fn check_legacy_boundary(mode: &str) {
         result.is_err() && matches!(conn.transport_error(), DriverError::InvalidPayload { .. })
     );
     let _ = conn.shutdown().await;
+    assert_no_reverse_reply(&log, false);
     assert!(rx.is_empty() && seen.load(Ordering::SeqCst) == 0);
     assert!(!registry.is_pid_managed(pid));
 }
 
 async fn check_mux_boundary(mode: &str, raw: bool) {
     let registry = ManagedProcessRegistry::new();
-    let cfg = CodexMultiplexConfig::new(mock_spec(&format!("ndc-frame-{mode}"), None, None, None));
+    let dir = TempTestDir::new("ndc-mux-invalid");
+    let log = dir.path.join("log");
+    let cfg = CodexMultiplexConfig::new(mock_spec(
+        &format!("ndc-frame-{mode}"),
+        Some(&log),
+        None,
+        None,
+    ));
     let mux = connect_codex_multiplex_client(Arc::clone(&registry), cfg)
         .await
         .unwrap();
     let pid = mux.pid().unwrap();
+    let seen = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&seen);
+    let observer: CodexRoutedNotificationObserver = Arc::new(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let count = Arc::clone(&seen);
+    let config = CodexThreadRouteConfig {
+        unknown_reverse_request_observer: Some(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        })),
+        ..Default::default()
+    };
     let (_, route, mut rx) = if raw {
-        mux.thread_start_with_unknown_frames(&start("A"), CodexThreadRouteConfig::default(), None)
+        mux.thread_start_with_unknown_frames(&start("A"), config, Some(observer))
             .await
             .unwrap()
     } else {
-        mux.thread_start_routed(&start("A"), CodexThreadRouteConfig::default(), None)
+        mux.thread_start_routed(&start("A"), config, Some(observer))
             .await
             .unwrap()
     };
@@ -567,5 +686,69 @@ async fn check_mux_boundary(mode: &str, raw: bool) {
     }
     assert!(rx.is_empty());
     let _ = mux.shutdown().await;
+    assert_no_reverse_reply(&log, true);
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        u64::from(matches!(mode, "lf" | "crlf"))
+    );
     assert!(!registry.is_pid_managed(pid));
+}
+
+// 这些调用不会再次解码成功载荷，错误分类不能漏到成功分支。
+async fn check_ignored_payloads() {
+    for mode in ["ack", "ack-null", "ack-method", "ack-conflict", "ack-array"] {
+        for operation in ["delete", "archive", "interrupt"] {
+            let registry = ManagedProcessRegistry::new();
+            let config = CodexAppServerLaunchConfig::new(mock_spec(
+                &format!("ndc-frame-{mode}"),
+                None,
+                None,
+                None,
+            ));
+            let (conn, rx) =
+                connect_codex_app_server_with_unknown_frames(Arc::clone(&registry), config)
+                    .await
+                    .unwrap();
+            let pid = conn.pid().unwrap();
+            let result = timeout(WAIT, async {
+                match operation {
+                    "delete" => {
+                        conn.thread_delete(&ThreadDeleteParams {
+                            thread_id: "A".into(),
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                    }
+                    "archive" => {
+                        conn.thread_archive(&ThreadArchiveParams {
+                            thread_id: "A".into(),
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                    }
+                    _ => {
+                        conn.turn_interrupt(&TurnInterruptParams {
+                            thread_id: "A".into(),
+                            turn_id: "t".into(),
+                            extra: BTreeMap::new(),
+                        })
+                        .await
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if mode == "ack" {
+                result.unwrap();
+            } else {
+                assert!(
+                    result.is_err()
+                        && matches!(conn.transport_error(), DriverError::InvalidPayload { .. }),
+                    "{operation} accepted {mode}"
+                );
+            }
+            let _ = conn.shutdown().await;
+            assert!(rx.is_empty() && !registry.is_pid_managed(pid));
+        }
+    }
 }

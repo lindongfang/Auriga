@@ -2616,20 +2616,30 @@ impl WireEnvelopeCodec for CodexAppServerCodec {
     }
 }
 
+// 缺字段才取默认的 None。显式 null 必须参与信封分类，不能把请求或响应降为通知。
+fn present_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct RawEnvelope<'a> {
-    #[serde(default)]
-    jsonrpc: Option<&'a str>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_field")]
+    jsonrpc: Option<String>,
+    #[serde(default, deserialize_with = "present_field")]
     id: Option<Box<RawValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_field")]
     method: Option<String>,
+    // 保持已知通知缺参或空参时的兼容投影。
     #[serde(default)]
     params: Option<Box<RawValue>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_field")]
     result: Option<Box<RawValue>>,
-    #[serde(default)]
-    error: Option<CodexRpcErrorObject>,
+    #[serde(default, borrow, deserialize_with = "present_field")]
+    error: Option<&'a RawValue>,
 }
 
 /// 解析来自 `codex app-server` 的单行 JSONL 帧（允许省略 `"jsonrpc"`，若存在则必须为 `"2.0"`）。
@@ -2677,7 +2687,10 @@ pub fn parse_incoming_codex_message(line: &[u8]) -> Result<IncomingCodexMessage,
                 params: env.params,
             })
         }
-        (Some(raw_id), None, Some(result), None) if raw_id.get() != "null" => {
+        // 删除、归档和中断的调用者只检查操作是否成功，不能把空结果作为确认。
+        (Some(raw_id), None, Some(result), None)
+            if raw_id.get() != "null" && result.get() != "null" =>
+        {
             let parsed_id: CodexRequestId =
                 serde_json::from_str(raw_id.get()).map_err(|_| DriverError::InvalidPayload {
                     context: "Codex App Server 响应 id 类型无效",
@@ -2687,10 +2700,16 @@ pub fn parse_incoming_codex_message(line: &[u8]) -> Result<IncomingCodexMessage,
                 result,
             })
         }
-        (Some(raw_id), None, None, Some(error)) if raw_id.get() != "null" => {
+        (Some(raw_id), None, None, Some(raw_error))
+            if raw_id.get() != "null" && raw_error.get().starts_with('{') =>
+        {
             let parsed_id: CodexRequestId =
                 serde_json::from_str(raw_id.get()).map_err(|_| DriverError::InvalidPayload {
                     context: "Codex App Server 错误响应 id 类型无效",
+                })?;
+            let error =
+                serde_json::from_str(raw_error.get()).map_err(|_| DriverError::InvalidPayload {
+                    context: "Codex App Server 错误对象无效",
                 })?;
             Ok(IncomingCodexMessage::ErrorResponse {
                 id: RpcCorrelationId::from(&parsed_id),

@@ -108,6 +108,31 @@ impl Drop for UnknownFrame {
 }
 
 #[cfg(test)]
+pub(super) const INVALID_ENVELOPES: &[&str] = &[
+    r#"{"jsonrpc":null,"method":"future","params":{"threadId":"A"}}"#,
+    r#"{"jsonrpc":2.0,"method":"future","params":{"threadId":"A"}}"#,
+    r#"{"jsonrpc":{"2.0":null},"method":"future","params":{"threadId":"A"}}"#,
+    r#"{"jsonrpc":null,"id":1,"result":{}}"#,
+    r#"{"id":null,"method":"future","params":{"threadId":"A"}}"#,
+    r#"{"method":"future","params":{"threadId":"A"},"error":null}"#,
+    r#"{"method":"future","params":{"threadId":"A"},"result":null}"#,
+    r#"{"method":"turn/started","result":null,"params":{"threadId":"A"}}"#,
+    r#"{"id":7,"method":null,"result":{}}"#,
+    r#"{"id":7,"result":{},"error":null}"#,
+    r#"{"id":7,"result":null,"error":{"code":-32601,"message":"absent"}}"#,
+    r#"{"id":7,"method":"future","params":{"threadId":"A"},"result":null}"#,
+    r#"{"id":7,"method":"future","params":{"threadId":"A"},"error":null}"#,
+    r#"{"id":7,"error":[-32601,"absent",null]}"#,
+    r#"{"id":7,"error":null}"#,
+    r#"{"id":7,"result":null}"#,
+    r#"{"id":7,"result":null,"result":{}}"#,
+    r#"{"id":7,"method":null,"error":{"code":-32601,"message":"absent"}}"#,
+    r#"{"id":70,"method":"future","params":{"threadId":"A"},"result":{}}"#,
+    r#"{"id":70,"method":"future","params":{"threadId":"A"},"error":{"code":-1,"message":"err"}}"#,
+    r#"{"jsonrpc":"1.0","method":"future","params":{"threadId":"A"}}"#,
+];
+
+#[cfg(test)]
 mod tests {
     use super::super::protocol::{CodexAppServerCodec, IncomingCodexMessage};
     use super::*;
@@ -182,6 +207,51 @@ mod tests {
                 Err(crate::DriverError::InvalidPayload { .. })
             ));
             assert_eq!(frame_counts(), before);
+        }
+    }
+
+    #[test]
+    fn ndc_012_present_fields_cannot_disappear_during_classification() {
+        let before = frame_counts();
+        for (i, raw) in INVALID_ENVELOPES.iter().enumerate() {
+            assert!(
+                matches!(
+                    CodexAppServerCodec::parse_line(raw.as_bytes()),
+                    Err(crate::DriverError::InvalidPayload { .. })
+                ),
+                "invalid envelope case {i}"
+            );
+            assert_eq!(frame_counts(), before);
+        }
+    }
+
+    #[test]
+    fn ndc_010_decoded_version_preserves_legal_payloads() {
+        for header in ["", r#""jsonrpc":"2.0","#, r#""jsonrpc":"2\u002e0","#] {
+            let parse = |body: &str| {
+                let wire = format!(r#"{{{header}"ext":null,{body}}}"#);
+                CodexAppServerCodec::parse_line(wire.as_bytes()).unwrap()
+            };
+            assert!(matches!(
+                parse(r#""method":"future","params":null"#),
+                IncomingCodexMessage::Notification { params: None, .. }
+            ));
+            assert!(matches!(
+                parse(r#""method":"future","params":["A"]"#),
+                IncomingCodexMessage::Notification { params: Some(p), .. } if p.get() == r#"["A"]"#
+            ));
+            assert!(matches!(
+                parse(r#""id":7,"result":{"ext":null}"#),
+                IncomingCodexMessage::Response { result, .. } if result.get() == r#"{"ext":null}"#
+            ));
+            assert!(matches!(
+                parse(r#""id":7,"error":{"code":-32601,"message":"unsupported","data":null}"#),
+                IncomingCodexMessage::ErrorResponse { error, .. } if error.code == -32601
+            ));
+            assert!(matches!(
+                parse(r#""id":7,"method":"future","params":null"#),
+                IncomingCodexMessage::ServerRequest { params: None, .. }
+            ));
         }
     }
 

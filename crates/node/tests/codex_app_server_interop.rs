@@ -709,9 +709,60 @@ async fn verify_acp035_delete_fallback_matrix(
     );
     let del_err_log = std::fs::read_to_string(&wire_del_err).expect("del err wire log");
     assert_native_delete_requests(&del_err_log, "ext-thr-1", &["thread/delete"]);
+    check_malformed_delete_responses(adapter, spec, tmp).await;
     adapter.shutdown().await;
 
     // 2) thread/start 紧邻到达的绑定根审批与未绑定越权审批原子分流。
+}
+
+async fn check_malformed_delete_responses(
+    adapter: &HostHarnessAdapter,
+    spec: &HarnessLaunchSpec,
+    tmp: &TempTestDir,
+) {
+    let mut samples = Vec::new();
+    for mode in [
+        "null",
+        "conflict",
+        "null_method",
+        "array_error",
+        "null_result_error",
+        "null_method_error",
+    ] {
+        let wire = tmp.sub(&format!("del-{mode}-wire.jsonl"));
+        adapter.set_command(
+            "codex",
+            HarnessCommandSpec {
+                program: find_mock_codex_exe(),
+                env_overrides: BTreeMap::from([
+                    ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                    ("AURIGA_MOCK_DELETE_MODE".to_owned(), mode.to_owned()),
+                    (
+                        "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                        wire.to_string_lossy().into_owned(),
+                    ),
+                ]),
+                ..HarnessCommandSpec::default()
+            },
+        );
+        let outcome = adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await;
+        let log = std::fs::read_to_string(&wire).expect("invalid response log");
+        eprintln!(
+            "NDC-012 response={mode} outcome={outcome:?} archives={}",
+            log.matches("\"thread/archive\"").count()
+        );
+        samples.push((mode, outcome, log));
+    }
+    for (mode, outcome, log) in samples {
+        assert_eq!(
+            outcome,
+            Err(ContractErrorCategory::InvalidRequest),
+            "malformed {mode} response must not confirm deletion or authorize archive"
+        );
+        assert_native_delete_requests(&log, "ext-thr-1", &["thread/delete"]);
+    }
 }
 
 async fn verify_acp035_adjacent_approval_isolation() {
