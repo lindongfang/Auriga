@@ -611,6 +611,20 @@ impl HostHarnessAdapter {
             .register_alias(alias, primary_id)
     }
 
+    /// 仅供集成测试单独关闭指定后端。等待驱动时不持有注册表锁。
+    ///
+    /// # Errors
+    /// 注册表不可读或指定后端未注册时失败。
+    #[cfg(feature = "test-support")]
+    pub async fn shutdown_registered_backend(&self, id: &str) -> Result<(), ContractErrorCategory> {
+        let backend = self
+            .read_plugins()?
+            .backend_for(id)
+            .ok_or(ContractErrorCategory::InvalidRequest)?;
+        backend.shutdown().await;
+        Ok(())
+    }
+
     /// 为无专属会话前缀的新主项登记后端。
     ///
     /// # Errors

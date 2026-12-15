@@ -349,6 +349,9 @@ impl HeadlessHost {
         config: HeadlessHostConfig,
         verifier_override: Option<Box<dyn DeviceSignatureVerifier>>,
     ) -> Result<Self, HostStartError> {
+        // 每次尝试只消费本次装配，拒启也不能把它留给同线程的另一个宿主。
+        #[cfg(feature = "test-support")]
+        let extension_probe = super::extensions::probe::take_next();
         let (rt_handle, endpoint, blob_ingress_endpoint) = Self::startup_endpoints(&config)?;
         let persist = init_host_persistence(&config, &endpoint)?;
 
@@ -359,21 +362,13 @@ impl HeadlessHost {
         let recovery = Recovery::start(&process_registry)?;
         let stop_flag = Arc::new(AtomicBool::new(false));
         let env_cancel_flag = Arc::new(AtomicBool::new(false));
-        let (login_env_provider, harness_adapter) = build_harness_and_env(
-            &process_registry,
-            &env_cancel_flag,
-            config.login_env_provider.clone(),
-            config.harness_registry.clone(),
-            config.harness_request_timeout,
-            config.harness_turn_idle_timeout,
-            config.harness_approval_timeout,
-            config.harness_soft_cancel_grace_timeout,
-            config.shared_daemon_idle_sleep_timeout,
-            &config.paths.blobs_dir,
-            Arc::clone(&persist.harness_store),
-            persist.transcript_store.clone(),
-        )?;
+        let (login_env_provider, harness_adapter) =
+            build_harness_and_env(&process_registry, &env_cancel_flag, &config, &persist)?;
         // 宿主持有独占 DirectoryLock 且尚未装配控制面/活跃会话前，触发插件一次性启动清理钩子。
+        #[cfg(feature = "test-support")]
+        if let Some(p) = &extension_probe {
+            p.register_drivers(&harness_adapter);
+        }
         notify_start(&harness_adapter, &persist.dir_lock, &config.paths.data_dir);
 
         let assembly_inputs = HostRuntimeAssemblyInputs::from_config(
@@ -397,6 +392,8 @@ impl HeadlessHost {
             &assembled.app,
             persist.control_store.clone(),
             &assembled.shutdown_token,
+            #[cfg(feature = "test-support")]
+            extension_probe,
         );
         // 优先绑定并监听本机 Owner 通道与 Blob 上行旁路，然后再异步后台预热登录环境快照。
         #[cfg(feature = "test-support")]
@@ -1542,22 +1539,13 @@ impl AssembledControlPlane {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_harness_and_env(
     process_registry: &Arc<ManagedProcessRegistry>,
     env_cancel_flag: &Arc<AtomicBool>,
-    login_env_override: Option<Arc<LoginEnvProvider>>,
-    harness_registry: HarnessRegistryConfig,
-    request_timeout: Duration,
-    turn_idle_timeout: Duration,
-    approval_timeout: Option<Duration>,
-    soft_cancel_grace_timeout: Duration,
-    shared_daemon_idle_sleep_timeout: SharedDaemonIdleSleepOverride,
-    blobs_dir: &Path,
-    harness_store: Arc<HarnessRuntimeStore>,
-    transcript_store: Option<Arc<TranscriptStore>>,
+    config: &HeadlessHostConfig,
+    persist: &HostPersistenceState,
 ) -> Result<(Arc<LoginEnvProvider>, Arc<HostHarnessAdapter>), RegistrationError> {
-    let login_env_provider = login_env_override.unwrap_or_else(|| {
+    let login_env_provider = config.login_env_provider.clone().unwrap_or_else(|| {
         Arc::new(LoginEnvProvider::managed(
             Arc::clone(process_registry),
             Arc::clone(env_cancel_flag),
@@ -1566,19 +1554,19 @@ fn build_harness_and_env(
     });
     let mut adapter = HostHarnessAdapter::with_env_provider_and_timeout(
         Arc::clone(process_registry),
-        harness_registry,
+        config.harness_registry.clone(),
         Arc::clone(&login_env_provider),
-        request_timeout,
+        config.harness_request_timeout,
     )?
-    .with_runtime_store(harness_store)
-    .with_turn_idle_timeout(turn_idle_timeout)
-    .with_approval_timeout(approval_timeout)
-    .with_soft_cancel_grace_timeout(soft_cancel_grace_timeout)
+    .with_runtime_store(Arc::clone(&persist.harness_store))
+    .with_turn_idle_timeout(config.harness_turn_idle_timeout)
+    .with_approval_timeout(config.harness_approval_timeout)
+    .with_soft_cancel_grace_timeout(config.harness_soft_cancel_grace_timeout)
     .with_plugin_host_options(PluginHostOptions {
-        shared_daemon_idle_sleep_timeout,
+        shared_daemon_idle_sleep_timeout: config.shared_daemon_idle_sleep_timeout,
     })
-    .with_blobs_dir(blobs_dir.to_path_buf());
-    if let Some(store) = transcript_store {
+    .with_blobs_dir(config.paths.blobs_dir.clone());
+    if let Some(store) = persist.transcript_store.clone() {
         adapter = adapter.with_transcript_store(store);
     }
     let harness_adapter = Arc::new(adapter);

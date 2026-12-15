@@ -1,12 +1,16 @@
 //! 真实嵌入节点、首帧协商与模拟 ACP 进程。
+#[path = "read_only_extensions/dual.rs"]
+mod dual;
+#[path = "read_only_extensions/owner.rs"]
+mod extension_owner;
+use extension_owner::{Owner, owner};
 mod support;
 use auriga_extension::api::{Event, Kind, Reception};
 use auriga_node::test_support::extension_probe::{Probe, observe_next_start};
 use auriga_node::{Node, NodeConfig};
 use auriga_protocol::{
-    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, ExtensionCommand,
-    ExtensionKind as K, ExtensionOp as Op, ExtensionStatus, FEATURE_READ_ONLY_EXTENSIONS_V1,
-    HelloFrame, ServerFrame, SessionCreateParams, SessionPromptParams,
+    ClientKind, CommandOutcome, CommandPayload, CommandResponse, ExtensionKind as K,
+    ExtensionOp as Op, SessionCreateParams, SessionPromptParams,
 };
 use auriga_protocol::{SessionCancelParams, SessionListParams};
 use std::{
@@ -15,136 +19,73 @@ use std::{
     time::Duration,
 };
 use support::{TempTestDir, find_mock_acp_exe};
-use tokio::sync::mpsc::{Receiver, Sender};
 
 fn start(root: &TempTestDir) -> Node {
     Node::start(NodeConfig::new(root.sub("data"), root.sub("logs")).unwrap()).unwrap()
 }
-struct Owner {
-    node: String,
-    tx: Sender<ClientFrame>,
-    rx: Receiver<ServerFrame>,
-    seq: u32,
-}
 impl Owner {
     async fn connect(node: &Node, kind: ClientKind, feature: bool) -> Self {
-        let (tx, mut rx) = node.open_in_process_channel();
-        let mut hello = HelloFrame::current(kind);
-        if feature {
-            hello.features.push(FEATURE_READ_ONLY_EXTENSIONS_V1.into());
-        }
-        tx.send(ClientFrame::Hello {
-            hello,
-            device_assertion: None,
-        })
-        .await
-        .unwrap();
-        let Some(ServerFrame::Welcome { welcome }) = rx.recv().await else {
-            panic!("welcome")
-        };
-        assert_eq!(
-            welcome
-                .accepted_features
-                .iter()
-                .any(|f| f == FEATURE_READ_ONLY_EXTENSIONS_V1),
-            feature
-        );
-        Self {
-            node: node.node_id().into(),
-            tx,
-            rx,
-            seq: 0,
-        }
-    }
-    async fn send(&mut self, id: &str, command: CommandPayload) -> CommandOutcome {
-        self.tx
-            .send(ClientFrame::Command {
-                request_id: id.into(),
-                command,
-            })
-            .await
-            .unwrap();
-        let Some(ServerFrame::CommandResult {
-            request_id,
-            outcome,
-        }) = tokio::time::timeout(Duration::from_secs(12), self.rx.recv())
-            .await
-            .unwrap()
-        else {
-            panic!("response")
-        };
-        assert_eq!(request_id, id);
-        outcome
-    }
-    fn op(&self, name: &str, operation: Op, kind: Option<K>) -> CommandPayload {
-        CommandPayload::ReadOnlyExtension(ExtensionCommand {
-            extension_id: name.into(),
-            operation,
+        Self::handshake(
+            node.node_id(),
+            node.open_in_process_channel(),
             kind,
-            node_id: self.node.clone(),
-        })
-    }
-    async fn change(&mut self, key: &str, name: &str, op: Op, kind: Option<K>) -> ExtensionStatus {
-        let command = self.op(name, op, kind);
-        let result = self.send(key, command).await;
-        let CommandOutcome::Ok {
-            response: CommandResponse::ReadOnlyExtension(status),
-        } = result
-        else {
-            panic!("extension command failed {key}")
-        };
-        status
-    }
-    async fn status(&mut self, name: &str) -> ExtensionStatus {
-        self.seq += 1;
-        self.change(&format!("status-{}", self.seq), name, Op::Status, None)
-            .await
-    }
-    async fn wait(&mut self, name: &str, count: u32) {
-        tokio::time::timeout(Duration::from_secs(12), async {
-            loop {
-                let s = self.status(name).await;
-                assert_eq!(s.enqueue_errors, 0);
-                assert!(s.received <= count, "unexpected delivery");
-                if s.received == count && s.pending == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
+            feature,
+        )
         .await
-        .unwrap();
     }
+
     async fn prompt(&mut self, root: &TempTestDir, tag: &str, text: &str) -> String {
+        self.prompt_via(root, tag, text, "agy").await
+    }
+
+    async fn prompt_via(
+        &mut self,
+        root: &TempTestDir,
+        tag: &str,
+        text: &str,
+        driver: &str,
+    ) -> String {
+        let sid = self.create_via(root, tag, driver).await;
+        self.submit(&sid, tag, text).await;
+        sid
+    }
+
+    async fn try_create(&mut self, root: &TempTestDir, tag: &str, driver: &str) -> CommandOutcome {
         let ws = root.sub(tag);
         fs::create_dir_all(&ws).unwrap();
-        let result = self
-            .send(
-                &format!("create-{tag}"),
-                CommandPayload::SessionCreate(SessionCreateParams {
-                    workspace_path: ws.display().to_string(),
-                    harness_id: "agy".into(),
-                    title: None,
-                    model: None,
-                    permission_mode: None,
-                    use_worktree: None,
-                    base_branch: None,
-                    new_branch: None,
-                    session_options: std::collections::BTreeMap::new(),
-                }),
-            )
-            .await;
+        self.send(
+            &format!("create-{tag}"),
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.display().to_string(),
+                harness_id: driver.into(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
+            }),
+        )
+        .await
+    }
+    async fn create_via(&mut self, root: &TempTestDir, tag: &str, driver: &str) -> String {
+        let result = self.try_create(root, tag, driver).await;
         let CommandOutcome::Ok {
             response: CommandResponse::SessionCreate(res),
         } = result
         else {
             panic!("create session")
         };
+        res.session_id
+    }
+
+    async fn submit(&mut self, id: &str, tag: &str, text: &str) {
         let outcome = self
             .send(
                 &format!("prompt-{tag}"),
                 CommandPayload::SessionPrompt(SessionPromptParams {
-                    session_id: res.session_id.clone(),
+                    session_id: id.into(),
                     text: text.into(),
                     attachment_blob_ids: vec![],
                     effort: None,
@@ -153,7 +94,6 @@ impl Owner {
             )
             .await;
         assert!(matches!(outcome, CommandOutcome::Ok { .. }));
-        res.session_id
     }
     async fn state(&mut self, id: &str, running: bool, pending: u32) {
         tokio::time::timeout(Duration::from_secs(12), async {
@@ -361,12 +301,18 @@ async fn roext_010_broadcast_to_subscribers_only() {
     assert_eq!(first[0].id, second[2].id);
 }
 #[derive(Default)]
-struct Events(Mutex<Vec<(String, Event)>>);
+struct Events(Mutex<Vec<(String, Event)>>, Option<std::path::PathBuf>);
 impl Probe for Events {
     fn receive(&self, id: &str, event: &Event) -> Option<Reception> {
         let Event { id: key, kind: _ } = event;
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(dir) = &self.1 {
+            assert!(
+                !record_once(dir, event),
+                "repeated effect after abnormal exit"
+            );
+        }
         self.0.lock().unwrap().push((id.into(), event.clone()));
         None
     }
@@ -408,10 +354,25 @@ fn grant(id: &str) -> auriga_control_store::extensions::Mutation {
     }
 }
 
+// 受控业务替身以创建空文件为唯一效果。原子创建和持久去重共用一个结果。
+fn record_once(dir: &std::path::Path, event: &Event) -> bool {
+    assert!(event.id.len() == 64 && event.id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let path = dir.join(&event.id);
+    match fs::File::create_new(path) {
+        Ok(file) => {
+            file.sync_all().unwrap();
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(err) => panic!("effect failed {:?}", err.kind()),
+    }
+}
+
 struct Crash(std::path::PathBuf);
 impl Probe for Crash {
     fn receive(&self, id: &str, event: &Event) -> Option<Reception> {
         assert_eq!(id, "counter");
+        assert!(record_once(&self.0.join("effects"), event));
         fs::write(self.0.join("received"), &event.id).unwrap();
         std::process::exit(17);
     }
@@ -454,6 +415,7 @@ async fn roext_009_011_013_restart_and_restore() {
     store.shutdown().unwrap();
     let backup = root.sub("backup.aurigabk");
     create_offline_backup(&data, &backup).unwrap();
+    fs::create_dir(root.sub("effects")).unwrap();
     fs::write(root.sub("test.marker"), b"roext-isolated").unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "roext_009_011_013_restart_and_restore"])
@@ -475,7 +437,7 @@ async fn roext_009_011_013_restart_and_restore() {
         key
     );
     store.shutdown().unwrap();
-    let events = Arc::new(Events::default());
+    let events = Arc::new(Events(Mutex::default(), Some(root.sub("effects"))));
     for count in [1, 0] {
         observe_next_start(events.clone());
         let node = start(&root);
@@ -484,6 +446,7 @@ async fn roext_009_011_013_restart_and_restore() {
         o.wait(a, 0).await;
         node.shutdown().await;
     }
+    assert_eq!(fs::read_dir(root.sub("effects")).unwrap().count(), 1);
     assert_eq!(
         *events.0.lock().unwrap(),
         [(
@@ -565,10 +528,18 @@ async fn roext_012_sqlite_failure_does_not_fail_session() {
     .await
     .unwrap();
     node.shutdown().await;
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute_batch("DROP TRIGGER test_fault;")
-        .unwrap();
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        for table in ["extension_publication", "extension_delivery"] {
+            assert_eq!(
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        c.execute_batch("DROP TRIGGER test_fault;").unwrap();
+    }
     let node = start(&root);
     let mut owner = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
     owner.prompt(&root, "healthy", "normal").await;

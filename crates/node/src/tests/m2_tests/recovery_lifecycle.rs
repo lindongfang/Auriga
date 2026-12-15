@@ -54,7 +54,7 @@ impl LifecycleHooks {
 
     pub(super) fn create_session(
         &self,
-        inner: &InMemoryControlStore,
+        inner: &dyn ControlStore,
         record: SessionRecord,
     ) -> Result<SessionRecord, ControlStoreError> {
         let next = self.next.lock().unwrap().take();
@@ -79,7 +79,7 @@ impl LifecycleHooks {
 
     pub(super) fn delete_session_hard(
         &self,
-        inner: &InMemoryControlStore,
+        inner: &dyn ControlStore,
         sid: &str,
     ) -> Result<bool, ControlStoreError> {
         self.deletes.read(sid);

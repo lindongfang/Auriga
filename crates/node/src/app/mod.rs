@@ -422,6 +422,20 @@ impl ControlPlaneApp {
         self.session_hub.active_session_count().await
     }
 
+    /// 每个测试节点最多选择一个合成请求键。只暂停第一次取得执行资格的调用。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe_test_command(
+        &self,
+        client: &str,
+        request: &str,
+        events: tokio::sync::mpsc::Sender<&'static str>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> bool {
+        self.idempotency
+            .observe_key(client, request, events, release)
+    }
+
     /// 显式卸载指定空闲会话（停机或测试构造干净冷会话恢复）。
     #[cfg(any(test, feature = "test-support"))]
     pub async fn unload_session(&self, session_id: &str) {

@@ -1,3 +1,4 @@
+mod names;
 use super::{HarnessRegistryConfig, HostHarnessAdapter};
 use crate::ports::harness::{ColdOperation, HarnessLaunchSpec, HarnessPort, NativeDeletion};
 use auriga_harness_api as api;

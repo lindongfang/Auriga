@@ -9,7 +9,15 @@
 //! - 覆盖 D9 协议白名单平滑换代与 `harness_reload_env` 本机重采（拒绝远程端）；
 //! - 覆盖 D11 双独立 `--data-dir` 实例启动持锁扫孤儿与并发隔离及全目录零泄漏扫描。
 
+#[path = "support/extension_traffic.rs"]
+mod extension_traffic;
+#[path = "harness_governance_d1_d11_e2e/receipts.rs"]
+mod receipts;
+#[path = "harness_governance_d1_d11_e2e/extension_traffic.rs"]
+mod shared;
 mod support;
+use auriga_protocol::ExtensionOp as Op;
+use extension_traffic::{Ready, Traffic};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1064,6 +1072,13 @@ fn register_tiered_codex(cfg: &mut HeadlessHostConfig, wire: &Path, meta: &Path,
         ("AURIGA_MOCK_CODEX_LOG", wire.display().to_string()),
         ("AURIGA_MOCK_CODEX_META_LOG", meta.display().to_string()),
         (
+            "AURIGA_MOCK_CODEX_STDIN_LOG",
+            wire.with_extension("raw").display().to_string(),
+        ),
+        ("AURIGA_TEST_PASSTHROUGH", "hdz透传".to_owned()),
+        ("AURIGA_TEST_OVERRIDE", "hdzoverride".to_owned()),
+        ("AURIGA_LOCAL_IPC_ENDPOINT", "hdzinternal".to_owned()),
+        (
             "AURIGA_MOCK_UNSUBSCRIBE_MODE",
             if delayed { "hang" } else { "ok" }.to_owned(),
         ),
@@ -1251,11 +1266,22 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
         );
     }
 
+    let work = tmp_def.sub("shared");
+    fs::create_dir(&work).unwrap();
+    let control = capacity(&work, false).await;
+    let managed = capacity(&work, true).await;
+    assert!(control.eq(&managed), "subscription changed shared requests");
+    tiered_idle().await;
+}
+
+// 同一真实工作目录，两个独立节点，不复用身份、配置或进程。
+#[allow(clippy::too_many_lines)]
+async fn capacity(ws_lru: &Path, managed: bool) -> Vec<(usize, Value)> {
     // 2) D4：SharedServer 热线程 LRU(8) 实测（1 个在途挂起会话 + 9 条顺序完成空闲会话，淘汰最老空闲且不误删活跃会话）。
     let tmp_lru = TempTestDir::new("d4-lru8");
     let lru_wire = tmp_lru.sub("lru-wire.jsonl");
     let lru_meta = tmp_lru.sub("lru-meta.log");
-    let (mut cfg_lru, ws_lru, _) = base_host_config(&tmp_lru, "lru");
+    let (mut cfg_lru, _, _) = base_host_config(&tmp_lru, "lru");
     register_tiered_codex(&mut cfg_lru, &lru_wire, &lru_meta, true);
     cfg_lru.harness_request_timeout = Duration::from_secs(2);
     let operation_timeout = cfg_lru.harness_request_timeout;
@@ -1263,11 +1289,17 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     cfg_lru.shared_daemon_idle_sleep_timeout =
         SharedDaemonIdleSleepOverride::After(Duration::from_secs(60));
 
+    let ready = Ready::observe();
     let host_lru = HeadlessHost::start(cfg_lru).expect("start lru host");
+    assert_eq!(
+        host_lru.harness_adapter().inspect_native_lifecycle("codex"),
+        auriga_harness_api::NativeLifecycle::SharedServer
+    );
+    let mut traffic = Traffic::start(&host_lru, &tmp_lru, managed, &ready).await;
     let mut client_lru = InProcessProtocolClient::connect_local_owner(&host_lru).await;
 
     // 先起 1 个保持在途运行态（带待决审批）的会话 s_busy，确保绝不被 LRU 淘汰。
-    let sid_busy = create_session(&mut client_lru, &ws_lru, "codex", None, None).await;
+    let sid_busy = create_session(&mut client_lru, ws_lru, "codex", None, None).await;
     assert!(!lru_meta.exists() && !lru_wire.exists());
     client_lru
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -1292,7 +1324,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
         }
     };
 
-    let cwd = canonicalize_workspace_path(&ws_lru).expect("workspace");
+    let cwd = canonicalize_workspace_path(ws_lru).expect("workspace");
     let start = || Some(("thread/start", json!({"cwd": cwd})));
     let busy_thread = thread_id(&host_lru, &sid_busy);
     let initial = codex_requests(&lru_wire);
@@ -1301,10 +1333,30 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     let &[pid] = launches.as_slice() else {
         panic!("expected one shared process")
     };
+    let child = shared::launches(&lru_meta)[0];
+    shared::live(&host_lru, child);
     let mut processed = initial.len();
     let mut idle: Vec<(String, String, StreamResumeCursor)> = Vec::with_capacity(9);
     for idx in 0..9 {
-        let sid = create_session(&mut client_lru, &ws_lru, "codex", None, None).await;
+        if idx == 7 {
+            wait_active_sessions_eq(&mut client_lru, 8).await;
+            let mut viewer = InProcessProtocolClient::connect_local_owner(&host_lru).await;
+            browse(
+                &mut viewer,
+                "oldest",
+                &idle[0].0,
+                Some(idle[0].2),
+                &lru_wire,
+                processed,
+            )
+            .await;
+            leave(&mut viewer, "oldest").await;
+            traffic.change(&host_lru, &tmp_lru, Op::Revoke).await;
+        } else if idx == 8 {
+            traffic.change(&host_lru, &tmp_lru, Op::Disable).await;
+        }
+        let model = (idx == 3).then_some("custom/shared-test");
+        let sid = create_session(&mut client_lru, ws_lru, "codex", model, None).await;
         active_session_count(&mut client_lru).await;
         assert_eq!(
             codex_requests(&lru_wire).len(),
@@ -1323,7 +1375,12 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             wait_unsubscribed(&lru_wire, old).await;
         }
         let calls = codex_requests(&lru_wire);
-        assert_codex_turn(&calls[processed..], start(), &thread, &text, evicted);
+        let open = if let Some(m) = model {
+            Some(("thread/start", json!({"cwd":cwd,"model":m})))
+        } else {
+            start()
+        };
+        assert_codex_turn(&calls[processed..], open, &thread, &text, evicted);
         processed = calls.len();
         if idx == 7 {
             // 替身已收到 s1 的注销，延迟 10 秒回复。在生产注销租约到期前完成一次短查询。
@@ -1343,7 +1400,18 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             assert_eq!(calls[processed]["method"], "thread/list");
             processed = calls.len();
         }
+        traffic.completed(&host_lru, &tmp_lru).await;
+        eprintln!(
+            "DREG-006 managed={managed} session={} evicted={} confirmed={} elapsed_ms={}",
+            idx + 1,
+            idx.saturating_sub(6),
+            traffic.count(),
+            began.elapsed().as_millis()
+        );
         idle.push((sid, thread, cursor));
+    }
+    for op in [Op::Enable, Op::Grant] {
+        traffic.change(&host_lru, &tmp_lru, op).await;
     }
     wait_active_sessions_eq(&mut client_lru, 8).await;
     assert!(live_os_process_ids().expect("live pids").contains(&pid));
@@ -1417,6 +1485,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
     else {
         panic!("expected session list")
     };
+    traffic.completed(&host_lru, &tmp_lru).await;
     let resumed = list
         .sessions
         .iter()
@@ -1436,6 +1505,7 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
         None,
     );
 
+    traffic.completed(&host_lru, &tmp_lru).await;
     // 释放 s_busy 审批并正常完结。
     let decided = client_lru
         .approval_decide(
@@ -1457,9 +1527,12 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             break;
         }
     }
+    traffic.completed(&host_lru, &tmp_lru).await;
+    assert_eq!(traffic.count(), if managed { 10 } else { 0 });
     assert_eq!(codex_launches(&lru_meta), [pid]);
-    assert!(host_lru.process_registry().is_pid_managed(pid));
-    drop(client_lru);
+    shared::live(&host_lru, child);
+    let requests = shared::checked_calls(&lru_meta, &lru_wire, true);
+    drop((traffic, client_lru));
     host_lru.shutdown().await;
     assert!(
         !live_os_process_ids()
@@ -1467,6 +1540,12 @@ async fn d4_d5_d7_tiered_idle_reclaim_shared_lru8_and_session_process_1800s_e2e(
             .contains(&pid)
     );
 
+    shared::reaped(&host_lru, &[child]);
+    requests
+}
+
+#[allow(clippy::too_many_lines)]
+async fn tiered_idle() {
     // 3) D7 + D5：同宿主内 SessionProcess 先卸载（250ms），SharedServer 延后卸载（2500ms），全空置后守护休眠（350ms）。
     let tmp_diff = TempTestDir::new("d7-tiered-diff");
     let diff_wire = tmp_diff.sub("diff-wire.jsonl");
@@ -1613,6 +1692,7 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
             ..HarnessCommandSpec::default()
         },
     );
+    receipts::register(&mut reg, &tmp);
     cfg.harness_registry = reg;
     cfg.harness_turn_idle_timeout = Duration::from_millis(200);
 
@@ -1674,11 +1754,14 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         .expect("initial watch snapshot for client_b");
     let ServerFrame::WatchUpdate {
         state: WatchState::SessionsSummary(sessions),
-        ..
+        revision,
+        subscription_id,
     } = first_b
     else {
         panic!("expected SessionsSummary for client_b");
     };
+    assert_eq!(subscription_id, "watch-b");
+    eprintln!("DREG-007 watch initial_revision={revision}");
     let row_b = sessions
         .iter()
         .find(|s| s.session_id == sid)
@@ -1695,49 +1778,9 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         "静默软提示期间绝不可强杀健康 ACP 子进程"
     );
 
-    let rename = |title: &str| {
-        CommandPayload::SessionRename(auriga_protocol::SessionRenameParams {
-            session_id: sid.clone(),
-            title: Some(title.to_owned()),
-        })
-    };
-    let mut writer = InProcessProtocolClient::connect_local_owner(&host).await;
-    let mut retry = InProcessProtocolClient::connect_local_owner(&host).await;
-    let (first, duplicate) = tokio::join!(
-        writer.send_command_with_id("idle-rename", rename("receipt-title-b")),
-        retry.send_command_with_id("idle-rename", rename("receipt-title-b")),
-    );
-    let first = first.expect("rename while idle");
-    assert_eq!(first, duplicate.expect("concurrent retry"));
-    writer
-        .send_command_with_id("later-rename", rename("receipt-title-c"))
-        .await
-        .expect("rename again");
-    assert_eq!(
-        first,
-        writer
-            .send_command_with_id("idle-rename", rename("receipt-title-b"))
-            .await
-            .unwrap()
-    );
-    let mut saw_latest = false;
-    while let Some(frame) = client_b.next_frame(Duration::from_secs(2)).await {
-        if let ServerFrame::WatchUpdate {
-            state: WatchState::SessionsSummary(rows),
-            ..
-        } = frame
-            && let Some(row) = rows.iter().find(|row| {
-                row.session_id == sid && row.title.as_deref() == Some("receipt-title-c")
-            })
-        {
-            assert!(row.idle_warning.is_some());
-            saw_latest = true;
-            break;
-        }
-    }
-    assert!(saw_latest);
-    drop(writer);
-    drop(retry);
+    assert_ne!(row_b.title.as_deref(), Some("receipt-title-b"));
+    let first = receipts::rename_while_idle(&host, &sid, &mut client_b, revision).await;
+    let rename = |t: &str| receipts::rename(&sid, t);
 
     // 3) 校验 transcript.db 零软提示落库。
     let ts = host.transcript_store().expect("transcript store");
@@ -1759,6 +1802,7 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
             && let Some(row) = sessions.iter().find(|s| s.session_id == sid)
             && row.idle_warning.is_none()
         {
+            assert!(row.is_running);
             cleared = true;
             break;
         }
@@ -1800,9 +1844,13 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
     assert!(!history_dbg.contains("idleWarning"));
     assert!(!history_dbg.contains("idle_warning"));
 
+    let configs = receipts::configure_twice(&host, &ws, &sid).await;
     drop(client_b);
     drop(client_a);
     host.shutdown().await;
+    let config_wire = fs::read(tmp.sub("config-wire")).unwrap();
+    let commands = std::str::from_utf8(&config_wire).unwrap();
+    assert_eq!(commands.matches("RPC:session/set_mode:").count(), 2);
     {
         let db = rusqlite::Connection::open_with_flags(
             &control_path,
@@ -1813,13 +1861,14 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
             "SELECT count(*), sum(payload LIKE '%idleWarning%' OR payload LIKE '%triggeredAtMs%' OR payload LIKE '%receipt-title-%') FROM command_idempotency",
             [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
         assert!(total >= 4);
+        receipts::rows(&db, &sid, &configs);
         assert_eq!(polluted, 0, "real-time state leaked into command receipts");
     }
     {
         let db = rusqlite::Connection::open(&control_path).unwrap();
         assert_eq!(
             db.execute(
-                "UPDATE command_idempotency SET payload=?1 WHERE request_id='later-rename'",
+                "UPDATE command_idempotency SET payload=?1 WHERE request_id='corrupt-rename'",
                 [r#"{"SessionRename":{"session_id":"PRIVATE-other"}}"#]
             )
             .unwrap(),
@@ -1846,12 +1895,13 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         ),
     ] {
         let (category, message) = client
-            .send_command_with_id("later-rename", rename(title))
+            .send_command_with_id("corrupt-rename", rename(title))
             .await
             .unwrap_err();
         assert_eq!(category, expected);
         assert!(!message.contains("PRIVATE-other"));
     }
+    receipts::repeated(&mut client, &sid, &configs).await;
     let snapshot = client
         .subscribe_watch("after-restart", WatchTopic::SessionsSummary)
         .await
@@ -1860,6 +1910,7 @@ async fn d8_idle_soft_warning_resubscribe_mid_turn_clear_and_zero_transcript_e2e
         matches!(snapshot, ServerFrame::WatchUpdate {state: WatchState::SessionsSummary(rows),..}
         if rows.iter().any(|row| row.session_id == sid && row.title.as_deref() == Some("receipt-title-c") && row.idle_warning.is_none()))
     );
+    receipts::verify_native(&mut client, &tmp, &configs, &config_wire).await;
     drop(client);
     host.shutdown().await;
 }

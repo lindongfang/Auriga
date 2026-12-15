@@ -3,6 +3,7 @@
 //! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`SESS-063`~`SESS-066`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
+mod receipts;
 mod recovery_lifecycle;
 mod recovery_tests;
 mod recovery_watermark;
@@ -74,7 +75,8 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 }
 
 struct FaultyControlStore {
-    inner: InMemoryControlStore,
+    inner: Arc<dyn ControlStore>,
+    writes: receipts::Writes,
     catalog_reads: recovery_tests::ReadProbe,
     fail_catalog_read: AtomicBool,
     unversioned: AtomicBool,
@@ -95,7 +97,8 @@ struct FaultyControlStore {
 impl FaultyControlStore {
     fn new() -> Self {
         Self {
-            inner: InMemoryControlStore::new(),
+            inner: Arc::new(InMemoryControlStore::new()),
+            writes: receipts::Writes::default(),
             catalog_reads: recovery_tests::ReadProbe::default(),
             fail_catalog_read: AtomicBool::new(false),
             unversioned: AtomicBool::new(false),
@@ -155,7 +158,7 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn create_session(&self, record: SessionRecord) -> Result<SessionRecord, ControlStoreError> {
-        self.lifecycle.create_session(&self.inner, record)
+        self.lifecycle.create_session(self.inner.as_ref(), record)
     }
 
     fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>, ControlStoreError> {
@@ -252,6 +255,7 @@ impl ControlStore for FaultyControlStore {
         prune_before_ms: i64,
     ) -> Result<(), ControlStoreError> {
         self.persistent_record_calls.fetch_add(1, Ordering::SeqCst);
+        self.writes.observe(&entry);
         if self
             .fail_idempotency_write_once
             .swap(false, Ordering::SeqCst)
@@ -321,7 +325,8 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
-        self.lifecycle.delete_session_hard(&self.inner, session_id)
+        self.lifecycle
+            .delete_session_hard(self.inner.as_ref(), session_id)
     }
 
     fn find_session_by_native_id(
@@ -990,6 +995,15 @@ fn pair_and_admit_remote(
     device_id: &str,
     kind: PairedDeviceKind,
 ) -> crate::domain::trust::ConnectionGrant {
+    admit_with_key(env, device_id, kind, vec![1, 2, 3])
+}
+
+fn admit_with_key(
+    env: &TestEnv,
+    device_id: &str,
+    kind: PairedDeviceKind,
+    public_key: Vec<u8>,
+) -> crate::domain::trust::ConnectionGrant {
     let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
     let local = env
         .app
@@ -1010,7 +1024,7 @@ fn pair_and_admit_remote(
             PairedDevice {
                 device_id: device_id.to_owned(),
                 kind,
-                public_key: vec![1, 2, 3],
+                public_key,
             },
         )
         .unwrap_or_else(|e| panic!("approve_pairing failed: {e:?}"));
@@ -2543,26 +2557,30 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
     env.app.shutdown_sessions().await;
 }
 
+fn audit_script() -> InteractiveScript {
+    InteractiveScript::RequestPermission {
+        subagent_session_id: None,
+        approval_id: "appr-audit-1".to_owned(),
+        tool_call_id: "tc-audit".to_owned(),
+        tool_name: "shell.exec".to_owned(),
+        options: vec![HarnessPermissionOption {
+            option_id: "allow_once".to_owned(),
+            option_id_raw_json: "\"allow_once\"".to_owned(),
+            label: Some("Allow".to_owned()),
+            kind: Some("allow_once".to_owned()),
+            raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
+        }],
+        finish_after_decision: true,
+        commit_decision: true,
+    }
+}
+
 #[tokio::test]
 async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leakage() {
     let prompt_secret = "AURIGA_APPR_PROMPT_SECRET_991122";
     let tool_secret = "AURIGA_APPR_TOOL_ARG_SECRET_334455";
     let env = build_env(
-        InteractiveScript::RequestPermission {
-            subagent_session_id: None,
-            approval_id: "appr-audit-1".to_owned(),
-            tool_call_id: "tc-audit".to_owned(),
-            tool_name: "shell.exec".to_owned(),
-            options: vec![HarnessPermissionOption {
-                option_id: "allow_once".to_owned(),
-                option_id_raw_json: "\"allow_once\"".to_owned(),
-                label: Some("Allow".to_owned()),
-                kind: Some("allow_once".to_owned()),
-                raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
-            }],
-            finish_after_decision: true,
-            commit_decision: true,
-        },
+        audit_script(),
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
     );

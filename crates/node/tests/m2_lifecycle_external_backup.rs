@@ -350,33 +350,45 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
     let ws = tmp.sub("ws");
     fs::create_dir_all(&ws).expect("ws");
     let mut source_ids = std::collections::HashSet::new();
-    for node in ["source", "child"] {
+    let launch = |node: &str| {
         let data = tmp.sub(node);
-        let launch = || {
-            let mut registry = HarnessRegistryConfig::new();
-            registry.register(
-                "codex",
-                HarnessCommandSpec {
-                    program: support::find_mock_codex_exe(),
-                    env_overrides: BTreeMap::from([(
-                        "AURIGA_HOST_TEST_MOCK_CODEX".into(),
-                        "1".into(),
-                    )]),
-                    ..HarnessCommandSpec::default()
-                },
-            );
-            start_e2e_host(
-                &data,
-                &tmp.sub(&format!("logs-{node}")),
-                registry,
-                SessionResourcePolicy::standard(),
-                None,
-                false,
-            )
-        };
-        let host = launch();
+        let mut registry = HarnessRegistryConfig::new();
+        registry.register(
+            "codex",
+            HarnessCommandSpec {
+                program: support::find_mock_codex_exe(),
+                env_overrides: BTreeMap::from([
+                    ("AURIGA_HOST_TEST_MOCK_CODEX".into(), "1".into()),
+                    (
+                        "AURIGA_MOCK_CODEX_STDIN_LOG".into(),
+                        tmp.sub(&format!("wire-{node}")).display().to_string(),
+                    ),
+                ]),
+                ..HarnessCommandSpec::default()
+            },
+        );
+        start_e2e_host(
+            &data,
+            &tmp.sub(&format!("logs-{node}")),
+            registry,
+            SessionResourcePolicy::standard(),
+            None,
+            false,
+        )
+    };
+    let mut pairs = Vec::new();
+    for node in ["source", "child"] {
+        let host = launch(node);
         let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
-        let source = create_with_receipt(&mut owner, &ws, "codex").await;
+        let create = receipt_create_command(&ws, "codex");
+        let CommandResponse::SessionCreate(created) = owner
+            .send_command_with_id("receipt-create", create.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("create")
+        };
+        let source = created.session_id.clone();
         assert!(source_ids.insert(source.clone()));
         assert!(owner.subscribe_cursor("sub", &source, None).await.is_none());
         owner
@@ -403,6 +415,16 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
         else {
             panic!("expected fork")
         };
+        assert_eq!(host.control_store().list_sessions(true).unwrap().len(), 2);
+        pairs.push((node, host, owner, create, created, fork, child));
+    }
+    // 每一轮删除和重放均保留另一节点在线，逐行比较其关联会话。
+    let mut previous: Option<HeadlessHost> = None;
+    while let Some((node, host, mut owner, create, created, fork, child)) = pairs.pop() {
+        let other = pairs.first().map(|p| &p.1).or(previous.as_ref()).unwrap();
+        assert_ne!(host.node_id(), other.node_id());
+        let peer = other.control_store().list_sessions(true).unwrap();
+        let source = created.session_id.clone();
         let target = if node == "source" {
             &source
         } else {
@@ -416,11 +438,23 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
             .send_command_with_id("delete", delete.clone())
             .await
             .expect("delete");
+        let survivor = host.control_store().list_sessions(true).unwrap();
+        assert_eq!(survivor.len(), 1);
+        assert_ne!(&survivor[0].session_id, target);
         drop(owner);
         host.shutdown().await;
-        let restarted = launch();
+        let path = tmp.sub(&format!("wire-{node}"));
+        let before = fs::read(&path).unwrap();
+        assert!(!before.is_empty());
+        let restarted = launch(node);
         let mut client = InProcessProtocolClient::connect_local_owner(&restarted).await;
-        assert_eq!(create_with_receipt(&mut client, &ws, "codex").await, source);
+        assert_eq!(
+            client
+                .send_command_with_id("receipt-create", create)
+                .await
+                .unwrap(),
+            CommandResponse::SessionCreate(created)
+        );
         assert_eq!(
             client
                 .send_command_with_id("fork", fork)
@@ -445,9 +479,25 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
                 id != target
             );
         }
+        assert!(
+            survivor.eq(&restarted.control_store().list_sessions(true).unwrap()),
+            "unexpected stored state"
+        );
+        assert!(
+            peer.eq(&other.control_store().list_sessions(true).unwrap()),
+            "unexpected stored state"
+        );
+        assert!(
+            fs::read(&path).unwrap().eq(&before),
+            "replay sent a driver command"
+        );
         drop(client);
-        restarted.shutdown().await;
+        if let Some(prior) = previous.replace(restarted) {
+            prior.shutdown().await;
+        }
+        eprintln!("DREG-010 node={node} replay=3 new_frames=0 peer_unchanged=true");
     }
+    previous.unwrap().shutdown().await;
 }
 
 async fn create_session_and_sub(
@@ -2336,13 +2386,26 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             .expect("gs")
             .is_none()
     );
-    assert_eq!(
-        host.control_store()
-            .list_approval_audits(&sid_a)
-            .expect("audits")
-            .len(),
-        2
-    );
+    let audits = host.control_store().list_approval_audits(&sid_a).unwrap();
+    {
+        use auriga_node::test_support::control_port::{
+            ApprovalAuditDecision, ApprovalSourceChannel,
+        };
+        assert_eq!(audits.len(), 2);
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|a| a.subagent_session_id.is_some())
+                .count(),
+            1
+        );
+        assert!(audits.iter().all(|a| a.session_id == sid_a
+            && a.source_actor == "local:owner"
+            && a.source_channel == ApprovalSourceChannel::InProcess
+            && a.decision == ApprovalAuditDecision::Selected
+            && a.selected_option_id.as_deref() == Some("allow_once")
+            && a.decided_at_ms > 0));
+    }
     assert!(
         !data_dir
             .join("blobs")
@@ -2451,6 +2514,15 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
 
     drop(owner);
     host.shutdown().await;
+    let reopened =
+        SqliteControlStore::open(data_dir.join("control.db"), ControlStoreConfig::default())
+            .unwrap();
+    assert!(reopened.get_session(&sid_a).unwrap().is_none());
+    assert!(
+        reopened.list_approval_audits(&sid_a).unwrap().eq(&audits),
+        "unexpected stored state"
+    );
+    reopened.shutdown().unwrap();
     assert_all_logged_pids_dead(&pid_log, "sess_018 end").await;
 }
 
@@ -2977,22 +3049,6 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     }
 
     // 2. 真实 CLI 防绕过参数与非交互管道（含空 Stdio::null 与喂入 RESTORE）拒绝验证（校验字节级零改写）：
-    for bad_flag in ["--yes", "--force"] {
-        let out = Command::new(&auri)
-            .args([
-                "backup",
-                "restore",
-                "--data-dir",
-                data_dir.to_string_lossy().as_ref(),
-                "--input",
-                bak_v4.to_string_lossy().as_ref(),
-                bad_flag,
-            ])
-            .output()
-            .expect("flag test");
-        assert_eq!(out.status.code(), Some(2));
-    }
-
     let ctrl_sha_before = sha256_file_hex(&data_dir.join("control.db"));
     let allow_fallback =
         auriga_node::test_support::keyvault_adapter::resolve_allow_linux_keyfile_fallback(
@@ -3010,6 +3066,38 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         .metadata()
         .fingerprint_sha256
         .clone();
+    let unchanged = || {
+        assert!(
+            sha256_file_hex(&data_dir.join("control.db")).eq(&ctrl_sha_before),
+            "control bytes changed"
+        );
+        let current = auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
+            .unwrap()
+            .unwrap();
+        assert!(
+            current
+                .metadata()
+                .fingerprint_sha256
+                .eq(&node_key_fp_before),
+            "test key changed"
+        );
+    };
+    for bad_flag in ["--yes", "--force"] {
+        let out = Command::new(&auri)
+            .args([
+                "backup",
+                "restore",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--input",
+                bak_v4.to_string_lossy().as_ref(),
+                bad_flag,
+            ])
+            .output()
+            .expect("flag test");
+        assert_eq!(out.status.code(), Some(2));
+        unchanged();
+    }
 
     let null_out = Command::new(&auri)
         .args([
@@ -3024,18 +3112,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         .output()
         .expect("null stdin");
     assert!(!null_out.status.success(), "空 stdin 非 TTY 必须拒绝恢复");
-    assert_eq!(
-        sha256_file_hex(&data_dir.join("control.db")),
-        ctrl_sha_before
-    );
-    assert_eq!(
-        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
-            .expect("load node key")
-            .expect("node key still exists")
-            .metadata()
-            .fingerprint_sha256,
-        node_key_fp_before
-    );
+    unchanged();
 
     let mut piped = Command::new(&auri)
         .args([
@@ -3060,18 +3137,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         !piped_out.status.success(),
         "非 TTY 即使喂入 RESTORE 也绝不可恢复"
     );
-    assert_eq!(
-        sha256_file_hex(&data_dir.join("control.db")),
-        ctrl_sha_before
-    );
-    assert_eq!(
-        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
-            .expect("load node key")
-            .expect("node key still exists")
-            .metadata()
-            .fingerprint_sha256,
-        node_key_fp_before
-    );
+    unchanged();
 
     // 3. 运行期宿主占用锁冲突拒绝 + 错误确认口令拒绝：
     let running_host = start_e2e_host(

@@ -2,6 +2,17 @@
 //!
 //! 覆盖范围：`DAEM-026`、`DAEM-027`。
 
+#[path = "m5_remote_notifier_and_hpke/extension_access.rs"]
+mod extension_access;
+#[path = "read_only_extensions/owner.rs"]
+mod extension_owner;
+#[path = "m5_remote_notifier_and_hpke/history/mod.rs"]
+mod history;
+#[allow(dead_code, reason = "此目标只复用有时限的本机协议读写")]
+#[path = "support/local_pump.rs"]
+mod local_pump;
+#[path = "m5_remote_notifier_and_hpke/receipts.rs"]
+mod receipts;
 mod support;
 
 use std::collections::BTreeMap;
@@ -1323,6 +1334,9 @@ async fn daem_027_headless_tls13_dual_notifier_hpke_desktop_race_and_log_scan() 
     assert_daem027_offline_rotate_and_logs(&paths, &token_refs);
 }
 
+#[path = "m5_remote_notifier_and_hpke/shared_client/recovery.rs"]
+mod recovery;
+
 mod shared_client {
     use super::*;
     use auriga_client::{
@@ -1335,7 +1349,7 @@ mod shared_client {
             include_archived: false,
         })
     }
-    async fn event(client: &mut Client) -> ServerFrame {
+    pub(super) async fn event(client: &mut Client) -> ServerFrame {
         tokio::time::timeout(Duration::from_secs(5), client.next())
             .await
             .expect("deadline")
@@ -1365,7 +1379,7 @@ mod shared_client {
         client.unsubscribe("sessions").await.expect("unsubscribe");
         client
     }
-    async fn connect(
+    pub(super) async fn connect(
         endpoint: &WsEndpoint<'_>,
         key: &SigningKey,
         device: &str,
@@ -1529,6 +1543,13 @@ mod shared_client {
                 client.subscribe("denied".into(), t).await,
                 Err(Error::Denied)
             );
+        }
+        for (key, command) in extension_access::relay_commands() {
+            assert_eq!(
+                client.command(key.into(), command).await,
+                Err(Error::Denied)
+            );
+            assert_eq!(client.sent_frames(), 0);
         }
         assert_eq!(client.sent_frames(), 0);
         client

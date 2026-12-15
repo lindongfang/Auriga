@@ -1,6 +1,8 @@
 //! 对照受管进程实收的完整配置调用。原始帧只在临时夹具内比较。
 use super::*;
 use serde_json::json;
+#[path = "acp_subscriptions.rs"]
+mod acp_subscriptions;
 
 const TEXT: &str = "  合成内容  \n";
 const MODEL: &str = "gemini-3.1-flash";
@@ -214,9 +216,16 @@ fn config(model: Option<&str>, permission_mode: Option<&str>) -> SessionOptionPa
     }
 }
 
-fn setup(tmp: &TempTestDir, id: &str, mut spec: HarnessCommandSpec) -> (HeadlessHost, String) {
-    let workspace = tmp.sub("dcr-private-path");
-    std::fs::create_dir_all(&workspace).expect("workspace");
+fn setup(tmp: &TempTestDir, id: &str, spec: HarnessCommandSpec) -> (HeadlessHost, String) {
+    setup_at(tmp, id, spec, &tmp.sub("dcr-private-path"))
+}
+fn setup_at(
+    tmp: &TempTestDir,
+    id: &str,
+    mut spec: HarnessCommandSpec,
+    workspace: &Path,
+) -> (HeadlessHost, String) {
+    std::fs::create_dir_all(workspace).expect("workspace");
     let prefix = if id == "codex" { "CODEX" } else { "ACP" };
     spec.env_overrides
         .insert("AURIGA_TEST_OVERRIDE".into(), "hdzoverride".into());

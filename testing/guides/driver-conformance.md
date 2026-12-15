@@ -101,6 +101,21 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 - [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
 
+## 同一提供者的驱动与只读订阅
+
+先用空的专用 `CARGO_TARGET_DIR` 隔离本版程序，每组都构建两条轨道的受管夹具。若复用构建缓存，按 [Cargo 测试目标](../../crates/node/Cargo.toml)核对本次生成的可执行文件。[测试程序定位](../../crates/node/tests/support/mod.rs)会在相邻文件中选时间最新的同名前缀。目录内存在多个版本时，将本次 Cargo 报告的测试程序和两份夹具复制到同一空目录，逐个核对摘要，在 `crates/node` 运行，保留原构建的 CLI。测试特性仅用于隔离样本，不能据此判断普通构建有哪些入口。
+
+```sh
+node testing/ci/extension-consumers.mjs
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test read_only_extensions --test m5_remote_notifier_and_hpke -- dreg_ --test-threads=1
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch -- dreg_ hintg_008_owner_eof --test-threads=1 --nocapture
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test harness_governance_d1_d11_e2e -- dreg_006 d4_d5_d7 d8_idle --test-threads=1 --nocapture
+```
+
+- [工作区外消费者](../ci/extension-consumers.mjs)使用已缓存依赖。默认及启用 `runtime` 时均运行订阅示例，后者才能导入注册表。普通节点先编译合法入口，再逐项核对不可用的测试接口、错误位置及诊断号，最后用单独的测试特性程序验证相应符号。
+- [双注册](../../crates/node/tests/read_only_extensions/dual.rs)分别让驱动与订阅先登记。核对两名接收者的实际回调和确认记录。[最后连接](../../crates/node/tests/read_only_extensions/lifecycle.rs)在通道结束后、重连前检查唯一终态。[附件对照](../../crates/node/tests/driver_model_permission_switch/bindings/owner.rs)将旧清理返回前的并发接入另列，记录新暂存的行和文件是否仍在。
+- [共享进程](../../crates/node/tests/harness_governance_d1_d11_e2e/extension_traffic.rs)分别检查容量两侧的注销顺序、线程回收和守护休眠。核对两组实收、确认和原定时点。等待超过判别窗口时保留失败或缺证原因，禁止扩大容差。[输入对照](../../crates/node/tests/driver_model_permission_switch/acp_subscriptions.rs)与[双内核工作台](../../clients/tests/e2e/workbench-composer.spec.ts)共享两份正文，分别检查工作台提交和受控子进程实收。命令、角色选择只由测试替身提供。
+
 ## 同进程重复创建和释放
 
 从仓库根目录使用 Windows 上的 PowerShell 7 运行 `./testing/ci/driver-resource-cycles.ps1`。先将 `CARGO_TARGET_DIR` 指向本版独立目录。运行中独占构建目标，不与其他计时用例重叠。脚本用同版 Release 目标在[单一进程](../../crates/node/tests/process_recovery.rs)复用双驱动协商、未确认终止和排空故障回归，核对另一轨实际请求，再关闭宿主和重获锁。每轮静置 12 秒后由观察者读取线程号、线程创建时间和句柄数，核对四条创建线程、一条回收线程和 `auriga-spawn-notify` 的身份。前三轮预热，后六轮逐一与第三轮比较，禁止靠最终平均值抵销中间的多余句柄或新增线程。需同时核实脚本退出码、九次采样和两个受管程序在执行前后的摘要。

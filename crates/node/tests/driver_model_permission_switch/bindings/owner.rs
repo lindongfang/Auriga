@@ -33,6 +33,15 @@ fn cleanup_count(trace: &mut Trace, started: usize, returned: usize) {
 
 #[test]
 fn hintg_008_owner_eof_precedes_reconnect_after_cleanup() {
+    observe_owner_disconnect(false);
+}
+
+#[test]
+fn dreg_005_reconnecting_before_cleanup_returns_is_separate() {
+    observe_owner_disconnect(true);
+}
+
+fn observe_owner_disconnect(overlap: bool) {
     let main = Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -127,8 +136,8 @@ fn hintg_008_owner_eof_precedes_reconnect_after_cleanup() {
     };
     let fresh;
     let before_return;
-    if early {
-        // 修复前对照也只在通道确实结束后重连。先证实新图已落盘，再放行上一连接。
+    if early || overlap {
+        // 普通路径等通道结束。重叠组在旧清理仍排队、通道尚未结束时登记同一主体。
         rig.client = main.block_on(InProcessProtocolClient::connect_local_owner(&rig.host));
         fresh = main.block_on(rig.stage("reconnect"));
         temporary(&store, &fresh, OWNER);
@@ -142,6 +151,33 @@ fn hintg_008_owner_eof_precedes_reconnect_after_cleanup() {
     assert_eq!(snapshot(&store, &kept).as_ref(), Some(&formal));
     assert_eq!(temporary(&store, OTHER, "device:other"), other);
     let survived = snapshot(&store, &fresh).is_some();
+    if overlap {
+        assert!(!early && matches!(before_return, Err(TryRecvError::Empty)));
+        let file_exists = auriga_transcript_store::blob_file_path(store.blobs_dir(), &fresh)
+            .unwrap()
+            .exists();
+        assert_eq!(file_exists, survived);
+        if survived {
+            temporary(&store, &fresh, OWNER);
+        }
+        eprintln!(
+            "DREG-005 overlap registered=1 before_previous_eof=true staged_before_cleanup=true survived={survived} file={file_exists}"
+        );
+        let mut rx = rig.client.finish_sending();
+        main.block_on(async {
+            tokio::time::timeout(WAIT, async { while rx.recv().await.is_some() {} })
+                .await
+                .unwrap();
+            wait_count(0).await;
+            cleanup_count(&mut trace, 2, 2);
+            assert!(snapshot(&store, &fresh).is_none());
+            Arc::new(rig.host)
+                .shutdown_with_timeout(WAIT)
+                .await
+                .unwrap();
+        });
+        return;
+    }
     eprintln!(
         "HINTG-008 owners=2,1,0,1 cleanup=0,1 before_queue_eof={early} before_return_pending={} orphan_removed=true kept=true other=true fresh_on_disk_before_cleanup={early} survived={survived}",
         matches!(before_return, Err(TryRecvError::Empty))

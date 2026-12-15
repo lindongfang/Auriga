@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import type { ComposerPreviewMetrics } from "../../apps/desktop/src/workbench/composer/ComposerPreview.js";
 
@@ -71,6 +72,72 @@ async function assertComposerZeroOverflow(page: Page) {
     expect(btn.left, `toolbar button negative left: ${btn.testId}`).toBeGreaterThanOrEqual(-1);
   }
 }
+
+// DREG-012 没有接入选择器。浏览器确认框只替代选择步骤，确认后仍须在输入坞显式发送。
+async function chooseSample(page: Page, body: string, accept: boolean) {
+  const input = page.getByTestId("composer-input");
+  const showing = page.waitForEvent("dialog");
+  const decision = page.evaluate((text) => window.confirm(text), body);
+  const dialog = await showing;
+  expect(dialog.type()).toBe("confirm");
+  expect(dialog.message()).toBe(body);
+  if (accept) await dialog.accept();
+  else await dialog.dismiss();
+  const chosen = await decision;
+  expect(chosen).toBe(accept);
+  if (chosen) await input.fill(body);
+  await expect(input).toHaveValue(accept ? body : "");
+}
+
+test("DREG-012 命令与角色预览替身只经输入坞显式提交，本轮内容与手输相同", async ({ page }) => {
+  const guards = attachErrorGuards(page);
+  const samples: unknown = JSON.parse(
+    readFileSync(new URL("./dreg-composer.json", import.meta.url), "utf8"),
+  );
+  if (!Array.isArray(samples) || samples.length !== 2) throw new Error("expected two samples");
+  await page.goto("/?composer-preview=1");
+  await expect(page.getByTestId("composer-preview-page")).toHaveAttribute("data-ready", "true");
+  const input = page.getByTestId("composer-input");
+  const submit = page.getByTestId("composer-send-btn");
+  let count = 0;
+  const submitVisible = async (text: string) => {
+    await expect(input).toHaveValue(text);
+    await expect(submit).toBeEnabled();
+    expect((await readPreviewMetrics(page)).commandCount).toBe(count);
+    await submit.click();
+    await expect(input).toHaveValue("");
+    const { commands, lastCommand } = await readPreviewMetrics(page);
+    count += 1;
+    expect(commands).toHaveLength(count);
+    expect(lastCommand?.action).toBe("session_prompt");
+    expect(lastCommand?.summary).toMatchObject({
+      text,
+      attachmentBlobIds: [],
+      effort: null,
+      queued: false,
+    });
+    return lastCommand?.summary;
+  };
+  for (const [index, sample] of samples.entries()) {
+    if (typeof sample !== "string") throw new Error("expected text");
+    expect(sample.startsWith(index === 0 ? "/" : "@")).toBe(true);
+    await chooseSample(page, sample, false);
+    await expect(submit).toBeDisabled();
+    expect((await readPreviewMetrics(page)).commands).toHaveLength(count);
+    await chooseSample(page, sample, true);
+    const selected = await submitVisible(sample);
+    const followup = "plain follow-up";
+    await input.fill(followup);
+    await submitVisible(followup);
+    await input.pressSequentially(sample);
+    expect(await submitVisible(sample)).toEqual(selected);
+  }
+  await page.waitForTimeout(350);
+  expect((await readPreviewMetrics(page)).commands.map((entry) => entry.action)).toEqual(
+    Array.from({ length: 6 }, () => "session_prompt"),
+  );
+  guards.assertZeroErrors();
+});
 
 test.describe("F-05: 弹性输入坞、动态能力选择器、@文件引用与排队/转向双内核验收", () => {
   test("WKBN-036: 能力矩阵动态显隐、配置更新、任务进度条、全程零预热脉冲与归档/离线保护", async ({

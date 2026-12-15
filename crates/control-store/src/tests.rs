@@ -1,10 +1,10 @@
 use super::*;
 use std::fs;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "auri-control-{label}-{}-{}",
             std::process::id(),

@@ -531,6 +531,33 @@ struct UnpersistedApproval {
     created_at_ms: i64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+struct ExecutionObserver {
+    client: String,
+    request: String,
+    events: tokio::sync::mpsc::Sender<&'static str>,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ExecutionObserver {
+    fn report(&self, stage: &'static str) {
+        let _ = self.events.try_send(stage);
+    }
+
+    async fn admit(&self) -> bool {
+        let gate = self.gate.lock().unwrap().take();
+        self.report("leader");
+        match gate {
+            None => true,
+            Some(rx) => matches!(
+                tokio::time::timeout(Duration::from_secs(5), rx).await,
+                Ok(Ok(()))
+            ),
+        }
+    }
+}
+
 /// 跨连接协同的 `(clientId, requestId)` 两级有界幂等与在途防重协调服务。
 ///
 /// - 在单个同步 `std::sync::Mutex` 内完成查表与在途占位，消除 TOCTOU 竞态；
@@ -541,6 +568,8 @@ pub struct TwoTierIdempotencyService {
     ephemeral_capacity: usize,
     persistent_window_ms: i64,
     max_persistent_per_client: usize,
+    #[cfg(any(test, feature = "test-support"))]
+    observer: std::sync::OnceLock<ExecutionObserver>,
     in_flight: InFlightTable,
     ephemeral_windows: Mutex<HashMap<String, ConnectionIdempotencyWindow>>,
     unpersisted_approvals: Mutex<VecDeque<UnpersistedApproval>>,
@@ -556,6 +585,30 @@ fn is_history_read(command: &CommandPayload) -> bool {
 }
 
 impl TwoTierIdempotencyService {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn observe_key(
+        &self,
+        client: &str,
+        request: &str,
+        events: tokio::sync::mpsc::Sender<&'static str>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> bool {
+        self.observer
+            .set(ExecutionObserver {
+                client: client.into(),
+                request: request.into(),
+                events,
+                gate: Mutex::new(Some(release)),
+            })
+            .is_ok()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    fn observer(&self, client: &str, request: &str) -> Option<&ExecutionObserver> {
+        self.observer
+            .get()
+            .filter(|o| o.client == client && o.request == request)
+    }
+
     /// 使用标准默认配置构造两级幂等协调服务。
     #[must_use]
     pub fn new(control_store: Arc<dyn ControlStore>) -> Self {
@@ -580,6 +633,8 @@ impl TwoTierIdempotencyService {
             ephemeral_capacity: ephemeral_capacity.max(1),
             persistent_window_ms: persistent_window_ms.max(1),
             max_persistent_per_client: max_persistent_per_client.max(1),
+            #[cfg(any(test, feature = "test-support"))]
+            observer: std::sync::OnceLock::new(),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             ephemeral_windows: Mutex::new(HashMap::new()),
             unpersisted_approvals: Mutex::new(VecDeque::new()),
@@ -634,8 +689,28 @@ impl TwoTierIdempotencyService {
             AcquireSlot::SubjectChanged => Receipt::Unavailable.replay(),
             AcquireSlot::Conflict => ConnectionIdempotencyWindow::conflict_outcome(),
             AcquireSlot::Unavailable => unavailable_outcome("幂等在途锁不可用"),
-            AcquireSlot::Waiter(rx) => wait_for_leader(rx).await,
+            AcquireSlot::Waiter(rx) => {
+                // 此时已取得通知接收端，且 acquire_in_flight 已释放表锁。
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(o) = self.observer(client_id, request_id) {
+                    o.report("waiter");
+                }
+                wait_for_leader(rx).await
+            }
             AcquireSlot::Leader(guard) => {
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(o) = self.observer(client_id, request_id)
+                    && !o.admit().await
+                {
+                    return unavailable_outcome("测试等待已结束");
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                let handler = || {
+                    if let Some(o) = self.observer(client_id, request_id) {
+                        o.report("dispatch");
+                    }
+                    handler()
+                };
                 let outcome = self
                     .execute_as_leader(client_id, request_id, command, fingerprint, handler)
                     .await;

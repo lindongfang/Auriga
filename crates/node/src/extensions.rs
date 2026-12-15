@@ -74,9 +74,19 @@ fn now() -> i64 {
 
 #[cfg(feature = "test-support")]
 pub mod probe {
-    use super::{Broadcast, Event, Outbox, Reception, Recipient};
-    use std::{cell::RefCell, sync::Arc};
+    use super::{AtomicU32, Broadcast, Event, Outbox, Reception, Recipient, Registry};
+    use crate::harness_adapter::HostHarnessAdapter;
+    use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
     pub trait Probe: Send + Sync {
+        fn register_drivers(&self, _adapter: &HostHarnessAdapter) {}
+        /// 返回已成功登记的额外接收者及其回调计数。受众以注册表接纳的声明为准。
+        fn register_subscribers(
+            &self,
+            _registry: &mut Registry,
+        ) -> BTreeMap<String, Arc<AtomicU32>> {
+            BTreeMap::new()
+        }
+        fn online(&self, _id: &str) {}
         fn recipients(&self, _entries: &mut Vec<Recipient>) {}
         fn ready(&self, _bus: &Arc<Broadcast>, _queue: &Arc<dyn Outbox>) {}
         fn before_enqueue(&self) {}
@@ -84,7 +94,10 @@ pub mod probe {
             None
         }
     }
-    thread_local! {pub(super) static NEXT:RefCell<Option<Arc<dyn Probe>>>=const{RefCell::new(None)};}
+    thread_local! {static NEXT:RefCell<Option<Arc<dyn Probe>>>=const{RefCell::new(None)};}
+    pub(in crate::internal) fn take_next() -> Option<Arc<dyn Probe>> {
+        NEXT.take()
+    }
     pub fn observe_next_start(probe: Arc<dyn Probe>) {
         NEXT.set(Some(probe));
     }
@@ -161,12 +174,19 @@ impl ExtensionStore for Ledger {
     }
 }
 struct Queue {
+    #[cfg(feature = "test-support")]
+    probe: Option<Arc<dyn probe::Probe>>,
     bus: Arc<Broadcast>,
     db: Arc<SqliteControlStore>,
 }
 impl Outbox for Queue {
     fn online(&self, id: &str) -> Option<CancellationToken> {
-        self.bus.connect(id)
+        let token = self.bus.connect(id)?;
+        #[cfg(feature = "test-support")]
+        if let Some(p) = &self.probe {
+            p.online(id);
+        }
+        Some(token)
     }
     fn begin(&self, id: &str, item: &Delivery, receiver: &dyn Subscriber) -> Option<Reception> {
         self.bus.begin(
@@ -239,8 +259,15 @@ pub(in crate::internal) fn prepare(
     app: &ControlPlaneApp,
     db: Arc<SqliteControlStore>,
     stop: &CancellationToken,
+    #[cfg(feature = "test-support")] probe: Option<Arc<dyn probe::Probe>>,
 ) -> impl FnOnce() -> Vec<JoinHandle<()>> + use<> {
-    let result = prepare_registry(app, db, stop);
+    let result = prepare_registry(
+        app,
+        db,
+        stop,
+        #[cfg(feature = "test-support")]
+        probe,
+    );
     move || {
         if let Ok(start) = result {
             start()
@@ -255,9 +282,8 @@ fn prepare_registry(
     app: &ControlPlaneApp,
     db: Arc<SqliteControlStore>,
     stop: &CancellationToken,
+    #[cfg(feature = "test-support")] probe: Option<Arc<dyn probe::Probe>>,
 ) -> Result<impl FnOnce() -> Vec<JoinHandle<()>> + use<>, Error> {
-    #[cfg(feature = "test-support")]
-    let probe = probe::NEXT.take();
     let mut registry = Registry::default();
     let mut recipients = Vec::new();
     for (id, subscriptions) in [
@@ -298,6 +324,22 @@ fn prepare_registry(
     let wake = Arc::new(Notify::new());
     #[cfg(feature = "test-support")]
     if let Some(p) = &probe {
+        let mut counters = p.register_subscribers(&mut registry);
+        for d in registry.declarations() {
+            if recipients.iter().any(|r| r.id == d.id) {
+                continue;
+            }
+            recipients.push(Recipient {
+                id: d.id.clone(),
+                version: d.version.clone(),
+                subscriptions: d.subscriptions.iter().copied().map(protocol).collect(),
+                offline: stop.child_token(),
+                received: counters.remove(&d.id).ok_or(Error::InternalUnavailable)?,
+            });
+        }
+        if !counters.is_empty() {
+            return Err(Error::InternalUnavailable);
+        }
         p.recipients(&mut recipients);
     }
     let store = Arc::new(Ledger {
@@ -311,6 +353,8 @@ fn prepare_registry(
         return Err(Error::InternalUnavailable);
     }
     let queue: Arc<dyn Outbox> = Arc::new(Queue {
+        #[cfg(feature = "test-support")]
+        probe: probe.clone(),
         bus: bus.clone(),
         db,
     });
