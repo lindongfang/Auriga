@@ -989,6 +989,17 @@ impl BlobLeasePort for FailSecondStageBlobPort {
             .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
     }
 
+    fn claim_for_input(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        permit: auriga_node::test_support::blob::InputClaim,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        self.inner
+            .claim_for_input(blob_ids, root_session_id, owner_client_id, permit)
+    }
+
     fn release_ephemeral(
         &self,
         blob_id: &str,

@@ -1,5 +1,14 @@
 //! 专用单写线程展示快照库（`transcript.db`）、时间窗合并落盘与轮次游标分页。
 
+mod claim;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod claim_probe;
+#[cfg(test)]
+mod claim_tests;
+use claim::ClaimClock;
+#[cfg(any(test, feature = "test-support"))]
+use claim_probe::Step;
 mod display;
 mod gaps;
 mod points;
@@ -418,8 +427,8 @@ enum WriteCmd {
         blob_ids: Vec<String>,
         root_session_id: String,
         owner_client_id: String,
-        now_ms: i64,
-        reply: mpsc::SyncSender<Result<Vec<StoredBlobMeta>, TranscriptError>>,
+        clock: ClaimClock,
+        reply: mpsc::SyncSender<claim::Reply>,
     },
     ReleaseEphemeral {
         blob_id: String,
@@ -473,6 +482,8 @@ enum WriteCmd {
 
 /// 物理分置的本地 `transcript.db` 与 `blobs/` 展示快照存储句柄。
 pub struct TranscriptStore {
+    #[cfg(any(test, feature = "test-support"))]
+    next_claim: Mutex<Option<Arc<claim_probe::Probe>>>,
     close_state: Arc<AtomicU8>,
     wake: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     db_path: PathBuf,
@@ -612,6 +623,8 @@ impl TranscriptStore {
             writer_handle: Mutex::new(Some(handle)),
             gap_sessions,
             wake: std::sync::OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            next_claim: Mutex::new(None),
             fail_next_write,
             block_writer_flag,
         })
@@ -1289,36 +1302,14 @@ impl TranscriptStore {
         owner_client_id: &str,
         now_ms: i64,
     ) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
-        if root_session_id.trim().is_empty() {
-            return Err(TranscriptError::InvalidArgument {
-                context: "root_session_id 不能为空",
-            });
-        }
-        if owner_client_id.trim().is_empty() {
-            return Err(TranscriptError::InvalidArgument {
-                context: "owner_client_id 不能为空",
-            });
-        }
-        if blob_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut unique_ids = Vec::with_capacity(blob_ids.len());
-        let mut seen = HashSet::with_capacity(blob_ids.len());
-        for id in blob_ids {
-            validate_blob_id(id)?;
-            if seen.insert(id.clone()) {
-                unique_ids.push(id.clone());
-            }
-        }
-        let root_session_id = root_session_id.to_owned();
-        let owner_client_id = owner_client_id.to_owned();
-        self.send_sync_cmd(|reply| WriteCmd::ClaimForSession {
-            blob_ids: unique_ids,
+        // 显式时间入口没有等待方撤销，写线程必定返回整批结果或错误。
+        self.submit_claim(
+            blob_ids,
             root_session_id,
             owner_client_id,
-            now_ms,
-            reply,
-        })
+            &ClaimClock::Supplied(now_ms),
+        )?
+        .ok_or(TranscriptError::StoreClosed)
     }
 
     /// 显式释放归属于指定客户端的未转正临时 `Blob`（不存在或已释放保持幂等；越权或已转正拒绝）。
@@ -2288,11 +2279,15 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
             blob_ids,
             root_session_id,
             owner_client_id,
-            now_ms,
+            clock,
             reply,
         } => {
             let res =
-                exec_claim_for_session(ctx, &blob_ids, &root_session_id, &owner_client_id, now_ms);
+                exec_claim_for_session(ctx, &blob_ids, &root_session_id, &owner_client_id, &clock);
+            #[cfg(any(test, feature = "test-support"))]
+            if !matches!(res, Ok(Some(_))) {
+                clock.mark(Step::Rejected);
+            }
             let _ = reply.send(res);
         }
         WriteCmd::ReleaseEphemeral {
@@ -3601,13 +3596,20 @@ fn exec_claim_for_session(
     blob_ids: &[String],
     root_session_id: &str,
     owner_client_id: &str,
-    now_ms: i64,
-) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
+    clock: &ClaimClock,
+) -> claim::Reply {
+    #[cfg(any(test, feature = "test-support"))]
+    clock.mark(Step::Received);
+    if !clock.active() {
+        return Ok(None);
+    }
     let tx = ctx
         .conn
         .transaction()
         .map_err(|err| TranscriptError::sqlite("开启转正临时 Blob 事务", err))?;
 
+    let now_ms = clock.now_ms(false)?;
+    let mut first_expiry = i64::MAX;
     let mut metas = Vec::with_capacity(blob_ids.len());
     for blob_id in blob_ids {
         let row: Option<ClaimCandidateRow> = tx
@@ -3642,11 +3644,12 @@ fn exec_claim_for_session(
                 context: "无权认领非本客户端暂存的临时 Blob",
             });
         }
-        if candidate.expires_at_ms.is_none_or(|exp| exp <= now_ms) {
-            return Err(TranscriptError::BlobLeaseError {
+        let expiry = candidate.expires_at_ms.filter(|t| *t > now_ms).ok_or(
+            TranscriptError::BlobLeaseError {
                 context: "临时 Blob 租约已过期",
-            });
-        }
+            },
+        )?;
+        first_expiry = first_expiry.min(expiry);
         let disk_path = blob_file_path(&ctx.blobs_dir, blob_id)?;
         if !disk_path.is_file() {
             return Err(TranscriptError::BlobNotFound);
@@ -3664,6 +3667,8 @@ fn exec_claim_for_session(
         });
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    clock.mark(Step::Checked);
     for meta in &metas {
         let updated = tx
             .execute(
@@ -3686,9 +3691,30 @@ fn exec_claim_for_session(
         .map_err(|err| TranscriptError::sqlite("登记转正 Blob 会话引用", err))?;
     }
 
-    tx.commit()
-        .map_err(|err| TranscriptError::sqlite("提交转正临时 Blob 事务", err))?;
-    Ok(metas)
+    commit_claim(clock, tx, first_expiry, metas)
+}
+
+fn commit_claim(
+    clock: &ClaimClock,
+    tx: rusqlite::Transaction<'_>,
+    first_expiry: i64,
+    metas: Vec<StoredBlobMeta>,
+) -> claim::Reply {
+    #[cfg(any(test, feature = "test-support"))]
+    clock.mark(Step::Prepared);
+    if !clock.try_commit(first_expiry)? {
+        return Ok(None);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    clock.mark(Step::Won);
+    tx.commit().map_err(|err| {
+        #[cfg(any(test, feature = "test-support"))]
+        clock.mark(Step::CommitFailed);
+        TranscriptError::sqlite("提交转正临时 Blob 事务", err)
+    })?;
+    #[cfg(any(test, feature = "test-support"))]
+    clock.mark(Step::Committed);
+    Ok(Some(metas))
 }
 
 fn exec_release_ephemeral(

@@ -4115,6 +4115,18 @@ mod runtime_tests {
                     .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
             }
 
+            fn claim_for_input(
+                &self,
+                blob_ids: &[String],
+                root_session_id: &str,
+                owner_client_id: &str,
+                permit: crate::ports::blob::InputClaim,
+            ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+                self.claim_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .claim_for_input(blob_ids, root_session_id, owner_client_id, permit)
+            }
+
             fn release_ephemeral(
                 &self,
                 blob_id: &str,
@@ -4909,6 +4921,25 @@ mod superset_control_tests {
             _now_ms: i64,
         ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
             self.claims.lock().unwrap().push((
+                blob_ids.to_vec(),
+                root_session_id.to_owned(),
+                owner_client_id.to_owned(),
+            ));
+            Ok(Vec::new())
+        }
+
+        fn claim_for_input(
+            &self,
+            blob_ids: &[String],
+            root_session_id: &str,
+            owner_client_id: &str,
+            permit: crate::ports::blob::InputClaim,
+        ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+            let mut claims = self.claims.lock().unwrap();
+            if !permit.try_commit() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            claims.push((
                 blob_ids.to_vec(),
                 root_session_id.to_owned(),
                 owner_client_id.to_owned(),

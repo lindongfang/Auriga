@@ -3,9 +3,9 @@ use super::{
     HarnessCapabilities, PromptError, QueuedPrompt, STORE_BRIDGE_TIMEOUT,
     SessionConfigValidationError, SessionOptionScopeWire, SessionPromptAcceptedResult,
     SessionSteeredResult, TimelineDelta, TimelineItemKind, TurnPromptOptions, UserPromptStatus,
-    current_unix_ms, validate_options_for_scope_detailed, validate_options_syntax_detailed,
-    validate_turn_options,
+    validate_options_for_scope_detailed, validate_options_syntax_detailed, validate_turn_options,
 };
+use crate::ports::blob::InputClaim;
 use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
 use std::borrow::Cow;
 
@@ -22,6 +22,36 @@ fn validate_effort(caps: &HarnessCapabilities, effort: &str) -> Result<(), Contr
         return Err(ContractErrorCategory::InvalidRequest);
     }
     Ok(())
+}
+
+// 执行体拥有等待和撤销。客户端断开不会丢弃正在执行的命令。
+struct ClaimWait {
+    permit: InputClaim,
+    bridge: tokio::task::JoinHandle<Result<(), ContractErrorCategory>>,
+}
+
+impl ClaimWait {
+    async fn finish(mut self) -> Result<(), ContractErrorCategory> {
+        let outcome =
+            match tokio::time::timeout_at(self.permit.deadline.into(), &mut self.bridge).await {
+                Ok(result) => result,
+                Err(_) if self.permit.withdraw() => {
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
+                // 写方已经取得提交资格，必须等待原事务的最终结果，不另发一次。
+                Err(_) => (&mut self.bridge).await,
+            };
+        outcome.map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+}
+
+impl Drop for ClaimWait {
+    fn drop(&mut self) {
+        // abort 只能取消尚未开始的阻塞任务。已送入队列的批次由写线程核对同一决定。
+        if self.permit.withdraw() {
+            self.bridge.abort();
+        }
+    }
 }
 
 impl ActorContext {
@@ -53,15 +83,19 @@ impl ActorContext {
         let ids = blob_ids.to_vec();
         let sid = self.session_id.clone();
         let owner = owner_client_id.to_owned();
-        let now_ms = current_unix_ms();
+        let permit = InputClaim::until(std::time::Instant::now() + STORE_BRIDGE_TIMEOUT);
+        let writer = permit.clone();
         let bridge = tokio::task::spawn_blocking(move || {
-            blob_lease.claim_for_session(&ids, &sid, &owner, now_ms)
+            if !writer.pending() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            blob_lease
+                .claim_for_input(&ids, &sid, &owner, writer)
+                .map(|_| ())
         });
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        Ok(())
+        #[cfg(feature = "test-support")]
+        self.blob_lease.input_submitted_for_test(&permit);
+        ClaimWait { permit, bridge }.finish().await
     }
 
     pub(super) const fn advance_turn_past_active(&mut self) {
@@ -481,5 +515,49 @@ impl ActorContext {
             return Ok(());
         };
         handle.cancel().await
+    }
+}
+
+// 用真正丢弃的执行体等待核实撤销，区别于仅断开协议应答接收者。
+#[cfg(test)]
+mod claim_wait_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn dbnd_007_claim_dropped_actor_wait_withdraws_before_commit() {
+        let permit = InputClaim::until(Instant::now() + STORE_BRIDGE_TIMEOUT);
+        let writer = permit.clone();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (go, blocked) = mpsc::sync_channel(1);
+        let (tried, outcome) = tokio::sync::oneshot::channel();
+        let bridge = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            blocked.recv_timeout(STORE_BRIDGE_TIMEOUT).unwrap();
+            tried.send(writer.try_commit()).unwrap();
+            Ok(())
+        });
+        let wait = tokio::spawn(
+            ClaimWait {
+                permit: permit.clone(),
+                bridge,
+            }
+            .finish(),
+        );
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, started)
+            .await
+            .unwrap()
+            .unwrap();
+        wait.abort();
+        assert!(wait.await.unwrap_err().is_cancelled());
+        assert_eq!(permit.decision.get(), Some(&false));
+        go.send(()).unwrap();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(3), outcome)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 }

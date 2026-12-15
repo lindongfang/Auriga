@@ -68,6 +68,8 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 
 ```sh
 cargo test --locked -p auriga-harness-runtime --lib -- harness_adapter::factory::tests dbnd_012
+cargo test --locked -p auriga-node -p auriga-transcript-store --lib -- dbnd_007_claim_
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch -- dbnd_007_claim_ --test-threads=2 --nocapture
 cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test m2_lifecycle_external_backup -- --test-threads=2 --nocapture dbnd_ acp_057 acp_058 acp_061 sess_058 sess_059 sess_061 sess_014 sess_015 sess_016 sess_external_preview_frame_budget_ sess_017 sess_018 dcr_007 dcr_008
 cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test elicitation_barrier_e2e --test codex_app_server_interop -- --test-threads=2 d10b_ issue461_codex_risk_errors_
 ```
@@ -81,6 +83,9 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 - [新握手准入](../../crates/node/tests/driver_model_permission_switch/bindings/handshake.rs)交叉检查强度 72 组、审查 12 组、首次打开及暂存重试 16 组、图片 80 组。比较原登记和首次登记、拒绝后的附件临时状态、原连接释放、入队、执行登记和紧随的无覆写发言。审查返回相同错误时仍要区分是否调用驱动，以[执行体登记计数](../../crates/node/src/tests.rs)和后续运行号交叉核实。
 - [热会话换代](../../crates/node/tests/driver_model_permission_switch/bindings/dispatch.rs)保留原连接，分别在重载前后制造首次单项拒绝。观察执行登记屏障、四个能力读口、消息、临时附件、排队、后续运行号及同号重绑。普通正文不新增目录读取，已登记外部入口的选项预检单列。另查[三种打开路径](../../crates/node/tests/driver_model_permission_switch/bindings/catalog.rs)和[实际附件读取次数](../../crates/harness-runtime/src/harness_adapter/factory/tests/denials/attachments.rs)。
 - [追加输入](../../crates/node/tests/driver_model_permission_switch/bindings/steering.rs)用不同原生回合、两张逆序图片和不同准入主体，逐一核对实收标识、引用归属和原流连续性。同号同参、同号改正文和调换图片分别核验。用[执行体邮箱对照](../../crates/node/src/tests.rs)区分未接手与已送达后的应答丢失，联合认领批次和驱动调用数判断有无重投。
+- [慢写与到期](../../crates/node/tests/driver_model_permission_switch/bindings/claims.rs)始终等到原请求返回，分别检查应答时、写线程排空后及独立库重开后的临时态、归属、物理文件与引用。直发、排队、追加按实际主体复查。以[有界写队列](../../crates/node/tests/driver_model_permission_switch/bindings/queue.rs)和[事务观察点](../../crates/node/tests/driver_model_permission_switch/bindings/transactions.rs)区分阻塞任务未执行、队满未送入、写线程已接收、初检完成和已经暂写。超过五秒但尚未取得提交资格时只能撤销，放行后原临时附件仍可释放或由原主体重新提交。
+- [租约时钟](../../crates/node/tests/driver_model_permission_switch/bindings/lease_time.rs)在独立测试库按最早到期前一毫秒、恰好到期、到期后分别对照单图及混批。核对事务检查时刻与提交前复核，交换最早到期项，不把引用记录时间当作提交时间。真实等待期间跨期另测，不改系统时间。
+- [迟到回执](../../crates/node/tests/driver_model_permission_switch/bindings/commit.rs)用测试库的延迟外键约束使目标事务在提交时实际失败，逐一核实回滚、成功、原回执和同根顺序。[停机](../../crates/node/tests/driver_model_permission_switch/bindings/closing.rs)检查目录锁与同一次关闭的再次等待。[执行登记](../../crates/node/tests/driver_model_permission_switch/bindings/admission.rs)与原生拒绝分别记录，核对提交、消息、登记、入队出队、实际次数和完整标识顺序。原请求接手后丢失应答不触发重投。
 - [初始同名选项](../../crates/node/tests/driver_model_permission_switch/bindings/initial.rs)经显式打开和首次发言各测 32 组。与[注册表直调](../../crates/harness-runtime/src/harness_adapter/factory/tests/receipts.rs)分别检查同名首项、不同作用域、无默认值和越界。核实创建实收、实际补交、观测、待交付及主动重置，避免仅凭列表推断已生效。
 - [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。

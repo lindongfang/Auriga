@@ -1,6 +1,9 @@
 //! DBND-007。真实事务和实际追加分别核对，不能只数附件或依赖响应类别。
 use super::*;
 
+#[path = "claims.rs"]
+mod claims;
+
 fn append(sid: &str, files: &[String]) -> CommandPayload {
     CommandPayload::SessionSteer(SessionSteerParams {
         session_id: sid.into(),
