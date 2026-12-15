@@ -234,3 +234,13 @@ Windows x64、Rust 1.98.1。以下文件均在 `testing/runs/centralize-native-d
 | Spec/QA `codec_int_r2_spec` | passed | 复核原审批同号和位置数组、12 组取消与正常非首项、长号回执、两代混排、38 组原探针、删除与归档和等待中断的实收、原始日志和 15 项结果 |
 
 本批规划 `486bd5ea`、实现 `893c7b2d` 与两次修复组成同一交付单元，实际产品和测试差异截至受测版共 56 个文件、增加 6382 行、删除 1020 行，含规划与验证文档。回退按[迁移计划](design.md#Migration-Plan)保持前批路由、配置及脱敏保护。`NDC-R1-ENV-01` 持续阻断集成和归档。Linux、macOS 须在同一受测版补齐 PV1 至 PV5，再由独立角色复核。后续按第 5 批复核有效能力、实例及进程身份，不以该批结果代替本批门禁。
+
+### NDC-015 在线供应链补验
+
+原受测版本 `a325ab77a69b06c7c0aea8584c4cfb9e5b6c20c9`。原会话中断后无法恢复，独立 tester `supply34_tester` 接替 `codec_tester`，Tech/Sec `supply34_tech` 接替 `codec_int_r2_tech`，Spec/QA `supply34_spec` 接替 `codec_int_r2_spec`。接替者在原集成 R1 → R2 同轮只复核 Windows PV5 在线依赖检查。原产品检视保持不变，无新产品问题。
+
+- 2026-12-15 将原提交隔离导出，核对全部 1,729 份文件及 16 份依赖输入。开发执行 `cargo deny --all-features --locked check` 于 17:15:27 至 17:15:29（UTC+8）退出 0，四类通过，`FETCH_HEAD` 在 17:15:29.5854032 更新。此次仅查依赖，未加载 Windows 新建对象所有者预检。命令与数据见 `testing/runs/centralize-native-driver-codecs/recover-command-a325ab77.ps1`、同目录 `recover-{manifest,online,db,fsck}-a325ab77.txt`。
+- 17:19:26 至 17:25:41 独立 tester 六次同进程预检并逐次比对前后源文件。四次默认、两次仅在当前进程分别指定 Git 版本 0 和 HTTP/1.1，策略和命令不变。公告库拉取三次重置、三次超时，均退出 1，无有效刷新记录，独立重跑 `failed`。两位接替审查者分别核对 `tester-recover-a325ab77-summary.md`（SHA-256 `9B7AAE504962A7241E48D65DEA844DE7EA05CBB7175900691CC2E565DACABD15`）及其中 34 份材料，均判该增量验收 `blocked`。公开 API、本地库完整性和 1,630 份公告与 `e38d1f9528843c0beafa140dfd9f646e74728dec` 相符。原在线失败与离线 `7cd1422b` 证据保留，均不替代本次独立执行。
+- 网络恢复后由原接替者同轮续验。第七次使用默认 Git 传输和原命令，同进程预检通过，1,729 份源文件前后及 19 项构建和前置输入相符。17:33:20.2915494 至 17:33:22.4533285，`FETCH_HEAD` 于 17:33:22.0878634 刷新到 `e38d1f9528843c0beafa140dfd9f646e74728dec`，四类执行和完整性检查均退出 0。独立 tester、Tech/Sec、Spec/QA 均核实本项 `passed`。续验摘要 `tester-recover-a325ab77-attempt7-summary.md` 的 SHA-256 为 `BC99173BA1BF212464861994FD36AACF36A4F0713B04E336112E9BEEB87E8A49`，同前缀 `-hashes.sha256` 为 `29B194D3817E9BF6531F4F5A55CC5C7F9068355DC9BBA003FEB50BBB8C7BDF32`。清单 6 项均相符。
+
+NDC-R1-ENV-01 持续。Linux 和 macOS 原生各 15 例、HAPI-011、TRNS-038、TSREF-006 缺项保留，集成交付 `blocked`，6.1 未勾选，不归档。
