@@ -117,7 +117,8 @@ async fn check_target(host: &HeadlessHost, remote: &HeadlessHost) {
     )
     .await;
     before.unchanged(host, &mut o).await;
-    let db = backup(&TempTestDir::new("dreg-absent"), host, "absent");
+    let absent = TempTestDir::new("dreg-absent");
+    let db = backup(&absent, host, "absent");
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM extension_policy WHERE id='missing'",
@@ -127,6 +128,15 @@ async fn check_target(host: &HeadlessHost, remote: &HeadlessHost) {
         .unwrap(),
         0
     );
+    // Windows 不允许在 SQLite 只读连接仍持有文件时清理目录。
+    assert!(db.close().is_ok());
+    let path = absent.path.clone();
+    drop(absent);
+    assert!(
+        !path.try_exists().unwrap(),
+        "extension snapshot left behind"
+    );
+    eprintln!("DREG-002 missing policy checked, read-only snapshot removed");
     enable(&mut o, PEER).await;
     let peer = Baseline::read(host, &mut o, PEER).await;
     for kind in [FAILED, PENDING] {
