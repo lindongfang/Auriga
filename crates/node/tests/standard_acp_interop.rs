@@ -1468,6 +1468,7 @@ async fn verify_acp022_no_ack_short_timeout() {
         true,
     )
     .await;
+    let scope = std::sync::Arc::clone(f_no_ack.host.process_registry());
     let t0 = Instant::now();
     f_no_ack.prompt("no-ack").await;
     f_no_ack
@@ -1477,13 +1478,28 @@ async fn verify_acp022_no_ack_short_timeout() {
             "terminal-without-ack",
         ])
         .await;
+    let updates = t0.elapsed();
     f_no_ack.expect_terminal(Some("超时")).await;
+    let terminal = t0.elapsed();
+    let at_terminal = scope.snapshot();
+    println!(
+        "HINTG-014 no_ack updates_us={} terminal_us={} registered={} drained={}",
+        updates.as_micros(),
+        terminal.as_micros(),
+        at_terminal.registered,
+        at_terminal.drained()
+    );
     assert!(
-        t0.elapsed() < Duration::from_millis(2800),
-        "v2 no-ack must fail on short request_timeout, elapsed={:?}",
-        t0.elapsed()
+        terminal < Duration::from_millis(2800),
+        "v2 no-ack must fail on short request_timeout, elapsed={terminal:?}"
     );
     f_no_ack.stop().await;
+    println!(
+        "HINTG-014 no_ack stopped_us={} drained={}",
+        t0.elapsed().as_micros(),
+        scope.snapshot().drained()
+    );
+    assert!(scope.snapshot().drained());
 }
 
 #[tokio::test]
@@ -1741,6 +1757,36 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
     .await;
 }
 
+// 分开核对会话泵的关闭回执、桥接流结束和本登记表的实际回收。
+async fn expect_direct_acp_close(
+    step: &str,
+    adapter: &HostHarnessAdapter,
+    mut opened: auriga_node::test_support::harness::OpenedHarnessSession,
+) {
+    let scope = adapter.process_registry();
+    let before = scope.snapshot().registered;
+    let start = Instant::now();
+    let receipt = opened.handle.shutdown().await;
+    let closed = start.elapsed();
+    let at_close = scope.snapshot();
+    let stream_closed = matches!(
+        tokio::time::timeout(WAIT, opened.events.recv()).await,
+        Ok(None)
+    );
+    let after = scope.snapshot();
+    println!(
+        "HINTG-014 {step} before={before} close_us={} ok={} registered={} stream_end={stream_closed} elapsed_us={} drained={}",
+        closed.as_micros(),
+        receipt.is_ok(),
+        at_close.registered,
+        start.elapsed().as_micros(),
+        after.drained()
+    );
+    receipt.expect("direct ACP shutdown");
+    assert_eq!(before, 1);
+    assert!(stream_closed && after.drained());
+}
+
 async fn verify_acp025_4a_unconfigured_store_rejects(
     reg: &auriga_node::test_support::harness_adapter::HarnessRegistryConfig,
     blobs_dir: &std::path::Path,
@@ -1781,7 +1827,7 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
         }
     }
     assert!(saw_end);
-    opened_none.handle.shutdown().await.expect("shutdown none");
+    expect_direct_acp_close("no_blobs", &adapter_no_blobs, opened_none).await;
 
     let adapter_no_store = HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),
@@ -1803,11 +1849,7 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
             .err(),
         Some(ContractErrorCategory::InternalUnavailable)
     );
-    opened_no_store
-        .handle
-        .shutdown()
-        .await
-        .expect("shutdown no_store");
+    expect_direct_acp_close("no_store", &adapter_no_store, opened_no_store).await;
 }
 
 async fn verify_acp025_4a_store_guard_and_overbudget(
@@ -1858,11 +1900,7 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
             .err(),
         Some(ContractErrorCategory::InvalidRequest)
     );
-    opened_missing_root
-        .handle
-        .shutdown()
-        .await
-        .expect("shutdown missing root");
+    expect_direct_acp_close("no_root", &adapter, opened_missing_root).await;
 
     let launch_spec_with_root = HarnessLaunchSpec {
         harness_id: "mock".to_owned(),
@@ -1917,7 +1955,7 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
         }
     }
     assert!(saw_end);
-    opened.handle.shutdown().await.expect("shutdown 4a");
+    expect_direct_acp_close("after_rejections", &adapter, opened).await;
     let _ = store.shutdown();
 }
 

@@ -3,6 +3,8 @@
 //! 覆盖：`ACP-042`、`ACP-043`、`SESS-026`（宿主 `HeadlessHost` + `SessionsSummary` 端到端）以及 `ACP-044`（`#[ignore]` L6）。
 #![allow(clippy::too_many_lines)]
 
+#[path = "support/local_pump.rs"]
+mod local_pump;
 #[path = "driver_model_permission_switch/native_receipts.rs"]
 mod native_receipts;
 #[path = "driver_model_permission_switch/receipts.rs"]

@@ -33,8 +33,21 @@ use tracing_subscriber::fmt::MakeWriter as _;
 
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
-    live_os_process_ids, mock_harness_registry, observe_acp_and_shutdown,
+    mock_harness_registry, observe_acp_and_shutdown,
 };
+
+#[path = "headless_session_loop/backpressure.rs"]
+mod backpressure;
+#[path = "support/local_pump.rs"]
+mod local_pump;
+
+#[path = "headless_session_loop/framing.rs"]
+mod framing;
+#[cfg(windows)]
+#[path = "headless_session_loop/identity.rs"]
+mod identity;
+#[path = "headless_session_loop/startup.rs"]
+mod startup;
 
 fn auri_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_auri"))
@@ -1423,21 +1436,23 @@ fn daem_006_cold_start_and_stop_samples() {
                 .spawn()
                 .expect("spawn foreground daemon"),
         );
-        while !matches!(
-            execute_local_admin_rpc(
+        let protection = loop {
+            if let Ok(CommandResponse::HostStatus(status)) = execute_local_admin_rpc(
                 &endpoint,
                 CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
                 Duration::from_millis(100),
-            ),
-            Ok(CommandResponse::HostStatus(_))
-        ) {
+            ) {
+                break status.key_protection;
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(3),
                 "startup probe timed out"
             );
             std::thread::sleep(Duration::from_millis(5));
-        }
+        };
         startup_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        println!("DAEM-006 round={round} protection={protection:?}");
+        assert_ne!(protection, auriga_protocol::KeyProtectionLevel::Unknown);
         if round == 0 {
             daem_006_sample_idle(daemon.0.id());
         }
@@ -1553,78 +1568,99 @@ async fn daem_006_stream_samples(client: &mut InProcessProtocolClient, session_i
 #[ignore = "DAEM-006: M1 release performance baseline"]
 async fn daem_006_release_performance_and_resource_baseline() {
     daem_006_cold_start_and_stop_samples();
+    daem_006_delivery_and_reap().await;
+}
+
+#[path = "headless_session_loop/management_tree.rs"]
+mod management_tree;
+
+#[tokio::test]
+async fn hintg_006_marker_without_grandchild_is_not_a_managed_pair() {
+    daem_006_tree_sample(false, true).await;
+}
+
+#[tokio::test]
+#[ignore = "HINTG-015 仅供首段失败后独立测量，不替代完整 DAEM-006"]
+async fn hintg_015_release_delivery_and_reap_diagnostic() {
+    daem_006_delivery_and_reap().await;
+}
+
+async fn daem_006_delivery_and_reap() {
+    eprintln!(
+        "DAEM-006 fixture={}",
+        find_mock_acp_exe().file_name().unwrap().to_string_lossy()
+    );
     let mut forced_reap_ms = Vec::new();
     for round in 0..3 {
-        let tmp = TempTestDir::new("daem006-stream");
-        let workspace = tmp.sub("ws");
-        fs::create_dir_all(&workspace).expect("workspace");
-        let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
-        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
-        let Ok(CommandResponse::SessionCreate(session)) = client
-            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: workspace.to_string_lossy().into_owned(),
-                harness_id: "mock".to_owned(),
-                title: None,
-                model: None,
-                permission_mode: None,
-                use_worktree: None,
-                base_branch: None,
-                new_branch: None,
-                session_options: std::collections::BTreeMap::new(),
-            }))
-            .await
-        else {
-            panic!("baseline session creation failed")
-        };
-        client
-            .subscribe_cursor("baseline", &session.session_id, None)
-            .await;
-        if round == 0 {
-            daem_006_stream_samples(&mut client, &session.session_id).await;
-        }
-        client
-            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: session.session_id,
-                text: "[HANG_GRANDCHILD]".to_owned(),
-                attachment_blob_ids: Vec::new(),
-                effort: None,
-                turn_options: std::collections::BTreeMap::new(),
-            }))
-            .await
-            .expect("start hanging prompt");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let ServerFrame::StreamDelta { frame, .. } =
-                    client.recv_frame().await.expect("hanging turn update")
-                    && frame.delta.text_delta.as_deref() == Some("grandchild-spawned")
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("hanging process tree ready");
-        let managed: Vec<_> = live_os_process_ids()
-            .expect("processes before shutdown")
-            .into_iter()
-            .filter(|&pid| host.process_registry().is_pid_managed(pid))
-            .collect();
-        let stop = Instant::now();
-        drop(client);
-        host.shutdown().await;
-        forced_reap_ms.push(stop.elapsed().as_secs_f64() * 1000.0);
-        assert!(
-            managed.len() >= 2,
-            "expected the ACP fixture and its child process"
-        );
-        let live = live_os_process_ids().expect("processes after shutdown");
-        assert!(
-            !managed.iter().any(|pid| live.contains(pid)),
-            "orphan survived shutdown"
-        );
+        forced_reap_ms.push(daem_006_tree_sample(round == 0, false).await.as_secs_f64() * 1000.0);
     }
     println!("DAEM-006 forced_reap_ms={forced_reap_ms:?}");
     assert!(forced_reap_ms.iter().all(|&ms| ms <= 10_000.0));
+}
+
+async fn daem_006_tree_sample(measure: bool, marker_only: bool) -> Duration {
+    let tmp = TempTestDir::new("daem006-stream");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let tree = management_tree::Records::new(&tmp);
+    let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), tree.env());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let Ok(CommandResponse::SessionCreate(session)) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+    else {
+        panic!("baseline session creation failed")
+    };
+    client
+        .subscribe_cursor("baseline", &session.session_id, None)
+        .await;
+    if measure {
+        daem_006_stream_samples(&mut client, &session.session_id).await;
+    }
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session.session_id,
+            text: if marker_only {
+                "[HANG_GRANDCHILD][MARKER_ONLY]"
+            } else {
+                "[HANG_GRANDCHILD]"
+            }
+            .to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("start hanging prompt");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerFrame::StreamDelta { frame, .. } =
+                client.recv_frame().await.expect("hanging turn update")
+                && frame.delta.text_delta.as_deref() == Some("grandchild-spawned")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("hanging process tree ready");
+    let managed = tree.observe(&host, marker_only).await;
+    let stop = Instant::now();
+    drop(client);
+    host.shutdown().await;
+    let elapsed = stop.elapsed();
+    management_tree::verify_reaped(&host, &managed);
+    elapsed
 }
 
 const ACP_PROBE_SUBSCRIPTION: &str = "acp-acceptance";

@@ -109,3 +109,5 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 1. 在导出目录设置独立的 `CARGO_TARGET_DIR`。运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test harness_governance_d1_d11_e2e --no-run`，再执行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e legacy_sample`。该测试保留一次性数据根和旧版只读孤儿，关停后重新取得实例锁。
 2. 在样本 `data/runtime` 下按 D11 兼容夹具增加 `codex-attachments/unknown`。这一项是手工对照。记录旧目录、只读孤儿与对照文件的创建时间、属性、权限及合成文件摘要。仅在内存比对访问控制列表。
 3. 保留 `AURI_SAMPLE`，切回新版及其独立构建目录。重新构建两个替身，运行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e -- --ignored --exact upgrade_legacy_sample`。在 Windows 继承权限样本上，两次启动均须拒用不合规目录，允许清理已识别的只读孤儿，保留未知文件和正本。复测时剩余项目属性、身份与权限不变。对照新根须完成探测及可写副本交付。
+
+独立复验必须生成新样本。可将上文导出父目录替换为本轮独有的证据目录，保留 `legacy-ea934a25/sample` 后缀。不要复用已经清扫过的根。分别清点旧版孤儿、正本、未知文件及各自父目录。以首次升级前的对象身份、属性和权限对照第二次启动后的同一对象，文件另核摘要。只记录布尔结果和数量，不保留权限主体或绝对路径。一般用户身份不同、临时占用、继承权限过宽和物理对象替换分别判断。无法构造的环境保留为未执行。

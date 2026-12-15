@@ -492,14 +492,24 @@ impl Rig {
         binding_scope: Option<api::SessionOptionScope>,
         negotiated: Option<api::Capability>,
     ) -> Self {
+        Self::start_configured(declared, pending_mode, binding_scope, negotiated, |_| {}).await
+    }
+
+    async fn start_configured(
+        declared: bool,
+        pending_mode: bool,
+        binding_scope: Option<api::SessionOptionScope>,
+        negotiated: Option<api::Capability>,
+        adjust: impl FnOnce(&mut HeadlessHostConfig),
+    ) -> Self {
         let tmp = TempTestDir::new("dcr");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
-        let host = HeadlessHost::start_with_device_verifier(
-            build_host_config(&tmp, HarnessRegistryConfig::new()),
-            Box::new(AcceptMatchingTestJws),
-        )
-        .expect("host");
+        let mut config = build_host_config(&tmp, HarnessRegistryConfig::new());
+        adjust(&mut config);
+        let host =
+            HeadlessHost::start_with_device_verifier(config, Box::new(AcceptMatchingTestJws))
+                .expect("host");
         let sample = Sample {
             state: Arc::default(),
             catalog_reads: Arc::default(),

@@ -561,15 +561,7 @@ impl LocalOwnerStream {
         end: std::time::Instant,
         stop: &AtomicBool,
     ) -> io::Result<()> {
-        #[cfg(windows)]
-        if !matches!(self.inner, WindowsPipeStream::Client(_, true)) {
-            self.set_pipe_nonblocking(true)?;
-            if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
-                *enabled = true;
-            }
-        }
-        #[cfg(unix)]
-        self.set_pipe_nonblocking(true)?;
+        self.enable_nonblocking()?;
         let result = (|| {
             while !bytes.is_empty() {
                 if stop.load(Ordering::Acquire) {
@@ -579,20 +571,10 @@ impl LocalOwnerStream {
                 if rem.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                // 非阻塞字节管道可能在整个写请求放不下时返回零。分块不延长总期限。
-                let window = &bytes[..bytes.len().min(32 * 1024)];
-                match self.write(window) {
-                    Ok(n) if n > 0 => {
-                        bytes = &bytes[n..];
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(e) => return Err(e),
+                let written = self.write_window(bytes)?;
+                if written != 0 {
+                    bytes = &bytes[written..];
+                    continue;
                 }
                 #[cfg(windows)]
                 std::thread::sleep(rem.min(Duration::from_millis(5)));
@@ -604,6 +586,55 @@ impl LocalOwnerStream {
         #[cfg(unix)]
         self.set_pipe_nonblocking(false)?;
         result
+    }
+
+    /// 帧泵单次推进至多 32 KiB。返回零表示尚无进展，原偏移留给调用方。
+    /// 背压时最多等一个短轮转，写出的前缀不能重发。Windows 后续使用 `read_with_timeout`。
+    ///
+    /// # Errors
+    /// 连接或模式切换失败时应丢弃连接。
+    pub fn write_chunk(&mut self, bytes: &[u8], wait: Duration) -> io::Result<usize> {
+        self.enable_nonblocking()?;
+        let result = self.write_window(bytes);
+        #[cfg(unix)]
+        self.set_pipe_nonblocking(false)?;
+        let written = result?;
+        if written == 0 && !wait.is_zero() && !bytes.is_empty() {
+            #[cfg(unix)]
+            self.wait_for_writable(Instant::now() + wait.min(Duration::from_millis(5)))?;
+            #[cfg(windows)]
+            std::thread::sleep(wait.min(Duration::from_millis(5)));
+        }
+        Ok(written)
+    }
+
+    fn enable_nonblocking(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        if !matches!(self.inner, WindowsPipeStream::Client(_, true)) {
+            self.set_pipe_nonblocking(true)?;
+            if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
+                *enabled = true;
+            }
+        }
+        #[cfg(unix)]
+        self.set_pipe_nonblocking(true)?;
+        Ok(())
+    }
+
+    fn write_window(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // 非阻塞字节管道可能在整个写请求放不下时返回零。
+        let window = &bytes[..bytes.len().min(32 * 1024)];
+        match self.write(window) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(0)
+            }
+            result => result,
+        }
     }
 
     // 小发送缓冲会频繁写满。等到可写立即继续，同时定期回到写循环检查取消和总期限。

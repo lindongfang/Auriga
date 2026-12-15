@@ -44,7 +44,7 @@ use auriga_protocol::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use support::process_identity::{self, Launch};
+use support::process_identity::{self, Launch, read_pid_log};
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
@@ -81,23 +81,6 @@ fn remaining_processes(launches: &[Launch]) -> Vec<u32> {
 
 fn is_os_pid_alive(launch: Launch) -> bool {
     !remaining_processes(&[launch]).is_empty()
-}
-
-fn read_pid_log(path: &Path) -> Vec<Launch> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => panic!("read PID log: {error}"),
-    };
-    let pids = raw
-        .lines()
-        .map(|line| line.trim().parse::<u32>().expect("plain PID"))
-        .collect::<Vec<_>>();
-    #[cfg(windows)]
-    let identities = fs::read_to_string(path.with_added_extension("creation")).unwrap_or_default();
-    #[cfg(unix)]
-    let identities = String::new();
-    process_identity::pair_launches(&pids, &identities)
 }
 
 fn reset_pid_log(path: &Path) {
@@ -3358,9 +3341,17 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     drop(client_a);
     host_a.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 stage A").await;
+    assert_eq!(read_pid_log(&pid_log).len(), 5);
+    assert!(host_a.process_registry().snapshot().drained());
+    drop(
+        DirectoryLock::try_acquire(&host_a.paths().lock_file, None).expect("stage A released lock"),
+    );
 
     // 阶段 B：5 会话缩时空闲卸载 + session/resume 原代际续轮次无感唤醒：
     reset_pid_log(&pid_log);
+    assert!(!pid_log.exists());
+    #[cfg(windows)]
+    assert!(!pid_log.with_added_extension("creation").exists());
     let data_b = tmp.sub("data-b");
     let log_b = tmp.sub("log-b");
     let ws_b = tmp.sub("ws-b");
@@ -3400,6 +3391,8 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     }
     let reclaim_elapsed_ms = t_wait_start.elapsed().as_millis();
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 stage B reclaim").await;
+    let reclaimed = read_pid_log(&pid_log);
+    assert_eq!(reclaimed.len(), 5);
 
     for (idx, (sid, generation, last_seq)) in sess_cursors.into_iter().enumerate() {
         let _ = client_b
@@ -3457,5 +3450,11 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     drop(client_b);
     host_b.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 end").await;
-    let _ = DirectoryLock::try_acquire(&data_b.join("host.lock"), Some("post-verify"));
+    let all = read_pid_log(&pid_log);
+    assert_eq!(all.len(), 10);
+    assert!(all.starts_with(&reclaimed));
+    assert!(host_b.process_registry().snapshot().drained());
+    let _lock = DirectoryLock::try_acquire(&host_b.paths().lock_file, Some("post-verify"))
+        .expect("stage B released lock");
+    eprintln!("DAEM-012 locked_after_a=true locked_after_b=true drained=true");
 }

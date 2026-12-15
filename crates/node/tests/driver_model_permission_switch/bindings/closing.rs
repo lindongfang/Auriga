@@ -3,6 +3,9 @@ use super::*;
 use auriga_platform::lock::DirectoryLock;
 use auriga_transcript_store::TranscriptStoreConfig;
 
+#[path = "shutdown.rs"]
+mod shutdown;
+
 fn cancelled(store: &TranscriptStore, sid: &str) -> Vec<String> {
     let db = reader(store);
     let mut stmt = db
@@ -59,7 +62,31 @@ async fn shutdown(route: Route, failure: bool) {
         rig.sample.calls().binding.inputs.len(),
         usize::from(!failure || route != Route::Idle)
     );
-    let lock = DirectoryLock::try_acquire(&lock_file, None).unwrap();
+
+    verify_reopen(&host, &store, &sid, &ids, &gate, route, failure);
+}
+
+fn verify_reopen(
+    host: &HeadlessHost,
+    store: &TranscriptStore,
+    sid: &str,
+    ids: &[String; 2],
+    gate: &Guard,
+    route: Route,
+    failure: bool,
+) {
+    use auriga_node::test_support::control_port::ControlStore;
+    use auriga_node::test_support::control_store::{ControlStoreConfig, SqliteControlStore};
+    assert_eq!(host.control_store().readiness().unwrap_err(), UNAVAILABLE);
+    let lock_file = &host.paths().lock_file;
+    let lock = DirectoryLock::try_acquire(lock_file, None).unwrap();
+    let control = SqliteControlStore::open(
+        host.control_store().db_path(),
+        ControlStoreConfig::default(),
+    )
+    .unwrap();
+    assert!(control.get_session(sid).unwrap().is_some());
+    control.shutdown().unwrap();
     let reopened = TranscriptStore::open(
         store.db_path(),
         store.blobs_dir(),
@@ -73,9 +100,11 @@ async fn shutdown(route: Route, failure: bool) {
         assert!(gate.0.steps().contains(&Step::Committed));
     }
     let mut kept = 0;
-    for id in &ids {
+    let mut pruned = 0;
+    for id in ids {
         let row = snapshot(&reopened, id);
         if failure {
+            pruned += usize::from(row.is_none());
             // 最后连接断开也可独立清理未转正的租约。两种情形都不应留下引用。
             assert!(row.is_none_or(|v| v.temporary && v.root.is_none() && v.references == 0));
             assert_eq!(
@@ -90,23 +119,23 @@ async fn shutdown(route: Route, failure: bool) {
             );
         } else {
             let row = row.unwrap();
-            assert_eq!(row.root.as_deref(), Some(sid.as_str()));
+            assert_eq!(row.root.as_deref(), Some(sid));
             assert!(row.file && !row.temporary && row.references == 1);
             kept += 1;
         }
     }
-    let drained = cancelled(&reopened, &sid);
+    let drained = cancelled(&reopened, sid);
     assert_eq!(
         drained.len(),
         usize::from(route == Route::Queued && !failure)
     );
     eprintln!(
-        "DBND-Q16 shutdown {route:?} failed_commit={failure} timeout=true locked=true reopened=true refs={kept} cancelled={} steps={:?}",
+        "DBND-Q16 shutdown {route:?} failed_commit={failure} timeout=true locked=true reopened=true refs={kept} pruned={pruned} cancelled={} steps={:?}",
         drained.len(),
         gate.0.steps()
     );
     reopened.shutdown().unwrap();
-    drop((reopened, lock, store, host));
+    drop((reopened, lock));
 }
 
 #[tokio::test]

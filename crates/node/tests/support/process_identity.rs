@@ -40,6 +40,24 @@ pub fn pair_launches(pids: &[u32], identities: &str) -> Vec<Launch> {
         .collect()
 }
 
+pub fn read_pid_log(path: &std::path::Path) -> Vec<Launch> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => panic!("read PID log: {error}"),
+    };
+    let pids = raw
+        .lines()
+        .map(|line| line.trim().parse::<u32>().expect("plain PID"))
+        .collect::<Vec<_>>();
+    #[cfg(windows)]
+    let identities =
+        std::fs::read_to_string(path.with_added_extension("creation")).unwrap_or_default();
+    #[cfg(unix)]
+    let identities = String::new();
+    pair_launches(&pids, &identities)
+}
+
 pub struct Snapshot(Vec<(u32, Option<u64>)>);
 
 impl Snapshot {
@@ -68,6 +86,15 @@ impl Snapshot {
 
     pub fn pids(&self) -> impl Iterator<Item = u32> + '_ {
         self.0.iter().map(|p| p.0)
+    }
+
+    // 证明启动仍在运行要取得正面身份。缺身份时既不能确认存活，也不能排除残留。
+    pub fn confirms(&self, launch: Launch) -> bool {
+        #[cfg(windows)]
+        if launch.created.is_none() {
+            return false;
+        }
+        self.0.contains(&(launch.pid, launch.created))
     }
 
     pub fn remaining(&self, launches: &[Launch]) -> Vec<u32> {
@@ -101,6 +128,9 @@ pub fn assert_identity_controls() {
     let prior = Launch::new(pid, Some(1));
     let unknown = Launch::new(pid, None);
     let live = Snapshot::read(&[current]).expect("system enumeration");
+    assert!(live.confirms(current));
+    assert!(!live.confirms(prior));
+    assert!(!live.confirms(unknown));
     assert_eq!(live.remaining(&[current, prior, unknown]), [pid, pid]);
     assert!(live.remaining(&[prior]).is_empty());
     // 首次与末次都有可能对应仍活跃的记录，不允许按编号去重。

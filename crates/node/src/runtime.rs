@@ -733,6 +733,9 @@ impl HeadlessHost {
         }
 
         // Step 2: 广播停机取消令牌并在宽限窗口内等待各通道送出 Goodbye 并排空注销（含远程 WSS）。
+        self.registry.begin_shutdown();
+        #[cfg(feature = "test-support")]
+        self.registry.sample("global", 0, 0);
         self.shutdown_token.cancel();
         let bg_joins = self
             .bg_tasks
@@ -811,6 +814,7 @@ impl Drop for HeadlessHost {
             self.env_cancel_flag.store(true, Ordering::Release);
             LocalOwnerListener::wake_for_shutdown(&self.endpoint, &self.stop_flag);
             LocalOwnerListener::wake_for_shutdown(&self.blob_ingress_endpoint, &self.stop_flag);
+            self.registry.begin_shutdown();
             self.shutdown_token.cancel();
             if let Ok(mut guard) = self.bg_tasks.lock() {
                 for task in std::mem::take(&mut *guard) {
@@ -963,9 +967,26 @@ fn spawn_ipc_connection(
         conn_cancel.clone(),
     ));
 
+    let registry = Arc::clone(&ctx.registry);
     if let Ok(handle) = std::thread::Builder::new()
         .name("auriga-ipc-conn".to_owned())
-        .spawn(move || pump_local_owner_stream(stream, &in_tx, out_rx, &conn_cancel))
+        .spawn(move || {
+            pump_local_owner_stream(
+                stream,
+                &in_tx,
+                out_rx,
+                || {
+                    if conn_cancel.is_cancelled() {
+                        registry.begin_shutdown();
+                    }
+                    registry.shutdown_deadline()
+                },
+                #[cfg(feature = "test-support")]
+                |stage, a, b| registry.sample(stage, a, b),
+            );
+            #[cfg(feature = "test-support")]
+            registry.sample("closed", 0, 0);
+        })
         && let Ok(mut guard) = ctx.conn_threads.lock()
     {
         guard.retain(|h| !h.is_finished());

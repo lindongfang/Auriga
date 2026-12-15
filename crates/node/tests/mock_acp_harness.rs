@@ -56,6 +56,7 @@ fn main() {
 }
 
 fn run_grandchild_sleep() {
+    record_fixture_launch("AURIGA_TEST_GRANDCHILD_LOG");
     let _lock = env::var_os("AURIGA_GRANDCHILD_LOCK_PATH").and_then(|p| {
         let lock_path = PathBuf::from(p);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -367,8 +368,8 @@ fn mock_stdin() -> mpsc::Receiver<String> {
     line_rx
 }
 
-fn record_mock_pid_log() {
-    if let Some(pid_log) = env::var_os("AURIGA_MOCK_PID_LOG").map(PathBuf::from)
+fn record_fixture_launch(variable: &str) {
+    if let Some(pid_log) = env::var_os(variable).map(PathBuf::from)
         && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&pid_log)
     {
         let pid = std::process::id();
@@ -386,6 +387,10 @@ fn record_mock_pid_log() {
         }
         f.write_all(format!("{pid}\n").as_bytes()).expect("PID");
     }
+}
+
+fn record_mock_pid_log() {
+    record_fixture_launch("AURIGA_MOCK_PID_LOG");
     if let Some(spawn_file) = env::var_os("MOCK_ACP_SPAWN_COUNT_FILE")
         && let Ok(mut f) = OpenOptions::new()
             .create(true)
@@ -2717,7 +2722,9 @@ fn handle_mock_prompt(
     }
 
     if text.starts_with("[HANG_GRANDCHILD]") {
-        if let Ok(exe) = env::current_exe() {
+        if text != "[HANG_GRANDCHILD][MARKER_ONLY]"
+            && let Ok(exe) = env::current_exe()
+        {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("--role=grandchild-sleep")
                 .stdin(std::process::Stdio::null())

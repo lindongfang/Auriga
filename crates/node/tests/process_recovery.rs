@@ -179,6 +179,10 @@ fn fixture(codex: bool) -> ManagedProcessSpec {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn negotiated_shutdown_receipts() {
+    check_negotiated_shutdown().await;
+}
+
+async fn check_negotiated_shutdown() {
     let tmp = support::TempTestDir::new("negotiated-close");
     let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).unwrap();
     let mut cfg = HeadlessHostConfig::for_paths(paths).unwrap();
@@ -254,7 +258,57 @@ async fn negotiated_shutdown_receipts() {
     host.shutdown_with_timeout(Duration::from_secs(5))
         .await
         .unwrap();
+    let state = scope.snapshot();
+    assert!(state.drained());
+    assert_eq!(
+        [
+            state.queued,
+            state.creating,
+            state.delivering,
+            state.ready,
+            state.retiring,
+            state.failed,
+            state.unknown,
+            state.registered,
+            state.resources,
+        ],
+        [0; 9]
+    );
+    drop(auriga_platform::lock::DirectoryLock::try_acquire(&host.paths().lock_file, None).unwrap());
 }
+
+// 外部观察者收到每轮信号后采集本进程的线程身份和句柄，再回送轮号。
+// 读回执的同一条线程跨过全部采样点。观察者退出或卡住时不得一直等。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "HINTG-006 独占采样，Windows 使用 testing/ci/driver-resource-cycles.ps1"]
+async fn hintg_006_process_resource_cycles() {
+    use std::io::{BufRead, Write};
+    const ROUNDS: usize = 9;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let replies = std::thread::Builder::new()
+        .name("hintg-observer".to_owned())
+        .spawn(move || {
+            for reply in std::io::stdin().lock().lines().take(ROUNDS) {
+                tx.send(reply.unwrap()).unwrap();
+            }
+        })
+        .unwrap();
+    for round in 0..ROUNDS {
+        tokio::time::timeout(Duration::from_secs(90), check_negotiated_shutdown())
+            .await
+            .expect("dual shutdown");
+        // 让运行时的临时阻塞线程退回，避免将它当成宿主常驻线程。
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        println!("HINTG-006 round={round} drained=true unlocked=true");
+        std::io::stdout().flush().unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(30)).unwrap(),
+            round.to_string()
+        );
+    }
+    replies.join().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slow_first_group_cannot_starve_next() {
     let tmp = support::TempTestDir::new("retry-order");

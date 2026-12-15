@@ -31,6 +31,17 @@ node testing/ci/harness-consumers.mjs
 
 `profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](harness-verification.md) 执行，单独记录环境、结果或未运行原因。
 
+## 启动名额与跨实例关闭
+
+```sh
+cargo test --locked -p auriga-platform --features test-support --test supervision -- --test-threads=1 --nocapture
+cargo test --locked -p auriga-platform --features test-support --lib plat_104_all_handoffs -- --ignored --test-threads=1
+```
+
+在[平台监督测试](../../crates/platform/tests/supervision.rs)中单独核对 `hintg_003_`。B 先取得一组管道。A 占住四条创建线程并排入 60 件后，B 的下一件原样退回。关闭 A 但还没放行创建线程时，另一枚探针仍须得到 `Busy`，B 用原管道发 42 并实际收到回显。仅放开一条线程，等 60 件取消项离队，再重投带标记的原请求。第二次回显应带原标记。检查 A 的 4 件迟到创建均回收、队列零启动，B 实际创建 2 次，两个实例最终排空。128 槽的交接和失败回收另进程执行，不能由启动饱和结果推断。
+
+核对消费者时，分别执行 `cargo tree --locked -e normal -p <包>` 和 `cargo check --locked -p <包>`，保留默认、关闭默认及全部特性三组。平台和驱动 API 无工作区生产依赖，驱动协议仅依赖平台，驱动运行库只引入平台、驱动 API 和驱动协议。客户端与节点互不可达，常规桌面无节点。按[依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs)同时核对常规节点与桌面的展示库测试特性隔离。旧工厂、旧通知接收方式及[旧目录清扫](harness-verification.md#Windows-旧目录升级验证)各有兼容用途，分别按公开调用、实收路由和目录归属判定。
+
 ## Codex 共享连接的委派归属
 
 ```sh
@@ -89,6 +100,37 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 - [初始同名选项](../../crates/node/tests/driver_model_permission_switch/bindings/initial.rs)经显式打开和首次发言各测 32 组。与[注册表直调](../../crates/harness-runtime/src/harness_adapter/factory/tests/receipts.rs)分别检查同名首项、不同作用域、无默认值和越界。核实创建实收、实际补交、观测、待交付及主动重置，避免仅凭列表推断已生效。
 - [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
+
+## 同进程重复创建和释放
+
+从仓库根目录使用 Windows 上的 PowerShell 7 运行 `./testing/ci/driver-resource-cycles.ps1`。先将 `CARGO_TARGET_DIR` 指向本版独立目录。运行中独占构建目标，不与其他计时用例重叠。脚本用同版 Release 目标在[单一进程](../../crates/node/tests/process_recovery.rs)复用双驱动协商、未确认终止和排空故障回归，核对另一轨实际请求，再关闭宿主和重获锁。每轮静置 12 秒后由观察者读取线程号、线程创建时间和句柄数，核对四条创建线程、一条回收线程和 `auriga-spawn-notify` 的身份。前三轮预热，后六轮逐一与第三轮比较，禁止靠最终平均值抵销中间的多余句柄或新增线程。需同时核实脚本退出码、九次采样和两个受管程序在执行前后的摘要。
+
+其他系统使用同一 `--ignored --exact hintg_006_process_resource_cycles --nocapture --test-threads=1` 入口，从测试进程的标准输出逐次等候 `HINTG-006 round=N drained=true unlocked=true`。每次用系统工具记录该进程线程身份及文件描述符，再经标准输入回送对应的十进制轮号和换行。每次应答限 30 秒。只有 Rust 断言通过而没有系统观测记录，不能证明跨轮资源恢复。
+
+## 管理连接与会话停机
+
+### 区分首次初始化、常规冷启动和在线附着
+
+单独运行 `cargo test --release --locked -p auriga-node --test headless_session_loop -- --ignored --exact startup::hintg_015_initial_restart_and_live_attach --test-threads=1 --nocapture`。只使用一个新合成数据目录。先记录两库尚不存在时的首次初始化。确认已退出、重获锁且两库存在后，复用同一目录做五次进程冷启动。每轮另对仍存活的同一进程新建一次本机管理连接。两种启动均从创建进程前计至收到匹配的状态回执，沿用原探测间隔。在线附着只计新建连接、握手和状态查询。逐轮在内存核对节点身份、指纹与保护级别，只输出类别、次数、是否一致和耗时。
+
+三组分别保留。首次初始化仍以 DAEM-006 独占五轮原始结果判定。此处的本机管理连接不含启动桌面、窗口或工作台可交互的耗时，桌面按[原有指标](../../docs/architecture/operations.md#3-性能与资源质量基线)另测。
+
+### 分段读写、背压和关闭
+
+从仓库根目录执行。Windows 在同一进程先加载 `. ./testing/ci/windows-owner.ps1`。两版分开设置 `CARGO_TARGET_DIR`，每版使用自己的受管测试程序。下面的测试只使用合成内容和临时数据根。
+
+```sh
+cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run
+cargo test --locked -p auriga-node --lib -- hintg_015_ sess_003_ sess_004_ sess_006_ revocation_and_repairing_invalidate_existing_remote_grants --test-threads=1
+cargo test --locked -p auriga-node --test headless_session_loop --test embedded_lifecycle --test driver_model_permission_switch -- hintg_015_ hintg_006_ daem_002_ desk_017_shutdown_with_full_reply_queue dbnd_007_claim_host_shutdown --test-threads=1 --nocapture
+cargo test --locked -p auriga-node --test m4_remote_gateway_and_tls -- rmtg_004_2a_ trst_009_ daem_018_ --test-threads=1
+```
+
+- [分段收发](../../crates/node/tests/headless_session_loop/framing.rs)分别暂停在帧头和正文。检查首帧总期限、拒绝后连接结束、连续请求的响应与实际准入次数。十条新管理连接按握手和状态回复分别记录客户端、读入、入队、取出与写完的时点。只在测试宿主订阅阶段与计数，不能记录帧正文。单个调用的回执时间包含客户端读取等待。
+- [双向背压](../../crates/node/tests/headless_session_loop/backpressure.rs)用[确定的拒绝帧](../../crates/node/tests/support/local_pump.rs)建立部分写入、256 件满出站和下一件未取得槽位，另有 64 件满入站和 1 件待交付。常态停读超过 500 毫秒再恢复，须收齐全部回复。另用单槽位测试让帧出队后首次可见的停机期限已过，确认客户端收到零字节。取消时冻结已入队清单。两种取消顺序均对照可写与不可写，核对剩余字节、一次告别、关闭、线程退出及重获目录锁。持续停读到期组单列调度延迟，不能用一次写入成功重计期限。进程内 64 槽另验。
+- [同一宿主交错](../../crates/node/tests/driver_model_permission_switch/bindings/shutdown.rs)中，A 使用满管理通道，B 经另一条所有者连接直发、排队或追加两图。每路均测提交、延迟外键失败，交叉 A 是否恢复读取。B 为最后一条所有者连接，展示库取得提交资格后暂停超过五秒。外层先等 150 毫秒。两条通道均须独立收尾，后台仍持锁并等同一次事务，第三个数据根继续服务。放行后核对控制库和展示库排空、锁重获、逐图引用、排队终态及执行次数。告别后结果未知的命令不能重发。
+
+按[宿主基线](../suites/host-daemon/tests.md)及[会话基线](../suites/session-execution/tests.md)独占串行运行 Release 用例。常规构建和集成构建可能在同一路径生成不同特性的 `auri`。每次构建后立即记录特性和摘要，计时前后核实实际程序。在每轮计时停止后只记录该次 `HostStatus` 的身份保护类别，不另发请求，也不记录标识或指纹。正式启动断言失败时，另跑 `cargo test --release --locked -p auriga-node --test headless_session_loop -- --ignored --exact hintg_015_release_delivery_and_reap_diagnostic --test-threads=1 --nocapture`。仅作未触达尾段的独立诊断。三轮均用[启动记录和组登记](../../crates/node/tests/headless_session_loop/management_tree.rs)验证父进程与孙进程实际存活，单有挂起标记必须不能通过。五会话卸载和恢复按启动记录 5、5、10 分别核对，最后一组包含第二组。两阶段均须实际重获目录锁。
 
 ## 原生编解码与原文交付
 
