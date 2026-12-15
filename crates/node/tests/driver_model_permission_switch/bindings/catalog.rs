@@ -707,3 +707,75 @@ async fn dbnd_007_catalog_preserves_rejected_renewed_and_restricted_options() {
         rig.finish().await;
     }
 }
+
+// 直接调用节点端口，分别确认普通打开、有配置打开及恢复都沿用原选路和登记。
+#[tokio::test]
+async fn dbnd_001_dispatch_three_bridge_paths_keep_the_identity_of_the_opened_handle() {
+    for (declared, negotiated) in [
+        (false, None),
+        (true, None),
+        (true, Some(api::Capability::Images)),
+    ] {
+        let rig = Rig::configured(declared, false, Some(Scope::Turn), negotiated).await;
+        rig.sample.calls().binding.raw_projection = Some(api::HarnessCapabilities::default());
+        let adapter = rig.host.harness_adapter();
+        let spec = HarnessLaunchSpec {
+            harness_id: ID.into(),
+            workspace_path: rig.workspace.clone(),
+            root_session_id: Some("bridge-case".into()),
+        };
+        for path in 0..3 {
+            let opened = match path {
+                0 => adapter.start_session(spec.clone()).await.unwrap(),
+                1 => {
+                    adapter
+                        .start_session_with_config(
+                            spec.clone(),
+                            SessionOptionPatch {
+                                session_options: [(KEY.into(), VALUE.into())].into(),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .unwrap()
+                        .session
+                }
+                _ => adapter
+                    .resume_session(spec.clone(), "receipt:2".into())
+                    .await
+                    .unwrap(),
+            };
+            let native = opened.native_session_id.as_deref();
+            let h = &opened.handle;
+            assert!(
+                opened
+                    .session_capabilities
+                    .as_ref()
+                    .unwrap()
+                    .supports_image_attachments
+            );
+            let expected = declared.then(|| opened.session_capabilities.clone().unwrap());
+            let reads = catalog_reads(&rig);
+            assert!(h.dispatch_capabilities() == expected, "receiver");
+            assert!(
+                h.current_binding_capabilities(spec.clone(), native) == expected,
+                "publication"
+            );
+            assert_eq!(catalog_reads(&rig), reads);
+            assert_eq!(rig.sample.calls().binding.projection_reads, 0);
+            h.shutdown().await.unwrap();
+        }
+        {
+            let calls = rig.sample.calls();
+            assert_eq!(calls.declaration_reads, 1);
+            assert_eq!(calls.starts.len(), 2);
+            assert!(calls.starts[0] == Patch::default(), "ordinary start");
+            assert!(
+                calls.starts[1] == patch("", "", &[(KEY, VALUE)]),
+                "initial settings"
+            );
+            assert_eq!(calls.resumes, ["receipt:2"]);
+        }
+        rig.finish().await;
+    }
+}

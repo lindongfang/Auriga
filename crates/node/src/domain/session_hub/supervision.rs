@@ -1333,3 +1333,48 @@ impl ActorContext {
         true
     }
 }
+
+#[cfg(test)]
+impl SessionHub {
+    // 只替换一次测试请求的邮箱。命令重投和实际接手仍经过原来的执行体。
+    pub(crate) async fn intercept_steer<F: std::future::Future>(
+        &self,
+        sid: &str,
+        attempts: u8,
+        forward: bool,
+        request: F,
+    ) -> F::Output {
+        let replace = |sender| {
+            let mut table = self.supervisor.lock();
+            let Some(Root::Live(handle)) = table.roots.get_mut(sid) else {
+                panic!("expected live session");
+            };
+            std::mem::replace(&mut handle.tx, sender)
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let original = replace(tx);
+        let intercept = async {
+            for step in 1..=attempts {
+                let mut cmd = rx.recv().await.expect("steer request");
+                let super::ActorCommand::Steer { reply, .. } = &mut cmd else {
+                    panic!("expected steer");
+                };
+                if step == attempts {
+                    drop(replace(original.clone()));
+                }
+                if forward {
+                    let (tx, received) = tokio::sync::oneshot::channel();
+                    let caller = std::mem::replace(reply, tx);
+                    assert!(original.send(cmd).await.is_ok());
+                    assert!(received.await.expect("actor replied").is_ok());
+                    // 已经实际接手并成功追加。此时才让上游应答通道关闭。
+                    drop(caller);
+                } else {
+                    drop(cmd);
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(request, intercept);
+        result
+    }
+}

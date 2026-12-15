@@ -43,7 +43,11 @@ impl ActorContext {
         }
     }
 
-    pub(super) fn images_denied(&self) -> bool {
+    pub(super) fn images_denied(&self, receiver: Option<&HarnessCapabilities>) -> bool {
+        if let Some(caps) = receiver {
+            return !caps.supports_image_attachments;
+        }
+        // 保留无派发投影的端口既有证据规则，不能单凭摘要中的缺省值拒绝。
         self.harness.is_some()
             && !self.capabilities.supports_image_attachments
             && self

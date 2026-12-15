@@ -41,7 +41,7 @@ impl ActorContext {
         self.is_dirty = true;
         Ok(())
     }
-    async fn claim_prompt_attachments(
+    async fn claim_input_attachments(
         &self,
         blob_ids: &[String],
         owner_client_id: &str,
@@ -204,6 +204,32 @@ impl ActorContext {
         .map_err(SessionConfigValidationError::category)
     }
 
+    fn normalize_turn_keys(
+        &self,
+        keys: &BTreeMap<String, String>,
+        receiver: Option<&HarnessCapabilities>,
+    ) -> Result<BTreeMap<String, String>, ContractErrorCategory> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let turn = SessionOptionScopeWire::Turn;
+        // 被拒的回合键可能仍有同名会话项。原来的首项决定参数是否合法，
+        // 当前句柄的限制决定是否可发，最后才可省略默认值。
+        if let Some(caps) = receiver
+            && keys.keys().any(|key| {
+                !caps
+                    .option_descriptors
+                    .iter()
+                    .any(|d| d.scope == turn && &d.key == key)
+            })
+        {
+            validate_options_for_scope_detailed(keys, turn, &self.capabilities, false)
+                .map_err(SessionConfigValidationError::category)?;
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        validate_turn_options(keys, &self.capabilities)
+    }
+
     pub(super) async fn handle_prompt(
         &mut self,
         text: String,
@@ -228,23 +254,26 @@ impl ActorContext {
             }
             None => None,
         };
-        // 旧快照或目录只能预检。首次发言以本次握手为准，在认领、入队和执行登记前复核。
-        if self.harness.is_none()
-            && (norm_effort.is_some()
-                || !options.turn_options.is_empty()
-                || !attachment_blob_ids.is_empty())
+        // 换代会清空当前索引，实际接收输入的原句柄仍保有自己的限制。
+        let receiver = if norm_effort.is_some()
+            || !options.turn_options.is_empty()
+            || !attachment_blob_ids.is_empty()
         {
-            self.ensure_harness_ready().await?;
+            let handle = self.ensure_harness_ready().await?;
+            let receiver = handle.dispatch_capabilities();
             if let Some(effort) = norm_effort.as_deref() {
                 validate_effort(&self.capabilities, effort)?;
+                if let Some(caps) = &receiver {
+                    validate_effort(caps, effort)?;
+                }
             }
-        }
-        let norm_turn_options = if options.turn_options.is_empty() {
-            BTreeMap::new()
+            receiver
         } else {
-            validate_turn_options(&options.turn_options, &self.capabilities)?
+            None
         };
-        if !attachment_blob_ids.is_empty() && self.images_denied() {
+        let norm_turn_options =
+            self.normalize_turn_keys(&options.turn_options, receiver.as_ref())?;
+        if !attachment_blob_ids.is_empty() && self.images_denied(receiver.as_ref()) {
             return Err(ContractErrorCategory::CapabilityUnsupported.into());
         }
         let norm_options = TurnPromptOptions {
@@ -256,7 +285,7 @@ impl ActorContext {
                 return Err(ContractErrorCategory::InvalidRequest.into());
             }
             // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
-            self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
+            self.claim_input_attachments(&attachment_blob_ids, &submitted_by)
                 .await?;
             self.touch_activity();
             self.next_run_seq = self.next_run_seq.wrapping_add(1);
@@ -308,7 +337,7 @@ impl ActorContext {
             .await
             .map_err(DispatchPromptError::BeforeUserPrompt)?;
         if let Some(owner) = claim_owner {
-            self.claim_prompt_attachments(&attachment_blob_ids, owner)
+            self.claim_input_attachments(&attachment_blob_ids, owner)
                 .await
                 .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
         }
@@ -366,6 +395,7 @@ impl ActorContext {
         &mut self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: &str,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         self.reset_idle_timer();
         if text.trim().is_empty() {
@@ -384,7 +414,16 @@ impl ActorContext {
             return Err(ContractErrorCategory::InvalidRequest);
         };
 
-        // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
+        let receiver = handle.dispatch_capabilities();
+        if receiver.as_ref().is_some_and(|c| !c.supports_steer)
+            || (!attachment_blob_ids.is_empty() && self.images_denied(receiver.as_ref()))
+        {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        self.claim_input_attachments(&attachment_blob_ids, submitted_by)
+            .await?;
+
+        // 只向已经确认的活跃回合追加。实际交付后的拒绝不撤销引用，也不中止原流。
         self.touch_activity();
         let accepted_turn_id = handle
             .steer(&text, &attachment_blob_ids, &expected_native_turn_id)

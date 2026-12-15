@@ -802,6 +802,53 @@ async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() 
     }
 }
 
+#[tokio::test]
+async fn dbnd_001_dispatch_marker_distinguishes_empty_declarations_from_legacy() {
+    for decl in [
+        None,
+        Some(Declarations::default()),
+        Some(Declarations::default().with(Capability::Resume, D::Fixed)),
+        Some(Declarations::default().with(Capability::Resume, D::Negotiated)),
+    ] {
+        let checked = decl.is_some();
+        let empty = decl
+            .as_ref()
+            .is_some_and(|d| d.get(Capability::Resume) == D::Unsupported);
+        let (registry, fixture) = setup(decl);
+        let backend = registry.backend_for("fixture").unwrap();
+        assert_eq!(backend.checks_session_inputs(), checked);
+        assert_eq!(fixture.created.load(Ordering::Relaxed), 0);
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+        let opened = backend
+            .start_session(spec(), runtime(&fixture))
+            .await
+            .unwrap();
+        assert_eq!(opened.handle.effective_capabilities().is_some(), checked);
+        if empty {
+            let patch = HarnessInitialSessionConfig {
+                model: Some("apply".to_owned()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                backend
+                    .start_session_with_config(spec(), patch, runtime(&fixture))
+                    .await,
+                Err(DriverError::CapabilityUnsupported)
+            ));
+            assert!(matches!(
+                backend
+                    .resume_session(spec(), "yes".into(), runtime(&fixture))
+                    .await,
+                Err(DriverError::CapabilityUnsupported)
+            ));
+            assert_eq!(fixture.reports.lock().unwrap().len(), 1);
+            assert_eq!(fixture.resumes.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(fixture.created.load(Ordering::Relaxed), 1);
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+    }
+}
+
 mod denials;
 mod receipts;
 mod revision;

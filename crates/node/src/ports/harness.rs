@@ -419,6 +419,11 @@ pub enum HarnessStreamEvent {
 
 /// 单个已建立的下行受管会话句柄。
 pub trait HarnessSessionHandle: Send + Sync {
+    /// 本次接收输入的句柄自身限制。只用于派发，不能据此更新已发布的会话能力。
+    fn dispatch_capabilities(&self) -> Option<HarnessCapabilities> {
+        None
+    }
+
     /// 只在完整目标仍属于本次活跃绑定时返回证据。缺失时保留既有摘要。
     fn current_binding_capabilities(
         &self,

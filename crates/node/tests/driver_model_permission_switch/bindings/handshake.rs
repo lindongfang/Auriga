@@ -1,5 +1,8 @@
 //! DBND-007、008。预检、握手、执行登记和驱动实收分别取证。
 use super::*;
+
+#[path = "dispatch.rs"]
+mod dispatch;
 use api::{Capability as C, CapabilityDeclaration as D, TurnPromptOptions as Turn};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

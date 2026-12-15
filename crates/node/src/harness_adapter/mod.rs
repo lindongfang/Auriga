@@ -1361,7 +1361,9 @@ impl HarnessPort for HostHarnessAdapter {
                 .backend
                 .start_session(spec.into_driver(), runtime)
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::opened_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1386,7 +1388,9 @@ impl HarnessPort for HostHarnessAdapter {
                     runtime,
                 )
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::started_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1420,7 +1424,9 @@ impl HarnessPort for HostHarnessAdapter {
                 .backend
                 .resume_session_detailed(spec.into_driver(), native_session_id, runtime)
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::opened_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }

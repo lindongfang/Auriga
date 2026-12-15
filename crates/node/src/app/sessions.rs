@@ -153,7 +153,7 @@ impl ControlPlaneApp {
 
     /// 向处于活跃执行中的原生回合发送实时插话纠偏（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
     ///
-    /// 复用与 `session_prompt` 一致的附件租约转正机制（严格校验权威 `grant.client_id()`），随后并发注入活跃连接。
+    /// 由目标会话执行体确认活跃回合后，使用已准入的 `grant.client_id()` 认领本次附件。
     ///
     /// # Errors
     ///
@@ -167,21 +167,13 @@ impl ControlPlaneApp {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        if !params.attachment_blob_ids.is_empty() {
-            self.session_hub
-                .ensure_session_ready(&params.session_id)
-                .await?;
-            let blob_lease = Arc::clone(&self.blob_lease);
-            let blob_ids = params.attachment_blob_ids.clone();
-            let sid = params.session_id.clone();
-            let owner = grant.client_id().to_owned();
-            let now_ms = current_unix_ms();
-            spawn_blocking(move || blob_lease.claim_for_session(&blob_ids, &sid, &owner, now_ms))
-                .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        }
         self.session_hub
-            .steer_session(&params.session_id, params.text, params.attachment_blob_ids)
+            .steer_session(
+                &params.session_id,
+                params.text,
+                params.attachment_blob_ids,
+                grant.client_id().to_owned(),
+            )
             .await
     }
 

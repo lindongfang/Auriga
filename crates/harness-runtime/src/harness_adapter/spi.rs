@@ -151,6 +151,11 @@ pub type ForkDenialCheck = Box<dyn FnOnce(&HarnessLaunchSpec, Option<&str>) -> b
 
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。
 pub trait HarnessDriverBackend: Send + Sync {
+    /// 该后端是否为每次打开的会话提供受检输入能力。只读登记结果，不触发协商。
+    fn checks_session_inputs(&self) -> bool {
+        false
+    }
+
     /// 只读取当前绑定的有效能力，不触发构造或探测。
     fn capabilities_for_binding(
         &self,

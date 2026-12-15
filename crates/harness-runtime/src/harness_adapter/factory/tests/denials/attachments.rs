@@ -207,3 +207,76 @@ async fn dbnd_r1_scoped_reader_stops_before_all_retries() {
         assert_eq!(counts(), (5, 4, 4));
     }
 }
+
+#[tokio::test]
+async fn dbnd_002_dispatch_old_lease_keeps_its_limits_across_same_id_rebind() {
+    for reload_first in [true, false] {
+        let (registry, fixture, _) = rig(sample(), D::Fixed);
+        let backend = registry.backend_for("fixture").unwrap();
+        let guard = Arc::new(Guard::new());
+        let runtime_with_reader = || {
+            let mut cfg = runtime(&fixture);
+            cfg.attachment_guard = Some(guard.clone());
+            cfg
+        };
+        let inner = Arc::new(ReadingSession {
+            reader: fixture.reader.clone(),
+            calls: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        });
+        *fixture.session_handle.lock().unwrap() = Some(inner.clone());
+        let old = backend
+            .start_session(spec(), runtime_with_reader())
+            .await
+            .unwrap()
+            .handle;
+        let current = || old.current_binding_capabilities(&spec(), Some("yes"));
+        let catalog = || {
+            backend
+                .session_capabilities_for("fixture", Some("work"))
+                .unwrap()
+                .capabilities
+        };
+        assert!(current().unwrap().supports_image_attachments);
+        if reload_first {
+            backend.bump_harness_generation("fixture");
+        }
+        let ids = ["ok".into()];
+        assert_eq!(old.prompt_with_effort(BODY, &ids, None).await, Err(NO));
+        assert!(
+            !old.effective_capabilities()
+                .unwrap()
+                .supports_image_attachments
+        );
+        if !reload_first {
+            assert!(!current().unwrap().supports_image_attachments);
+            backend.bump_harness_generation("fixture");
+        }
+        assert!(current().is_none());
+        let fresh_catalog = catalog();
+        assert!(fresh_catalog.supports_image_attachments);
+        assert_eq!(old.prompt(BODY, &ids).await, Err(NO));
+        assert_eq!(catalog(), fresh_catalog);
+        let new = backend
+            .resume_session(spec(), "yes".into(), runtime_with_reader())
+            .await
+            .unwrap()
+            .handle;
+        assert!(current().is_none());
+        assert_eq!(old.prompt(BODY, &ids).await, Err(NO));
+        assert_eq!(old.steer(BODY, &ids, "turn").await, Err(NO));
+        assert!(
+            new.current_binding_capabilities(&spec(), Some("yes"))
+                .unwrap()
+                .supports_image_attachments
+        );
+        assert_eq!(catalog(), fresh_catalog);
+        assert_eq!(inner.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(inner.reads.load(Ordering::Relaxed), 1);
+        assert_eq!(guard.opens.load(Ordering::Relaxed), 1);
+        new.prompt(BODY, &ids).await.unwrap();
+        assert_eq!(inner.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(inner.reads.load(Ordering::Relaxed), 2);
+        assert_eq!(guard.opens.load(Ordering::Relaxed), 2);
+    }
+}

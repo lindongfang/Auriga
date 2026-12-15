@@ -21,6 +21,7 @@ pub(super) enum NextTurn {
     Complete,
     Reject,
     Hold,
+    Waiting,
 }
 
 #[derive(Default)]
@@ -39,7 +40,9 @@ pub(super) struct Dispatch {
     pub(super) inputs: Vec<(String, Vec<String>)>,
     pub(super) next_turn: NextTurn,
     pub(super) held: Option<api::mpsc::Sender<api::HarnessStreamEvent>>,
-    pub(super) steers: Vec<(String, usize, String)>,
+    pub(super) steers: Vec<(String, Vec<String>, String)>,
+    pub(super) raw_projection: Option<api::HarnessCapabilities>,
+    pub(super) projection_reads: usize,
     pub(super) reject_steer: bool,
     pub(super) steer_barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }

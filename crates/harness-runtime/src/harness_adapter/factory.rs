@@ -109,6 +109,10 @@ impl FactoryBackend {
     }
 }
 impl HarnessDriverBackend for FactoryBackend {
+    fn checks_session_inputs(&self) -> bool {
+        self.declarations.is_some()
+    }
+
     fn track(&self) -> DriverTrack {
         DriverTrack::Native
     }

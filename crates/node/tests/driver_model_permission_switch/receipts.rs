@@ -33,6 +33,7 @@ fn initial() -> Patch {
 #[derive(Default)]
 struct Calls {
     constructs: usize,
+    declaration_reads: usize,
     negotiations: usize,
     starts: Vec<Patch>,
     resumes: Vec<String>,
@@ -110,6 +111,7 @@ impl api::DriverFactory for Sample {
     }
     fn capability_declarations(&self) -> Option<api::DriverCapabilityDeclarations> {
         use api::{Capability as C, CapabilityDeclaration as D};
+        self.calls().declaration_reads += 1;
         self.declared.then(|| {
             let declarations = api::DriverCapabilityDeclarations::default()
                 .with(
@@ -285,6 +287,12 @@ struct Session {
 }
 
 impl api::HarnessSessionHandle for Session {
+    fn effective_capabilities(&self) -> Option<api::HarnessCapabilities> {
+        let mut calls = self.sample.calls();
+        calls.binding.projection_reads += 1;
+        calls.binding.raw_projection.clone()
+    }
+
     fn observed_capability(&self, capability: api::Capability) -> api::CapabilityObservation {
         if capability == api::Capability::Models {
             return self
@@ -323,7 +331,7 @@ impl api::HarnessSessionHandle for Session {
         let dispatch = &mut calls.binding;
         dispatch
             .steers
-            .push((text.to_owned(), ids.len(), turn.to_owned()));
+            .push((text.to_owned(), ids.to_vec(), turn.to_owned()));
         let block = dispatch.steer_barrier.take();
         let reject = std::mem::take(&mut dispatch.reject_steer);
         Box::pin(async move {
@@ -410,12 +418,18 @@ impl Session {
             let dispatch = &mut calls.binding;
             dispatch.inputs.push((text.to_owned(), ids.to_vec()));
             let action = std::mem::take(&mut dispatch.next_turn);
-            if action == bindings::NextTurn::Hold {
+            if matches!(
+                action,
+                bindings::NextTurn::Hold | bindings::NextTurn::Waiting
+            ) {
                 dispatch.held = Some(tx.clone());
             }
             (n, action)
         };
         Box::pin(async move {
+            if action == bindings::NextTurn::Waiting {
+                return Ok(());
+            }
             if action == bindings::NextTurn::Reject {
                 return Err(DriverError::CapabilityUnsupported);
             }

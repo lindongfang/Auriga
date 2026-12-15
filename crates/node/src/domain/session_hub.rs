@@ -716,6 +716,8 @@ enum ActorCommand {
     Steer {
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: String,
+        started: Arc<AtomicBool>,
         reply: oneshot::Sender<Result<SessionSteeredResult, ContractErrorCategory>>,
     },
     Revert {
@@ -827,12 +829,16 @@ impl SessionActorHandle {
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: String,
     ) -> Result<SessionSteeredResult, ActorCallError> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ActorCommand::Steer {
                 text,
                 attachment_blob_ids,
+                submitted_by,
+                started: Arc::clone(&started),
                 reply: reply_tx,
             })
             .await
@@ -840,7 +846,11 @@ impl SessionActorHandle {
         match reply_rx.await {
             Ok(Ok(res)) => Ok(res),
             Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            // 接手后可能已经认领附件或交付追加，丢失应答不能当作未投递。
+            Err(_) => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable,
+            )),
         }
     }
 
@@ -1524,7 +1534,11 @@ impl ActorContext {
         self.operation_capabilities(crate::ports::harness::ColdOperation::Review)
             .await?;
         let handle = self.ensure_harness_ready().await?;
-        if !self.capabilities.supports_review {
+        if !self.capabilities.supports_review
+            || handle
+                .dispatch_capabilities()
+                .is_some_and(|c| !c.supports_review)
+        {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
@@ -1809,9 +1823,14 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
         ActorCommand::Steer {
             text,
             attachment_blob_ids,
+            submitted_by,
+            started,
             reply,
         } => {
-            let res = ctx.handle_steer(text, attachment_blob_ids).await;
+            started.store(true, Ordering::Release);
+            let res = ctx
+                .handle_steer(text, attachment_blob_ids, &submitted_by)
+                .await;
             let _ = reply.send(res);
             true
         }
@@ -2315,7 +2334,8 @@ impl SessionHub {
             .unwrap_or_default()
     }
 
-    /// 确认目标会话存在并已就绪（供认领临时附件前前置验证，避免无效会话误转正）。
+    #[cfg(any(test, feature = "test-support"))]
+    /// 在恢复测试中等待目标会话就绪。
     ///
     /// # Errors
     ///
@@ -2962,10 +2982,15 @@ impl SessionHub {
         session_id: &str,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: String,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
-            .steer(text.clone(), attachment_blob_ids.clone())
+            .steer(
+                text.clone(),
+                attachment_blob_ids.clone(),
+                submitted_by.clone(),
+            )
             .await
         {
             Ok(res) => Ok(res),
@@ -2973,7 +2998,7 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .steer(text, attachment_blob_ids)
+                    .steer(text, attachment_blob_ids, submitted_by)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
@@ -3879,6 +3904,53 @@ mod plan_checklist_unit_tests {
 #[cfg(test)]
 mod prompt_delivery_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dbnd_007_dispatch_steer_closed_before_send_and_lost_before_claim() {
+        let (tx, mut inbox) = mpsc::channel(1);
+        let handle = SessionActorHandle {
+            actor_instance_id: 1,
+            harness_id: "mock".into(),
+            canonical_workspace_path: String::new(),
+            attaching: None,
+            tx,
+            exit_done: watch::channel(false).1,
+            join: Arc::new(Mutex::new(None)),
+        };
+        let send = || {
+            handle.steer(
+                "  append\n".into(),
+                vec!["z".into(), "a".into()],
+                "owner".into(),
+            )
+        };
+        let (result, ()) = tokio::join!(send(), async {
+            let Some(ActorCommand::Steer {
+                text,
+                attachment_blob_ids,
+                submitted_by,
+                started,
+                reply,
+            }) = inbox.recv().await
+            else {
+                panic!("expected steer")
+            };
+            assert_eq!(text, "  append\n");
+            assert_eq!(attachment_blob_ids, ["z", "a"]);
+            assert_eq!(submitted_by, "owner");
+            assert!(!started.load(Ordering::Acquire));
+            started.store(true, Ordering::Release);
+            drop(reply);
+        });
+        assert_eq!(
+            result.err(),
+            Some(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable
+            ))
+        );
+        drop(inbox);
+        assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
+    }
 
     #[tokio::test]
     async fn sess_071_lost_reply_is_not_an_unsent_prompt() {

@@ -4881,9 +4881,12 @@ mod superset_control_tests {
         }
     }
 
+    type SteerClaim = (Vec<String>, String, String);
+
     #[derive(Default)]
     struct MemBlobPort {
         readonly_blobs: Mutex<HashMap<String, Vec<u8>>>,
+        claims: Mutex<Vec<SteerClaim>>,
     }
 
     impl BlobLeasePort for MemBlobPort {
@@ -4900,11 +4903,16 @@ mod superset_control_tests {
 
         fn claim_for_session(
             &self,
-            _blob_ids: &[String],
-            _root_session_id: &str,
-            _owner_client_id: &str,
+            blob_ids: &[String],
+            root_session_id: &str,
+            owner_client_id: &str,
             _now_ms: i64,
         ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+            self.claims.lock().unwrap().push((
+                blob_ids.to_vec(),
+                root_session_id.to_owned(),
+                owner_client_id.to_owned(),
+            ));
             Ok(Vec::new())
         }
 
@@ -5432,6 +5440,211 @@ mod superset_control_tests {
         let recorded_deltas = snap.state.lock().map_or(0, |g| g.deltas.len());
         assert!(recorded_deltas >= 2);
         app.shutdown_sessions().await;
+    }
+
+    // 使用真实的命令授权、邮箱与执行体；计数端口记录完整的认领批次。
+    async fn steer_target(app: &ControlPlaneApp, owner: &ConnectionGrant, active: bool) -> String {
+        let CommandOutcome::Ok {
+            response: auriga_protocol::CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                owner,
+                "make",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: env!("CARGO_MANIFEST_DIR").into(),
+                    harness_id: "codex".into(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                    session_options: BTreeMap::new(),
+                }),
+            )
+            .await
+        else {
+            panic!("create")
+        };
+        let sid = created.session_id;
+        if active {
+            let reply = app
+                .execute_idempotent_command(
+                    owner,
+                    "initial",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: "held".into(),
+                        attachment_blob_ids: vec![],
+                        effort: None,
+                        turn_options: BTreeMap::new(),
+                    }),
+                )
+                .await;
+            assert!(matches!(reply, CommandOutcome::Ok { .. }));
+            // 事件和邮箱独立到达，用不含附件的成功追加确认原生回合已开始。
+            for n in 0.. {
+                let reply = app
+                    .execute_idempotent_command(
+                        owner,
+                        &format!("ready-{n}"),
+                        CommandPayload::SessionSteer(SessionSteerParams {
+                            session_id: sid.clone(),
+                            text: "ready".into(),
+                            attachment_blob_ids: vec![],
+                        }),
+                    )
+                    .await;
+                if matches!(reply, CommandOutcome::Ok { .. }) {
+                    break;
+                }
+                assert!(matches!(
+                    reply,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                ));
+                tokio::task::yield_now().await;
+            }
+        }
+        sid
+    }
+
+    fn steer_principal(
+        app: &ControlPlaneApp,
+        owner: &ConnectionGrant,
+        notifier: bool,
+    ) -> ConnectionGrant {
+        let (device, kind, client) = if notifier {
+            (
+                "steer-notifier",
+                PairedDeviceKind::Notifier {
+                    notifier_scope_id: 91,
+                },
+                ClientKind::RemoteNotifierRelay,
+            )
+        } else {
+            (
+                "steer-client",
+                PairedDeviceKind::Client,
+                ClientKind::RemoteSessionClient,
+            )
+        };
+        app.trust()
+            .approve_pairing(
+                owner.admin_token().unwrap(),
+                PairedDevice {
+                    device_id: device.into(),
+                    kind,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap();
+        app.trust()
+            .admit_remote(
+                &HelloFrame::current(client),
+                &DeviceAssertion {
+                    device_id: device.into(),
+                    compact_jws: "test-jws".into(),
+                },
+            )
+            .unwrap()
+    }
+
+    async fn lost_steer(active: bool, skipped: u8, delivered: bool) {
+        use ContractErrorCategory::{InternalUnavailable, InvalidRequest, Unauthorized};
+        let (app, harness, _, blob, owner, admin) = build_superset_app(true);
+        let remote = steer_principal(&app, &owner, false);
+        let notifier = steer_principal(&app, &owner, true);
+        let sid = steer_target(&app, &owner, active).await;
+        let ids = vec![
+            "blob-last-0000001".to_owned(),
+            "blob-first-000001".to_owned(),
+        ];
+        let cmd = CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: sid.clone(),
+            text: "  data\n".into(),
+            attachment_blob_ids: ids.clone(),
+        });
+        for actor in [&notifier, &admin] {
+            let result = app
+                .execute_idempotent_command(actor, "forbidden", cmd.clone())
+                .await;
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: Unauthorized,
+                    ..
+                }
+            ));
+        }
+        assert_ne!(owner.client_id(), remote.client_id());
+        assert!(blob.claims.lock().unwrap().is_empty());
+        let before = harness.steer_calls.load(Ordering::Relaxed);
+        assert_eq!(before, usize::from(active));
+        let request = app.execute_idempotent_command(&remote, "steer", cmd);
+        let result = app
+            .session_hub()
+            .intercept_steer(&sid, skipped, delivered, request)
+            .await;
+        let expect_delivery = active && skipped == 1;
+        assert_eq!(
+            harness.steer_calls.load(Ordering::Relaxed),
+            before + usize::from(expect_delivery)
+        );
+        if delivered || skipped == 2 {
+            assert!(
+                matches!(
+                    result,
+                    CommandOutcome::Err {
+                        category: InternalUnavailable,
+                        ..
+                    }
+                ),
+                "lost reply or second close"
+            );
+        } else if active {
+            assert!(
+                matches!(result, CommandOutcome::Ok {response: auriga_protocol::CommandResponse::SessionSteer(ref reply)} if reply.turn_id == "native-turn-0" && reply.session_id == sid)
+            );
+        } else {
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        let claims = std::mem::take(&mut *blob.claims.lock().unwrap());
+        if expect_delivery {
+            assert_eq!(claims, [(ids, sid.clone(), remote.client_id().to_owned())]);
+        } else {
+            assert!(claims.is_empty());
+        }
+        assert_eq!(app.session_hub().live_summaries()[&sid].is_running, active);
+        harness.release_active_turn.notify_one();
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn dbnd_007_dispatch_dropped_before_actor_can_retry_once() {
+        for (active, attempts) in [(true, 1), (false, 1), (true, 2)] {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                lost_steer(active, attempts, false),
+            )
+            .await
+            .expect("unclaimed request");
+        }
+    }
+
+    #[tokio::test]
+    async fn dbnd_007_dispatch_lost_reply_after_delivery_never_retries() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), lost_steer(true, 1, true))
+            .await
+            .expect("delivered request");
     }
 
     #[tokio::test]
