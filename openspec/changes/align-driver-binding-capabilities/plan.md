@@ -44,7 +44,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 binding_tech、binding_spec，R2 binding_pre_r2_tech、binding_pre_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 单项归因、会话隔离、可执行对照与平台证据 | 两项结构检查与两视角独立审查通过，问题按轮次关闭 | passed | pre-code DBND-v1 两位 R1 阻断，v2 关闭 3 条，v3 余 2 条关闭，R1 两视角复核均通过。独立 R2 两视角均通过 v4。集成 R1 第四次回修的增量方案经 binding_tech_next、binding_spec_next 复核 passed，见下方复验记录。第五次回修增量经同两位复核 passed，以 pre-b 定稿为准。第六次回修认领和直接消费者增量经同两位审查 passed，未变部分保留原结论 |
-| 集成交付门禁 | R1 binding_tech、binding_spec，接替 binding_tech_next、binding_spec_next | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 受检入口、原生差异、生命周期、候选与展示、独立证据 | 必验全通过，独立验收与检视通过，问题关闭 | blocked | `ea64ddb9`、`88c63069`、`07721ed1` 三版独立验收 failed，两视角均 blocked。`3c2cd3c1` 第三次回修的 T09、S14 已复核，Q11/S15、Q12/T11 和 Q13/T10 在 a49ece5d 关闭。Q14、Q15 原条件已在 54fef1f4 关闭。新增 Q16、Q17，R1 仍 blocked，Linux、macOS 缺原生证据 |
+| 集成交付门禁 | R1 binding_tech、binding_spec，接替 binding_tech_next、binding_spec_next，R2 binding_r2_tech、binding_r2_spec | [Lens-Harness] [Lens-Contract] [Lens-Security] [Lens-Platform] 受检入口、原生差异、生命周期、候选与展示、独立证据 | 必验全通过，独立验收与检视通过，问题关闭 | blocked | `ea64ddb9`、`88c63069`、`07721ed1` 三版独立验收 failed，两视角均 blocked。`3c2cd3c1` 第三次回修的 T09、S14 已复核，Q11/S15、Q12/T11 和 Q13/T10 在 a49ece5d 关闭。Q14、Q15 原条件已在 54fef1f4 关闭。Q16、Q17 在 62ad4e35 关闭。R1 两视角修复复核 passed，Windows 12 项 passed。同版独立 R2 两视角 passed，无新增有效高危。Linux、macOS 缺原生证据 |
 
 ## Main E2E
 
@@ -89,8 +89,8 @@ mode: required
 | DBND-T10 | R1 Tech/Sec binding_tech_next、tester binding_test_next DBND-Q13 | major | 3c2cd3c163b8b4deb9ba75f3f8da712a6fb80f5a | `factory/effective.rs:309–314`、`session_config.rs:186–192` 按首项通过校验后又用任意同名默认值剥离，可能漏交显式非默认设置。创建和权限延迟交付须使用首项 | a49ece5d86b7772c09ff8cead9636ca06e9fe4fa | closed | `tester-next-R1-replay3-additional.txt`，目录和握手均为会话项在前，后续回合项默认值与用户选择相同。同轮三位接替者在 a49ece5d 核实 Q13/T10 原 32 组及重置与恢复 48 组全符，本项关闭。新触发条件另列 |
 | DBND-Q14 | R1 tester binding_test_next、Spec/QA binding_spec_next DBND-S16、S17、Tech/Sec binding_tech_next DBND-T12 | major | a49ece5d86b7772c09ff8cead9636ca06e9fe4fa | 换代后旧句柄仍派发却不能发布摘要。input.rs:218–248、session_hub.rs:1524–1534 仅凭展示值或当前索引判断，可能错误认领、排队、占序号或将已拒默认键剥为真实发言。改为用实际受检句柄先核实派发限制 | 54fef1f405af8e32410ef952f2b9783c41d087bd | closed | tester-next-R1-retest4-extra.txt，热态 19/58 不符。54fef1f4 同轮三方复核 58 组全部符合，摘要、序号和换代隔离保持 |
 | DBND-Q15 | R1 tester binding_test_next、Tech/Sec binding_tech_next DBND-T13、Spec/QA binding_spec_next DBND-S18 | major | a49ece5d86b7772c09ff8cead9636ca06e9fe4fa | app/sessions.rs:170–184 在执行体核实实时追加能力、活跃回合与目标前已转正附件。由同一执行体按准入主体和实际句柄裁决后认领，已接手的未知结果不重投 | 54fef1f405af8e32410ef952f2b9783c41d087bd | closed | tester-next-R1-retest4-steer.txt，16/20 仅本地拒绝却转正，另 4 组真实送达。54fef1f4 同轮三方复核原 20 组全符，受理后慢写另列 |
-| DBND-Q16 | R1 Spec/QA binding_spec_next DBND-S19、tester binding_test_next、Tech/Sec binding_tech_next DBND-T14 | major | 54fef1f405af8e32410ef952f2b9783c41d087bd | session_hub/input.rs:44–64、423 的 5 秒超时丢弃阻塞任务回执。展示库 store.rs:1530–1542、2287–2297、3599–3691 的待处理事务仍可转正未交付的附件。按每批独立资格在提交前原子裁决，保留不可撤销提交的原回执 | 待修复 | open | tester-next-R1-retest5-writer-{old,new}.txt，两次慢追加新回归，直发及忙时排队为同因既有问题，直发见同前缀 ttl 文件 |
-| DBND-Q17 | R1 Tech/Sec binding_tech_next DBND-T15、tester binding_test_next、Spec/QA binding_spec_next DBND-S20 | major | 54fef1f405af8e32410ef952f2b9783c41d087bd | session_hub/input.rs:56 取排队前时间，store.rs:3645、3672 沿用，等待中到期的附件仍整批转正。按实际事务时钟及提交前有效期裁决，不影响旧显式时钟调用 | 待修复 | open | tester-next-R1-retest5-ttl-{old,new}.txt，跨版既有。3.4 秒阻塞未达认领超时，第二项到期后仍实发 |
+| DBND-Q16 | R1 Spec/QA binding_spec_next DBND-S19、tester binding_test_next、Tech/Sec binding_tech_next DBND-T14 | major | 54fef1f405af8e32410ef952f2b9783c41d087bd | session_hub/input.rs:44–64、423 的 5 秒超时丢弃阻塞任务回执。展示库 store.rs:1530–1542、2287–2297、3599–3691 的待处理事务仍可转正未交付的附件。按每批独立资格在提交前原子裁决，保留不可撤销提交的原回执 | 62ad4e35 | closed | tester-next-R1-retest5-writer-{old,new}.txt，两次慢追加新回归，直发及忙时排队为同因既有问题，直发见同前缀 ttl 文件。第六次 writer、trace-checks、cancel 及迟到回执重验。四组超时均可释放，提交后按真实结果处理。S19、T14、Q16 已复核 |
+| DBND-Q17 | R1 Tech/Sec binding_tech_next DBND-T15、tester binding_test_next、Spec/QA binding_spec_next DBND-S20 | major | 54fef1f405af8e32410ef952f2b9783c41d087bd | session_hub/input.rs:56 取排队前时间，store.rs:3645、3672 沿用，等待中到期的附件仍整批转正。按实际事务时钟及提交前有效期裁决，不影响旧显式时钟调用 | 62ad4e35 | closed | tester-next-R1-retest5-ttl-{old,new}.txt，跨版既有。3.4 秒阻塞未达认领超时，第二项到期后仍实发。第六次 ttl、trace-checks、cancel 三路逐项重验，整批跨期拒绝，已提交再过期按真实结果交付。T15、S20、Q17 已复核 |
 
 ## Verification Results
 
@@ -394,3 +394,55 @@ Tech/Sec `binding_tech_next` 与 Spec/QA `binding_spec_next` 均独立核对 6 �
 - PV5 单变更和全库结构、真实联编、Rust 全检通过。89 份标准 Rust 报告含重复运行，共 2,069 次通过、40 次忽略，`r1fix6-pv5-rust.txt` 的 SHA-256 为 `7149B00DFFEDE58CF5BA2B758458DE0AAD1401592716E61882A58C4EFA481396`。前端辅助 14 项、单测 206 项、Chromium 与 WebKit 各 57 项通过。
 - 标准 `cargo deny --all-features --locked check` 于 17:32:46 至 17:32:49（UTC+8）完成，四类通过。`r1fix6-pv5-deny.txt` 与 `r1fix6-standard-db.txt` 核对 17:32:48.6853578 的刷新，公告库、远端 HEAD 与 main 同为 `e38d1f9528843c0beafa140dfd9f646e74728dec`。1,630 份公告，无更改，完整性及离线原策略均通过。原 20 条开发命令均退出 0。
 - Linux、macOS 各 12 例和 PV1 至 PV5 原生执行仍为 `not-run`。真实厂商、Release 专项、隔离升级分列未执行。开发结果待原提出者独立验收、检视及后续复审。集成 5.1 未勾选。
+
+### 集成 R1 第六次回修复验
+
+受测 `62ad4e3533c70e2988e0a7f814c958f4126ce32a`，基线 `54fef1f4`，用例对象 `62cf278c2ff70bff18d37cd4e1cea769978fab71`。本节独立记录在 `testing/runs/align-driver-binding-capabilities/` 下，文件名均以 `tester-next-R1-retest6-` 开头。主执行者核对 `end.txt`（SHA-256 `4786A51C0EF654C565E97BB1F9A5A8BFB5711BD0EC643539B21EE1910A1A31BE`）中 76 份文件的字节数与摘要，分支与受测对象相符，工作树干净。见 `summary.md`、`issues.md`、`codes.txt` 及同前缀原始报告。
+
+独立 tester `binding_test_next` 逐例结果如下。Windows 12 例均为 `passed`。Linux、macOS 缺原生环境，每平台 12 例和 PV1 至 PV5 都为 `not-run`。真实厂商、隔离升级和发布性能专项未计入本次通过项。
+
+| 用例 | Windows | Linux | macOS | 本次确认的依据 |
+| --- | --- | --- | --- | --- |
+| DBND-001 | passed | not-run | not-run | PV1 声明和确认、未知状态与等待者接手。PV2 三种打开入口按真实接收者绑定，旧工厂另验 |
+| DBND-002 | passed | not-run | not-run | PV1 借用视图、强度和图片的单项与组合限制，旧句柄不改写新一代 |
+| DBND-003 | passed | not-run | not-run | PV1 结构化入口、未知后确认、入口消失和发布顺序 |
+| DBND-004 | passed | not-run | not-run | PV1 模型、权限、同名首项作用域和候选，含 Q13 初始默认项与错误选择拒绝 |
+| DBND-005 | passed | not-run | not-run | PV1 部分或非法回执、组合拒绝和暂时错误，DCR-001 建立及恢复四组 |
+| DBND-006 | passed | not-run | not-run | PV1、PV2 绑定容量、候选、已失效目标、迟到结果、分叉和重绑的隔离 |
+| DBND-007 | passed | not-run | not-run | PV2 三入口的权限、租约、交付和提交两序，热态与冷态回归、取消等待和真实迟回执分列如下 |
+| DBND-008 | passed | not-run | not-run | PV2 初始增量、待确认权限、卸载及重绑。48 组同名键重置与恢复逐项一致 |
+| DBND-009 | passed | not-run | not-run | PV1、PV4 注册、实际关闭、旧接口、示例和生产依赖。外部调用方核实本版开发记录 |
+| DBND-010 | passed | not-run | not-run | PV2 ACP 7 个进程 31 帧，Codex 5 个进程 69 帧，均回收。四组各识别 5 个变化，PV3 互操作 |
+| DBND-011 | passed | not-run | not-run | PV2 包括累计样本的 47 行启动和非零身份记录逐一对应，PV3 监督与外部进程关闭 |
+| DBND-012 | passed | not-run | not-run | PV1 至 PV3 未知反向请求、授权与错误，DCR-009 三次实际调用未见格式泄露或错误报告 |
+
+- `writer.txt`、`ttl.txt` 各 5 组。两次慢追加、忙时排队和直接发言分别在 5007、5003、5002、5003 毫秒得到不可用错误。受控写线程在应答后才解阻，排空仍一张临时、零引用，原主体可释放，未交付。两图等待中跨期组在 3414 毫秒拒绝，两张均可释放。有效、事先过期、实收后被拒对照符合预期。
+- `trace-checks.txt` 对照认领相关 33 项，101 行记录仅归一时刻后无差异。九组提交前各阶段撤销可再提交，取得资格或实际提交后等待的六组成功和三组延迟外键失败按真实结果处理。54 个时钟边界共 27 个提交和 27 个拒绝。另 30 个无效单图和混合条件由逐项断言及测试结果核实。`cancel.txt` 对实际等待任务在提交前、取得资格后成功和失败、已提交四个位置直接取消，重开状态相符。另在三路实际提交后等到超过租期再送回执，均只交付一次，未减引用。
+- `replay.txt` 的 58 组热态与其他条件、48 组重置、20 组追加共 126 组，`edge-b.txt` 的 32 组热态选项和 7 次真实端点，均与上轮逐行一致。历史 212 组未重计。首次 `edge.txt` 虽退出 0，但补丁未生效，新增对照零命中，不计通过。重建前先核实四份测试对象。`observe-new.txt` 首次补充夹具引用类型不符，编译退出 101，修正后用新旧两份隔离副本执行。
+- `observe-b-old.txt`、`observe-b-new.txt` 两版各四条登记观察逐字一致，真实触发执行登记失败且均未交付。既有会话直接发言和已登记外部会话各保留两张已认领图片，零消息。原主体尝试释放及换号复用均返回 `InvalidRequest`，重开后仍有两条引用。已获接纳的排队项出队登记失败后写一条 `cancelled_queued`，两图保留。首次登记外部会话由原补偿清理，重开后无映射、附件或引用。与届满撤销后迟到转正分列。
+- 原[排队取舍](../archive/2026-12-06-fix-queued-prompt-lifecycle/design.md#L68)区分驱动准备、认领、标活和实际调用。[会话执行](../../specs/session-execution/spec.md#L61)明确的拒绝条件和[正式引用](../../specs/session-transcript/spec.md#L194)的保护继续适用。保留既有会话直接发言在登记失败后有附件、无正文的限制，不引入逆转认领的跨库操作。
+- DAEM-005-R1-WIN-LONG 独立观察 `failed`。首轮 `pv2-store-consumers.txt` 在 DAEM-005 等待就绪 10 秒超时，退出 101，后续目标尚未执行。保持程序摘要、单线程和原 120 字节以上门限不变，约 237 字节数据根全组重跑 44 过、4 忽略。另查 `daem005-state.txt` 和 `daem005-workers.txt`，282 字节数据根下原模拟程序、`54fef1f4`、`62ad4e35` 的工作进程均在 `mock_acp_harness.rs:116` 启动时因控制库报错退出 101。此时控制库尚未打开，未进入认领。相关临时目录与进程均归零。第 8 批启动路径接续，不能推断精确的系统阈值。
+- `formal-checks.txt`、`dev-checks.txt` 和原始报告对照 PV1 至 PV4 的 27 份 Rust 结果。有效组 933 通过、16 忽略，949 个名称与开发原版逐项一致。两示例、两结构独立复跑通过。工作区外消费者、工程联编、协议和双内核由 tester 核对同版开发记录。
+- 供应链原命令在线成功及上游对应关系见本版开发记录。独立 tester 按同一策略离线执行四项通过，前后核实 1,630 份公告与 Git 对象、完整性检查。另两次公开引用查询各退出 128，附加独立 `cargo deny --all-features --locked check` 于 18:03:24（UTC+8）因 Git 连接超时 300057 毫秒退出 1，未成功刷新。详见 `deny-{offline,online,db}.txt`，与同版开发在线结果分列。
+
+原提出者 `binding_spec_next`（Spec/QA）复核 DBND-S19、S20，`binding_tech_next`（Tech/Sec）复核 DBND-T14、T15，`binding_test_next` 复测 DBND-Q16、Q17。两视角在本版各自核对六项红绿对照、三入口的时序和授权、接口及消费者、生产特性和独立证据。两组 major 均已关闭，无新增本轮阻断。两位 reviewer 对 R1 修复影响均给出 `passed`，均保留跨库残留、Windows 长路径与在线补充失败。R1 有有效高危，按[审查轮次](../../role/reviewer.md#每道门禁的审查轮次)进入独立 R2。
+
+### 集成 R2 独立复审
+
+`binding_r2_tech` 和 `binding_r2_spec` 在干净受测提交 `62ad4e3533c70e2988e0a7f814c958f4126ce32a` 上分别开展一次新的独立复审，不继承 R1 对话和签字。复审沿用 [Lens-Harness]、[Lens-Contract]、[Lens-Security]、[Lens-Platform]，只追踪修复影响的上下游和这些视角的 P0 风险。通过条件为原高危触发已被阻断，回归能识别原错，独立验收证据与提交相符，无新增有效高危。
+
+- Tech/Sec `binding_r2_tech` 独立检视 `passed`。按四个绑定标签核实修复影响的上下游和 P0 风险，未发现新增有效高危或结构性问题。逐一核对描述保留、单项和整项否定、协商确认前零发布、派发前复核、同号替换、四个读口、初始默认项、旧句柄、追加接手、认领时序以及整批提交。独立重算 76 份证据、28 个变化路径、933 次通过和 16 次忽略，复查 47 行进程身份与实际线缆。最近十组原探针在 `54fef1f4` 的五处偏差在本版归零。回退时执行体、认领端口及适配器、展示库的提交检查与配套回归保持成组。
+- Spec/QA `binding_r2_spec` 独立检视 `passed`。复核 76 份文件和 32 条 Git 对象。对照六轮修复前日志中分别 10、6、11、9、9、6 个失败名称，当前独立日志 51 项均同名通过。另核对真实入参、竞态断言、慢写与跨期原始记录，不将只读审查计为再次执行。未发现新增有效高危。
+
+两位审查者从 R1 初验 `ea64ddb9` 至本次 R2 逐段核实原问题与修复，编号沿用 DBND 前缀。
+
+| 修复版本 | 问题 | 原触发复核 |
+| --- | --- | --- |
+| `88c63069` | Q01–05、T03–07、S04–05、S07–09 | 卸载断开后原描述保留，拒绝范围、模型和结构化入口的观测、分叉归属与候选清理符合预期 |
+| `07721ed1` | S06、T08、S11–12、Q06–08 | 协商肯定经入口和反证核验后才发布。热态分叉同一租约及四个读口一致，重绑按新握手，六类等次数实参变异可识别 |
+| `3c2cd3c1` | T09、S13–14、Q09–10 | 等待接手和回调后复查记录及否定，冷态目录不覆盖既有握手，两组原 6/10、68/128 处偏差归零 |
+| `a49ece5d` | Q11–13、S15、T10–11 | 强度、审查和图片在准入和认领前复查，同名首项决定默认值。212 组中原 60 处偏差归零 |
+| `54fef1f4` | Q14–15、T12–13、S16–18 | 热态句柄限制实发，旧租约不发布。追加在执行体核实主体和活跃回合后认领。126 组重放及 39 组补充均相符 |
+| `62ad4e35` | Q16–17、T14–15、S19–20 | 超时撤销及提交资格只有一种结果。复核整批期限，直发、排队、追加按真实事务处理。六项修前失败、当前通过 |
+
+R1 → R2 已完成，两个视角均无新增 Findings。保留登记失败后的正式引用、Windows 长路径和独立附加联网超时。不得因回退删除既有引用或重放结果未知的命令。本批 Windows 12 项独立验收通过，Linux、macOS 各 12 项及 PV1 至 PV5 原生执行缺失。集成交付门禁仍为 `blocked`，5.1 未勾选，未归档。
