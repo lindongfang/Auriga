@@ -10,10 +10,14 @@ use std::sync::atomic::AtomicBool;
 const NO: DriverError = DriverError::CapabilityUnsupported;
 const BAD: DriverError = DriverError::InvalidRequest;
 
+mod attachments;
+
 #[derive(Default)]
 struct Meter {
     model: Mutex<O>,
+    structured_state: Mutex<Option<O>>,
     reads: AtomicUsize,
+    content_reads: AtomicUsize,
     no_content: AtomicBool,
     calls: Mutex<Vec<&'static str>>,
     next: Mutex<Option<Failure>>,
@@ -48,6 +52,12 @@ impl HarnessSessionHandle for Meter {
         if op == C::Models {
             self.reads.fetch_add(1, Ordering::Relaxed);
             *self.model.lock().unwrap()
+        } else if op == C::StructuredContent {
+            self.content_reads.fetch_add(1, Ordering::Relaxed);
+            self.structured_state
+                .lock()
+                .unwrap()
+                .unwrap_or(O::Supported)
         } else {
             O::Supported
         }
@@ -129,6 +139,14 @@ fn sample() -> HarnessCapabilities {
 }
 
 fn rig(caps: HarnessCapabilities, model: D) -> (DriverPluginRegistry, Arc<Fixture>, Arc<Meter>) {
+    configurable_rig(caps, model, None)
+}
+
+fn configurable_rig(
+    caps: HarnessCapabilities,
+    model: D,
+    negotiated: Option<C>,
+) -> (DriverPluginRegistry, Arc<Fixture>, Arc<Meter>) {
     let meter = Arc::new(Meter::default());
     let decl = [
         C::PermissionModes,
@@ -143,6 +161,20 @@ fn rig(caps: HarnessCapabilities, model: D) -> (DriverPluginRegistry, Arc<Fixtur
     .fold(Declarations::default().with(C::Models, model), |d, c| {
         d.with(c, D::Fixed)
     });
+    let decl = if matches!(
+        negotiated,
+        Some(C::Approval | C::Elicitation | C::FileDiff | C::Usage)
+    ) {
+        [C::Approval, C::Elicitation, C::FileDiff, C::Usage]
+            .into_iter()
+            .fold(decl, |d, c| d.with(c, D::Fixed))
+    } else {
+        decl
+    };
+    let decl = match negotiated {
+        Some(op) => decl.with(op, D::Negotiated),
+        None => decl,
+    };
     let fixture = Arc::new(Fixture {
         declarations: Some(decl),
         session_caps: Some(caps),
@@ -182,6 +214,383 @@ fn turn(key: &str, value: &str) -> TurnPromptOptions {
     TurnPromptOptions {
         effort: None,
         turn_options: [(key.into(), value.into())].into(),
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_confirmed_contradiction_reaches_all_current_snapshots() {
+    let (registry, fixture, meter) = rig(sample(), D::Fixed);
+    let opened = open(&registry, &fixture, false).await;
+    let handle = opened.handle;
+    let b = registry.backend_for("fixture").unwrap();
+    let target = spec();
+    assert!(
+        handle
+            .effective_capabilities()
+            .unwrap()
+            .supports_native_resume
+    );
+    fixture.contradiction.store(true, Ordering::Relaxed);
+    assert_eq!(
+        b.confirm_operation(&target, Some("yes"), C::Resume)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    for caps in [
+        b.capabilities_for_binding(&target, Some("yes")),
+        handle.effective_capabilities(),
+        handle.current_binding_capabilities(&target, Some("yes")),
+    ] {
+        assert!(!caps.unwrap().supports_native_resume);
+    }
+    assert_eq!(handle.observed_capability(C::Resume), O::Unsupported);
+    fixture.contradiction.store(false, Ordering::Relaxed);
+    assert_eq!(
+        b.confirm_operation(&target, Some("yes"), C::Resume)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert!(matches!(
+        b.resume_session(spec(), "yes".into(), runtime(&fixture))
+            .await,
+        Err(NO)
+    ));
+    assert_eq!(fixture.resumes.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+    assert!(opened.session_capabilities.unwrap().supports_native_resume);
+    b.bump_harness_generation("fixture");
+    let new = open(&registry, &fixture, true).await.handle;
+    assert_eq!(fixture.resumes.load(Ordering::Relaxed), 1);
+    assert!(new.effective_capabilities().unwrap().supports_native_resume);
+    assert_eq!(
+        b.confirm_operation(&target, Some("yes"), C::Resume)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    assert!(
+        handle
+            .current_binding_capabilities(&target, Some("yes"))
+            .is_none()
+    );
+    assert!(
+        !handle
+            .effective_capabilities()
+            .unwrap()
+            .supports_native_resume
+    );
+    meter.expect(&[]);
+}
+
+#[tokio::test]
+async fn dbnd_r1_explicit_refusals_also_restrict_reported_flags() {
+    for op in [C::Approval, C::Elicitation, C::FileDiff, C::Usage] {
+        let mut caps = sample();
+        let read = |x: &HarnessCapabilities| match op {
+            C::Approval => x.supports_interactive_approval,
+            C::Elicitation => x.supports_elicitation,
+            C::FileDiff => x.supports_structured_diff,
+            C::Usage => x.supports_usage_telemetry,
+            _ => unreachable!(),
+        };
+        caps.supports_interactive_approval = true;
+        caps.supports_elicitation = true;
+        caps.supports_structured_diff = true;
+        caps.supports_usage_telemetry = true;
+        let (registry, fixture, meter) = configurable_rig(caps, D::Fixed, Some(op));
+        let opened = open(&registry, &fixture, false).await;
+        let handle = opened.handle;
+        let b = registry.backend_for("fixture").unwrap();
+        assert!(read(&handle.effective_capabilities().unwrap()));
+        *fixture.negotiated.lock().unwrap() = Some(Ok(O::Unsupported));
+        for _ in 0..2 {
+            assert_eq!(
+                b.confirm_operation(&spec(), Some("yes"), op).await.unwrap(),
+                Some(false)
+            );
+        }
+        assert_eq!(handle.observed_capability(op), O::Unsupported);
+        let mut expected = opened.session_capabilities.unwrap();
+        assert!(
+            expected.supports_interactive_approval
+                && expected.supports_elicitation
+                && expected.supports_structured_diff
+                && expected.supports_usage_telemetry
+        );
+        match op {
+            C::Approval => expected.supports_interactive_approval = false,
+            C::Elicitation => expected.supports_elicitation = false,
+            C::FileDiff => expected.supports_structured_diff = false,
+            C::Usage => expected.supports_usage_telemetry = false,
+            _ => unreachable!(),
+        }
+        for projected in [
+            handle.effective_capabilities(),
+            handle.current_binding_capabilities(&spec(), Some("yes")),
+            b.capabilities_for_binding(&spec(), Some("yes")),
+        ] {
+            assert_eq!(projected.as_ref(), Some(&expected), "{op:?}");
+        }
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 1);
+        meter.expect(&[]);
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_options_confirmation_covers_all_scopes_and_borrowed_content() {
+    for resume in [false, true] {
+        let (registry, fixture, meter) = configurable_rig(sample(), D::Fixed, Some(C::Options));
+        let handle = open(&registry, &fixture, resume).await.handle;
+        let b = registry.backend_for("fixture").unwrap();
+        let catalog = b.capabilities();
+        let sibling_spec = HarnessLaunchSpec {
+            root_session_id: Some("sibling".into()),
+            ..spec()
+        };
+        let sibling = b
+            .start_session(sibling_spec.clone(), runtime(&fixture))
+            .await
+            .unwrap()
+            .handle;
+        let view = handle.structured().unwrap();
+        assert!(
+            !handle
+                .effective_capabilities()
+                .unwrap()
+                .option_descriptors
+                .is_empty()
+        );
+        *fixture.negotiated.lock().unwrap() = Some(Ok(O::Unsupported));
+        for _ in 0..2 {
+            assert_eq!(
+                b.confirm_operation(&spec(), Some("yes"), C::Options)
+                    .await
+                    .unwrap(),
+                Some(false)
+            );
+        }
+        assert_eq!(handle.observed_capability(C::Options), O::Unsupported);
+        for value in ["one", "two", "invalid"] {
+            let error = if value == "invalid" { BAD } else { NO };
+            for key in ["alpha", "beta"] {
+                let patch = config("", "", &[(key, value)]);
+                assert_eq!(
+                    handle.set_session_config(&patch).await,
+                    Err(Failure::new(error))
+                );
+            }
+            for key in ["once", "other"] {
+                let options = turn(key, value);
+                let (tx, _rx) = mpsc::channel(1);
+                assert_eq!(
+                    handle.prompt_with_options("t", &[], &options).await,
+                    Err(error)
+                );
+                assert_eq!(view.prompt_content(&[], &options, tx).await, Err(error));
+            }
+        }
+        assert_eq!(
+            handle
+                .set_session_config(&config("", "", &[("once", "one")]))
+                .await,
+            Err(Failure::new(BAD))
+        );
+        assert_eq!(
+            handle
+                .prompt_with_options("t", &[], &turn("alpha", "one"))
+                .await,
+            Err(BAD)
+        );
+        meter.expect(&[]);
+        for caps in [
+            handle.effective_capabilities(),
+            b.capabilities_for_binding(&spec(), Some("yes")),
+            handle.current_binding_capabilities(&spec(), Some("yes")),
+        ] {
+            assert!(caps.unwrap().option_descriptors.is_empty());
+        }
+        assert_eq!(b.capabilities(), catalog);
+        assert_eq!(
+            sibling
+                .current_binding_capabilities(&sibling_spec, Some("yes"))
+                .unwrap()
+                .option_descriptors,
+            sample().option_descriptors
+        );
+        handle.prompt("ordinary", &[]).await.unwrap();
+        sibling
+            .prompt_with_options("t", &[], &turn("once", "two"))
+            .await
+            .unwrap();
+        let fresh = open(&registry, &fixture, resume).await.handle;
+        fresh
+            .set_session_config(&config("", "", &[("alpha", "two")]))
+            .await
+            .unwrap();
+        meter.expect(&["plain", "turn", "config"]);
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_models_confirmation_after_unknown_updates_handle_and_target() {
+    for allowed in [true, false] {
+        for resume in [false, true] {
+            let (registry, fixture, meter) = rig(sample(), D::Negotiated);
+            let opened = open(&registry, &fixture, resume).await;
+            let handle = opened.handle;
+            let b = registry.backend_for("fixture").unwrap();
+            assert_eq!(handle.observed_capability(C::Models), O::Unknown);
+            assert_eq!(handle.accepts_retained_model(), None);
+            let patch = config("custom", "", &[]);
+            assert_eq!(
+                handle.set_session_config(&patch).await,
+                Err(Failure::new(NO))
+            );
+            meter.expect(&[]);
+            let answer = if allowed {
+                O::Supported
+            } else {
+                O::Unsupported
+            };
+            *fixture.negotiated.lock().unwrap() = Some(Ok(answer));
+            for _ in 0..2 {
+                assert_eq!(
+                    b.confirm_operation(&spec(), Some("yes"), C::Models)
+                        .await
+                        .unwrap(),
+                    Some(allowed)
+                );
+            }
+            assert_eq!(opened.initial_model.as_deref(), Some("observed"));
+            assert_eq!(opened.session_capabilities.unwrap().models, sample().models);
+            assert_eq!(handle.observed_capability(C::Models), answer);
+            assert_eq!(handle.accepts_retained_model(), Some(allowed));
+            assert_eq!(
+                handle.set_session_config(&patch).await,
+                if allowed {
+                    Ok(())
+                } else {
+                    Err(Failure::new(NO))
+                }
+            );
+            meter.expect(if allowed { &["config"] } else { &[] });
+            for caps in [
+                handle.effective_capabilities(),
+                b.capabilities_for_binding(&spec(), Some("yes")),
+            ] {
+                let caps = caps.unwrap();
+                assert_eq!(caps.models.is_empty(), !allowed);
+                assert_eq!(caps.default_model.is_some(), allowed);
+            }
+            assert_eq!(meter.reads.load(Ordering::Relaxed), 1);
+            assert_eq!(fixture.probes.load(Ordering::Relaxed), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_structured_confirmation_checks_the_actual_entry() {
+    for resume in [false, true] {
+        for (supported, missing) in [(true, false), (false, false), (true, true)] {
+            let (registry, fixture, meter) =
+                configurable_rig(sample(), D::Fixed, Some(C::StructuredContent));
+            *meter.structured_state.lock().unwrap() = Some(O::Unknown);
+            meter.no_content.store(missing, Ordering::Relaxed);
+            let handle = open(&registry, &fixture, resume).await.handle;
+            let b = registry.backend_for("fixture").unwrap();
+            assert_eq!(handle.observed_capability(C::StructuredContent), O::Unknown);
+            assert!(handle.structured().is_none());
+            assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+            *fixture.negotiated.lock().unwrap() = Some(Ok(if supported {
+                O::Supported
+            } else {
+                O::Unsupported
+            }));
+            let expected = supported && !missing;
+            for _ in 0..2 {
+                assert_eq!(
+                    b.confirm_operation(&spec(), Some("yes"), C::StructuredContent)
+                        .await
+                        .unwrap(),
+                    Some(expected)
+                );
+            }
+            assert_eq!(
+                handle.observed_capability(C::StructuredContent),
+                if expected {
+                    O::Supported
+                } else {
+                    O::Unsupported
+                }
+            );
+            assert_eq!(handle.structured().is_some(), expected);
+            assert_eq!(fixture.probes.load(Ordering::Relaxed), 1);
+            assert_eq!(meter.content_reads.load(Ordering::Relaxed), 1);
+            meter.expect(&[]);
+            if expected {
+                let blocks = [
+                    ContentBlock::Text(" first\n".into()),
+                    ContentBlock::Text(" second ".into()),
+                ];
+                let (tx, mut rx) = mpsc::channel(1);
+                handle
+                    .structured()
+                    .unwrap()
+                    .prompt_content(&blocks, &TurnPromptOptions::default(), tx)
+                    .await
+                    .unwrap();
+                assert_eq!(rx.recv().await.unwrap().blocks, blocks);
+                meter.expect(&["content"]);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_temporary_confirmation_can_retry_but_explicit_denial_sticks() {
+    for resume in [false, true] {
+        for op in [C::Models, C::StructuredContent] {
+            for error in [DriverError::InternalUnavailable, NO] {
+                let (registry, fixture, meter) = configurable_rig(sample(), D::Fixed, Some(op));
+                *meter.structured_state.lock().unwrap() = Some(O::Unknown);
+                let handle = open(&registry, &fixture, resume).await.handle;
+                let backend = registry.backend_for("fixture").unwrap();
+                *fixture.negotiated.lock().unwrap() = Some(Err(error));
+                let confirmed = backend.confirm_operation(&spec(), Some("yes"), op).await;
+                assert_eq!(
+                    confirmed,
+                    if error == NO {
+                        Ok(Some(false))
+                    } else {
+                        Err(error)
+                    }
+                );
+                assert_eq!(
+                    handle.observed_capability(op),
+                    if error == NO {
+                        O::Unsupported
+                    } else {
+                        O::Unknown
+                    }
+                );
+                *fixture.negotiated.lock().unwrap() = Some(Ok(O::Supported));
+                assert_eq!(
+                    backend
+                        .confirm_operation(&spec(), Some("yes"), op)
+                        .await
+                        .unwrap(),
+                    Some(error != NO)
+                );
+                assert_eq!(
+                    fixture.probes.load(Ordering::Relaxed),
+                    if error == NO { 1 } else { 2 }
+                );
+                meter.expect(&[]);
+            }
+        }
     }
 }
 
@@ -328,6 +737,63 @@ async fn dbnd_003_borrowed_content_cannot_bypass_denial_or_disappearance() {
         } else {
             meter.expect(&["content", "plain"]);
         }
+        let renewed = open(&registry, &fixture, true).await.handle;
+        let (tx, mut rx) = mpsc::channel(1);
+        renewed
+            .structured()
+            .unwrap()
+            .prompt_content(&blocks, &options, tx)
+            .await
+            .unwrap();
+        assert_eq!(rx.recv().await.unwrap().blocks, blocks);
+        assert!(handle.structured().is_none());
+        meter.expect(&["content"]);
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_confirmed_options_do_not_revive_a_single_rejected_key() {
+    for resume in [false, true] {
+        let (registry, fixture, meter) = configurable_rig(sample(), D::Fixed, Some(C::Options));
+        let handle = open(&registry, &fixture, resume).await.handle;
+        let b = registry.backend_for("fixture").unwrap();
+        let catalog = b.capabilities();
+        let confirm = || async {
+            b.confirm_operation(&spec(), Some("yes"), C::Options)
+                .await
+                .unwrap()
+        };
+        assert_eq!(confirm().await, Some(true));
+        meter.fail(NO);
+        let blocked = turn("once", "two");
+        assert_eq!(
+            handle.prompt_with_options("t", &[], &blocked).await,
+            Err(NO)
+        );
+        assert_eq!(confirm().await, Some(true));
+        assert_eq!(handle.observed_capability(C::Options), O::Supported);
+        assert_eq!(
+            handle
+                .prompt_with_options("t", &[], &turn("once", "one"))
+                .await,
+            Err(NO)
+        );
+        let mut expected = sample();
+        expected.option_descriptors.retain(|d| d.key != "once");
+        assert_eq!(handle.effective_capabilities(), Some(expected));
+        assert_eq!(b.capabilities(), catalog);
+        handle
+            .prompt_with_options("t", &[], &turn("other", "two"))
+            .await
+            .unwrap();
+        handle
+            .set_session_config(&config("", "", &[("alpha", "two")]))
+            .await
+            .unwrap();
+        let new = open(&registry, &fixture, resume).await.handle;
+        new.prompt_with_options("t", &[], &blocked).await.unwrap();
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 1);
+        meter.expect(&["turn", "turn", "config", "turn"]);
     }
 }
 
@@ -871,4 +1337,47 @@ async fn dbnd_009_alias_shares_construction_and_shutdown_not_refusals() {
     assert_eq!(fixture.closes.load(Ordering::Relaxed), 1);
     assert_eq!(other.closes.load(Ordering::Relaxed), 0);
     assert_eq!(other.created.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn dbnd_r1_multiple_keys_temporary_errors_and_cancellation_permit_retry() {
+    let (registry, f, m) = rig(sample(), D::Fixed);
+    let h = open(&registry, &f, false).await.handle;
+    let patch = config("", "", &[("alpha", "two"), ("beta", "two")]);
+    m.fail(NO);
+    assert_eq!(h.set_session_config(&patch).await, Err(Failure::new(NO)));
+    for key in ["alpha", "beta"] {
+        h.set_session_config(&config("", "", &[(key, "two")]))
+            .await
+            .unwrap();
+    }
+    m.expect(&["config", "config", "config"]);
+    for rejected in [
+        DriverError::Unauthorized,
+        BAD,
+        DriverError::InternalUnavailable,
+    ] {
+        m.fail(rejected);
+        assert_eq!(
+            h.prompt_with_effort("t", &[], Some("high")).await,
+            Err(rejected)
+        );
+        h.prompt_with_effort("t", &[], Some("high")).await.unwrap();
+        m.expect(&["effort", "effort"]);
+    }
+    let (release, pending) = tokio::sync::oneshot::channel();
+    *m.pause.lock().unwrap() = Some(pending);
+    m.fail(NO);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(40),
+            h.prompt_with_effort("t", &[], Some("high"))
+        )
+        .await
+        .is_err()
+    );
+    assert!(release.send(()).is_err());
+    h.prompt_with_effort("t", &[], Some("low")).await.unwrap();
+    m.expect(&["effort", "effort"]);
+    assert_eq!(h.effective_capabilities(), Some(sample()));
 }

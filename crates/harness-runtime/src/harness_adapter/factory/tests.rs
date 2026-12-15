@@ -12,9 +12,13 @@ struct Fixture {
     contradiction: std::sync::atomic::AtomicBool,
     resumes: AtomicUsize,
     reject_fork: std::sync::atomic::AtomicBool,
+    temporary_fork: std::sync::atomic::AtomicBool,
+    fork_targets: Mutex<Vec<String>>,
     calls: AtomicUsize,
     declarations: Option<Declarations>,
     probes: AtomicUsize,
+    negotiated: Mutex<Option<Result<O, DriverError>>>,
+    reader: Arc<Mutex<Option<Arc<dyn AttachmentReader>>>>,
     reports: Mutex<Vec<HarnessInitialSessionConfig>>,
     session_handle: Mutex<Option<Arc<dyn HarnessSessionHandle>>>,
     session_caps: Option<HarnessCapabilities>,
@@ -51,12 +55,12 @@ impl Driver for Fixture {
         &self,
         spec: HarnessLaunchSpec,
         _: String,
-        _: Option<Arc<dyn AttachmentReader>>,
+        attachments: Option<Arc<dyn AttachmentReader>>,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, DriverError>> {
         self.resumes.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             Ok(self
-                .start_reported(spec, HarnessInitialSessionConfig::default(), None)
+                .start_reported(spec, HarnessInitialSessionConfig::default(), attachments)
                 .await?
                 .session)
         })
@@ -102,6 +106,9 @@ impl Driver for Fixture {
         self.probes.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             tokio::task::yield_now().await;
+            if let Some(reply) = *self.negotiated.lock().unwrap() {
+                return reply;
+            }
             Ok(if id == Some("unknown") {
                 O::Unknown
             } else if id == Some("yes") {
@@ -115,8 +122,9 @@ impl Driver for Fixture {
         &self,
         _: HarnessLaunchSpec,
         config: HarnessInitialSessionConfig,
-        _: Option<Arc<dyn AttachmentReader>>,
+        attachments: Option<Arc<dyn AttachmentReader>>,
     ) -> BoxFuture<'_, Result<StartedHarnessSession, DriverError>> {
+        *self.reader.lock().unwrap() = attachments;
         self.reports.lock().unwrap().push(config.clone());
         Box::pin(async move {
             if config.model.as_deref() == Some("fail") {
@@ -298,11 +306,18 @@ impl auriga_harness_api::ForkApi for Fixture {
     ) -> BoxFuture<'_, Result<String, DriverError>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         assert!(matches!(launch.workspace_path.as_str(), "work" | "other"));
+        self.fork_targets
+            .lock()
+            .unwrap()
+            .push(launch.workspace_path);
         assert_eq!(source, "yes");
         let reject = self.reject_fork.load(Ordering::Relaxed);
+        let temporary = self.temporary_fork.load(Ordering::Relaxed);
         Box::pin(async move {
             tokio::task::yield_now().await;
-            if reject {
+            if temporary {
+                Err(DriverError::InternalUnavailable)
+            } else if reject {
                 Err(DriverError::CapabilityUnsupported)
             } else {
                 Ok("forked".into())
@@ -726,6 +741,8 @@ impl HarnessSessionHandle for UnknownHandle {
 #[tokio::test]
 async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() {
     for declaration in [D::Negotiated, D::Fixed] {
+        let observations = Observations::default();
+        let opening = observations.begin_open(&spec());
         let handle = super::session::BoundSession::bind(
             Arc::new(UnknownHandle),
             &mut HarnessCapabilities::default(),
@@ -734,7 +751,7 @@ async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() 
                 .with(Capability::Models, declaration),
             None,
             |_| declaration == D::Negotiated,
-            |_| Some(Lease::default()),
+            |binding| observations.replace(&spec(), None, &opening, Some("yes"), binding),
         )
         .unwrap();
         assert!(handle.structured().is_none());

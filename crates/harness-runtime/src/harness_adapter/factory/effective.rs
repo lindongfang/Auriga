@@ -138,11 +138,19 @@ impl FactoryBackend {
         let Some(decl) = &self.declarations else {
             return Ok(None);
         };
-        if binding.denied(op) || !self.available(op) {
+        if binding.denied(op) {
+            return Ok(Some(false));
+        }
+        if !self.available(op) {
+            binding.deny(op);
             return Ok(Some(false));
         }
         match decl.get(op) {
             D::Unsupported => return Ok(Some(false)),
+            D::Fixed if op == C::StructuredContent && !binding.has_content_entry() => {
+                binding.deny(op);
+                return Ok(Some(false));
+            }
             D::Fixed => return Ok(Some(true)),
             D::Negotiated => {}
         }
@@ -164,7 +172,14 @@ impl FactoryBackend {
         if !self.observations.current(spec, id, binding) {
             return Err(DriverError::InternalUnavailable);
         }
-        if binding.denied(op) || !self.available(op) {
+        if !self.available(op)
+            || (op == C::StructuredContent
+                && *observed == O::Supported
+                && !binding.has_content_entry())
+        {
+            binding.deny(op);
+        }
+        if binding.denied(op) {
             return Ok(Some(false));
         }
         Ok(match observed {

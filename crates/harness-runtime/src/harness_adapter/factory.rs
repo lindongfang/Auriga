@@ -3,7 +3,7 @@ use super::{
     descriptor::HarnessDescriptor,
     kernel::attachments::{AttachmentAccessGuard, read_bounded_inline_bytes},
     registry::{DriverPluginRegistry, RegistrationError},
-    spi::{DriverRuntimeConfig, HarnessDriverBackend, StaticDriverPlugin},
+    spi::{DriverRuntimeConfig, ForkDenialCheck, HarnessDriverBackend, StaticDriverPlugin},
 };
 use auriga_harness_api::{
     Attachment, AttachmentReader, BoxFuture, Driver, DriverDescriptor, DriverError, DriverFactory,
@@ -273,7 +273,21 @@ impl HarnessDriverBackend for FactoryBackend {
     ) -> BoxFuture<'_, Result<String, DriverError>> {
         Box::pin(bounded(
             runtime,
-            self.fork_from(source_workspace, target, id),
+            self.fork_from(source_workspace, target, id, None),
+        ))
+    }
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+        runtime: DriverRuntimeConfig,
+        check: &'a mut Option<ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, DriverError>> {
+        *check = None;
+        Box::pin(bounded(
+            runtime,
+            self.fork_from(source_workspace, target, id, Some(check)),
         ))
     }
     fn fork_thread(
@@ -404,13 +418,15 @@ impl FactoryBackend {
         Ok((driver, binding))
     }
     async fn fork(&self, spec: HarnessLaunchSpec, id: String) -> Result<String, DriverError> {
-        self.fork_from(spec.workspace_path.clone(), spec, id).await
+        self.fork_from(spec.workspace_path.clone(), spec, id, None)
+            .await
     }
     async fn fork_from(
         &self,
         workspace_path: String,
         spec: HarnessLaunchSpec,
         id: String,
+        check: Option<&mut Option<ForkDenialCheck>>,
     ) -> Result<String, DriverError> {
         let source = HarnessLaunchSpec {
             workspace_path,
@@ -419,7 +435,7 @@ impl FactoryBackend {
         let (driver, binding) = self
             .operation(&source, Some(&id), Capability::ForkLatest)
             .await?;
-        binding
+        let result = binding
             .record(
                 Capability::ForkLatest,
                 driver
@@ -427,7 +443,13 @@ impl FactoryBackend {
                     .ok_or(DriverError::CapabilityUnsupported)?
                     .fork_latest(spec, id.clone()),
             )
-            .await
+            .await;
+        if matches!(result, Err(DriverError::CapabilityUnsupported))
+            && let Some(check) = check
+        {
+            *check = binding.fork_denial_check();
+        }
+        result
     }
     async fn list(
         &self,

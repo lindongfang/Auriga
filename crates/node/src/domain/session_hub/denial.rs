@@ -14,21 +14,19 @@ impl ActorContext {
         }
     }
 
-    pub(super) fn refresh_fork_denial(&mut self) {
-        let Some(handle) = &self.harness else {
-            self.refresh_denial(|caps| &mut caps.supports_fork);
+    pub(super) fn refresh_fork_denial(&mut self, check: crate::ports::harness::ForkDenialCheck) {
+        if !self.capabilities.supports_fork {
             return;
+        }
+        let id = self.native_session_id.as_deref();
+        let current = match &self.harness {
+            Some(handle) => {
+                self.harness_port
+                    .active_fork_capabilities(self.binding_spec(), id, handle.as_ref())
+            }
+            None => self.target_capabilities(),
         };
-        if self.capabilities.supports_fork
-            && self
-                .harness_port
-                .active_fork_capabilities(
-                    self.binding_spec(),
-                    self.native_session_id.as_deref(),
-                    handle.as_ref(),
-                )
-                .is_some_and(|caps| !caps.supports_fork)
-        {
+        if current.is_some_and(|caps| !caps.supports_fork) && check(self.binding_spec(), id) {
             self.capabilities.supports_fork = false;
             self.persist_session_config_snapshot();
             self.sync_live_state_and_bump_watch();
@@ -59,18 +57,19 @@ impl ActorContext {
         scope: SessionOptionScopeWire,
     ) -> Result<(), ContractErrorCategory> {
         if let Some(original) = &self.original_options
-            && self.harness.is_some()
             && !options.is_empty()
         {
             validate_option_descriptors(options, scope, original, false)
                 .map_err(SessionConfigValidationError::category)?;
-            if options.keys().any(|key| {
-                !self
-                    .capabilities
-                    .option_descriptors
-                    .iter()
-                    .any(|d| d.scope == scope && &d.key == key)
-            }) {
+            if self.harness.is_some()
+                && options.keys().any(|key| {
+                    !self
+                        .capabilities
+                        .option_descriptors
+                        .iter()
+                        .any(|d| d.scope == scope && &d.key == key)
+                })
+            {
                 return Err(ContractErrorCategory::CapabilityUnsupported);
             }
         }
@@ -107,6 +106,12 @@ impl ActorContext {
         }
     }
 
+    pub(super) fn refresh_effort_denial(&mut self) {
+        if self.update_denial(narrow_effort) {
+            self.sync_live_state_and_bump_watch();
+        }
+    }
+
     pub(super) fn refresh_input_denial(&mut self, images: bool, options: &TurnPromptOptions) {
         let effort = options.effort.is_some();
         if usize::from(images) + usize::from(effort) + options.turn_options.len() != 1 {
@@ -114,9 +119,8 @@ impl ActorContext {
         }
         // 失败终态由派发方统一发布，避免额外的忙闲变化。
         self.update_denial(|published, current| {
-            if effort && !current.supports_effort {
-                published.supports_effort = false;
-                published.supported_efforts.clear();
+            if effort {
+                narrow_effort(published, current);
             } else if images {
                 published.supports_image_attachments &= current.supports_image_attachments;
             } else if let Some(key) = options.turn_options.keys().next() {
@@ -150,6 +154,13 @@ impl ActorContext {
         }) {
             self.sync_live_state_and_bump_watch();
         }
+    }
+}
+
+fn narrow_effort(published: &mut HarnessCapabilities, current: &mut HarnessCapabilities) {
+    if !current.supports_effort {
+        published.supports_effort = false;
+        published.supported_efforts.clear();
     }
 }
 

@@ -1,6 +1,6 @@
 //! 每个操作持有发起时的绑定。重绑或换代替换整份记录，旧调用无法写入新记录。
 use super::{Arc, Capability as C, DriverError, HarnessCapabilities, HarnessLaunchSpec, Mutex};
-use auriga_harness_api::{CapabilityObservation as O, SessionOptionScope};
+use auriga_harness_api::{CapabilityObservation as O, HarnessSessionHandle, SessionOptionScope};
 use std::collections::{BTreeMap, HashMap};
 use tokio::sync::OnceCell;
 
@@ -26,12 +26,18 @@ type Flight = Arc<OnceCell<O>>;
 #[derive(Default)]
 pub(super) struct Binding {
     pub(super) snapshot: Option<HarnessCapabilities>,
+    session: Option<std::sync::Weak<dyn HarnessSessionHandle>>,
     results: Mutex<BTreeMap<C, Flight>>,
     // 通过原描述的首项校验后，一个键至多对应一个可调用的作用域，不保存请求值。
     denied_options: Mutex<BTreeMap<String, SessionOptionScope>>,
 }
 impl Binding {
-    pub(super) fn opened(caps: HarnessCapabilities, models: O, structured: O) -> Self {
+    pub(super) fn opened(
+        caps: HarnessCapabilities,
+        models: O,
+        structured: O,
+        session: &Arc<dyn HarnessSessionHandle>,
+    ) -> Self {
         let results = [(C::Models, models), (C::StructuredContent, structured)]
             .into_iter()
             .filter(|(_, state)| *state != O::Unknown)
@@ -39,6 +45,7 @@ impl Binding {
             .collect();
         Self {
             snapshot: Some(caps),
+            session: Some(Arc::downgrade(session)),
             results: Mutex::new(results),
             ..Self::default()
         }
@@ -60,6 +67,13 @@ impl Binding {
     }
     pub(super) fn denied(&self, op: C) -> bool {
         self.observed(op) == O::Unsupported
+    }
+    // 索引中的空闲记录不能延长会话寿命，也不能凭先前的肯定承诺已消失的入口。
+    pub(super) fn has_content_entry(&self) -> bool {
+        self.session
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|handle| handle.structured().is_some())
     }
     pub(super) fn deny(&self, op: C) {
         self.results()
@@ -102,6 +116,10 @@ impl Binding {
         c.supports_review &= allowed(C::Review);
         c.supports_steer &= allowed(C::Steer);
         c.supports_revert &= allowed(C::Revert);
+        c.supports_interactive_approval &= allowed(C::Approval);
+        c.supports_elicitation &= allowed(C::Elicitation);
+        c.supports_structured_diff &= allowed(C::FileDiff);
+        c.supports_usage_telemetry &= allowed(C::Usage);
     }
     pub(super) fn restrict(&self, c: &mut HarnessCapabilities) {
         self.restrict_flags(c);
@@ -115,6 +133,10 @@ impl Binding {
         if self.denied(C::PermissionModes) {
             c.permission_modes.clear();
             c.default_permission_mode = None;
+        }
+        if self.denied(C::Options) {
+            c.option_descriptors.clear();
+            return;
         }
         let denied = self
             .denied_options
@@ -131,6 +153,31 @@ pub(super) struct Lease {
     owner: Option<(std::sync::Weak<Mutex<Index>>, Scope)>,
 }
 impl Lease {
+    pub(super) fn fork_denial_check(&self) -> Option<super::ForkDenialCheck> {
+        let (owner, key) = self.owner.clone()?;
+        // 不延长租约或阻止空闲驱逐。即便原生编号相同，记录被替换后也不再认可。
+        let dispatched = Arc::downgrade(&self.data);
+        Some(Box::new(move |spec, native| {
+            let Some(owner) = owner.upgrade() else {
+                return false;
+            };
+            if key != Scope::new(spec, native) {
+                return false;
+            }
+            let index = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = index
+                .active
+                .get(&key)
+                .map(|entry| &entry.data)
+                .or_else(|| index.idle.get(&key));
+            current.is_some_and(|data| {
+                dispatched.ptr_eq(&Arc::downgrade(data)) && data.denied(C::ForkLatest)
+            })
+        }))
+    }
+
     pub(super) fn current_snapshot(
         &self,
         spec: &HarnessLaunchSpec,

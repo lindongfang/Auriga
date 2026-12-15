@@ -146,6 +146,9 @@ pub struct DriverRuntimeConfig {
     pub staged_attachment_cleanup_delay: Duration,
 }
 
+/// 分叉拒绝回到源执行体时，核验发起调用的绑定是否仍是该目标的当前记录。
+pub type ForkDenialCheck = Box<dyn FnOnce(&HarnessLaunchSpec, Option<&str>) -> bool + Send>;
+
 /// 多协议下行驱动统一异步后端 SPI（由 `HostHarnessAdapter` 门面静态选路调度）。
 pub trait HarnessDriverBackend: Send + Sync {
     /// 只读取当前绑定的有效能力，不触发构造或探测。
@@ -361,6 +364,18 @@ pub trait HarnessDriverBackend: Send + Sync {
         runtime: DriverRuntimeConfig,
     ) -> BoxFuture<'_, Result<String, DriverError>> {
         self.fork_thread(target, id, runtime)
+    }
+    /// 仅由实际派发方提供拒绝凭据。未跟踪绑定的后端沿用原调用。
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+        runtime: DriverRuntimeConfig,
+        check: &'a mut Option<ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, DriverError>> {
+        *check = None;
+        self.fork_from_workspace(source_workspace, target, id, runtime)
     }
     fn fork_thread(
         &self,

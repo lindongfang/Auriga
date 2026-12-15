@@ -602,6 +602,8 @@ pub struct SessionConfigSnapshot {
     pub retained_override_session_options: BTreeMap<String, String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
+    // 仅供执行体在重绑前检查首个同名描述，不参与界面投影或配置回放。
+    original_options: Option<Vec<auriga_protocol::SessionOptionDescriptorWire>>,
 }
 
 impl SessionConfigSnapshot {
@@ -730,6 +732,7 @@ enum ActorCommand {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
     RefreshFork {
+        check: crate::ports::harness::ForkDenialCheck,
         reply: oneshot::Sender<()>,
     },
     InspectForFork {
@@ -1345,6 +1348,7 @@ impl ActorContext {
             retained_override_permission_mode: self.retained_override_permission_mode.clone(),
             retained_override_session_options: self.retained_override_session_options.clone(),
             capabilities: Some(self.capabilities.clone()),
+            original_options: self.original_options.clone(),
         };
         if let Ok(mut guard) = self.session_configs.lock() {
             guard.insert(self.session_id.clone(), snap);
@@ -1676,6 +1680,7 @@ impl ActorContext {
         params: SessionConfigUpdateParams,
     ) -> Result<(), ContractErrorCategory> {
         let mut patch = SessionOptionPatch::from(validate_session_config_syntax(&params)?);
+        self.check_original_options(&patch.session_options, SessionOptionScopeWire::Session)?;
         if self.harness.is_none()
             && (patch.permission_mode.is_some() || !patch.session_options.is_empty())
         {
@@ -1697,7 +1702,6 @@ impl ActorContext {
             self.capabilities = snapshot.capabilities;
         }
 
-        self.check_original_options(&patch.session_options, SessionOptionScopeWire::Session)?;
         validate_session_override_patch(&mut patch, &self.capabilities)?;
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
@@ -1842,8 +1846,8 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(res);
             true
         }
-        ActorCommand::RefreshFork { reply } => {
-            ctx.refresh_fork_denial();
+        ActorCommand::RefreshFork { check, reply } => {
+            ctx.refresh_fork_denial(check);
             let _ = reply.send(());
             true
         }
@@ -2687,6 +2691,7 @@ impl SessionHub {
                 retained_override_permission_mode: None,
                 retained_override_session_options: BTreeMap::new(),
                 capabilities: Some(capabilities.clone()),
+                original_options: None,
             })
         } else {
             None
@@ -3183,9 +3188,10 @@ impl SessionHub {
                 return Err(err.into());
             }
         };
+        let mut denial_check = None;
         let new_native_id = match self
             .harness_port
-            .fork_from_workspace(
+            .fork_with_denial_check(
                 source_workspace,
                 HarnessLaunchSpec {
                     harness_id: src_record.harness_id.clone(),
@@ -3193,6 +3199,7 @@ impl SessionHub {
                     root_session_id: Some(source_session_id.to_owned()),
                 },
                 source_native_id,
+                &mut denial_check,
             )
             .await
         {
@@ -3202,11 +3209,13 @@ impl SessionHub {
                 self.compensate_creation(created_wt_cleanup_path.as_deref())
                     .await
                     .map_err(|()| ForkFailure::IncompleteCleanup)?;
-                if err == ContractErrorCategory::CapabilityUnsupported {
+                if err == ContractErrorCategory::CapabilityUnsupported
+                    && let Some(check) = denial_check
+                {
                     let (reply, done) = oneshot::channel();
                     if handle
                         .tx
-                        .send(ActorCommand::RefreshFork { reply })
+                        .send(ActorCommand::RefreshFork { check, reply })
                         .await
                         .is_ok()
                     {
@@ -3556,6 +3565,7 @@ impl SessionHub {
             .and_then(|g| g.get(&record.session_id).cloned());
         let (
             capabilities,
+            original_options,
             observed_model,
             observed_permission_mode,
             observed_session_options,
@@ -3568,6 +3578,7 @@ impl SessionHub {
         ) = match saved_cfg {
             Some(snap) => (
                 snap.capabilities.unwrap_or(capabilities),
+                snap.original_options,
                 snap.observed_model,
                 snap.observed_permission_mode,
                 snap.observed_session_options,
@@ -3580,6 +3591,7 @@ impl SessionHub {
             ),
             None => (
                 capabilities,
+                None,
                 None,
                 None,
                 BTreeMap::new(),
@@ -3635,7 +3647,7 @@ impl SessionHub {
             native_lifecycle,
             native_session_id: record.native_session_id,
             capabilities: capabilities.clone(),
-            original_options: None,
+            original_options,
             observed_model,
             observed_permission_mode,
             observed_session_options,

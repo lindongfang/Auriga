@@ -56,6 +56,7 @@ struct Sample {
     declared: bool,
     pending_mode: bool,
     binding_scope: Option<api::SessionOptionScope>,
+    negotiated: Option<api::Capability>,
 }
 
 impl Sample {
@@ -65,7 +66,9 @@ impl Sample {
 
     fn open(&self, native: String) -> api::OpenedHarnessSession {
         let (tx, events) = api::mpsc::channel(8);
-        let calls = self.calls();
+        let mut calls = self.calls();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        calls.binding.events = Arc::downgrade(&tx);
         let handle = Session {
             sample: self.clone(),
             tx,
@@ -117,6 +120,10 @@ impl api::DriverFactory for Sample {
                 .with(C::Options, D::Fixed)
                 .with(C::Effort, D::Fixed)
                 .with(C::Resume, D::Fixed);
+            let declarations = match self.negotiated {
+                Some(op) => declarations.with(op, D::Negotiated),
+                None => declarations,
+            };
             if self.binding_scope.is_some() {
                 declarations
                     .with(C::Models, D::Negotiated)
@@ -130,6 +137,9 @@ impl api::DriverFactory for Sample {
 }
 
 impl api::Driver for Sample {
+    fn fork_api(&self) -> Option<&dyn api::ForkApi> {
+        (self.negotiated == Some(api::Capability::ForkLatest)).then_some(self)
+    }
     fn capabilities(&self) -> api::HarnessCapabilities {
         let mut caps = api::HarnessCapabilities {
             driver_track: api::DriverTrack::Native,
@@ -165,15 +175,25 @@ impl api::Driver for Sample {
         if let Some(scope) = self.binding_scope {
             bindings::configure(&mut caps, scope);
         }
+        caps.supports_fork = self.negotiated == Some(api::Capability::ForkLatest);
         caps
     }
     fn negotiate<'a>(
         &'a self,
-        _: api::Capability,
+        op: api::Capability,
         _: &'a api::HarnessLaunchSpec,
         _: Option<&'a str>,
     ) -> BoxFuture<'a, Result<api::CapabilityObservation, DriverError>> {
         self.calls().negotiations += 1;
+        if self.negotiated == Some(api::Capability::Effort) && op == api::Capability::Effort {
+            let answer = self
+                .calls()
+                .binding
+                .effort_answer
+                .take()
+                .unwrap_or(Ok(api::CapabilityObservation::Unsupported));
+            return Box::pin(async move { answer });
+        }
         Box::pin(async { Ok(api::CapabilityObservation::Supported) })
     }
     fn start(
@@ -224,7 +244,7 @@ impl api::Driver for Sample {
 
 struct Session {
     sample: Sample,
-    tx: api::mpsc::Sender<api::HarnessStreamEvent>,
+    tx: Arc<Mutex<Option<api::mpsc::Sender<api::HarnessStreamEvent>>>>,
     initial_volatile: bool,
     runtime_volatile: bool,
 }
@@ -319,6 +339,7 @@ impl Session {
         ids: &[String],
         options: api::TurnPromptOptions,
     ) -> BoxFuture<'_, Result<(), DriverError>> {
+        let tx = self.tx.lock().unwrap().clone().expect("connection open");
         let (n, action) = {
             let mut calls = self.sample.calls();
             calls.prompts.push(options);
@@ -327,7 +348,7 @@ impl Session {
             dispatch.inputs.push((text.to_owned(), ids.to_vec()));
             let action = std::mem::take(&mut dispatch.next_turn);
             if action == bindings::NextTurn::Hold {
-                dispatch.held = Some(self.tx.clone());
+                dispatch.held = Some(tx.clone());
             }
             (n, action)
         };
@@ -343,24 +364,22 @@ impl Session {
                     stop_reason: "end_turn".into(),
                 },
             ] {
-                self.tx
-                    .send(event)
+                tx.send(event)
                     .await
                     .map_err(|_| DriverError::InternalUnavailable)?;
                 if action == bindings::NextTurn::Hold {
-                    self.tx
-                        .send(api::HarnessStreamEvent::Delta {
-                            background: false,
-                            display: None,
-                            item_key: format!("held-{n}"),
-                            subagent_session_id: None,
-                            kind: api::TimelineItemKind::AssistantMessage,
-                            is_complete: true,
-                            merge_mode: api::DeltaMergeMode::Replace,
-                            text_delta: Some("ready".into()),
-                        })
-                        .await
-                        .map_err(|_| DriverError::InternalUnavailable)?;
+                    tx.send(api::HarnessStreamEvent::Delta {
+                        background: false,
+                        display: None,
+                        item_key: format!("held-{n}"),
+                        subagent_session_id: None,
+                        kind: api::TimelineItemKind::AssistantMessage,
+                        is_complete: true,
+                        merge_mode: api::DeltaMergeMode::Replace,
+                        text_delta: Some("ready".into()),
+                    })
+                    .await
+                    .map_err(|_| DriverError::InternalUnavailable)?;
                     break;
                 }
             }
@@ -387,6 +406,15 @@ impl Rig {
         pending_mode: bool,
         binding_scope: Option<api::SessionOptionScope>,
     ) -> Self {
+        Self::configured(declared, pending_mode, binding_scope, None).await
+    }
+
+    async fn configured(
+        declared: bool,
+        pending_mode: bool,
+        binding_scope: Option<api::SessionOptionScope>,
+        negotiated: Option<api::Capability>,
+    ) -> Self {
         let tmp = TempTestDir::new("dcr");
         let workspace = tmp.sub("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
@@ -400,6 +428,7 @@ impl Rig {
             declared,
             pending_mode,
             binding_scope,
+            negotiated,
         };
         host.harness_adapter()
             .register_factory(Arc::new(sample.clone()))
@@ -570,11 +599,14 @@ impl Rig {
     }
 
     async fn finish(self) {
+        self.finish_with_probes(0).await;
+    }
+    async fn finish_with_probes(self, probes: usize) {
         drop(self.client);
         self.host.shutdown().await;
         let c = self.sample.calls();
         assert_eq!(c.constructs, 1);
-        assert_eq!(c.negotiations, 0);
+        assert_eq!(c.negotiations, probes);
         assert_eq!(c.cancelled, 0);
         assert_eq!(
             c.closed + c.binding.failed_resumes,

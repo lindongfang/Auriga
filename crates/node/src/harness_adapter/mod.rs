@@ -1581,6 +1581,19 @@ impl HarnessPort for HostHarnessAdapter {
         source_native_session_id: String,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         Box::pin(async move {
+            self.fork_with_denial_check(source_workspace, spec, source_native_session_id, &mut None)
+                .await
+        })
+    }
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+        check: &'a mut Option<crate::ports::harness::ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        *check = None;
+        Box::pin(async move {
             if source_native_session_id.trim().is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
@@ -1591,16 +1604,23 @@ impl HarnessPort for HostHarnessAdapter {
             let route = self
                 .resolve_and_validate_native_session(&spec.harness_id, &source_native_session_id)?;
             let runtime = self.runtime_config(route.descriptor);
-            route
+            let mut dispatched = None;
+            let result = route
                 .backend
-                .fork_from_workspace(
+                .fork_with_denial_check(
                     source_workspace,
                     spec.into_driver(),
                     source_native_session_id,
                     runtime,
+                    &mut dispatched,
                 )
-                .await
-                .map_err(IntoHost::into_host)
+                .await;
+            if let Some(verify) = dispatched {
+                *check = Some(Box::new(move |spec, native| {
+                    verify(&spec.into_driver(), native)
+                }));
+            }
+            result.map_err(IntoHost::into_host)
         })
     }
 

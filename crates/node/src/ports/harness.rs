@@ -910,6 +910,9 @@ pub enum ColdOperation {
     Effort,
 }
 
+/// 在源会话执行体上核对本次分叉拒绝的归属。只可使用一次。
+pub type ForkDenialCheck = Box<dyn FnOnce(HarnessLaunchSpec, Option<&str>) -> bool + Send>;
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
     /// 分叉由后端端口执行。直接管理绑定的端口沿用源目标证据，工厂适配器还须核验活跃租约。
@@ -1104,6 +1107,24 @@ pub trait HarnessPort: Send + Sync {
         id: String,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         self.fork_thread(target, id)
+    }
+    /// 直接管理单一源目标的端口保留目标核验，工厂适配器提供实际派发记录的核验。
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+        check: &'a mut Option<ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        let source = HarnessLaunchSpec {
+            workspace_path: source_workspace.clone(),
+            ..target.clone()
+        };
+        let native = id.clone();
+        *check = Some(Box::new(move |spec, current| {
+            spec == source && current == Some(native.as_str())
+        }));
+        self.fork_from_workspace(source_workspace, target, id)
     }
     fn fork_thread(
         &self,

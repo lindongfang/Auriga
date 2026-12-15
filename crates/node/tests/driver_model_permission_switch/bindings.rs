@@ -12,6 +12,9 @@ const INVALID: ContractErrorCategory = ContractErrorCategory::InvalidRequest;
 const SHARED: &str = "shared";
 const NATIVE: &str = "receipt:external";
 
+#[path = "bindings/reconnect.rs"]
+mod reconnect;
+
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum NextTurn {
     #[default]
@@ -22,6 +25,11 @@ pub(super) enum NextTurn {
 
 #[derive(Default)]
 pub(super) struct Dispatch {
+    pub(super) events: std::sync::Weak<Mutex<Option<api::mpsc::Sender<api::HarnessStreamEvent>>>>,
+    pub(super) next_fork: Option<Result<String, DriverError>>,
+    pub(super) effort_answer: Option<Result<Observation, DriverError>>,
+    pub(super) fork_barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    pub(super) forks: usize,
     pub(super) reject_resume: bool,
     pub(super) failed_resumes: usize,
     pub(super) inputs: Vec<(String, Vec<String>)>,
@@ -30,6 +38,332 @@ pub(super) struct Dispatch {
     pub(super) steers: Vec<(String, usize, String)>,
     pub(super) reject_steer: bool,
     pub(super) steer_barrier: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+impl api::ForkApi for Sample {
+    fn fork_latest(
+        &self,
+        spec: api::HarnessLaunchSpec,
+        source: String,
+    ) -> BoxFuture<'_, Result<String, DriverError>> {
+        assert_eq!(source, "receipt:1");
+        assert!(spec.root_session_id.is_some());
+        let (barrier, result) = {
+            let mut calls = self.calls();
+            calls.binding.forks += 1;
+            (
+                calls.binding.fork_barrier.take(),
+                calls
+                    .binding
+                    .next_fork
+                    .take()
+                    .unwrap_or(Err(DriverError::CapabilityUnsupported)),
+            )
+        };
+        Box::pin(async move {
+            if let Some((started, release)) = barrier {
+                started.send(()).unwrap();
+                release.await.unwrap();
+            }
+            result
+        })
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_cold_options_do_not_turn_into_plain_input_after_unload() {
+    let mut rig = Rig::with_scope(true, false, Some(Scope::Session)).await;
+    let sid = rig.first().await;
+    rig.sample.calls().reject = Some(Failure::new(DriverError::CapabilityUnsupported));
+    assert_eq!(
+        rig.update(&sid, patch("", "", &[(SHARED, "changed")]))
+            .await,
+        Err(UNSUPPORTED)
+    );
+    let before = rig.caps(&sid);
+    assert!(
+        before
+            .option_descriptors
+            .iter()
+            .any(|d| d.key == SHARED && d.scope == SessionOptionScopeWire::Turn)
+    );
+    rig.host.app().unload_session(&sid).await;
+    for value in ["base", "changed"] {
+        let blob = rig.stage(value).await;
+        rejected(
+            &mut rig.client,
+            prompt(&sid, "wrong", Some(value), Some(blob.clone())),
+            INVALID,
+        )
+        .await;
+        assert!(rig.sample.calls().resumes.is_empty());
+        assert!(rig.sample.calls().binding.inputs.is_empty());
+        rig.release_unclaimed(&blob).await;
+    }
+    rig.open(&sid).await.unwrap();
+    rig.update(&sid, patch("", "", &[(SHARED, "changed")]))
+        .await
+        .unwrap();
+    assert_eq!(rig.sample.calls().resumes.len(), 1);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn dbnd_r1_cold_turn_retry_uses_new_binding_before_stripping_defaults() {
+    for value in ["base", "changed"] {
+        let mut rig = Rig::with_scope(true, false, Some(Scope::Turn)).await;
+        let sid = rig.first().await;
+        refuse_turn(
+            &mut rig,
+            &sid,
+            prompt(&sid, "first", Some("changed"), None),
+            false,
+        )
+        .await;
+        rig.host.app().unload_session(&sid).await;
+        rig.client = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+        rig.subscribe(&sid).await;
+        rig.client
+            .send_command(prompt(&sid, "retry", Some(value), None))
+            .await
+            .unwrap();
+        wait_turn_end(&mut rig.client, &sid).await;
+        {
+            let c = rig.sample.calls();
+            assert_eq!(c.resumes.len(), 1);
+            assert_eq!(c.prompts.len(), 2);
+            assert_eq!(
+                c.prompts[1].turn_options.get(SHARED).map(String::as_str),
+                (value != "base").then_some(value)
+            );
+        }
+        rig.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_disconnect_preserves_original_scope_for_the_first_retry() {
+    let mut rig = Rig::with_scope(true, false, Some(Scope::Session)).await;
+    let sid = rig.first().await;
+    rig.subscribe(&sid).await;
+    rig.sample.calls().reject = Some(Failure::new(DriverError::CapabilityUnsupported));
+    assert_eq!(
+        rig.update(&sid, patch("", "", &[(SHARED, "changed")]))
+            .await,
+        Err(UNSUPPORTED)
+    );
+    rig.hold_turn(&sid).await;
+    let tx = rig.sample.calls().binding.held.take().unwrap();
+    tx.send(api::HarnessStreamEvent::Failed {
+        category: DriverError::InternalUnavailable,
+        message: "connection closed".into(),
+    })
+    .await
+    .unwrap();
+    let failed = wait_turn_end(&mut rig.client, &sid).await;
+    assert!(failed.item_key.ends_with(":error"));
+    tokio::time::timeout(WAIT, tx.closed()).await.unwrap();
+    for value in ["base", "changed"] {
+        let blob = rig.stage(value).await;
+        rejected(
+            &mut rig.client,
+            prompt(&sid, "wrong", Some(value), Some(blob.clone())),
+            INVALID,
+        )
+        .await;
+        assert!(rig.sample.calls().resumes.is_empty());
+        assert_eq!(rig.sample.calls().binding.inputs.len(), 1);
+        rig.release_unclaimed(&blob).await;
+    }
+    rig.host.shutdown().await;
+    let calls = rig.sample.calls();
+    assert_eq!(
+        (
+            calls.starts.len(),
+            calls.closed,
+            calls.negotiations,
+            calls.cancelled
+        ),
+        (1, 0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn dbnd_r1_cold_effort_denial_clears_candidates() {
+    let mut rig = Rig::configured(
+        true,
+        false,
+        Some(Scope::Turn),
+        Some(api::Capability::Effort),
+    )
+    .await;
+    let sid = rig.first().await;
+    let sibling = rig.first().await;
+    assert_eq!(rig.caps(&sid).supported_efforts, ["high"]);
+    rig.host.app().unload_session(&sid).await;
+    rig.subscribe(&sid).await;
+    let mut watch = rig.observer().await;
+    let revisions = Revisions::new(rig.host.app().session_hub());
+    let mut cmd = prompt(&sid, "cold", None, None);
+    if let CommandPayload::SessionPrompt(q) = &mut cmd {
+        q.effort = Some("high".into());
+    }
+    rejected(&mut rig.client, cmd.clone(), UNSUPPORTED).await;
+    let after = rig.check_reads(&sid, &mut watch).await;
+    let revision = revisions.current();
+    rejected(&mut rig.client, cmd, UNSUPPORTED).await;
+    assert_eq!(revisions.current(), revision);
+    assert!(rig.sample.calls().resumes.is_empty());
+    assert!(rig.sample.calls().binding.inputs.is_empty());
+    assert!(!after.supports_effort);
+    assert!(after.supported_efforts.is_empty());
+    assert!(rig.caps(&sibling).supports_effort);
+    assert_eq!(rig.caps(&sibling).supported_efforts, ["high"]);
+    assert_eq!(
+        api::Driver::capabilities(&rig.sample).supported_efforts,
+        ["high"]
+    );
+    drop(watch);
+    rig.finish_with_probes(1).await;
+}
+
+#[tokio::test]
+async fn dbnd_r1_fork_refusal_is_bound_to_the_original_cold_record() {
+    for (reload, rebind, temporary) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut rig = Rig::configured(
+            true,
+            false,
+            Some(Scope::Turn),
+            Some(api::Capability::ForkLatest),
+        )
+        .await;
+        let sid = rig.first().await;
+        assert!(rig.caps(&sid).supports_fork);
+        rig.host.app().unload_session(&sid).await;
+        rig.subscribe(&sid).await;
+        let mut watch = rig.observer().await;
+        let mut updater = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+        let (started, barrier) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        rig.sample.calls().binding.fork_barrier = Some((started, blocked));
+        let expected = if temporary {
+            rig.sample.calls().binding.next_fork = Some(Err(DriverError::InternalUnavailable));
+            ContractErrorCategory::InternalUnavailable
+        } else {
+            UNSUPPORTED
+        };
+        let cmd = CommandPayload::SessionFork(auriga_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            use_worktree: Some(false),
+            base_branch: None,
+            new_branch: None,
+        });
+        let revisions = Revisions::new(rig.host.app().session_hub());
+        let hub = rig.host.app().session_hub();
+        let ((), prior) = tokio::join!(rejected(&mut rig.client, cmd.clone(), expected), async {
+            tokio::time::timeout(WAIT, barrier).await.unwrap().unwrap();
+            if reload {
+                let CommandResponse::HarnessReloadEnv(result) = updater
+                    .send_command(CommandPayload::HarnessReloadEnv(HarnessReloadEnvParams {
+                        harness_id: Some(ID.into()),
+                    }))
+                    .await
+                    .unwrap()
+                else {
+                    panic!("reload")
+                };
+                assert_eq!(result.reloaded_harness_ids, [ID]);
+            }
+            if rebind {
+                hub.resume_session_only(&sid).await.unwrap();
+            }
+            let prior = revisions.current();
+            release.send(()).unwrap();
+            prior
+        });
+        assert_eq!(rig.sample.calls().binding.forks, 1);
+        assert_eq!(rig.sample.calls().resumes.len(), usize::from(rebind));
+        let unchanged = reload || rebind || temporary;
+        assert_eq!(
+            rig.caps(&sid).supports_fork,
+            unchanged,
+            "cold fork after replacement"
+        );
+        assert_eq!(revisions.current() == prior, unchanged);
+        if unchanged {
+            let mut fresh = InProcessProtocolClient::connect_local_owner(&rig.host).await;
+            assert!(read_initial(&mut fresh, &sid).await.supports_fork);
+            rig.sample.calls().binding.next_fork = Some(Ok("receipt:forked".into()));
+            assert!(matches!(
+                rig.client.send_command(cmd).await.unwrap(),
+                CommandResponse::SessionFork(_)
+            ));
+            assert_eq!(rig.sample.calls().binding.forks, 2);
+        } else {
+            assert!(!rig.check_reads(&sid, &mut watch).await.supports_fork);
+            let after = revisions.current();
+            rejected(&mut rig.client, cmd, UNSUPPORTED).await;
+            assert_eq!(rig.sample.calls().binding.forks, 1);
+            assert_eq!(revisions.current(), after);
+        }
+        drop((watch, updater));
+        rig.finish_with_probes(1 + usize::from(reload || rebind))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn dbnd_r1_cold_effort_can_retry_after_temporary_failure() {
+    let mut rig = Rig::configured(
+        true,
+        false,
+        Some(Scope::Turn),
+        Some(api::Capability::Effort),
+    )
+    .await;
+    let sid = rig.first().await;
+    rig.host.app().unload_session(&sid).await;
+    rig.subscribe(&sid).await;
+    let request = |effort: &str| {
+        let mut cmd = prompt(&sid, "  original\n", None, None);
+        if let CommandPayload::SessionPrompt(q) = &mut cmd {
+            q.effort = Some(effort.into());
+        }
+        cmd
+    };
+    rejected(&mut rig.client, request(" "), INVALID).await;
+    assert_eq!(rig.sample.calls().negotiations, 0);
+    rig.sample.calls().binding.effort_answer = Some(Err(DriverError::InternalUnavailable));
+    rejected(
+        &mut rig.client,
+        request("high"),
+        ContractErrorCategory::InternalUnavailable,
+    )
+    .await;
+    assert!(rig.caps(&sid).supports_effort);
+    assert_eq!(rig.caps(&sid).supported_efforts, ["high"]);
+    assert!(rig.sample.calls().resumes.is_empty());
+    rig.sample.calls().binding.effort_answer = Some(Ok(Observation::Supported));
+    rig.client.send_command(request("high")).await.unwrap();
+    assert!(
+        wait_turn_end(&mut rig.client, &sid)
+            .await
+            .item_key
+            .ends_with(":turn_end")
+    );
+    {
+        let calls = rig.sample.calls();
+        assert_eq!(calls.resumes, ["receipt:1"]);
+        assert_eq!(calls.prompts.len(), 1);
+        assert_eq!(calls.prompts[0].effort.as_deref(), Some("high"));
+        assert_eq!(calls.binding.inputs[0].0, "  original\n");
+    }
+    rig.finish_with_probes(2).await;
 }
 
 pub(super) fn configure(caps: &mut api::HarnessCapabilities, scope: Scope) {

@@ -129,7 +129,7 @@ impl ActorContext {
                 match operation {
                     ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
                     ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
-                    ColdOperation::Effort => self.refresh_denial(|c| &mut c.supports_effort),
+                    ColdOperation::Effort => self.refresh_effort_denial(),
                 }
                 return Err(ContractErrorCategory::CapabilityUnsupported.into());
             }
@@ -161,6 +161,15 @@ impl ActorContext {
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest.into());
         }
+        // 强度确认也可能恢复会话。先核对原始作用域和值，默认项保留到新握手核验后。
+        if !options.turn_options.is_empty() {
+            validate_options_syntax_detailed(&options.turn_options)
+                .map_err(SessionConfigValidationError::category)?;
+            self.check_original_options(
+                &options.turn_options,
+                super::SessionOptionScopeWire::Turn,
+            )?;
+        }
         let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
@@ -191,16 +200,13 @@ impl ActorContext {
         let norm_turn_options = if options.turn_options.is_empty() {
             BTreeMap::new()
         } else {
-            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
-            validate_options_syntax_detailed(&options.turn_options)
-                .map_err(SessionConfigValidationError::category)?;
-            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
-                self.capabilities = self.cold_session_capabilities().await.capabilities;
+            if self.harness.is_none() {
+                if self.original_options.is_some() {
+                    self.ensure_harness_ready().await?;
+                } else if self.capabilities.option_descriptors.is_empty() {
+                    self.capabilities = self.cold_session_capabilities().await.capabilities;
+                }
             }
-            self.check_original_options(
-                &options.turn_options,
-                super::SessionOptionScopeWire::Turn,
-            )?;
             validate_turn_options(&options.turn_options, &self.capabilities)?
         };
         if !attachment_blob_ids.is_empty() && self.images_denied() {

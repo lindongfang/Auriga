@@ -18,8 +18,6 @@ struct Declared {
     binding: super::Lease,
     capabilities: HarnessCapabilities,
     delivered: Option<SessionOptionPatch>,
-    models: CapabilityObservation,
-    structured: CapabilityObservation,
 }
 
 impl BoundSession {
@@ -62,6 +60,7 @@ impl BoundSession {
             capabilities.clone(),
             models,
             structured,
+            &inner,
         ))?;
         Some(Self {
             inner,
@@ -69,8 +68,6 @@ impl BoundSession {
                 binding,
                 capabilities: capabilities.clone(),
                 delivered,
-                models,
-                structured,
             }),
         })
     }
@@ -113,9 +110,11 @@ impl Declared {
         scope: SessionOptionScope,
     ) -> Result<(), DriverError> {
         validate_options(&self.capabilities, options, scope)?;
-        if options
-            .keys()
-            .any(|key| self.binding.option_denied(scope, key))
+        if !options.is_empty()
+            && (self.binding.denied(Capability::Options)
+                || options
+                    .keys()
+                    .any(|key| self.binding.option_denied(scope, key)))
         {
             return Err(DriverError::CapabilityUnsupported);
         }
@@ -131,8 +130,7 @@ impl Declared {
             return Err(DriverError::InvalidRequest);
         }
         if patch.model.is_some()
-            && (self.models != CapabilityObservation::Supported
-                || self.binding.denied(Capability::Models))
+            && self.binding.observed(Capability::Models) != CapabilityObservation::Supported
         {
             return Err(DriverError::CapabilityUnsupported);
         }
@@ -175,8 +173,7 @@ impl Declared {
         &self,
         inner: &'a dyn HarnessSessionHandle,
     ) -> Option<&'a dyn StructuredSession> {
-        if self.structured != CapabilityObservation::Supported
-            || self.binding.denied(Capability::StructuredContent)
+        if self.binding.observed(Capability::StructuredContent) != CapabilityObservation::Supported
         {
             return None;
         }
@@ -354,19 +351,17 @@ impl HarnessSessionHandle for BoundSession {
         let Some(declared) = &self.declared else {
             return self.inner.observed_capability(op);
         };
-        if declared.binding.denied(op) {
+        let observed = declared.binding.observed(op);
+        if op == Capability::StructuredContent
+            && observed == CapabilityObservation::Supported
+            && declared.content(self.inner.as_ref()).is_none()
+        {
             return CapabilityObservation::Unsupported;
         }
-        if op == Capability::Models {
-            return declared.models;
-        }
-        if op == Capability::StructuredContent {
-            if declared.structured == CapabilityObservation::Supported
-                && declared.content(self.inner.as_ref()).is_none()
-            {
-                return CapabilityObservation::Unsupported;
-            }
-            return declared.structured;
+        if observed != CapabilityObservation::Unknown
+            || matches!(op, Capability::Models | Capability::StructuredContent)
+        {
+            return observed;
         }
         self.inner.observed_capability(op)
     }
