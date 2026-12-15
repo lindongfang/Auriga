@@ -123,6 +123,14 @@ R1 受测 `c639a45afb5f036e115acddc34b2dc415394203a`。以下为 `receipts_teste
 | DCR-009 | passed | not-run | not-run | 桥接三组，20 次篡改检出，12 个进程回收。沿用前次公共、隐私与脱敏证据 |
 | DCR-010 | passed | not-run | not-run | 全新目录 15 项、运行库 128、节点 270、分层 39、两项结构校验通过 |
 
-外部消费者、示例、完整构建、工作区回归、协议、双内核及固定公告库的离线检查仅在未变范围继承 `c639a45a` 证据。在线公告拉取限制仍在，HAPI-011 另记 not-run。
+外部消费者、示例、完整构建、工作区回归、协议、双内核及固定公告库的离线检查仅在未变范围继承 `c639a45a` 证据。当时未完成在线公告拉取，后续同版补验单列。HAPI-011 另记 not-run。
 
 **DCR-IQA-01** 为独立验收环境阻塞。须在 `1574ad19` 上补 Linux 和 macOS 原生 PV1 至 PV5 和逐例证据。整体独立验收未通过，保留 5.1 未勾选，不归档。第 4 批按[联合方案](../../../docs/plans/backend-refactor/harness-protocol-runtime.md#42-编解码迁移清单)独立推进，保留本批校验及恢复约束。
+
+### DCR-010 在线供应链补验
+
+受测版本 `1574ad19ed20de94a129f48c91a827cde99c60bf`，仅补 Windows PV5 在线依赖检查。原会话因中断无法恢复，独立 tester `supply34_tester` 接替 `receipts_tester`，Tech/Sec `supply34_tech` 接替 `receipts_tech`，Spec/QA `supply34_spec` 接替 `receipts_spec`。三者在集成 R1 同轮重新核实，均为 `passed`，无新增问题。
+
+2026-12-15 将原提交独立导出，1,705 份文件逐一与 Git 对象相符。主执行者和接替 tester 分别执行 `cargo deny --all-features --locked check`，各有一次退出 0，公告、禁用项、许可证和来源均通过。接替 tester 首次采集因刷新记录为空中断，未留 Cargo 退出值，不计通过。第二次同进程核实 Windows 所有者后于 17:19:14 至 17:19:16（UTC+8）执行，`FETCH_HEAD` 在 17:19:15.8257508 更新到 `e38d1f9528843c0beafa140dfd9f646e74728dec`。两位审查者各自复核源归档、原策略、摘要及 10 份报告。1,669 份公告库文件中 1,647 份只需归一化行尾，含 1,630 份公告，完整性检查通过。
+
+证据位于 `testing/runs/validate-driver-config-receipts/`。开发记录见 `recover-command-1574ad19.ps1`、`recover-{manifest,online,db,fsck}-1574ad19.txt`。独立摘要 `tester-recover-1574ad19-summary.md` 的 SHA-256 为 `E736BFC7ED4116867F7FE56AEA257FF0624CECE87907B32F06C36DE5952BAAF9`。保留原在线失败和固定库离线结论。DCR-IQA-01、Linux 和 macOS 各十例及 HAPI-011 的缺项不变，集成交付仍为 `blocked`，5.1 未勾选，不归档。
