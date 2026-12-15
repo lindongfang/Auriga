@@ -55,6 +55,7 @@
 |---|---|---|
 | 定位性能瓶颈或优化性能 | [性能基线](architecture/operations.md#3-性能与资源质量基线)与受影响的[架构专题](#文件职责) | 采集运行证据查[诊断](architecture/operations.md#23-诊断)，Vue 工作台查[性能验收场景](../testing/guides/vue-workbench.md#性能验收场景) |
 | 设计回归测试或执行验收 | 对应[产品规格](../openspec/specs/)与[长期用例](../testing/suites/) | 按环境选择[实机验收](../testing/guides/harness-verification.md)、[Vue 验证](../testing/guides/vue-workbench.md)或[视觉验收](../testing/ai-qa/README.md) |
+| 验收依赖外部数据或遇到网络故障 | [外部数据复用](architecture/operations.md#4-验收中的外部数据复用) | [供应链检查](architecture/dependencies.md#供应链检查的数据要求)与[验收工具](../testing/README.md#自动化检查) |
 | 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
 | 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 验证发布与回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
