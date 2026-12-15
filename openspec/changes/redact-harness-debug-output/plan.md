@@ -58,7 +58,7 @@ WP1 先建立反向验证与正向对照。WP2 和 WP3 分包独立，串行落�
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、spec、r2_tech、r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 嵌套输出、实收对照、协议和执行前提 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | R1 -> R2。pre-code HDBG-v1 R1 tech 通过，spec 指出 HD-S01。HDBG-v2（设计 `28CDECF37B14`，用例 `CECAFA77B8FB`）两项结构校验及两人增量复核通过。两位新 R2 独立核对目标映射、内联原文及双格式断言，绑定风险未发现新增高危，均通过 |
-| 集成交付门禁 | tech、spec、integration_r2_tech、integration_r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 -> R2。R1 `b7e17a80` 发现两组验收缺口。原提出者在 `fad65756` 和 `fd86034a` 分别关闭，复核实现通过。两位新 R2 在 `fd86034a04fbccdff6e9bfd7a4e0d974f04da34b` 核对修复上下游、绑定风险、tester 逐例报告和证据，独立实现检视均 passed。Linux、macOS 原生未执行，公告库在线更新失败，必验项未齐 |
+| 集成交付门禁 | tech、spec、integration_r2_tech、integration_r2_spec | [Lens-Security] [Lens-Harness] [Lens-Contract] [Lens-Platform] 实际差异、错误链、原文、实例与回收、失败证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 -> R2。R1 `b7e17a80` 发现两组验收缺口。原提出者在 `fad65756` 和 `fd86034a` 分别关闭，复核实现通过。两位新 R2 在 `fd86034a04fbccdff6e9bfd7a4e0d974f04da34b` 核对修复上下游、绑定风险、tester 逐例报告和证据，独立实现检视均 passed。Windows 公告库在线更新已由接替角色在原提交同轮复核通过。Linux、macOS 原生未执行，必验项未齐 |
 
 ## Main E2E
 
@@ -189,3 +189,11 @@ Windows x86_64 MSVC，Rust 1.98.1，干净受测提交 `b7e17a80281a80e2fda6474d
 | HDBG-010 | tester | fd86034a | not-run | Windows 默认、全特性各 63+6，工作区全特性共享连接 6，五个程序旧模板零命中。复核 `b7e17a80` 的 PV4、PV5 与增量覆盖。Linux、macOS 原生未执行，在线 RustSec 更新失败 |
 
 两平台各自 HDBG-001 至 HDBG-010 均为 not-run。主执行者在此提交重跑三包两目标交叉静态检查通过，编译缓存无法硬链接时使用复制。已核快照 `65a1036c` 离线四类通过。保留在线失败与真实厂商专项 not-run。补齐环境后按原用例及受测版本独立补验，不勾选集成任务，不归档。下一批按独立调用路径推进共享连接归属，回退时与本批分开。
+
+### HDBG-010 在线供应链补验
+
+受测版本仍为 `fd86034a04fbccdff6e9bfd7a4e0d974f04da34b`。原会话因系统中断不可恢复，原 tester `tester` 由 `hdbg_supply` 接替，原 R2 Tech/Sec `integration_r2_tech` 由 `hdbg_supply_review` 接替，原 R2 Spec/QA `integration_r2_spec` 由 `hdbg_supply_spec` 接替。三者同轮独立核实版本、原要求与新证据，只对该子项给出结论。
+
+2026-12-15 在 Windows x86_64 MSVC 上从原提交隔离导出，复查 1683 个文件与提交对象一致。主执行者和接替 tester 分别执行 `cargo deny --all-features --locked check`，两次退出 0，公告、禁用项、许可证、来源四类均通过。tester 在 14:06:35 至 14:06:37（UTC+8）复验，公告库的 `FETCH_HEAD` 于该区间更新，工作副本、远端 HEAD 和 main 均为 `e38d1f9528843c0beafa140dfd9f646e74728dec`，完整性检查通过。两位接替 reviewer 独立核对原始归档、清单和日志，均确认本项 `passed`。
+
+证据位于 `testing/runs/redact-harness-debug-output/` 的 `recover-manifest-fd86034a.txt`、`recover-online-fd86034a.txt`、`recover-db-fd86034a.txt` 和 `tester-recover-hdbg010-fd86034a.txt`。最后一份 SHA-256 为 `C0B17A90AD2954C26F94E3390C37B66BE48CEBD059029B2D9FBC77B9DA6EE277`。原在线失败与离线结果按原时点保留。只解除 RustSec 在线更新阻塞。Linux、macOS 各 10 项原生执行和跨平台 HDBG-010 仍为 `not-run`，集成交付 `blocked`，5.1 未勾选，未归档。
