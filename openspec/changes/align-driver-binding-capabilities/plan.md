@@ -446,3 +446,9 @@ Tech/Sec `binding_tech_next` 与 Spec/QA `binding_spec_next` 均独立核对 6 �
 | `62ad4e35` | Q16–17、T14–15、S19–20 | 超时撤销及提交资格只有一种结果。复核整批期限，直发、排队、追加按真实事务处理。六项修前失败、当前通过 |
 
 R1 → R2 已完成，两个视角均无新增 Findings。保留登记失败后的正式引用、Windows 长路径和独立附加联网超时。不得因回退删除既有引用或重放结果未知的命令。本批 Windows 12 项独立验收通过，Linux、macOS 各 12 项及 PV1 至 PV5 原生执行缺失。集成交付门禁仍为 `blocked`，5.1 未勾选，未归档。
+
+### 集成 R1 第六次回修独立联网补验
+
+原 tester `binding_test_next` 在原受测提交 `62ad4e3533c70e2988e0a7f814c958f4126ce32a` 的独立导出上，于 2026-12-15 20:46:54 至 20:46:57（UTC+8）执行 `cargo deny --all-features --locked check` 一次，退出 0。公告、禁用项、许可证和来源均通过。前后 1759 个文件逐一匹配原树，原策略、特性及锁文件未改。RustSec 公告库在本次命令窗口内刷新，提交仍为 `e38d1f9528843c0beafa140dfd9f646e74728dec`，1630 份公告匹配原对象，完整性检查通过。
+
+证据位于 `testing/runs/align-driver-binding-capabilities/tester-next-R1-supply-62ad-2046-*`。主执行者按 `end.txt` 逐一核实原始命令、前后清单、来源和摘要等六件的长度与 SHA-256。两份源对象清单的摘要均为 `B0F6CF47A2FF91B7B9C5907D3E1C52DA58138DB54DC0EA9BA9992FC376CDF219`。原独立联网超时和 19:33 重试受阻记录保留。只补 PV5 的原版本独立联网检查，其他平台、真实厂商及集成交付门禁状态不变。
