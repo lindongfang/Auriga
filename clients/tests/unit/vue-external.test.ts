@@ -8,17 +8,20 @@ const base = { ...row, workspacePath, harnessId };
 const adopted = { ...base, sessionId: "adopted" };
 const driver = { harnessId, enabled: true, capabilities: { supportsEffort: true, supportedEfforts: ["deep"] } };
 const page = { sessions: [native] };
-async function fixture(delayed = false) {
+async function fixture(delayed = false, supportsImageAttachments = false) {
   let release!: () => void;
-  const f = await setup(true, async (node, blob) => {
+  const uploads: { blobId: string; bytes: Uint8Array; mediaType: string }[] = [];
+  const f = await setup(true, async (node, blob, bytes, mediaType) => {
     expect(node).toBe("R");
+    uploads.push({ blobId: blob, bytes, mediaType });
     if (delayed) await new Promise<void>(resolve => { release = resolve; });
     return blob;
   });
   f.push([base]);
   const ext = f.actions.external;
   const open = f.actions.browse(workspacePath);
-  f.reply("harness_config_list", { harnesses: [{ ...driver, enabled: false, harnessId: "off" }, driver,
+  const current = { ...driver, capabilities: { ...driver.capabilities, supportsImageAttachments } };
+  f.reply("harness_config_list", { harnesses: [{ ...driver, enabled: false, harnessId: "off" }, current,
     { ...driver, harnessId: "other" }] });
   await tick();
   const list = async () => {
@@ -32,7 +35,13 @@ async function fixture(delayed = false) {
     await request;
   };
   const payloads = (action: string) => f.commands().filter(c => c.command.action === action).map(c => c.command.payload);
-  return { ...f, ext, state: ext.state, open, list, preview, payloads, release: () => release() };
+  return { ...f, ext, state: ext.state, open, list, preview, payloads, uploads, release: () => release() };
+}
+
+function replyOpened(f: Awaited<ReturnType<typeof fixture>>, generation = adopted.generation) {
+  f.reply("session_history_page", { ...history(), sessionId: adopted.sessionId, generation });
+  f.reply("session_subagents_list", { ...side, sessionId: adopted.sessionId,
+    subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: adopted.sessionId })) });
 }
 
 it.each(["driver", "close", "connection", "scope", "path"])("VEXT-001 拒绝列表错配或过期响应 %s", async kind => {
@@ -148,6 +157,95 @@ it("VEXT-003 旧请求结果未知需在新预览核对，不复用原租约", a
   f.dispose(true);
 });
 
+// 两张独立的 1×1 灰度 PNG，按黑、白顺序暂存。
+const images = [
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AAAAAgABfgUN0gAAAABJRU5ErkJggg==",
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AP8BAQEAYIcStQAAAABJRU5ErkJggg==",
+].map((data, i) => new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], i ? "a.png" : "z.png", { type: "image/png" }));
+
+it.each([
+  ["ok", "成功对照"],
+  ["capability_unsupported", "恢复或提示外部原生会话失败"],
+  ["internal_unavailable", "恢复或提示外部原生会话失败"],
+  ["internal_unavailable", "private-marker"],
+  ["receipt_unavailable", "原操作结果不可用，请核实状态，勿自动重发"],
+])("IVW-017 预览打开后另端已登记，旧预览向同一外部会话提交两图 %s / %s", async (category, message) => {
+  const f = await fixture(false, true);
+  const other = sessionActions("R", f.directory.sessions("R", f.node().epoch)!, () => f.node().sessions);
+  try {
+    await f.preview();
+    // 新列表能看到登记映射，旧预览只持有原生目标，不能根据错误类别推断宿主认领进度。
+    f.push([base, adopted]);
+    const browsing = other.browse(workspacePath);
+    f.reply("harness_config_list", { harnesses: [driver] });
+    await tick();
+    const registered = { ...native, registeredSessionId: adopted.sessionId };
+    f.reply("external_sessions_list", { sessions: [registered] });
+    await browsing;
+    expect(other.external.state.rows).toEqual([registered]);
+    await other.external.preview(other.external.state.rows[0]!);
+    expect(other.external.state.selected).toBeUndefined();
+    expect(f.payloads("external_session_preview")).toHaveLength(1);
+    expect(f.payloads("external_session_prompt")).toEqual([]);
+
+    f.state.text = "continue";
+    for (const image of images) await f.ext.attach(image);
+    const ids = f.uploads.map(upload => upload.blobId);
+    expect(new Set(ids).size).toBe(2);
+    expect(f.uploads.map(upload => upload.mediaType)).toEqual(["image/png", "image/png"]);
+    expect(f.uploads.map(upload => upload.bytes)).toEqual(await Promise.all(images.map(async image =>
+      new Uint8Array(await image.arrayBuffer()))));
+    const pending = f.ext.adopt(true);
+    const request = f.commands().find(c => c.command.action === "external_session_prompt")!;
+    expect(request.command.payload).toEqual({ ...native, text: "continue", attachmentBlobIds: ids });
+    expect(f.payloads("blob_lease_release")).toEqual([]);
+    const accepted = category === "ok";
+    if (accepted) {
+      f.reply("external_session_prompt", { sessionId: adopted.sessionId, generation: adopted.generation,
+        newlyRegistered: false, runId: "accepted" });
+      await tick();
+      f.reply("session_list", { sessions: [base, adopted] });
+      await tick();
+      replyOpened(f);
+    } else f.deliver({ type: "command_result", requestId: request.requestId, outcome: { status: "err", category, message } });
+    await pending;
+    expect(f.state.pending).toBe(false);
+    expect(f.state.text).toBe(accepted ? "" : "continue");
+    expect(f.state.notice).not.toMatch(/private-marker|已释放|自动清理|自动释放|已认领|未认领/);
+    if (!accepted) {
+      expect(f.s.selected).toBeNull();
+      expect(f.state.notice).not.toMatch(/已接管|已发送|已交付/);
+    }
+    expect(f.payloads("blob_lease_release")).toEqual([]);
+    const rejected = category === "capability_unsupported";
+    if (accepted) {
+      expect(f.s.selected?.sessionId).toBe(adopted.sessionId);
+      expect(f.s.timeline?.mode).toBe("following");
+      expect(f.state.attachments).toEqual([]);
+    } else if (rejected) {
+      expect(f.state.notice).toContain("拒绝");
+      expect(f.state.uncertain).toBe(false);
+      expect(f.state.needsCheck).toBe(false);
+      expect(f.state.attachments.map(a => a.blobId)).toEqual(ids);
+    } else {
+      expect(f.state.notice).toContain("核对");
+      expect(f.state.uncertain).toBe(true);
+      expect(f.state.needsCheck).toBe(true);
+      expect(f.state.attachments).toEqual([]);
+      await f.ext.adopt(true);
+      f.ext.checked();
+      expect(f.state.attachments).toEqual([]);
+    }
+    f.ext.close();
+    const releases = f.payloads("blob_lease_release");
+    expect(releases).toEqual(rejected ? ids.map(blobId => ({ blobId })) : []);
+    releases.forEach((_, i) => f.reply("blob_lease_release", { accepted: true }, false, i));
+    expect(f.commands().filter(c => c.command.action === "external_session_prompt")).toEqual([request]);
+    expect(f.payloads("session_prompt")).toEqual([]);
+    expect(f.uploads).toHaveLength(2);
+  } finally { other.dispose(); f.dispose(true); }
+});
+
 it("VEXT-003 切走后收到明确拒绝，释放原批次附件", async () => {
   const f = await fixture();
   await f.preview();
@@ -207,9 +305,7 @@ it.each(["ok", "exit", "refresh", "row", "first", "id", "driver", "directory", "
       await tick();
       if (["ok", "first", "leaveDuringRead"].includes(issue)) {
         if (issue === "leaveDuringRead") f.actions.back();
-        f.reply("session_history_page", { ...history(), sessionId: "adopted", generation: issue === "first" ? "bad" : "g" });
-        f.reply("session_subagents_list", { ...side, sessionId: "adopted",
-          subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: "adopted" })) });
+        replyOpened(f, issue === "first" ? "bad" : "g");
       }
     }
     await adopt;

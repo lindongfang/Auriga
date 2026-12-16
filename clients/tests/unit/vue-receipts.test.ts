@@ -2,6 +2,74 @@ import { expect, it } from "vitest";
 import { row, setup } from "../support/session-bridge";
 import { fixture } from "../support/turn";
 
+// 两张独立的 1×1 灰度 PNG，按黑、白顺序暂存。
+const images = [
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AAAAAgABfgUN0gAAAABJRU5ErkJggg==",
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AP8BAQEAYIcStQAAAABJRU5ErkJggg==",
+].map((data, i) => new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], i ? "a.png" : "z.png", { type: "image/png" }));
+
+// 与节点 formal.rs 对照。登记失败会返回通用 internal_unavailable，客户端没有认领时点。
+it.each([
+  ["ok", "成功对照"],
+  ["capability_unsupported", "提交提示词失败"],
+  ["internal_unavailable", "提交提示词失败"],
+  ["internal_unavailable", "private-marker"],
+  ["receipt_unavailable", "原操作结果不可用，请核实状态，勿自动重发"],
+])("IVW-017 既有会话两图提交 %s / %s", async (category, message) => {
+  const ids = ["blob-z", "blob-a"];
+  let uploaded = 0;
+  const f = await fixture(async (node, _id, bytes, mediaType) => {
+    expect(node).toBe("R");
+    expect(mediaType).toBe("image/png");
+    expect(bytes).toEqual(new Uint8Array(await images[uploaded]!.arrayBuffer()));
+    return ids[uploaded++]!;
+  });
+  try {
+    f.update({ capabilities: { supportsImageAttachments: true } });
+    f.turn.edit("原稿");
+    for (const image of images) await f.turn.attach(image);
+    expect(f.state.attachments.map(a => [a.name, a.image])).toEqual([["z.png", true], ["a.png", true]]);
+    const task = f.turn.submit();
+    const request = f.commands("session_prompt")[0]!;
+    expect(request.command.payload).toEqual({ sessionId: row.sessionId, text: "原稿", attachmentBlobIds: ids });
+    expect(f.commands("blob_lease_release")).toEqual([]);
+    const accepted = category === "ok";
+    if (accepted) f.reply("session_prompt", { sessionId: row.sessionId, runId: "accepted" });
+    else f.deliver({ type: "command_result", requestId: request.requestId, outcome: { status: "err", category, message } });
+    await task;
+    expect(f.state.pending).toBe(false);
+    expect(f.state.text).toBe(accepted ? "" : "原稿");
+    expect(f.feed.following).toBe(accepted);
+    expect(f.state.notice).not.toMatch(/private-marker|已释放|自动清理|自动释放|已认领|未认领/);
+    if (!accepted) expect(f.state.notice).not.toMatch(/已交付|已发送/);
+    expect(f.commands("blob_lease_release")).toEqual([]);
+    const rejected = category === "capability_unsupported";
+    if (accepted) {
+      expect(f.state.uncertain).toBe(false);
+      expect(f.state.attachments).toEqual([]);
+    } else if (rejected) {
+      expect(f.state.uncertain).toBe(false);
+      expect(f.state.notice).toContain("失败");
+      expect(f.state.attachments.map(a => a.blobId)).toEqual(ids);
+    } else {
+      expect(f.state.uncertain).toBe(true);
+      expect(f.state.notice).toContain("核对");
+      expect(f.state.notice).toContain("重新选择");
+      expect(f.state.attachments).toEqual([]);
+      await f.turn.submit();
+      f.turn.checked();
+      expect(f.state.attachments).toEqual([]);
+    }
+    for (const id of ids) f.turn.remove(id);
+    f.turns.dispose();
+    const releases = f.commands("blob_lease_release");
+    expect(releases.map(command => command.command.payload)).toEqual(rejected ? ids.map(blobId => ({ blobId })) : []);
+    releases.forEach((_, i) => f.reply("blob_lease_release", { accepted: true }, false, i));
+    expect(f.commands("session_prompt")).toEqual([request]);
+    expect(uploaded).toBe(2);
+  } finally { f.finish(); }
+});
+
 it.each(["receipt_unavailable", "internal_unavailable"])(
   "IVW-003/017 两个附件提交后 %s，既不声称已释放也不尝试换号重发", async category => {
     let uploaded = 0;

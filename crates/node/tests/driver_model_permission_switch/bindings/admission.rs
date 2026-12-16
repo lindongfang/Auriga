@@ -1,6 +1,9 @@
 //! 认领、执行登记和实际交付是三个独立的观察点。
 use super::*;
 
+#[path = "formal.rs"]
+mod formal;
+
 fn registration(sid: &str, fail: bool) -> mpsc::Receiver<()> {
     if !fail {
         return next_admission(sid);
