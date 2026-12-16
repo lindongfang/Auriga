@@ -58,8 +58,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，待独立 R2。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | pending | BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，待独立 R2。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | passed | BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 | 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
@@ -146,7 +146,7 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 原范围编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。VI-024 后两入口回归均通过。2026-12-17 本地时间继续前端长测，同时按最新授权补 WP8。先双校验及独立复核变更部分，再执行 Red Check 和修复。以修后版构建两类 MSI 并回读，随后固定独立验收版本。见 VI-015，保留 SolidJS。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 原范围编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。VI-024 后两入口回归均通过。2026-12-17 本地时间已完成前端长测取样。WP8 增量编码前门禁通过，接下来先收紧 DREG-005 留存原故障，再按 EX-04 修复和复验。以修后版构建两类 MSI 并回读，随后固定独立验收版本。见 VI-015，保留 SolidJS。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
@@ -239,6 +239,8 @@ mode: required
 - `wp6-extra1-{desk002,plat104,plat111,wgit,two-nodes,retain}.log` 追加运行的默认忽略项均命中一例且通过。涵盖前台节点断连、进程交接、句柄与内存、真实 Git 截止、双宿主签名恢复 TSREF-007 和受控 NPKG-013。末项是外部独立客户端，同一设备身份与历史，范围 206，撤权成功。没有操作安装服务或真实授权设备。
 - PV5 `wp6-real1-*.json` 复用本次 Cargo 构建的真实节点测试程序，使用新建空用户目录、关闭登录及推理。Codex CLI 0.172.0 的 ACP-038 生命周期通过，缓存测试失败见 VI-026。agy 1.5.25 的 ACP-044、`real_acp_new_fields`、`real_acp_matrix`、`real_acp_session_modes`、`agy_empty` 各命中一例并通过诊断。新建和恢复各四个模式。直接 Resume、Load 与宿主三组关闭前均为 plan，同一原生 ID 恢复均为 default，实际原生值匹配，不得视为设置保持或真实推理成功。
 - PV6 `wp6-soak1.log` 运行 5.9 分钟，IVW-022 Chromium 159.0.8154.6、WebKit 27.2 各 30 区间加起点。分别完成 662、508 个循环，读取历史页 6,630、5,090，最大漂移均 0 px，规定重测后旧样本存活均为 0，各释放 21 份历史，Playwright 4/4。Chromium 回收后堆从 11,749 到 13,183 KiB（最高 13,275）。WebKit 未提供堆，网页进程专用内存从 505,944 到 532,504 KiB，区间 436,012 至 834,396。见 VI-027，不推定未设的内存预算。
+- VI-021 `wp6-matrix3.log` 和 `testing/ai-qa/artifacts/20261216-2015/rerun-0f0ce2c7-1797437313970`。同条件 V04 的原点击坐标仍在两核落空，WebKit 未裁剪矩形仍有 1212 平方像素相交，原组退出 1。调整至可见中心后，原 Vue 两内核在 390 和 1024 仍有遮挡，390 未触发单次操作且跳底。候选在两核的 align390、align1024、hover 均无失败。两组保留各自结论。
+- WP8 编码前在 `b6690172` 的 R1 五项复核关闭，`0e0a465a` 的两位独立 R2 均通过。`wp8-prer2-{suite,spec}.log` 150 例、本仓 376/376 场景映射。尚无产品验收结论。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
