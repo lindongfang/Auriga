@@ -104,7 +104,7 @@
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
-| [前端整合准备专项计划](plans/frontend-integration-prep/overview.md) | 后端重构并行期间的前端资产盘点、设计系统审查、双内核视觉验收、样式治理、工程质量、架构规划及前后端整合方案总控（关联[资产与覆盖矩阵](plans/frontend-integration-prep/inventory-and-matrix.md)、[设计系统审查](plans/frontend-integration-prep/design-system-audit.md)、[问题台账](plans/frontend-integration-prep/issues-register.md)、[质量与技术债](plans/frontend-integration-prep/quality-and-tech-debt.md)、[架构与重构计划](plans/frontend-integration-prep/architecture-and-refactor-plan.md)、[整合与回退方案](plans/frontend-integration-prep/integration-plan.md)及[待决策清单](plans/frontend-integration-prep/decisions-needed.md)） |
+| [前端整合准备专项计划](plans/frontend-integration-prep/overview.md) | 后端重构并行期间的前端资产盘点、设计系统审查、双内核视觉验收、样式治理、工程质量、架构规划及前后端整合方案总控（关联[资产与覆盖矩阵](plans/frontend-integration-prep/inventory-and-matrix.md)、[设计系统审查](plans/frontend-integration-prep/design-system-audit.md)、[问题台账](plans/frontend-integration-prep/issues-register.md)、[质量与技术债](plans/frontend-integration-prep/quality-and-tech-debt.md)、[架构与重构计划](plans/frontend-integration-prep/architecture-and-refactor-plan.md)、[整合与回退方案（七批计划及后端改动边界）](plans/frontend-integration-prep/integration-plan.md)及[整合决策记录](plans/frontend-integration-prep/decisions-needed.md)） |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
 
 ## 其他依据

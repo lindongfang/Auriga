@@ -1,20 +1,27 @@
-# 集中整理的人工决策清单
+# 前后端整合决策记录
 
-> 本文为前端整合准备专项**交付 10**。凡涉及主观视觉取舍、既有文档与实际实现冲突、规格边界修订、架构取舍或跨分支整合策略拍板的事项，均集中汇总于此，不在执行过程中零散打断用户。
+2026-12-16 已确认以下整合方向。执行顺序、后端改动的举证要求和验收见[整合与回退方案](integration-plan.md)。下表记录目标，实际产品行为和验收以对应长期规格及活动变更为准。涉及规格调整时先按[变更流程](../../../openspec/config.yaml)落实增量。
 
-## 决策总览与建议拍板时机
+## 整合范围与行为
 
-- **合入前必须拍板（阻塞整合启动）**：`DEC-004`、`DEC-005`、`DEC-006`
-- **整合后首批轻量清理（`RF-0` 阶段统一收口）**：`DEC-001`、`DEC-002`、`DEC-003`、`DEC-007`
+| 编号 | 已确认的选择 | 实施边界 |
+|---|---|---|
+| D-01 | 以最新后端为基础，在独立工作区创建 `codex/integrate-vue-workbench` | 保留两个源分支，定向迁入 Vue，吸收主干独有的验收规则。暂不合入 `main` |
+| D-02 | 过渡期保留 SolidJS 生产入口，Vue 单独构建 | 统一用 `clients/apps/desktop/`，保留 `vue/` 和 `src-tauri/`。通过切换验收后清退旧入口与专属依赖 |
+| D-03 | 以 Vue 的布局、主题、交互、四档流式过程、步骤耗时和草稿附件预览为目标 | 节点、授权、数据及执行裁决沿用后端。**默认不改后端**，包括桌面壳。逐项说明必要性，不能整包移植旧 Rust 实现 |
+| D-04 | 不移植按驱动批量回填会话能力的 R-01 | 新建时使用有效目录候选。已有会话按自身能力展示，未知时如实呈现，不额外唤醒、不回写配置 |
+| D-05 | 整合期完成必要的协议语义，增强展示后置 | 精简回执、断流补齐、变更清单不可用提示、历史详情按需读取均在正式切换前验收。可延后富卡片样式 |
+| D-06 | 问题按影响范围处理 | 记录未通过及未执行项，继续无关批次。保留独立验收、正式切换、合入及发布各自的要求 |
+| D-07 | 启动优先进入可用且有会话权限的本机节点，其次为首个已获准且可用的远程节点 | 明示当前节点。均不可用时展示离线与连接管理，保留受限管理入口。尊重手动选择，运行中断线不自动切换、不转移草稿或待发送内容 |
 
-## 待决策汇总表
+## 后续处理
 
-| 决策ID | 所属阶段 | 主题 | 现状与冲突依据 | 候选方案与推荐建议 | 影响范围 |
-|---|---|---|---|---|---|
-| **DEC-001** | 第0/1批 | 协作区最大宽度上限（`640px` vs `700px`） | [工作台规格](../../../openspec/specs/desktop-workbench/spec.md#L134) 规定「协作区在可用宽度内限制为 260 至 640 像素」，但当前 [sizing.ts](../../../clients/apps/desktop-workbench/vue/shell/layout/sizing.ts#L6) 允许到 `700px` 且 [SessionWorkspace.vue](../../../clients/apps/desktop-workbench/vue/shell/SessionWorkspace.vue#L54) 代码审阅默认展开宽 `660px` | **方案 A（推荐）**：以 `700px`/`660px` 为准，通过正式 OpenSpec 变更放宽规格至 `260~700px`（双栏 Split Diff 在 660~700px 下可读性显著更佳）；**方案 B**：收紧代码回 `640px` 以对齐现行规格 | 协作区拖拽上限、Split Diff 宽屏体验、`desktop-workbench` 规格 |
-| **DEC-002** | 第1/5/6批 | 前端样式技术栈文档与依赖收口（Tailwind / `@lucide/vue` 清理） | [前端架构](../../architecture/frontend/overview.md#L16)与[设计系统](../../architecture/frontend/design-system.md#L7)声明采用 `Tailwind CSS + shadcn-vue + Reka UI + CVA + tailwind-merge + clsx + Lucide Vue`；但当前实现 100% 为手写语义 CSS Token + Reka UI + 自研 `WorkbenchIcon.vue`（第3批清零 `@lucide/vue` 引用；第5批证实 `tailwindcss` 在 `vue/` 零消费却导致 CSS 膨胀约 100 KB+） | **方案 A（推荐）**：将架构与设计系统文档如实收敛为「语义 CSS Token + 轻量 UI 原语 + Reka UI 无头交互 + `WorkbenchIcon` 统一图标」，并在整合后 `RF-0` 卸载零消费的 `tailwindcss`、`@tailwindcss/vite`、`postcss` 与 `@lucide/vue`；**方案 B**：补齐 CVA / `tailwind-merge` 并逐步迁回 Tailwind 工具类 | 前端样式架构、依赖清单、CSS 产物大小与团队协作约定 |
-| **DEC-003** | 第1批 | 三套主题的中文显示名称统一 | [App.vue](../../../clients/apps/desktop-workbench/vue/App.vue#L42) 与 [SessionWorkspace.vue](../../../clients/apps/desktop-workbench/vue/shell/SessionWorkspace.vue#L137) 使用「明亮白昼 / 深空黑 / 深海蓝灰」；[CommandCenter.vue](../../../clients/apps/desktop-workbench/vue/shell/CommandCenter.vue#L24) 与 [AppearancePanel.vue](../../../clients/apps/desktop-workbench/vue/features/settings/AppearancePanel.vue#L7) 使用「日光 / 黑曜石 / 岩灰」 | **方案 A（推荐）**：全端统一采用「明亮白昼 / 深空黑 / 深海蓝灰」（保留英文代号 `Daylight / Obsidian / Slate` 及旧词作为命令中心检索别名，并同步调整匹配旧词的 E2E 断言）；**方案 B**：全端统一采用「日光 / 黑曜石 / 岩灰」 | 左轨 Tooltip、外观设置色卡、命令中心条目及 E2E 文案断言 |
-| **DEC-004** | 第7批（**整合前置**） | 桌面应用目录命名与前端源码根目录统一 | 后端分支与 `main` 已将目录定为 `clients/apps/desktop/` 并迁入 `src-tauri/`，且新增 `desktop-layout.test.mjs` 强校验 `apps/desktop/src/main.ts`；前端分支仍为 `clients/apps/desktop-workbench/vue/` 且 `VPRD-001` 禁止 `src/` 目录存在 | **方案 A（推荐）**：全面采用 `clients/apps/desktop/` 目录（兼容后端 `src-tauri/` 与工作区结构），保留 `vue/` 作为源码根目录并更新 `desktop-layout.test.mjs` 与 `VPRD-001` 指向 `apps/desktop/vue/main.ts` 与 `apps/desktop/src-tauri/tauri.conf.json`；**方案 B**：同步将 `vue/` 重命名为 `src/`（需调整 `vue-boundaries.test.mjs` 与 `VPRD-001` 防误放旧 SolidJS 断言） | Cargo/npm 工作区路径、全部前端 CI/门禁脚本与原生验证脚本 |
-| **DEC-005** | 第7批（**整合前置**） | 前端分支 2 项 Rust 增量（`R-01` / `R-02`）的移植策略 | 前端分支在旧 `crates/control-plane` 与 `crates/desktop` 上存在 2 项后端分支尚未包含的改进：① `R-01`（`refresh_probed_harness_capabilities` 冷态会话探测能力回填）；② `R-02`（`reset_active_subscriptions` 页面重载自动退订防订阅数泄漏） | **方案 A（推荐）**：`R-02` 随整合首批直接移植至 `apps/desktop/src-tauri/`（低风险、防刷新断流）；`R-01` 按新 `crates/node` 架构定向移植并补 Rust 单测（若触发 `crates/node` 跨层门禁则拆为独立紧随 PR）；**方案 B**：两项全部延后至整合完成后由后端单独重做 | 桌面端 `F5`/`Ctrl+R` 重载稳定性、冷态会话配置菜单体验、`crates/node` 与 `src-tauri` |
-| **DEC-006** | 第7批（**整合前置**） | 后端新协议能力（`DisplayFacts` / `history_detail` / `changesAvailable` / 新版 `recovery.ts`）的整合分期 | 后端重构分支新增了 `DisplayFacts`、`history_detail` 按需拉取、`WorkspaceFilesListResult.changesAvailable` 以及 327 行新版 `recovery.ts`（移除 `onLagged`/`includeSubagentIndex`，改为 `recoveryId`/`requiredScopes`/`onGap`） | **方案 A（推荐，分两阶段）**：整合首批完成「`recovery.ts` + `streams.ts` 断流补齐适配 + `TimelineIndex` 无损透传 `display`/`details` + `P-01`~`P-04` 兼容」以尽快绿灯合入 `main`；将「`DisplayFacts` 富卡片渲染、`history_detail` 按需展开、`changesAvailable === false` 降级提示」拆为独立功能变更；**方案 B**：在整合分支一次性补齐全部新协议 UI 与规格测试后再合入（显著拉长整合周期与回归面） | 整合周期、协议零丢弃合规性、`vue/actions/streams.ts` 与时间线交互 |
-| **DEC-007** | 第5/6批 | 生产产物代码分割（`TD-01`）与巨型组件分批重构（`RF-1`~`RF-5`）的立项节奏 | 当前主包 `index-*.js` 约 `593 kB`（超 Vite 500 kB 预警），`SessionWorkspace.vue`（1,164 行）等 4 个组件与手写浮层栈（`ISS-010`）存在长期维护风险，已编制完整 [架构与分批重构计划](architecture-and-refactor-plan.md) | **方案 A（推荐）**：待前后端整合合入 `main` 并稳定跑通三平台 CI 后，按 `RF-0`（清理依赖）→ `RF-1`（拆 `SessionWorkspace` & `App` 左轨）→ `RF-2`（统一浮层栈闭环 `ISS-010`）→ `RF-3`（懒加载设置/审阅/外部会话，主包压至 `< 360 kB`）顺序分 PR 渐进落地；**方案 B**：仅做 `RF-0` + `RF-3` 性能/包体收口，暂缓组件拆分 | 前端首屏加载、长期可维护性与 `RF-0`~`RF-5` 排期 |
+| 编号 | 已确认的选择 | 时机 |
+|---|---|---|
+| D-08 | 保留协作区上限 700px、审阅默认宽度 660px | 在相关规格增量中处理现有 640px 上限差异，验收宽窄窗口 |
+| D-09 | 采用语义 CSS、设计变量、Reka UI 和 `WorkbenchIcon` | 后续核对架构文档、实际引用与构建，再清理未使用的依赖 |
+| D-10 | 主题统一为明亮白昼、深空黑、深海蓝灰 | 保留原主题标识、偏好与旧名称检索，统一文案和测试 |
+| D-11 | 组件拆分、浮层治理、按需加载与包体优化独立推进 | 整合稳定后按[前端重构方案](architecture-and-refactor-plan.md)分批实施 |
+| D-12 | 附件认领成功但执行登记失败时保留现有保护 | 整合期提示实际状态，不擅自删除正式引用、承诺自动释放或改号重发。补偿规则另行设计 |
+
+准备期旧编号供审查记录追溯。DEC-001、002、003 分别对应 D-08、09、10，DEC-004 对应 D-02，DEC-005 由 D-03、04 及整合方案中的 R-02 处理，DEC-006 对应 D-05，DEC-007 对应 D-11。旧候选方案不再作为执行指令。
