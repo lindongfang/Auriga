@@ -286,7 +286,7 @@ describe("WP2 4 档展示密度与消息归属", () => {
       makeBaseItem({ itemKey: "u-seg2", kind: "user_prompt", turnIndex: 2, anchorSeq: 4, text: "第二问" }),
       makeBaseItem({ itemKey: "t-seg2", kind: "tool_call", turnIndex: 2, anchorSeq: 5, text: "[bash] ls" }),
       makeBaseItem({
-        itemKey: "tu-seg2-orphan",
+        itemKey: "usage-2",
         kind: "turn_usage",
         turnIndex: 2,
         anchorSeq: 6,
@@ -300,7 +300,7 @@ describe("WP2 4 档展示密度与消息归属", () => {
         .filter((e) => e.kind === "item")
         .map((e) => e.item.itemKey);
       expect(keys).not.toContain("tu-seg1-near");
-      expect(keys).not.toContain("tu-seg2-orphan");
+      expect(keys).not.toContain("usage-2");
     }
   });
 
