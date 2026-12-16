@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { Management } from "../sessions";
 import type { Message } from "../../models";
@@ -455,7 +456,7 @@ function splitPath(path: string) {
 
         <div v-if="!history && fileFilter === 'changed' && hasSessionDiffs && !query.trim()" class="session-diffs-wrap">
           <div v-if="filtered.length" class="stage-group-label">会话补丁快照</div>
-          <div v-for="row in diffs" :key="row.itemKey" class="diff-group">
+          <div v-for="row in diffs" :key="rowKey(row)" class="diff-group">
             <details v-for="(file, i) in row.fileDiff?.files" :key="i" class="diff-item">
               <summary>
                 <WorkbenchIcon name="file-code" :size="13.5" class="diff-file-ico"

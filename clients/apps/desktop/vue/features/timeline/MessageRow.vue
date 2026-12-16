@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, nextTick, ref, watch } from "vue";
 import { messageReferences } from "../../shared/messageReferences";
 import type { ToolOutput } from "../../actions/management";
@@ -34,7 +35,7 @@ function toggleStepOpen() {
 watch(() => item.value.isComplete, (done, prev) => {
   if (done && prev === false) stepUserOpen.value = null;
 });
-watch([() => item.value.itemKey, () => props.mode, () => props.expanded], () => {
+watch([() => rowKey(item.value), () => props.mode, () => props.expanded], () => {
   stepUserOpen.value = null;
 });
 const stats = computed(() => diffStats(item.value.fileDiff?.files ?? []));
@@ -97,7 +98,7 @@ function closeMenu() {
   source.value?.focus();
 }
 function inspect() {
-  if (source.value) emit("inspect", item.value.itemKey, source.value);
+  if (source.value) emit("inspect", rowKey(item.value), source.value);
   open.value = false;
 }
 const kinds: Record<string, string> = {
@@ -186,7 +187,7 @@ const kinds: Record<string, string> = {
           <button v-if="openCard" type="button" class="tl-file-item" :class="fileKindClass(file.kind)"
                   :aria-label="'审阅快照 · ' + (file.path || '本轮补丁')"
                   :title="'查看本轮只读快照 · ' + (file.path || '本轮补丁')"
-                  @click="openCard({ kind: 'file', key: item.itemKey, sequence: item.lastItemEventSeq, index: i }, $event.currentTarget)">
+                  @click="openCard({ kind: 'file', key: rowKey(item), sequence: item.lastItemEventSeq, index: i }, $event.currentTarget)">
             <span class="tl-file-item-left">
               <span class="tl-file-item-icon"><WorkbenchIcon name="file" :size="14" /></span>
               <span class="tl-file-item-name">{{ splitFilePath(file.path).name }}</span>

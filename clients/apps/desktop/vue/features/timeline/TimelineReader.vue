@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from "vue";
 import { runningParents, type OpenCard } from "../../shared/cards";
 import {
@@ -93,10 +94,10 @@ const entries = computed(() => {
   const positions = new Map(state.cells.map((cell, i) => [cell.key, i]));
   return display(rawItems.value, appearance.mode, state.gates, deferCompactTail.value)
     .map(entry => ({
-      key: JSON.stringify([entry.kind, entry.key]),
+      key: JSON.stringify([entry.kind, entry.key, entry.kind === "item" ? entry.item.anchorSeq : entry.items[0]?.anchorSeq]),
       kind: entry.kind,
       rows: (entry.kind === "item" ? [entry.item] : entry.items).map(item => {
-        const i = positions.get(item.itemKey)!;
+        const i = positions.get(rowKey(item))!;
         return { cell: state.cells[i]!, i };
       }),
     }));
@@ -136,7 +137,7 @@ const lastCompletedAssistantKey = computed(() => {
     const entry = entries.value[i]!;
     if (entry.kind === "item") {
       const item = entry.rows[0]!.cell.item.value;
-      if (item.kind === "assistant_message" && item.isComplete) return item.itemKey;
+      if (item.kind === "assistant_message" && item.isComplete) return rowKey(item);
     }
   }
   return "";
@@ -156,7 +157,7 @@ const interimAssistantKeys = computed(() => {
       if (nextItem.turnIndex !== item.turnIndex) break;
       if (next.kind !== "item" || nextItem.kind === "assistant_message" || nextItem.kind === "tool_call" ||
           nextItem.kind === "reasoning_block" || nextItem.kind === "plan_checklist" || nextItem.kind === "subagent_delegation") {
-        set.add(item.itemKey);
+        set.add(rowKey(item));
         break;
       }
     }
@@ -315,11 +316,11 @@ const targets = computed(() => {
   const gates = bound.value?.state.gates;
   if (!gates) return [];
   return [...gates.pendingApprovals, ...gates.pendingElicitations].flatMap(entry => {
-    const child = bound.value!.state.children.findIndex(item => item.itemKey === entry.itemKey &&
+    const child = bound.value!.state.children.findIndex(item => rowKey(item) === rowKey(entry) &&
       item.subagentSessionId === entry.subagentSessionId);
-    const position = props.timeline.index.position(null, entry.itemKey);
+    const position = entry.subagentSessionId == null ? props.timeline.index.position(null, entry.itemKey, entry.anchorSeq) : undefined;
     if (child < 0 && position === undefined) return [];
-    return [{ id: JSON.stringify([entry.subagentSessionId, entry.itemKey]), key: entry.itemKey, child, position }];
+    return [{ id: JSON.stringify([entry.subagentSessionId, rowKey(entry)]), key: rowKey(entry), child, position }];
   });
 });
 const gateCursor = ref(0);
@@ -498,8 +499,8 @@ onBeforeUnmount(() => {
             <MessageRow v-else :running="running" :open-card="openCard" :read-tool="readTool"
                         :cell="seg.entry.rows[0]!.cell" :position="seg.entry.rows[0]!.i"
                         :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
-                        :forkable="Boolean(forkable && seg.entry.rows[0]!.cell.item.value.itemKey === lastCompletedAssistantKey)"
-                        :interim="interimAssistantKeys.has(seg.entry.rows[0]!.cell.item.value.itemKey)"
+                        :forkable="Boolean(forkable && seg.entry.rows[0]!.cell.key === lastCompletedAssistantKey)"
+                        :interim="interimAssistantKeys.has(seg.entry.rows[0]!.cell.key)"
                         @fork="emit('fork', $event)" :model="model" :turn="turn" :revision-block="revisionBlock"
                         :expanded="appearance.mode === 'expanded'" :mode="appearance.mode" :duration="itemDuration(seg.entry.rows[0]!.cell.key)"
                         :approvals="approvals" :gates="bound.state.gates"
@@ -510,7 +511,7 @@ onBeforeUnmount(() => {
               <WorkbenchIcon name="arrow-down" :size="12" /><span>下一组消息</span>
             </button>
           </div>
-          <GateCard :open-card="openCard" v-for="item in bound.state.children" :key="JSON.stringify([item.subagentSessionId, item.itemKey, item.lastItemEventSeq])" class="child-gate"
+          <GateCard :open-card="openCard" v-for="item in bound.state.children" :key="JSON.stringify([item.subagentSessionId, rowKey(item), item.lastItemEventSeq])" class="child-gate"
                     :item="item" :actions="approvals" :gates="bound.state.gates" />
         </div>
       </div>

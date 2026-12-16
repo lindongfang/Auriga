@@ -41,7 +41,7 @@ export function approvalActions(api: SessionApi, feed: Feed, records: Records, a
   function eligible(item: Message, gates: Timeline["index"]["gates"]) {
     if (!active() || !api.valid() || feed.disposed || !model.history || model.history.hasWriteGap ||
         !["snapshot", "following"].includes(model.mode) ||
-        model.index.read(item.subagentSessionId, item.itemKey).item !== item ||
+        model.index.read(item.subagentSessionId, item.itemKey, item.anchorSeq).item !== item ||
         !model.index.generation || item.diagnosticNotice) return false;
     const a = item.approvalCard, e = item.elicitationCard;
     const source = a?.subagentSessionId ?? e?.subagentSessionId;
@@ -50,10 +50,10 @@ export function approvalActions(api: SessionApi, feed: Feed, records: Records, a
     if (source && item.subagentSessionId && source !== item.subagentSessionId) return false;
     if (a && !e && item.kind === "approval_card" && a.approvalId && a.status === "pending") {
       return Array.isArray(a.options) && distinct(a.options.map(o => o.optionId)) &&
-        gates.pendingApprovals.some(g => g.itemKey === item.itemKey && g.approvalCard === a);
+        gates.pendingApprovals.some(g => g.itemKey === item.itemKey && g.anchorSeq === item.anchorSeq && g.approvalCard === a);
     }
     if (e && !a && item.kind === "elicitation_card" && e.elicitationId && e.status === "pending" &&
-        gates.pendingElicitations.some(g => g.itemKey === item.itemKey && g.elicitationCard === e)) {
+        gates.pendingElicitations.some(g => g.itemKey === item.itemKey && g.anchorSeq === item.anchorSeq && g.elicitationCard === e)) {
       if (e.mode === "url") return api.localOwner && !!e.urlAuth?.displayHost &&
         Array.isArray(e.questions) && e.questions.length === 0 && !e.allowCustomInput;
       return e.mode === "form" && !e.urlAuth && validForm(e);

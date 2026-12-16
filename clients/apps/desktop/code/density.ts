@@ -182,17 +182,17 @@ export function isEmptyTurnEndSentinel(item: ProjectedTimelineItem): boolean {
   return item.itemKey.endsWith(":turn_end") || item.turnUsage === null;
 }
 
-function collectZenKeptAssistantKeys(
+function collectZenKeptAssistants(
   items: readonly ProjectedTimelineItem[],
   options?: BuildTimelineDisplayOptions,
-): ReadonlySet<string> {
-  const kept = new Set<string>();
+): ReadonlySet<ProjectedTimelineItem> {
+  const kept = new Set<ProjectedTimelineItem>();
   let turnAssistants: ProjectedTimelineItem[] = [];
 
   const flushLatestAssistant = () => {
     const latest = turnAssistants[turnAssistants.length - 1];
     if (latest) {
-      kept.add(latest.itemKey);
+      kept.add(latest);
     }
   };
 
@@ -254,7 +254,7 @@ export function buildTimelineDisplayEntries(
   );
 
   if (mode === "zen") {
-    const keptAssistants = collectZenKeptAssistantKeys(visibleItems, options);
+    const keptAssistants = collectZenKeptAssistants(visibleItems, options);
     const zenEntries: TimelineDisplayEntry[] = [];
     for (const item of visibleItems) {
       if (item.kind === "file_diff") {
@@ -263,7 +263,7 @@ export function buildTimelineDisplayEntries(
       if (isFoldableActivityItem(item, options)) {
         continue;
       }
-      if (item.kind === "assistant_message" && !keptAssistants.has(item.itemKey)) {
+      if (item.kind === "assistant_message" && !keptAssistants.has(item)) {
         continue;
       }
       zenEntries.push({

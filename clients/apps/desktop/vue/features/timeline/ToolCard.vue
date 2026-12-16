@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { toolDisplay, type DisplayMode, type Message } from "../../models";
 import type { ToolOutput } from "../../actions/management";
@@ -24,7 +25,7 @@ function toggleOpen() {
 watch(() => props.item.isComplete, (done, prev) => {
   if (done && prev === false) userOpen.value = null;
 });
-watch([() => props.item.itemKey, () => props.mode, () => props.expanded], () => {
+watch([() => rowKey(props.item), () => props.mode, () => props.expanded], () => {
   userOpen.value = null;
 });
 const full = ref(false);

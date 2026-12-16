@@ -383,7 +383,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     const active = () => !signal.aborted && !disposed && api.valid() && target && !target.disposed &&
       selection === version && selected === target && row && current(row) &&
       target.model.displayGeneration === row.generation &&
-      target.model.index.read(item.subagentSessionId ?? null, item.itemKey).item === item;
+      target.model.index.read(item.subagentSessionId ?? null, item.itemKey, item.anchorSeq).item === item;
     if (item.kind !== "tool_call" || !active() || !toolDisplay(item.text).resources.includes(resource)) return;
     const pages = api.toolPages(resource, signal);
     while (active()) {

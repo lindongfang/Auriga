@@ -203,7 +203,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     return visible && ready() && !state.row.isRunning && !state.row.queuedInputs &&
       !state.uploading && !state.text && !state.filled && !state.revisionText &&
       item.kind === "user_prompt" && item.subagentSessionId == null && item.promptStatus === "cancelled_queued" &&
-      !!item.text.trim() && feed.model.index.read(null, item.itemKey).item === item;
+      !!item.text.trim() && feed.model.index.read(null, item.itemKey, item.anchorSeq).item === item;
   }
 
   function refill(item: Message) {

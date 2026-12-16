@@ -8,14 +8,21 @@
  * 4. 缺失有效时间戳的旧库记录：返回 `null`，界面优雅省略。
  */
 
+import { rowKey } from "./row";
+
 export interface TimedTimelineItem {
   readonly itemKey: string;
+  readonly anchorSeq?: number;
   readonly turnIndex: number;
   readonly kind: string;
   readonly isComplete: boolean;
   readonly subagentSessionId?: string | null | undefined;
   readonly createdAtMs?: number | null | undefined;
   readonly delegation?: { readonly status: string } | null | undefined;
+}
+
+function timingKey(item: TimedTimelineItem) {
+  return item.anchorSeq === undefined ? item.itemKey : rowKey({ itemKey: item.itemKey, anchorSeq: item.anchorSeq });
 }
 
 export interface StepTimingRecord {
@@ -68,12 +75,12 @@ export function syncLiveStepTimings(
   for (const item of items) {
     if (!isTimedStepKind(item.kind)) continue;
     const running = isStepInProgress(item);
-    const existing = records.get(item.itemKey);
+    const existing = records.get(timingKey(item));
     if (running) {
       hasLive = true;
       if (!existing) {
         const start = validMs(item.createdAtMs) ? Math.min(item.createdAtMs, nowMs) : nowMs;
-        records.set(item.itemKey, { startedAtMs: start, completedAtMs: null });
+        records.set(timingKey(item), { startedAtMs: start, completedAtMs: null });
       } else if (existing.completedAtMs !== null) {
         existing.completedAtMs = null;
       }
@@ -97,18 +104,18 @@ export function computeStepDurations(
     const item = rawItems[i]!;
     if (!isTimedStepKind(item.kind)) continue;
     const running = isStepInProgress(item);
-    const rec = records.get(item.itemKey);
+    const rec = records.get(timingKey(item));
 
     if (running) {
       const start = rec?.startedAtMs ?? (validMs(item.createdAtMs) ? Math.min(item.createdAtMs, nowMs) : null);
       if (start !== null) {
-        out.set(item.itemKey, { ms: Math.max(0, nowMs - start), live: true });
+        out.set(timingKey(item), { ms: Math.max(0, nowMs - start), live: true });
       }
       continue;
     }
 
     if (rec && rec.completedAtMs !== null) {
-      out.set(item.itemKey, { ms: Math.max(0, rec.completedAtMs - rec.startedAtMs), live: false });
+      out.set(timingKey(item), { ms: Math.max(0, rec.completedAtMs - rec.startedAtMs), live: false });
       continue;
     }
 
@@ -121,7 +128,7 @@ export function computeStepDurations(
       if (!validMs(next.createdAtMs)) continue;
       const diff = next.createdAtMs - item.createdAtMs;
       if (diff >= 0 && diff <= MAX_DERIVED_STEP_MS) {
-        out.set(item.itemKey, { ms: diff, live: false });
+        out.set(timingKey(item), { ms: diff, live: false });
       }
       break;
     }

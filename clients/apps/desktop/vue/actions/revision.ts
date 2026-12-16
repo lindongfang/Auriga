@@ -33,7 +33,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     const target = visible();
     const text = input.trim();
     if (!target || !text || !editable(original) || reason() || state.row.generation !== generation ||
-        target.model.index.read(null, original.itemKey).item !== original) return false;
+        target.model.index.read(null, original.itemKey, original.anchorSeq).item !== original) return false;
     const ticket = selection;
     const active = () => ticket === selection && !state.disposed && api.valid() && visible() === target && !target.disposed;
     const effort = state.effort;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { Timeline } from "../../models";
 import type { Management } from "../sessions";
@@ -50,7 +51,7 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined;
 const snapshot = computed(() => {
   const target = props.card;
   if (target?.kind !== "file") return local.value;
-  const files = view.diffs.find(row => row.itemKey === target.key &&
+  const files = view.diffs.find(row => rowKey(row) === target.key &&
     row.lastItemEventSeq === target.sequence)?.fileDiff?.files;
   return files?.[target.index] ? { files, index: target.index } : undefined;
 });

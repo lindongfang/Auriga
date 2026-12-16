@@ -1,3 +1,4 @@
+import { rowKey } from "../../shared/row";
 import { shallowReactive } from "vue";
 import type { Timeline, Message } from "../../models";
 
@@ -7,9 +8,9 @@ export function projectStage(index: Timeline["index"], inspect?: string) {
   });
   const entries = new Map<string, Message>();
   function update(item: Message) {
-    if (inspect === item.itemKey) view.item = item;
-    if (!item.planChecklist && !item.fileDiff) return entries.delete(item.itemKey);
-    entries.set(item.itemKey, item);
+    if (inspect === rowKey(item)) view.item = item;
+    if (!item.planChecklist && !item.fileDiff) return entries.delete(rowKey(item));
+    entries.set(rowKey(item), item);
     return true;
   }
   const dispose = index.subscribe(change => {
@@ -21,11 +22,11 @@ export function projectStage(index: Timeline["index"], inspect?: string) {
       for (let i = 0; i < count; i += 128) index.range(null, i, 128).items.forEach(update);
     } else {
       if (change.scope !== null) return;
-      const item = index.read(null, change.key).item;
+      const item = index.read(null, change.key, change.anchorSeq).item;
       if (!item || !update(item)) return;
     }
     const ordered = [...entries.values()].sort((a, b) =>
-      (index.position(null, a.itemKey) ?? 0) - (index.position(null, b.itemKey) ?? 0));
+      (index.position(null, a.itemKey, a.anchorSeq) ?? 0) - (index.position(null, b.itemKey, b.anchorSeq) ?? 0));
     view.plan = ordered.findLast(item => item.planChecklist)?.planChecklist ?? null;
     view.diffs = ordered.filter(item => item.fileDiff);
   });

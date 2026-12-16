@@ -12,13 +12,13 @@ it("VSTG-002 增量只读取受影响的消息，释放后不再接收变化", (
   plan(1, 1, "old");
   plan(2, 2, "new");
   const subscribe = vi.spyOn(index, "subscribe");
-  const projection = projectStage(index, "1");
+  const projection = projectStage(index, "1:1");
   expect(subscribe).toHaveBeenCalledTimes(1);
   expect(projection.view.plan?.title).toBe("new");
   const read = vi.spyOn(index, "read");
   const range = vi.spyOn(index, "range");
   plan(3, 1, "changed");
-  expect(read.mock.calls).toEqual([[null, "1"]]);
+  expect(read.mock.calls).toEqual([[null, "1", 1]]);
   expect(range).not.toHaveBeenCalled();
   expect(projection.view.item?.planChecklist?.title).toBe("changed");
   expect(projection.view.plan?.title).toBe("new");

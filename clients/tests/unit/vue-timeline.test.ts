@@ -393,7 +393,7 @@ it("VTLM-006 一万行局部刷新和即时插入", () => {
   const prompt = delta(10102, 10101);
   index.apply({ ...prompt, delta: { ...prompt.delta, kind: "approval_card",
     approvalCard: { approvalId: "approve", status: "pending" } } } as never);
-  expect(window.state.cells.at(-1)?.key).toBe("key10101");
+  expect(window.state.cells.at(-1)?.key).toBe("10101:key10101");
   expect(window.state.gates.pendingApprovals).toHaveLength(1);
   index.apply(delta(10103, 10000, "g", true) as never);
   frames[1]!();
@@ -401,5 +401,29 @@ it("VTLM-006 一万行局部刷新和即时插入", () => {
   expect(index.snapshot().lastEventSeq).toBe(10103);
   expect(window.state.cells).toHaveLength(80);
   release();
+  window.dispose();
+});
+
+it("VTLM-006 同一作用域内的同名行按锚点独立复用和刷新", () => {
+  const index = new TimelineIndex("R", "s");
+  function append(seq: number, anchor: number, text: string) {
+    const frame = delta(seq, anchor);
+    index.apply({ ...frame, delta: { ...frame.delta, itemKey: "same", textDelta: text } } as never);
+  }
+  append(1, 1, "A");
+  append(2, 2, "B");
+  const tasks: Array<() => void> = [];
+  const window = bindWindow(index, flush => { tasks.push(flush); return () => {}; },
+    () => ({ bottom: false, key: "2:same" }), () => {});
+  const cells = [...window.state.cells];
+  expect(cells.map(c => c.key)).toEqual(["1:same", "2:same"]);
+  append(3, 2, "b");
+  append(4, 1, "a");
+  tasks.shift()!();
+  expect(cells.map(c => c.item.value.text)).toEqual(["Aa", "Bb"]);
+  append(5, 3, "C");
+  expect(window.state.cells[0]).toBe(cells[0]);
+  expect(window.state.cells[1]).toBe(cells[1]);
+  expect(window.state.cells.map(c => c.item.value.text)).toEqual(["Aa", "Bb", "C"]);
   window.dispose();
 });

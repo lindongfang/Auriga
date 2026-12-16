@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../shared/row";
 import type { CardTarget } from "../shared/cards";
 import { modeMeta, modes as displayModes, themes, useAppearance, type Message } from "../models";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -320,7 +321,7 @@ watch(() => s.timeline?.index, (index, _, cleanup) => {
     usageEntries.clear();
     const count = index.range(null, 0, 0).total;
     for (let i = 0; i < count; i += 128) {
-      for (const item of index.range(null, i, 128).items) collectUsage(item, item.itemKey);
+      for (const item of index.range(null, i, 128).items) collectUsage(item, rowKey(item));
     }
   };
   const syncStageSummary = () => {
@@ -334,7 +335,7 @@ watch(() => s.timeline?.index, (index, _, cleanup) => {
     diffSummary.value = computeSessionDiffSummary(projected.view.diffs);
 
     const orderedUsages = [...usageEntries.values()].sort((a, b) =>
-      (index.position(null, a.itemKey) ?? 0) - (index.position(null, b.itemKey) ?? 0));
+      (index.position(null, a.itemKey, a.anchorSeq) ?? 0) - (index.position(null, b.itemKey, b.anchorSeq) ?? 0));
     const tailUsage = orderedUsages.at(-1)?.turnUsage;
     if (tailUsage !== latestUsageToken) {
       latestUsageToken = tailUsage;
@@ -351,7 +352,7 @@ watch(() => s.timeline?.index, (index, _, cleanup) => {
     if (change.kind === "reset") {
       scanAllUsages();
     } else if (change.scope === null) {
-      collectUsage(index.read(null, change.key).item, change.key);
+      collectUsage(index.read(null, change.key, change.anchorSeq).item, rowKey({ itemKey: change.key, anchorSeq: change.anchorSeq }));
     }
     syncStageSummary();
   });

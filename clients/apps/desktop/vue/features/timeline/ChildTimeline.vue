@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rowKey } from "../../shared/row";
 import { computed, onBeforeUnmount, ref, shallowRef, watchEffect } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
@@ -93,17 +94,17 @@ onBeforeUnmount(() => {
   if (frame !== undefined) cancelAnimationFrame(frame);
 });
 const pendingOutside = computed(() => {
-  const visible = new Set(items.value.map(item => item.itemKey));
+  const visible = new Set(items.value.map(rowKey));
   const { pendingApprovals, pendingElicitations } = gates.value;
   return [...pendingApprovals, ...pendingElicitations].flatMap(entry => {
-    if (entry.subagentSessionId !== props.scope || visible.has(entry.itemKey)) return [];
-    const item = index.read(props.scope, entry.itemKey).item;
+    if (entry.subagentSessionId !== props.scope || visible.has(rowKey(entry))) return [];
+    const item = index.read(props.scope, entry.itemKey, entry.anchorSeq).item;
     return item && ("approvalCard" in entry ? entry.approvalCard === item.approvalCard :
       entry.elicitationCard === item.elicitationCard) ? [item] : [];
   });
 });
 const entries = computed(() => display(items.value, mode.value, gates.value, deferCompactTail.value));
-const cell = (item: Message) => ({ key: item.itemKey, item: shallowRef(item) });
+const cell = (item: Message) => ({ key: rowKey(item), item: shallowRef(item) });
 async function copy() {
   const all = index.range(props.scope, 0, index.range(props.scope, 0, 0).total).items;
   try {
@@ -124,15 +125,15 @@ async function copy() {
   </div>
   <p v-if="message" class="copy-status" role="status">{{ message }}</p>
   <aside v-if="pendingOutside.length" class="outside-gates" aria-label="更早的待办">
-    <MessageRow v-for="item in pendingOutside" :key="item.itemKey" :cell="cell(item)" readonly-detail
+    <MessageRow v-for="item in pendingOutside" :key="rowKey(item)" :cell="cell(item)" readonly-detail
                 :approvals="undefined" :gates="gates" />
   </aside>
   <button v-if="hidden" class="earlier-btn" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
   <section aria-label="子代理对话">
-    <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key])">
+    <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key, entry.kind === 'item' ? entry.item.anchorSeq : entry.items[0]?.anchorSeq])">
       <template v-if="entry.kind === 'item'">
         <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail
-                    :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(entry.item.itemKey)"
+                    :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(entry.item))"
                     :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file mono"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
@@ -144,11 +145,11 @@ async function copy() {
           </span>
           <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</span>
           <WorkbenchIcon name="chevron-right" :size="11" class="fold-caret" />
-          <span v-if="groupDuration(entry.items.map(it => it.itemKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(it => it.itemKey)) }}</span>
+          <span v-if="groupDuration(entry.items.map(rowKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(rowKey)) }}</span>
         </summary>
         <div class="child-fold-body">
-          <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="item.itemKey" :cell="cell(item)" readonly-detail
-                      :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(item.itemKey)"
+          <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="rowKey(item)" :cell="cell(item)" readonly-detail
+                      :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(item))"
                       :approvals="undefined" :gates="gates" />
         </div>
       </details>
