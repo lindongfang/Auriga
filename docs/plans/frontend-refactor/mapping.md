@@ -6,6 +6,108 @@
 - **待验证**表示尚无 Vue 验收证据。**待确认**表示先解决[产品差异](differences.md)。**待同步规格**表示方向已确认，仍需同步 OpenSpec 和测试。表中路径为目标分工，不代表模块已存在。
 - 迁移时按场景拆分结果，补记变更编号、新实现与测试链接、平台和证据。保留旧用例到替代场景可追溯。通过后将状态改为带证据链接的“已验证”，废弃项需有取代规格和入口、快捷键、命令均不可达的反例。未执行、失败和受阻单列，不能以旧入口通过代签。
 
+## 整合时的适用范围
+
+`d194c78e` 的 [37 项需求](../../../openspec/specs/desktop-workbench/spec.md)及其[原测试](../../../testing/suites/desktop-workbench/tests.md)继续约束 SolidJS。`fc0232cf` 的 [候选工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)及[壳增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)只约束独立 Vue 图。下表登记来源和去向，执行结果仅查[同版验收记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。下文的旧路径与候选分层是迁移前对照。
+
+### 原生产及候选对照
+
+原 54 行映射中 40 行相同，12 行在源分支重新分配，2 行旧入口专属。保留全部 56 个原用例，包括源分支移除的 WKBN-038/039 和仅路径有差异的 WKBN-031/036/048。前缀代表所列 Vue 系列，个别编号表示专项。目录、颜色、渲染节点及快捷键以各自入口规格为准。
+
+| 原场景 | 原用例 | Vue 对照 | 处理 |
+|---|---|---|---|
+| 传输内核并发指令、退订清理、`StreamLagged` 恢复与多节点状态归并 | WKBN-001、WKBN-002 | CTI、VTLM | 保留 |
+| 大输出按需加载、只读折叠、子会话展开、严格审批与恶意输出零执行 | WKBN-003、WKBN-004、WKBN-006 | VTOOL、VAGT、VGAT、VTLM | 保留 |
+| 未派发已取消排队提示词保留原文与状态徽章安全渲染 | WKBN-018 | VCTX-004 | 保留 |
+| 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失 | WKBN-038、WKBN-039 | VPRM、VSMS | 保留原映射并补候选专项 |
+| 新建会话、冷会话切换、聚焦输入框与键入草稿全程零预热脉冲 | WKBN-036、WKBN-038、WKBN-039 | VPRM、VCFG | 保留原映射并补候选专项 |
+| 外部原生会话分页列举、不支持降级提示、防 XSS 只读预览与登记切入主会话 | WKBN-038、WKBN-039 | VEXT | 保留原映射并补候选专项 |
+| 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | WKBN-038、WKBN-039 | VSYS、VSTG | 保留原映射并补候选专项 |
+| 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | WKBN-038、WKBN-039 | VWIN | 保留原映射并补候选专项 |
+| 多节点内核隔离调度、独立重连与错误分类上报 | WKBN-010 | VNOD、VPRD | 保留 |
+| 默认直启本机与多节点分组侧栏在双内核下无溢出渲染 | WKBN-011、WKBN-038、WKBN-039 | VSBR、VPRD | 保留原映射并补候选专项 |
+| 粘贴配对码验证指纹提交 2A 配对、状态轮询反馈与重连删除 | WKBN-012、WKBN-039 | VNOD | 保留原映射并补候选专项 |
+| 宿主运维面板热启远程网关、签发配对码、核对指纹审批 2A 请求与撤销设备 | WKBN-038、WKBN-039 | VGWY | 保留原映射并补候选专项 |
+| 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪 | WKBN-038、WKBN-039 | VSYS | 保留原映射并补候选专项 |
+| `local_owner` 审批 `notifier` 2A 请求、核查脱敏绑定摘要、按角色分级撤销及 `remote_client` 视图隔离 | WKBN-038、WKBN-039 | VGWY、VSYS | 保留原映射并补候选专项 |
+| 三套主题切换、旧别名兼容映射、三平台安全区与受控单色图标零模糊渲染 | WKBN-019 | VAPP、VPRD | 候选按 D-10 验名称与检索 |
+| 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接 | WKBN-020 | VPRD-002 | 旧生产专属，候选验五区及真实桥 |
+| 历史分页与实时流式增量全字段投影及嵌套孙会话待决门禁聚合冒泡 | WKBN-021 | CTI、VTLM、VAGT | 保留 |
+| 活跃回合状态机闭环、筛选态防跳台、跨会话草稿与四类租约释放、零落库外部预览及确定性 Mock 契约覆盖 | WKBN-022、WKBN-040 | VPRM、VSBR、VEXT | 保留 |
+| CRLF 归一化、流式未闭合代码块词法高亮与危险链接安全降级 | WKBN-023 | VTLM | 候选验受控 Vue 节点 |
+| 4 档过程展示密度过滤与专注模式保底可见规则 | WKBN-023、WKBN-024 | VAPP、VTLM | 保留 |
+| 多题左右翻页 `ElicitationCard` 推荐预选计数隔离、自由取消与终态锁定回显 | WKBN-023、WKBN-024 | VGAT | 保留 |
+| 双形态 `ApprovalCard`、只读 `PlanChecklistCard`、`TurnFileChangesCard` 与气泡非对称操作 | WKBN-023、WKBN-024、WKBN-046 | VGAT、VCARD | 保留 |
+| 顶栏工作区拓扑与密度切换、顶部唯一提醒条定位与冷历史滚动锚点保真 | WKBN-024、WKBN-046 | VCTX、VTLM、VGAT | 保留 |
+| 右侧文件标签页筛选、截断提示、刷新与目录变更色点聚合 | WKBN-025、WKBN-026 | VFIL | 保留 |
+| 单击文件行直达代码审阅窗与悬浮 `@` 一键加入输入框引用芯片 | WKBN-026 | VFIL、VREF | 保留 |
+| 右侧子 Agent 标签页展示委派列表、状态圆点、驱动徽章与详情入口 | WKBN-025、WKBN-026 | VAGT | 保留 |
+| 顶栏仅保留源码与 Split 双视图及变更导航、上下文折叠、换行、搜索与 `[`/`]` 切换 | WKBN-025、WKBN-026 | VFIL | 保留 |
+| 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导 | WKBN-025、WKBN-026 | VFIL | 保留 |
+| 不可变轮次快照模式消费内联预览或 `diffBlobId` 并与实时工作区完全隔离 | WKBN-025、WKBN-027 | VFIL、VCARD | 保留 |
+| 新版行号单击与 `Shift + 单击` 区间连选生成 `@relative/path:Lstart-Lend` 引用且禁止旧版坐标引用 | WKBN-025、WKBN-026 | VFIL、VREF | 保留 |
+| 双栏子 Agent 弹窗外壳统一、复用 `TimelineView`、4 档密度切换与取消归属提示 | WKBN-027 | VAGT、VAPP | 保留 |
+| 关联文件跳转代码审阅窗、「返回子 Agent」按钮与 `Esc` 往返栈及窄视口零溢出 | WKBN-027 | VAGT | 保留 |
+| 三级导航树折叠、跨平台同名目录消歧、状态筛选、超 3 条折叠、断连探针与底部设置入口 | WKBN-028 | VSBR | 保留 |
+| 零自动扫描、单驱动懒加载与不支持降级、零落库预览与双路径接管 | WKBN-029 | VEXT | 保留 |
+| 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出 | WKBN-030、WKBN-041 | VSMS、VFRK | 保留 |
+| 四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除 | WKBN-031、WKBN-032、WKBN-035 | VSYS、VNOD | 保留 |
+| 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销 | WKBN-031、WKBN-033、WKBN-035、WKBN-039 | VGWY | 保留原映射并补候选专项 |
+| 四要素极简驱动卡片、Windows 批处理拦截、只读安装指引与远程权限隐藏 | WKBN-031、WKBN-034、WKBN-038、WKBN-039、WKBN-042、WKBN-046 | VDRV | 保留原映射并补候选专项 |
+| 诊断自检、多节点存储权限裁剪与物理绝对路径备份拦截 | WKBN-031、WKBN-034、WKBN-035 | VSYS | 保留 |
+| `⌘K` 命令中心键盘导航、已归档会话筛选切换与工作区文件过滤直达 | WKBN-031、WKBN-032、WKBN-035 | VCMD | 保留 |
+| 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护 | WKBN-036、WKBN-046 | VPRM、VCFG、VCARD | 保留 |
+| @文件过滤与手打提取、16 MiB 附件校验、纯芯片/纯图片发送、活跃回合排队转向与窄视口零溢出 | WKBN-037 | VPRM | 生产仍验转向，候选验排队和无转向入口 |
+| 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出 | WKBN-038、WKBN-039 | VPRD、VWIN | 旧生产专属，候选验五区及真实桥 |
+| 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互 | WKBN-043 | VFLD | 保留 |
+| 能力权威门控、四类目标受控弹窗与双内核全链路交互闭环 | WKBN-044 | VREV | 保留 |
+| 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环 | WKBN-045 | VFLD | 保留 |
+| 本机 URL 网页授权确认交互、远程只读引导隔离与 DiagnosticNoticeCard 只读防 XSS 渲染 | WKBN-047 | VGAT | 保留 |
+| 图像附件能力边界前端拦截、外部会话能力提示及全组件去 `"codex"` 特判验证 | WKBN-048、WKBN-049、WKBN-050 | VCFG、VPRM、VEXT | 保留 |
+| 添加目录项与自定义接入 | WHS-001、WHS-003 | VDRV | 保留 |
+| 相同轨道的不同来源与旧节点 | WHS-002、WHS-003 | VDRV | 保留 |
+| 远端节点无配置入口 | WHS-004 | VDRV | 保留 |
+| 新建与会话状态按已有证据说明有效期 | WKBN-051、WKBN-053 | VCTX | 保留 |
+| 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 | VCTX、VPRM | 保留 |
+| 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 | VCTX、VNOD | 保留 |
+
+### Vue 源用例去向
+
+按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 先验证候选隔离，彻底清退检查留在第 6 批。VPRD-006、007 要求实机、同一制品和回退，不能以模拟桥代签。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。
+
+| 源需求 | 场景数 | 源编号 | 候选去向 |
+|---|---:|---|---|
+| 平台中立五区布局、窄视口自适应与逐层返回 | 1 | VPRD-002 | 按 D-08 更新协作区尺寸 |
+| 时间线范围快照与增量订阅 | 3 | CTI-001、CTI-002、CTI-003、CTI-004、CTI-005、CTI-006 | 同名需求，适用于候选 |
+| Vue 会话管理与历史快照 | 3 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008、VSMS-004、VSMS-005、VSMS-007 | 按 D-04、D-07 与 P-02/03 适配 |
+| Vue 的安全消息与实时跟随 | 4 | VTLM-001、VTLM-007、VTLM-002、VTLM-003、VTLM-008、VTLM-004、VTLM-005、VTLM-006、VTLM-009 | 同名需求，适用于候选 |
+| Vue 普通会话输入、共享队列和停止 | 4 | VPRM-001、VPRM-005、VPRM-002、VPRM-003、VPRM-006、VPRM-004 | 同名需求，适用于候选 |
+| Vue 的显式审批与回答 | 3 | VGAT-001、VGAT-002、VGAT-004、VGAT-003、VGAT-005、VGAT-006 | 同名需求，适用于候选 |
+| Vue 会话模型与权限配置 | 3 | VCFG-001、VCFG-002、VCFG-003 | 同名需求，适用于候选 |
+| Vue 五区布局与协作检查 | 3 | VSTG-001、VSTG-002、VSTG-003 | 同名需求，适用于候选 |
+| Vue 协作区只读文件审阅 | 3 | VFIL-001、VFIL-002、VFIL-003 | 同名需求，适用于候选 |
+| Vue 子代理历史与协作往返 | 3 | VAGT-001、VAGT-002、VAGT-003 | 按新协议正序读取 |
+| Vue 外部会话浏览与接管 | 3 | VEXT-001、VEXT-002、VEXT-003 | 同名需求，适用于候选 |
+| Vue 设置导航与系统运维 | 3 | VSYS-001、VSYS-002、VSYS-003 | 同名需求，适用于候选 |
+| Vue 本机智能体驱动设置 | 3 | VDRV-001、VDRV-002、VDRV-003 | 同名需求，适用于候选 |
+| Vue 本机网关和信任设备管理 | 3 | VGWY-001、VGWY-002、VGWY-003 | 按 P-01 核对回执与列表 |
+| Vue 桌面远程连接管理 | 3 | VNOD-001、VNOD-002、VNOD-003 | 同名需求，适用于候选 |
+| Vue 关窗和本机运维 | 3 | VWIN-001、VWIN-002、VWIN-003 | 同名需求，适用于候选 |
+| Vue 窗口外观与过程密度 | 3 | VAPP-001、VAPP-002、VAPP-003 | 同名需求，适用于候选 |
+| Vue 会话工作台命令中心 | 3 | VCMD-001、VCMD-002、VCMD-003 | 同名需求，适用于候选 |
+| Vue 会话原生代码审查 | 3 | VREV-001、VREV-002、VREV-003 | 同名需求，适用于候选 |
+| Vue 会话派生与受管工作树 | 3 | VFRK-001、VFRK-002、VFRK-003 | 同名需求，适用于候选 |
+| Vue 节点会话侧栏导航 | 3 | VSBR-001、VSBR-002、VSBR-003 | 同名需求，适用于候选 |
+| Vue 前端本机偏好恢复 | 2 | VPREF-001、VPREF-002 | 同名需求，适用于候选 |
+| Vue 受控工作目录选择 | 3 | VFLD-001、VFLD-002、VFLD-003 | 同名需求，适用于候选 |
+| Vue 消息复制与历史编辑 | 3 | VMSG-001、VMSG-002、VMSG-003 | 同名需求，适用于候选 |
+| Vue 工作台通用设置与可用性 | 3 | VSET-001、VSET-002、VSET-003 | 同名需求，适用于候选 |
+| Vue 会话上下文与未发送输入 | 4 | VCTX-001、VCTX-002、VCTX-003、VCTX-004 | 同名需求，适用于候选 |
+| Vue 主会话用户消息的工作区引用 | 2 | VREF-001、VREF-002 | 同名需求，适用于候选 |
+| Vue 主子时间线工具输出 | 2 | VTOOL-001、VTOOL-002 | 同名需求，适用于候选 |
+| Vue 时间线与协作区卡片联动 | 3 | VCARD-001、VCARD-002、VCARD-003 | 同名需求，适用于候选 |
+| Vue 五区生产工作台 | 2 | VPRD-003、VPRD-005、VPRD-006、VPRD-002、VPRD-004 | Vue 五区候选工作台，推迟唯一入口约束 |
+
 ## 逐项核销
 
 每行分别记录 Vue 验收与旧实现去向。末列初始为“待核对”，不表示已经完成迁移。一个旧模块承载多项能力时，先核齐所有调用方再删除。
@@ -18,64 +120,64 @@
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
-| [协议定序、退订与恢复](../../../openspec/specs/desktop-workbench/spec.md#L9) | `FrameSessionTransport、recovery` | `contract-client` | 保留 | 001、002 | [contract-client-transport](../../../clients/tests/unit/contract-client-transport.test.ts) | 待验证 | 待核对 |
-| [多节点连接与断线分类](../../../openspec/specs/desktop-workbench/spec.md#L69) | `MultiNodeSessionManager` | `backend/runtime` | 保留 | 010 | [multinode-client](../../../clients/tests/unit/multinode-client.test.ts) | 待验证 | 待核对 |
-| [本机直启、多节点分组](../../../openspec/specs/desktop-workbench/spec.md#L78) | `DesktopWorkbenchApp` | `app、sidebar` | 重写 | 011、038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
-| [根入口、长静默提示与旧预览隔离](../../../openspec/specs/desktop-workbench/spec.md#L334) | `DesktopWorkbenchApp` | `app、shell` | 调整 | 038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待确认 | 待核对 |
-| [关窗守护、异常断连、显式重连](../../../openspec/specs/desktop-workbench/spec.md#L55) | `DesktopWorkbenchApp` | `app/runtime、shell` | 重写 | 038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
-| [主题、安全区、图标与别名](../../../openspec/specs/desktop-workbench/spec.md#L123) | `styles` | `ui/styles、icons` | 重写 | 019 | [workbench-shell-foundation](../../../clients/tests/unit/workbench-shell-foundation.test.ts) | 待验证 | 待核对 |
-| [三栏转五区、抽屉与焦点栈](../../../openspec/specs/desktop-workbench/spec.md#L132) | `WorkbenchShell、escape-stack` | `shell/layout、overlays` | 调整 | 020 | [workbench-shell](../../../clients/tests/e2e/workbench-shell.spec.ts) | 待确认 | 待核对 |
-| [会话树、目录置顶、筛选、归档与重连](../../../openspec/specs/desktop-workbench/spec.md#L254) | `WorkbenchSidebar` | `sidebar` | 重写 | 028 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 待核对 |
-| [活跃状态、防跳台、分键草稿与租约](../../../openspec/specs/desktop-workbench/spec.md#L150) | `workbench-store` | `models、actions` | 重写 | 022、040 | [workbench-store](../../../clients/tests/unit/workbench-store.test.ts) | 待验证 | 待核对 |
-| [新建、重命名、派生、归档与删除](../../../openspec/specs/desktop-workbench/spec.md#L272) | `SessionContextMenu、NewSessionModal` | `session` | 重写 | 030、041 | [workbench-sidebar-modals](../../../clients/tests/unit/workbench-sidebar-modals.test.ts) | 待验证 | 待核对 |
-| [本机及远程目录浏览](../../../openspec/specs/desktop-workbench/spec.md#L343) | `DirectoryBrowserModal` | `session` | 重写 | 043 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
-| [新建文件夹与嵌套焦点](../../../openspec/specs/desktop-workbench/spec.md#L361) | `DirectoryBrowserModal` | `session、shell/overlays` | 重写 | 045 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 待核对 |
+| [协议定序、退订与恢复](../../../openspec/specs/desktop-workbench/spec.md#L9) | `FrameSessionTransport、recovery` | `contract-client` | 保留 | 001、002 | [contract-client-transport](../../../clients/tests/unit/contract-client-transport.test.ts) | 待验证 | 保留旧生产及回归 |
+| [多节点连接与断线分类](../../../openspec/specs/desktop-workbench/spec.md#L69) | `MultiNodeSessionManager` | `backend/runtime` | 保留 | 010 | [multinode-client](../../../clients/tests/unit/multinode-client.test.ts) | 待验证 | 保留旧生产及回归 |
+| [本机直启、多节点分组](../../../openspec/specs/desktop-workbench/spec.md#L78) | `DesktopWorkbenchApp` | `app、sidebar` | 重写 | 011、038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [根入口、长静默提示与旧预览隔离](../../../openspec/specs/desktop-workbench/spec.md#L334) | `DesktopWorkbenchApp` | `app、shell` | 调整 | 038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [关窗守护、异常断连、显式重连](../../../openspec/specs/desktop-workbench/spec.md#L55) | `DesktopWorkbenchApp` | `app/runtime、shell` | 重写 | 038、039 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [主题、安全区、图标与别名](../../../openspec/specs/desktop-workbench/spec.md#L123) | `styles` | `ui/styles、icons` | 重写 | 019 | [workbench-shell-foundation](../../../clients/tests/unit/workbench-shell-foundation.test.ts) | 待验证 | 保留旧生产及回归 |
+| [三栏转五区、抽屉与焦点栈](../../../openspec/specs/desktop-workbench/spec.md#L132) | `WorkbenchShell、escape-stack` | `shell/layout、overlays` | 调整 | 020 | [workbench-shell](../../../clients/tests/e2e/workbench-shell.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [会话树、目录置顶、筛选、归档与重连](../../../openspec/specs/desktop-workbench/spec.md#L254) | `WorkbenchSidebar` | `sidebar` | 重写 | 028 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [活跃状态、防跳台、分键草稿与租约](../../../openspec/specs/desktop-workbench/spec.md#L150) | `workbench-store` | `models、actions` | 重写 | 022、040 | [workbench-store](../../../clients/tests/unit/workbench-store.test.ts) | 待验证 | 保留旧生产及回归 |
+| [新建、重命名、派生、归档与删除](../../../openspec/specs/desktop-workbench/spec.md#L272) | `SessionContextMenu、NewSessionModal` | `session` | 重写 | 030、041 | [workbench-sidebar-modals](../../../clients/tests/unit/workbench-sidebar-modals.test.ts) | 待验证 | 保留旧生产及回归 |
+| [本机及远程目录浏览](../../../openspec/specs/desktop-workbench/spec.md#L343) | `DirectoryBrowserModal` | `session` | 重写 | 043 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [新建文件夹与嵌套焦点](../../../openspec/specs/desktop-workbench/spec.md#L361) | `DirectoryBrowserModal` | `session、shell/overlays` | 重写 | 045 | [desktop-workbench](../../../clients/tests/e2e/desktop-workbench.spec.ts) | 待验证 | 保留旧生产及回归 |
 
 ## 对话、输入与协议投影
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
-| [零预热、队列与输入焦点](../../../openspec/specs/desktop-workbench/spec.md#L32) | `DesktopWorkbenchApp、ComposerDock` | `conversation` | 重写 | 036、038、039 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |
-| [能力选择、离线保护与零覆写](../../../openspec/specs/desktop-workbench/spec.md#L316) | `CapabilitySelectors、ComposerStatusStack` | `conversation/composer` | 重写 | 036、046 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 待核对 |
-| [文件引用、粘贴与附件释放](../../../openspec/specs/desktop-workbench/spec.md#L325) | `AtMentionPopover、ComposerChipsBar` | `conversation/composer` | 重写 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 待核对 |
-| [活跃回合单按钮排队与停止](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup` | `conversation/composer` | 调整 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待同步规格 | 待核对 |
-| [转向按钮、快捷键与命令派发](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup、composer-model` | `无` | 废弃 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待同步规格 | 待核对 |
-| [外部会话零落库预览与登记](../../../openspec/specs/desktop-workbench/spec.md#L46) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 038、039 | [external-preview](../../../clients/tests/unit/external-preview.test.ts) | 待验证 | 待核对 |
-| [单驱动懒加载与双路径接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 029 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 待核对 |
-| [外部预览纯附件接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `composer-model` | `conversation/composer` | 调整 | 029 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待确认 | 待核对 |
-| [图像与外部会话能力隔离](../../../openspec/specs/desktop-workbench/spec.md#L379) | `composer-model、DirectoryExternalSessions` | `models/capabilities` | 重写 | 048、049、050 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 待核对 |
-| [原生结构化审查](../../../openspec/specs/desktop-workbench/spec.md#L352) | `SessionReviewModal` | `session、actions/turn` | 重写 | 044 | [workbench-session-review](../../../clients/tests/e2e/workbench-session-review.spec.ts) | 待验证 | 待核对 |
-| [原生恢复提示、失败保稿与重连隔离](../../../openspec/specs/desktop-workbench/spec.md#L407) | `session-recovery` | `session、conversation` | 重写 | 051、052、053、054 | [workbench-session-recovery](../../../clients/tests/e2e/workbench-session-recovery.spec.ts) | 待验证 | 待核对 |
-| [增量投影、主子关系与待决聚合](../../../openspec/specs/desktop-workbench/spec.md#L141) | `timeline.ts` | `contract-client、models/timeline` | 重写 | 021 | [contract-client-timeline-recovery](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts) | 待验证 | 待核对 |
-| [工具摘要、分页、审批与取消排队徽标](../../../openspec/specs/desktop-workbench/spec.md#L18) | `components/timeline` | `timeline` | 重写 | 003、004、006、018 | [timeline-cards-and-density](../../../clients/tests/unit/timeline-cards-and-density.test.ts) | 待验证 | 待核对 |
-| [安全渲染、流式代码与表格](../../../openspec/specs/desktop-workbench/spec.md#L159) | `MarkdownContent` | `ui/content` | 重写 | 023 | [markdown-renderer](../../../clients/tests/unit/markdown-renderer.test.ts) | 待验证 | 待核对 |
-| [四档密度、提问、审批与清单](../../../openspec/specs/desktop-workbench/spec.md#L169) | `TimelineView` | `timeline/cards` | 重写 | 023、024、046 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | 待验证 | 待核对 |
-| [顶栏、待介入定位与历史锚点](../../../openspec/specs/desktop-workbench/spec.md#L188) | `ConversationCanvas、PendingAttentionBar` | `conversation` | 重写 | 024、046 | [conversation-canvas](../../../clients/tests/unit/conversation-canvas.test.ts) | 待验证 | 待核对 |
-| [网页授权确认与未知请求只读提示](../../../openspec/specs/desktop-workbench/spec.md#L370) | `components/timeline` | `timeline/cards` | 重写 | 047 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | 待验证 | 待核对 |
+| [零预热、队列与输入焦点](../../../openspec/specs/desktop-workbench/spec.md#L32) | `DesktopWorkbenchApp、ComposerDock` | `conversation` | 重写 | 036、038、039 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [能力选择、离线保护与零覆写](../../../openspec/specs/desktop-workbench/spec.md#L316) | `CapabilitySelectors、ComposerStatusStack` | `conversation/composer` | 重写 | 036、046 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 保留旧生产及回归 |
+| [文件引用、粘贴与附件释放](../../../openspec/specs/desktop-workbench/spec.md#L325) | `AtMentionPopover、ComposerChipsBar` | `conversation/composer` | 重写 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [活跃回合单按钮排队与停止](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup` | `conversation/composer` | 调整 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [转向按钮、快捷键与命令派发](../../../openspec/specs/desktop-workbench/spec.md#L325) | `ComposerActionGroup、composer-model` | `无` | 废弃 | 037 | [workbench-composer](../../../clients/tests/e2e/workbench-composer.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [外部会话零落库预览与登记](../../../openspec/specs/desktop-workbench/spec.md#L46) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 038、039 | [external-preview](../../../clients/tests/unit/external-preview.test.ts) | 待验证 | 保留旧生产及回归 |
+| [单驱动懒加载与双路径接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `DirectoryExternalSessions` | `sidebar、actions/session` | 重写 | 029 | [workbench-sidebar](../../../clients/tests/e2e/workbench-sidebar.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [外部预览纯附件接管](../../../openspec/specs/desktop-workbench/spec.md#L263) | `composer-model` | `conversation/composer` | 调整 | 029 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 候选待验 | 保留旧生产及回归 |
+| [图像与外部会话能力隔离](../../../openspec/specs/desktop-workbench/spec.md#L379) | `composer-model、DirectoryExternalSessions` | `models/capabilities` | 重写 | 048、049、050 | [workbench-composer](../../../clients/tests/unit/workbench-composer.test.ts) | 待验证 | 保留旧生产及回归 |
+| [原生结构化审查](../../../openspec/specs/desktop-workbench/spec.md#L352) | `SessionReviewModal` | `session、actions/turn` | 重写 | 044 | [workbench-session-review](../../../clients/tests/e2e/workbench-session-review.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [原生恢复提示、失败保稿与重连隔离](../../../openspec/specs/desktop-workbench/spec.md#L407) | `session-recovery` | `session、conversation` | 重写 | 051、052、053、054 | [workbench-session-recovery](../../../clients/tests/e2e/workbench-session-recovery.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [增量投影、主子关系与待决聚合](../../../openspec/specs/desktop-workbench/spec.md#L141) | `timeline.ts` | `contract-client、models/timeline` | 重写 | 021 | [contract-client-timeline-recovery](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts) | 待验证 | 保留旧生产及回归 |
+| [工具摘要、分页、审批与取消排队徽标](../../../openspec/specs/desktop-workbench/spec.md#L18) | `components/timeline` | `timeline` | 重写 | 003、004、006、018 | [timeline-cards-and-density](../../../clients/tests/unit/timeline-cards-and-density.test.ts) | 待验证 | 保留旧生产及回归 |
+| [安全渲染、流式代码与表格](../../../openspec/specs/desktop-workbench/spec.md#L159) | `MarkdownContent` | `ui/content` | 重写 | 023 | [markdown-renderer](../../../clients/tests/unit/markdown-renderer.test.ts) | 待验证 | 保留旧生产及回归 |
+| [四档密度、提问、审批与清单](../../../openspec/specs/desktop-workbench/spec.md#L169) | `TimelineView` | `timeline/cards` | 重写 | 023、024、046 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [顶栏、待介入定位与历史锚点](../../../openspec/specs/desktop-workbench/spec.md#L188) | `ConversationCanvas、PendingAttentionBar` | `conversation` | 重写 | 024、046 | [conversation-canvas](../../../clients/tests/unit/conversation-canvas.test.ts) | 待验证 | 保留旧生产及回归 |
+| [网页授权确认与未知请求只读提示](../../../openspec/specs/desktop-workbench/spec.md#L370) | `components/timeline` | `timeline/cards` | 重写 | 047 | [conversation-timeline](../../../clients/tests/e2e/conversation-timeline.spec.ts) | 待验证 | 保留旧生产及回归 |
 
 ## 协作区、设置与运维
 
 | 功能与规格 | 现有实现 | Vue 目标 | 策略 | 长期用例 | 回归入口 | 状态 | 旧实现与测试去向 |
 |---|---|---|---|---|---|---|---|
-| [文件筛选、变更与子代理列表](../../../openspec/specs/desktop-workbench/spec.md#L197) | `InspectorPanel` | `stage/files、subagents` | 重写 | 025、026 | [workbench-inspector-model](../../../clients/tests/unit/workbench-inspector-model.test.ts) | 待验证 | 待核对 |
-| [双源读取、快照隔离与分段解码](../../../openspec/specs/desktop-workbench/spec.md#L216) | `blob-text-loader、inspector-model` | `backend/transport、models/workspace` | 保留 | 025、026、027 | [workbench-blob-text-loader](../../../clients/tests/unit/workbench-blob-text-loader.test.ts) | 待验证 | 待核对 |
-| [审阅入口、差异导航与选区引用](../../../openspec/specs/desktop-workbench/spec.md#L216) | `CodeReviewModal` | `stage/code-review` | 调整 | 025、026、027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 待确认 | 待核对 |
-| [子代理详情与返回](../../../openspec/specs/desktop-workbench/spec.md#L240) | `SubagentWorkbenchModal` | `stage/subagents` | 调整 | 027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 待确认 | 待核对 |
-| [原始载荷检查器](../../../openspec/specs/desktop-workbench/spec.md#L55) | `RawInspectorDrawer` | `stage/raw-inspector` | 调整 | 038、039 | [workbench-ops-inspector](../../../clients/tests/unit/workbench-ops-inspector.test.ts) | 待确认 | 待核对 |
-| [设置分组与权限导航](../../../openspec/specs/desktop-workbench/spec.md#L281) | `SettingsModal` | `settings` | 调整 | 031、032、033、035、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待确认 | 待核对 |
-| [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
-| [网关开关、配对码、审批与设备撤销](../../../openspec/specs/desktop-workbench/spec.md#L96) | `LocalGatewaySection` | `settings/remote` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
-| [仅通知角色、推送摘要与分级撤销](../../../openspec/specs/desktop-workbench/spec.md#L114) | `LocalGatewaySection、DesktopWorkbenchApp` | `settings/remote、shell` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
-| [存储用量、水位与冷态瘦身](../../../openspec/specs/desktop-workbench/spec.md#L105) | `DiagnosticsTab、storage-helpers` | `settings/system` | 重写 | 038、039 | [storage-helpers](../../../clients/tests/unit/storage-helpers.test.ts) | 待验证 | 待核对 |
-| [驱动路径、参数、安装指引与环境重载](../../../openspec/specs/desktop-workbench/spec.md#L293) | `HarnessesTab` | `settings/environment` | 重写 | 031、034、038、039、042、046 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
-| [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
-| [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 待核对 |
-| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 待核对 |
+| [文件筛选、变更与子代理列表](../../../openspec/specs/desktop-workbench/spec.md#L197) | `InspectorPanel` | `stage/files、subagents` | 重写 | 025、026 | [workbench-inspector-model](../../../clients/tests/unit/workbench-inspector-model.test.ts) | 待验证 | 保留旧生产及回归 |
+| [双源读取、快照隔离与分段解码](../../../openspec/specs/desktop-workbench/spec.md#L216) | `blob-text-loader、inspector-model` | `backend/transport、models/workspace` | 保留 | 025、026、027 | [workbench-blob-text-loader](../../../clients/tests/unit/workbench-blob-text-loader.test.ts) | 待验证 | 保留旧生产及回归 |
+| [审阅入口、差异导航与选区引用](../../../openspec/specs/desktop-workbench/spec.md#L216) | `CodeReviewModal` | `stage/code-review` | 调整 | 025、026、027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [子代理详情与返回](../../../openspec/specs/desktop-workbench/spec.md#L240) | `SubagentWorkbenchModal` | `stage/subagents` | 调整 | 027 | [workbench-inspector](../../../clients/tests/e2e/workbench-inspector.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [原始载荷检查器](../../../openspec/specs/desktop-workbench/spec.md#L55) | `RawInspectorDrawer` | `stage/raw-inspector` | 调整 | 038、039 | [workbench-ops-inspector](../../../clients/tests/unit/workbench-ops-inspector.test.ts) | 候选待验 | 保留旧生产及回归 |
+| [设置分组与权限导航](../../../openspec/specs/desktop-workbench/spec.md#L281) | `SettingsModal` | `settings` | 调整 | 031、032、033、035、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 候选待验 | 保留旧生产及回归 |
+| [配对、指纹核对、撤销与重连](../../../openspec/specs/desktop-workbench/spec.md#L87) | `PairingDrawer、EnvironmentsTab` | `settings/environment` | 重写 | 012、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [网关开关、配对码、审批与设备撤销](../../../openspec/specs/desktop-workbench/spec.md#L96) | `LocalGatewaySection` | `settings/remote` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [仅通知角色、推送摘要与分级撤销](../../../openspec/specs/desktop-workbench/spec.md#L114) | `LocalGatewaySection、DesktopWorkbenchApp` | `settings/remote、shell` | 重写 | 038、039 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 保留旧生产及回归 |
+| [存储用量、水位与冷态瘦身](../../../openspec/specs/desktop-workbench/spec.md#L105) | `DiagnosticsTab、storage-helpers` | `settings/system` | 重写 | 038、039 | [storage-helpers](../../../clients/tests/unit/storage-helpers.test.ts) | 待验证 | 保留旧生产及回归 |
+| [驱动路径、参数、安装指引与环境重载](../../../openspec/specs/desktop-workbench/spec.md#L293) | `HarnessesTab` | `settings/environment` | 重写 | 031、034、038、039、042、046 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 保留旧生产及回归 |
+| [集成来源、增删权限与远程隔离](../../../openspec/specs/desktop-workbench/spec.md#L388) | `HarnessesTab` | `settings/environment` | 重写 | WHS-001、WHS-002、WHS-003、WHS-004 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 保留旧生产及回归 |
+| [诊断、维护与备份路径](../../../openspec/specs/desktop-workbench/spec.md#L302) | `DiagnosticsTab` | `settings/system` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/unit/workbench-settings-command.test.ts) | 待验证 | 保留旧生产及回归 |
+| [命令中心、快捷键与跨区定位](../../../openspec/specs/desktop-workbench/spec.md#L302) | `CommandCenterModal` | `command-center、shell` | 重写 | 031、032、034、035 | [workbench-settings-command](../../../clients/tests/e2e/workbench-settings-command.spec.ts) | 待验证 | 保留旧生产及回归 |
 
 ## 跨功能检查与新增范围
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
-- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。首次主题、设置各页字段与权限仍待确认，包含原外观、策略和快捷键页。
+- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。候选首次主题、设置页和权限按本次增量执行。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

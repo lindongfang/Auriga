@@ -2,6 +2,8 @@
 
 从[现有 SolidJS 入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
 
+本方案记录分阶段迁移与清退条件。当前整合依[七批方案](../frontend-integration-prep/integration-plan.md)推进，候选行为和实施状态分别查[增量规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)和[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。
+
 ## 重构目标与复用边界
 
 交付目标是 Vue 3 成为桌面工作台唯一生产实现，彻底移除 SolidJS、Kobalte 和旧工作台专属代码。旧入口只在过渡期承担生产服务、行为对照和回归验证，不保留运行时框架切换、兼容桥或长期备用入口。切换后的回退使用经过验证的旧版本。
@@ -74,7 +76,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 ## 偏好迁移验收
 
-切换正式入口前，核对[旧入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
+切换正式入口前，核对[旧入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，偏好归属见 [ADR-0047](../../architecture/decisions.md#adr-0047-桌面界面偏好由前端本地保存)，重启与版本回退另行验证。
 
 | 已有数据 | 迁移检查 |
 |---|---|
@@ -82,7 +84,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 | [侧栏视图](../../../clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
 | [各节点最近工作目录](../../../clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
 
-[旧入口建会话后](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
+[旧入口建会话后](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查Vue 新写入的浏览器存储无远程路径，宿主无偏好请求。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，保留旧键以供回退。
 
 覆盖首次迁移、重复启动、旧值损坏、读取迟到和保存失败。验证已确认的新值不会被旧数据再次覆盖，未保存的修改不显示为成功。检查恢复过程没有触发偏好回写、会话配置更新或远程偏好请求。
 

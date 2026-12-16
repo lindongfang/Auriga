@@ -1,6 +1,6 @@
 # 桌面前端架构
 
-本文定义 Vue 3 工作台的目标架构，相关决策见 [ADR-0033 至 ADR-0036](../decisions.md)。产品行为以[工作台规格](../../../openspec/specs/desktop-workbench/spec.md)及活动变更增量规格为准。
+本文定义 Vue 3 工作台的目标架构，相关决策见 [ADR-0033 至 ADR-0036 及 ADR-0047、0048](../decisions.md)。产品行为以[工作台规格](../../../openspec/specs/desktop-workbench/spec.md)及活动变更增量规格为准。
 
 [编码规范](coding.md)约束实现与工程检查，[设计系统](design-system.md)维护控件与样式，[验证指南](../../../testing/guides/vue-workbench.md)提供复测方法。系统拓扑见[总体架构](../overview.md)，依赖引入遵循[准入规则](../dependencies.md)。
 
@@ -13,8 +13,8 @@
 | 视图 | 已选 Vue 3，使用单文件组件、Composition API 和 `<script setup lang="ts">` | 模板便于逐区对照 HTML 原型，组合式函数便于提取交互逻辑。组件测试覆盖响应式更新与销毁 |
 | 桌面与工程 | 延续 Tauri v2、严格 TypeScript、Vite、Vitest、Playwright | 保留宿主隔离和双内核检查。配套 Vue 类型检查、模板检查及构建插件 |
 | 状态 | Pinia 管理跨视图低频状态，高频时间线单独管理 | 避免将全部历史消息放入深层响应式对象。按窗口隔离订阅与释放 |
-| 组件与样式 | Tailwind CSS、shadcn-vue、Reka UI、CVA、tailwind-merge、clsx、Lucide Vue | 复用键盘与焦点行为，自行控制外观。浮层由 Shell 统一调度，控件处理局部键盘行为 |
-| 列表 | TanStack Virtual | 处理动态行高和历史前插，保留阅读锚点和选区 |
+| 组件与样式 | 语义 CSS、设计变量、Reka UI、WorkbenchIcon | 复用键盘与焦点行为，自行控制外观。浮层由 Shell 统一调度，控件处理局部键盘行为 |
+| 列表 | 增量索引与窗口化渲染 | 处理动态行高和历史前插，保留阅读锚点和选区 |
 | 导航 | 采用工作台内部位置模型 | 当前主流程需要记录面板来源、宽度与焦点。出现独立 URL 或深链接需求时再评估路由库 |
 
 ## 2. 两包边界与目录
@@ -23,7 +23,7 @@
 
 [Desktop 工作台](../../../clients/apps/desktop/) 与 [Tauri 壳](../../../clients/apps/desktop/src-tauri/) 共用应用根目录。原生壳保持独立 Rust 包，使用相邻的 `dist/web` 构建产物。下列两包指前端工作区的工作台和协议客户端，原生壳仍由 Cargo 构建。
 
-工作台负责视图、用户操作和窗口内状态。原生壳负责窗口权限、系统通知、文件选择、桌面偏好落盘、附件代理和本机节点拉起。通用连接逻辑按[客户端访问边界](../backend/overview.md#客户端访问边界)复用。界面可汇总多节点信息，远程业务数据只驻留内存。
+工作台负责视图、用户操作和窗口内状态。原生壳负责窗口权限、系统通知、文件选择、附件代理和本机节点拉起。通用连接逻辑按[客户端访问边界](../backend/overview.md#客户端访问边界)复用。界面可汇总多节点信息，远程业务数据只驻留内存。
 
 下列目录描述目标 `clients/apps/desktop/src/`，不增加前端工作区包。
 
@@ -56,7 +56,7 @@ models/
   permissions/  capabilities/  drafts/  attachments/  preferences/
 backend/
   index.ts  client.ts         公共入口与窗口级客户端工厂
-  api/                        会话、回合、审批、历史及本机界面偏好等受限接口
+  api/                        会话、回合、审批、历史等受限接口
   events/                     类型化快照、增量与连接事件
   runtime/                    连接、订阅和通信资源管理
   transport/                  Tauri 通道与 Blob 旁路适配
@@ -188,7 +188,7 @@ const enabled = computed(() => queries.canSubmit(props.target));
 
 ## 3. 工作台组件与导航
 
-`WorkbenchShell` 选择主视图并装配插槽。`WorkbenchLayout` 只接收尺寸、开关和插槽，发出拖拽和抽屉事件。窗口安全区由平台样式统一提供。布局模型从 `models/preferences` 读取偏好宽度，结合视口约束计算实际宽度，缩窗时不覆盖偏好。
+`WorkbenchShell` 选择主视图并装配插槽。`WorkbenchLayout` 只接收尺寸、开关和插槽，发出拖拽和抽屉事件。窗口安全区由平台样式统一提供。布局模型读取窗口面板宽度与本机阅读宽度，结合视口约束计算实际宽度，缩窗时不覆盖偏好。
 
 设置中心由 `SettingsDialog`、导航注册表和独立页面组成。配对与设备管理界面归相应的环境和远程接入页面，运行诊断归系统页面。各页维护表单与错误展示，提交交给 `actions/node` 或 `actions/settings`。导航可见性与实际操作权限都依据宿主授予的范围，保留仅通知角色的受限入口。
 
