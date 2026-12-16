@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import type { ClientFrame } from "@auriga/contract-client";
+import type { ClientFrame, SessionSubagentsListResult, TimelineGenerationToken } from "@auriga/contract-client";
 import { sessionActions } from "../../apps/desktop/vue/actions/management";
 import { startDirectory } from "../../apps/desktop/vue/app/runtime/directory";
 import type { DirectoryBridge } from "../../apps/desktop/vue/backend/desktop";
@@ -8,16 +8,25 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const row = { sessionId: "s", generation: "g", isRunning: false, title: "same" };
 const second = { ...row, sessionId: "b" };
 const values = { path: "/sample", title: "Name", driver: "custom" };
-const history = (key = "second", cursor: number | null = 8) => ({
-  sessionId: "s", generation: "g", nextCursorTurn: cursor, persistedWatermarkSeq: 11, hasWriteGap: false,
-  items: [{ itemKey: key, kind: "tool_call", text: key, turnIndex: 1,
+function history(key = "second", cursor: number | null = 8) {
+  const turnIndex = key === "first" ? 8 : 9;
+  const boundarySeq = key === "empty" ? 0 : 11;
+  const items = key === "empty" ? [] : [{
+    itemKey: key, kind: "tool_call", text: key, turnIndex, isComplete: true, mergeMode: "replace",
     stamp: { anchorSeq: key === "second" ? 2 : 1, eventSeq: 2, generation: "g" },
-    approvalCard: { raw: { extra: 1 } }, payloadRawBytes: 10 }],
-});
-const side = { sessionId: "s", generation: "g", subagents: [{ delegationId: "child", parentAnchorSeq: 1 }] };
+    approvalCard: { raw: { extra: 1 } }, payloadRawBytes: 10,
+  }];
+  return { sessionId: "s", generation: items.length ? "g" : null, nextCursorTurn: cursor, nextContinuation: null,
+    boundarySeq, persistedWatermarkSeq: boundarySeq, hasWriteGap: false, items,
+    firstTurn: items.at(0)?.turnIndex ?? null, lastTurn: items.at(-1)?.turnIndex ?? null,
+    firstTurnComplete: true, lastTurnComplete: true };
+}
+const side = { sessionId: "s", generation: "g" as TimelineGenerationToken, subagents: [{ delegationId: "child", parentAnchorSeq: 1,
+  parentSessionId: "s", parentTurnIndex: 8, subagentSessionId: "child", title: "child", status: "completed",
+  hasHistory: false }] } satisfies SessionSubagentsListResult;
 
 async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"]>, scope = "remote_client") {
-  const frames: { id: string; frame: ClientFrame }[] = [];
+  const frames: { id: string; frame: ClientFrame; connectionGeneration: number | undefined }[] = [];
   const handlers = new Map<string, (data: unknown) => void>();
   const snapshot = { nodeId: "R", status: "connected" as const, grantedScope: scope,
     label: "Test", acceptedFeatures: [], connectionGeneration: 1 };
@@ -27,7 +36,7 @@ async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"
       handlers.set(name, receive as (v: unknown) => void);
       return () => { handlers.delete(name); };
     },
-    async send(id, frame) { frames.push({ id: id ?? "L", frame }); },
+    async send(id, frame, connectionGeneration?: number) { frames.push({ id: id ?? "L", frame, connectionGeneration }); },
     async bootstrap() {
       return { nodeId: "L", connected: true, protocolVersion: 1, productVersion: "1",
         grantedScope: "local_owner", acceptedFeatures: [] };
@@ -39,8 +48,11 @@ async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"
   const node = () => directory.nodes.value.find(n => n.nodeId === id)!;
   const fire = (event: string, payload: unknown) => handlers.get("auriga://" + event)?.(payload);
   function deliver(frame: object) {
-    if (remote) fire("remote-server-frame", { nodeId: id, frame });
-    else fire("server-frame", frame);
+    if (!remote) return fire("server-frame", frame);
+    const sent = frames.findLast(entry => entry.id === id && (
+      ("requestId" in frame && entry.frame.type === "command" && entry.frame.requestId === frame.requestId) ||
+      ("subscriptionId" in frame && entry.frame.type === "subscribe" && entry.frame.subscriptionId === frame.subscriptionId)));
+    fire("remote-server-frame", { nodeId: id, connectionGeneration: sent?.connectionGeneration, frame });
   }
   function commands() {
     return frames.filter(x => x.id === id).map(x => x.frame).filter(f => f.type === "command");

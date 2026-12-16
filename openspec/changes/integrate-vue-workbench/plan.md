@@ -98,7 +98,7 @@ mode: required
 | --- | --- | --- | --- |
 | 0 | 基线已核对，编码前两轮通过 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
 | 1 | 迁入完成，独立产物待协议复验 | `fb30c0c7`，见 VI-010 | 无，旧壳仍使用 dist/web |
-| 2 | 进行中，已接入索引和按页面区分订阅 | `1276e28c` 内核与隔离，`wp3-rows2.log` 同名行窗口、待办与协作区六项 | 无，共享 TypeScript 客户端适配 |
+| 2 | 进行中，已接入索引和按页面区分订阅 | `1276e28c` 内核与隔离，`d0965fdf`、`wp3-rows2.log` 同名行窗口、待办与协作区六项 | 无，共享 TypeScript 客户端适配 |
 | 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
 | 4 | 待实施，工作台其余功能 | WP5 | 计划无 |
 | 5 | 待实施，候选与独立交付核验 | WP6、WP7 | 计划无，组包例外事前记录 |
@@ -128,6 +128,7 @@ mode: required
 - 原后端实测使用隔离临时用户目录和合成工程。Codex CLI 0.172.0 的 ACP-038 生命周期、agy 的 ACP-044 initialize、real_acp_new_fields 和 real_acp_matrix 空会话分别退出 0（`base-codex-lifecycle.json`、`base-agy-*.json`）。关闭测试登录及推理开关，不能证明真实回合、个人授权、恢复或桌面 UI。
 - WP2 从 Vue 定向迁入 199 个视图、辅助和测试文件，保留同名旧测试。`npm ci --prefix clients --offline` 成功，锁新增 97 个条目，未改变原已解析的包版本。未引入无消费者的 @lucide/vue。两层在线审计、运行许可与摘要检查通过。原 ESLint 9.39.5 有弃用提示。旧生产构建、原 206 个单元与迁入时 ESLint 通过，双内核清单 116 和 432（只列举）。候选构建与类型尚未过，详见 VI-010 与 `wp2-*.log`。
 - WP2 预览双内核 4/4，含浏览与卸载。三种构建隔离和负例 3/3，边界、许可与布局等 26/26（`wp3-pre-ui.log`、`wp3-iso.log`、`wp3-iso-static2.log`）。这些检查不替代候选的严格类型检查。WP3 同名双锚主子域、按页退订与原传输及投影 61/61，共享包构建通过（`wp3-before-recovery.log`、`wp3-build-core.log`）。VAPP-003 复现特殊子会话名错误计数，修正计数表与子作用域读取后局部 28/28。`wp3-bench-cti.log` 无整表读、重建、排序与待办扫描，首轮延迟高于原观测，PV6 待同条件复测。
+- WP3 P-01 与远端通道改用真实的连接代次和精简回执，复核设备清单。新反例 4 项从失败转为通过，五组单测共 119/119（`remote-{order-red,order-green,combined}.log`）。真实授权设备与远端回归仍待验。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { PairedDeviceSummary, PairingRequestDecidedResult, PendingPairingRequestSummary } from "@auriga/contract-client";
 import { setup, tick } from "../support/session-bridge";
 import { settingsActions } from "../../apps/desktop/vue/actions/system";
 import { pairingPreview } from "../../apps/desktop/vue/shared/gateway";
@@ -7,8 +8,10 @@ const key = "b".repeat(64);
 const addr = "127.0.0.1:48443";
 const gateway = { enabled: true, tlsMode: "self_signed_spki_pinned", tlsSpkiFingerprint: key, listenAddr: addr,
   activePairingWindows: 0, activeRemoteConnections: 0 };
-const device = { deviceId: "sample", publicKeyFingerprint: key, role: "notifier", revoked: false, authGeneration: 1 };
-const request = () => ({ ...device, status: "pending", requestId: "req", expiresAtMs: Date.now() + 30000 });
+const device = { deviceId: "sample", publicKeyFingerprint: key, role: "notifier", revoked: false,
+  authGeneration: 1 } satisfies PairedDeviceSummary;
+const request = (): PendingPairingRequestSummary => ({ deviceId: device.deviceId, role: device.role,
+  publicKeyFingerprint: key, status: "pending", requestId: "req", createdAtMs: Date.now(), expiresAtMs: Date.now() + 30000 });
 function issued() {
   const expiresAtMs = Date.now() + 2000;
   const advertiseUrl = "https://" + addr;
@@ -34,9 +37,123 @@ async function fixture() {
     read([request(), { ...request(), role: "unknown" }], status);
     await pending;
   }
+  function pushDevices(rows: object[], revision = 1) {
+    const sub = f.frames.map(p => p.frame).findLast(frame => frame.type === "subscribe" &&
+      frame.target.kind === "watch" && frame.target.topic === "paired_devices");
+    if (sub?.type !== "subscribe") throw new Error("未订阅新授权");
+    f.deliver({ type: "watch_update", subscriptionId: sub.subscriptionId, revision,
+      state: { topic: "paired_devices", snapshot: rows } });
+    return sub.subscriptionId;
+  }
   function done() { settings.dispose(); f.dispose(); }
-  return { ...f, settings, actions, state: actions.state, calls, interrupted, read, load, done };
+  return { ...f, settings, actions, state: actions.state, calls, interrupted, read, load, pushDevices, done };
 }
+
+const approved = { requestId: "req", status: "approved",
+  approvedDevice: { deviceId: device.deviceId, role: device.role, authGeneration: 1 } } satisfies PairingRequestDecidedResult;
+
+async function approval(receipt: object = approved, beforeReceipt?: object[]) {
+  const f = await fixture();
+  const loading = f.settings.select("网关服务");
+  f.read([{ ...request(), role: "client" }]);
+  await loading;
+  f.actions.decide(f.state.pending[0]!, true);
+  const pending = f.actions.confirm("notifier");
+  f.actions.confirm("notifier");
+  expect(f.calls("pairing_request_decide")).toHaveLength(1);
+  expect(f.calls("pairing_request_decide")[0]?.command.payload).toEqual({
+    requestId: "req", approve: true, grantedRole: "notifier",
+  });
+  if (beforeReceipt) f.pushDevices(beforeReceipt);
+  f.reply("pairing_request_decide", receipt);
+  await tick();
+  return { ...f, pending };
+}
+
+it("IVW-002 精简批准回执只证明裁决，复核授权快照后才能确认，后续撤销清除结果", async () => {
+  const f = await approval();
+  try {
+    expect(f.calls("device_list")).toHaveLength(1);
+    expect(f.state.result).toBe("");
+    f.reply("device_list", { devices: [device] });
+    await tick();
+    f.read([]);
+    await f.pending;
+    expect(f.state.result).toContain("已批准");
+    f.pushDevices([{ ...device, revoked: true, authGeneration: 2 }]);
+    expect(f.state.result).toBe("");
+    expect(f.state.notice).toContain("核对");
+  } finally { f.done(); }
+});
+
+it.each([
+  ["request", { requestId: "other" }], ["status", { status: "rejected" }], ["absent", { approvedDevice: null }],
+  ["device", { approvedDevice: { ...approved.approvedDevice, deviceId: "other" } }],
+  ["role", { approvedDevice: { ...approved.approvedDevice, role: "client" } }],
+  ...[undefined, 0, -1, 2 ** 53, 1.5].map(authGeneration =>
+    [String(authGeneration), { approvedDevice: { ...approved.approvedDevice, authGeneration } }] as const),
+] as const)("IVW-002 错配或缺失的回执不能触发确认 %s", async (_, change) => {
+    const f = await approval({ ...approved, ...change });
+    try {
+      expect(f.calls("device_list")).toHaveLength(0);
+      await f.pending;
+      expect(f.state.result).toBe("");
+      expect(f.state.notice).toContain("核对");
+    } finally { f.done(); }
+  });
+
+it.each([
+  ["missing", []], ["fingerprint", [{ ...device, publicKeyFingerprint: "a".repeat(64) }]],
+  ["no-key", [{ ...device, publicKeyFingerprint: undefined }]], ["role", [{ ...device, role: "client" }]],
+  ["generation", [{ ...device, authGeneration: 2 }]], ["revoked", [{ ...device, revoked: true }]],
+  ["no-flag", [{ ...device, revoked: undefined }]], ["duplicate", [device, { ...device, revoked: true }]],
+  ["newer", [device]], ["failed", [device]], ["leave", [device]],
+] as const)("IVW-002 设备快照不匹配、更新或失效不确认授权 %s", async (fault, devices) => {
+    const f = await approval();
+    try {
+      expect(f.calls("device_list")).toHaveLength(1);
+      if (fault === "newer") f.pushDevices([]);
+      if (fault === "leave") f.settings.select("通用");
+      f.reply("device_list", { devices }, fault === "failed");
+      await tick();
+      if (f.calls("pairing_requests_list").length > 1) f.read([]);
+      await f.pending;
+      expect(f.state.result).toBe("");
+      if (fault !== "leave") expect(f.state.notice).toContain("核对");
+      expect(f.calls("pairing_request_decide")).toHaveLength(1);
+    } finally { f.done(); }
+  });
+
+it.each(["watch", "query"])("IVW-002 回执前推送与复核查询交错，撤销来自 %s", async from => {
+  const revoked = { ...device, revoked: true, authGeneration: 2 };
+  const f = await approval(approved, [from === "watch" ? revoked : device]);
+  try {
+    f.reply("device_list", { devices: [from === "query" ? revoked : device] });
+    await tick();
+    f.read([]);
+    await f.pending;
+    expect(f.state.result).toBe("");
+    expect(f.state.notice).toContain("核对");
+    expect(f.calls("pairing_request_decide")).toHaveLength(1);
+  } finally { f.done(); }
+});
+
+it.each([false, true])("IVW-002 拒绝不得携带批准设备 extra=%s", async extra => {
+  const f = await fixture();
+  try {
+    await f.load();
+    f.actions.decide(f.state.pending[0]!, false);
+    const pending = f.actions.confirm("notifier");
+    expect(f.calls("pairing_request_decide")[0]?.command.payload).toEqual({ requestId: "req", approve: false });
+    f.reply("pairing_request_decide", { requestId: "req", status: "rejected",
+      ...(extra && { approvedDevice: approved.approvedDevice }) });
+    await tick();
+    if (!extra) f.read([]);
+    await pending;
+    expect(f.calls("device_list")).toHaveLength(0);
+    expect(f.state.result).toBe(extra ? "" : "已拒绝");
+  } finally { f.done(); }
+});
 
 it("VGWY-001 远端拒绝读取、订阅与写入", async () => {
   const f = await setup(true);
@@ -125,15 +242,11 @@ it.each([true, false])("VGWY-002 在途重复、错配和断连 %s", async disco
 it("VGWY-003 推送优先，代次变化使撤销确认失效，离页退订", async () => {
   const f = await fixture();
   const loading = f.settings.select("信任设备");
-  const sub = f.frames.map(r => r.frame).find(x => x.type === "subscribe" && x.target.kind === "watch" &&
-    x.target.topic === "paired_devices");
-  if (sub?.type !== "subscribe") throw new Error("未订阅");
   function push(revision: number) {
-    f.deliver({ type: "watch_update", subscriptionId: sub && "subscriptionId" in sub ? sub.subscriptionId : "", revision,
-      state: { topic: "paired_devices", snapshot: [{ ...device, authGeneration: revision, boundPushTargetCount: 3,
-        pushBindingNotifierId: "private-marker" }] } });
+    return f.pushDevices([{ ...device, authGeneration: revision, boundPushTargetCount: 3,
+      pushBindingNotifierId: "private-marker" }], revision);
   }
-  push(2);
+  const subscriptionId = push(2);
   f.reply("device_list", { devices: [] });
   await loading;
   expect(f.state.devices[0]?.count).toBe(3);
@@ -146,6 +259,6 @@ it("VGWY-003 推送优先，代次变化使撤销确认失效，离页退订", a
   f.settings.select("通用");
   push(4);
   expect(f.state.devices).toEqual([]);
-  expect(f.frames.some(({ frame }) => frame.type === "unsubscribe" && frame.subscriptionId === sub.subscriptionId)).toBe(true);
+  expect(f.frames.some(({ frame }) => frame.type === "unsubscribe" && frame.subscriptionId === subscriptionId)).toBe(true);
   f.done();
 });

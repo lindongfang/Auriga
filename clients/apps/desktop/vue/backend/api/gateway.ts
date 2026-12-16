@@ -12,14 +12,14 @@ function unique<T>(rows: T[], key: (row: T) => string) {
   return rows;
 }
 function devices(rows: PairedDeviceSummary[]) {
-  return unique(rows.flatMap((d): Device[] => {
+  return unique(rows, d => d.deviceId).flatMap((d): Device[] => {
     if (d.revoked !== false || !role(d.role)) return [];
-    ensure(typeof d.deviceId === "string" && d.deviceId.trim() && count(d.authGeneration));
+    ensure(typeof d.deviceId === "string" && d.deviceId.trim() && count(d.authGeneration) && d.authGeneration > 0);
     return [{ device: d.deviceId, role: d.role, generation: d.authGeneration,
       fingerprint: fingerprint(d.publicKeyFingerprint) ? d.publicKeyFingerprint : "",
       bound: typeof d.pushTargetConfigured === "boolean" ? d.pushTargetConfigured : null,
       count: d.boundPushTargetCount != null && count(d.boundPushTargetCount) ? d.boundPushTargetCount : null }];
-  }), d => d.device);
+  });
 }
 function status(r: RemoteGatewayStatusResult, identity?: string | null): Gateway {
   ensure(typeof r.enabled === "boolean" && count(r.activePairingWindows) && count(r.activeRemoteConnections));
@@ -66,13 +66,18 @@ export function gatewayApi(manager: MultiNodeSessionManager, node: string, reque
       }), r => r.id);
     },
     decide: (p: Request, approve: boolean, grant: Role) => write(async () => {
-      ensure(p.expires > Date.now() && role(p.role) && role(grant) && (p.role === "client" || grant === p.role));
+      ensure(p.id.trim() && p.device.trim() && fingerprint(p.fingerprint) && count(p.expires) && p.expires > Date.now() &&
+        role(p.role) && role(grant) && (p.role === "client" || grant === p.role));
       const r = await manager.sendCommand(node, request(), "pairing_request_decide",
         { requestId: p.id, approve, ...(approve ? { grantedRole: grant } : {}) });
       ensure(r.requestId === p.id && r.status === (approve ? "approved" : "rejected"));
       const d = r.approvedDevice;
-      ensure(approve ? d && d.deviceId === p.device && d.role === grant && d.revoked === false &&
-        (d.publicKeyFingerprint == null || d.publicKeyFingerprint === p.fingerprint) : !d);
+      if (!approve) {
+        ensure(d == null);
+        return;
+      }
+      ensure(d && d.deviceId === p.device && d.role === grant && count(d.authGeneration) && d.authGeneration > 0);
+      return { device: d.deviceId, role: grant, generation: d.authGeneration, fingerprint: p.fingerprint };
     }),
     async devices() {
       return devices((await manager.sendCommand(node, request(), "device_list", {})).devices);

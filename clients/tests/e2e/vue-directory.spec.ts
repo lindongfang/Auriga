@@ -20,12 +20,12 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
   await page.addInitScript(() => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
-    const watches = new Map<string, string>();
+    const watches = new Map<string, { subscriptionId: string; connectionGeneration: number | undefined }>();
     const outgoing: string[] = [];
     const emit = (name: string, payload: unknown) =>
       callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
     const remote = (nodeId: string, grantedScope = "remote_client") => ({
-      nodeId, label: nodeId, grantedScope, status: "connected", connectionGeneration: 1, acceptedFeatures: [],
+      nodeId, label: nodeId, grantedScope, status: "connected", connectionGeneration: 2, acceptedFeatures: [],
     });
     const pending: (() => void)[] = [];
     Object.assign(window, {
@@ -36,7 +36,7 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; subscriptionId: string; requestId: string; command: { action: string } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
@@ -52,24 +52,31 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
           const id = args.nodeId ?? "L";
           const f = args.frame;
           outgoing.push(id + ":" + (f.command?.action ?? f.type));
-          if (f.type === "subscribe") watches.set(id, f.subscriptionId);
+          if (f.type === "subscribe")
+            watches.set(id, { subscriptionId: f.subscriptionId, connectionGeneration: args.connectionGeneration });
           if (f.type !== "command") return;
           pending.push(() => {
             const frame = { type: "command_result", requestId: f.requestId,
               outcome: id === "L" ? { status: "ok", response: { action: "session_list", data: { sessions: [] } } }
-                : { status: "error", message: "private-marker" } };
+                : { status: "err", category: "internal_unavailable", message: "private-marker" } };
             if (id === "L") emit("server-frame", frame);
-            else emit("remote-server-frame", { nodeId: id, frame });
+            else emit("remote-server-frame", { nodeId: id, connectionGeneration: args.connectionGeneration, frame });
           });
         },
       },
       directoryProbe(stage: string) {
         if (stage === "list") pending.forEach(resolve => resolve());
-        if (stage === "push") for (const [id, subscriptionId] of watches) {
+        if (stage === "push") for (const [id, { subscriptionId, connectionGeneration }] of watches) {
           const frame = { type: "watch_update", subscriptionId, revision: 1,
             state: { topic: "sessions_summary", snapshot: [{ sessionId: "same", title: id + "<img src=x>" }] } };
           if (id === "L") emit("server-frame", frame);
-          else emit("remote-server-frame", { nodeId: id, frame });
+          else {
+            const stale = { ...frame, revision: 9, state: { topic: "sessions_summary",
+              snapshot: [{ sessionId: "same", title: "private-marker" }] } };
+            emit("remote-server-frame", { nodeId: id, connectionGeneration: 1, frame: stale });
+            emit("remote-server-frame", { nodeId: id, frame: stale });
+            emit("remote-server-frame", { nodeId: id, connectionGeneration, frame });
+          }
         }
         if (stage === "disconnect") emit("remote-node-state", { ...remote("A"), status: "disconnected" });
         return outgoing;

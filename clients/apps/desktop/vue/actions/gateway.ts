@@ -3,6 +3,7 @@ import { gatewayState } from "../models/gateway";
 import { address, fingerprint, type Request, type Device, type Role } from "../shared/gateway";
 
 type Port = SystemApi["gateway"];
+type Approval = NonNullable<Awaited<ReturnType<Port["decide"]>>>;
 
 export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
   const state = gatewayState();
@@ -11,6 +12,7 @@ export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
   let interval: ReturnType<typeof setInterval> | undefined;
   let unsubscribe: (() => void) | undefined;
   let issued: { code: string; expires: number } | undefined;
+  let approved: Approval | undefined;
   let revision = 0;
   const current = (ticket: number) => !!tab && ticket === generation && api?.local && api.valid();
   const ready = () => current(generation) && !state.busy && !state.failed;
@@ -25,17 +27,31 @@ export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
     clearInterval(interval);
     unsubscribe?.();
     unsubscribe = undefined;
+    approved = undefined;
     forget();
     Object.assign(state, gatewayState());
   }
   function fail() {
     state.failed = true;
+    state.result = "";
+    approved = undefined;
     state.confirm = null;
     state.devices = [];
     state.pending = [];
     state.gateway = null;
     forget();
     state.notice = "管理数据更新失败，请刷新核对";
+  }
+  function matchesApproval(target: Approval) {
+    return state.devices.some(device => device.device === target.device && device.role === target.role &&
+      device.generation === target.generation && device.fingerprint === target.fingerprint);
+  }
+  function checkApproval() {
+    if (!approved || matchesApproval(approved)) return true;
+    approved = undefined;
+    state.result = "";
+    state.notice = "当前设备授权未确认，请刷新信任设备核对";
+    return false;
   }
   function reconcile() {
     const c = state.confirm;
@@ -93,16 +109,16 @@ export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
     const ticket = generation;
     const port = api.gateway;
     let elapsed = 0;
-    if (page === "信任设备") {
-      try {
-        unsubscribe = port.watch(rows => {
-          if (!current(ticket) || state.failed) return;
-          revision++;
-          state.devices = rows;
-          reconcile();
-        }, () => { if (current(ticket)) fail(); });
-      } catch { fail(); return; }
-    } else {
+    try {
+      unsubscribe = port.watch(rows => {
+        if (!current(ticket) || state.failed) return;
+        revision++;
+        state.devices = rows;
+        checkApproval();
+        reconcile();
+      }, () => { if (current(ticket)) fail(); });
+    } catch { fail(); return; }
+    if (page !== "信任设备") {
       interval = setInterval(() => {
         if (!current(ticket)) return;
         tick(ticket);
@@ -111,22 +127,34 @@ export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
     }
     await load(ticket, port);
   }
-  async function submit(work: (port: Port) => Promise<void>, result: string) {
+  async function submit(work: (port: Port) => Promise<void | Approval>, result: string) {
     if (!api || !ready() || state.polling) return;
     const ticket = generation;
+    const seen = revision;
+    approved = undefined;
     state.busy = state.submitting = true;
     state.confirm = null;
     state.result = state.notice = "";
     try {
-      await work(api.gateway);
+      const receipt = await work(api.gateway);
       if (!current(ticket)) return;
       state.submitting = false;
-      state.result = result;
+      if (state.failed) return;
+      if (receipt) {
+        const beforeRead = revision;
+        const rows = await api.gateway.devices();
+        if (!current(ticket) || state.failed) return;
+        // 读取时的新推送优先。回执前已见撤销也不能被迟到的查询覆盖。
+        if (beforeRead === revision && (seen === revision || matchesApproval(receipt))) state.devices = rows;
+        approved = receipt;
+      }
+      if (checkApproval()) state.result = result;
       if (!state.failed) await load(ticket, api.gateway);
     } catch (error) {
       if (!current(ticket)) return;
       fail();
-      state.notice = api.rejected(error) ? "宿主拒绝操作，请刷新核对" : "操作结果未知，请刷新核对";
+      state.notice = !state.submitting ? "已收到裁决回执，设备授权未确认，请刷新核对" :
+        api.rejected(error) ? "宿主拒绝操作，请刷新核对" : "操作结果未知，请刷新核对";
     } finally {
       if (current(ticket)) state.busy = state.submitting = false;
     }
@@ -179,7 +207,7 @@ export function gatewayActions(api?: SystemApi, interrupted?: () => void) {
       state.confirm = { kind: "toggle", gateway: { ...g, address: value } };
     },
     decide(item: Request, approve: boolean) {
-      if (ready() && pending(item)) state.confirm = { kind: "decide", item, approve };
+      if (ready() && pending(item)) state.confirm = { kind: "decide", item: { ...item }, approve };
     },
     revoke(item: Device) {
       if (ready() && paired(item)) state.confirm = { kind: "revoke", item };

@@ -37,7 +37,7 @@ async function setup(page: Page) {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         transformCallback(handler: (event: unknown) => void) { handlers.set(handlers.size + 1, handler); return handlers.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId: string; rawCode: string; label: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId: string; connectionGeneration?: number; rawCode: string; label: string;
           pairingSessionId: string; frame: { requestId: string; type: string; command: { action: string } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
           if (cmd === "plugin:event|unlisten") return;
@@ -66,7 +66,7 @@ async function setup(page: Page) {
           calls.push((id ?? "L") + "/" + f.command.action);
           const frame = { type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action: "session_list", data: { sessions: [] } } } };
-          if (id) emit("remote-server-frame", { nodeId: id, frame });
+          if (id) emit("remote-server-frame", { nodeId: id, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },
@@ -78,7 +78,7 @@ async function setup(page: Page) {
     await button("设置").click();
     await button("节点连接").click();
   };
-  const probe = (stage = "") => page.evaluate(s => (window as Window & { nodeTest(s: string): string[] }).nodeTest(s), stage);
+  const probe = (stage = "") => page.evaluate(s => (window as Window & { nodeTest?(s: string): string[] }).nodeTest!(s), stage);
   const check = async () => {
     expect(await page.evaluate(() => !/private-marker|auriga-pair:/.test(document.body.outerHTML +
       Array.from(document.querySelectorAll("input")).map(i => i.value).join("") +

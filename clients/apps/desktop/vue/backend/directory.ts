@@ -1,7 +1,7 @@
 import { MultiNodeSessionManager } from "@auriga/contract-client";
 import type { ServerFrame, SessionSummary, WelcomeFrame } from "@auriga/contract-client";
 import type { DirectoryEvent, DirectoryNode, DirectoryStatus } from "../shared/directory";
-import type { DirectoryBridge, ReleaseListener, RemoteState } from "./desktop";
+import { validRemoteIdentity, type DirectoryBridge, type ReleaseListener, type RemoteState } from "./desktop";
 import { nodeApi, remoteSummary } from "./api/nodes";
 import { systemApi, type SystemApi } from "./api/system";
 import { sessionApi, summary, type SessionApi } from "./api";
@@ -16,6 +16,7 @@ async function detach(stop: ReleaseListener) {
 
 interface Connection {
   epoch: string;
+  readonly connectionGeneration: number | null;
   api?: SessionApi;
   system?: SystemApi;
   receive?: (frame: ServerFrame) => void;
@@ -73,16 +74,17 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remotes.get(nodeId)), status, sessions, epoch, settings } });
   }
 
-  async function open(welcome: WelcomeFrame) {
+  async function open(welcome: WelcomeFrame, connectionGeneration: number | null) {
     const { nodeId, grantedScope } = welcome;
-    const local = nodeId === localId;
+    const local = connectionGeneration === null;
+    if (local !== (nodeId === localId)) return;
     const admin = local && grantedScope === "local_admin";
     if (!admin && grantedScope !== (local ? "local_owner" : "remote_client")) {
       publish(nodeId, "restricted");
       return;
     }
     const prefix = crypto.randomUUID() + "-";
-    const entry: Connection = { epoch: prefix };
+    const entry: Connection = { epoch: prefix, connectionGeneration };
     const active = () => !closed && connections.get(nodeId) === entry;
     connections.set(nodeId, entry);
     publish(nodeId, "loading");
@@ -108,7 +110,10 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
         channelFactory: () => ({
           subscriptionPrefix: prefix,
           preAuthorizedWelcome: async () => active() ? welcome : null,
-          send: frame => bridge.send(local ? null : nodeId, frame),
+          send(frame) {
+            if (!active() && frame.type !== "unsubscribe") return Promise.reject(new Error("未发送：连接已更换"));
+            return connectionGeneration === null ? bridge.send(null, frame) : bridge.send(nodeId, frame, connectionGeneration);
+          },
           onFrame(receive) {
             entry.receive = receive;
             return () => { delete entry.receive; };
@@ -155,17 +160,20 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   }
 
   function applyRemote(state: RemoteState, enumerated = false) {
+    if (closed || !state) return;
     const { nodeId, connectionGeneration, status } = state;
-    if (closed || !nodeId || nodeId === localId || !pool.accept(state)) return;
+    if (nodeId === localId || !validRemoteIdentity(nodeId, connectionGeneration, status === "disconnected") ||
+        !["connected", "connecting", "disconnected"].includes(status) ||
+        !Array.isArray(state.acceptedFeatures)) return;
     const old = remotes.get(nodeId);
-    if (old?.addedAtMs && (!state.addedAtMs || old.addedAtMs > state.addedAtMs)) return;
-    if (old && old.addedAtMs === state.addedAtMs) {
-      if (connectionGeneration < old.connectionGeneration) return;
-      if (connectionGeneration === old.connectionGeneration) {
-        if (enumerated || old.status === "disconnected" ||
-          (old.status === "connected" && status === "connecting")) return;
-        if (old.status === status && old.grantedScope === state.grantedScope) return;
-      }
+    if (old && connectionGeneration < old.connectionGeneration) return;
+    if (!pool.accept(state)) return;
+    if (old && connectionGeneration === old.connectionGeneration) {
+      if (enumerated || (old.status === "connected" && status === "connecting")) return;
+      if (old.status === "disconnected") {
+        // Goodbye 先于宿主状态到达时，只补齐这一次断开的分类。
+        if (status !== "disconnected" || old.disconnectCategory || !state.disconnectCategory) return;
+      } else if (old.status === status && old.grantedScope === state.grantedScope) return;
     }
     remotes.set(nodeId, state);
     if (!localId) return;
@@ -177,7 +185,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     void open({
       nodeId, grantedScope: state.grantedScope === "remote_client" ? "remote_client" : "unknown",
       protocolVersion: 1, productVersion: "", acceptedFeatures: [...state.acceptedFeatures],
-    });
+    }, connectionGeneration);
   }
 
   function disconnectLocal() {
@@ -202,7 +210,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       if (localId !== next.nodeId) emit({ type: "removed", nodeId: localId });
       localId = next.nodeId;
       disconnected = false;
-      await open(next);
+      await open(next, null);
       return !closed && !disconnected && ticket === disconnectRevision && !!connections.get(next.nodeId)?.system?.valid();
     } catch { return false; }
     finally { connecting = false; }
@@ -232,10 +240,17 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
           else if (localId) connections.get(localId)?.receive?.(frame);
         })),
         register(bridge.on("auriga://host-disconnected", disconnectLocal)),
-        register(bridge.on("auriga://remote-server-frame", ({ nodeId, frame }) => {
-          // 宿主节点事件负责断线。远端总线上的无关联帧不能证明所属代次。
-          if (nodeId !== localId && ("requestId" in frame || "subscriptionId" in frame))
-            connections.get(nodeId)?.receive?.(frame);
+        register(bridge.on("auriga://remote-server-frame", event => {
+          if (closed || !event) return;
+          const { nodeId, connectionGeneration, frame } = event;
+          if (!frame || typeof frame !== "object" || nodeId === localId ||
+              !validRemoteIdentity(nodeId, connectionGeneration)) return;
+          const entry = connections.get(nodeId);
+          if (entry?.connectionGeneration !== connectionGeneration) return;
+          if (frame.type === "goodbye") {
+            const remote = remotes.get(nodeId);
+            if (remote) applyRemote({ ...remote, status: "disconnected", grantedScope: null, acceptedFeatures: [] });
+          } else entry.receive?.(frame);
         })),
         register(bridge.on("auriga://remote-node-state", state => applyRemote(state))),
       ]);
@@ -245,7 +260,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       if (!local.nodeId) throw new Error("缺少本机标识");
       localId = local.nodeId;
       if (disconnected || !local.connected) disconnectLocal();
-      else void open(local);
+      else void open(local, null);
       const early = [...remotes.values()];
       remotes.clear();
       for (const remote of early) applyRemote(remote);

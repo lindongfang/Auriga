@@ -11,12 +11,13 @@ const rows = (title: string) => title ? [{ sessionId: "same", title }, { session
 function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = false) {
   const handlers = new Map<string, (data: unknown) => void>();
   const stops: string[] = [];
-  const sent: { id: string; frame: ClientFrame }[] = [];
+  const sent: { id: string; frame: ClientFrame; connectionGeneration: number | undefined }[] = [];
   const calls: string[] = [];
-  const gate = Promise.withResolvers<void>();
+  let go!: () => void;
+  const gate = new Promise<void>(resolve => { go = resolve; });
   async function step(name: string) {
     calls.push(name);
-    if (name === delay) await gate.promise;
+    if (name === delay) await gate;
     if (name === fail) throw new Error("private-marker");
   }
   const bridge: DirectoryBridge = {
@@ -40,8 +41,8 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
       await step("list");
       return [remote("A"), remote("B"), remote("local"), { ...remote("C"), status: "connecting" }];
     },
-    async send(id, frame) {
-      sent.push({ id: id ?? "local", frame });
+    async send(id, frame, connectionGeneration?: number) {
+      sent.push({ id: id ?? "local", frame, connectionGeneration });
       if (frame.type === "subscribe" && !id) await step("watch");
     },
   };
@@ -59,7 +60,8 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
         outcome: error ? { status: "error", message: "private-marker" }
           : { status: "ok", response: { action: "session_list", data: { sessions: rows(title) } } } };
     if (target === "local") fire("server-frame", frame);
-    else fire("remote-server-frame", { nodeId: target, frame });
+    else fire("remote-server-frame", { nodeId: target,
+      connectionGeneration: sent.find(entry => entry.frame === request)?.connectionGeneration, frame });
   }
   function dispose() {
     app.dispose();
@@ -74,7 +76,7 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
     const expected = events.filter(name => name !== fail).map(name => "auriga://" + name);
     expect([...stops].sort()).toEqual(expected.sort());
   }
-  return { ...app, bridge, dispose, fire, state, node, reply, frames, calls, stops, checkStops, sent, go: () => gate.resolve() };
+  return { ...app, bridge, dispose, fire, state, node, reply, frames, calls, stops, checkStops, sent, go };
 }
 
 const events = ["server-frame", "host-disconnected", "remote-server-frame", "remote-node-state"];

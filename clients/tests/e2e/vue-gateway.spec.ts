@@ -1,10 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
+import type {
+  PairedDeviceSummary, PairingRequestDecidedResult, PendingPairingRequestSummary, RemotePeerRole,
+} from "@auriga/contract-client";
 
-async function candidate(page: Page, admin = false, disconnect = "") {
+async function candidate(page: Page, admin = false, disconnect = "", revokeBeforeList = false) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("private-marker")) errors.push(e.type()); });
-  await page.addInitScript(({ admin, disconnect }) => {
+  await page.addInitScript(({ admin, disconnect, revokeBeforeList }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const events = new Map<string, number>();
     const calls: string[] = [];
@@ -14,9 +17,12 @@ async function candidate(page: Page, admin = false, disconnect = "") {
     let enabled = false;
     const addr = admin ? "[::ffff:127.0.0.1]:48443" : "127.0.0.1:48443";
     const expiresAtMs = Date.now() + 300000;
-    const requests = ["notifier", "client", "client", "client"].map((role, i) => ({ deviceId: "dev" + i, requestId: "req" + i,
-      role, publicKeyFingerprint: key, expiresAtMs, status: "pending" }));
-    const devices = ["notifier", "client"].map((role, i) => ({ deviceId: "trusted" + i,
+    const requests = (["notifier", "client", "client", "client"] as const).map((role, i) => ({
+      deviceId: "dev" + i, requestId: "req" + i, role, publicKeyFingerprint: key,
+      createdAtMs: Date.now(), expiresAtMs, status: "pending",
+    } satisfies PendingPairingRequestSummary));
+    let deviceWatch = "";
+    const devices: PairedDeviceSummary[] = (["notifier", "client"] as const).map((role, i) => ({ deviceId: "trusted" + i,
       role, publicKeyFingerprint: key, revoked: false, authGeneration: 1, boundPushTargetCount: 2,
       pushTargetConfigured: true, pushBindingNotifierId: "pt_" + "f".repeat(32), hpkePublicKey: "private-marker" }));
     const url = "https://" + addr;
@@ -34,13 +40,16 @@ async function candidate(page: Page, admin = false, disconnect = "") {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; frame: { type: string; requestId: string;
-          command: { action: string; payload: { requestId: string; approve: boolean; deviceId: string; grantedRole: string } } } }) {
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
+          frame: { type: string; requestId: string; subscriptionId: string; target: { topic?: string };
+            command: { action: string; payload: { requestId: string; approve: boolean; deviceId: string; grantedRole?: RemotePeerRole } } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
           if (cmd === "plugin:event|unlisten") return;
           if (cmd === "desktop_bootstrap_state") return { ...remote("L", admin ? "local_admin" : "local_owner"), connected: true };
           if (cmd === "desktop_remote_nodes_list") return [remote("R", "remote_client"), remote("N", "remote_notifier")];
           const f = args.frame;
+          if (f.type === "subscribe" && f.target.topic === "paired_devices") deviceWatch = f.subscriptionId;
+          if (f.type === "unsubscribe" && f.subscriptionId === deviceWatch) deviceWatch = "";
           if (f.type !== "command") return;
           const { action, payload } = f.command;
           const id = args.nodeId ?? "L";
@@ -52,8 +61,23 @@ async function candidate(page: Page, admin = false, disconnect = "") {
           if (["remote_enable", "remote_disable", "remote_pairing_code", "pairing_request_decide", "device_revoke"].includes(action))
             writes.push(payload);
           if (action === "remote_enable" || action === "remote_disable") enabled = action === "remote_enable";
-          const target = requests.find(r => r.requestId === payload.requestId);
-          if (action === "pairing_request_decide" && target) requests.splice(requests.indexOf(target), 1);
+          let decision: PairingRequestDecidedResult | undefined;
+          if (action === "pairing_request_decide") {
+            const target = requests.find(r => r.requestId === payload.requestId);
+            if (!target) throw new Error("待审请求不存在");
+            requests.splice(requests.indexOf(target), 1);
+            decision = { requestId: target.requestId, status: payload.approve ? "approved" : "rejected" };
+            if (payload.approve) {
+              if (!payload.grantedRole) throw new Error("未指定角色");
+              decision.approvedDevice = { deviceId: target.deviceId, role: payload.grantedRole, authGeneration: 1 };
+              devices.push({ ...decision.approvedDevice, revoked: false, publicKeyFingerprint: target.publicKeyFingerprint });
+            }
+          }
+          if (action === "device_list" && revokeBeforeList) {
+            const snapshot = devices.map(d => d.deviceId === "dev0" ? { ...d, revoked: true, authGeneration: 2 } : d);
+            callbacks.get(events.get("auriga://server-frame")!)!({ payload: { type: "watch_update",
+              subscriptionId: deviceWatch, revision: 1, state: { topic: "paired_devices", snapshot } } });
+          }
           if (action === "device_revoke") {
             const i = devices.findIndex(d => d.deviceId === payload.deviceId);
             if (i < 0) throw new Error("设备不存在");
@@ -68,22 +92,20 @@ async function candidate(page: Page, admin = false, disconnect = "") {
             : action === "device_list" ? { devices }
             : action === "device_revoke" ? { deviceId: payload.deviceId, revoked: true }
             : action === "pairing_requests_list" ? { requests }
-            : action === "pairing_request_decide" ? { requestId: payload.requestId,
-              status: payload.approve ? "approved" : "rejected", approvedDevice: payload.approve ?
-                { deviceId: target?.deviceId, role: payload.grantedRole, revoked: false, publicKeyFingerprint: key } : null }
+            : action === "pairing_request_decide" ? decision
             : action === "remote_pairing_code" ? { pairingCode, nodeId: "L", advertiseUrl: url, tlsSpkiFingerprint: key, expiresAtMs }
             : { enabled, listenAddr: addr, tlsMode: "self_signed_spki_pinned", tlsSpkiFingerprint: key,
               activeRemoteConnections: 1, activePairingWindows: 0 };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
           const event = args.nodeId ? "remote-server-frame" : "server-frame";
-          callbacks.get(events.get("auriga://" + event)!)!({ payload: args.nodeId ? { nodeId: id, frame } : frame });
+          callbacks.get(events.get("auriga://" + event)!)!({ payload: args.nodeId ? { nodeId: id, connectionGeneration: args.connectionGeneration, frame } : frame });
         },
       },
     });
-  }, { admin, disconnect });
+  }, { admin, disconnect, revokeBeforeList });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls!);
   const trigger = button("设置");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
@@ -94,7 +116,7 @@ async function candidate(page: Page, admin = false, disconnect = "") {
       document.documentElement.scrollHeight <= innerHeight)).toBe(true);
     expect(errors).toEqual([]);
   };
-  const writes = () => page.evaluate(() => (window as Window & { writes: unknown[] }).writes);
+  const writes = () => page.evaluate(() => (window as Window & { writes?: unknown[] }).writes!);
   return { button, dialog, calls, finish, writes };
 }
 
@@ -145,7 +167,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await finish();
   });
   test("VGWY-002 角色限制和拒绝载荷", async ({ page }) => {
-    const { button, writes, finish } = await candidate(page);
+    const { button, calls, writes, finish } = await candidate(page);
     await button("网关服务").click();
     const request = (id: string) => page.getByRole("article").filter({ hasText: id });
     const approve = (id: string) => request(id).getByRole("button", { name: "审批" }).click();
@@ -163,9 +185,22 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.getByRole("radio", { name: "客户端" })).toBeChecked();
     await button("确认批准").click();
     await expect(request("dev3")).toHaveCount(0);
+    await expect(page.getByText("已批准", { exact: true })).toBeVisible();
+    expect((await calls()).filter(name => name === "L/device_list")).toHaveLength(3);
     expect(await writes()).toEqual([{ requestId: "req0", approve: true, grantedRole: "notifier" },
       { requestId: "req1", approve: true, grantedRole: "notifier" }, { requestId: "req2", approve: false },
       { requestId: "req3", approve: true, grantedRole: "client" }]);
+    await finish();
+  });
+  test("IVW-002 较新的撤销推送优先于批准后的设备查询", async ({ page }) => {
+    const { button, calls, writes, finish } = await candidate(page, false, "", true);
+    await button("网关服务").click();
+    await page.getByRole("article").filter({ hasText: "dev0" }).getByRole("button", { name: "审批" }).click();
+    await button("确认批准").click();
+    await expect(page.getByRole("alert").filter({ hasText: "设备授权未确认" })).toBeVisible();
+    await expect(page.getByText("已批准", { exact: true })).toHaveCount(0);
+    expect((await calls()).filter(name => name === "L/device_list")).toHaveLength(1);
+    expect(await writes()).toEqual([{ requestId: "req0", approve: true, grantedRole: "notifier" }]);
     await finish();
   });
   test("VGWY-003 绑定脱敏和撤销", async ({ page }) => {

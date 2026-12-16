@@ -89,6 +89,18 @@ it.each(["requestId", "nodeId", "pairingSessionId", "fingerprint", "expired", "r
     f.done();
   });
 
+it.each([0, -1, 1.5, 2 ** 53])("VNOD-002 批准快照代次 %s 无效时不得报告成功", async generation => {
+  const f = await fixture();
+  f.poll.mockResolvedValueOnce({ ...f.ticket, status: "approved", node: saved(generation) });
+  f.actions.paste(code());
+  await f.actions.pair("");
+  expect(f.remote()).toBeUndefined();
+  expect(f.state.progress).toBe("");
+  expect(f.state.notice).toContain("不匹配");
+  expect(f.submit).toHaveBeenCalledOnce();
+  f.done();
+});
+
 it.each(["timeout", "dispose"])("VNOD-002 挂起轮询和迟到批准 %s", async cause => {
   const f = await fixture();
   vi.useFakeTimers();

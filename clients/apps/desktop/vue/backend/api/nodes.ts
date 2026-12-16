@@ -1,4 +1,4 @@
-import type { DirectoryBridge, RemoteState } from "../desktop";
+import { validRemoteIdentity, type DirectoryBridge, type RemoteState } from "../desktop";
 import { fingerprint, pairingPreview } from "../../shared/gateway";
 import type { DirectoryNode } from "../../shared/directory";
 
@@ -91,7 +91,7 @@ export function nodeApi(bridge: DirectoryBridge, local: () => string | undefined
       const node = reply.node;
       if (reply.status !== "approved" || !node || node.nodeId !== waiting ||
           !fingerprint(node.spkiSha256) || node.spkiSha256.toLowerCase() !== key.toLowerCase() || node.status !== "connected" ||
-          !Number.isSafeInteger(node.connectionGeneration) || !Array.isArray(node.acceptedFeatures)) return "mismatch";
+          !validRemoteIdentity(node.nodeId, node.connectionGeneration) || !Array.isArray(node.acceptedFeatures)) return "mismatch";
       return { commit() {
         if (stopped || waiting !== node.nodeId) return false;
         const observed = latest;
