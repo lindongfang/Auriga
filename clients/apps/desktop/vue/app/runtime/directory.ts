@@ -3,6 +3,6 @@ import type { DirectoryBridge } from "../../backend/desktop";
 import { createDirectory } from "../../models/directory";
 
 export function startDirectory(bridge: DirectoryBridge) {
-  const { nodes, error, receive } = createDirectory();
-  return { nodes, error, ...connectDirectory(bridge, receive) };
+  const { receive, ...directory } = createDirectory();
+  return { ...directory, ...connectDirectory(bridge, receive) };
 }

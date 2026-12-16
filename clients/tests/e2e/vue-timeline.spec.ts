@@ -103,7 +103,7 @@ async function open(page: Page, large = false) {
     (window as Window & { timelineProbe?: (mode: string, key: number, text: string) =>
       { calls: string[]; copied: string } }).timelineProbe!(String(m), Number(k), String(t)), [mode, key, text]);
   await page.goto("http://127.0.0.1:4175");
-  await button("切换至 远程").click();
+  await expect(button("切换节点")).toContainText("远程");
   await button("A").click();
   await expect(page.locator(".chat-resume-hint")).toBeVisible();
   return { button, probe, errors };

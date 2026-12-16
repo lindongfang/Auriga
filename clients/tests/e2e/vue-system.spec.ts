@@ -58,11 +58,12 @@ async function candidate(page: Page, admin = false) {
   }, admin);
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls!);
   const trigger = button("设置");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
+  if (admin) await dialog.getByRole("button", { name: "本机", exact: true }).click();
   const finish = async () => {
     await expect(dialog).not.toContainText("private-marker");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&

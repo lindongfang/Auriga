@@ -92,15 +92,15 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。当前在 WP3。已迁入 Vue、预览桥、构建守卫与增量索引。下一步完成恢复、详情、远程连接及类型适配，再复验三份产物。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮协议适配与单元回归，正在复核双内核、全量类型与 WP5 工作台。下一步完成原生测试资产适配并核对真实独立节点。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
 | 0 | 基线已核对，编码前两轮通过 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
 | 1 | 迁入完成，独立产物待协议复验 | `fb30c0c7`，见 VI-010 | 无，旧壳仍使用 dist/web |
 | 2 | 进行中，已接入索引和按页面区分订阅 | `1276e28c` 内核与隔离，`d0965fdf`、`wp3-rows2.log` 同名行窗口、待办与协作区六项 | 无，共享 TypeScript 客户端适配 |
-| 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
-| 4 | 待实施，工作台其余功能 | WP5 | 计划无 |
+| 3 | 进行中，恢复与编辑已接入，待原生联调 | `99b0850c`、`fa739884`、`02297e9e` | 无，R-01 不移植，R-02 先取证 |
+| 4 | 进行中，已接入清单、远端首选与窄窗修复 | WP5，VI-006 至 009 双核专项复核通过 | 无，Vue 与验证资产 |
 | 5 | 待实施，候选与独立交付核验 | WP6、WP7 | 计划无，组包例外事前记录 |
 | 6 | 切换条件未满足，保留旧生产 | 依赖候选通过，未清退 | 无 |
 
@@ -133,6 +133,7 @@ mode: required
 - WP3 `fa739884` 详情分段、正文完整读取和草稿保护：VCTX-004 起初立即写入 1024 字符预览，接入后连同跨段 UTF-8、回看与取消 53/53。合计 63 套 813 例通过（`wp3-tests2.log`）。客户端 `check:static` 退出 0（`wp3-check3.log`），修正许可测试缺少 Node URL 导入。候选完整构建和双核待复核，WP4 继续补编辑回退后发送顺序。
 - WP3 P-02 至 P-05 核对成功回执和授权摘要，保持相同请求号的未知结果保护。创建与改名、合同夹具 108/108（`remote-ack-order-green.log`）。P-05 文件可用性、详情、原文动作三组两核 32/32（`details-2055-c-e2e.log`）。首次 WebKit 长单行展开超时（`details-2051-a-e2e.log`），限制长行排版、仅最后滚动时读布局后通过。`cargo test --locked -p auriga-protocol --all-features` 45/45，六个客户端消费者通过，调试与测试配置关闭调试信息、增量编译，Windows 同用户所有权（`wp3-contract.log`、`wp3-consumers.log`）。
 - WP4 编辑额外反例从 17 项失败至限内、限外与订阅屏障均通过，普通发送、配置共 89/89（`wp4-revision-{red,1}.log`）。先用同一请求号预检显式档位及其失效时的无覆写内容，确认后按仍有效的选项选择一份执行。附件未知不代删，释放失败不保证清理，纯附件提交前展示随附摘要。本轮单元总计 863/863（`wp4-unit4.log`），候选构建已过。测试目录额外严格检查发现浏览器与 Node 环境声明差异，正在复核。
+- WP5 D-07 本机就绪优先、否则首个可用远端、手选不被抢占。相关单测 127/127、双内核 38/38（`remote-selection-*.log`）。VI-006 至 009 双内核新增 10/10，加上调整首次目标前提的时间线 12/12，跨宽度锚点偏移两核均小于 1 px。全量双核在复验。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |

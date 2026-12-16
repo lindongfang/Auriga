@@ -1,0 +1,205 @@
+import { expect, test, type Page } from "@playwright/test";
+import { openAgentSession } from "../support/agent-session";
+import { gateItems } from "../support/gate-data";
+
+async function layout(page: Page, holdLocal = false) {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.name));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.type()); });
+  await page.addInitScript(({ items, hold }) => {
+    const handlers = new Map<number, (event: unknown) => void>();
+    const events = new Map<string, number>();
+    const emit = (name: string, payload: object) => handlers.get(events.get("auriga://" + name)!)!({ payload });
+    const writes: object[] = [];
+    let release: (() => void) | undefined;
+    const remote = { nodeId: "R", label: "R", grantedScope: "remote_client", status: "connected",
+      connectionGeneration: 1, acceptedFeatures: [] };
+    Object.assign(window, {
+      layoutProbe(step: string) {
+        if (step === "ready") release!();
+        if (step === "offline") emit("host-disconnected", {});
+        return writes;
+      },
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+      __TAURI_INTERNALS__: {
+        transformCallback(fn: (event: unknown) => void) { handlers.set(handlers.size + 1, fn); return handlers.size; },
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
+          frame: { type: string; requestId: string; command: { action: string;
+            payload: { sessionId: string; elicitationId: string; decision: { kind: string } } } } }) {
+          if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
+          if (cmd === "plugin:event|unlisten" || cmd === "desktop_probe_remote_connections") return;
+          if (cmd === "desktop_bootstrap_state") return { platform: "tauri-windows", nodeId: "L", grantedScope: "local_owner",
+            acceptedFeatures: [], connected: true, protocolVersion: 1, productVersion: "1" };
+          if (cmd === "desktop_remote_nodes_list") return [remote];
+          const f = args.frame;
+          if (f.type !== "command") return;
+          const { action, payload } = f.command;
+          const { sessionId, elicitationId } = payload;
+          let data: object;
+          switch (action) {
+            case "session_list":
+              data = { sessions: [{ sessionId: "s", generation: "g", title: args.nodeId ? "Remote" : "Test s", isRunning: true }] };
+              break;
+            case "session_history_page":
+              data = { sessionId, generation: "g", items, boundarySeq: 10, persistedWatermarkSeq: 10, hasWriteGap: false,
+                firstTurn: 1, lastTurn: 1, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, nextContinuation: null };
+              break;
+            case "session_subagents_list": data = { sessionId, generation: "g", subagents: [] }; break;
+            case "elicitation_respond":
+              writes.push({ node: args.nodeId ?? "L", action, payload });
+              data = { sessionId, elicitationId, status: payload.decision.kind === "cancelled" ? "cancelled" : "submitted" };
+              break;
+            default: throw Error("Unexpected command " + action);
+          }
+          const reply = () => {
+            const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
+            if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
+            else emit("server-frame", frame);
+          };
+          if (hold && !args.nodeId && action === "session_list") release = reply;
+          else reply();
+        },
+      },
+    });
+  }, { hold: holdLocal, items: gateItems().filter(item => item.itemKey !== "b") });
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const probe = (step = "") => page.evaluate(value =>
+    (window as Window & { layoutProbe?: (step: string) => object[] }).layoutProbe!(value), step);
+  await expect(page.locator("html")).toHaveAttribute("data-platform", "tauri-windows");
+  return { button, probe, errors };
+}
+
+for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权按钮 " + width, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 600 : 700 });
+  const { button, errors, probe } = await layout(page);
+  await button("Test s").click();
+  const reader = page.getByLabel("消息时间线");
+  const latest = button("回到最新");
+  const action = button(width === 390 ? "完成授权" : "取消授权").first();
+  await expect(action).toBeEnabled();
+  await expect.poll(() => reader.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await reader.hover();
+  await page.mouse.wheel(0, -650);
+  await expect(latest).toBeVisible();
+  // 用滚轮对齐实际阅读区，避免定位器自动滚动掩盖浮条遮挡。
+  const offset = () => action.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return box.top + box.height / 2 - el.closest(".reader")!.getBoundingClientRect().bottom + 24;
+  });
+  await page.mouse.wheel(0, Math.round(await offset()));
+  await expect.poll(async () => Math.abs(await offset())).toBeLessThan(2);
+  const point = await action.evaluate(el => {
+    const a = el.getBoundingClientRect();
+    const b = document.querySelector(".latest")!.getBoundingClientRect();
+    const x = a.left + a.width / 2;
+    const y = a.top + a.height / 2;
+    return { x, y, hit: el.contains(document.elementFromPoint(x, y)),
+      separate: a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top };
+  });
+  expect(point.separate).toBe(true);
+  expect(point.hit).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => probe()).toEqual([{ node: "L", action: "elicitation_respond", payload: {
+    sessionId: "s", elicitationId: "web", decision: { kind: width === 390 ? "url_auth_completed" : "cancelled" },
+  } }]);
+  expect(await reader.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(28);
+  await expect(latest).toBeVisible();
+  await latest.click();
+  await expect.poll(() => reader.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  expect(errors).toEqual([]);
+});
+
+test("VPRD-002 VI-007 分隔条调宽后缩窗，Esc 关闭任务抽屉并还焦", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { button, stage, errors } = await openAgentSession(page, "daylight", false, [], {
+    root: [{ kind: "plan_checklist", planChecklist: { items: [{ id: "one", text: "复查键盘焦点", status: "pending" }] } }],
+    agents: [], children: {},
+  }, "tauri-windows");
+  const input = page.getByLabel("消息正文", { exact: true });
+  await input.fill("保留草稿");
+  const tasks = button("任务");
+  await tasks.click();
+  await expect(stage).toContainText("复查键盘焦点");
+  const divider = page.getByRole("separator", { name: "调整协作区" });
+  await divider.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(divider).toHaveAttribute("aria-valuenow", "348");
+  await expect(divider).toBeFocused();
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await expect(button("收起抽屉")).toBeVisible();
+  await expect.poll(() => stage.evaluate(el => el.contains(document.activeElement) &&
+    !!document.activeElement?.getClientRects().length)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(stage).toBeHidden();
+  await expect(button("收起抽屉")).toBeHidden();
+  await expect(tasks).toBeFocused();
+  await expect(input).toHaveValue("保留草稿");
+  expect(errors).toEqual([]);
+});
+
+test("VPRD-002 VI-008 待机和断线时节点菜单在侧栏内可见可点", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { button, probe, errors } = await layout(page, true);
+  const switcher = button("切换节点");
+  const menu = page.locator(".node-popover");
+  const remote = menu.getByRole("button", { name: "R", exact: true });
+  async function checkMenu() {
+    if (!await menu.isVisible()) await switcher.click();
+    await expect(remote).toBeVisible();
+    const bounds = await menu.evaluate(el => {
+      const shell = el.closest(".workbench")!;
+      const side = el.closest(".sidebar")!.getBoundingClientRect();
+      const contained = [el, ...el.querySelectorAll("button, .node-pick")].every(target => {
+        const b = target.getBoundingClientRect();
+        return b.width > 0 && b.height > 0 && b.left >= Math.max(0, side.left) && b.right <= Math.min(innerWidth, side.right) &&
+          b.top >= Math.max(0, side.top) && b.bottom <= Math.min(innerHeight, side.bottom) &&
+          target.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+      });
+      return { contained, overflowX: shell.scrollWidth - shell.clientWidth, overflowY: shell.scrollHeight - shell.clientHeight };
+    });
+    expect(bounds).toEqual({ contained: true, overflowX: 0, overflowY: 0 });
+  }
+  await expect(page.locator(".standby-state")).toContainText("正在加载会话");
+  await checkMenu();
+  await page.setViewportSize({ width: 390, height: 600 });
+  await checkMenu();
+  await probe("ready");
+  await expect(button("Test s")).toBeVisible();
+  await checkMenu();
+  await probe("offline");
+  await expect(page.locator(".standby-state")).toContainText("已断开");
+  await checkMenu();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await checkMenu();
+  await remote.click();
+  await expect(button("Remote")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("VPRD-002 VI-009 Windows 断线重连按钮避开窗口控件", async ({ page }) => {
+  const { button, probe, errors } = await layout(page);
+  await expect(button("Test s")).toBeVisible();
+  await probe("offline");
+  const reconnect = button("重新连接宿主");
+  const controls = page.getByRole("group", { name: "窗口控制" });
+  for (const [width, height] of [[1440, 900], [1024, 700], [640, 650], [390, 600]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(reconnect).toBeEnabled();
+    await expect(controls).toBeVisible();
+    const dock = (await controls.boundingBox())!;
+    const box = (await reconnect.boundingBox())!;
+    expect(box.x + box.width <= dock.x || box.y >= dock.y + dock.height).toBe(true);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const hits = await reconnect.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return [0.1, 0.25, 0.5, 0.75, 0.9].map(fraction =>
+        el.contains(document.elementFromPoint(rect.left + fraction * rect.width, rect.top + rect.height / 2)));
+    });
+    expect(hits).toEqual([true, true, true, true, true]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+  }
+  expect(errors).toEqual([]);
+});

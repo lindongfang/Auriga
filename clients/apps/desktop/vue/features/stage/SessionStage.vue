@@ -34,6 +34,7 @@ const snapBrowser = ref<InstanceType<typeof FileBrowser>>();
 const browser = ref<InstanceType<typeof FileBrowser>>();
 const agents = ref<InstanceType<typeof AgentBrowser>>();
 defineExpose({
+  focusPanel,
   escape: () => snapBrowser.value
     ? snapBrowser.value.escape()
     : (browser.value ? browser.value.escape() : agents.value?.escape()),
@@ -110,11 +111,12 @@ async function copyInspectJson() {
   }
 }
 
-onMounted(() => {
+function focusPanel() {
   if (close.value?.getClientRects().length) close.value.focus();
   else if (backBtn.value?.getClientRects().length) backBtn.value.focus();
   else panelEl.value?.focus();
-});
+}
+onMounted(focusPanel);
 onBeforeUnmount(() => {
   emit("codeStageChange", false);
   clearTimeout(copyTimer);

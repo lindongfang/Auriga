@@ -34,12 +34,14 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
     },
     async bootstrap() {
       await step("boot");
-      return { nodeId: "local", connected: scope !== "offline", grantedScope: scope as "local_owner",
+      return { nodeId: scope === "missing" ? "" : "local", connected: scope !== "offline" && scope !== "missing",
+        grantedScope: scope as "local_owner",
         productVersion: "test", protocolVersion: 1, acceptedFeatures: [] };
     },
     async remotes() {
       await step("list");
-      return [remote("A"), remote("B"), remote("local"), { ...remote("C"), status: "connecting" }];
+      return [remote("A"), remote("B"), ...(scope === "missing" ? [] : [remote("local")]),
+        { ...remote("C"), status: "connecting" }];
     },
     async send(id, frame, connectionGeneration?: number) {
       sent.push({ id: id ?? "local", frame, connectionGeneration });
@@ -57,7 +59,7 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
       ? { type: "watch_update", subscriptionId: request.subscriptionId, revision,
         state: { topic: "sessions_summary", snapshot: rows(title) } }
       : { type: "command_result", requestId: "requestId" in request && request.requestId,
-        outcome: error ? { status: "error", message: "private-marker" }
+        outcome: error ? { status: "err", category: "internal_unavailable", message: "private-marker" }
           : { status: "ok", response: { action: "session_list", data: { sessions: rows(title) } } } };
     if (target === "local") fire("server-frame", frame);
     else fire("remote-server-frame", { nodeId: target,
@@ -80,6 +82,98 @@ function fixture(delay = "", scope = "local_owner", fail = "", rejectCleanup = f
 }
 
 const events = ["server-frame", "host-disconnected", "remote-server-frame", "remote-node-state"];
+
+it.each(["local_owner", "local_admin", "offline", "failed", "missing"])(
+  "IVW-001 摘要与授权逆序到达，本机 %s 后按真实目录顺序选取", async mode => {
+    const f = fixture("list", mode === "failed" ? "local_owner" : mode);
+    await tick();
+    f.state(remote("B", 2));
+    f.state(remote("A", 2));
+    await tick();
+    f.reply("B", "B", true);
+    expect(f.selected.value).toBeNull();
+    f.go();
+    await tick();
+    expect(f.nodes.value.filter(n => !n.local).map(n => n.nodeId).slice(0, 2)).toEqual(["A", "B"]);
+    expect(f.selected.value).toBeNull();
+    f.reply("A", "A", true);
+    if (mode === "local_owner" || mode === "failed") {
+      expect(f.selected.value).toBeNull();
+      f.reply("local", "owner", false, 0, "local", mode === "failed");
+      await tick();
+    } else expect(f.frames("local")).toEqual([]);
+    expect(f.selected.value?.nodeId).toBe(mode === "local_owner" ? "local" : "A");
+    if (mode === "local_admin") expect(f.node()?.settings).toBe("local");
+    expect(f.node("A")?.sessions[0]?.title).toBe("A");
+    f.dispose();
+  });
+
+it("IVW-001 同步中手选 B 后，本机和 A 的迟到响应、断线与撤权均不抢占", async () => {
+  const f = fixture("list");
+  await tick();
+  f.state(remote("B", 2));
+  await tick();
+  f.reply("B", "B", true);
+  const original = f.node("B")!;
+  expect(f.select(original)).toBe(original);
+  f.go();
+  await tick();
+  f.reply("A", "A");
+  f.reply("local", "L");
+  await tick();
+  expect(f.selected.value).toBe(original);
+  f.state({ ...remote("B", 2), status: "disconnected" });
+  expect(f.selected.value).toMatchObject({ nodeId: "B", status: "disconnected", sessions: [] });
+  expect(f.select(original)).toBeUndefined();
+  f.state(remote("B", 3, "remote_notifier"));
+  f.reply("B", "stale");
+  expect(f.selected.value).toMatchObject({ nodeId: "B", status: "restricted", settings: "basic", sessions: [] });
+  f.state(remote("B", 4));
+  await tick();
+  f.reply("B", "fresh", true, 1);
+  expect(f.selected.value?.sessions[0]?.title).toBe("fresh");
+  expect(f.select(original)).toBeUndefined();
+  f.state({ ...remote("B", 5), addedAtMs: 10 });
+  await tick();
+  f.reply("B", "other registration", true, 2);
+  expect(f.selected.value).toMatchObject({ nodeId: "B", status: "disconnected", sessions: [] });
+  expect(f.select(f.node("B")!)?.sessions[0]?.title).toBe("other registration");
+  f.dispose();
+});
+
+it("IVW-001 自动已选 B 的断线不触发再次选择或已恢复的本机抢占", async () => {
+  const f = fixture();
+  await tick();
+  f.state(remote("A", 2, "remote_notifier"));
+  f.reply("B", "B", true);
+  f.fire("host-disconnected");
+  expect(f.selected.value?.nodeId).toBe("B");
+  f.state({ ...remote("B", 1), status: "disconnected" });
+  f.state(remote("A", 3));
+  await tick();
+  f.reply("A", "A", true, 1);
+  expect(f.selected.value).toMatchObject({ nodeId: "B", status: "disconnected", sessions: [] });
+  expect(f.select(f.node("A")!)?.nodeId).toBe("A");
+  f.dispose();
+});
+
+it("IVW-001 启动结束时全部不可用，保留管理且不把后续探活当作初选", async () => {
+  const f = fixture("", "local_admin");
+  await tick();
+  f.state(remote("A", 2, "remote_notifier"));
+  f.state({ ...remote("B", 1), status: "disconnected" });
+  f.state({ ...remote("C", 1), status: "disconnected" });
+  expect(f.selected.value).toBeNull();
+  expect(f.node()?.settings).toBe("local");
+  expect(f.node("A")?.settings).toBe("basic");
+  f.state(remote("B", 3));
+  await tick();
+  f.reply("B", "new", true, 1);
+  expect(f.selected.value).toBeNull();
+  expect(f.select(f.node("B")!)?.status).toBe("ready");
+  f.dispose();
+});
+
 it.each(events)("VCON-002 注册屏障 %s", async name => {
   const f = fixture(name);
   await tick();

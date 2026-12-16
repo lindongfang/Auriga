@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const url = "http://127.0.0.1:4175/";
 
@@ -13,11 +13,11 @@ test("VCON-007 无桥禁止回退到预览", async ({ page }) => {
   }
 });
 
-test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) => {
+async function directory(page: Page, mode: "owner" | "manual" | "admin" | "offline" = "owner") {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", msg => { if (msg.text().includes("private-marker")) errors.push(msg.text()); });
-  await page.addInitScript(() => {
+  await page.addInitScript(mode => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const watches = new Map<string, { subscriptionId: string; connectionGeneration: number | undefined }>();
@@ -43,8 +43,12 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
             return args.handler;
           }
           if (cmd === "plugin:event|unlisten") return;
-          if (cmd === "desktop_bootstrap_state") return { ...remote("L", "local_owner"), connected: true };
-          if (cmd === "desktop_remote_nodes_list") return [remote("A"), remote("B", "remote_notifier")];
+          if (cmd === "desktop_bootstrap_state") return { ...remote("L", mode === "admin" ? "local_admin" : "local_owner"),
+            connected: mode !== "offline" };
+          if (cmd === "desktop_remote_nodes_list") return mode === "offline" ?
+            [{ ...remote("A"), status: "disconnected", grantedScope: null }, remote("B", "remote_notifier")] :
+            [remote("A"), remote("B", mode === "owner" ? "remote_notifier" : "remote_client")];
+          if (cmd === "desktop_probe_remote_connections") return;
           if (!["desktop_send_frame", "desktop_remote_send_frame"].includes(cmd)) {
             outgoing.push(cmd);
             throw new Error("unexpected command");
@@ -65,6 +69,15 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
         },
       },
       directoryProbe(stage: string) {
+        if (stage.startsWith("ready:")) {
+          const id = stage.slice(6);
+          const { subscriptionId, connectionGeneration } = watches.get(id)!;
+          const frame = { type: "watch_update", subscriptionId, revision: 1,
+            state: { topic: "sessions_summary", snapshot: [{ sessionId: "same", title: id + "会话" }] } };
+          if (id === "L") emit("server-frame", frame);
+          else emit("remote-server-frame", { nodeId: id, connectionGeneration, frame });
+        }
+        if (stage === "lost") emit("remote-node-state", { ...remote("B"), status: "disconnected", grantedScope: null });
         if (stage === "list") pending.forEach(resolve => resolve());
         if (stage === "push") for (const [id, { subscriptionId, connectionGeneration }] of watches) {
           const frame = { type: "watch_update", subscriptionId, revision: 1,
@@ -82,7 +95,7 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
         return outgoing;
       },
     });
-  });
+  }, mode);
   const probe = (stage: string) => page.evaluate(s =>
     (window as Window & { directoryProbe?: (stage: string) => string[] }).directoryProbe!(s), stage);
   await page.setViewportSize({ width: 390, height: 600 });
@@ -92,6 +105,11 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
   const openNodes = async () => {
     if (!(await pop.isVisible())) await switcher.click();
   };
+  return { probe, switcher, pop, openNodes, errors };
+}
+
+test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) => {
+  const { probe, pop, openNodes, errors } = await directory(page);
   await openNodes();
   const local = pop.getByRole("region", { name: "本机", exact: true });
   const a = pop.getByRole("region", { name: "A", exact: true });
@@ -123,5 +141,51 @@ test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) 
   await expect(page.locator(".sidebar-list")).toContainText("L<img src=x>");
   await expect(page.locator("body")).not.toContainText("private-marker");
   expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("IVW-001 本机仅管理员时按目录选中 A，保留本机运维设置", async ({ page }) => {
+  const { probe, switcher, errors } = await directory(page, "admin");
+  await expect(switcher).toContainText("本机");
+  await probe("ready:B");
+  await expect(switcher).toContainText("本机");
+  await probe("ready:A");
+  await expect(switcher).toContainText("A");
+  await expect(page.locator(".sidebar-list")).toContainText("A会话");
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "本机", exact: true }).click();
+  await expect(page.getByRole("button", { name: "网关服务", exact: true })).toBeVisible();
+  expect(await probe("calls")).not.toContain("L:session_list");
+  expect(errors).toEqual([]);
+});
+
+test("IVW-001 本机待定时手选 B，放行其他摘要后断线不跳台", async ({ page }) => {
+  const { probe, switcher, openNodes, pop, errors } = await directory(page, "manual");
+  await expect(switcher).toContainText("本机");
+  await probe("ready:B");
+  await openNodes();
+  await pop.getByRole("button", { name: "B", exact: true }).click();
+  await probe("ready:A");
+  await probe("ready:L");
+  await probe("list");
+  await expect(page.locator(".sidebar-list")).toContainText("B会话");
+  await probe("lost");
+  await expect(switcher).toContainText("B");
+  await expect(page.getByRole("region", { name: "B", exact: true })).toContainText("已断开");
+  await expect(page.getByRole("button", { name: "切换至 本机" })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("B会话");
+  expect(errors).toEqual([]);
+});
+
+test("IVW-001 全部无会话权限时保留离线提示和桌面连接管理", async ({ page }) => {
+  const { probe, errors } = await directory(page, "offline");
+  await expect(page.getByRole("button", { name: "重新连接宿主" })).toBeVisible();
+  await page.getByRole("button", { name: "管理桌面连接" }).click();
+  const panel = page.getByRole("dialog", { name: "管理桌面连接" });
+  await expect(panel.getByRole("button", { name: "重新连接", exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "网关服务" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  expect(await probe("calls")).toEqual([]);
   expect(errors).toEqual([]);
 });

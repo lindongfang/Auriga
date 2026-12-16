@@ -57,7 +57,7 @@ async function fixture(page: Page, admin = false) {
   }, admin);
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const probe = (stage = "") => page.evaluate(s => (window as Window & { lifecycle(s: string): string[] }).lifecycle(s), stage);
+  const probe = (stage = "") => page.evaluate(s => (window as Window & { lifecycle?(s: string): string[] }).lifecycle!(s), stage);
   const open = button("设置");
   await expect(open).toBeVisible();
   const check = async () => {
@@ -120,6 +120,7 @@ for (const width of [390, 1280]) test.describe(String(width), () => {
     const { open, button, probe, check } = await fixture(page, width === 390);
     const local = page.getByRole("region", { name: "本机", exact: true });
     await open.click();
+    if (width === 390) await button("本机").click();
     await button("节点连接").click();
     await button("停止本机宿主").click();
     await button("取消").click();
@@ -140,7 +141,11 @@ for (const width of [390, 1280]) test.describe(String(width), () => {
     await expect(button("重新连接宿主")).toHaveCount(0);
     const calls = await probe("lost");
     expect(calls.filter(c => c.includes("shutdown"))).toEqual(["L/host_shutdown", "L/host_shutdown"]);
-    if (width === 390) expect(calls).not.toContain("L/session_list");
+    if (width === 390) {
+      expect(calls).not.toContain("L/session_list");
+      await expect(button("切换节点")).toContainText("R");
+      await button("切换节点").click();
+    }
     await expect(local).toContainText("已断开");
     await expect(button("重新连接宿主")).toBeVisible();
     await check();

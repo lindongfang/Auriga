@@ -110,6 +110,7 @@ async function candidate(page: Page, admin = false, disconnect = "", revokeBefor
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
+  if (admin) await dialog.getByRole("button", { name: "本机", exact: true }).click();
   const finish = async () => {
     await expect(page.locator("body")).not.toContainText("private-marker");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&

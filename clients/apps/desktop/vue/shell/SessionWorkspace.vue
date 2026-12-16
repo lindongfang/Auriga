@@ -149,9 +149,15 @@ const themeIcons: Record<ThemeName, WorkbenchIconName> = {
 const isMac = computed(() =>
   isMacPlatform(props.platform || document.documentElement.dataset.platform, navigator.userAgent));
 const modHint = computed(() => (isMac.value ? "⌘ + " : "Ctrl + "));
+const stage = ref<InstanceType<typeof SessionStage>>();
+const standbyPanel = ref<HTMLElement>();
 watch(() => geometry.value.dockRight, docked => {
-  if (!docked && page.value) void nextTick(() => root.value?.querySelector<HTMLElement>(".stage button")?.focus());
-});
+  if (docked || !page.value) return;
+  const active = document.activeElement;
+  if (active?.closest('[role="dialog"]') || (active?.closest(".stage") && active.getClientRects().length)) return;
+  if (stage.value) stage.value.focusPanel();
+  else standbyPanel.value?.focus();
+}, { flush: "post" });
 const { prefs, priority, filter, counts, railStats, labels, groups, directories, collapsed, filteredOut, toggleAll, view, choose, select, reveal, showCurrent } =
   sidebar(() => props.node, props.actions, search);
 const nodeFolded = ref(false);
@@ -493,7 +499,6 @@ function closeOutsideDensity(event: PointerEvent) {
 onMounted(() => document.addEventListener("pointerdown", closeOutsideDensity));
 onBeforeUnmount(() => document.removeEventListener("pointerdown", closeOutsideDensity));
 
-const stage = ref<InstanceType<typeof SessionStage>>();
 function back() {
   if (s.editor || s.submitting) return;
   if (densityOpen.value) { densityOpen.value = false; densityBtn.value?.focus(); return; }
@@ -1010,7 +1015,7 @@ const chatStatusDot = computed(() => {
                       @cited="cited" @code-stage-change="onCodeStageChange"
                       :page="page" :inspect="inspectKey" :timeline="s.timeline" @close="closeStage"
                       @select="card = undefined; targetPath = undefined; page = $event" />
-        <div v-else-if="page" class="stage-standby-panel">
+        <div v-else-if="page" ref="standbyPanel" class="stage-standby-panel" tabindex="-1">
           <div class="stage-standby-chrome">
             <header class="stage-top" data-tauri-drag-region>
               <strong class="stage-standby-title" data-tauri-drag-region>{{ page }}</strong>

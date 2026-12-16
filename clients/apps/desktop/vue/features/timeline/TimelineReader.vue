@@ -441,7 +441,8 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="reader-stage">
-      <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
+      <div ref="box" class="reader" :class="{ 'reserve-latest': showLatest && targets.length }"
+           tabindex="0" aria-label="消息时间线" @scroll="scroll">
         <div ref="content" class="timeline-inner">
           <div v-if="bound.state.start || (timeline.history && (timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation))"
                class="timeline-history" :class="{ 'is-loading': timeline.reading }" role="status">
@@ -610,6 +611,7 @@ onBeforeUnmount(() => {
 
 .reader {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
@@ -618,6 +620,12 @@ onBeforeUnmount(() => {
   padding: 12px 16px 44px;
   user-select: text;
   outline: none;
+}
+
+/* 待办可操作时，把底部留白移到滚动区外。保留总滚距，浮条不再盖住按钮。 */
+.reader.reserve-latest {
+  margin-bottom: 40px;
+  padding-bottom: 4px;
 }
 
 @container conversation (max-width: 420px) {

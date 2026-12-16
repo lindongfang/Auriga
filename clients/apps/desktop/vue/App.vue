@@ -10,13 +10,13 @@ import WorkbenchIcon, { type WorkbenchIconName } from "./ui/WorkbenchIcon.vue";
 import { windowLifecycle } from "./app/runtime/lifecycle";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { nodeActions } from "./actions/nodes";
-import { SettingsCenter } from "./features/settings";
+import { NodesPanel, SettingsCenter } from "./features/settings";
 import { settingsActions, type Settings as SettingsModel } from "./actions/system";
 import { sessionActions, type Management } from "./actions/management";
 import { windowStreams } from "./actions/streams";
 import { windowTurns } from "./actions/turn";
 import { approvalsFor } from "./actions/approval";
-import type { DirectoryNode } from "./shared/directory";
+import { sameRegistration, type DirectoryNode } from "./shared/directory";
 import NodeSwitcher from "./shell/NodeSwitcher.vue";
 import SessionWorkspace from "./shell/SessionWorkspace.vue";
 import WorkbenchLayout from "./shell/layout/WorkbenchLayout.vue";
@@ -80,20 +80,20 @@ const bridge = desktopBridge(detected => {
     ? winControls.observeMaximized(value => { maximized.value = value; })
     : undefined;
 });
-const { nodes, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);
+const { nodes, selected, select, enumerated, error, dispose, sessions, system, nodeApi, reconnect } = startDirectory(bridge);
 const lifecycle = windowLifecycle(bridge, reconnect);
 const win = lifecycle.state;
 const offline = computed(() => nodes.value.find(n => n.local && (n.status === "disconnected" || n.status === "failed")));
+const missingLocal = computed(() => enumerated.value && !nodes.value.some(n => n.local));
 const streams = windowStreams();
 const turns = windowTurns();
 const active = shallowRef<{ node: DirectoryNode; actions: Management } | null>(null);
-const selectedNodeId = shallowRef<string | null>(null);
-const manualNode = shallowRef(false);
+const managingConnections = shallowRef(false);
 const nodeMenuOpen = shallowRef(false);
 const currentNode = computed<DirectoryNode | null>(() =>
-  active.value?.node ?? nodes.value.find(n => n.nodeId === selectedNodeId.value) ?? nodes.value[0] ?? null);
+  selected.value ?? nodes.value.find(n => n.local) ?? nodes.value[0] ?? null);
 const readyFallback = computed<DirectoryNode | null>(() =>
-  nodes.value.find(n => n.status === "ready" && n.nodeId !== currentNode.value?.nodeId) ?? null);
+  nodes.value.find(n => n.status === "ready" && n !== selected.value) ?? null);
 
 const shellWidth = ref(window.innerWidth);
 const shellLeft = ref(264);
@@ -160,12 +160,14 @@ function releaseActive() {
   active.value = null;
 }
 
-function enter(node: DirectoryNode, manual = false) {
-  selectedNodeId.value = node.nodeId;
-  if (manual) {
-    manualNode.value = true;
-    notice.value = "";
-  }
+function choose(node: DirectoryNode) {
+  const current = select(node);
+  if (!current) return;
+  notice.value = "";
+  enter(current);
+}
+
+function enter(node: DirectoryNode) {
   if (active.value?.node.nodeId === node.nodeId && active.value.node.epoch === node.epoch && node.status === "ready") {
     active.value = { ...active.value, node };
     return;
@@ -188,11 +190,10 @@ function enter(node: DirectoryNode, manual = false) {
 }
 
 watch(nodes, (rows, previous) => {
+  if (!offline.value?.canManageConnections) managingConnections.value = false;
   preferences.syncFolders(rows);
   for (const old of previous) {
-    if (old.local && rows.some(n => n.local && n.nodeId === old.nodeId)) continue;
-    const next = rows.find(n => n.nodeId === old.nodeId);
-    if (!next || old.remote?.added !== next.remote?.added) {
+    if (!rows.some(n => sameRegistration(old, n))) {
       const removed = { ...old, status: "restricted" as const, sessions: [] };
       turns.sync(removed);
       streams.sync(removed);
@@ -207,37 +208,18 @@ watch(nodes, (rows, previous) => {
   const panel = settings.value;
   if (panel) {
     const next = rows.find(n => n.nodeId === panel.node.nodeId);
-    if (!next || next.epoch !== panel.node.epoch || next.settings !== panel.node.settings) dismiss();
+    if (!next || !sameRegistration(panel.node, next) || next.epoch !== panel.node.epoch || next.settings !== panel.node.settings) dismiss();
     else settings.value = { ...panel, node: next };
   }
   const current = active.value;
-  if (current) {
-    const node = rows.find(row => row.nodeId === current.node.nodeId);
-    if (node && node.status === "ready" && node.epoch === current.node.epoch) {
-      active.value = { ...current, node };
-      current.actions.reconcile();
-      return;
-    }
-    releaseActive();
-    if (node && node.status === "ready") {
-      enter(node, false);
-      return;
-    }
-  }
-  const picked = selectedNodeId.value ? rows.find(row => row.nodeId === selectedNodeId.value) : undefined;
-  if (picked) {
-    if (picked.status === "ready") enter(picked, false);
+  const node = selected.value;
+  if (current && node?.status === "ready" && sameRegistration(current.node, node) && node.epoch === current.node.epoch) {
+    active.value = { ...current, node };
+    current.actions.reconcile();
     return;
   }
-  manualNode.value = false;
-  const initial = rows.find(row => row.local && row.status === "ready")
-    ?? rows.find(row => row.local)
-    ?? rows.find(row => row.status === "ready")
-    ?? rows[0];
-  if (initial) {
-    selectedNodeId.value = initial.nodeId;
-    if (initial.status === "ready") enter(initial, false);
-  }
+  releaseActive();
+  if (node?.status === "ready") enter(node);
 }, { flush: "sync" });
 
 onBeforeUnmount(() => {
@@ -267,9 +249,9 @@ onBeforeUnmount(() => {
     <div v-if="win.listenerFailed" role="alert" class="app-banner" data-tauri-drag-region>
       <span>无法监听窗口关闭确认</span>
     </div>
-    <div v-if="offline" role="alert" class="app-banner offline" data-tauri-drag-region>
+    <div v-if="offline || missingLocal" role="alert" class="app-banner offline" data-tauri-drag-region>
       <span class="status-dot warn pulse" aria-hidden="true" />
-      <span>{{ offline.status === "failed" ? "本机会话同步失败。" : "本机宿主已断开。" }}重连可能重新启动宿主。{{ win.connectError }}</span>
+      <span>{{ missingLocal ? "未获取本机节点。" : offline?.status === "failed" ? "本机会话同步失败。" : "本机宿主已断开。" }}重连可能重新启动宿主。{{ win.connectError }}</span>
       <button class="btn-secondary" :disabled="win.connecting" @click="lifecycle.connect">{{ win.connecting ? "重连中…" : "重新连接宿主" }}</button>
     </div>
     <div v-if="operationNotice" role="alert" class="app-banner" data-tauri-drag-region>
@@ -289,7 +271,7 @@ onBeforeUnmount(() => {
       <SessionWorkspace v-if="active" :key="active.node.nodeId + ':' + active.node.epoch"
                         v-model:node-menu-open="nodeMenuOpen"
                         :node="active.node" :nodes="nodes" :remote-error="error === 'remotes'" :platform="platform"
-                        :actions="active.actions" @select-node="enter($event, true)" @settings="configure" />
+                        :actions="active.actions" @select-node="choose" @settings="configure" />
 
       <div v-else class="workspace standby">
         <WorkbenchLayout :geometry="shellGeometry" sidebar :stage="false" :list-only="!shellGeometry.dockLeft"
@@ -335,16 +317,19 @@ onBeforeUnmount(() => {
               <header class="standby-top sidebar-top" data-tauri-drag-region>
                 <span class="standby-mode-title" data-tauri-drag-region>目录</span>
                 <NodeSwitcher v-model:open="nodeMenuOpen" :current="currentNode" :nodes="nodes" :remote-error="error === 'remotes'"
-                              @select="enter($event, true)" @settings="configure" />
+                              @select="choose" @settings="configure" />
               </header>
               <div v-if="error === 'remotes'" role="alert" class="standby-alert">无法获取远程节点列表</div>
               <div v-if="currentNode" role="region" :aria-label="currentNode.label" class="standby-state">
                 <strong class="standby-node-name">{{ currentNode.label }}</strong>
                 <span role="status">{{ nodeStates[currentNode.status] }}</span>
               </div>
-              <div v-else class="standby-state" role="status">正在连接桌面宿主</div>
+              <div v-else class="standby-state" role="status">{{ missingLocal ? "没有在线会话节点" : "正在连接桌面宿主" }}</div>
+              <div v-if="offline?.canManageConnections" class="standby-fallback">
+                <button type="button" class="btn-secondary" @click="managingConnections = true">管理桌面连接</button>
+              </div>
               <div v-if="readyFallback" class="standby-fallback">
-                <button type="button" class="btn-secondary" @click="enter(readyFallback, true)">
+                <button type="button" class="btn-secondary" @click="choose(readyFallback)">
                   切换至 {{ readyFallback.label }}
                 </button>
               </div>
@@ -355,7 +340,7 @@ onBeforeUnmount(() => {
             <div class="canvas-drag-bar" data-tauri-drag-region aria-hidden="true" />
             <div class="standby-empty">
               <div class="standby-glyph" aria-hidden="true"><HarnessIcon brand :size="26" /></div>
-              <strong class="standby-title">{{ currentNode ? currentNode.label + " · " + nodeStates[currentNode.status] : "正在连接桌面宿主" }}</strong>
+              <strong class="standby-title">{{ currentNode ? currentNode.label + " · " + nodeStates[currentNode.status] : missingLocal ? "没有在线会话节点" : "正在连接桌面宿主" }}</strong>
               <p class="standby-hint">可通过左上角节点切换器选择在线节点，或在左下角打开设置管理连接。</p>
             </div>
           </div>
@@ -372,6 +357,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <ModalFrame v-if="managingConnections && offline?.canManageConnections" title="管理桌面连接" @cancel="managingConnections = false">
+      <NodesPanel :actions="connections" :nodes="nodes" />
+      <button class="btn-secondary" @click="managingConnections = false">关闭</button>
+    </ModalFrame>
     <SettingsCenter v-if="settings" :connections="connections" :node="settings.node" :actions="settings.actions" :nodes="nodes"
                     :platform="platform" @close="dismiss" @switch="configure" @toggle-worktree="toggleWorktree(settings.node)" />
     <ModalFrame v-if="win.guard" title="确认关闭窗口" @cancel="lifecycle.cancel">
@@ -411,8 +400,12 @@ onBeforeUnmount(() => {
   color: var(--amber-text);
 }
 
-[data-platform="tauri-windows"] .app-banner:first-of-type {
+[data-platform="tauri-windows"] .app-banner {
   padding-right: calc(var(--safe-right) + 12px);
+}
+
+[data-platform="tauri-windows"] .app-banner.offline {
+  flex-wrap: nowrap;
 }
 
 .app-viewport {
@@ -439,6 +432,7 @@ onBeforeUnmount(() => {
 }
 
 .standby-top {
+  position: relative;
   min-height: 46px;
   padding: 10px 10px 8px;
   display: flex;

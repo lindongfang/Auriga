@@ -21,6 +21,7 @@ export interface DirectoryNode {
   readonly nodeId: string;
   readonly label: string;
   readonly local: boolean;
+  readonly canManageConnections?: boolean;
   readonly host?: { active: number; degraded: boolean; tampered: number } | undefined;
   readonly settings?: "local" | "remote" | "basic" | undefined;
   readonly status: DirectoryStatus;
@@ -51,8 +52,14 @@ export interface DirectoryNode {
 
 export type SessionRow = DirectoryNode["sessions"][number];
 
+export function sameRegistration(a: DirectoryNode, b: DirectoryNode) {
+  return a.local === b.local && a.nodeId === b.nodeId && a.remote?.added === b.remote?.added &&
+    a.remote?.fingerprint.toLowerCase() === b.remote?.fingerprint.toLowerCase();
+}
+
 export type DirectoryEvent =
   | { type: "node"; node: DirectoryNode }
+  | { type: "enumerated"; nodeIds: readonly string[] }
   | { type: "host"; nodeId: string; epoch: string; host: DirectoryNode["host"] }
   | { type: "removed"; nodeId: string }
   | { type: "error"; source: "host" | "remotes" };

@@ -61,18 +61,19 @@ async function candidate(page: Page, admin = false, disconnect = "") {
   }, { admin, disconnect });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const calls = () => page.evaluate(() => (window as Window & { calls: string[] }).calls);
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls!);
   const trigger = button("设置");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible();
+  if (admin) await dialog.getByRole("button", { name: "本机", exact: true }).click();
   const finish = async () => {
     await expect(page.locator("body")).not.toContainText("private-marker");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       document.documentElement.scrollHeight <= innerHeight)).toBe(true);
     expect(errors).toEqual([]);
   };
-  const writes = () => page.evaluate(() => (window as Window & { writes: unknown[] }).writes);
+  const writes = () => page.evaluate(() => (window as Window & { writes?: unknown[] }).writes!);
   return { button, dialog, calls, finish, writes };
 }
 

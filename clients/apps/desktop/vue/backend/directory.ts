@@ -31,6 +31,8 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   const remotes = new Map<string, RemoteState>();
   const listeners = new Set<ReleaseListener>();
   let localId: string | undefined;
+  let bootstrapped = false;
+  let localManagement = false;
   let disconnected = false;
   let disconnectRevision = 0;
   let connecting = false;
@@ -71,7 +73,8 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     const api = connections.get(nodeId)?.system;
     const settings = api?.valid() ? (api.local ? "local" : "remote") :
       status === "restricted" && remotes.get(nodeId)?.grantedScope === "remote_notifier" ? "basic" : undefined;
-    emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remotes.get(nodeId)), status, sessions, epoch, settings } });
+    emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remotes.get(nodeId)),
+      canManageConnections: local && localManagement && !!bridge.connections, status, sessions, epoch, settings } });
   }
 
   async function open(welcome: WelcomeFrame, connectionGeneration: number | null) {
@@ -176,7 +179,7 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       } else if (old.status === status && old.grantedScope === state.grantedScope) return;
     }
     remotes.set(nodeId, state);
-    if (!localId) return;
+    if (!bootstrapped) return;
     release(nodeId);
     if (status !== "connected") {
       publish(nodeId, status);
@@ -200,15 +203,16 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
 
   async function reconnect() {
     const shell = bridge.lifecycle;
-    if (!shell || closed || connecting || !disconnected || !localId) return false;
+    if (!shell || closed || connecting || !disconnected || !bootstrapped) return false;
     const ticket = disconnectRevision;
     connecting = true;
     try {
       const next = await shell.reconnect();
-      if (closed || ticket !== disconnectRevision || next.connected !== true || !next.nodeId ||
+      if (closed || ticket !== disconnectRevision || next.connected !== true || !next.nodeId?.trim() ||
           !["local_owner", "local_admin"].includes(next.grantedScope) || remotes.has(next.nodeId)) return false;
-      if (localId !== next.nodeId) emit({ type: "removed", nodeId: localId });
+      if (localId && localId !== next.nodeId) emit({ type: "removed", nodeId: localId });
       localId = next.nodeId;
+      localManagement = true;
       disconnected = false;
       await open(next, null);
       return !closed && !disconnected && ticket === disconnectRevision && !!connections.get(next.nodeId)?.system?.valid();
@@ -257,9 +261,10 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       if (closed) return;
       const local = await bridge.bootstrap();
       if (closed) return;
-      if (!local.nodeId) throw new Error("缺少本机标识");
-      localId = local.nodeId;
-      if (disconnected || !local.connected) disconnectLocal();
+      bootstrapped = true;
+      localId = local.nodeId?.trim() ? local.nodeId : undefined;
+      localManagement = !!localId && ["local_owner", "local_admin"].includes(local.grantedScope);
+      if (!localId || disconnected || local.connected !== true) disconnectLocal();
       else void open(local, null);
       const early = [...remotes.values()];
       remotes.clear();
@@ -270,9 +275,15 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
       return;
     }
     try {
-      for (const remote of await bridge.remotes()) applyRemote(remote, true);
+      const rows = await bridge.remotes();
+      if (closed) return;
+      for (const remote of rows) applyRemote(remote, true);
+      emit({ type: "enumerated", nodeIds: rows.map(row => row.nodeId) });
     } catch {
-      if (!closed) emit({ type: "error", source: "remotes" });
+      if (!closed) {
+        emit({ type: "error", source: "remotes" });
+        emit({ type: "enumerated", nodeIds: [] });
+      }
     }
   }
   void start();
