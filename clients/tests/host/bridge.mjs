@@ -35,8 +35,8 @@ function installDesktop() {
         const frame=args?.frame;
         // 记录生产工作台发起续订的同步时刻，禁止用续订后的重放结果代替已应用证据。
         const visible=frame?.target?.kind==="cursor_stream"
-          ? [...globalThis.document.querySelectorAll('[data-testid^="timeline-item-"]')]
-            .some(el=>el.textContent.includes("marker-during")) : false;
+          ? [...globalThis.document.querySelectorAll('[aria-label="消息时间线"] article')]
+            .some(el=>el.getClientRects().length > 0 && el.textContent.includes("marker-during")) : false;
         return globalThis.ownerIPC(command,frame,visible);
       },
     },
@@ -187,14 +187,18 @@ class Host {
       route.continue():route.abort());
     await this.page.addInitScript(installDesktop);
     await this.page.goto("/");
-    expect(await this.page.evaluate(()=>Boolean(globalThis.__aurigaMockHost))).toBe(false);
+    expect(await this.page.evaluate(()=>"__AURIGA_PREVIEW__" in globalThis || "__aurigaMockHost" in globalThis)).toBe(false);
     await this.openSession();
-    if (!this.sub) await this.page.getByRole("button",{name:"跟随",exact:true}).click();
+    if (!this.sub) {
+      await this.page.getByRole("button",{name:"工作区详情",exact:true}).click();
+      await this.page.getByRole("button",{name:"跟随",exact:true}).click();
+      await this.page.keyboard.press("Escape");
+    }
     await expect.poll(()=>this.subscriptions).toBe(1);
   }
   async openSession() {
-    await this.page.getByRole("button",{name:"管理会话"}).click();
     await this.page.getByRole("button",{name:"browser",exact:true}).click();
+    await expect(this.page.getByLabel("消息时间线",{exact:true})).toBeVisible();
   }
   forward(body){this.child.stdin.write(JSON.stringify(body)+"\n");}
   async reconnect() {
@@ -205,7 +209,7 @@ class Host {
       this.signal("go-0");
       await expect.poll(()=>existsSync(join(this.gate,"ready-1"))).toBe(true);
     }
-    await this.page.getByTestId("composer-reconnect-btn").dispatchEvent("click");
+    await this.page.getByRole("button",{name:"重新连接宿主",exact:true}).click();
     await expect.poll(()=>this.subscriptions).toBe(2);
     await this.openSession();
     expect(this.welcomes).toBe(3);

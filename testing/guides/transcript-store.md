@@ -48,9 +48,9 @@ cargo test --locked -p auriga-node --test m5_probe_and_cross_client_e2e tsref_00
 cargo test --locked --offline -p auriga-node --lib tsref_010
 ```
 
-## Vue 工作台专项复验（当前缺少入口）
+## Vue 工作台专项复验
 
-当前工作区缺少下列场景使用的 Vue 单元测试、浏览器用例和 `playwright.host.config.ts`。以下保留[历史验收记录](../evidence/transcript-store.md)对应的复验条件。节点回归和常规 `npm run check:web` 均不能证明这些专项场景通过，复验时应单列未覆盖项。
+下列内存宿主条件沿用[历史验收记录](../evidence/transcript-store.md)。候选另有可运行的真实宿主专项，命令见下文。对合成传输、真实宿主、原生双进程和外部驱动分别记账。节点回归和常规 `npm run check:web` 均不能单独证明这些专项场景通过。
 
 ### TSREF-008
 
@@ -64,7 +64,21 @@ cargo test --locked --offline -p auriga-node --lib tsref_010
 
 ### TSREF-008 至 TSREF-010 真实宿主与浏览器
 
-使用独立功能工作树，预先安装锁定依赖、Chromium 与 WebKit，准备 Cargo 离线缓存，空出本机回环地址 4186。该专用 Playwright 配置独立于常规内存宿主套件。
+使用独立功能工作树，预先安装锁定依赖、Chromium 与 WebKit，准备 Cargo 离线缓存，空出本机回环地址 4186。两组专用 Playwright 配置独立于常规内存宿主套件。先在仓库根安装两份锁定依赖。在独占的 Windows 测试进程按仓库测试环境要求加载 `testing/ci/windows-owner.ps1`。从仓库根按下列顺序运行，保留每条命令的退出码。
+
+```powershell
+npm.cmd --prefix clients run build:vue
+if ($LASTEXITCODE) { throw 'build failed' }
+Push-Location clients
+try {
+  foreach ($config in 'playwright.host.config.ts','playwright.host-vue.config.ts') {
+    node node_modules/@playwright/test/cli.js test --config $config --workers=1 --reporter=list
+    if ($LASTEXITCODE) { throw "failed $config" }
+  }
+} finally { Pop-Location }
+```
+
+[直连配置](../../clients/playwright.host.config.ts)只测实际控制通道的帧预算。[界面配置](../../clients/playwright.host-vue.config.ts)使用生产模式候选资源和 Chromium、WebKit。分别核对[主子详情](../../clients/tests/host/vue-history.spec.mjs)、[编辑与恢复](../../clients/tests/host/vue-edit.spec.mjs)、[阅读位置](../../clients/tests/host/vue-viewport.spec.mjs)。后者用文字范围的实际几何位置检查首屏、历史前插、跟随、切回和再发送，不靠点击或滚动目标元素使其可见。在线程内测试宿主之外，还需按[独立节点与 Windows 候选](vue-workbench.md#独立节点与-windows-候选)复验原生链路。
 
 - 配置自动离线编译两个测试程序并核对绝对路径。每例在临时目录隔离用户环境、工作区、控制库和展示库，标准输入输出传帧。Playwright 仅绑定本机测试页面的桌面壳调用和事件。真实 HeadlessHost 本机 Owner 完成 Hello、命令和订阅，帧经过协议编解码器。驱动仅为仓库 mock_codex_app_server 子进程，不启动真实模型。完成时检查子进程退出并清理临时目录。
 - TSREF-008 用两套独立正文，离线补最后 1 字节，重连后主子各 2 MiB。宿主的头尾预览最多 1024 字节，原前端夹具的 4 KiB 预览不用于宿主断言。真实存储按 UTF-8 边界分段，跨 64 KiB 位置的字符完整保留。旧成功由桥暂存真实响应，旧失败由桥延迟转发旧请求后由真实宿主拒绝。当前读取失败与 TSREF-009 畸形响应明确由测试端注入。原前端夹具继续验证任意切字节和同名节点等故障组合。
