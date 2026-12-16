@@ -24,14 +24,17 @@ function Test-WorkspacePicker {
   Write-Host 'PASS duplicate rejected, folder created, path and title preserved'
 }
 
-function Request-Guard {
+function Request-Guard($WindowTarget=$null) {
   Set-Field '消息正文' 'approval check'
   Press-Button '发送'
   $null=Find-Control '取消本轮' 'Button' 30
   Assert-Driver
-  if (!$app.CloseMainWindow()) { throw 'close request failed' }
+  if ($WindowTarget) {
+    Invoke-VueWindowButton $WindowTarget 'Maximized' '关闭窗口'
+  } elseif (!$app.CloseMainWindow()) { throw 'close request failed' }
   $null=Find-Control '确认关闭窗口'
   $null=Find-Control '当前有 1 项运行中的任务，1 项待审批。'
+  if ($WindowTarget) { Assert-VueWindowIdentity $WindowTarget }
   $dialogs=@(Read-Controls | Where-Object { $_.Current.Name -eq '确认关闭' })
   if ($dialogs.Count -ne 1) { throw 'expected one close action' }
 }
@@ -67,10 +70,20 @@ function Test-LocalGateway {
 
 
 function Test-WindowLifecycle {
+  $windowTarget=$null
+  if ($WindowButtons) {
+    $script:step='window-controls'
+    . "$PSScriptRoot/vue-window-buttons.ps1"
+    $windowTarget=Test-VueWindowButtons
+  }
   $script:step='cancel-close'
-  Request-Guard
+  Request-Guard $windowTarget
   Press-Button '取消'
   $null=Find-Control '取消本轮' 'Button'
+  if ($windowTarget) {
+    Assert-VueWindowIdentity $windowTarget
+    if (Read-Controls | Where-Object { $_.Current.Name -eq '确认关闭' }) { throw 'close dialog remained after cancel' }
+  }
   Assert-Driver
   Press-Button '取消本轮'
   $null=Find-Marker '已取消'
@@ -79,7 +92,7 @@ function Test-WindowLifecycle {
   Write-Host 'PASS cancelled close preserved pending approval'
 
   $script:step='close-and-reattach'
-  Request-Guard
+  Request-Guard $windowTarget
   Press-Button '确认关闭'
   if (!$app.WaitForExit(15000)) { throw 'confirmed close failed' }
   Assert-Driver

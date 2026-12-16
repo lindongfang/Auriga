@@ -11,7 +11,7 @@ param(
   [ValidateSet('Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
-  [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$SmokeExisting, [switch]$Overlap,
+  [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
   [switch]$RealCodex, [string]$CodexPath, [string]$CodexHome, [string]$Model
 )
 if ($MyInvocation.InvocationName -eq '.') { throw '仅允许 pwsh -NoProfile -File' }
@@ -511,6 +511,7 @@ try {
     throw 'dedicated test root required'
   }
   $script:step='driver-options'
+  if ($WindowButtons -and ($Mode -ne 'Lifecycle' -or $RealCodex)) { throw 'window checks need a controlled lifecycle' }
   if ($LocalGateway -and ($Mode -ne 'Lifecycle' -or !$IsolatedMachine)) { throw 'gateway needs isolated lifecycle' }
   if ($Mode -eq 'Attachments' -and !$IsolatedMachine) { throw 'system picker requires isolated Windows account' }
   if ($RealCodex) {

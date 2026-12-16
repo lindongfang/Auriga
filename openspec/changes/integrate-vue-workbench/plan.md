@@ -99,6 +99,7 @@ mode: required
 | VI-022 | `wp6-Config-1.log` 在两进程、8 轮之后首次请求号断言失败。临时原始帧按约清除，未能复原序列，原因待查 | 保留连续性、唯一性、顺序、类型和逐帧校验，补两组纯数字序号。第二次通过，后续同条件再复跑。不得从单次成功推定首轮无问题 |
 | VI-023 | Gitleaks 8.30.1 将合成用量行的 `itemKey` 当作通用 API 密钥。迁入提交 `fb30c0c7` 对应 `vue-density-contract.test.ts` 第 265 行，`fc0232cf` 中同一行和断言完全相同，后续移至第 289 行。该常量仅构造 `turn_usage` 测试行并核对其不出现在四档展示，无身份或授权用途 | `wp6-f4-scan-{delta,all,class,file,file2}.log`。替换为直接表达行用途的测试标识，保留全部断言，文件复查 0 告警，`wp6-f4-density.log` 6/6。既往 20 项之外，本次提交历史仍新增 1 项告警，增量历史与全历史均失败。未改规则、白名单或历史，须另按 BR-07 核验，当前文件结果不抵扣历史扫描 |
 | VI-024 | `wp6-final-web1-full.log` 的 VSMS-007 宽窄两窗、两内核共 4 项失败。`77b8441e` 使快照先显示末轮，旧测试取了视区外第 10 条的坐标。`wp6-sms007-diagnose.log` 记录点击事件触发前浏览器自动把滚动量从 616 或 1453 改为 0 | 补真实滚轮和按钮、首尾条目可见性检查，在第 10 条可见后再按原有 2 px 限制测量前插。`wp6-sms007-verify1.log` 4/4，`wp6-sms007-verify2.log` 管理整组 14/14，类型和 ESLint 通过。没有改变阅读组件、跳过样本或放大容差 |
+| VI-025 | `wp6-Lifecycle-2.log` 最小化后 `MainWindowHandle` 重新枚举到另一句柄，错误清理未能有序完成，已核实本次测试无残留进程 | `wp6-Lifecycle-3.log` 绑定原进程对象、进程号、窗口句柄与创建线程，离屏时只读原窗口状态。最小化时 `mainMatch=False`，原窗口 `IsIconic=True`，自动化身份仍完全一致。恢复后再次严查主窗口及位置，失败也先按原身份恢复窗口。真实三键和有序退出通过，仅改测试 |
 
 Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储和权限。原生程序使用真实候选构建，默认入口不变。
 
@@ -211,6 +212,8 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 - PV2 `f4dd4e66` 根与 clients 实时 `npm audit --audit-level=high` 均 0 项（`audit-wp6-f4-{root,clients}.json`），`wp6-f4-supply.log` 在线 cargo-deny 对公告、禁用、许可证、来源全部通过。完整 Git 仓库 `--root --diff-merges=separate`，增量 25 个提交 1 项，全历史范围 700 个提交，工具报告扫描 691 个、21 项。扫描失败详 VI-023、VI-004。
 - PV5 `wp6-pair-cli4.json` 复验 `wp6-Config-3.log`，两进程序号连续，8 轮中仅显式选择的一轮带推理参数。`wp6-Acp-4.log` 2 次发现、6 个提示、3 条设置、1 次审批、中止和跨重启恢复全部通过。两个组均走 Windows 真实双进程和受控驱动。VI-022 首轮数据已清除且无法重建，保留原结果。
 - PV1 至 PV3 `fc8034a1` 干净检出对应工作树，避免改共享 Git 钩子，以 `HUSKY=0` 在根与 clients 两层分别 `npm ci --prefer-offline --no-audit`（`wp6-ci1-*.log`，129 与 304 包）。锁无差异，在线审计另行执行。`wp6-final1-{suite,spec}.log` 145 例映射与全库结构均通过。`wp6-final-web1-full.log` 静态 26/26、单元 936/936、构建隔离 3/3、SolidJS 双核 116/116。Vue 498/502，退出非零。问题详 VI-024。`wp6-final-web1-{preview,vue,iso}.log` 另行构建和隔离校验通过。
+- `wp6-origin2.log` 重新只读核对，三方远端仍为冻结版本，未推送整合分支。`wp6-Loop-5.log`、`wp6-RestartApproval-3.log` 使用 `wp6-pair-cli4.json`，实测真实窗口和节点，受控 Codex 小文件与大文件读取、任务、审批、停止跟随、重开与中断、重启裁决均通过。
+- IVS-011 Windows 缩放 150% 的 `Lifecycle -WindowButtons`，普通及最大化均为 153 物理像素（102 CSS 像素），距文档右边和上边各 0，三个操作区排列、最大化、还原、最小化和复位成功。工作台关闭按钮两次均出现唯一确认，取消保留待办，确认后重附着同一节点与驱动，随后明确停机、重连、冷读。系统关闭见 `wp6-Lifecycle-1.log`。系统拖动、平台输入法、真实剪贴板、原生选择器和其他操作系统另列未验。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |

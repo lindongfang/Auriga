@@ -66,7 +66,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Frames` | 受控驱动按五个文件屏障暂停，真实主子各约 2 MiB，核对追加导致旧读取失效、UTF-8 边界、尾段和发送次数。256 KiB 封装边界另按 IVW-011 验证 |
 | `Maintenance` | 合成会话完成后归档，检查账单、停用测试驱动的增删、瘦身、诊断、备份摘要与同版 CLI 回读。仅展示恢复命令，不执行恢复 |
 | `Approval`、`RestartApproval` | 两次显式裁决后在同一进程或节点重启后继续，逐件核对审批编号、选项、原生响应、卡片和来源审计 |
-| `Workspace`、`Lifecycle` | 合成 Git 工程、文件与行内审阅，或目录创建、活动关窗、重附着和停机。可选回环网关限隔离机器 |
+| `Workspace`、`Lifecycle` | 合成 Git 工程、文件与行内审阅，或目录创建、活动关窗、重附着和停机。另行运行 `Lifecycle -WindowButtons`，仅对当前候选的同一窗口检查三键、原生状态和 102 CSS 像素区域，关窗分支改用工作台关闭按钮。可选回环网关限隔离机器 |
 | `Refresh` | 只用另一个独占目标，给前述构建器附加 `--observe-refresh`，复核清单中 `testOnly`、原网页与观察版双摘要，换用该对程序与对应哈希。见下文 |
 | `Concurrent` | 复用 `--observe-refresh` 专用版本和同一受控 Codex，另给 `CounterProgram`（Node）和 `CounterFixture`（[声明式 ACP 测试驱动](../suites/desktop-workbench/vue-concurrent-acp.mjs)）两个文件摘要。保持一条审批挂起，另一条连续送达，十次真实刷新后核对完整输出、订阅和原始进程 |
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
