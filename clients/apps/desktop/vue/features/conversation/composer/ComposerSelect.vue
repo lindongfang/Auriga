@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import OptionPopover from "../../../ui/OptionPopover.vue";
 import WorkbenchIcon from "../../../ui/WorkbenchIcon.vue";
 
@@ -13,11 +13,8 @@ const props = defineProps<{
   configuring?: boolean;
   overridden?: boolean;
 }>();
-const emit = defineEmits<{ select: [id: string]; open: [] }>();
+const emit = defineEmits<{ select: [id: string] }>();
 const open = ref(false);
-watch(open, isOpen => {
-  if (isOpen) emit("open");
-});
 const current = computed(() => props.value || props.fallback || "");
 const selected = computed(() => props.items.find(item => item.id === current.value));
 const displayName = computed(() => selected.value?.label || current.value || "原生默认");

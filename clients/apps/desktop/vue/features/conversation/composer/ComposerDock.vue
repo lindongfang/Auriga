@@ -194,13 +194,13 @@ function paste(event: ClipboardEvent) {
           <template v-if="s.row.options">
             <ComposerSelect label="模型" :items="models" :value="s.row.model" :fallback="s.row.options.defaultModel"
                             :disabled="!ready || !turn.configurable()" :configuring="s.configuring"
-                            @open="turn.probeOptions()" @select="turn.configure('model', $event)" />
+                            @select="turn.configure('model', $event)" />
             <ComposerSelect v-if="s.row.options.efforts.length" label="推理强度" icon="sliders" :items="efforts"
                             :value="s.effort" :disabled="!ready || s.locked" :configuring="s.configuring"
                             :overridden="!!s.effort" @select="turn.effort" />
             <ComposerSelect label="权限模式" icon="shield" :items="s.row.options.permissions" :value="s.row.permissionMode"
                             :fallback="s.row.options.defaultPermission" :disabled="!ready || !turn.configurable()"
-                            :configuring="s.configuring" @open="turn.probeOptions()" @select="turn.configure('permissionMode', $event)" />
+                            :configuring="s.configuring" @select="turn.configure('permissionMode', $event)" />
           </template>
         </div>
 

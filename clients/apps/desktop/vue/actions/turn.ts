@@ -14,7 +14,7 @@ import { createFeed, type Feed } from "./streams";
 const uncertain = "操作结果未知，请先核对会话记录。附件如需重发请重新选择。";
 
 function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map<string, Feed>,
-  probedHarnesses: Set<string>, saved?: SavedDraft) {
+  saved?: SavedDraft) {
   const id = row.sessionId;
   const state = draft(row, saved);
   let feed: Feed;
@@ -236,23 +236,8 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     }
   }
 
-  async function probeOptions() {
-    const { options, harnessId } = state.row;
-    if (!options || !harnessId || state.disposed || !api.valid() || !visible) return;
-    // 已有推理强度且模型多于一项说明能力已就绪，无需额外探测。
-    if (options.efforts.length > 0 && options.models.length > 1) return;
-    if (probedHarnesses.has(harnessId)) return;
-    probedHarnesses.add(harnessId);
-    try {
-      await api.drivers();
-      if (!state.disposed && api.valid()) await api.refresh();
-    } catch {
-      probedHarnesses.delete(harnessId);
-    }
-  }
-
   const revision = revisionActions(state, api, () => visible ? feed : undefined, feeds, follow);
-  return { state, revision, canRefill, refill, canInterrupt, submit, files, attach, configure, configurable, probeOptions, review, reviewBlock,
+  return { state, revision, canRefill, refill, canInterrupt, submit, files, attach, configure, configurable, review, reviewBlock,
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
@@ -311,7 +296,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
 export type Turn = ReturnType<typeof createTurn>;
 
 export function windowTurns() {
-  const connections = new Map<string, { epoch: string; turns: Map<string, Turn>; probedHarnesses: Set<string> }>();
+  const connections = new Map<string, { epoch: string; turns: Map<string, Turn> }>();
   const recovery = new Map<string, Map<string, SavedDraft>>();
 
   function sync(node: DirectoryNode, api?: SessionApi, feeds?: Map<string, Feed>) {
@@ -330,11 +315,10 @@ export function windowTurns() {
       return;
     }
     if (!connection) {
-      connection = { epoch: node.epoch, turns: new Map(), probedHarnesses: new Set() };
+      connection = { epoch: node.epoch, turns: new Map() };
       connections.set(id, connection);
     }
     const turns = connection.turns;
-    const probedHarnesses = connection.probedHarnesses;
     const rows = new Map(node.sessions.map(r => [r.sessionId, r]));
     for (const [key, turn] of turns) {
       const row = rows.get(key);
@@ -351,14 +335,14 @@ export function windowTurns() {
     recovery.delete(id);
     for (const [key, draft] of saved ?? []) {
       const row = rows.get(key);
-      if (row) turns.set(key, createTurn(id, row, api, feeds, probedHarnesses, draft));
+      if (row) turns.set(key, createTurn(id, row, api, feeds, draft));
     }
     return (feed: Feed) => {
       const key = feed.row.sessionId;
       if (connections.get(id) !== connection) return;
       let turn = turns.get(key);
       if (!turn) {
-        turn = createTurn(id, feed.row, api, feeds, probedHarnesses);
+        turn = createTurn(id, feed.row, api, feeds);
         turns.set(key, turn);
       }
       turn.bind(feed);

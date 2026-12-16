@@ -1,11 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken } from "@auriga/contract-client";
 
-async function candidate(page: Page) {
+async function candidate(page: Page, separate = false) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("secret-marker")) errors.push(e.type()); });
-  await page.addInitScript(() => {
+  await page.addInitScript((separate: boolean) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
@@ -15,6 +15,13 @@ async function candidate(page: Page) {
       permissionModes: [{ id: "all", label: "完整", dangerous: true }, { id: "ask", label: "询问", dangerous: false }] };
     const initial = { capabilities, model: "extra", permissionMode: "ask", isRunning: false, sessionId: "s", generation: "g", title: "测试对话", archived: false };
     const original = [{ ...initial }, { ...initial, title: "其他会话", sessionId: "b" }];
+    if (separate) {
+      for (const [index, row] of original.entries()) {
+        const model = index ? "only-b" : "only-a";
+        Object.assign(row, { harnessId: "custom", model, capabilities: { ...capabilities, models: [model],
+          defaultModel: model, supportsEffort: false, supportedEfforts: [] } });
+      }
+    }
     const remoteRows = original.map(row => ({ ...row }));
     const created = new Map<string, object[]>();
     const commands: object[] = [];
@@ -75,7 +82,7 @@ async function candidate(page: Page) {
       },
       configCommands: commands,
     });
-  });
+  }, separate);
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const enter = async (name: string) => {
@@ -127,6 +134,42 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("确认新建会话").click();
     await expect.poll(() => commands("session_create")).toEqual([{ node: "L", workspacePath: "/sample",
       harnessId: "custom", model: "extra", title: null }]);
+    expect(errors).toEqual([]);
+  });
+
+  test("IVW-012 既有会话只读自身模型声明，展开单项列表不唤醒驱动", async ({ page }) => {
+    const { enter, button, commands, errors } = await candidate(page, true);
+    await enter("本机");
+    async function inspect(title: string, expected: string, absent: string) {
+      await button(title).click();
+      const reads = await commands("session_list");
+      await button("模型 · " + expected).click();
+      const popup = page.getByRole("dialog").filter({ has: button(expected) });
+      await expect(popup).toBeVisible({ timeout: 15_000 });
+      await expect(button(expected)).toHaveAttribute("aria-pressed", "true");
+      for (const model of [absent, "base", "extra"]) await expect(button(model)).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(button("模型 · " + expected)).toBeFocused();
+      await button("权限模式 · 询问").click();
+      await expect(button("询问")).toHaveAttribute("aria-pressed", "true");
+      await page.keyboard.press("Escape");
+      await expect(button("权限模式 · 询问")).toBeFocused();
+      expect(await commands("session_list")).toEqual(reads);
+      await button("返回列表").click();
+    }
+    await inspect("测试对话", "only-a", "only-b");
+    await inspect("其他会话", "only-b", "only-a");
+    expect(await commands("harness_config_list")).toEqual([]);
+    await button("新建会话").click();
+    await button("custom").click();
+    await page.locator("summary").click();
+    await expect(button("extra")).toBeVisible();
+    await button("取消").click();
+    expect(await commands("harness_config_list")).toEqual([{ node: "L" }]);
+    await inspect("测试对话", "only-a", "only-b");
+    expect(await commands("harness_config_list")).toEqual([{ node: "L" }]);
+    expect(await commands("session_prewarm")).toEqual([]);
+    expect(await commands("session_config_update")).toEqual([]);
     expect(errors).toEqual([]);
   });
 
