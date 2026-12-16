@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from "vue";
 import type { Message, Timeline } from "../../models";
 import { agentStatus, reliableAgents, type CardTarget } from "../../shared/cards";
 import { ChildTimeline } from "../timeline";
 import type { Management } from "../sessions";
 import type { Snapshot } from "./files";
+import { agentTurns } from "./agent-turns";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
@@ -23,50 +24,17 @@ const emit = defineEmits<{
   select: [page: string];
 }>();
 
-const turnMap = shallowRef<ReadonlyMap<string, number>>(new Map());
-const seqTurns = shallowRef<readonly { seq: number; turn: number }[]>([]);
-
-function syncDelegationTurns() {
-  const index = props.timeline.index;
-  const map = new Map<string, number>();
-  const anchors: { seq: number; turn: number }[] = [];
-  const total = index.range(null, 0, 0).total;
-  for (let i = 0; i < total; i += 128) {
-    for (const row of index.range(null, i, 128).items) {
-      const turn = typeof row.turnIndex === "number" && row.turnIndex > 0 ? row.turnIndex : 1;
-      anchors.push({ seq: row.anchorSeq, turn });
-      if (row.kind === "subagent_delegation" && row.delegation) {
-        if (row.delegation.delegationId) map.set("d:" + row.delegation.delegationId, turn);
-        if (row.delegation.subagentSessionId) map.set("s:" + row.delegation.subagentSessionId, turn);
-      }
-    }
-  }
-  turnMap.value = map;
-  seqTurns.value = anchors;
-}
-
-syncDelegationTurns();
-const stopTurns = props.timeline.index.subscribe(change => {
-  if (change.kind === "reset" || change.scope === null) {
-    syncDelegationTurns();
-  }
-});
+const turns = shallowRef<ReturnType<typeof agentTurns>>();
+watch(() => props.timeline.index, (index, _, cleanup) => {
+  const projection = agentTurns(index);
+  cleanup(index.subscribe(change => {
+    if (projection.update(change) && turns.value === projection) triggerRef(turns);
+  }));
+  turns.value = projection;
+}, { immediate: true, flush: "sync" });
 
 function turnLabel(item: Agent & { parentAnchorSeq?: number | null }): string {
-  const byDel = item.delegationId ? turnMap.value.get("d:" + item.delegationId) : undefined;
-  if (byDel) return `第 ${byDel} 轮`;
-  const byScope = item.subagentSessionId ? turnMap.value.get("s:" + item.subagentSessionId) : undefined;
-  if (byScope) return `第 ${byScope} 轮`;
-  const parentSeq = item.parentAnchorSeq;
-  if (typeof parentSeq === "number" && seqTurns.value.length) {
-    let best = 1;
-    for (const entry of seqTurns.value) {
-      if (entry.seq <= parentSeq) best = entry.turn;
-      else break;
-    }
-    return `第 ${best} 轮`;
-  }
-  return "第 1 轮";
+  return `第 ${turns.value?.turn(item) ?? 1} 轮`;
 }
 
 const summaries = computed(() => [...(props.timeline.history?.subagentIndex ?? []), ...props.live]);
@@ -104,10 +72,7 @@ function cancel() {
   request = undefined;
   busy.value = false;
 }
-onBeforeUnmount(() => {
-  stopTurns();
-  cancel();
-});
+onBeforeUnmount(cancel);
 
 async function load() {
   if (!scope.value || busy.value) return;

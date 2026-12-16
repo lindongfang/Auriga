@@ -128,7 +128,7 @@ export async function open(page: Page, review = false, context = false) {
               firstTurn: items[0]?.turnIndex ?? null, lastTurn: items.at(-1)?.turnIndex ?? null,
               firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId: "s", generation: context ? "g" : null, subagents: [] }
-            : action === "workspace_files_list" ? { sessionId: "s", files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
+            : action === "workspace_files_list" ? { sessionId: "s", truncated: false, files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
             : action === "session_prompt" ? { sessionId: "s", runId: "run" } : { accepted: true };
           deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } });
         },

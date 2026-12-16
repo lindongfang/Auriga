@@ -49,7 +49,7 @@ it.each(["new", "leave", "return"])("VTSG-003 文件列表等待中失效 %s", a
     await b.ready;
     if (mode === "return") f.turn.bind(f.feed);
   }
-  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "a.ts" }] });
+  f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "a.ts" }] });
   await tick();
   expect(f.commands("session_prompt")).toHaveLength(0);
   expect(f.commands("session_cancel")).toHaveLength(0);
@@ -59,7 +59,7 @@ it.each(["new", "leave", "return"])("VTSG-003 文件列表等待中失效 %s", a
   if (mode === "leave") f.turn.bind(f.feed);
   const submit = f.turn.submit();
   if (f.state.loading) {
-    f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "a.ts" }] });
+    f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "a.ts" }] });
     await tick();
   }
   expect(f.commands("session_prompt")).toHaveLength(1);
@@ -76,13 +76,13 @@ it.each([true, false])("VTSG-R1-01 换代后不复用预读列表，旧响应失
   await nextHistory(f);
   const pending = f.turn.submit();
   expect(f.commands("workspace_files_list")).toHaveLength(2);
-  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "old/a.ts" }] }, failed, 0);
+  f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "old/a.ts" }] }, failed, 0);
   await old;
   expect(f.state.notice).toBe("");
   expect(f.state.loading).toBe(true);
   expect(f.state.paths).toBeNull();
   expect(f.commands("session_prompt")).toHaveLength(0);
-  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "new/a.ts" }] });
+  f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "new/a.ts" }] });
   await tick();
   expect(f.commands("session_prompt")[0]?.command.payload).toMatchObject({
     text: "[引用工作区文件: @new/a.ts]\n\ndraft",
@@ -169,7 +169,7 @@ it("VPRM-002 隔离列表，精确路径与歧义", async () => {
   const f = await fixture();
   const fetch = f.turn.files();
   const b = f.open("b");
-  f.reply("workspace_files_list", { sessionId: "s", files: [{ path: "a/index.ts" }, { path: "b/index.ts" },
+  f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "a/index.ts" }, { path: "b/index.ts" },
     { path: "deleted", changeKind: "deleted" }, { path: "other", isBinary: true }, { path: "a.jpg" }] });
   await fetch;
   await b.ready;

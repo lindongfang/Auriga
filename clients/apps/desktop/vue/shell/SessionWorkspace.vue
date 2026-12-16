@@ -146,6 +146,9 @@ const isMac = computed(() =>
 const modHint = computed(() => (isMac.value ? "⌘ + " : "Ctrl + "));
 const stage = ref<InstanceType<typeof SessionStage>>();
 const standbyPanel = ref<HTMLElement>();
+watch(standbyPanel, panel => {
+  if (panel && !geometry.value.dockRight && !document.activeElement?.closest('[role="dialog"]')) panel.focus();
+}, { flush: "post" });
 watch(() => geometry.value.dockRight, docked => {
   if (docked || !page.value) return;
   const active = document.activeElement;

@@ -2,11 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { openAgentSession } from "../support/agent-session";
 import { gateItems } from "../support/gate-data";
 
-async function layout(page: Page, holdLocal = false) {
+async function layout(page: Page, holdLocal = false, history: "ready" | "failed" | "pending" = "ready") {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.name));
   page.on("console", message => { if (message.type() === "error") errors.push(message.type()); });
-  await page.addInitScript(({ items, hold }) => {
+  await page.addInitScript(({ items, hold, history }) => {
     const handlers = new Map<number, (event: unknown) => void>();
     const events = new Map<string, number>();
     const emit = (name: string, payload: object) => handlers.get(events.get("auriga://" + name)!)!({ payload });
@@ -42,6 +42,12 @@ async function layout(page: Page, holdLocal = false) {
               data = { sessions: [{ sessionId: "s", generation: "g", title: args.nodeId ? "Remote" : "Test s", isRunning: true }] };
               break;
             case "session_history_page":
+              if (history === "pending") return;
+              if (history === "failed") {
+                emit("server-frame", { type: "command_result", requestId: f.requestId,
+                  outcome: { status: "err", category: "internal_unavailable", message: "history_test_error" } });
+                return;
+              }
               data = { sessionId, generation: "g", items, boundarySeq: 10, persistedWatermarkSeq: 10, hasWriteGap: false,
                 firstTurn: 1, lastTurn: 1, firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, nextContinuation: null };
               break;
@@ -62,7 +68,7 @@ async function layout(page: Page, holdLocal = false) {
         },
       },
     });
-  }, { hold: holdLocal, items: gateItems().filter(item => item.itemKey !== "b") });
+  }, { hold: holdLocal, history, items: gateItems().filter(item => item.itemKey !== "b") });
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (step = "") => page.evaluate(value =>
@@ -203,3 +209,22 @@ test("VPRD-002 VI-009 Windows 断线重连按钮避开窗口控件", async ({ pa
   }
   expect(errors).toEqual([]);
 });
+
+for (const result of ["pending", "failed"] as const) {
+  test("VPRD-002 VI-013 窄窗历史未就绪时 Esc 能关闭协作区并还焦 " + result, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 600 });
+    const { button, probe, errors } = await layout(page, false, result);
+    await button("Test s").click();
+    const trigger = button("打开协作区");
+    if (result === "failed") await expect(page.getByText(/历史读取失败/).first()).toBeVisible();
+    await trigger.click();
+    const waiting = page.locator(".stage-standby-panel");
+    await expect(waiting).toBeVisible();
+    await expect(waiting).toContainText(result === "failed" ? "重新读取" : "加载完成");
+    await page.keyboard.press("Escape");
+    await expect(waiting).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(await probe()).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}

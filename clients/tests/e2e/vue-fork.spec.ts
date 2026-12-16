@@ -47,7 +47,7 @@ async function setup(page: Page) {
                   turnIndex: n, mergeMode: "replace", isComplete: n === 1, stamp: { generation, anchorSeq: n, eventSeq: n } })) };
               break;
             case "session_subagents_list": data = { sessionId, generation, subagents: [] }; break;
-            case "workspace_files_list": data = { sessionId, files: [] }; break;
+            case "workspace_files_list": data = { sessionId, truncated: false, files: [] }; break;
             case "session_fork":
             case "session_create":
               rows.push({ ...source, sessionId: rows.length === 1 ? "b" : "c", generation: "new", title: rows.length === 1 ? "Beta" : "Gamma", gitBranch: payload.newBranch,
