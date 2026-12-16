@@ -98,6 +98,12 @@
 - T03、S04、S06。启动观察独立于产品时限。异常退出、取消和核实失败仍按本轮受管身份分别回收窗口与节点，不依赖原失败断言再次通过。仅测试支持核实进程号及系统创建标识。Windows 用 FILETIME，Linux 用 [stat 第 22 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)，macOS 用 [proc_bsdinfo 创建时间](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h)。标识不足不判连续。
 - T05、S02、S03、S05、S08、S09。观察器单独指定并验证运行时，不修改待测程序环境。普通窗口分首次配置列表、实际请求、关窗、重开、停机与主动恢复，分别检查两份驱动所有方法、工作目录和非敏感环境差异。核对工作台实际模型和未改项零覆写。终态以获准的实时订阅和同回合实收为据，离线账仅作交叉核对。缺真人批准时普通远程订阅保持未执行，受控组另记。不为观察增加产品开关、信任路径或权限。
 
+### 集成 R1b 修订取舍
+
+- T05、S02、S04。保留两件替身的原生入口限制。Windows 在启动受测进程前为本次独立验收建立匿名作业，接入[进程加入通知](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_associate_completion_port)。通知可能丢失，每阶段按[作业累计进程数](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information)复核完整性。仅保留专用副本的映像、进程号、创建时间及句柄。启动与协议记录逐件对应，含无会话和错误参数的短进程。身份或计数缺失即不能通过。停机、再次启动前及最终收尾核实全部退出。异常时限时回收本轮已核实的替身，未核实的进程不触碰。保留原失败和清理结果。
+- T03、S04。Unix 后台节点另建会话，桌面进程组退出不证明它已停止。退出尝试以本轮端点、锁、对端身份和受测映像独立核实，进程枚举异常不阻止核实后的停机。连接、握手、回收、输出排空各自有界。不依据裸进程号终止。无法核实停机时保留隔离根并明确报错。用真实脱组、持锁未监听和握手无响应作反例。Unix 本机连接按既有尝试和截止语义处理[Linux 队列忙](https://man7.org/linux/man-pages/man2/connect.2.html)与[macOS 连接未就绪](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/connect.2.html)，不放宽附着预算、准入或命令重试条件。
+- T08、S03。实际平台决定非敏感环境比对项。Windows 保留四项，Unix 以该平台入口实际继承的搜索路径作对照，不给产品或测试驱动补 Windows 专用变量。仅用本轮摘要核实，不输出值。同版普通桌面另取关窗重开、两会话模型隔离及主动恢复后工作台实收。开发判别样本不可代替普通窗口。
+
 ## 出站启动参数与线缆 JSON 对照表
 
 按[驱动一致性指南](../../../testing/guides/driver-conformance.md)比较开发构建与已安装组合。实际正文和标识只在隔离测试中逐项核对。应用参数与驱动参数分开。逐项核实观测态（Observed）与显式覆写态（Override）隔离，建会话和常规回合的未改项只能省略或为 `null`。恢复时只更新观测态。
