@@ -268,3 +268,27 @@ async fn ivl_003_https_early_upload_and_delayed_body_across_reconnect() {
     let wire = Wire::https(&mut owner).await;
     run(&tmp, host, wire).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ivl_003_https_replace_same_device_authorization_before_body_commit() {
+    let tmp = TempTestDir::new_private("ivl-repair");
+    let host = start(&tmp, "ivl-repair");
+    let prepared = tokio::time::timeout(WAIT, async {
+        let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+        let mut wire = Wire::https(&mut owner).await;
+        // 已收到 100 Continue，授权更新期间不关闭网关或重建宿主。
+        let pending = wire.pause(&host, BEFORE.0).await;
+        BEFORE.absent(&host);
+        wire.replace_authorization(&mut owner).await;
+        pending.reject_replaced_authorization().await;
+        BEFORE.absent(&host);
+        wire
+    })
+    .await;
+    let Ok(wire) = prepared else {
+        Arc::new(host).shutdown_with_timeout(WAIT).await.unwrap();
+        panic!("重配对期间的旧请求未结束");
+    };
+    // 新授权先复用同一图片标识，再走两批认领、断开、重连与实际交付。
+    run(&tmp, host, wire).await;
+}

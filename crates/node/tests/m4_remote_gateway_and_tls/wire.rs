@@ -58,6 +58,15 @@ impl Wire {
         }
     }
 
+    pub(super) async fn replace_authorization(&mut self, owner: &mut InProcessProtocolClient) {
+        let Self::Https { key, .. } = self else {
+            panic!("需要远程设备");
+        };
+        let (next, public, _) = generate_p256_device_material(64);
+        approve_device_via_owner(owner, DEVICE, RemotePeerRole::Client, &public).await;
+        **key = next;
+    }
+
     pub(super) fn owner(&self) -> &'static str {
         match self {
             Self::Ipc => "local:owner",
@@ -190,6 +199,21 @@ impl Wire {
 }
 
 impl Pending {
+    pub(super) async fn reject_replaced_authorization(self) {
+        let Self::Https(mut stream) = self else {
+            panic!("需要远程上传");
+        };
+        stream.write_all(OLD).await.unwrap();
+        let mut response = Vec::new();
+        if let Err(error) = stream.take(8192).read_to_end(&mut response).await {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        assert!(response.len() < 8192 && response.starts_with(b"HTTP/1.1 401 "));
+        assert!(response.windows(4).any(|part| part == b"\r\n\r\n"));
+        let marker = b"old-upload";
+        assert!(!response.windows(marker.len()).any(|v| v == marker));
+    }
+
     pub(super) async fn reject_late_body(self) {
         match self {
             Self::Ipc(mut stream) => {

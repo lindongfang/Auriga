@@ -333,6 +333,12 @@ mode: required
 - IVW-022 `wp8-seat-soak1.log`、`wp8-seat-soak1-{rc,summary}.json`，`5d72d325` 上独占执行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-soak.ps1`，先保存内部命令退出码 0 再提取摘要，日志摘要相符。4/4 通过。Chromium 159.0.8154.6 与 WebKit 27.2 各采集 31 点，586、460 轮，5870、4610 次历史分页，逐点各一个活动跟随，最大漂移与回收后旧样本存活均为 0，各释放 21 份历史。
 - Chromium 文档、节点、监听数逐点为 2、5490、495。回收后堆从 11714 到 13150 KiB，峰值 13152。WebKit 同一网页进程专用内存从 408552 到 717988 KiB，区间 379308 至 732952，期间多次回落。未提供堆、DOM 与监听细项，不补零或折算为增长预算。VI-027 旧记录不改。此次补验和交接仅更新计划与任务，无新增后端、原生或打包行为变更。
 
+### 首轮问题开发复核
+
+- `03a0cf7f` 登记 EX-05 和 6.4 至 6.9，不改产品、规格和原验收标准。`wp7-r1-ledger-{suite,spec}.log` 双校验通过。
+- EX-05 只在 `crates/node/tests/m4_remote_gateway_and_tls` 增加合成 HTTPS 重配对回归。先由原设备收到正文准入，再在同一宿主同一设备换授权，核实旧响应 401 且无正文回显，无临时行、文件或引用。以原标识重新暂存，复用既有完整交接验证 4 项唯一认领、重复拒绝和两次受控下行实收。无新增后端产品改动。
+- Windows `wp7-ex05-https1.log` 的 `sideband::ivl_003_https_replace_same_device_authorization_before_body_commit` 精确 1 项、过滤 13 项。`wp7-ex05-group1.log` 全组 14/14，`wp7-ex05-fmt1.log`、`wp7-ex05-clippy1.log` 的工作区格式与该目标全部特性 Clippy 无告警。SQA-R1-05 交原 reviewer 验收后再关闭。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。
