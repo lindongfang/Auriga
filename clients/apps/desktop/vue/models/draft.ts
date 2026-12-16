@@ -1,0 +1,20 @@
+import { shallowReactive } from "vue";
+import type { SessionRow } from "../shared/directory";
+
+export interface Attachment { blobId: string; name: string; image: boolean }
+interface DraftAttachment extends Attachment { file: File }
+export interface SavedDraft { revisionText?: string; text: string; references: string[]; uncertain: boolean; notice: string }
+
+export function draft(row: SessionRow, saved?: SavedDraft) {
+  return shallowReactive({
+    refillCount: 0, revisionText: saved?.revisionText ?? "", reverting: false,
+    row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
+    attachments: [] as DraftAttachment[], uploading: 0, pending: false, disposed: false,
+    paths: null as string[] | null, truncated: false, loading: false,
+    uncertain: saved?.uncertain ?? false, notice: saved?.notice ?? "",
+    get filled(): boolean { return !!(this.text.trim() || this.attachments.length || this.references.length); },
+    get full(): boolean { return (this.row.queuedInputs ?? 0) >= 3; },
+    get draftLocked(): boolean { return this.pending || this.disposed || this.uncertain; },
+    get locked(): boolean { return this.configuring || this.draftLocked; },
+  });
+}

@@ -15,6 +15,18 @@
 | 运行隔离 | 分别启动入口，在 Chromium、WebKit 检查首屏、键盘交互和卸载。对预览注入可计数传输，断言没有真实宿主请求。反复挂载与关闭后监听、订阅和快捷键回到初始数量 |
 | 内容隔离 | 检查 Vue 构建依赖图、HTML 和静态及异步分块。用别名、转导出、延迟导入模拟越界，确认 Vue 生产构建排除预览、测试数据、旧框架与兼容桥。尚未具备 Vue 生产入口时单列未验证项 |
 
+### 本地运行
+
+在根目录先执行 `npm ci`、`npm ci --prefix clients`。以下命令使用同一工作树的协议包，三份 HTML 与静态资源均从各自目录的 `index.html` 加载。命令是否已通过见[整合记录](../../openspec/changes/integrate-vue-workbench/plan.md)。
+
+| 入口 | 构建 | 输出（相对 `clients/apps/desktop`） | 用途 |
+| --- | --- | --- | --- |
+| SolidJS | `npm run build:web` | `dist/web` | 原生产壳和默认单包 |
+| Vue 预览 | `npm --prefix clients run build:preview` | `dist/vue-preview` | 仅合成数据，开发时 `npm --prefix clients run dev:preview` 监听回环 5175 |
+| Vue 候选 | `npm --prefix clients run build:vue` | `dist/vue-candidate` | 真实窗口桥，无宿主时显示不可用。在测试浏览器里使用独立注入的受控对端 |
+
+运行 `npm run check:web` 检查两套类型、扫描边界、锁文件中运行依赖的许可证和完整性字段、单元、构建隔离和双内核。单独执行端到端回归前先构建三份产物。`npm --prefix clients run test:e2e:solid` 使用 4173，`npm --prefix clients run test:e2e:vue` 使用 4175 与 4176。端口冲突时先核实占用者，避免误连其他开发窗口。单独性能命令为 `npm --prefix clients run bench:timeline`、`npm --prefix clients run bench:workbench` 和 `npm --prefix clients run bench:soak`，后两项使用独立的候选构建与 15175，顺序执行。浏览器数据不代表原生窗口和真实驱动已验收。
+
 ## 原型与行为对照
 
 按[功能对照表](../../docs/plans/frontend-refactor/mapping.md#逐项核销)选场景。同一数据、视口、缩放和主题下对比原型与 Vue 的视觉结果，再按现行或明确取代后的规格核对实际交互。记录差异原因与证据，不用外观相似代替行为验证。

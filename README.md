@@ -45,9 +45,9 @@ npm run check
 开发时按改动范围选用分项检查。只验证后端包时可直接运行 Cargo，例如 `cargo test --locked -p auriga-harness-api --test privacy`。
 
 - `npm run check:spec` 校验 OpenSpec 规格、文档相对路径与测试套件结构。
-- `npm run check:web` 执行前端类型检查、静态检查、单元测试和构建，再运行 Chromium 与 WebKit 双内核端到端测试。
+- `npm run check:web` 检查两套前端的类型、工程边界、许可证、单元测试和三份产物隔离，再运行 Chromium 与 WebKit 双内核端到端测试。
 - `npm run check:rust` 先构建前端产物，再检查 Rust 工作区格式、Clippy、单元与集成测试、文档测试、架构依赖边界及契约漂移。
-- `npm run build:web` 构建 `clients/` 前端产物。
+- `npm run build:web` 构建默认 SolidJS 生产入口。独立 Vue 候选与合成预览分别执行 `npm --prefix clients run build:vue`、`npm --prefix clients run build:preview`，运行与验收见[双入口指南](testing/guides/vue-workbench.md#本地运行)。
 - `npm run build:rust` 先构建前端产物，再编译 Rust 全工作区（含 `auri` 和 `auri-desktop`）。
 - Windows x64 可在干净提交上运行 `npm run package:windows -- --out D:\npkg-a --offline`，从单独的节点和普通桌面构建当前用户 MSI。另用 `npm run check:package:windows -- --out D:\npkg-a --scratch D:\npkg-read --sha256 <独立留存的摘要>` 读回。输出和复核目录须位于工作树外且尚不存在。详见[组包与隔离验收](testing/guides/windows-node-desktop.md)。构建通过不代表已实装或发布。
 - 单独验证桌面前先构建前端及同目录的守护命令和测试替身，执行 `npm run build:web`、`cargo build -p auriga-node --bin auri --locked`、`cargo test -p auriga-node --test mock_acp_harness --test mock_codex_app_server --no-run --locked`，再运行 `cargo test -p auriga-desktop --locked`。嵌入用法见[节点示例](crates/node/examples/embedded.rs)。
@@ -78,7 +78,7 @@ cargo run -p auriga-node --bin auri -- stop --data-dir ./tmp-auri/data
 | 位置 | 用途 |
 |---|---|
 | [Cargo.toml](Cargo.toml) | Rust 工作区共 12 个包，含 [crates/](crates/) 下的 11 个后端及共享能力包和[桌面原生包](clients/apps/desktop/src-tauri/)。详见[模块职责与依赖方向](docs/architecture/backend/overview.md#41-模块职责与依赖方向) |
-| [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，当前使用 SolidJS，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
+| [clients/](clients/package.json) | 2-Package 桌面前端工作区（`@auriga/contract-client` 协议客户端内核与 `@auriga/desktop-workbench` 工作台，生产使用 SolidJS，Vue 单独构建，见 [Vue 重构方案](docs/plans/frontend-refactor/overview.md)与[迁移对照表](docs/plans/frontend-refactor/mapping.md)） |
 | `assets/brand/` | 品牌矢量标志与桌面图标矢量源文件 |
 | [docs/](docs/README.md) | 长期架构、阶段性方案、产品原型及各文档维护范围 |
 | `openspec/` | OpenSpec 变更流程配置（[config.yaml](openspec/config.yaml)）、模板与长期行为规格（`specs/`） |

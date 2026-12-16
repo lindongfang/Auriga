@@ -4,12 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "build:vue": "vite build --config vite.vue.config.ts",
+    "build:preview": "vite build --config vite.vue.config.ts --mode preview",
+    "dev:preview": "vite --config vite.vue.config.ts --mode preview --host 127.0.0.1 --port 5175 --strictPort"
   },
   "dependencies": {
     "@auriga/contract-client": "0.1.0",
     "@kobalte/core": "^0.13.10",
     "@tauri-apps/api": "^2.10.0",
-    "solid-js": "^1.9.5"
+    "pinia": "^4.1.0",
+    "reka-ui": "^2.12.0",
+    "solid-js": "^1.9.5",
+    "vue": "^3.5.47"
   }
 }

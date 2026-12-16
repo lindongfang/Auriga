@@ -63,4 +63,5 @@
 
 - 产品运行时依赖（进入二进制或桌面安装包传递闭包）仅允许宽松开源许可证（如 `MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Unicode-3.0`）。
 - 严禁在产品依赖闭包中引入传染性许可证（`GPL-*`、`AGPL-*`、`LGPL-*`（动态链接例外亦默认禁止以保持单文件静态分发纯净性）、`SSPL`）或商业限制性源码可用许可证。
+- 工作台通过[客户端锁文件检查](../../clients/tests/client-licenses.test.mjs)核对运行依赖的许可表达式与摘要字段，安装时仍由 npm 校验实际完整性。Vue、Pinia、Reka UI 进入候选运行图，Vite 插件、vue-tsc、Tailwind 和 lightningcss 仅在构建或检查时使用。lightningcss 及其平台包的 `MPL-2.0` 不进入运行图。真实构建和分块检查另见[双入口指南](../../testing/guides/vue-workbench.md#双入口与构建隔离)。
 - 新增任何第三方依赖时，必须在同一变更中更新锁文件、通过许可证与漏洞扫描，并在核对模块调用边界符合第 2 节后合入。

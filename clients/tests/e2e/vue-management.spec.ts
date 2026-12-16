@@ -1,0 +1,269 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function candidate(page: Page) {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", e => { if (e.type() === "error") errors.push(e.text()); });
+  await page.addInitScript(() => {
+    const callbacks = new Map<number, (event: unknown) => void>();
+    const listeners = new Map<string, number>();
+    const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
+    const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
+      connectionGeneration: 1, acceptedFeatures: [] };
+    const initial = { sessionId: "s", generation: "g", title: "测试对话", archived: false };
+    let rows = [initial];
+    const commands: string[] = [];
+    let fault = "";
+    const deferred: ((reject: boolean) => void)[] = [];
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+      __TAURI_INTERNALS__: {
+        transformCallback(handler: (data: unknown) => void) {
+          callbacks.set(callbacks.size + 1, handler);
+          return callbacks.size;
+        },
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+          frame: { type: string; requestId: string; command: { action: string; payload: typeof initial & {
+            cursorTurn: number | null; includeArchived: boolean } } } }) {
+          if (cmd === "plugin:event|listen") {
+            listeners.set(args.event, args.handler);
+            return args.handler;
+          }
+          if (cmd === "plugin:event|unlisten") return;
+          if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner", connected: true };
+          if (cmd === "desktop_remote_nodes_list") return [remote, { ...remote, nodeId: "N", label: "受限", grantedScope: "remote_notifier" }];
+          const f = args.frame;
+          if (f.type === "subscribe" || f.type === "unsubscribe") return;
+          const { action, payload } = f.command;
+          commands.push(action);
+          let data: object = {};
+          let failed = false;
+          switch (action) {
+            case "session_list": data = { sessions: rows.filter(r => !r.archived || payload.includeArchived) }; break;
+            case "harness_config_list":
+              data = { harnesses: [{ enabled: false, harnessId: "off" }, { enabled: true, harnessId: "Custom" }] }; break;
+            case "session_create":
+              rows.push({ ...initial, sessionId: "created", title: payload.title });
+              data = { sessionId: "created" }; break;
+            case "session_rename":
+              if (fault !== "write") rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
+              data = payload; break;
+            case "session_archive":
+              rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, archived: payload.archived } : r);
+              data = payload; break;
+            case "session_delete_hard":
+              rows = rows.filter(r => r.sessionId !== payload.sessionId);
+              data = { sessionId: payload.sessionId, deleted: true }; break;
+            case "session_subagents_list":
+              data = { sessionId: payload.sessionId, generation: "g", subagents: [{ delegationId: "a" }] }; break;
+            case "session_history_page": {
+              failed = fault === "fail";
+              const first = payload.cursorTurn === null;
+              data = { sessionId: payload.sessionId, generation: "g", persistedWatermarkSeq: 20,
+                hasWriteGap: fault === "gap", nextCursorTurn: first ? 9 : null,
+                items: Array.from({ length: 10 }, (_, i) => {
+                  const n = first ? i + 10 : i;
+                  return { itemKey: String(n), turnIndex: n, kind: i === 2 ? "tool_call" : "user_prompt",
+                    text: i === 2 ? "" : (args.nodeId ?? "L") + n + "<img src=x>" + "X".repeat(120),
+                    stamp: { anchorSeq: n + 1, eventSeq: n + 1, generation: "g" } };
+                }) };
+              break;
+            }
+            default: throw new Error("unexpected " + action);
+          }
+          const reply = (reject = false) => {
+            const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject
+              ? { status: "err", message: "test", category: "internal_unavailable" }
+              : { status: "ok", response: { action, data } } };
+            if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+            else emit("server-frame", frame);
+          };
+          if ((fault === "hold" && ["session_history_page", "session_create"].includes(action)) ||
+              (fault === "write" && action === "session_rename") ||
+              (fault === "reads" && (action === "harness_config_list" || (action === "session_list" && payload.includeArchived)))) deferred.push(reply);
+          else reply();
+        },
+      },
+      manageProbe(mode: string) {
+        fault = mode;
+        if (mode === "release" || mode === "reject") {
+          const queue = deferred.splice(0);
+          if (!queue.length) throw new Error("没有挂起的请求");
+          queue.forEach(reply => reply(mode === "reject"));
+        }
+        if (mode === "reconnect") emit("remote-node-state", { ...remote, connectionGeneration: 2 });
+        if (mode === "disconnect") emit("remote-node-state", { ...remote, status: "disconnected" });
+        if (mode === "revoke") emit("remote-node-state", { ...remote, connectionGeneration: 2, grantedScope: "remote_notifier" });
+        return commands;
+      },
+    });
+  });
+  await page.goto("http://127.0.0.1:4175");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const pop = page.locator(".node-popover");
+  await button("切换节点").click();
+  await expect(pop.locator("button.node-pick")).toHaveCount(2);
+  await button("切换节点").click();
+  const probe = (mode: string) => page.evaluate(m =>
+    (window as Window & { manageProbe?: (value: string) => string[] }).manageProbe!(m), mode);
+  const enter = async (name: string) => {
+    if (!(await pop.isVisible())) await button("切换节点").click();
+    await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
+  };
+  const check = async () => {
+    expect(errors).toEqual([]);
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight)).toBe(true);
+  };
+  return { button, enter, probe, check };
+}
+
+for (const outcome of ["release", "reject"]) {
+  test("VSMS-003 同节点重连后交付旧回执 " + outcome, async ({ page }) => {
+    const { button, enter, probe, check } = await candidate(page);
+    await enter("远端");
+    await button("测试对话").click();
+    await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
+    await button("重命名").click();
+    await page.getByLabel("会话标题").fill("旧操作");
+    await probe("write");
+    await button("确认重命名").click();
+    await expect(button("提交中…")).toBeVisible();
+    await probe("disconnect");
+    await expect(page.getByRole("alert")).toContainText("操作结果未知");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await probe("reconnect");
+    await enter("远端");
+    await button("测试对话").click();
+    await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
+    await button("重命名").click();
+    const field = page.getByLabel("会话标题");
+    await field.fill("新连接草稿");
+    const calls = await probe(outcome);
+    expect(calls.filter(action => action === "session_rename")).toHaveLength(1);
+    await expect(field).toHaveValue("新连接草稿");
+    await button("取消").click();
+    await expect(button("测试对话")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText("会话已重命名")).toHaveCount(0);
+    await check();
+  });
+}
+
+test("VSMS-003 取消配置和切换节点后交付旧归档列表", async ({ page }) => {
+  const { button, enter, probe } = await candidate(page);
+  await enter("远端");
+  await probe("reads");
+  await button("新建会话").click();
+  await expect(page.getByText("正在读取配置…")).toBeVisible();
+  await button("取消").click();
+  await button("归档").click();
+  await expect(page.getByText("正在读取列表…")).toBeVisible();
+  await enter("本机");
+  await probe("");
+  await button("新建会话").click();
+  await page.getByLabel("工作目录").fill("/new");
+  await probe("reject");
+  await expect(page.getByLabel("工作目录")).toHaveValue("/new");
+  await expect(button("Custom")).toBeVisible();
+  await button("取消").click();
+  await expect(button("测试对话")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+for (const width of [1280, 390]) {
+  test("VSMS-006 会话管理 " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 600 : 800 });
+    const { button, enter, probe, check } = await candidate(page);
+    const dialog = page.getByRole("dialog");
+    await enter("本机");
+    await button("新建会话").click();
+    await page.getByLabel("工作目录").fill("/sample");
+    await button("Custom").click();
+    await page.getByLabel("会话标题").fill("新增");
+    await probe("hold");
+    await button("确认新建会话").dblclick();
+    await probe("release");
+    const rowMore = (title: string) => page.locator(".tree-leaf").filter({ hasText: title }).locator(".row-more-btn");
+    await rowMore("新增").click();
+    await button("重命名").click();
+    await page.getByLabel("会话标题").fill("修改后");
+    await button("确认重命名").click();
+    for (const label of ["归档", "彻底删除"]) {
+      const moreBtn = rowMore("修改后");
+      await moreBtn.click();
+      await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
+      await expect(dialog).toContainText("修改后");
+      if (label === "彻底删除") await expect(dialog).toContainText("不可撤销");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(moreBtn).toBeFocused();
+      await moreBtn.click();
+      await page.locator(".session-popover").getByRole("button", { name: label, exact: true }).click();
+      await button(label === "归档" ? "确认归档会话" : "确认彻底删除").click();
+      await expect(button("修改后")).toHaveCount(0);
+      if (label === "归档") {
+        await button("归档").click();
+        await button("修改后").click();
+        await button("恢复会话").click();
+        await button("确认恢复会话").click();
+      }
+    }
+    await check();
+    await enter("远端");
+    await button("测试对话").click();
+    if (width === 390) await button("返回列表").click();
+    await rowMore("测试对话").click();
+    await page.locator(".session-popover").getByRole("button", { name: "彻底删除", exact: true }).click();
+    const calls = await probe("revoke");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "远端" })).toContainText("无会话读取权限");
+    expect(calls.filter(c => /create|rename|archive|delete/.test(c))).toEqual([
+      "session_create", "session_rename", "session_archive", "session_archive", "session_delete_hard",
+    ]);
+    await check();
+  });
+
+  test("VSMS-007 历史快照 " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 600 : 800 });
+    const { button, enter, probe, check } = await candidate(page);
+    await enter("本机");
+    await probe("gap");
+    await button("测试对话").click();
+    await expect(page.getByRole("alert")).toContainText("缺口");
+    await button("工作区详情").click();
+    await expect(page.getByRole("dialog", { name: "工作区详情" })).toContainText("历史快照");
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("工具调用")).toBeVisible();
+    await expect(page.locator("img")).toHaveCount(0);
+    const first = page.locator("article").filter({ hasText: "L10<img" });
+    const y = (await first.boundingBox())!.y;
+    await button("加载更早消息").click();
+    await expect(page.locator("article")).toHaveCount(20);
+    expect(Math.abs((await first.boundingBox())!.y - y)).toBeLessThan(2);
+    await probe("fail");
+    await button("工作区详情").click();
+    await button("重新读取").click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("alert")).toContainText("读取失败");
+    await probe("");
+    await button("重新读取").click();
+    await expect(first).toBeVisible();
+    await check();
+    await probe("hold");
+    await button("工作区详情").click();
+    await button("重新读取").click();
+    await page.keyboard.press("Escape");
+    await button("返回列表").click();
+    await enter("远端");
+    await probe("");
+    await button("测试对话").click();
+    await expect(page.locator("article").first()).toContainText("R10");
+    await probe("release");
+    await expect(first).toHaveCount(0);
+    const commands = await probe("disconnect");
+    await expect(page.locator("article")).toHaveCount(0);
+    expect([...new Set(commands)].sort()).toEqual(["session_history_page", "session_list", "session_subagents_list"]);
+    await check();
+  });
+}

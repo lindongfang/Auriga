@@ -2,6 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  testIgnore: "**/vue-*.spec.ts",
+  outputDir: "test-results/solid",
   fullyParallel: true,
   workers: process.env["CI"] ? "100%" : 4,
   forbidOnly: !!process.env["CI"],
@@ -25,7 +27,7 @@ export default defineConfig({
     command: "npx vite preview --host 127.0.0.1 --port 4173 --strictPort",
     cwd: "./apps/desktop",
     url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env["CI"],
+    reuseExistingServer: false,
     timeout: 30_000,
   },
 });

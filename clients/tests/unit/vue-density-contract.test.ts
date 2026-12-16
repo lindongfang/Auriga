@@ -1,0 +1,417 @@
+import { describe, expect, it } from "vitest";
+import type {
+  ElicitationCardPayload,
+  ProjectedTimelineItem,
+  SubagentTimelineState,
+} from "@auriga/contract-client";
+import {
+  buildTimelineDisplayEntries,
+  isEmptyTurnEndSentinel,
+} from "../../apps/desktop/code/density.js";
+
+function makeBaseItem(
+  overrides: Partial<ProjectedTimelineItem> & { itemKey: string; kind: ProjectedTimelineItem["kind"] },
+): ProjectedTimelineItem {
+  return {
+    anchorSeq: 1,
+    lastItemEventSeq: 1,
+    turnIndex: 0,
+    isComplete: true,
+    text: "",
+    subagentSessionId: null,
+    delegation: null,
+    approvalCard: null,
+    promptStatus: null,
+    fileDiff: null,
+    turnUsage: null,
+    compactedAtMs: null,
+    createdAtMs: null,
+    payloadRawBytes: null,
+    planChecklist: null,
+    elicitationCard: null,
+    diagnosticNotice: null,
+    ...overrides,
+  };
+}
+
+describe("WP2 4 档展示密度与消息归属", () => {
+  it("4 档展示密度过滤规则：zen 模式永不隐藏待审/待答/带待决门禁子代理/运行与失败工具", () => {
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({ itemKey: "u1", kind: "user_prompt", anchorSeq: 1, text: "开始排查" }),
+      makeBaseItem({ itemKey: "r1", kind: "reasoning_block", anchorSeq: 2, text: "思考中" }),
+      makeBaseItem({ itemKey: "ro1", kind: "tool_call", anchorSeq: 3, text: "[read_file] a.ts" }),
+      makeBaseItem({ itemKey: "ro2", kind: "tool_call", anchorSeq: 4, text: "[grep] foo" }),
+      makeBaseItem({ itemKey: "a-mid", kind: "assistant_message", anchorSeq: 5, text: "中间过渡消息" }),
+      makeBaseItem({
+        itemKey: "tool-run",
+        kind: "tool_call",
+        anchorSeq: 6,
+        isComplete: false,
+        text: "[bash] cargo test",
+      }),
+      makeBaseItem({
+        itemKey: "tool-fail",
+        kind: "tool_call",
+        anchorSeq: 7,
+        isComplete: true,
+        text: "[bash] exit failed: error code 1",
+      }),
+      makeBaseItem({
+        itemKey: "err-unk",
+        kind: "unknown",
+        anchorSeq: 8,
+        text: "异常：连接超时 failed",
+      }),
+      makeBaseItem({
+        itemKey: "sub-gate",
+        kind: "subagent_delegation",
+        anchorSeq: 9,
+        delegation: {
+          delegationId: "d-gate",
+          subagentSessionId: "sub-gate-1",
+          parentSessionId: "sess-1",
+          parentToolCallId: "tc-1",
+          title: "子代理巡检",
+          status: "completed",
+        },
+      }),
+      makeBaseItem({
+        itemKey: "sub-done",
+        kind: "subagent_delegation",
+        anchorSeq: 10,
+        delegation: {
+          delegationId: "d-done",
+          subagentSessionId: "sub-done-1",
+          parentSessionId: "sess-1",
+          parentToolCallId: "tc-2",
+          title: "已完成无待审子代理",
+          status: "completed",
+        },
+      }),
+      makeBaseItem({
+        itemKey: "plan-1",
+        kind: "plan_checklist",
+        anchorSeq: 11,
+        planChecklist: { title: "清单", items: [{ id: "1", text: "step", status: "completed" }] },
+      }),
+      makeBaseItem({
+        itemKey: "diff-1",
+        kind: "file_diff",
+        anchorSeq: 12,
+        fileDiff: { itemId: "turn-diff", totalRawBytes: 12, files: [] },
+      }),
+      makeBaseItem({
+        itemKey: "appr-pending",
+        kind: "approval_card",
+        anchorSeq: 13,
+        approvalCard: {
+          approvalId: "ap-1",
+          toolCallId: "tc-ap",
+          toolName: "write_file",
+          status: "pending",
+          selectedOptionId: null,
+          options: [],
+          subagentSessionId: null,
+        },
+      }),
+      makeBaseItem({
+        itemKey: "elicit-pending",
+        kind: "elicitation_card",
+        anchorSeq: 14,
+        elicitationCard: {
+          elicitationId: "el-1",
+          mode: "form",
+          status: "pending",
+          allowCustomInput: false,
+          subagentSessionId: null,
+          submittedAnswer: null,
+          questions: [],
+        },
+      }),
+      makeBaseItem({
+        itemKey: "usage-1",
+        kind: "turn_usage",
+        anchorSeq: 15,
+        turnUsage: {
+          last: {
+            inputTokens: 100,
+            cachedInputTokens: 40,
+            cacheWriteInputTokens: 0,
+            outputTokens: 50,
+            reasoningOutputTokens: 0,
+            totalTokens: 150,
+          },
+          total: {
+            inputTokens: 100,
+            cachedInputTokens: 40,
+            cacheWriteInputTokens: 0,
+            outputTokens: 50,
+            reasoningOutputTokens: 0,
+            totalTokens: 150,
+          },
+        },
+      }),
+      makeBaseItem({
+        itemKey: "a-final",
+        kind: "assistant_message",
+        anchorSeq: 16,
+        text: "最终结论",
+      }),
+    ];
+
+    const subagentTimelines: Record<string, SubagentTimelineState> = {
+      "sub-gate-1": {
+        subagentSessionId: "sub-gate-1",
+        hasLoadedHistory: true,
+        hasWriteGap: false,
+        nextCursorTurn: null,
+        items: [
+          makeBaseItem({
+            itemKey: "sub-ap-item",
+            kind: "approval_card",
+            subagentSessionId: "sub-gate-1",
+            approvalCard: {
+              approvalId: "ap-sub",
+              toolCallId: "tc-sub",
+              toolName: "git_status",
+              status: "pending",
+              selectedOptionId: null,
+              options: [],
+              subagentSessionId: "sub-gate-1",
+            },
+          }),
+        ],
+      },
+      "sub-done-1": {
+        subagentSessionId: "sub-done-1",
+        hasLoadedHistory: true,
+        hasWriteGap: false,
+        nextCursorTurn: null,
+        items: [],
+      },
+    };
+
+    const expandedEntries = buildTimelineDisplayEntries(items, "expanded", { subagentTimelines });
+    expect(expandedEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
+    expect(expandedEntries.some((e) => e.kind === "compact_work_fold")).toBe(false);
+    expect(expandedEntries.some((e) => e.kind === "item" && e.item.itemKey === "usage-1")).toBe(false);
+    expect(expandedEntries.some((e) => e.kind === "item" && e.item.itemKey === "a-final")).toBe(true);
+
+    const allEntries = buildTimelineDisplayEntries(items, "all", { subagentTimelines });
+    expect(allEntries.some((e) => e.kind === "readonly_tool_group")).toBe(true);
+    expect(allEntries.some((e) => e.kind === "item" && e.item.itemKey === "usage-1")).toBe(false);
+    expect(allEntries.some((e) => e.kind === "item" && e.item.itemKey === "a-final")).toBe(true);
+
+    const compactEntries = buildTimelineDisplayEntries(items, "compact", { subagentTimelines });
+    expect(compactEntries.some((e) => e.kind === "compact_work_fold")).toBe(true);
+    const compactItemKeys = compactEntries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+    expect(compactItemKeys).toContain("tool-run");
+    expect(compactItemKeys).toContain("tool-fail");
+    expect(compactItemKeys).toContain("sub-gate");
+    expect(compactItemKeys).not.toContain("sub-done");
+
+    const zenEntries = buildTimelineDisplayEntries(items, "zen", { subagentTimelines });
+    const zenKeys = zenEntries
+      .filter((e) => e.kind === "item")
+      .map((e) => e.item.itemKey);
+    expect(zenKeys).toEqual([
+      "u1",
+      "a-mid", // 待决门禁/子代理门禁紧邻前序助手上下文必须保留
+      "tool-run",
+      "tool-fail",
+      "err-unk",
+      "sub-gate",
+      "appr-pending",
+      "elicit-pending",
+      "a-final",
+    ]);
+  });
+
+  it("四档密度均直接过滤独立 turn_usage 条目，不在时间线行渲染用量卡片", () => {
+    const makeUsage = (totalTokens: number) => ({
+      last: {
+        inputTokens: totalTokens - 50,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+        outputTokens: 50,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+      total: {
+        inputTokens: totalTokens - 50,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+        outputTokens: 50,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+    });
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({ itemKey: "u-seg1", kind: "user_prompt", turnIndex: 0, anchorSeq: 1, text: "第一问" }),
+      makeBaseItem({ itemKey: "a-seg1", kind: "assistant_message", turnIndex: 0, anchorSeq: 2, text: "第一答" }),
+      makeBaseItem({
+        itemKey: "tu-seg1-near",
+        kind: "turn_usage",
+        turnIndex: 1,
+        anchorSeq: 3,
+        turnUsage: makeUsage(320),
+      }),
+      makeBaseItem({ itemKey: "u-seg2", kind: "user_prompt", turnIndex: 2, anchorSeq: 4, text: "第二问" }),
+      makeBaseItem({ itemKey: "t-seg2", kind: "tool_call", turnIndex: 2, anchorSeq: 5, text: "[bash] ls" }),
+      makeBaseItem({
+        itemKey: "tu-seg2-orphan",
+        kind: "turn_usage",
+        turnIndex: 2,
+        anchorSeq: 6,
+        turnUsage: makeUsage(480),
+      }),
+    ];
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const keys = entries
+        .filter((e) => e.kind === "item")
+        .map((e) => e.item.itemKey);
+      expect(keys).not.toContain("tu-seg1-near");
+      expect(keys).not.toContain("tu-seg2-orphan");
+    }
+  });
+
+  it("过滤后端空正文 turn_end 哨兵并保留未完成流式空占位", () => {
+    const makeUsage = (totalTokens: number) => ({
+      last: {
+        inputTokens: totalTokens - 13,
+        cachedInputTokens: 7552,
+        cacheWriteInputTokens: 0,
+        outputTokens: 13,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+      total: {
+        inputTokens: totalTokens - 13,
+        cachedInputTokens: 7552,
+        cacheWriteInputTokens: 0,
+        outputTokens: 13,
+        reasoningOutputTokens: 0,
+        totalTokens,
+      },
+    });
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({
+        itemKey: "t0:user",
+        kind: "user_prompt",
+        turnIndex: 0,
+        anchorSeq: 1,
+        text: "你好",
+      }),
+      makeBaseItem({
+        itemKey: "t0:asst:1",
+        kind: "assistant_message",
+        turnIndex: 0,
+        anchorSeq: 2,
+        isComplete: true,
+        text: "你好！今天想一起做点什么？",
+      }),
+      makeBaseItem({
+        itemKey: "t0:turn_end",
+        kind: "assistant_message",
+        turnIndex: 0,
+        anchorSeq: 13,
+        isComplete: true,
+        text: "",
+      }),
+      makeBaseItem({
+        itemKey: "t0:usage",
+        kind: "turn_usage",
+        turnIndex: 0,
+        anchorSeq: 14,
+        turnUsage: makeUsage(22054),
+      }),
+      // 未完成流式空占位绝不应被过滤
+      makeBaseItem({
+        itemKey: "t1:user",
+        kind: "user_prompt",
+        turnIndex: 1,
+        anchorSeq: 15,
+        text: "下一轮提问",
+      }),
+      makeBaseItem({
+        itemKey: "t1:asst:streaming",
+        kind: "assistant_message",
+        turnIndex: 1,
+        anchorSeq: 16,
+        isComplete: false,
+        text: "",
+      }),
+    ];
+
+    expect(isEmptyTurnEndSentinel(items[1]!)).toBe(false);
+    expect(isEmptyTurnEndSentinel(items[2]!)).toBe(true);
+    expect(isEmptyTurnEndSentinel(items[4]!)).toBe(false);
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const itemKeys = entries
+        .filter((e) => e.kind === "item")
+        .map((e) => e.item.itemKey);
+      expect(itemKeys).not.toContain("t0:turn_end");
+      expect(itemKeys).not.toContain("t0:usage");
+      expect(itemKeys).toContain("t0:asst:1");
+      expect(itemKeys).toContain("t1:asst:streaming");
+    }
+  });
+
+  it("四档密度均保留诊断通知和待决网页授权", () => {
+    const urlCard: ElicitationCardPayload = {
+      elicitationId: "el-url-density",
+      mode: "url",
+      status: "pending",
+      allowCustomInput: false,
+      subagentSessionId: null,
+      submittedAnswer: null,
+      questions: [],
+      urlAuth: {
+        scheme: "https",
+        displayOrigin: "https://auth.example.com",
+        displayHost: "auth.example.com",
+        displayPath: "/oauth",
+        hasQueryParams: true,
+        message: "请完成网页认证",
+        browserOpened: false,
+      },
+    };
+
+    const items: ProjectedTimelineItem[] = [
+      makeBaseItem({
+        itemKey: "t1:diag:1",
+        kind: "diagnostic_notice",
+        anchorSeq: 1,
+        diagnosticNotice: {
+          noticeId: "diag-1",
+          kind: "unsupported_reverse_request",
+          method: "experimental/unknownMethod",
+          summary: "已返回 -32601，未阻断执行",
+          subagentSessionId: null,
+        },
+      }),
+      makeBaseItem({
+        itemKey: "elicitation:el-url-density",
+        kind: "elicitation_card",
+        anchorSeq: 2,
+        isComplete: false,
+        elicitationCard: urlCard,
+      }),
+    ];
+
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      const entries = buildTimelineDisplayEntries(items, mode);
+      const keys = entries.filter((e) => e.kind === "item").map((e) => e.item.itemKey);
+      expect(keys).toContain("t1:diag:1");
+      expect(keys).toContain("elicitation:el-url-density");
+    }
+  });
+});

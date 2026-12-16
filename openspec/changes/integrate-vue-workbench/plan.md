@@ -81,6 +81,10 @@ mode: required
 | VI-004 | BR-07 原有全历史扫描与本增量结论分开 | PV2 核验两种范围，仅记录规则、数量及覆盖，不输出命中正文 |
 | VI-005 | 仅测试目录的 pi-acp 0.0.36 在线审计报告两项 high，当前版本无兼容修复，未运行该适配器。无项目依赖变动 | 官方注册表完整性与版本匹配，见 `pi-{source,latest,audit}.json`。Pi 保留未验，其他真实标准 ACP 分开记录 |
 | VI-006 | 原版 `fc0232cf` 的回到最新浮条遮住网页授权操作。390×600 下 Chromium 和 WebKit 中点击中心均落在浮条 | 视觉专项在本机 `testing/ai-qa/artifacts/20261216-2015/baseline/` 留证，WP5 定向回归 VPRD-002，保留外观及阅读锚点 |
+| VI-007 | 原版任务抽屉由 1440×900 调宽后缩至 1024×700，焦点落回 BODY，Esc 无效 | 两内核 `escape.json`。WP5 保护还焦与最上层退出 |
+| VI-008 | 原版首个列表未到时，节点菜单定位到窗口底边之外 | 两内核 `status.json`。WP5 覆盖加载中菜单，核对根无溢出 |
+| VI-009 | 原版 Windows 平台 390×600 的断线重连与窗口控件重叠 | 见 `guard-offline.png`，WP5 复核命中目标及安全区 |
+| VI-010 | 迁入版严格类型检查 19 处错误。旧 API 读取已移除的授权字段、依赖旧恢复选项，后端客户端未带时间线索引 | 见 `wp2-vue-red.log`、`wp2-candidate-red.log`。WP3 适配后重新验证两图，禁止假导出或恢复已删字段 |
 
 默认 Rust 后端、原生壳、协议、工作区、存储、权限和打包行为均无变化。若有例外，先在这里记录可重现证据、根因、客户端边界、已排除选项、最小改动、兼容风险、验证和回退，单独提交后补结果。
 
@@ -88,12 +92,12 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。当前在 WP2，先按路径和包名区分旧入口与 Vue 迁入。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。当前在 WP2。已迁入 Vue 及专属测试，构建守卫与预览装配分文件进行。下一步 WP3 合入增量索引并适配客户端，再复验三份产物。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
 | 0 | 基线已核对，编码前两轮通过 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
-| 1 | 待实施，三套入口 | WP2 | 计划无 |
+| 1 | 迁入完成，独立产物待协议复验 | WP2，见 VI-010 | 无，旧壳仍使用 dist/web |
 | 2 | 待实施，共享客户端 | WP3 | 计划无 |
 | 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
 | 4 | 待实施，工作台其余功能 | WP5 | 计划无 |
@@ -122,6 +126,7 @@ mode: required
 - 旧版 `d194c78e` 独立干净导出。两层安装、网页及两程序发布构建退出 0。`base-programs.json` 记录 `target-baseline/release` 的 SHA-256，`auri.exe` 为 `CEF5CC57A5A8282A88E52CEFE00632746817DA04154F06103CE0C79285B0E14A`，`auri-desktop.exe` 为 `70C6EB24E07B5B4F3A58FDCC58F298737F4BBB953AB6B58187B62EDBE8286F59`。在私有新根 `daemon start --foreground`、`status --json`、`stop` 的旧节点独立实测退出 0（`base-node-smoke.json`），不计时。无数据迁移，回退以匹配旧桌面与同版节点、隔离合成根通过前后读写为条件。
 - 规划 `394bff9c` 的两项结构检查退出 0（`pre1-{suite,spec}.log`，145 个增量用例）。`node testing/ci/client-consumers.mjs` 六种组合通过。2026-12-16 20:14 +08:00 在线 `npm run check:supply:rust` 退出 0（cargo-deny 0.22.3，四项均通过，`base-supply*.{txt,log}`，核验时效与锁变动后须重查）。Gitleaks 8.30.1 由官方 GitHub Release 资产记录和校验清单双重核对，2026-12-16 20:09 +08:00 核实，Windows x64 压缩包 SHA-256 `d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e`。原规则全遮蔽扫描 `d194c78e..394bff9c` 两提交退出 0，完整可达历史 677 个提交，工具报告扫描 668 个，20 条告警，退出 1（VI-004，`base-scan-*.log`）。不对历史命中自行分类。
 - 原后端实测使用隔离临时用户目录和合成工程。Codex CLI 0.172.0 的 ACP-038 生命周期、agy 的 ACP-044 initialize、real_acp_new_fields 和 real_acp_matrix 空会话分别退出 0（`base-codex-lifecycle.json`、`base-agy-*.json`）。关闭测试登录及推理开关，不能证明真实回合、个人授权、恢复或桌面 UI。
+- WP2 从 Vue 定向迁入 199 个视图、辅助和测试文件，保留同名旧测试。`npm ci --prefix clients --offline` 成功，锁新增 97 个条目，未改变原已解析的包版本。未引入无消费者的 @lucide/vue。两层在线审计、运行许可与摘要检查通过。原 ESLint 9.39.5 有弃用提示。旧生产构建、原 206 个单元与迁入时 ESLint 通过，双内核清单 116 和 432（只列举）。候选构建与类型尚未过，详见 VI-010 与 `wp2-*.log`。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
