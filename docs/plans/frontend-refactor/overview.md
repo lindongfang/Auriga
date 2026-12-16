@@ -4,6 +4,8 @@
 
 本方案记录分阶段迁移与清退条件。当前整合依[七批方案](../frontend-integration-prep/integration-plan.md)推进，候选行为和实施状态分别查[增量规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)和[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。
 
+**当前阶段**　`integrate-vue-workbench` 已将 Vue 源码接入独立候选构建，普通桌面和默认安装包继续使用旧生产入口。候选尚未完成同版三平台实机验收和版本回退验收。浏览器注入桥可以验证前端交互，不能证明真实桌面桥、节点、驱动或安装包的行为。实现与测试定位见[候选实现与验证入口](mapping.md#候选实现与验证入口)。
+
 ## 重构目标与复用边界
 
 交付目标是 Vue 3 成为桌面工作台唯一生产实现，彻底移除 SolidJS、Kobalte 和旧工作台专属代码。旧入口只在过渡期承担生产服务、行为对照和回归验证，不保留运行时框架切换、兼容桥或长期备用入口。切换后的回退使用经过验证的旧版本。
@@ -17,7 +19,7 @@
 
 ## Desktop 工程迁移
 
-按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)已单独归并桌面工程。继续使用 SolidJS 工作台，Vue 集成另行推进。
+按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)已单独归并桌面工程。以下保留当时的迁移范围与验收条件，当前候选复用同一桌面工程。
 
 1. 工作台位于 `clients/apps/desktop/`，原生壳位于其 `src-tauri/`。保留包名、二进制名称、应用标识和数据目录。
 2. 同步更新 Cargo 与 npm 工作区、锁文件、Tauri 构建与资源路径、测试、打包脚本和持续集成配置。验证窗口权限、内容安全策略和附件来源校验不变。
@@ -29,13 +31,13 @@
 
 ## 双入口期间的约束
 
-在 `clients/apps/desktop/` 内隔离建设，以下为迁移期间的路径约定。最终目录以[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)为准。
+在 `clients/apps/desktop/` 内隔离建设。原方案预留的 `vue.html`、`vue/dev/` 现由 [Vue 构建配置](../../../clients/apps/desktop/vite.vue.config.ts)选择预览适配器。下表区分当前路径与正式切换后的目标，最终目录见[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)。
 
 | 用途 | 过渡期 | 正式切换后 |
 |---|---|---|
-| 生产 | `index.html` → `src/app.tsx`。现有 `src/main.ts` 仍用于旧模块导出 | `index.html` → `src/main.ts` → `App.vue`，统一采用 Vue |
-| Vue 源码 | 独立 `vue/` 源码根，内部布局对应最终的 `src/`。真实装配用 `vue/main.ts`，预览装配用 `vue/dev/` | 旧源码退役后将 Vue 源码根归位到 `src/`，清除临时别名与过渡目录 |
-| 预览与构建 | `vue.html` 只作为独立预览入口。独立构建使用 `dist/vue-preview/`，不得清空或写入 Tauri 使用的 `dist/web/` | 移除过渡入口。仍需的开发预览从 `src/dev/` 独立构建，不进入生产依赖图与安装包 |
+| 旧生产 | [index.html](../../../clients/apps/desktop/index.html) → `src/app.tsx` → `dist/web/`。现有 `src/main.ts` 仍用于旧模块导出 | `index.html` → `src/main.ts` → `App.vue`，统一采用 Vue |
+| Vue 候选 | [vue/index.html](../../../clients/apps/desktop/vue/index.html) → `vue/main.ts` → `dist/vue-candidate/`。装配桌面桥，供隔离候选验证 | 旧源码退役后将 Vue 源码根归位到 `src/`，清除临时别名与过渡目录 |
+| Vue 预览 | 共用 Vue 入口，仅预览构建将指定的 Tauri 模块替换为[合成数据桥](../../../clients/apps/desktop/preview/bridge.ts)，输出到 `dist/vue-preview/` | 移除过渡入口。仍需的开发预览从 `src/dev/` 独立构建，不进入生产依赖图与安装包 |
 
 Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态加载。两套入口可各自使用协议内核。在每次构建中只加载本入口的框架插件、样式和运行时。旧生产构建中的存量预览按现行规格维护，不向其中接入 Vue 模拟传输。
 
@@ -56,7 +58,7 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 **静态防误用与内部单向分层门禁**：源码门禁与 `eslint-plugin-solid` 强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入，并将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断。 现有 `createStore` 细粒度更新和 Kobalte 控件在旧入口退役前继续维护。
 
-[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)是阶段 1 要建立的检查及后续回归要求。现有[源码扫描](../../../clients/tests/support/source-scan.mjs#L16)和 [ESLint 配置](../../../clients/eslint.config.mjs#L26)尚未覆盖 Vue 单文件组件。双入口并存时保留 SolidJS 原检查，按入口隔离框架规则，并将 Vue 检查接入工作区与持续集成。
+旧基线的源码扫描和 ESLint 尚未覆盖 Vue 单文件组件。整合期保留 SolidJS 原检查，按入口隔离框架规则。对照[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)，从[工作区脚本](../../../clients/package.json)、[ESLint 配置](../../../clients/eslint.config.mjs)、[源码边界与反例](../../../clients/tests/vue-boundaries.test.mjs)和[构建产物检查](../../../clients/tests/production-build.test.mjs)核对接线。工作区与持续集成的实跑结果仍按受测版本记录。
 
 ## 实施顺序
 
@@ -89,6 +91,8 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 覆盖首次迁移、重复启动、旧值损坏、读取迟到和保存失败。验证已确认的新值不会被旧数据再次覆盖，未保存的修改不显示为成功。检查恢复过程没有触发偏好回写、会话配置更新或远程偏好请求。
 
 ## 原型与组件映射
+
+以下保留原型的目标分工。候选当前由工作台组合左右导航轨，任务由协作区展示。全局用量没有对应的完整账本，不能通过汇总已加载的轮次或线程样本补齐。
 
 | 原型区域 | 装配位置 | 数据或操作来源 |
 |---|---|---|

@@ -6,6 +6,8 @@
 
 状态写入、异步并发、缓存和订阅规则见[状态管理与数据流](state.md)。
 
+**整合期的适用范围**　[旧入口](../../../clients/apps/desktop/index.html)继续交付 SolidJS 工作台。[Vue 候选](../../../clients/apps/desktop/vue/index.html)与独立预览按[双入口约束](../../plans/frontend-refactor/overview.md#双入口期间的约束)分别构建。本文的目标目录和接口示例用于说明职责。核对当前代码时看下文的候选装配位置，切换条件仍按[清退验收](../../plans/frontend-refactor/overview.md#旧前端清退验收)执行。
+
 ## 1. 技术选型
 
 | 范围 | 选择 | 依据及取舍 |
@@ -70,6 +72,14 @@ dev/                          预览入口、模拟传输和固定数据
 
 目录表示职责归属。简单操作可用单个 TypeScript 文件实现。仅在测量表明主线程计算影响交互时，在对应功能内引入 Worker，由使用方负责取消、忽略过期结果和关闭。
 
+整合期源码在 [`vue/`](../../../clients/apps/desktop/vue/)。[代码与差异处理](../../../clients/apps/desktop/code/)和 [Markdown 解析](../../../clients/apps/desktop/markdown/)是同一工作台包内的无框架代码。当前文件与目标分工的对应关系如下。
+
+| 职责 | 候选装配位置 |
+|---|---|
+| 窗口与连接 | [main.ts](../../../clients/apps/desktop/vue/main.ts) 创建 Vue 和 Pinia。[App.vue](../../../clients/apps/desktop/vue/App.vue) 为本窗装配目录、操作和关窗守护。[目录运行时](../../../clients/apps/desktop/vue/app/runtime/directory.ts) 把目录模型的事件接收函数交给通信层 |
+| 宿主与协议 | [desktop.ts](../../../clients/apps/desktop/vue/backend/desktop.ts) 封装 Tauri 调用与事件。[directory.ts](../../../clients/apps/desktop/vue/backend/directory.ts) 管理连接和监听，按节点及连接实例提供[受限接口](../../../clients/apps/desktop/vue/backend/api/index.ts)。[blob.ts](../../../clients/apps/desktop/vue/backend/blob.ts) 处理资源旁路 |
+| 工作台与协作 | [SessionWorkspace](../../../clients/apps/desktop/vue/shell/SessionWorkspace.vue) 组合五区、输入坞和协作入口，[WorkbenchLayout](../../../clients/apps/desktop/vue/shell/layout/WorkbenchLayout.vue) 接收尺寸和插槽。[SessionStage](../../../clients/apps/desktop/vue/features/stage/SessionStage.vue) 组织文件、审阅、任务、子代理及检查器。[SettingsCenter](../../../clients/apps/desktop/vue/features/settings/SettingsCenter.vue) 组织设置页 |
+
 ### 2.1 依赖方向
 
 下表约束项目内部的源码导入。装配层通过接口注入运行时实例。功能模块之间只经公开入口引用，禁止循环依赖和全局业务事件总线。
@@ -96,9 +106,11 @@ dev/                          预览入口、模拟传输和固定数据
 
 `backend/runtime` 持有连接与协议订阅句柄，复用[多节点协调器](../../../clients/packages/contract-client/src/multinode.ts)和[恢复状态机](../../../clients/packages/contract-client/src/recovery.ts)。视图切换只替换模型的视图订阅，不能取消后台会话订阅或其他调用方仍在等待的共享探测。
 
-`models/timeline` 复用[时间线投影](../../../clients/packages/contract-client/src/timeline.ts)中的历史合并、流式增量、子代理投影和待决聚合，只做响应式适配与展示派生。禁止在 Vue 中重复实现定序、恢复和审批计数规则。
+[时间线模型](../../../clients/apps/desktop/vue/models/timeline.ts) 为每个节点上的根会话持有一个 [TimelineIndex](../../../clients/packages/contract-client/src/timeline-index.ts)。索引在协议客户端内复用[时间线投影](../../../clients/packages/contract-client/src/timeline.ts)的合并、排序和待决聚合。候选的[跟随操作](../../../clients/apps/desktop/vue/actions/streams.ts)持有受限订阅句柄，协调[历史提交与恢复](state.md#展示历史的连续恢复)。[阅读窗口](../../../clients/apps/desktop/vue/features/timeline/window.ts)只订阅投影变化。禁止在 Vue 中重复实现定序、恢复和审批计数规则。
 
 `app/runtime` 协调关闭顺序。关窗守护允许关闭后，先停止接收新操作，取消临时读取、定时器和监听，再由 `backend` 取消协议订阅并在连接可用期间处理仍归本窗口的资源，最后关闭传输、解除事件绑定并销毁运行时。释放操作应可重复调用，窗口关闭不得误停宿主托管的执行任务。
+
+候选页面收到 `pagehide` 且浏览器不保留页面缓存时卸载应用，根组件依次释放窗口操作、跟随和目录资源。每次装载使用独立的订阅标识前缀，隔离迟到的订阅事件。真实壳刷新时旧订阅能否及时清理，仍须按[窗口和连接专项](../../../openspec/changes/integrate-vue-workbench/tests.md)中的 IVS-010 与 IVW-018 复核。
 
 ### 2.3 模型读写权限
 

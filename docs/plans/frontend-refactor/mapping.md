@@ -3,7 +3,7 @@
 本表跟踪[重构方案](overview.md)的迁移范围，不改变产品规则。功能链接指向[桌面长期规格](../../../openspec/specs/desktop-workbench/spec.md)中对应需求及其场景。编号来自[场景与用例映射](../../../testing/suites/desktop-workbench/tests.md#需求关联)，纯数字省略 `WKBN-` 前缀。测试链接是查找旧行为的起点，不能证明整行已覆盖。现有实现名相对[桌面源码](../../../clients/apps/desktop/src/)或[协议内核](../../../clients/packages/contract-client/src/)，目标功能路径省略 `features/`。
 
 - **保留**指保留有效行为和经审查可复用的框架无关逻辑，验证新接线与原行为一致。所有旧框架实现最终均须退出。**重写**改变实现，保留原行为。**调整**涉及交互或规则变化。**废弃**只移除已明确取代的能力。
-- **待验证**表示尚无 Vue 验收证据。**待确认**表示先解决[产品差异](differences.md)。**待同步规格**表示方向已确认，仍需同步 OpenSpec 和测试。表中路径为目标分工，不代表模块已存在。
+- **待验证**与**候选待验**表示对应场景尚未完成同版验收。**待确认**表示先解决[产品差异](differences.md)。**待同步规格**表示方向已确认，仍需同步 OpenSpec 和测试。表中路径为目标分工，当前候选代码另见[实现与验证入口](#候选实现与验证入口)。
 - 迁移时按场景拆分结果，补记变更编号、新实现与测试链接、平台和证据。保留旧用例到替代场景可追溯。通过后将状态改为带证据链接的“已验证”，废弃项需有取代规格和入口、快捷键、命令均不可达的反例。未执行、失败和受阻单列，不能以旧入口通过代签。
 
 ## 整合时的适用范围
@@ -108,6 +108,27 @@
 | Vue 时间线与协作区卡片联动 | 3 | VCARD-001、VCARD-002、VCARD-003 | 同名需求，适用于候选 |
 | Vue 五区生产工作台 | 2 | VPRD-003、VPRD-005、VPRD-006、VPRD-002、VPRD-004 | Vue 五区候选工作台，推迟唯一入口约束 |
 
+## 候选实现与验证入口
+
+下表补充 `integrate-vue-workbench` 的代码和检查入口，保留上文原始映射与下文旧回归入口。P 编号查[协议适配](../frontend-integration-prep/integration-plan.md)，D 编号查[整合决策](../frontend-integration-prep/decisions-needed.md)，IVW 与 IVS 查[本次验收用例](../../../openspec/changes/integrate-vue-workbench/tests.md)。P-01 至 P-07 还须按 IVW-004 同时核对[类型合同](../../../clients/tests/contract-types.test.ts)与两套入口的实际消费者。
+
+| 对照范围 | 候选实现 | 可执行检查入口 | 关联用例 |
+|---|---|---|---|
+| D-02 旧生产、候选与预览隔离 | [构建配置](../../../clients/apps/desktop/vite.vue.config.ts)、[窗口装配](../../../clients/apps/desktop/vue/App.vue) | [源码边界](../../../clients/tests/vue-boundaries.test.mjs)、[构建输出](../../../clients/tests/production-build.test.mjs)、[预览](../../../clients/tests/e2e/vue-preview.spec.ts) | IVS-002 至 004，VPRD-001 |
+| D-07 首次目标、手选与换连 | [目录模型](../../../clients/apps/desktop/vue/models/directory.ts)、[连接路由](../../../clients/apps/desktop/vue/backend/directory.ts) | [远程帧与退订](../../../clients/tests/unit/vue-directory-remote.test.ts)、[选点与断线](../../../clients/tests/e2e/vue-directory.spec.ts) | IVW-001、004，IVS-010、012 |
+| P-01 配对回执与授权清单 | [网关接口](../../../clients/apps/desktop/vue/backend/api/gateway.ts)、[设备复核](../../../clients/apps/desktop/vue/actions/gateway.ts) | [回执错配](../../../clients/tests/unit/vue-gateway.test.ts)、[撤销推送](../../../clients/tests/e2e/vue-gateway.spec.ts) | IVW-002，VGWY |
+| P-02、P-03 精简创建、改名和配置回执 | [会话操作](../../../clients/apps/desktop/vue/actions/management.ts)、[命令适配](../../../clients/apps/desktop/vue/backend/api/index.ts) | [会话](../../../clients/tests/unit/vue-management.test.ts)、[配置](../../../clients/tests/unit/vue-config.test.ts)、[派生](../../../clients/tests/unit/vue-fork.test.ts) | IVW-003、012，VSMS、VCFG、VFRK |
+| P-04、D-12 结果未知与已认领附件 | [回合操作](../../../clients/apps/desktop/vue/actions/turn.ts)、[外部接管](../../../clients/apps/desktop/vue/actions/external.ts) | [未知回执](../../../clients/tests/unit/vue-receipts.test.ts)、[草稿](../../../clients/tests/e2e/vue-prompts.spec.ts)、[接管](../../../clients/tests/e2e/vue-external.spec.ts) | IVW-003、017、018，VPRM、VEXT |
+| P-05 文件变更可用性与截断 | [清单与双源读取](../../../clients/apps/desktop/vue/features/stage/files.ts)、[文件浏览](../../../clients/apps/desktop/vue/features/stage/FileBrowser.vue) | [三态清单](../../../clients/tests/e2e/vue-workspace-lists.spec.ts)、[快照与实时审阅](../../../clients/tests/e2e/vue-files.spec.ts) | IVW-005、023，VFIL |
+| P-06 结构化展示、原文与消息操作 | [详情读取](../../../clients/apps/desktop/vue/actions/history-detail.ts)、[字段展示](../../../clients/apps/desktop/vue/features/timeline/HistoryDetail.vue)、[回退重发](../../../clients/apps/desktop/vue/actions/revision.ts) | [分段与回看](../../../clients/tests/e2e/vue-history-detail.spec.ts)、[回填](../../../clients/tests/unit/vue-history-detail-refill.test.ts)、[编辑](../../../clients/tests/unit/vue-messages.test.ts) | IVW-006、007、010、011，VMSG、VCTX-004 |
+| P-06、P-07 同键异锚与增量订阅 | [协议索引](../../../clients/packages/contract-client/src/timeline-index.ts)、[主阅读窗口](../../../clients/apps/desktop/vue/features/timeline/window.ts) | [索引对照](../../../clients/tests/unit/timeline-index.test.ts)、[投影负载](../../../clients/tests/bench-timeline.mjs) | CTI-001 至 006，VTLM |
+| P-07 普通翻页、展开域补齐与共同边界 | [页链](../../../clients/apps/desktop/vue/actions/history-chain.ts)、[跟随](../../../clients/apps/desktop/vue/actions/streams.ts)、[协议恢复](../../../clients/packages/contract-client/src/recovery.ts) | [协议反例](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts)、[主子页提交](../../../clients/tests/unit/vue-timeline.test.ts)、[子会话](../../../clients/tests/e2e/vue-agents.spec.ts) | IVW-008、009、011，VAGT |
+| D-08 协作区与审阅的独立宽度 | [尺寸计算](../../../clients/apps/desktop/vue/shell/layout/sizing.ts)、[工作台](../../../clients/apps/desktop/vue/shell/SessionWorkspace.vue) | [边界值](../../../clients/tests/unit/vue-layout-width.test.ts)、[审阅默认 660 px、上限 700 px 与缩窗恢复](../../../clients/tests/e2e/vue-layout-width.spec.ts) | VPRD-002、VSTG-001 |
+| D-09、D-10 语义样式、主题与旧名检索 | [主题变量](../../../clients/apps/desktop/vue/ui/theme.css)、[主题名和别名](../../../clients/apps/desktop/vue/models/appearance.ts)、[命令中心](../../../clients/apps/desktop/vue/shell/CommandCenter.vue) | [窗口与阅读宽度](../../../clients/tests/e2e/vue-appearance.spec.ts)、[新旧名称](../../../clients/tests/e2e/vue-commands.spec.ts)、[偏好](../../../clients/tests/e2e/vue-preferences.spec.ts) | IVW-020，VAPP、VCMD、VPREF |
+| D-03 主子四档、流式与步骤耗时 | [密度规则](../../../clients/apps/desktop/code/density.ts)、[阅读器时钟](../../../clients/apps/desktop/vue/features/timeline/useStepDurations.ts) | [计时与销毁](../../../clients/tests/unit/vue-step-timing.test.ts)、[主视图](../../../clients/tests/e2e/vue-appearance.spec.ts)、[子视图](../../../clients/tests/e2e/vue-density-timing.spec.ts) | IVW-019，VAPP、VAGT |
+
+这些入口用于复核，不能把脚本存在或模拟桥自测记作整行通过。性能按[测量边界](../../architecture/frontend/state.md#时间线性能与缓存边界)区分协议索引、双内核负载与回收（IVW-021、022）以及真实壳和节点（IVS-009）。真实桥、授权、驱动、安装升级和版本回退各自保留原用例要求。候选尚未完成同版实机和独立验收，旧入口与旧测试继续保留。
+
 ## 逐项核销
 
 每行分别记录 Vue 验收与旧实现去向。末列初始为“待核对”，不表示已经完成迁移。一个旧模块承载多项能力时，先核齐所有调用方再删除。
@@ -179,5 +200,5 @@
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。候选首次主题、设置页和权限按本次增量执行。
-- 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。分别核实清单投影、统计来源与完整性后再建立验收场景。不得用局部历史估算全局结果。
+- 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。按 VSTG-002、VCARD-001 核对[只读任务投影](../../../clients/apps/desktop/vue/features/stage/projection.ts)与[卡片联动](../../../clients/tests/e2e/vue-cards.spec.ts)。全局用量按 VSYS-001 核对不可用状态，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。
