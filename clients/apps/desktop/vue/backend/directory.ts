@@ -67,13 +67,15 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
   function publish(nodeId: string, status: DirectoryStatus, rows: readonly SessionSummary[] = []) {
     if (closed) return;
     const local = localId === nodeId;
-    const label = local ? "本机" : remotes.get(nodeId)?.label || "远程节点";
+    const remote = local ? undefined : remotes.get(nodeId);
+    const label = local ? "本机" : remote?.label || "远程节点";
     const sessions = rows.filter(row => !row.archived).map(summary);
     const epoch = connections.get(nodeId)?.epoch ?? "";
     const api = connections.get(nodeId)?.system;
     const settings = api?.valid() ? (api.local ? "local" : "remote") :
-      status === "restricted" && remotes.get(nodeId)?.grantedScope === "remote_notifier" ? "basic" : undefined;
-    emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remotes.get(nodeId)),
+      status === "restricted" && remote?.grantedScope === "remote_notifier" ? "basic" : undefined;
+    const authorizationLost = status === "disconnected" && remote?.disconnectCategory === "auth_rejected";
+    emit({ type: "node", node: { nodeId, label, local, host: connections.get(nodeId)?.host, remote: remoteSummary(remote), authorizationLost,
       canManageConnections: local && localManagement && !!bridge.connections, status, sessions, epoch, settings } });
   }
 
@@ -174,8 +176,9 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
     if (old && connectionGeneration === old.connectionGeneration) {
       if (enumerated || (old.status === "connected" && status === "connecting")) return;
       if (old.status === "disconnected") {
-        // Goodbye 先于宿主状态到达时，只补齐这一次断开的分类。
-        if (status !== "disconnected" || old.disconnectCategory || !state.disconnectCategory) return;
+        // 同代断开只补齐缺失分类或确认失权，不能被较弱的断线原因覆盖或重新激活。
+        const lost = state.disconnectCategory === "auth_rejected" && old.disconnectCategory !== "auth_rejected";
+        if (status !== "disconnected" || !state.disconnectCategory || (old.disconnectCategory && !lost)) return;
       } else if (old.status === status && old.grantedScope === state.grantedScope) return;
     }
     remotes.set(nodeId, state);
@@ -250,17 +253,24 @@ export function connectDirectory(bridge: DirectoryBridge, emit: (event: Director
           if (!frame || typeof frame !== "object" || nodeId === localId ||
               !validRemoteIdentity(nodeId, connectionGeneration)) return;
           const entry = connections.get(nodeId);
-          if (entry?.connectionGeneration !== connectionGeneration) return;
           if (frame.type === "goodbye") {
             const remote = remotes.get(nodeId);
-            if (remote) applyRemote({ ...remote, status: "disconnected", grantedScope: null, acceptedFeatures: [] });
-          } else entry.receive?.(frame);
+            if (remote?.connectionGeneration !== connectionGeneration) return;
+            const lost = ["device_revoked", "repairing_invalidated", "unauthorized"].includes(frame.reason);
+            // 同代失权告别可能先于在线状态，或晚于释放通道的离线状态。
+            if (!lost && entry?.connectionGeneration !== connectionGeneration) return;
+            applyRemote({ ...remote, status: "disconnected", grantedScope: null, acceptedFeatures: [],
+              disconnectCategory: lost ? "auth_rejected" : null });
+          } else if (entry?.connectionGeneration === connectionGeneration) entry.receive?.(frame);
         })),
         register(bridge.on("auriga://remote-node-state", state => applyRemote(state))),
       ]);
       if (closed) return;
       const local = await bridge.bootstrap();
       if (closed) return;
+      const { platform } = local;
+      if (platform === "tauri-windows" || platform === "tauri-macos" || platform === "tauri-linux")
+        bridge.setPlatform?.(platform);
       bootstrapped = true;
       localId = local.nodeId?.trim() ? local.nodeId : undefined;
       localManagement = !!localId && ["local_owner", "local_admin"].includes(local.grantedScope);

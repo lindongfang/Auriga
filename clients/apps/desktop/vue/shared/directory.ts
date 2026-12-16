@@ -28,6 +28,7 @@ export interface DirectoryNode {
   readonly host?: { active: number; degraded: boolean; tampered: number } | undefined;
   readonly settings?: "local" | "remote" | "basic" | undefined;
   readonly status: DirectoryStatus;
+  readonly authorizationLost?: boolean;
   readonly sessions: readonly {
     readonly sessionId: string;
     readonly workspacePath?: string;
@@ -55,6 +56,10 @@ export interface DirectoryNode {
 }
 
 export type SessionRow = DirectoryNode["sessions"][number];
+
+export function canResume(node: DirectoryNode) {
+  return !node.authorizationLost && ["disconnected", "connecting", "loading"].includes(node.status);
+}
 
 export function sameRegistration(a: DirectoryNode, b: DirectoryNode) {
   return a.local === b.local && a.nodeId === b.nodeId && a.remote?.added === b.remote?.added &&

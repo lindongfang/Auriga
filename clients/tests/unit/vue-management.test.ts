@@ -177,6 +177,150 @@ it("VSMS-003 写入拒绝及换代，旧确认不能重放", async () => {
   f.dispose();
 });
 
+const managed = { ...row, workspacePath: "/repo", isWorktree: true, worktreePath: "/tree", worktreeCleaned: false };
+async function lifecycleOperation(kind: "archive" | "restore" | "delete") {
+  const f = await setup(true);
+  const action = kind === "delete" ? "session_delete_hard" : "session_archive";
+  if (kind === "restore") {
+    f.push([second]);
+    const listing = f.actions.list(true);
+    f.reply("session_list", { sessions: [{ ...managed, archived: true }, second] });
+    await listing;
+  } else f.push([managed, second]);
+  await f.actions.edit(kind, "", managed);
+  const writes = () => f.commands().filter(c => c.command.action === action);
+  const lists = () => f.commands().filter(c => c.command.action === "session_list").length;
+  return { ...f, action, writes, lists };
+}
+
+for (const kind of ["archive", "restore", "delete"] as const) {
+  it("VSMS-002 " + kind + " 操作引起的摘要可先于同连接回执，不以摘要推断写入结果", async () => {
+    const f = await lifecycleOperation(kind);
+    f.actions.cancel();
+    void f.actions.read(managed);
+    await f.actions.edit(kind);
+    const before = f.lists();
+    const pending = f.actions.submit(values);
+    f.push(kind === "restore" ? [managed, second] : [second]);
+    f.actions.reconcile();
+    expect(f.s.selected).toBeNull();
+    expect(f.s.editor).toBeNull();
+    expect(f.s.feedback).toBe("");
+    expect(f.actions.pendingWrite).toBe(true);
+    f.reply(f.action, { sessionId: "s", deleted: true, nativeDeleteAttempted: true,
+      nativeDeleteSucceeded: false, archived: kind === "archive" });
+    await pending;
+    expect(f.s).toMatchObject({ submitting: false, archived: false, warning: "" });
+    expect(f.s.feedback).toContain(kind === "delete" ? "原生记录未能删除" : kind === "restore" ? "已恢复" : "已归档");
+    expect(f.lists()).toBe(before);
+    expect(f.writes()).toHaveLength(1);
+    f.dispose();
+  });
+
+  it.each(["unauthorized", "receipt_unavailable", "mismatch", "wrong-state"])(
+    "VSMS-003/IVW-003 " + kind + " 区分拒绝与回执未知 %s", async outcome => {
+      const f = await lifecycleOperation(kind);
+      const before = f.lists();
+      const pending = f.actions.submit({ ...values, cleanup: kind === "restore" });
+      expect(f.actions.pendingWrite).toBe(true);
+      await f.actions.submit(values);
+      expect(f.writes()).toHaveLength(1);
+      expect(f.writes()[0]!.command.payload).toMatchObject({ sessionId: "s", cleanupWorktree: false });
+      if (outcome === "mismatch" || outcome === "wrong-state") {
+        f.reply(f.action, { sessionId: outcome === "mismatch" ? "b" : "s", deleted: false, archived: kind !== "archive" });
+      } else {
+        f.deliver({ type: "command_result", requestId: f.writes()[0]!.requestId,
+          outcome: { status: "err", category: outcome, message: "private-marker" } });
+      }
+      await pending;
+      expect(f.actions.pendingWrite).toBe(false);
+      expect(f.s.warning).toContain(outcome === "unauthorized" ? "拒绝" : "未知");
+      expect(f.s.warning).toContain("核对");
+      expect(f.s.warning).not.toContain("private-marker");
+      expect(f.s).toMatchObject({ editor: null, feedback: "", submitting: false });
+      expect(f.lists()).toBe(before);
+      expect(f.writes()).toHaveLength(1);
+      f.dispose();
+    });
+
+  it.each(["success", "rejected", "unknown"])(
+    "VSMS-003 " + kind + " 目标换代后的旧回执不刷新列表或覆盖新操作 %s", async outcome => {
+      const f = await lifecycleOperation(kind);
+      const before = f.lists();
+      const pending = f.actions.submit(values);
+      const write = f.writes()[0]!;
+      f.push([{ ...managed, generation: "fresh" }, second]);
+      f.actions.reconcile();
+      expect(f.s.editor).toBeNull();
+      expect(f.actions.pendingWrite).toBe(false);
+      if (kind === "restore") {
+        const listing = f.actions.list(false);
+        f.reply("session_list", { sessions: [{ ...managed, generation: "fresh" }, second] });
+        await listing;
+      }
+      await f.actions.edit("rename", "", second);
+      const rename = f.actions.submit(values);
+      expect(f.s.editor?.kind).toBe("rename");
+      if (outcome === "success") f.reply(f.action, { sessionId: "s", deleted: true, archived: kind === "archive" });
+      else f.deliver({ type: "command_result", requestId: write.requestId, outcome: { status: "err",
+        category: outcome === "rejected" ? "unauthorized" : "receipt_unavailable", message: "private-marker" } });
+      await pending;
+      expect(f.s).toMatchObject({ editor: { kind: "rename" }, submitting: true, feedback: "", warning: "" });
+      expect(f.actions.pendingWrite).toBe(true);
+      expect(f.lists()).toBe(before + Number(kind === "restore"));
+      expect(f.writes()).toHaveLength(1);
+      f.reply("session_rename", {}, true);
+      await rename;
+      expect(f.s.warning).toContain("拒绝");
+      f.dispose();
+    });
+}
+
+it.each(["archive", "delete"] as const)("VFRK-003/VSMS-003 %s 清理预检未通过不发送写请求", async kind => {
+  const f = await lifecycleOperation(kind);
+  const pending = f.actions.submit({ ...values, cleanup: true });
+  expect(f.s.submitting).toBe(true);
+  expect(f.actions.pendingWrite).toBe(false);
+  f.reply("session_list", {}, true);
+  await pending;
+  expect(f.writes()).toHaveLength(0);
+  expect(f.s.feedback).toBe("");
+  expect(f.s.warning).toContain("未发送");
+  expect(f.s.warning).not.toMatch(/private-marker|操作结果未知|拒绝了操作/);
+  f.dispose();
+});
+
+it.each(["archive", "delete"] as const)("VFRK-003/VSMS-003 %s 清理通过预检后写回执未知", async kind => {
+  const f = await lifecycleOperation(kind);
+  const pending = f.actions.submit({ ...values, cleanup: true });
+  f.reply("session_list", { sessions: [managed, second] });
+  await tick();
+  expect(f.actions.pendingWrite).toBe(true);
+  expect(f.writes()).toHaveLength(1);
+  expect(f.writes()[0]!.command.payload).toMatchObject({ sessionId: "s", cleanupWorktree: true });
+  f.deliver({ type: "command_result", requestId: f.writes()[0]!.requestId,
+    outcome: { status: "err", category: "receipt_unavailable", message: "private-marker" } });
+  await pending;
+  expect(f.s.feedback).toBe("");
+  expect(f.s.warning).toContain("未知");
+  expect(f.s.warning).not.toContain("private-marker");
+  expect(f.writes()).toHaveLength(1);
+  f.dispose();
+});
+
+it("VFRK-003 清理预检期间工作树被替换，明确提醒并阻止旧目标写入", async () => {
+  const f = await lifecycleOperation("delete");
+  const pending = f.actions.submit({ ...values, cleanup: true });
+  f.push([{ ...managed, worktreePath: "/replacement" }, second]);
+  f.actions.reconcile();
+  f.reply("session_list", { sessions: [managed, second] });
+  await pending;
+  expect(f.writes()).toHaveLength(0);
+  expect(f.s.editor?.error).toContain("变化");
+  expect(f.s.submitting).toBe(false);
+  f.dispose();
+});
+
 it.each(["config", "archive", "write"] as const)("VSMS-003 迟到结果 %s", async kind => {
   const f = await setup(true);
   if (kind === "write") {

@@ -32,6 +32,39 @@ afterEach(() => {
   tauri.handlers.clear();
 });
 
+it("IVS-010/VPRD-003 重挂后旧启动结果不能写平台或注册窗口观察", async () => {
+  const platform = vi.fn();
+  const bridge = desktopBridge(platform);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let boot = 0;
+  tauri.invoke.mockImplementation(async name => {
+    if (name === "desktop_remote_nodes_list") return [];
+    if (name !== "desktop_bootstrap_state") throw new Error("意外调用");
+    const first = ++boot === 1;
+    if (first) await pending;
+    return { platform: first ? "tauri-windows" : "tauri-linux", nodeId: "L", connected: false,
+      grantedScope: "local_owner", acceptedFeatures: [] };
+  });
+  const old = startDirectory(bridge);
+  await tick();
+  expect(boot).toBe(1);
+  old.dispose();
+  expect(tauri.handlers.size).toBe(0);
+  const next = startDirectory(bridge);
+  await tick();
+  expect(platform).toHaveBeenCalledExactlyOnceWith("tauri-linux");
+  release();
+  await tick();
+  expect(platform).toHaveBeenCalledExactlyOnceWith("tauri-linux");
+  expect(tauri.invoke.mock.calls.map(([name]) => name)).toEqual([
+    "desktop_bootstrap_state", "desktop_bootstrap_state", "desktop_remote_nodes_list",
+  ]);
+  expect(tauri.handlers.size).toBe(4);
+  next.dispose();
+  expect(tauri.handlers.size).toBe(0);
+});
+
 async function setup() {
   const packets: Packet[] = [];
   const bridge = desktopBridge(vi.fn());

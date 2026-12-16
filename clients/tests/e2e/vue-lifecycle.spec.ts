@@ -1,5 +1,81 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test.describe("IVS-010/VPRD-003 窗口启动回调", () => {
+  test.use({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Safari/537.36" });
+  for (const mode of ["normal", "persisted", "unmounted"]) test(mode, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", () => errors.push("page"));
+    await page.addInitScript(() => {
+      let release!: () => void;
+      const boot = new Promise<void>(resolve => { release = resolve; });
+      const listeners = new Map<number, string>();
+      let ready = false;
+      let next = 0;
+      let opened = 0;
+      let closed = 0;
+      let resizes = 0;
+      let checks = 0;
+      Object.assign(window, {
+        isTauri: true,
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
+          transformCallback() { return ++next; },
+          unregisterCallback() {},
+          async invoke(command: string, args: { event: string; eventId: number }) {
+            if (command === "plugin:event|listen") {
+              listeners.set(++next, args.event);
+              opened++;
+              if (args.event === "tauri://resize") resizes++;
+              return next;
+            }
+            if (command === "plugin:event|unlisten") {
+              listeners.delete(args.eventId);
+              closed++;
+              return;
+            }
+            if (command === "plugin:window|is_maximized") { checks++; return false; }
+            if (command === "desktop_remote_nodes_list") return [];
+            if (command === "desktop_bootstrap_state") {
+              ready = true;
+              await boot;
+              return { nodeId: "L", platform: "tauri-windows", connected: false,
+                grantedScope: "local_owner", acceptedFeatures: [] };
+            }
+          },
+        },
+        releaseBoot: release,
+        bootCounts: () => ({ ready, opened, closed, resizes, checks, active: listeners.size,
+          mounted: !!document.querySelector("#workbench")?.children.length, platform: document.documentElement.dataset.platform }),
+      });
+    });
+    const counts = () => page.evaluate(() => (window as typeof window & { bootCounts(): object }).bootCounts());
+    const hide = (persisted: boolean) => page.evaluate(value => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: value }));
+    }, persisted);
+    await page.goto("/");
+    const initial = { ready: true, opened: 5, closed: 0, resizes: 0, checks: 0, active: 5,
+      mounted: true, platform: "tauri-linux" };
+    await expect.poll(counts).toEqual(initial);
+    if (mode !== "normal") await hide(mode === "persisted");
+    const disposed = { ...initial, closed: 5, active: 0, mounted: false };
+    await expect.poll(counts).toEqual(mode === "unmounted" ? disposed : initial);
+    await page.evaluate(async () => {
+      (window as typeof window & { releaseBoot(): void }).releaseBoot();
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    });
+    if (mode === "unmounted") {
+      expect(await counts()).toEqual(disposed);
+    } else {
+      const running = { ...initial, opened: 6, active: 6, checks: 1, resizes: 1, platform: "tauri-windows" };
+      await expect.poll(counts).toEqual(running);
+      await hide(false);
+      await expect.poll(counts).toEqual({ ...running, active: 0, closed: 6, mounted: false });
+    }
+    expect(errors).toEqual([]);
+  });
+});
+
 async function fixture(page: Page, admin = false) {
   const errors: string[] = [];
   page.on("console", e => { if (e.type() === "error" || e.text().includes("private-marker")) errors.push(e.type()); });

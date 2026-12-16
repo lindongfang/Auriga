@@ -7,7 +7,7 @@ import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
 import { draft, type SavedDraft } from "../models/draft";
 import { nativeSettings } from "./native-settings";
-import type { DirectoryNode, SessionRow, Selection } from "../shared/directory";
+import { canResume, type DirectoryNode, type SessionRow, type Selection } from "../shared/directory";
 import { relativeFile } from "../shared/review";
 import { candidates, compose } from "../shared/references";
 import { createFeed, type Feed } from "./streams";
@@ -332,7 +332,7 @@ export function windowTurns() {
       connection = undefined;
     }
     if (!ready || !api || !feeds) {
-      if (!["disconnected", "connecting", "loading"].includes(node.status)) recovery.delete(id);
+      if (!canResume(node)) recovery.delete(id);
       return;
     }
     if (!connection) {

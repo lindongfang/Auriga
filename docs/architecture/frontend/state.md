@@ -18,7 +18,7 @@
 
 ### 候选窗口的目标与回执
 
-[连接目录](../../../clients/apps/desktop/vue/backend/directory.ts)先监听再读启动快照，按当前授权发布可用性。[目录模型](../../../clients/apps/desktop/vue/models/directory.ts)在首次选择时优先就绪的本机。需要选择远端时，按目录顺序等待排在前面的候选有确定结果。手动选中就绪节点即结束自动选择。断线保留目标，移除或重新登记后保留离线标识，等待明确选择。仅通知权限仍走受限管理入口。对应[启动与授权用例](../../../openspec/changes/integrate-vue-workbench/tests.md) IVW-001、IVS-012。
+[连接目录](../../../clients/apps/desktop/vue/backend/directory.ts)先监听再读启动快照，按当前授权发布可用性。[目录模型](../../../clients/apps/desktop/vue/models/directory.ts)在首次选择时优先就绪的本机。需要选择远端时，按目录顺序等待排在前面的候选有确定结果。手动选中就绪节点即结束自动选择。断线保留目标，移除或重新登记后保留离线标识，等待明确选择。普通断线后只在重新授权并核对会话后恢复文字和跟随。明确的失权告别或授权拒绝使旧草稿与跟随意图失效，同一连接随后到达的普通断线不能撤销这个判定。仅通知权限仍走受限管理入口。对应[启动与授权用例](../../../openspec/changes/integrate-vue-workbench/tests.md) IVW-001、IVS-012。
 
 候选将命令回执与可展示的最新状态分开管理。下表的编号沿用[整合方案](../../plans/frontend-integration-prep/integration-plan.md)。
 
@@ -26,7 +26,7 @@
 |---|---|
 | P-01 设备配对 | [网关接口](../../../clients/apps/desktop/vue/backend/api/gateway.ts)核对待审请求和批准结果。[设备操作](../../../clients/apps/desktop/vue/actions/gateway.ts)用设备清单或较新推送核对指纹、授权代际和撤销状态。较早的读取不能覆盖新推送 |
 | P-02、P-03 创建、改名与配置更新 | [会话管理](../../../clients/apps/desktop/vue/actions/management.ts)依据精简回执关联目标。创建还要匹配代际。标题、配置和能力来自会话摘要，不能把回执当作摘要或把驱动目录的能力补入旧会话 |
-| P-04 结果未知 | [命令适配](../../../clients/apps/desktop/vue/backend/api/index.ts)区分明确拒绝与结果未知。`receipt_unavailable`、回执错配、发出后失联等情况需要核对。不得换号重发，也不能据此断言已认领附件可以释放 |
+| P-04 结果未知 | [命令适配](../../../clients/apps/desktop/vue/backend/api/index.ts)区分明确拒绝与结果未知。`receipt_unavailable`、回执错配、发出后失联等情况需要核对。会话管理操作还要区分预检未派发和写入未确认。原目标先从列表移出时仍凭同一操作回执确认结果。不得换号重发，也不能据此断言已认领附件可以释放 |
 
 ## 发送、排队与审批
 

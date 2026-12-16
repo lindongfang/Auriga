@@ -3,7 +3,7 @@ import { detailAccess } from "./detail-access";
 import { toolDisplay, type Message } from "../models";
 import { canFork, managedPath, nativeFork, worktree, type TreeRequest } from "../shared/worktree";
 import type { SessionApi } from "../backend/api";
-import { managementState, type Operation } from "../models/management";
+import { managementState, type Editor, type Operation } from "../models/management";
 import type { SessionRow, Selection } from "../shared/directory";
 
 import { externalActions } from "./external";
@@ -28,6 +28,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
   let selected: Feed | null = null;
   let turn: Turn | undefined;
   let approvals: ApprovalActions | undefined;
+  let submission: { editor: Editor; dispatched: boolean } | undefined;
 
   const external = externalActions(api,
     path => !!path && !disposed && !state.archived && activeRows().some(r => r.workspacePath === path),
@@ -62,7 +63,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return external.browse(path);
   }
 
-  function clear() {
+  function dismissEditor() {
+    state.editor = null;
+    state.submitting = false;
+    submission = undefined;
+  }
+
+  function clear(keepWrite = false) {
     external.close();
     selection++;
     if (selected && feeds.get(selected.row.sessionId) !== selected) selected.dispose();
@@ -72,7 +79,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     approvals = undefined;
     state.selected = null;
     state.timeline = null;
-    state.editor = null;
+    if (!keepWrite) dismissEditor();
   }
 
   function dispose() {
@@ -88,6 +95,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return rows.find(r => r.sessionId === row.sessionId && r.generation === row.generation);
   }
 
+  function reflectsWrite({ kind, target }: Editor) {
+    if (!target) return false;
+    const live = activeRows().find(row => row.sessionId === target.sessionId);
+    if (kind === "restore") return state.archived && !!live && sameTarget(target, live);
+    return !state.archived && (kind === "archive" || kind === "delete") && !live;
+  }
+
   function reconcile() {
     if (external.state.directory && !external.state.pending &&
         !activeRows().some(row => row.workspacePath === external.state.directory)) external.close();
@@ -95,15 +109,23 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       const live = new Set(activeRows().map(row => row.sessionId));
       state.archives = state.archives.filter(row => !live.has(row.sessionId));
     }
+    // 节点可能先推送列表变化。释放已移出列表的视图，等同一次写入的回执确认结果。
+    const target = state.editor?.target;
+    const reflected = submission?.dispatched && reflectsWrite(submission.editor);
+    if (reflected) state.editor = null;
+    else if ((submission && !state.editor) ||
+        (target && (!current(target) || (submission?.dispatched && !sameTarget(target))))) dismissEditor();
     if (state.selected) {
       const row = current(state.selected);
       if (row) state.selected = row;
       else {
         // 同连接的摘要与流重置独立到达，旧编辑失效，跟随重建由流负责。
-        const next = !state.archived && (selected?.following || turn?.state.pending) &&
+        const interrupted = selected && !selected.disposed && selected.model.mode === "interrupted" &&
+          feeds.get(selected.row.sessionId) === selected;
+        const next = !state.archived && (selected?.following || turn?.state.pending || interrupted) &&
           activeRows().find(r => r.sessionId === selected?.row.sessionId);
-        if (!next) return clear();
-        state.editor = null;
+        if (!next) return clear(reflected);
+        dismissEditor();
         state.selected = next;
       }
     }
@@ -199,9 +221,9 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     }
   }
 
-  function sameTarget(row: SessionRow) {
-    const live = current(row);
-    return live && live.workspacePath === row.workspacePath && live.harnessId === row.harnessId &&
+  function sameTarget(row: SessionRow, live = current(row)) {
+    return !!live && live.sessionId === row.sessionId && live.generation === row.generation &&
+      live.workspacePath === row.workspacePath && live.harnessId === row.harnessId &&
       live.worktreePath === row.worktreePath && live.worktreeCleaned === row.worktreeCleaned &&
       live.isWorktree === row.isWorktree && live.gitBranch === row.gitBranch;
   }
@@ -219,7 +241,8 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     const fail = (error: string) => { if (state.editor === editor) state.editor = { ...editor, error }; };
     const stale = () => fail("会话或驱动已变化，请关闭后重新打开。");
     const cleanup = values.cleanup === true && (kind === "archive" || kind === "delete");
-    if (cleanup && (!target || !managedPath(target) || !sameTarget(target))) return stale();
+    if (target && (typeof target.sessionId !== "string" || !target.sessionId.trim() || !sameTarget(target))) return stale();
+    if (cleanup && (!target || !managedPath(target))) return stale();
     let tree: TreeRequest | undefined;
     if (kind === "fork" || (kind === "create" && values.isolated)) {
       const checked = worktree(target?.workspacePath ?? values.path, values.base ?? "", values.branch ?? "", activeRows());
@@ -227,10 +250,16 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       tree = checked;
     }
     if (kind === "rename" && !title) return;
+    const attempt = { editor, dispatched: false };
+    submission = attempt;
     state.submitting = true;
     let feedback = "操作已完成";
-    let dispatched = false;
     let acknowledged = false;
+    function ownsSubmission() {
+      if (disposed || !api.valid() || submission !== attempt) return false;
+      if (!state.editor) return attempt.dispatched && reflectsWrite(attempt.editor);
+      return state.editor === editor && (!target || !attempt.dispatched || sameTarget(target));
+    }
     async function checkCreationReceipt(id: string, generation: string, existing: ReadonlySet<string>) {
       if (typeof id !== "string" || !id.trim() || existing.has(id) ||
           typeof generation !== "string" || !generation.trim() || generation === target?.generation)
@@ -267,7 +296,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         if (typeof checked === "string") return fail(checked);
         const before = new Set(activeRows().map(row => row.sessionId));
         const native = nativeFork(live, values.driver);
-        dispatched = true;
+        attempt.dispatched = true;
         const result = native
           ? await api.fork(live.sessionId, checked)
           : await api.create(path, values.driver, title || null, {}, checked);
@@ -327,7 +356,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         }
         const path = values.path.trim();
         const before = new Set(activeRows().map(row => row.sessionId));
-        dispatched = true;
+        attempt.dispatched = true;
         const result = await api.create(path, values.driver, title || null, choice, tree);
         if (disposed || !api.valid() || state.editor !== editor) return;
         await checkCreationReceipt(result.sessionId, result.generation, before);
@@ -337,12 +366,11 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         feedback = "会话已创建";
       } else if (target) {
         const id = target.sessionId;
+        attempt.dispatched = true;
         if (kind === "rename") {
-          if (typeof id !== "string" || !id.trim()) return stale();
           const before = activeRows();
-          dispatched = true;
           const result = await api.rename(id, title);
-          if (disposed || !api.valid()) return;
+          if (!ownsSubmission()) return;
           if (result.sessionId !== id) throw new Error("会话不匹配");
           acknowledged = true;
           if (before === activeRows()) await api.refresh();
@@ -351,7 +379,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           feedback = "会话已重命名";
         } else if (kind === "delete") {
           const result = await api.remove(id, cleanup);
-          if (result.sessionId !== id || !result.deleted) throw new Error("删除未确认");
+          if (result.sessionId !== id || result.deleted !== true) throw new Error("删除未确认");
           feedback = result.nativeDeleteAttempted && !result.nativeDeleteSucceeded
             ? "会话已删除，原生记录未能删除" : "会话已删除";
         } else {
@@ -360,25 +388,28 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           feedback = result.archived ? "会话已归档" : "会话已恢复";
         }
       }
+      if (!ownsSubmission()) return;
     } catch (error) {
-      if (!disposed) {
+      if (ownsSubmission()) {
         state.editor = null;
         if (acknowledged) state.warning = "已收到操作回执，列表尚未确认目标，请刷新原节点核对。";
-        else if (dispatched) state.warning = api.rejected(error) ?
+        else if (attempt.dispatched) state.warning = api.rejected(error) ?
           "宿主拒绝了操作，请核对原节点。" : "操作结果未知，请先刷新原节点列表核对。";
-        else state.warning = "操作未获确认，请先刷新列表核对结果。";
+        else state.warning = "操作前核对失败，未发送写入请求，请刷新原节点列表。";
       }
       return;
     } finally {
-      state.submitting = false;
+      if (submission === attempt) {
+        state.submitting = false;
+        submission = undefined;
+      }
     }
-    if (disposed) return;
     if (target && (kind === "delete" || kind === "archive")) {
       feeds.get(target.sessionId)?.dispose();
       feeds.delete(target.sessionId);
     }
     state.feedback = feedback;
-    if (kind === "create" || kind === "rename") {
+    if (kind === "create" || kind === "rename" || !state.editor) {
       clear();
       state.archived = false;
       state.archives = [];
@@ -458,6 +489,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     return feeds.get(id)?.model;
   }
   return { state, folders: api.folders, timelineFor, review, commandSession, external, browse, get turn() { return turn; }, get approvals() { return approvals; },
+    get pendingWrite() { return submission?.dispatched ?? false; },
     dispose, reconcile, read, toggle, reload, list, edit, submit,
     cancel() { if (!state.submitting) state.editor = null; },
     back() { if (!state.submitting) clear(); },

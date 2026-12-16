@@ -1,6 +1,6 @@
 import type { SessionApi } from "../backend/api";
 import { timeline, freshIndex, feedMap, type Generation } from "../models/timeline";
-import type { DirectoryNode, SessionRow } from "../shared/directory";
+import { canResume, type DirectoryNode, type SessionRow } from "../shared/directory";
 import { combinedPage, historyChain } from "./history-chain";
 
 export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
@@ -223,7 +223,7 @@ export function windowStreams() {
   function sync(node: DirectoryNode, api?: SessionApi) {
     const id = node.nodeId;
     if (node.status !== "ready" || !api) {
-      release(id, ["disconnected", "connecting", "loading"].includes(node.status));
+      release(id, canResume(node));
       return;
     }
     if (nodes.get(id)?.epoch !== node.epoch) release(id, true);

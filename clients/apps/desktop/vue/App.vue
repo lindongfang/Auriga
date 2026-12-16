@@ -148,8 +148,10 @@ onMounted(() => {
 
 function releaseActive() {
   if (!active.value) return;
-  if (active.value.actions.state.submitting || active.value.actions.external.state.pending) {
+  if (active.value.actions.pendingWrite || active.value.actions.external.state.pending) {
     notice.value = "连接已变更，操作结果未知，请核对会话列表。";
+  } else if (active.value.actions.state.submitting) {
+    notice.value = "连接已变更，操作尚未发送。";
   }
   active.value.actions.dispose();
   active.value = null;

@@ -35,7 +35,8 @@ export type ReleaseListener = () => void | Promise<void>;
 
 export interface DirectoryBridge {
   on<K extends keyof DesktopEvents>(name: K, receive: (payload: DesktopEvents[K]) => void): Promise<ReleaseListener>;
-  bootstrap(): Promise<WelcomeFrame & { connected: boolean }>;
+  bootstrap(): Promise<WelcomeFrame & { connected: boolean; platform?: string }>;
+  setPlatform?(platform: string): void;
   remotes(): Promise<RemoteState[]>;
   send(nodeId: null, frame: ClientFrame): Promise<void>;
   send(nodeId: string, frame: ClientFrame, connectionGeneration: number): Promise<void>;
@@ -67,12 +68,8 @@ export function desktopBridge(setPlatform: (platform: string) => void): Director
       if (!isTauri()) throw new Error("桌面宿主不可用");
       return listen<Parameters<typeof receive>[0]>(name, event => receive(event.payload));
     },
-    async bootstrap() {
-      const state = await invoke<WelcomeFrame & { connected: boolean; platform?: string }>("desktop_bootstrap_state");
-      const platform = state.platform;
-      if (platform === "tauri-windows" || platform === "tauri-macos" || platform === "tauri-linux") setPlatform(platform);
-      return state;
-    },
+    bootstrap: () => invoke("desktop_bootstrap_state"),
+    setPlatform,
     remotes: () => invoke("desktop_remote_nodes_list"),
     lifecycle: {
       async onGuard(show) {
