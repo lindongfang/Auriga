@@ -58,8 +58,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | blocked | BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 待复核。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | blocked | BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 待复核。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，待独立 R2。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | pending | BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，待独立 R2。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 | 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
@@ -171,11 +171,11 @@ mode: required
 | Q1-04 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 需以相同条件留存 Vue 原版视觉对照 | fa127a96 | closed | specqa 核对 VPRD-002 同条件双内核视觉与三个遮挡反例 |
 | Q1-05 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 与 T1-03 同因，显式目录读取允许按需探测 | fa127a96 | closed | specqa 核对普通偏好零探测及显式目录冷、热路径 |
 | Q1-06 | specqa Spec/QA R1 | major | pre-code 394bff9c | 正文引用可能仅预览，复制和已取消队列回填须完整取回并保护期间新输入 | fa127a96 | closed | specqa 核对 VMSG-001、VCTX-004、IVW-016 完整原文及期间新稿保护 |
-| BRT-01 | tech Tech/Sec R1 | major | pre-code 0f0ce2c7 | 旧上传通过前置检查后尚在排队，可能等旧清理后才写入 | 待定 | open | 写入前复核封存与 IVL-003 增补待复核 |
-| BRT-02 | tech Tech/Sec R1 | minor | pre-code 0f0ce2c7 | 复核和首帧发布间的撤权可能使结束在欢迎之前 | 待定 | open | 登记定序与 IVL-001 直读通道待复核 |
-| BRQ-01 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 缺同请求号跨组在途合并与回执重放控制组 | 待定 | open | 幂等分类及 IVL-004 待复核 |
-| BRQ-02 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 重开无标记临时项缺首组无上传归零及次组隔离 | 待定 | open | 接手、封存与 IVL-005 待复核 |
-| BRQ-03 | specqa Spec/QA R1 | minor | pre-code 0f0ce2c7 | 两道规格审查未列 BR-02 的安全视角 | 待定 | open | 已补审查标签，待复核 |
+| BRT-01 | tech Tech/Sec R1 | major | pre-code 0f0ce2c7 | 旧上传通过前置检查后尚在排队，可能等旧清理后才写入 | `b6690172` | closed | tech 复核写线程及内存写入点检查和 IVL-003 排队反例，含同标识新图单次交付 |
+| BRT-02 | tech Tech/Sec R1 | minor | pre-code 0f0ce2c7 | 复核和首帧发布间的撤权可能使结束在欢迎之前 | `b6690172` | closed | tech 复核登记锁内首帧定序与 IVL-001 撤权及重配对的通道直读、唯一注销 |
+| BRQ-01 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 缺同请求号跨组在途合并与回执重放控制组 | `b6690172` | closed | specqa 按 domain/ops.rs 复核 IVL-004 在途合并、重复回执及同号异参拒绝 |
+| BRQ-02 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 重开无标记临时项缺首组无上传归零及次组隔离 | `b6690172` | closed | specqa 复核 IVL-005 首组接手、封存及倒序清理，保护新组、异主体与正式引用 |
+| BRQ-03 | specqa Spec/QA R1 | minor | pre-code 0f0ce2c7 | 两道规格审查未列 BR-02 的安全视角 | `b6690172` | closed | specqa 复核两道规格门禁的 [Lens-Security] 绑定 |
 
 ## Verification Results
 
