@@ -111,7 +111,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Atlas").click();
   await expect(page.locator(".chat-resume-hint")).toBeVisible();
-  const probe = (release = false) => page.evaluate(r => (window as Window & {
+  const probe = (release = false) => page.evaluate(r => (window as typeof window & {
     fileProbe(release: boolean): { calls: string[]; copied: string; targets: string[] }
   }).fileProbe(r), release);
   const stage = page.locator(".stage");

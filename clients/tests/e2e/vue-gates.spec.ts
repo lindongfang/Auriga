@@ -71,7 +71,7 @@ async function open(page: Page) {
     });
   }, gateItems());
   const probe = (key = "", change = {}) => page.evaluate(([id, patch]) =>
-    (window as Window & { gates: (k: string, p: object) => object[] }).gates(String(id), Object(patch)), [key, change]);
+    (window as typeof window & { gates: (k: string, p: object) => object[] }).gates(String(id), Object(patch)), [key, change]);
   await page.goto("http://127.0.0.1:4175");
   const enter = async (node: string) => {
     const pop = page.locator(".node-popover");

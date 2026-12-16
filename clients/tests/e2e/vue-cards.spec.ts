@@ -30,7 +30,7 @@ async function setup(page: Page) {
       nested: [{ kind: "user_prompt", text: "nested-only" }] },
   });
   const update = (i: number, change: object) => page.evaluate(({ index, row }) =>
-    (window as Window & { cardUpdate(n: number, value: object): void }).cardUpdate(index, row), { index: i, row: change });
+    (window as typeof window & { cardUpdate(n: number, value: object): void }).cardUpdate(index, row), { index: i, row: change });
   const main = page.locator(".reader");
   const delegation = main.locator("details").filter({ hasText: "Same" }).first();
   const open = async () => {
@@ -140,7 +140,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(stage).toContainText("正在读取文件");
     await update(3, diff("replacement"));
     await expect(stage).toContainText("原文件变更已更新");
-    await page.evaluate(() => (window as Window & { releasePatch(): void }).releasePatch());
+    await page.evaluate(() => (window as typeof window & { releasePatch(): void }).releasePatch());
     await expect(stage).not.toContainText("late-patch");
     await button("关闭协作区").click();
     await check();

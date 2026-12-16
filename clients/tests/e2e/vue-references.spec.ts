@@ -71,7 +71,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { ref, button, probe, check, stage } = await setup(page, [source]);
     const input = page.getByLabel("消息正文");
     await input.fill("local");
-    await page.evaluate(() => (window as Window & { archiveMode(mode: string): void }).archiveMode("files"));
+    await page.evaluate(() => (window as typeof window & { archiveMode(mode: string): void }).archiveMode("files"));
     await ref("src/a.ts:L3-L8").click();
     await expect(stage).toContainText("正在读取清单");
     await button("关闭协作区").click();

@@ -65,7 +65,7 @@ async function candidate(page: Page) {
   });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const calls = (name: string) => page.evaluate(action => (window as Window & {
+  const calls = (name: string) => page.evaluate(action => (window as typeof window & {
     calls: { action: string; payload: { text?: string | null; attachmentBlobIds?: string[] } }[]
   }).calls.filter(c => c.action === action).map(c => c.payload), name);
   const more = button("目录更多 · /project");
@@ -138,7 +138,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const { button, browse, pick, calls, errors } = await candidate(page);
     await browse();
     await pick();
-    await page.evaluate(() => (window as Window & { failAdopt(): void }).failAdopt());
+    await page.evaluate(() => (window as typeof window & { failAdopt(): void }).failAdopt());
     await button("登记并接管").click();
     await expect(button("已核对会话列表")).toBeVisible();
     await button("返回列表").click();

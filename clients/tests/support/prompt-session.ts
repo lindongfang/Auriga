@@ -143,7 +143,7 @@ export async function open(page: Page, review = false, context = false) {
       },
     });
   }, { supportsReview: review, context });
-  const probe = (n = -1) => page.evaluate(k => (window as Window & { prompts: (x: number) =>
+  const probe = (n = -1) => page.evaluate(k => (window as typeof window & { prompts: (x: number) =>
     { commands: { action: string; payload: { attachmentBlobIds?: string[]; text?: string; blobId?: string } }[];
       uploads: string[] } }).prompts(k), n);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -152,6 +152,6 @@ export async function open(page: Page, review = false, context = false) {
   const input = page.getByRole("textbox", { name: "消息正文" });
   await expect(page.locator(".chat-resume-hint")).toBeVisible();
   const signal = (event: string) => page.evaluate(value =>
-    (window as Window & { reviewEvent(s: string): void }).reviewEvent(value), event);
+    (window as typeof window & { reviewEvent(s: string): void }).reviewEvent(value), event);
   return { input, button, probe, errors, signal };
 }

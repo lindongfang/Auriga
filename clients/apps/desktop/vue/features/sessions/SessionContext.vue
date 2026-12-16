@@ -36,7 +36,7 @@ const syncLabels: Record<NonNullable<typeof props.syncMode>, string> = {
   snapshot: "历史快照",
   following: "实时跟随",
   recovering: "正在同步",
-  gap: "同步有缺口",
+  gap: "历史快照 · 同步有缺口",
   interrupted: "跟随已中断",
 };
 

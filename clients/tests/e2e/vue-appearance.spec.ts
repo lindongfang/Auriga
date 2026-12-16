@@ -35,17 +35,21 @@ test("VAPP-001 窗口主题隔离", async ({ page, context }) => {
   const root = page.locator("html");
   await button("设置").click();
   await button("外观").click();
-  await button("黑曜石").click();
+  await expect(page.locator(".theme-name")).toHaveText(["明亮白昼", "深空黑", "深海蓝灰"]);
+  await button("深空黑").click();
   await expect(root).toHaveCSS("color-scheme", "dark");
   await page.keyboard.press("Escape");
   await expect(button("设置")).toBeFocused();
+  await expect(button("切换主题 · obsidian")).toHaveAttribute("data-rail-tip", "切换主题 · 深空黑");
   await button("切换主题 · obsidian").click();
   await expect(root).toHaveAttribute("data-theme", "slate");
+  await expect(button("切换主题 · slate")).toHaveAttribute("data-rail-tip", "切换主题 · 深海蓝灰");
   await expect(second.locator("html")).toHaveAttribute("data-theme", "daylight");
   await second.close();
   await check();
   await page.reload();
   await expect(root).toHaveAttribute("data-theme", "daylight");
+  await expect(button("切换主题 · daylight")).toHaveAttribute("data-rail-tip", "切换主题 · 明亮白昼");
 });
 
 test("VAPP-002 主列和草稿同宽", async ({ page, context }) => {
@@ -106,40 +110,43 @@ test("VAPP-003 折叠、锚点、定位和子代理继承", async ({ page }) => 
   await expect(reader.getByText("thought")).toHaveCount(0);
 });
 
-test("VAPP-004 四档流式全过程、自动折叠与每步耗时", async ({ page }) => {
+test("VAPP-004 IVW-019 四档流式全过程、自动折叠与每步耗时", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { errors } = await openAgentSession(page, "daylight", false, [], {
-    root: [{ kind: "user_prompt", text: "请流式演示", turnIndex: 2, createdAtMs: 1_700_000_000_000 }],
+    root: [{ kind: "user_prompt", text: "请流式演示", turnIndex: 2, createdAtMs: 500 }],
     agents: [],
     children: {},
   });
   const reader = page.getByLabel("消息时间线");
   const push = (index: number, change: object) => page.evaluate(({ i, payload }) =>
-    (window as Window & { cardUpdate(n: number, value: object): void }).cardUpdate(i, payload), { i: index, payload: change });
+    (window as typeof window & { cardUpdate(n: number, value: object): void }).cardUpdate(i, payload), { i: index, payload: change });
   const pickMode = async (name: string) => {
     await page.locator(".chat-density-btn").click();
     await page.locator(".chat-density-menu").getByRole("menuitemradio", { name }).click();
   };
 
   // 1) 标准模式：思考流式输出自动展开并展示耗时，完成后自动折叠
-  await push(1, { kind: "reasoning_block", isComplete: false, textDelta: "流式思考正文-A", createdAtMs: Date.now() - 600 });
+  await page.clock.setFixedTime(new Date(1600));
+  await push(1, { kind: "reasoning_block", isComplete: false, textDelta: "流式思考正文-A", createdAtMs: 1000 });
   const thinkCard = reader.locator("details.think-card");
   await expect(thinkCard).toHaveAttribute("open", "");
   await expect(thinkCard).toContainText("流式思考正文-A");
-  await expect(thinkCard.locator(".step-dur")).not.toHaveText("");
+  await expect(thinkCard.locator(".step-dur")).toHaveText("0.60s");
 
-  await push(1, { kind: "reasoning_block", isComplete: true, textDelta: "流式思考正文-A", createdAtMs: Date.now() - 600 });
+  await page.clock.setFixedTime(new Date(2400));
+  await push(1, { kind: "reasoning_block", isComplete: true, textDelta: "流式思考正文-A", createdAtMs: 1000 });
   await expect(thinkCard).not.toHaveAttribute("open", "");
-  await expect(thinkCard.locator(".step-dur")).not.toHaveText("");
+  await expect(thinkCard.locator(".step-dur")).toHaveText("1.4s");
+  await page.clock.setFixedTime(new Date(9000));
 
   // 2) 专注模式：流式步骤无折叠壳直接打印正文与耗时，完成后干净收起
   await pickMode("专注");
   await expect(reader.locator(".think-card")).toHaveCount(0);
-  await push(2, { kind: "tool_call", isComplete: false, textDelta: "[bash] cargo check\ncompiling...", createdAtMs: Date.now() - 500 });
+  await push(2, { kind: "tool_call", isComplete: false, textDelta: "[bash] cargo check\ncompiling...", createdAtMs: 8500 });
   const plainTool = reader.locator(".tool-card.is-plain");
   await expect(plainTool).toBeVisible();
   await expect(plainTool).toContainText("compiling...");
-  await expect(plainTool.locator(".dur")).not.toHaveText("");
+  await expect(plainTool.locator(".dur")).toHaveText("0.50s");
   await expect(reader.locator("details.tool-card")).toHaveCount(0);
 
   // 3) 精简模式：进行中流式打印，单步完成后先各自单独折叠，最终回复后整体折叠并展示总耗时
@@ -147,17 +154,18 @@ test("VAPP-004 四档流式全过程、自动折叠与每步耗时", async ({ pa
   await expect(reader.locator("details.think-card")).toHaveCount(1);
   await expect(reader.locator("details.think-card")).not.toHaveAttribute("open", "");
   await expect(reader.locator("details.tool-card")).toHaveAttribute("open", "");
-  await push(2, { kind: "tool_call", isComplete: true, textDelta: "[bash] cargo check\nok", createdAtMs: Date.now() - 500 });
+  await page.clock.setFixedTime(new Date(9600));
+  await push(2, { kind: "tool_call", isComplete: true, textDelta: "[bash] cargo check\nok", createdAtMs: 8500 });
   await expect(reader.locator("details.tool-card")).not.toHaveAttribute("open", "");
-  await push(3, { kind: "assistant_message", isComplete: true, textDelta: "全部检查通过", createdAtMs: Date.now() });
+  await push(3, { kind: "assistant_message", isComplete: true, textDelta: "全部检查通过", createdAtMs: 9700 });
   await expect(reader.getByText("已执行 2 步工作流")).toBeVisible();
-  await expect(reader.locator(".group .group-dur")).not.toHaveText("");
+  await expect(reader.locator(".group .group-dur")).toHaveText("2.5s");
 
   // 4) 详尽模式：全部保持展开且展示每步耗时
   await pickMode("详尽");
   await expect(reader.locator("details.think-card")).toHaveAttribute("open", "");
   await expect(reader.locator("details.tool-card")).toHaveAttribute("open", "");
-  await expect(reader.locator("details.think-card .step-dur")).not.toHaveText("");
-  await expect(reader.locator("details.tool-card .dur")).not.toHaveText("");
+  await expect(reader.locator("details.think-card .step-dur")).toHaveText("1.4s");
+  await expect(reader.locator("details.tool-card .dur")).toHaveText("1.1s");
   expect(errors).toEqual([]);
 });

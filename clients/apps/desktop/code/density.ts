@@ -53,7 +53,14 @@ export function isRunningOrErrorTimelineItem(
     if (!item.isComplete) {
       return true;
     }
+    const facts = item.display;
+    if ((facts?.exitCode != null && facts.exitCode !== 0) || facts?.status === "failed" || facts?.status === "error") {
+      return true;
+    }
     return ERROR_TEXT_RE.test(item.text);
+  }
+  if (item.kind === "subagent_delegation") {
+    return item.delegation?.status === "failed" || item.delegation?.status === "running";
   }
   if (item.kind === "unknown") {
     return ERROR_TEXT_RE.test(item.text);
@@ -136,7 +143,7 @@ function isFoldableActivityItem(
     case "tool_call":
       return !isRunningOrErrorTimelineItem(item);
     case "subagent_delegation":
-      return !hasSubagentPendingOrRunningWork(item, options);
+      return !isRunningOrErrorTimelineItem(item) && !hasSubagentPendingOrRunningWork(item, options);
     default:
       return false;
   }
@@ -176,7 +183,7 @@ export function isEmptyTurnEndSentinel(item: ProjectedTimelineItem): boolean {
   if (item.kind !== "assistant_message" || !item.isComplete) {
     return false;
   }
-  if (item.text.trim().length > 0) {
+  if (item.text.trim().length > 0 || item.details?.length) {
     return false;
   }
   return item.itemKey.endsWith(":turn_end") || item.turnUsage === null;

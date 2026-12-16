@@ -103,9 +103,9 @@ async function open(page: Page, scenario: Scenario) {
     });
   }, scenario);
   const probe = (cmd = "") => page.evaluate(value =>
-    (window as Window & { detailProbe(command: string): Probe }).detailProbe(value), cmd);
+    (window as typeof window & { detailProbe(command: string): Probe }).detailProbe(value), cmd);
   const matches = (source: Locator, n: number) => source.evaluate((node, index) =>
-    (window as Window & { matchesSource(text: string, n: number): boolean })
+    (window as typeof window & { matchesSource(text: string, n: number): boolean })
       .matchesSource((node as HTMLTextAreaElement).value, index), n);
   await page.goto("/");
   await action(page, "Atlas").click();

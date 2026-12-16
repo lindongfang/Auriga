@@ -1,8 +1,16 @@
 import { createPinia } from "pinia";
 import { expect, it } from "vitest";
 import { TimelineIndex } from "@auriga/contract-client";
-import { useAppearance, type Message } from "../../apps/desktop/vue/models";
+import { themeNames, themeAliases, themes, useAppearance, type Message } from "../../apps/desktop/vue/models";
 import { display } from "../../apps/desktop/vue/features/timeline/display";
+
+it("IVW-020 主题共用新名称，保留原标识与旧名检索", () => {
+  expect(themes.map(id => [id, themeNames[id], themeAliases[id]])).toEqual([
+    ["daylight", "明亮白昼", "日光"],
+    ["obsidian", "深空黑", "黑曜石"],
+    ["slate", "深海蓝灰", "岩灰"],
+  ]);
+});
 
 it("VAPP-001、VAPP-002 按应用隔离临时选择", () => {
   const window = createPinia();

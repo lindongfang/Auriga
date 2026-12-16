@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { Management } from "../features/sessions";
-import { modes, themes, useAppearance } from "../models";
+import { modes, themes, themeNames, themeAliases, useAppearance } from "../models";
 import { commandFile, sessionCommands } from "../shared/commands";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
 import { settingsSections } from "../shared/settings";
@@ -21,7 +21,6 @@ const busy = ref(false);
 const query = ref("");
 const list = ref<HTMLElement>();
 const selected = ref("");
-const names = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 const aliases = {
   expanded: "全部展开 全展开",
   all: "汇总步骤",
@@ -60,7 +59,7 @@ const commands = computed(() => [
   ...(props.ready ? [{ id: "stage", label: props.stage ? "关闭协作区" : "打开协作区", hint: "工作台", run: () => emit("toggle") }] : []),
   ...sessionCommands(props.node.sessions, archived.value).map(entry =>
     ({ ...entry, run: () => jump(entry.row, entry.archived) })),
-  ...themes.map(theme => ({ id: theme, label: "主题 · " + names[theme], hint: theme,
+  ...themes.map(theme => ({ id: theme, label: "主题 · " + themeNames[theme], hint: theme, alias: themeAliases[theme],
     run() { appearance.selectTheme(theme); emit("cancel"); } })),
   ...modes.map(([mode, label]) => ({ id: mode, label: "对话过程 · " + label, hint: aliases[mode] || "密度",
     run() { appearance.selectMode(mode); emit("cancel"); } })),
@@ -70,7 +69,8 @@ const commands = computed(() => [
 ]);
 const matches = computed(() => {
   const word = query.value.trim().toLowerCase();
-  return commands.value.filter(c => (c.label + " " + c.hint).toLowerCase().includes(word));
+  return commands.value.filter(c => (c.label + " " + c.hint + ("alias" in c ? " " + c.alias : ""))
+    .toLowerCase().includes(word));
 });
 const index = computed(() => matches.value.findIndex(row => row.id === selected.value));
 const start = ref(0);

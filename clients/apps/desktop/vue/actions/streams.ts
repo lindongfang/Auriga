@@ -150,7 +150,8 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
 
   async function earlier() {
     const prior = model.history;
-    if (disposed || model.reading || !["snapshot", "following"].includes(model.mode) || !prior ||
+    const readable = ["snapshot", "following"].includes(model.mode) || (model.mode === "gap" && prior?.hasWriteGap);
+    if (disposed || model.reading || !readable || !prior ||
         (prior.mainNextCursorTurn === null && !prior.mainNextContinuation)) return;
     const ticket = ++pageVersion;
     const index = model.index;

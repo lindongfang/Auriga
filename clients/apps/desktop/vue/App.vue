@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { themes, useAppearance } from "./models";
+import { themes, themeNames, useAppearance } from "./models";
 import { usePreferenceRuntime } from "./models/preferences";
 import { useWorktreeToggle } from "./models/sessionDefaults";
 import { isMacPlatform, settingsSections } from "./shared/settings";
@@ -39,11 +39,6 @@ const rightIcons: readonly { name: string; icon: WorkbenchIconName }[] = [
   { name: "子代理", icon: "bot" },
 ];
 type ThemeName = (typeof themes)[number];
-const themeNames: Record<ThemeName, string> = {
-  daylight: "明亮白昼",
-  obsidian: "深空黑",
-  slate: "深海蓝灰",
-};
 const themeIcons: Record<ThemeName, WorkbenchIconName> = {
   daylight: "theme-daylight",
   obsidian: "theme-obsidian",

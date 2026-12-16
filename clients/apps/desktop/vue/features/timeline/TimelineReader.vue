@@ -1,17 +1,10 @@
 <script setup lang="ts">
 import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { runningParents, type OpenCard } from "../../shared/cards";
-import {
-  computeStepDurations,
-  formatStepDuration,
-  isStepInProgress,
-  isTimedStepKind,
-  sumStepDurations,
-  syncLiveStepTimings,
-  type StepTimingRecord,
-} from "../../shared/timing";
+import { isStepInProgress, isTimedStepKind } from "../../shared/timing";
+import { useStepDurations } from "./useStepDurations";
 import { display } from "./display";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import { useAppearance, type Timeline } from "../../models";
@@ -41,32 +34,8 @@ const content = ref<HTMLElement>();
 const bound = shallowRef<ReturnType<typeof bindWindow>>();
 const pinned = ref(false);
 const appearance = useAppearance();
-const stepTimings = new Map<string, StepTimingRecord>();
-const nowMs = ref(Date.now());
-let tickTimer: ReturnType<typeof setInterval> | undefined;
-function stopStepTicker() {
-  if (tickTimer !== undefined) {
-    clearInterval(tickTimer);
-    tickTimer = undefined;
-  }
-}
 const rawItems = computed(() => bound.value?.state.cells.map(cell => cell.item.value) ?? []);
-watchEffect(() => {
-  const hasLive = syncLiveStepTimings(rawItems.value, stepTimings, Date.now());
-  if (hasLive) {
-    tickTimer ??= setInterval(() => { nowMs.value = Date.now(); }, 100);
-  } else {
-    stopStepTicker();
-    nowMs.value = Date.now();
-  }
-});
-const stepDurations = computed(() => computeStepDurations(rawItems.value, stepTimings, nowMs.value));
-function itemDuration(key: string): string {
-  return formatStepDuration(stepDurations.value.get(key)?.ms);
-}
-function groupDuration(keys: readonly string[]): string {
-  return formatStepDuration(sumStepDurations(keys, stepDurations.value)?.ms);
-}
+const { itemDuration, groupDuration } = useStepDurations(rawItems, () => props.timeline.index);
 const deferCompactTail = computed(() => {
   if (appearance.mode !== "compact") return false;
   const items = rawItems.value;
@@ -121,7 +90,7 @@ function isLiveEntry(entry: Entry) {
   return entry.rows.some(({ cell }) => {
     const item = cell.item.value;
     if (isRunningOrErrorTimelineItem(item)) return true;
-    if (item.kind === "reasoning_block" && item.isComplete === false) return true;
+    if (isStepInProgress(item)) return true;
     if (item.delegation) {
       const scope = item.delegation.subagentSessionId;
       if (item.delegation.status === "running" || running.value.has(scope)) return true;
@@ -289,8 +258,6 @@ function schedule(flush: () => void) {
 }
 watch(() => props.timeline.index, index => {
   bound.value?.dispose();
-  stepTimings.clear();
-  stopStepTicker();
   collapsedStacks.value = {};
   anchor = undefined;
   updating = true;
@@ -399,7 +366,6 @@ onMounted(() => {
   restore();
 });
 onBeforeUnmount(() => {
-  stopStepTicker();
   clearTimeout(flashTimer);
   flashedCard?.classList.remove("highlight-flash");
   observer?.disconnect();

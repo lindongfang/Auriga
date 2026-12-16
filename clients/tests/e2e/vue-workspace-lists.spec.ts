@@ -61,7 +61,7 @@ async function open(page: Page) {
   const stage = page.locator(".stage");
   const tab = (name: string) => stage.getByRole("tab", { name, exact: true });
   const probe = (command = "") => page.evaluate(value =>
-    (window as Window & { filesProbe(mode: string): boolean[] }).filesProbe(value), command);
+    (window as typeof window & { filesProbe(mode: string): boolean[] }).filesProbe(value), command);
   await button("Atlas").click();
   await expect(page.locator(".chat-resume-hint")).toBeVisible();
   expect(await probe()).toEqual([]);

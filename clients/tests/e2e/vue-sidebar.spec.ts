@@ -96,7 +96,7 @@ async function setup(page: Page, width = 1280) {
     if (!(await pop.isVisible())) await button("切换节点").click();
     await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
   };
-  const probe = (finish = false) => page.evaluate(value => (window as Window & {
+  const probe = (finish = false) => page.evaluate(value => (window as typeof window & {
     sidebarProbe(finish: boolean): string[]
   }).sidebarProbe(value), finish);
   return { check, switchNode, button, probe, search: page.getByLabel("搜索当前节点"), folders: page.locator(".folder") };

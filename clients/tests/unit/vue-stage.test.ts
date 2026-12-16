@@ -1,11 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { TimelineIndex } from "@auriga/contract-client";
+import { TimelineIndex, type TimelineGenerationToken } from "@auriga/contract-client";
 import { projectStage } from "../../apps/desktop/vue/features/stage/projection";
 
 it("VSTG-002 增量只读取受影响的消息，释放后不再接收变化", () => {
-  const index = new TimelineIndex("L", "s", "g");
+  const generation = "g" as TimelineGenerationToken;
+  const index = new TimelineIndex("L", "s", generation);
   const plan = (eventSeq: number, anchorSeq: number, title: string) => index.apply({
-    streamId: "s", stamp: { generation: "g", eventSeq, anchorSeq }, mergeMode: "replace",
+    streamId: "s", coalesced: false, stamp: { generation, eventSeq, anchorSeq }, mergeMode: "replace",
     delta: { itemKey: String(anchorSeq), kind: "plan_checklist", turnIndex: 1, isComplete: false,
       textDelta: null, planChecklist: { title, items: [] } },
   });

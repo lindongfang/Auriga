@@ -136,7 +136,7 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
   }, { rich: sample, tools, platform, scenario: scenarioData });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const probe = (mode = "") => page.evaluate(key => (window as Window & {
+  const probe = (mode = "") => page.evaluate(key => (window as typeof window & {
     agentProbe(value: string): { calls: string[]; copied: string }
   }).agentProbe(key), mode);
   const stage = page.locator(".stage");

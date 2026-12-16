@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
-import { computed, onBeforeUnmount, ref, shallowRef, watchEffect } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
 import { runningParents } from "../../shared/cards";
-import {
-  computeStepDurations,
-  formatStepDuration,
-  isStepInProgress,
-  isTimedStepKind,
-  sumStepDurations,
-  syncLiveStepTimings,
-  type StepTimingRecord,
-} from "../../shared/timing";
+import { isStepInProgress, isTimedStepKind, timingKey } from "../../shared/timing";
+import { useStepDurations } from "./useStepDurations";
 import { display } from "./display";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
@@ -39,31 +32,7 @@ function refresh() {
   hidden.value = Math.max(0, total - limit.value);
 }
 const hidden = ref(0);
-const stepTimings = new Map<string, StepTimingRecord>();
-const nowMs = ref(Date.now());
-let tickTimer: ReturnType<typeof setInterval> | undefined;
-function stopStepTicker() {
-  if (tickTimer !== undefined) {
-    clearInterval(tickTimer);
-    tickTimer = undefined;
-  }
-}
-watchEffect(() => {
-  const hasLive = syncLiveStepTimings(items.value, stepTimings, Date.now());
-  if (hasLive) {
-    tickTimer ??= setInterval(() => { nowMs.value = Date.now(); }, 100);
-  } else {
-    stopStepTicker();
-    nowMs.value = Date.now();
-  }
-});
-const stepDurations = computed(() => computeStepDurations(items.value, stepTimings, nowMs.value));
-function itemDuration(key: string): string {
-  return formatStepDuration(stepDurations.value.get(key)?.ms);
-}
-function groupDuration(keys: readonly string[]): string {
-  return formatStepDuration(sumStepDurations(keys, stepDurations.value)?.ms);
-}
+const { itemDuration, groupDuration } = useStepDurations(items, () => index);
 const deferCompactTail = computed(() => {
   if (mode.value !== "compact") return false;
   const list = items.value;
@@ -90,7 +59,6 @@ const stop = index.subscribe(change => {
   });
 });
 onBeforeUnmount(() => {
-  stopStepTicker();
   stop();
   if (frame !== undefined) cancelAnimationFrame(frame);
 });
@@ -134,7 +102,7 @@ async function copy() {
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key, entry.kind === 'item' ? entry.item.anchorSeq : entry.items[0]?.anchorSeq])">
       <template v-if="entry.kind === 'item'">
         <MessageRow :detail="detail" :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail
-                    :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(entry.item))"
+                    :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(timingKey(entry.item))"
                     :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file mono"
                 @click="entry.item.fileDiff && emit('file', $event, entry.item.fileDiff.files, i)">{{ file.path }}</button>
@@ -146,11 +114,11 @@ async function copy() {
           </span>
           <span>{{ entry.kind === "compact_work_fold" ? "已执行 " + entry.items.length + " 步工作流" : "只读探索 · " + entry.items.length }}</span>
           <WorkbenchIcon name="chevron-right" :size="11" class="fold-caret" />
-          <span v-if="groupDuration(entry.items.map(rowKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(rowKey)) }}</span>
+          <span v-if="groupDuration(entry.items.map(timingKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(timingKey)) }}</span>
         </summary>
         <div class="child-fold-body">
           <MessageRow :detail="detail" :running="running" :read-tool="readTool" v-for="item in entry.items" :key="rowKey(item)" :cell="cell(item)" readonly-detail
-                      :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(item))"
+                      :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(timingKey(item))"
                       :approvals="undefined" :gates="gates" />
         </div>
       </details>

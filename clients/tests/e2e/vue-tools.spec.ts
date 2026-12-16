@@ -37,7 +37,7 @@ async function setup(page: Page) {
   });
   const f = await openAgentSession(page, "daylight", false, tools);
   const calls = (mode = "") => page.evaluate(value =>
-    (window as Window & { toolProbe(s: string): string[] }).toolProbe(value), mode);
+    (window as typeof window & { toolProbe(s: string): string[] }).toolProbe(value), mode);
   const child = async () => {
     await f.probe("delegate");
     if (page.viewportSize()!.width < 640) await f.button("打开协作区").click();
@@ -85,7 +85,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await summary.click();
     await button("加载输出 1").click();
     await expect(page.getByLabel("分段输出")).toHaveText("new-output");
-    expect(await page.evaluate(() => (window as Window & { completeOld(): string[] }).completeOld()))
+    expect(await page.evaluate(() => (window as typeof window & { completeOld(): string[] }).completeOld()))
       .toEqual(["L/" + id, "R/" + id]);
     await expect(page.getByLabel("分段输出")).toHaveText("new-output");
     await expect(page.locator("body")).not.toContainText("old-output");

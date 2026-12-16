@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { modeMeta, modes, themes, useAppearance, usePreferences, widths } from "../../models";
+import { modeMeta, modes, themes, themeNames, useAppearance, usePreferences, widths } from "../../models";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
 const preferences = usePreferences();
 const appearance = useAppearance();
-const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 </script>
 
 <template>
@@ -23,7 +22,7 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
             <span class="sw-pill" />
           </span>
         </span>
-        <span class="theme-name">{{ labels[id] }}</span>
+        <span class="theme-name">{{ themeNames[id] }}</span>
       </button>
     </div>
   </fieldset>

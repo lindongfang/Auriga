@@ -4,7 +4,7 @@ import { open } from "../support/prompt-session";
 async function setup(page: Page) {
   const f = await open(page, false, true);
   const update = (change: object) => page.evaluate(value =>
-    (window as Window & { contextUpdate(change: object): void }).contextUpdate(value), change);
+    (window as typeof window & { contextUpdate(change: object): void }).contextUpdate(value), change);
   async function check() {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       document.documentElement.scrollHeight <= innerHeight)).toBe(true);
@@ -105,7 +105,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("工作区详情").click();
     await button("跟随").click();
     await page.keyboard.press("Escape");
-    await page.evaluate(() => (window as Window & { telemetryEvent(): void }).telemetryEvent());
+    await page.evaluate(() => (window as typeof window & { telemetryEvent(): void }).telemetryEvent());
     await expect(page.locator(".chat-cache-pill")).toContainText("80%");
     await expect(page.locator(".composer-context")).toContainText("12.5%");
     await expect(button("工作区详情")).toContainText("+2");

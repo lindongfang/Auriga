@@ -86,7 +86,7 @@ async function setup(page: Page) {
       },
     });
   });
-  const probe = (mode = "") => page.evaluate(m => (window as Window & { messages(mode: string): {
+  const probe = (mode = "") => page.evaluate(m => (window as typeof window & { messages(mode: string): {
     calls: { action: string; payload: object }[]; copied: string } }).messages(m), mode);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const enter = async (name: string) => {

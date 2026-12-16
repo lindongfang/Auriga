@@ -17,11 +17,36 @@ async function setup(page: Page) {
     expect((await fixture.probe()).calls.filter(c => /prompt|cancel|stop|archive|session_create|steer/.test(c))).toEqual([]);
     expect(fixture.errors).toEqual([]);
   }
-  const mode = (name: string) => page.evaluate(value => (window as Window & {
+  const mode = (name: string) => page.evaluate(value => (window as typeof window & {
     archiveMode(name: string): void;
   }).archiveMode(value), name);
   return { ...fixture, command, check, input, mode };
 }
+
+test("IVW-020 主题新旧名与原标识均可检索，结果仅显示新名称", async ({ page }) => {
+  const { input, check, button } = await setup(page);
+  for (const [id, name, old] of [
+    ["obsidian", "深空黑", "黑曜石"],
+    ["slate", "深海蓝灰", "岩灰"],
+    ["daylight", "明亮白昼", "日光"],
+  ] as const) {
+    await page.keyboard.press("Control+k");
+    await expect(input).toBeFocused();
+    for (const query of [name, id, old]) {
+      await input.fill(query);
+      const option = page.getByRole("option");
+      await expect(option).toHaveCount(1);
+      await expect(option).toContainText("主题 · " + name);
+      await expect(option).not.toContainText(old);
+      await expect(option).toHaveAttribute("aria-selected", "true");
+    }
+    await input.press("Enter");
+    await expect(input).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", id);
+    await expect(button("切换主题 · " + id)).toHaveAttribute("data-rail-tip", "切换主题 · " + name);
+  }
+  await check();
+});
 
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });

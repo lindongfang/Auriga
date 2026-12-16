@@ -2,10 +2,9 @@
  * 时间线执行步骤耗时追踪与格式化纯逻辑工具（零框架与零 DOM 依赖）。
  *
  * 耗时来源按可信度严格分级，绝不编造缺失耗时：
- * 1. 进行中步骤（`!isComplete` 或运行中子代理）：基于运行期观测起始时间（优先取宿主 `createdAtMs`）实时计时；
- * 2. 本窗口亲历完成的步骤：在首次由进行中转为完成时定格真实结束时刻，得出精确单步耗时；
- * 3. 冷历史回放步骤：基于同轮次、同作用域中紧随其后的下一条宿主持久化 `createdAtMs` 推导区间耗时；
- * 4. 缺失有效时间戳的旧库记录：返回 `null`，界面优雅省略。
+ * 1. 优先使用宿主记录的步骤起止时间。
+ * 2. 此窗口观察到的步骤用宿主起点或首次观察时刻计时，完成时停止。
+ * 3. 旧记录仅凭同轮同域的下一条时间戳推导，缺失则省略。
  */
 
 import { rowKey } from "./row";
@@ -18,11 +17,17 @@ export interface TimedTimelineItem {
   readonly isComplete: boolean;
   readonly subagentSessionId?: string | null | undefined;
   readonly createdAtMs?: number | null | undefined;
+  readonly display?: { readonly startedAtMs?: number | null; readonly endedAtMs?: number | null } | null | undefined;
   readonly delegation?: { readonly status: string } | null | undefined;
 }
 
-function timingKey(item: TimedTimelineItem) {
-  return item.anchorSeq === undefined ? item.itemKey : rowKey({ itemKey: item.itemKey, anchorSeq: item.anchorSeq });
+export function timingKey(item: TimedTimelineItem) {
+  const key = item.anchorSeq === undefined ? item.itemKey : rowKey({ itemKey: item.itemKey, anchorSeq: item.anchorSeq });
+  return item.subagentSessionId == null ? key : JSON.stringify([item.subagentSessionId, key]);
+}
+
+function observationKey(item: TimedTimelineItem) {
+  return JSON.stringify([item.turnIndex, item.kind, timingKey(item)]);
 }
 
 export interface StepTimingRecord {
@@ -59,7 +64,12 @@ export function isStepInProgress(item: TimedTimelineItem): boolean {
 }
 
 function validMs(value: number | null | undefined): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function startOf(item: TimedTimelineItem) {
+  const start = item.display?.startedAtMs;
+  return validMs(start) ? start : item.createdAtMs;
 }
 
 /**
@@ -72,22 +82,27 @@ export function syncLiveStepTimings(
   nowMs = Date.now(),
 ): boolean {
   let hasLive = false;
+  const visible = new Set<string>();
   for (const item of items) {
     if (!isTimedStepKind(item.kind)) continue;
     const running = isStepInProgress(item);
-    const existing = records.get(timingKey(item));
+    const key = observationKey(item);
+    visible.add(key);
+    const existing = records.get(key);
     if (running) {
       hasLive = true;
-      if (!existing) {
-        const start = validMs(item.createdAtMs) ? Math.min(item.createdAtMs, nowMs) : nowMs;
-        records.set(timingKey(item), { startedAtMs: start, completedAtMs: null });
-      } else if (existing.completedAtMs !== null) {
-        existing.completedAtMs = null;
+      if (!existing || existing.completedAtMs !== null) {
+        const origin = startOf(item);
+        const start = validMs(origin) && origin <= nowMs ? origin : nowMs;
+        if (validMs(start)) records.set(key, { startedAtMs: start, completedAtMs: null });
       }
     } else if (existing && existing.completedAtMs === null) {
-      existing.completedAtMs = Math.max(existing.startedAtMs, nowMs);
+      if (validMs(nowMs) && nowMs >= existing.startedAtMs) existing.completedAtMs = nowMs;
+      else records.delete(key);
     }
   }
+  // 离开可见窗口后无法得知完成时刻，返回时不能把离开期间算入一次连续观测。
+  for (const key of records.keys()) if (!visible.has(key)) records.delete(key);
   return hasLive;
 }
 
@@ -104,13 +119,19 @@ export function computeStepDurations(
     const item = rawItems[i]!;
     if (!isTimedStepKind(item.kind)) continue;
     const running = isStepInProgress(item);
-    const rec = records.get(timingKey(item));
+    const rec = records.get(observationKey(item));
 
     if (running) {
-      const start = rec?.startedAtMs ?? (validMs(item.createdAtMs) ? Math.min(item.createdAtMs, nowMs) : null);
-      if (start !== null) {
-        out.set(timingKey(item), { ms: Math.max(0, nowMs - start), live: true });
+      const start = rec?.startedAtMs ?? startOf(item);
+      if (validMs(nowMs) && validMs(start) && nowMs >= start) {
+        out.set(timingKey(item), { ms: nowMs - start, live: true });
       }
+      continue;
+    }
+
+    const { startedAtMs, endedAtMs } = item.display ?? {};
+    if (validMs(startedAtMs) && validMs(endedAtMs)) {
+      if (endedAtMs >= startedAtMs) out.set(timingKey(item), { ms: endedAtMs - startedAtMs, live: false });
       continue;
     }
 
@@ -125,7 +146,7 @@ export function computeStepDurations(
       const next = rawItems[j]!;
       if ((next.subagentSessionId ?? null) !== scope) continue;
       if (next.turnIndex !== item.turnIndex) break;
-      if (!validMs(next.createdAtMs)) continue;
+      if (!validMs(next.createdAtMs)) break;
       const diff = next.createdAtMs - item.createdAtMs;
       if (diff >= 0 && diff <= MAX_DERIVED_STEP_MS) {
         out.set(timingKey(item), { ms: diff, live: false });

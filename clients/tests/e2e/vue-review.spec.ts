@@ -78,7 +78,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await page.getByLabel("搜索命令").fill("启动代码审查");
     await page.getByRole("option").click();
     await expect(button("开始审查")).toBeEnabled();
-    await page.evaluate(value => (window as Window & { archiveMode(s: string): void }).archiveMode(value), mode);
+    await page.evaluate(value => (window as typeof window & { archiveMode(s: string): void }).archiveMode(value), mode);
     await expect(button("开始审查")).toHaveCount(0);
     const remote = page.getByRole("region", { name: "远端", exact: true });
     await expect(remote).toBeVisible();

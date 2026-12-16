@@ -105,7 +105,7 @@ async function candidate(page: Page) {
   });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const probe = (mode = "") => page.evaluate(key => (window as Window & {
+  const probe = (mode = "") => page.evaluate(key => (window as typeof window & {
     stageProbe(value: string): { starts: number; calls: string[] }
   }).stageProbe(key), mode);
   const stage = page.getByRole("complementary", { name: "协作区" });

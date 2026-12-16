@@ -35,6 +35,30 @@ function makeBaseItem(
 }
 
 describe("WP2 4 档展示密度与消息归属", () => {
+  it("IVW-019 空预览但带原文引用的助手消息不是终止标记", () => {
+    const item = makeBaseItem({ itemKey: "reply", kind: "assistant_message", text: "",
+      details: [{ field: "message", revision: "1-1-0", status: "available", rawBytes: 256 }] });
+    expect(isEmptyTurnEndSentinel(item)).toBe(false);
+    for (const mode of ["expanded", "all", "compact", "zen"] as const) {
+      expect(buildTimelineDisplayEntries([item], mode)).toMatchObject([{ kind: "item", item }]);
+    }
+  });
+
+  it("IVW-019 无错误字样的失败工具、失败委派和未完成计划在精简与专注下仍可达", () => {
+    const items = [
+      makeBaseItem({ itemKey: "exit", kind: "tool_call", anchorSeq: 1, text: "[shell] build", display: { exitCode: 1 } }),
+      makeBaseItem({ itemKey: "status", kind: "tool_call", anchorSeq: 2, display: { status: "failed" } }),
+      makeBaseItem({ itemKey: "child", kind: "subagent_delegation", anchorSeq: 3,
+        delegation: { delegationId: "d", subagentSessionId: "sub", parentSessionId: "s",
+          parentToolCallId: "tool", title: "检查", status: "failed" } }),
+      makeBaseItem({ itemKey: "plan", kind: "plan_checklist", anchorSeq: 4, isComplete: false }),
+    ];
+    for (const mode of ["compact", "zen"] as const) {
+      expect(buildTimelineDisplayEntries(items, mode).map(entry => entry.kind === "item" && entry.item.itemKey))
+        .toEqual(["exit", "status", "child", "plan"]);
+    }
+  });
+
   it("4 档展示密度过滤规则：zen 模式永不隐藏待审/待答/带待决门禁子代理/运行与失败工具", () => {
     const items: ProjectedTimelineItem[] = [
       makeBaseItem({ itemKey: "u1", kind: "user_prompt", anchorSeq: 1, text: "开始排查" }),

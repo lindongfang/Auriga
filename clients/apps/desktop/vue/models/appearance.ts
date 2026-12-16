@@ -3,6 +3,13 @@ import { usePreferenceRuntime } from "./preferences";
 import { ref } from "vue";
 
 export const themes = ["daylight", "obsidian", "slate"] as const;
+type Theme = typeof themes[number];
+export const themeNames: Readonly<Record<Theme, string>> = {
+  daylight: "明亮白昼", obsidian: "深空黑", slate: "深海蓝灰",
+};
+export const themeAliases: Readonly<Record<Theme, string>> = {
+  daylight: "日光", obsidian: "黑曜石", slate: "岩灰",
+};
 /** 执行过程 4 档显示模式单一真源（对齐原型 2 字短名 + 4 字副标 + 说明）。 */
 export const modes = [["expanded", "详尽"], ["all", "标准"], ["compact", "精简"], ["zen", "专注"]] as const;
 export type DisplayMode = typeof modes[number][0];
@@ -19,7 +26,7 @@ export const modeMeta: Record<DisplayMode, {
 };
 
 const useWindowAppearance = defineStore("appearance", () => {
-  const theme = ref<typeof themes[number]>("daylight");
+  const theme = ref<Theme>("daylight");
   const mode = ref<typeof modes[number][0]>("all");
   function cycleTheme() {
     theme.value = themes[(themes.indexOf(theme.value) + 1) % themes.length] ?? "daylight";

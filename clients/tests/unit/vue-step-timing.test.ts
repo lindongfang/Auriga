@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import type { ProjectedTimelineItem } from "@auriga/contract-client";
+import { describe, expect, it, vi } from "vitest";
+import { effectScope, nextTick, shallowRef } from "vue";
+import { TimelineIndex, type ProjectedTimelineItem, type TimelineGenerationToken } from "@auriga/contract-client";
+import { useStepDurations } from "../../apps/desktop/vue/features/timeline/useStepDurations";
 import { buildTimelineDisplayEntries } from "../../apps/desktop/code/density.js";
 import {
   computeStepDurations,
@@ -36,6 +38,104 @@ function makeItem(
 }
 
 describe("步骤耗时追踪与格式化 (timing.ts)", () => {
+  it("IVW-019 有真实起止时间按宿主样本显示，倒序时不伪造", () => {
+    const start = makeItem({ itemKey: "tool", kind: "tool_call", createdAtMs: 500,
+      display: { startedAtMs: 1000, endedAtMs: 2400 } });
+    const next = makeItem({ itemKey: "next", kind: "assistant_message", createdAtMs: 9000 });
+    expect([...computeStepDurations([start, next], new Map()).values()]).toEqual([{ ms: 1400, live: false }]);
+    const reversed = { ...start, display: { startedAtMs: 2400, endedAtMs: 1000 } };
+    expect(computeStepDurations([reversed, next], new Map()).size).toBe(0);
+  });
+
+  it("IVW-019 单个阅读窗口共用一个时钟，完成、同索引换代、换节点与卸载释放", async () => {
+    const scope = effectScope();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1000);
+      let index = new TimelineIndex("L", "s");
+      index.reset("g" as TimelineGenerationToken);
+      const live = makeItem({ itemKey: "work", kind: "tool_call", isComplete: false });
+      const other = { ...live, anchorSeq: 2, kind: "reasoning_block" as const };
+      const rows = shallowRef<readonly ProjectedTimelineItem[]>([live, other]);
+      const ui = scope.run(() => useStepDurations(rows, () => index))!;
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(600);
+      expect(ui.itemDuration("1:work")).toBe("0.60s");
+      expect(ui.groupDuration(["1:work", "2:work"])).toBe("1.2s");
+      vi.setSystemTime(2400);
+      const done = { ...live, isComplete: true };
+      rows.value = [done];
+      await nextTick();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.setSystemTime(9000);
+      expect(ui.itemDuration("1:work")).toBe("1.4s");
+      index.reset("next" as TimelineGenerationToken);
+      rows.value = [done];
+      await nextTick();
+      expect(ui.itemDuration("1:work")).toBe("");
+      rows.value = [live];
+      await nextTick();
+      expect(vi.getTimerCount()).toBe(1);
+      index = new TimelineIndex("R", "s");
+      index.reset("next" as TimelineGenerationToken);
+      rows.value = [done];
+      await nextTick();
+      expect(ui.itemDuration("1:work")).toBe("");
+      expect(vi.getTimerCount()).toBe(0);
+      rows.value = [other];
+      await nextTick();
+      expect(vi.getTimerCount()).toBe(1);
+      scope.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      scope.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("IVW-019 相同键与锚点的主子观测独立，跨轮不得挪用运行时刻", () => {
+    const live = makeItem({ itemKey: "same", kind: "tool_call", isComplete: false, createdAtMs: 1000 });
+    const child = { ...live, subagentSessionId: "agent", createdAtMs: 1500 };
+    const records = new Map<string, StepTimingRecord>();
+    syncLiveStepTimings([live, child], records, 1600);
+    expect([...computeStepDurations([live, child], records, 1600).values()])
+      .toEqual([{ ms: 600, live: true }, { ms: 100, live: true }]);
+    const other = { ...live, turnIndex: 2, isComplete: true };
+    syncLiveStepTimings([other], records, 2400);
+    expect(computeStepDurations([other], records, 9000).size).toBe(0);
+    expect(records.size).toBe(0);
+  });
+
+  it("IVW-019 离开阅读窗口不再观测完成时刻，回来后不把间隔误记成耗时", () => {
+    const live = makeItem({ itemKey: "moving", kind: "tool_call", isComplete: false });
+    const records = new Map<string, StepTimingRecord>();
+    syncLiveStepTimings([live], records, 1000);
+    expect(syncLiveStepTimings([], records, 1600)).toBe(false);
+    expect(records.size).toBe(0);
+    const done = { ...live, isComplete: true };
+    syncLiveStepTimings([done], records, 9000);
+    expect(computeStepDurations([done], records, 9000).size).toBe(0);
+  });
+
+  it.each([NaN, Infinity, -3, 0, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+    "IVW-019 无效的历史起点 %s 不生成耗时", createdAtMs => {
+      const one = makeItem({ itemKey: "one", kind: "tool_call", createdAtMs });
+      const next = makeItem({ itemKey: "next", kind: "assistant_message", createdAtMs: createdAtMs + 10 });
+      expect(computeStepDurations([one, next], new Map()).size).toBe(0);
+    },
+  );
+
+  it("IVW-019 冷历史不跨域推导，不跳过倒序或缺失的同域步骤", () => {
+    const one = makeItem({ itemKey: "one", kind: "tool_call", createdAtMs: 1000 });
+    const next = makeItem({ itemKey: "next", kind: "assistant_message", createdAtMs: 2000 });
+    const foreign = { ...next, subagentSessionId: "child" };
+    expect(computeStepDurations([one, foreign], new Map()).size).toBe(0);
+    expect([...computeStepDurations([one, foreign, next], new Map()).values()]).toEqual([{ ms: 1000, live: false }]);
+    for (const createdAtMs of [900, null, 90_000_000]) {
+      expect(computeStepDurations([one, { ...next, createdAtMs }, next], new Map()).size).toBe(0);
+    }
+  });
+
   it("按原型格式输出等宽耗时，缺失或非法值返回空串", () => {
     expect(formatStepDuration(null)).toBe("");
     expect(formatStepDuration(undefined)).toBe("");

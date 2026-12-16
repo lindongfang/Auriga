@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import markdownSource from "../../apps/desktop/vue/ui/MarkdownText.vue?raw";
 import { describe, expect, it } from "vitest";
 import {
   normalizeFenceLanguage,
@@ -287,11 +285,7 @@ describe("WP1 零 innerHTML Markdown 解析与 4 语言族词法着色", () => {
   });
 
   it("MarkdownText 表格样式遵循零硬编码 #hex、零 backdrop-filter 与三层语义 Token 约束", () => {
-    const timelineCssPath = join(
-      dirname(fileURLToPath(import.meta.url)),
-      "../../apps/desktop/vue/ui/MarkdownText.vue",
-    );
-    const stripped = readFileSync(timelineCssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const stripped = markdownSource.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(stripped).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(stripped).not.toMatch(/backdrop-filter\s*:/i);
     expect(stripped).toContain(".table-wrap");
