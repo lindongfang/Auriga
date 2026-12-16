@@ -56,8 +56,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | blocked | R1 tech 在 394bff9c 提出 T1-01 至 03，待复核 |
-| 编码前门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | blocked | R1 specqa 在 394bff9c 提出 Q1-01 至 06，待复核 |
+| 编码前门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭，待 R2 |
+| 编码前门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | pending | R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭，待 R2 |
 | 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 | 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 逐例证据和有效存量回归 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
@@ -86,11 +86,11 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 当前在 WP1。审查修订经 PV1 后交原 R1 复核，再独立 R2。编码前门禁通过再启动 WP2。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 当前在 WP1。`fa127a96` 双校验通过（`pre-fix-snapshot-*.log`），原 R1 复核均通过，交独立 R2。编码前门禁通过再启动 WP2。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
-| 0 | 基线已核对，规划 R1 待复核 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
+| 0 | 基线已核对，R1 复核完成，待 R2 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
 | 1 | 待实施，三套入口 | WP2 | 计划无 |
 | 2 | 待实施，共享客户端 | WP3 | 计划无 |
 | 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
@@ -102,15 +102,15 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| T1-01 | tech Tech/Sec R1 | major | pre-code 394bff9c | 远程桥缺少收发快照的连接代次校验与迟到帧反例 | 待提交 | open | 待原提出者复核 |
-| T1-02 | tech Tech/Sec R1 | major | pre-code 394bff9c | 原生空描述符无法证明扩展键的正向实收，须分层验收 | 待提交 | open | 待原提出者复核 |
-| T1-03 | tech Tech/Sec R1 | minor | pre-code 394bff9c | 普通设置与按需探测须分开，区分冷、热与已有会话 | 待提交 | open | 待原提出者复核 |
-| Q1-01 | specqa Spec/QA R1 | major | pre-code 394bff9c | 同域同键不同锚不得合并，索引、视图、详情与编辑须对照 | 待提交 | open | 待原提出者复核 |
-| Q1-02 | specqa Spec/QA R1 | major | pre-code 394bff9c | 与 T1-02 同因，声明能力的测试驱动与原生拒绝须分别取证 | 待提交 | open | 待原提出者复核 |
-| Q1-03 | specqa Spec/QA R1 | major | pre-code 394bff9c | 中位数不能代替逐轮无头管理状态、首个可交互与热附着 | 待提交 | open | 待原提出者复核 |
-| Q1-04 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 需以相同条件留存 Vue 原版视觉对照 | 待提交 | open | 待原提出者复核 |
-| Q1-05 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 与 T1-03 同因，显式目录读取允许按需探测 | 待提交 | open | 待原提出者复核 |
-| Q1-06 | specqa Spec/QA R1 | major | pre-code 394bff9c | 正文引用可能仅预览，复制和已取消队列回填须完整取回并保护期间新输入 | 待提交 | open | 待原提出者复核 |
+| T1-01 | tech Tech/Sec R1 | major | pre-code 394bff9c | 远程桥缺少收发快照的连接代次校验与迟到帧反例 | fa127a96 | closed | tech 核对双向代次、缺参与跨换连同号正反例（IVS-012、VPRD-003） |
+| T1-02 | tech Tech/Sec R1 | major | pre-code 394bff9c | 原生空描述符无法证明扩展键的正向实收，须分层验收 | fa127a96 | closed | tech 核对声明驱动实收、内置两轨拒绝及真实回合分列（IVW-012 至 015） |
+| T1-03 | tech Tech/Sec R1 | minor | pre-code 394bff9c | 普通设置与按需探测须分开，区分冷、热与已有会话 | fa127a96 | closed | tech 核对冷态单飞、零建会话、热缓存与无回填（VDRV-001） |
+| Q1-01 | specqa Spec/QA R1 | major | pre-code 394bff9c | 同域同键不同锚不得合并，索引、视图、详情与编辑须对照 | fa127a96 | closed | specqa 核对双锚读写通知、主子行与详情编辑定位（CTI、VMSG） |
+| Q1-02 | specqa Spec/QA R1 | major | pre-code 394bff9c | 与 T1-02 同因，声明能力的测试驱动与原生拒绝须分别取证 | fa127a96 | closed | specqa 核对 IVW-012 至 015 与两轨空描述符、绑定测试 |
+| Q1-03 | specqa Spec/QA R1 | major | pre-code 394bff9c | 中位数不能代替逐轮无头管理状态、首个可交互与热附着 | fa127a96 | closed | specqa 核对 IVS-008、009 原中位数与逐轮门槛并存 |
+| Q1-04 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 需以相同条件留存 Vue 原版视觉对照 | fa127a96 | closed | specqa 核对 VPRD-002 同条件双内核视觉与三个遮挡反例 |
+| Q1-05 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 与 T1-03 同因，显式目录读取允许按需探测 | fa127a96 | closed | specqa 核对普通偏好零探测及显式目录冷、热路径 |
+| Q1-06 | specqa Spec/QA R1 | major | pre-code 394bff9c | 正文引用可能仅预览，复制和已取消队列回填须完整取回并保护期间新输入 | fa127a96 | closed | specqa 核对 VMSG-001、VCTX-004、IVW-016 完整原文及期间新稿保护 |
 
 ## Verification Results
 
