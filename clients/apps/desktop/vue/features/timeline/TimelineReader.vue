@@ -8,6 +8,7 @@ import { useStepDurations } from "./useStepDurations";
 import { display } from "./display";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import { useAppearance, type Timeline } from "../../models";
+import { historyIdentity, type ReadingPositions } from "./reading-positions";
 import { bindWindow, WINDOW_SIZE } from "./window";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
@@ -18,6 +19,7 @@ import type { ApprovalActions } from "../../actions/approval";
 
 const props = defineProps<{
   timeline: Timeline;
+  positions: ReadingPositions;
   sessionRunning?: boolean | undefined;
   openCard?: OpenCard;
   detail?: DetailAccess | undefined; readTool?: ToolOutput | undefined;
@@ -206,10 +208,12 @@ const segments = computed<Segment[]>(() => {
 });
 function rowFor(key: string | undefined) {
   const i = bound.value?.state.cells.findIndex(c => c.key === key);
-  return box.value?.querySelector<HTMLElement>(`article[aria-posinset="${(i ?? -1) + 1}"]`);
+  if (i === undefined || i < 0) return;
+  return box.value?.querySelector<HTMLElement>(`:is(article,summary)[aria-posinset="${i + 1}"]`);
 }
 watch(() => [appearance.mode, appearance.width], () => { before(); after(); });
-let anchor: { element: HTMLElement; offset: number; key: string | undefined } | undefined;
+let identity: string | undefined;
+let anchor: { element?: HTMLElement; offset: number; key: string | undefined } | undefined;
 let updating = false;
 let observer: ResizeObserver | undefined;
 const live = () => props.timeline.mode === "following";
@@ -230,7 +234,7 @@ function scroll() {
   const el = box.value;
   const state = bound.value?.state;
   if (!el || !state || updating) return;
-  pinned.value = live() && state.start + state.cells.length >= state.total &&
+  pinned.value = state.start + state.cells.length >= state.total &&
     el.scrollHeight - el.scrollTop - el.clientHeight < 28;
   capture();
 }
@@ -239,7 +243,7 @@ function restore() {
   if (!el) return;
   if (pinned.value) el.scrollTop = el.scrollHeight;
   else if (anchor) {
-    const element = el.contains(anchor.element) ? anchor.element : rowFor(anchor.key);
+    const element = anchor.element && el.contains(anchor.element) ? anchor.element : rowFor(anchor.key);
     const rect = element?.getBoundingClientRect();
     if (rect?.height) el.scrollTop += rect.top - el.getBoundingClientRect().top - anchor.offset;
   }
@@ -261,18 +265,34 @@ watch(() => props.timeline.index, index => {
   collapsedStacks.value = {};
   anchor = undefined;
   updating = true;
-  pinned.value = live() || props.timeline.mode === "recovering";
+  identity = undefined;
+  pinned.value = true;
   bound.value = bindWindow(index, schedule, before, after);
+}, { immediate: true });
+watch(() => props.timeline.history, history => {
+  const key = historyIdentity(history);
+  const view = bound.value;
+  if (!view || !key || key === identity) return;
+  identity = key;
+  const saved = props.positions.get(key);
+  if (!saved) return;
+  const position = props.timeline.index.position(null, saved.itemKey, saved.anchorSeq);
+  // 冷历史不自动补页。旧行已淘汰或代际不同，就按当前有效快照打开。
+  if (position === undefined) return;
+  updating = true;
+  pinned.value = false;
+  view.show(Math.max(0, position - Math.floor(WINDOW_SIZE / 2)));
+  anchor = { key: rowKey(saved), offset: saved.offset };
+  after();
 }, { immediate: true });
 watch(() => props.timeline.mode, mode => {
   if (mode === "following" && !anchor) pinned.value = true;
-  if (mode === "snapshot") pinned.value = false;
   after();
 });
 function jump(start: number, bottom = false) {
   updating = true;
   anchor = undefined;
-  pinned.value = bottom && live();
+  pinned.value = bottom;
   bound.value?.show(start);
   void nextTick(() => {
     if (box.value) box.value.scrollTop = bottom ? box.value.scrollHeight : 0;
@@ -366,6 +386,11 @@ onMounted(() => {
   restore();
 });
 onBeforeUnmount(() => {
+  if (identity) {
+    const item = bound.value?.state.cells.find(cell => cell.key === anchor?.key)?.item.value;
+    props.positions.remember(identity, !pinned.value && item && anchor
+      ? { itemKey: item.itemKey, anchorSeq: item.anchorSeq, offset: anchor.offset } : undefined);
+  }
   clearTimeout(flashTimer);
   flashedCard?.classList.remove("highlight-flash");
   observer?.disconnect();

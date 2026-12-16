@@ -20,7 +20,7 @@ import {
   type SessionCacheMetrics,
   type SessionDiffSummary,
 } from "../shared/telemetry";
-import { TimelineReader } from "../features/timeline";
+import { readingPositions, TimelineReader } from "../features/timeline";
 import { ComposerDock, ReviewDialog } from "../features/conversation";
 import { canFork } from "../shared/worktree";
 import { reliableAgents } from "../shared/cards";
@@ -35,6 +35,7 @@ const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]
 const nodeMenuOpen = defineModel<boolean>("nodeMenuOpen", { default: false });
 const emit = defineEmits<{ selectNode: [node: DirectoryNode]; settings: [node: DirectoryNode, origin: EventTarget | null, tab?: string] }>();
 const { state: s } = props.actions;
+const positions = readingPositions();
 const width = ref(window.innerWidth);
 const root = ref<HTMLElement>();
 const chatHeader = ref<HTMLElement>();
@@ -945,7 +946,7 @@ const chatStatusDot = computed(() => {
               <span class="idle-left"><WorkbenchIcon name="clock" :size="13" /><span>已 {{ s.selected.idleSecs }} 秒无响应</span></span>
               <button type="button" :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
             </p>
-            <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :detail="actions.review.detail" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
+            <TimelineReader :positions="positions" :open-card="openCard" :read-tool="actions.review.toolOutput" :detail="actions.review.detail" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :session-running="s.selected.isRunning"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />
