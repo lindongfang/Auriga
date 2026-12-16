@@ -247,10 +247,20 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("工具调用")).toBeVisible();
     await expect(page.locator("img")).toHaveCount(0);
     const first = page.locator("article").filter({ hasText: "L10<img" });
+    const reader = page.getByLabel("消息时间线", { exact: true });
+    // 新打开的快照先显示末轮。先完成用户滚动，避免把点击时的自动滚动算作历史前插偏移。
+    await expect(page.locator("article").filter({ hasText: "L19<img" })).toBeInViewport();
+    await expect(first).not.toBeInViewport();
+    await reader.hover();
+    await page.mouse.wheel(0, -(await reader.evaluate(el => el.scrollHeight)));
+    await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBeLessThan(1);
+    await expect(button("加载更早消息")).toBeInViewport({ ratio: 1 });
+    await expect(first).toBeInViewport();
     const y = (await first.boundingBox())!.y;
     await button("加载更早消息").click();
     await expect(page.locator("article")).toHaveCount(20);
     expect(Math.abs((await first.boundingBox())!.y - y)).toBeLessThan(2);
+    await expect(first).toBeInViewport();
     await probe("fail");
     await button("工作区详情").click();
     await button("重新读取").click();
