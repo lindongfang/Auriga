@@ -458,3 +458,12 @@ R1 → R2 已完成，两个视角均无新增 Findings。保留登记失败后�
 原独立测试者 `binding_test_next` 复核 [NPKG-005](../package-windows-node-desktop/tests.md) 的后续提交 `e7c99551ef71fbd196a7b88895e46b3f12047963`。证据为本变更运行目录的 `tester-next-batch8-e7c9-{summary.md,checks.txt}`，以及第 8 批 `tester-R1c-{chain-debug,debug-store,debug-distinct,node-roots,q01-direct}.txt`。本轮检查同版源对象、五件调试程序及独立实测记录，未重复执行。本批受测提交及 R2 结论不变。
 
 原同根纯英文 264、282 字节分别在 333、325 毫秒以 101 退出，均未就绪。十根双库与独立工作区五根恢复对照通过，工作目录对照仍报 267。对照不能替代原例。DAEM-005-R1-WIN-LONG 继续保留，与第 8 批 NPKG-Q01 同查。未修改 DBND-007、008 既有逐例结论、跨平台和真实驱动缺项。
+
+### Linux 客体重连补证（2026-12-16）
+
+原独立测试者 `binding_test_next` 在干净提交 `e641738c69c4dc7df8decc5550f5d5a023ca8d72` 复核 `8f24bc94d8d862eb2d9da31b661ea41879b54498` 的受控 Linux x64 客体记录，两者仅第 8 批计划有差异。见本变更运行目录 `tester-linux-addendum-summary.md`（SHA-256 `EE36F224E2DE03E2C155994AD0616EB88D34863D4873B1B12951619BEB9A33DA`）及 `tester-linux-addendum-checks.txt`。构建、程序和精确回放的来源见[第 8 批跨批补证](../package-windows-node-desktop/plan.md#跨批-linux-补充对照)。
+
+- 默认特性 Release 的 `driver_model_permission_switch` 119 过、4 忽略。`session_recovery` 8 过。Q11 关联的三项入库回归均逐名命中，源码覆盖强度 72 组、审查 12 组，首发与暂存分别对应 DBND-007、008 各 8 组。未在本客体重跑原独立补丁。保留原失败版本 `3c2cd3c1` 和原轮回修的对照及 Q11、S15 关闭结论。
+- `e7c99551` 全特性调试版的 `r1c-clean-linux-node-a.txt` 另有 293 项通过，其中 `dbnd_007_unavailable_at_open_never_admits_execution` 核实初开拒绝后执行登记和增量写入均为零，下一次合法执行的序号仍为 1。到本次复核版本的核心源、锁文件及构建配置未变。原构建日志未列逐件摘要，后续 `r2-linux-retained-a.txt` 将留存程序与客体输入匹配。此项仍归属原版本，不加到 Release 组。
+
+本次只复核合成环境的增量证据。Linux、macOS 各 12 项及 PV1 至 PV5 原生执行、真实驱动及手工缺口保留。原 Windows 验收与两轮检视不变，5.1 未勾选，集成交付仍为 `blocked`。

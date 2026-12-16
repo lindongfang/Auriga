@@ -59,7 +59,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 package_tech_next、package_spec_next，R2 package_pre_r2_tech、package_pre_r2_spec | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 发行来源、身份、占用、原生附着与真实安装证据 | 结构和两视角独立审查通过，问题全部关闭 | passed | `pre-code pre-c` 原轮九项均经提出者关闭，R2 两位全新复审者分别通过，详见下方记录 |
-| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551`、`dcf3c0b7`、`8f24bc94`。R1e 关闭 S10、T10、Q04，独立验收及交付仍阻断，见集成 R1 至 R1e。 |
+| 集成交付门禁 | R1 pkg_tech_resume、pkg_spec_resume，R2 pkg_r2_tech、pkg_r2_spec | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551`、`dcf3c0b7`、`8f24bc94`。R1e 关闭 S10、T10、Q04。R2 两视角修复检视通过，Q01、Q02、Q05、Q06 仍 open，验收及交付阻断。 |
 
 ## Main E2E
 
@@ -527,3 +527,21 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 #### 同轮检视结论
 
 `tech-R1e-review.md`、`tech-R1e-recheck.txt`、`spec-R1e-final.md` 与 `spec-R1e-counts.txt`。两位审查者均已核对五个绑定领域、逐例结果和证据清单。技术审查者关闭 T10，规格与验收审查者关闭 S10。原测试者关闭 Q04，Q03 维持关闭。未发现新增有效 blocker 或 major。交付仍阻断，Q01、Q02、Q05、Q06 仍为 major 且 open，集成任务 4.1 至 4.5 保留未勾选。修复影响按流程转一次独立 R2。
+
+### 集成 R2 独立复审
+
+2026-12-16。受审实现 `8f24bc94d8d862eb2d9da31b661ea41879b54498`，两位新审查者在干净提交 `e641738c69c4dc7df8decc5550f5d5a023ca8d72` 核查。两版之间仅本计划有差异。原轮提出者、接替原因、受测版本与逐次复核见[交接](#handoff)、[问题表](#findings)及[集成 R1e](#集成-r1e-独立复核)。以下文件位于本变更的 `testing/runs/package-windows-node-desktop/`，摘要均为 SHA-256。
+
+- Tech/Sec `pkg_r2_tech` 的 `tech-R2-review.md`（`4224E3C63DA65C9A2E8AA9B9F3F23BDEBF636C802393E64C02B2EC7F78055C1F`）判定修复影响检视 `passed`。按 `tech-R2-evidence-c.txt` 核对逐项计数和计时。独立内存控件 43 项及 `tech-R2-navigation.txt` 另 4 组导航均符合。累计 7091 毫秒返回后拒绝操作，调用为零。同步系统查询尚在执行时不能中断。复算脱敏后的 143 条窗口事件，未独立读取脱敏前的原始字段。
+- Spec/QA `pkg_r2_spec` 的 `spec-R2-review.md`（`112EB85D0C15F8DF16D665902C86C49054FA099F5B450DD16C6A96013D1F6C18`）判定修复影响检视 `passed`。见 `spec-R2-recompute.txt` 及 `spec-R2-controls.txt`。十种合成输入逐组比较 `dcf3c0b7` 与 `8f24bc94`。累计延迟旧版 7216 毫秒且已触发一次，新版 7179 毫秒未触发。错窗、失效与目标标题不符均拒绝，触发后失效未追加第二次。核对双组安装包的组装与回读记录，未进行实装。
+- 两人各自复核 R1 至 R1e 的修复上下游及五个绑定领域的最高风险项。T01 至 T10、S01 至 S10、Q03 和 Q04 维持原轮关闭。均无新增有效 blocker、major 或结构性问题，不追加审查轮次。独立 tester 的 Windows 结果仍为 008、009 通过，002、005、006、007 失败，001、003、004、010 至 013 未执行。Linux、macOS 原生 001 至 008 未执行。Q01、Q02、Q05、Q06 均为 major 且 open，任务 4.1 至 4.5 未勾选，集成交付 `blocked`。
+
+### Linux 发行构建与桌面渲染初查
+
+主执行者在上述 `e641738c` 做补充诊断。保留未通过记录，不作为 tester 签字或原生验收。未修改产品、前端入口、桌面权限或 WebKit 隔离策略。
+
+- `r2-linux-pair-f-{source,node,web,desktop,embedded,verify}-a.txt`。锁定输入的 1909 个对象前后相符。在独立空输出目录交叉构建 Linux x64 Release。先构建无前端的节点，再生成 4 份网页资源共 1,139,496 字节。普通节点生产依赖含 10 个内部包，普通桌面仅含 Client、Desktop、Platform、Protocol，均无测试特性及嵌入节点特性。显式嵌入组含 12 包。另建的 `desktest-a` 是测试程序，未用于这组运行，也未执行其桌面测试。保留链接器选项及网页体积提示。
+- 复现使用 QEMU TCG、Debian 13 内核 6.12.117、2 个虚拟处理器、4608 MiB、普通用户、无网卡的内存客体。使用 CI 合成文件密钥设置、`WEBKIT_DISABLE_DMABUF_RENDERER=1`、Xvfb 与临时会话总线。普通 `auri` 和 `auri-desktop` 的摘要见 `verify-a` 和各次运行头。启动空数据根，桌面使用 `--smoke-exit-after-ready`。另由系统 MiniBrowser 加载仅含静态标题的本地 HTML，不经过 Auriga。脚本与记录分别为以下同名的 `.sh` 和 `.txt`。
+- `r2-linux-x-probe-a` 显示服务可用。`r2-linux-x-smoke-a` 195 秒未得就绪，`r2-linux-x-phase-b` 可见节点、窗口、两库及 WebKit 网络进程，未持续观测到网页渲染进程。补齐语言环境与辅助功能服务后，`r2-linux-x-runtime-c` 和补入 Mesa 显示相关组件的 `r2-linux-x-runtime-d` 使用同一脚本和两件相同发行程序。两份运行记录摘要分别为 `50A5514FFB410792344E1BFC686C5989798DC322E058323DD8F9EA2033ECFCB8`、`49B97765EE9BED52422C79EA6020F7275F4B726886EA39C6FFB7ABDB22AB877E`。组件清单见 `r2-linux-x-manifest-{b,c}.json`，来源见 `r2-linux-x-inputs-*.txt`。
+- 两组均产生两库和一把锁，桌面在 69 秒外部保护期限内未报就绪，退出 143。静态页三次检查均未读到目标标题，对照脚本退出 61，MiniBrowser 报 `WebProcess CRASHED`。两程序均报默认 EGL 显示创建失败 `EGL_BAD_PARAMETER`。虚拟机退出 0 只说明客体关机完成。首次就绪失败，后续在线附着、停机后冷启动均未执行，没有可用的桌面性能数据。
+- 已定位到 WebKit 与共用图形栈的显示初始化环节。独立浏览器也会失败，Auriga 业务逻辑并非复现的必要条件。尚不能区分 WebKit 版本、EGL 提供者及驱动选择、虚拟显示与仿真兼容性，也不能排除独立产品问题。后续在受支持的原生 Linux 桌面按同版双程序与静态页分组核对，先记录显示会话、WebKit、驱动和 EGL 初始化结果，再核对实际工作台的首屏、重开和节点连续性。本轮排查到此为止。
