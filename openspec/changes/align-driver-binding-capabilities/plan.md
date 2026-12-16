@@ -452,3 +452,9 @@ R1 → R2 已完成，两个视角均无新增 Findings。保留登记失败后�
 原 tester `binding_test_next` 在原受测提交 `62ad4e3533c70e2988e0a7f814c958f4126ce32a` 的独立导出上，于 2026-12-15 20:46:54 至 20:46:57（UTC+8）执行 `cargo deny --all-features --locked check` 一次，退出 0。公告、禁用项、许可证和来源均通过。前后 1759 个文件逐一匹配原树，原策略、特性及锁文件未改。RustSec 公告库在本次命令窗口内刷新，提交仍为 `e38d1f9528843c0beafa140dfd9f646e74728dec`，1630 份公告匹配原对象，完整性检查通过。
 
 证据位于 `testing/runs/align-driver-binding-capabilities/tester-next-R1-supply-62ad-2046-*`。主执行者按 `end.txt` 逐一核实原始命令、前后清单、来源和摘要等六件的长度与 SHA-256。两份源对象清单的摘要均为 `B0F6CF47A2FF91B7B9C5907D3E1C52DA58138DB54DC0EA9BA9992FC376CDF219`。原独立联网超时和 19:33 重试受阻记录保留。只补 PV5 的原版本独立联网检查，其他平台、真实厂商及集成交付门禁状态不变。
+
+### 第 8 批对照复核（2026-12-16）
+
+原独立测试者 `binding_test_next` 复核 [NPKG-005](../package-windows-node-desktop/tests.md) 的后续提交 `e7c99551ef71fbd196a7b88895e46b3f12047963`。证据为本变更运行目录的 `tester-next-batch8-e7c9-{summary.md,checks.txt}`，以及第 8 批 `tester-R1c-{chain-debug,debug-store,debug-distinct,node-roots,q01-direct}.txt`。本轮检查同版源对象、五件调试程序及独立实测记录，未重复执行。本批受测提交及 R2 结论不变。
+
+原同根纯英文 264、282 字节分别在 333、325 毫秒以 101 退出，均未就绪。十根双库与独立工作区五根恢复对照通过，工作目录对照仍报 267。对照不能替代原例。DAEM-005-R1-WIN-LONG 继续保留，与第 8 批 NPKG-Q01 同查。未修改 DBND-007、008 既有逐例结论、跨平台和真实驱动缺项。

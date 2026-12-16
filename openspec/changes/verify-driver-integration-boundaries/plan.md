@@ -467,3 +467,11 @@ Windows 独占 `cycles` 和 `cycles-summary`。17 种分类对照和稳定、身
 原测试者 `whole_tester_next` 在受测提交 `64109ca83e06796af1ef5aef2d3174847299545e` 的第二份精确导出上单独补验。首次导出的换行差异在检查前发现，该副本未用于审计。2026-12-16 01:02:30 至 01:02:32（UTC+8）执行一次 `cargo deny --all-features --locked check`，退出 0，耗时 2,122 毫秒。官方 RustSec 在命令窗口内从 `e38d1f95` 更新至 `08315c0b07ae3f8e37f2f7190b85db060a972f18`，1,631 份公告与对应 Git 对象匹配，完整性检查通过。公告、禁用项、许可证和来源均通过。
 
 证据前缀为 `testing/runs/verify-driver-integration-boundaries/tester-R1-supply-6410-0100-`。主执行者将 `before-objects.txt` 及 `after-objects.txt` 的 1,775 个条目分别与原提交对象逐一对照，两份清单 SHA-256 均为 `A80E740168433F6C5605BA9B21D770BC70BB1711AD4ABB7640AAB6EB43EF60EA`。`end.txt` 所列九份新证据共 387,387 字节，长度和摘要均匹配。`verified.txt` 所列原八份记录未变，原联网失败和离线结论均保留。仅补 HINTG-020 的在线依赖检查。全历史命中及 HINTG-Q04 保持原状态，HINTG-020 和独立验收仍为 `failed`，集成交付保持 `blocked`。
+
+### 第 8 批对照复核（2026-12-16）
+
+原提出者 `whole_tester_next` 复核 [NPKG-005](../package-windows-node-desktop/tests.md) 的后续提交 `e7c99551ef71fbd196a7b88895e46b3f12047963`。本变更运行目录的 `tester-next-batch8-e7c9-review.md` 先核 31 份输入。`tester-next-batch8-e7c9-release-summary.md` 与 `release-manifest.txt` 另核 22 份同版 Windows x64 Release 证据，清单 SHA-256 为 `5BA070DCBE9A7D48B0D23D18BECBFB2C711BB0A85B6172DBB4247C975D265107`。首组有三处观察缺失，实际 263 字节不算 264。采用同轮第二组 `r2-release-{original,worker}-*`，前缀中的 r2 仅指采样批次。
+
+- 原 DAEM-005 保留十秒就绪上限。237 字节纯英文同根于 532 毫秒就绪，实收本机状态，强杀后重获锁。A 脏且水位 2，B 已刷净且水位 5。重启后 A 换代，B 原代续至 10。264、282 字节分别在 326、322 毫秒以 101 退出，均未就绪。
+- 单独工作程序在 237 字节时确认就绪。264、282 分别在 215、216 毫秒退出 101，已见两库和写前日志，工作进程在提示请求被拒时退出。后置对照中短目录通过，同根普通及扩展工作目录均报 267。HINTG-Q03 原控制库初始化问题在此组未复现，原例仍失败，重大问题保持 open。
+- 原合并清理命令在执行前遭自动策略拒绝。后续仅运行测试，13 个专用作业均无进程残留，合成目录和副本保留。HINTG-Q01、Q02、Q04 及其余平台本次未复验。第 8 批原 500 毫秒例和普通节点首次初始化均有四轮超时，见[三组性能对照](../package-windows-node-desktop/plan.md#复现性能与环境)，不更改本批判据。
