@@ -51,6 +51,13 @@ node testing/ci/node-clients/ordinary.mjs $auri "$area\outside"
 cargo test --locked -p auriga-node --all-features --test m5_remote_notifier_and_hpke -- --ignored --exact external_client::npkg_003_004_standalone_remote_receives_authorized_frames --test-threads=1 --nocapture
 ```
 
+使用同版工作区外客户端与受控宿主另跑 Windows 共享取消。先在同一个测试目标目录构建唯一一份 `mock_codex_app_server` 和 `m5_remote_notifier_and_hpke`，从本次 Cargo 的 `compiler-artifact` 条目独立核定该替身的摘要 `$mockDigest`。两个工作区各自发一条输入，本机从发起前订阅，独立远端在两个回合均活跃时订阅。另核对授权的完成计数器在取消第一条后仍为零、第二条正常完成后为一，撤销该设备并核实断线。
+
+```powershell
+$env:AURIGA_TEST_NPKG_CODEX_SHA256 = $mockDigest
+cargo test --locked -p auriga-node --test m5_remote_notifier_and_hpke -- --ignored --exact external_client::shared::npkg_007_shared_remote_confirms_turns --test-threads=1 --nocapture
+```
+
 按 NPKG-002 另测普通发行节点。使用另一专用构建目录，在仓库根新开专用 pwsh，核实两个模拟程序在该目标的 release/deps 中各只有本次一件。此处不用第 3 节 x64 外置目录。`$nodeSha256` 为前面独立核定的 node.sha256。记录测试程序和发行程序各自的摘要。
 
 ```powershell
@@ -86,22 +93,42 @@ cargo test --locked --release --target x86_64-pc-windows-msvc -p auriga-node --t
 
 从本次 Cargo 的 `compiler-artifact` 精确取两个 executable，分别记为 `$acp`、`$codex`。另在无上述设置的构建进程按 README 准备工作台和同目录节点，用 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell --no-run --message-format=json-render-diagnostics` 取 `$peer`。逐一用 `dumpbin /headers`、`dumpbin /imports` 和 `Get-FileHash` 核实架构、依赖及来源。任何测试工具缺运行库都要单列，不能把依赖复制到安装目录。夹具、进程观察器、证据和安装目录保持分离。
 
-在无人使用的交互桌面运行，每次新起 pwsh，不与其他 UI 测试或真人操作并行。脚本只控制自己启动并核实的窗口。每个 EvidenceRoot 要求是绝对路径且尚未创建。Node.js 只供测试脚本停机后只读对账。正式启动门禁另运行 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell desk_003_ -- --ignored --test-threads=1`，每轮先保留独立结果。
+在无人使用的交互桌面运行，每次新起 pwsh，不与其他 UI 测试或真人操作并行。脚本只控制自己启动并核实的窗口。每个 EvidenceRoot 要求是绝对路径且尚未创建。Node.js 只供测试工具分段审计替身和停机后只读对账。`$nodejs` 用挂载的 x64 `node.exe` 绝对路径，`$nodejsSha` 和 `$nodejsVersion` 从受信构建机独立留存的清单取对应 SHA-256 及带 `v` 的精确版本，例如 `v22.20.0`。每次调用都重新验摘要与版本。不可改全局 PATH 或由待验文件自报摘要。正式启动门禁另运行 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell desk_003_ -- --ignored --test-threads=1`，每轮先保留独立结果。
 
 ```powershell
 $common = @('-ReleaseDir',$pair,'-AcpMock',$acp,'-CodexMock',$codex)
+$observer = @('-NodeJs',$nodejs,'-NodeJsSha256',$nodejsSha,'-NodeJsVersion',$nodejsVersion)
+pwsh -NoProfile -File "$win/verify-desktop-observer.ps1" @observer
+if ($LASTEXITCODE) { throw 'Unverified observer' }
+pwsh -NoProfile -File "$win/desktop-cleanup-tests.ps1" -Node $auri -EvidenceRoot "$area\cleanup"
+& $nodejs "$win/verify-desktop-drivers.mjs" $area $acp $codex
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\boot"
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\loss" -Recovery
 pwsh -NoProfile -File "$win/desktop-attach.ps1" -ReleaseDir $pair -PeerTest $peer -EvidenceRoot "$area\reject"
 foreach ($scenario in 'active','approval','shared') {
-    pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common -EvidenceRoot "$area\$scenario" -Scenario $scenario
+    pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common @observer -EvidenceRoot "$area\$scenario" -Scenario $scenario
     if ($LASTEXITCODE) { throw 'Incomplete window run' }
 }
 ```
 
 - 首次初始化、同根有历史且原进程已退、附着已有节点各留五轮原始值。记录创建身份、保护级别、文件占用、锁、端点和实际退出。`attachHandshakeMs` 与 `firstReadyMs` 从同一入口起算，外部计时、窗口可操作、交互完成另列。保留 DESK-003 冷启 1.5 秒、热附着 300 毫秒及第 6 批 500 毫秒各自的原判据。`-Diagnostic` 只做一轮定位。不要用跳过安全初始化、预启动或缩减采样代替。
 - 关窗前后核实 `progress.jsonl`、两份进程实收及停机后两库对账。active 与 approval 走 ACP，shared 要在同一 Codex 进程有两个独立回合。核实关窗取消与确认、窗口关闭期间的新增进度、原生代际、重开后无重复发送、只取消第一轮与另一轮最终完成。恢复单测两类原生入口和未改项，配置不得变化。
+- 按节点启动、首次配置、活跃、关窗、重开、完成、停机、再启、重载、恢复及结束分段核实两份替身的完整记录，包含无会话号的探测。核对共享进程的空目录、每个工作区、两种原生参数、非敏感环境字段和宿主私有通道隔离。每次只读取本窗口当前会话的模型触发器值，核对共享会话间隔离及恢复新值。多进程、多探测、观测歧义、无结果和错误绑定均不能通过。
+- 启动、失败退出和停止均限时核实。核对进程号和系统创建标识，遇到同号替换、身份未知、未清端点或持锁都须留证。清理仅允许使用本轮保留的进程句柄或已核实作业与端点的同一节点，禁止按名称终止。
 - 失联分列关闭及同窗显式重连。持锁无监听、身份不符及协议不符各核一次可见提示与独立冒烟错误，不能出现替代节点、业务库或残留。独立部署时使用新建的图形快捷方式。实装入口见下一节。
+
+### 普通与实装共享会话的实时对照
+
+上一组保持远程关闭，进度文件中 `witness` 为 `not-run`。另在有真人和受信终端的隔离用户下运行下例。实装组按第 4 节追加三个实装参数，另用全新根。第 5 节的共享组另加同一组观察参数，只在维护已经拒绝且工作台重新就绪后开始实时核对。维护和批准共用原生回合的总时限。`$remote` 是第 2 节的独立 `npkg-remote.exe` 绝对路径，`$remoteSha` 来自受信构建的 `clients.json`。只在提示的等待期间操作单独终端，不操作被测窗口。
+
+```powershell
+pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common @observer -Scenario shared -EvidenceRoot "$area\live" -SharedObserver $remote -SharedObserverSha256 $remoteSha
+```
+
+1. 见到 `await-manual-loopback` 后，确认本次证据根下仅有一个新的 `npkg-*` 目录。只在它的 `data` 子目录按第 2 节本人启用 `127.0.0.1:0`。脚本按进程、锁、身份、保护和监听检查，配对码直接经匿名管道传给已校验的观察程序。核实申请设备、角色和公钥指纹后本人批准。启用及批准各限 85、90 秒，原生任务从发起起最多等待 240 秒。
+2. `shared-ready` 必须先实收两个不同会话相符的输入、工作区、代际及关窗和重开进度。窗口取消第一条，核实同一原生会话和回合仅一次中断、该轮仅一个完成锚点，摘要第一条空闲、第二条仍活跃，才能见到 `shared-first`。随后第二条产生新增进度，收到 `shared-progress` 才放行正常结束。任一错序、重复终态、换代、滞后或丢失均不通过。
+3. 观察程序提示后本人撤销本次设备，见 `closed DeviceRevoked` 后关闭该隔离根的网关。停机后对齐两个会话、代际的摘要、轮次和终态序号，见 `matched` 后再核恢复。任一步中断，核对本轮设备与网关状态，按第 2 节撤权、关闭并隔离现场。不得沿用上一次授权。
+4. 对外时间线会把两类空终态文本合并为同一种表示。须结合实收的定向中断、另一条回合放行前的进度和正常完成来区分。离线合并行、窗口空闲或仅驱动发送均不能单独证明终态。未做真人审批时本组保持 `not-run`。
 
 ## 4. 隔离机新装和实际入口
 
@@ -114,7 +141,7 @@ foreach ($scenario in 'active','approval','shared') {
    ```
    在每个稳定时点保存 JSON。比对 `family`、`old`、`candidate` 与 `maintenance`。已装一方仅 user 为 5，路径正确、组件状态 3，两个当前用户注册表值各自指向已核实路径。程序和快捷方式有实际文件标识，目标、参数和工作目录正确。另一方不应再有登记、组件值、两件实物和可用入口。单独检查维护记录、标识实体、待替换和系统状态。读取不全则保留现场，不推断缺席。
 3. 实际双击开始菜单项，另从同版安装目录直接启动。核对 `%LOCALAPPDATA%\Programs\Auriga\<版本>` 下的两件程序及加载模块、两端版本、实际运行路径、进程号和创建时间。用同目录 `auri status --json` 查默认根。本机 `Hello`、`LocalOwner`、工作台授权操作及事件都要实见。关窗后检查原节点仍在，重开附着该节点。应用和安装不得另装依赖、增设服务、联网拉取、提权或注册自启。
-4. 安装实际运行验证与带观察工具的复测分列。后者可在独立快照挂载仅供观察的 pwsh、同版 Node.js、测试文件和外置程序，不改 PATH，不向安装目录补 DLL。重新设置 `$pair` 为安装目录并重建 `$common`。按第 3 节重跑三组计时、失联与活动任务。连续性脚本再带 `-DisposableVm -RegisteredManifest $manifest -ManifestSha256 $digest`，其中 `$manifest` 是当前安装包的相邻 JSON，`$digest` 从已验证的 assembly 对应 `manifest.sha256` 取得。
+4. 安装实际运行验证与带观察工具的复测分列。后者可在独立快照挂载仅供观察的 pwsh、同版 Node.js、测试文件和外置程序，不改 PATH，不向安装目录补 DLL。重新设置 `$pair` 为安装目录并重建 `$common` 和 `$observer`。连同 `testing/ci/windows/` 内相邻脚本、模块、C# 辅助文件和上层 `windows-owner.ps1` 一起带入。按可信构建记录逐件复核 pwsh、独立观察器、Node.js、夹具及脚本摘要。按第 3 节重跑三组计时、失联与活动任务。连续性脚本再带 `-DisposableVm -RegisteredManifest $manifest -ManifestSha256 $digest`，其中 `$manifest` 是当前安装包的相邻 JSON，`$digest` 从已验证的 assembly 对应 `manifest.sha256` 取得。
 5. 对实际开始菜单的三种附着拒绝，各从已装但**未启动过**的全新隔离用户快照开始。下面以身份组为例，另外两次分别改为 lock 和 protocol。
    ```powershell
    pwsh -NoProfile -File "$win/desktop-attach.ps1" -ReleaseDir $pair -PeerTest $peer -EvidenceRoot "$area\identity" -Cases identity -DisposableVm -RegisteredManifest $manifest -ManifestSha256 $digest
@@ -123,15 +150,15 @@ foreach ($scenario in 'active','approval','shared') {
 
 ## 5. 任务在先与维护拒绝
 
-用普通旧版已装快照重做升级、修复、卸载。普通新版另做修复、卸载。每个请求、交互模式和任务各自还原快照。先运行下例，`$e` 是新的私有证据位置。
+用普通旧版已装快照重做升级、修复、卸载。普通新版另做修复、卸载。每个请求、交互模式和任务各自还原快照。先运行下例，`$e` 是新的私有证据位置。下例核对关窗时的维护拒绝。共享组另按第 3 节带 `-SharedObserver $remote -SharedObserverSha256 $remoteSha` 重做，才能核对维护后定向取消和唯一终态。
 
 ```powershell
-pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common -EvidenceRoot $e -Scenario shared -DisposableVm -RegisteredManifest $manifest -ManifestSha256 $digest -Maintenance upgrade -MaintenanceUi silent
+pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common @observer -EvidenceRoot $e -Scenario shared -DisposableVm -RegisteredManifest $manifest -ManifestSha256 $digest -Maintenance upgrade -MaintenanceUi silent
 ```
 
 - `-Scenario` 依次为 active、approval、shared，`-Maintenance` 为 upgrade、repair、remove，`-MaintenanceUi` 为 interactive 或 silent。参数仅作等待与证据标签。脚本不调用安装器。
 - 看见 `awaiting-maintenance` 才在另一终端发起**对应的一次**真实维护。记下受测包与来源、实际参数和调用方返回码。升级用新版普通包 `/i`，修复用当前原包 `/fa`，卸载用当前原包 `/x`。交互和静默分开，静默加 `/qn`。逐次加 `/norestart` 和 `/L*v! "$e\maintenance\installer.log"`。等待该次安装进程结束，将**实际** ExitCode 按十进制先写入同目录的全新临时文件，关闭后用 `[IO.File]::Move` 原子改名为 `installer.exit`。脚本等待上限 150 秒。不能预写返回码或拿旧日志重放。
-- 观察器核对占用前后的登记、实物、快捷入口、标识、锁、节点身份和原生进程。当前拒绝路径要求退出 1603、固定提示及 AuCheck 失败，不能进入安装事务。原始日志只留在隔离机。脱敏摘要仅识别规定的英文和中文动作行，遇其他格式人工逐项复核。必须另查实际调用与请求相符，并有交互提示或静默报告。关窗后原任务不能自然结束，重开须继续直到指定放行和唯一终态。
+- 观察器核对占用前后的登记、实物、快捷入口、标识、锁、节点身份和原生进程。当前关窗留节点组必须退出 1603，`AuCheck` 唯一失败前收到 `Auriga preflight blocked: node-busy. Maintenance cancelled.`，不能进入安装事务。只有重启管理器明确列出占用且完成会话，或打开对应映像出现共享冲突才属于占用。仅桌面占用另须 `desktop-busy`。`identity`、`paths`、`restart`、`registration`、`unknown`、通用拒绝、矛盾原因或时序不符都不能作为命中。原始日志只留在隔离机。脱敏摘要仅识别规定的英文和中文动作行，遇其他格式人工逐项复核。必须另查实际调用与请求相符，并有交互提示或静默报告。关窗后原任务不能自然结束，重开须继续直到指定放行和唯一终态。
 - 另以空闲节点、仅桌面、分别占用一个文件、不同目录同名进程、未知或不一致登记、并发维护和正常修复交叉验证。分别核实 Restart Manager 只登记本产品两件路径，会话均结束，没有停进程或安排替换。占用后先完成任务和正常停机，再在单独可还原分支重启复验。禁用回滚、未决替换、无法判断重启状态都不应提交。
 
 ## 6. 维护在先、故障和接手
@@ -147,6 +174,10 @@ pwsh -NoProfile -File "$win/desktop-continuity.ps1" @common -EvidenceRoot $e -Sc
 | commit-retain、rollback-retain | 分别在外层记下提交和回滚后模拟标识清理失败 |
 | commit-pause、rollback-pause | 分别在两种完成方向持久化后、首次删除前停顿，按获准的隔离机故障注入流程中断原执行者 |
 | partial-release | 记录首项已清而其余待清的状态，做相符与不相符两组接手 |
+| commit-root-gap、rollback-root-gap | 共同目录刚删且尚未回写剩余集合。确认原登记仍指向最后一个待删项，未获准启动 |
+| commit-clear-failure、rollback-clear-failure | 剩余集合已归零，清除恢复登记前故障。确认没有维护目录时仍因登记拒绝两程序及快捷入口 |
+
+以上两类末步故障分别在提交和回滚方向取证。新外层用原包按第 6 步接手。确认清理前始终没有打开业务根，独立部署对照可用，清理后从保留版本冷起、重开并附着。普通父安装的子会话和升级移除的内层都需独立拒绝恢复，核对登记和目录实体不变。
 
 停顿只在相应隔离样本中。先核实本包 `kind.code`，确认 `HKCU\Software\Auriga\PackageTrials\{PackageCode}` 下无旧放行值，详细日志须实见 `Auriga trial ready` 和本次阶段。独立观察、核对后，只在**该包**的上述专用测试键设置该阶段同名 DWORD 为 1。每处等候上限 180 秒，超时退出或取消不能计为类型 19 命中。不要改产品登记或维护状态。新一组还原快照。
 

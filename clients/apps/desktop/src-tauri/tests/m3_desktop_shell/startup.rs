@@ -6,8 +6,12 @@ use auriga_platform::ipc::resolve_peer_executable_path;
 use auriga_protocol::{CommandOutcome, KeyProtectionLevel};
 use support::process_identity::{Launch, Snapshot};
 
+#[path = "startup_guard.rs"]
+mod guard;
 #[path = "standalone.rs"]
 mod standalone;
+
+use guard::{Cancellation, StartupRun, checked_peer};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -20,12 +24,8 @@ impl Daemon {
     fn inspect(data: &Path, binary: &Path) -> Self {
         let endpoint = LocalOwnerEndpoint::for_data_dir(data).expect("endpoint");
         let stream = LocalOwnerStream::connect(&endpoint).expect("node must survive desktop exit");
-        let pid = stream.test_server_pid().expect("kernel peer");
-        let launch = process_identity(pid);
-        assert_eq!(
-            resolve_peer_executable_path(pid).unwrap(),
-            canonicalize_workspace_path(binary).unwrap()
-        );
+        let launch = checked_peer(&stream, binary).expect("kernel peer");
+        let pid = launch.pid;
         let (mut stream, hello) = handshake(stream, ClientKind::LocalAdminCli, None, LIMIT)
             .expect("admin handshake")
             .into_parts();
@@ -60,7 +60,7 @@ impl Daemon {
             Err(auriga_platform::PlatformError::LockContention { .. })
         ));
         assert!(data.join("control.db").is_file() && data.join("transcript.db").is_file());
-        assert_eq!(process_identity(pid), launch);
+        assert_eq!(process_identity(pid), Some(launch));
         Self { status, launch }
     }
 
@@ -70,60 +70,36 @@ impl Daemon {
                 && self.status.identity_fingerprint == prior.status.identity_fingerprint
                 && self.status.key_protection == prior.status.key_protection
         );
-        if live {
-            assert_eq!(self.launch, prior.launch);
-        }
-        #[cfg(windows)]
-        if !live {
-            assert_ne!(self.launch, prior.launch);
-        }
-    }
-
-    fn stop(&self, root: &TempTestDir) {
-        let data = root.sub("data");
-        shutdown_daemon_and_wait(&data, &root.sub("logs"));
-        let start = Instant::now();
-        while !Snapshot::read(&[self.launch])
-            .expect("process table")
-            .remaining(&[self.launch])
-            .is_empty()
-        {
-            assert!(start.elapsed() < LIMIT, "node did not exit");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            LocalOwnerStream::try_connect(&LocalOwnerEndpoint::for_data_dir(&data).unwrap())
-                .is_err()
-        );
-        drop(
-            DirectoryLock::try_acquire(&data.join("host.lock"), None)
-                .expect("reacquire released lock"),
-        );
-        println!(
-            "DESK-003 pid={} exited=true endpoint=false reacquired=true released=true",
-            self.launch.pid
-        );
+        assert!(expected_launch(self.launch, prior.launch, live));
     }
 }
 
-fn process_identity(pid: u32) -> Launch {
-    #[cfg(windows)]
-    let created = Some(
-        auriga_platform::process::test_windows_processes(&[pid])
-            .expect("process table")
-            .into_iter()
-            .find_map(|(candidate, created)| (candidate == pid).then_some(created).flatten())
-            .expect("process creation FILETIME"),
-    );
-    #[cfg(unix)]
-    let created = None;
-    let launch = Launch::new(pid, created);
-    assert!(
-        Snapshot::read(&[launch])
-            .expect("process table")
-            .confirms(launch)
-    );
-    launch
+fn expected_launch(current: Launch, prior: Launch, live: bool) -> bool {
+    current.created.is_some() && prior.created.is_some() && (current == prior) == live
+}
+
+fn process_identity(pid: u32) -> Option<Launch> {
+    let created = auriga_platform::process::test_process_creation(pid)?;
+    let launch = Launch::new(pid, Some(created));
+    Snapshot::read(&[launch])
+        .ok()?
+        .confirms(launch)
+        .then_some(launch)
+}
+
+#[test]
+fn npkg_007_requires_creation_for_both_live_and_restart() {
+    let current = process_identity(std::process::id()).expect("test process creation");
+    let prior = Launch::new(current.pid, Some(current.created.unwrap() + 1));
+    assert!(expected_launch(current, current, true));
+    assert!(!expected_launch(current, prior, true));
+    assert!(expected_launch(current, prior, false));
+    assert!(!expected_launch(current, current, false));
+    for live in [false, true] {
+        let unknown = Launch::new(current.pid, None);
+        assert!(!expected_launch(current, unknown, live));
+        assert!(!expected_launch(unknown, current, live));
+    }
 }
 
 // 给独立普通窗口的取证脚本返回内核实测身份。读取自己的合成目录，禁止代发停机。
@@ -174,35 +150,15 @@ struct Measurements {
 }
 
 impl Measurements {
-    fn run(&mut self, bin: &Path, root: &TempTestDir, group: &str) -> Daemon {
-        let data = root.sub("data");
-        let logs = root.sub("logs");
-        let t0 = Instant::now();
-        let output =
-            Command::new(bin.join(format!("auri-desktop{}", std::env::consts::EXE_SUFFIX)))
-                .env_remove("AURIGA_TEST_DESK_RELEASE_DIR")
-                .arg("--data-dir")
-                .arg(&data)
-                .arg("--log-dir")
-                .arg(&logs)
-                .arg("--smoke-exit-after-ready")
-                .output()
-                .expect("spawn release auri-desktop");
-        let total = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            output.status.success(),
-            "DESK-003 group={group}, exit={}",
-            output.status
-        );
-        let (attach, ready) = parse_smoke_metrics(&output.stdout);
+    fn run(&mut self, run: &mut StartupRun, group: &str) -> Daemon {
+        let (stdout, elapsed) = run.smoke();
+        let total = elapsed.as_secs_f64() * 1000.0;
+        let (attach, ready) = parse_smoke_metrics(&stdout);
         assert!(attach > 0.0 && ready >= attach && total >= ready);
         self.attach.push(attach);
         self.ready.push(ready);
         self.total.push(total);
-        let node = Daemon::inspect(
-            &data,
-            &bin.join(format!("auri{}", std::env::consts::EXE_SUFFIX)),
-        );
+        let node = run.inspect();
         println!(
             "DESK-003 group={group} round={} pid={} created={:?} protection={:?} attachMs={attach:.3} firstReadyMs={ready:.3} totalMs={total:.3}",
             self.attach.len(),
@@ -343,34 +299,40 @@ pub(super) fn baseline() {
             "missing Release {name}"
         );
     }
+    let signals = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("cancellation runtime");
+    let cancellation = Cancellation::listen(signals.handle());
     let mut initial = Measurements::default();
     let mut restart = Measurements::default();
     let mut hot = Measurements::default();
     for round in 0..5 {
-        let root = TempTestDir::new(&format!("desk003-cold-{round}"));
-        assert!(!root.sub("data").exists());
-        initial.run(&bin, &root, "initial").stop(&root);
+        let mut run = StartupRun::new(&bin, &format!("desk003-cold-{round}"), &cancellation);
+        initial.run(&mut run, "initial");
+        run.stop();
     }
-    let root = TempTestDir::new("desk003-same-root");
-    let mut prior = Measurements::default().run(&bin, &root, "warmup");
+    let mut run = StartupRun::new(&bin, "desk003-same-root", &cancellation);
+    let mut prior = Measurements::default().run(&mut run, "warmup");
     for round in 0..5 {
-        prior.stop(&root);
+        run.stop();
         if round == 0 {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
                 .expect("fixture runtime")
-                .block_on(seed_history(&root, &prior.status));
+                .block_on(seed_history(&run.root, &prior.status));
         }
-        let current = restart.run(&bin, &root, "restart");
+        let current = restart.run(&mut run, "restart");
         current.compare(&prior, false);
         prior = current;
     }
     for _ in 0..5 {
-        hot.run(&bin, &root, "live").compare(&prior, true);
+        hot.run(&mut run, "live").compare(&prior, true);
     }
-    prior.stop(&root);
+    run.stop();
 
     let cold_total_median = median_ms(&mut initial.total.clone());
     let cold_ready_median = median_ms(&mut initial.ready.clone());
@@ -416,4 +378,32 @@ pub(super) fn baseline() {
         hot_handshake_median <= 300.0,
         "DESK-003 守护就绪时桌面热附着握手中位数超标：{hot_handshake_median:.2} ms > 300 ms（样本：{hot_attach_handshake_ms:?}）"
     );
+}
+
+pub(super) fn debug_smoke(bin: &Path) {
+    let cancellation = Cancellation::listen(&tokio::runtime::Handle::current());
+    let mut run = StartupRun::new(bin, "desk002-real-smoke", &cancellation);
+    run.smoke();
+    let before = run.inspect();
+    let mut status =
+        ManagedProcessSpec::new(bin.join(format!("auri{}", std::env::consts::EXE_SUFFIX)));
+    status.args = vec![
+        "status".into(),
+        "--json".into(),
+        "--data-dir".into(),
+        run.root.sub("data").into_os_string(),
+    ];
+    status.stdout = ProcessStdio::Piped;
+    let end = Instant::now() + LIMIT;
+    let output = ManagedProcessRegistry::new()
+        .spawn_for_capture(&status)
+        .expect("start status")
+        .capture(end, Duration::from_millis(500), 64 * 1024, || {
+            cancellation.is_requested()
+        })
+        .expect("status before hot attach");
+    assert_eq!(output.exit_code, 0);
+    run.smoke();
+    run.inspect().compare(&before, true);
+    run.stop();
 }

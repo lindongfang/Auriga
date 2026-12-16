@@ -48,7 +48,6 @@ impl Capture {
         let meta = std::fs::read_to_string(tmp.sub("meta")).expect("launch metadata");
         let launches = Self::launches(&meta, acp);
         let pids: Vec<_> = launches.iter().map(|launch| launch.pid).collect();
-        #[cfg(windows)]
         {
             let missing = if acp {
                 meta.replacen("\"created\":", "\"omitted\":", 1)

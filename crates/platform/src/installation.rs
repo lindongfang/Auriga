@@ -4,14 +4,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
+use std::ptr;
 
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ};
+use windows_sys::Win32::System::Registry::{
+    HKEY, KEY_READ, KEY_WOW64_64KEY, REG_OPTION_OPEN_LINK, RegCloseKey, RegOpenCurrentUser,
+    RegOpenKeyExW,
+};
 
 #[cfg(test)]
 mod tests;
 
 // 必须与 Windows 安装器的 UpgradeCode 保持一致，跨版本共用。
 const MAINTENANCE: &str = ".auriga-msi-D123A397-459B-41C3-B2FA-033DFFF938EE";
+const JOURNAL: windows_sys::core::PCWSTR =
+    windows_sys::w!(r"Software\Auriga\Maintenance-D123A397-459B-41C3-B2FA-033DFFF938EE");
 
 /// 进程入口持有的映像读取句柄。普通独立部署没有安装事务。
 #[must_use]
@@ -22,7 +30,7 @@ pub struct InstallationGuard {
 /// 从本进程实际映像位置检查是否允许启动，不接受调用者传入的目录。
 ///
 /// # Errors
-/// 维护目录存在、映像占用冲突或无法确认状态时拒绝启动。
+/// 维护目录或恢复登记存在、映像占用冲突或无法确认状态时拒绝启动。
 pub fn guard_current_image() -> io::Result<InstallationGuard> {
     acquire(&std::env::current_exe()?)
 }
@@ -62,7 +70,50 @@ fn check_layout(image: &Path) -> io::Result<()> {
     Ok(())
 }
 
+struct UserKey(HKEY);
+
+impl Drop for UserKey {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+fn journal_absent(user: &UserKey) -> io::Result<()> {
+    let mut key = ptr::null_mut();
+    let status = unsafe {
+        RegOpenKeyExW(
+            user.0,
+            JOURNAL,
+            REG_OPTION_OPEN_LINK,
+            KEY_READ | KEY_WOW64_64KEY,
+            &raw mut key,
+        )
+    };
+    match status {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+        ERROR_SUCCESS => {
+            drop(UserKey(key));
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        code => Err(io::Error::from_raw_os_error(code.cast_signed())),
+    }
+}
+
 fn acquire(image: &Path) -> io::Result<InstallationGuard> {
+    acquire_with(image, || {
+        let mut user = ptr::null_mut();
+        let status = unsafe { RegOpenCurrentUser(KEY_READ, &raw mut user) };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
+        }
+        journal_absent(&UserKey(user))
+    })
+}
+
+fn acquire_with(
+    image: &Path,
+    check_journal: impl FnOnce() -> io::Result<()>,
+) -> io::Result<InstallationGuard> {
     let actual = fs::canonicalize(image)?;
     let Some(root) = local_root(&actual) else {
         if local_root(image).is_some() {
@@ -79,6 +130,7 @@ fn acquire(image: &Path) -> io::Result<InstallationGuard> {
         .open(&actual)?;
     match fs::symlink_metadata(root.join(MAINTENANCE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            check_journal()?;
             Ok(InstallationGuard { _image: Some(file) })
         }
         Ok(_) => Err(io::ErrorKind::WouldBlock.into()),

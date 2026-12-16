@@ -1,6 +1,7 @@
 //! 工作区外只构建 remote。新密钥仅驻进程内存，配对码只从管道读取。
 mod access;
 mod session;
+mod witness;
 
 use access::{Device, Target};
 use auriga_client::{
@@ -19,11 +20,11 @@ fn signal(message: &str) {
 async fn run() {
     let mode = std::env::args().nth(1).expect("mode");
     let device = Device::fresh();
-    let manual = matches!(mode.as_str(), "--pair" | "--retain");
+    let manual = matches!(mode.as_str(), "--pair" | "--retain" | "--observe-shared");
     let mut target = match mode.as_str() {
-        "--pair" | "--retain" => device.pair().await,
+        "--pair" | "--retain" | "--observe-shared" => device.pair().await,
         "--controlled" => device.test_target(),
-        _ => panic!("choose --controlled, --pair or --retain"),
+        _ => panic!("choose --controlled, --pair, --observe-shared or --retain"),
     };
 
     let kind = ClientKind::RemoteSessionClient;
@@ -78,7 +79,9 @@ async fn run() {
         signal("notifier-denied");
     } else {
         assert_eq!(welcome.granted_scope, AccessScope::RemoteClient);
-        if matches!(target.next.as_str(), "revoke" | "manual" | "retention") {
+        if mode == "--observe-shared" || target.next == "shared" {
+            witness::observe(&mut client, &target).await;
+        } else if matches!(target.next.as_str(), "revoke" | "manual" | "retention") {
             let (restored, sample) = session::exercise(client, &device, &target).await;
             let (applied, received) = (sample.applied, sample.received);
             signal(&format!(
@@ -98,7 +101,9 @@ async fn run() {
         eprintln!("请在受信终端核对并撤销本次测试设备。");
     }
     let expected = match target.next.as_str() {
-        "revoke" | "notifier" | "manual" | "retention" => DisconnectReason::DeviceRevoked,
+        "revoke" | "notifier" | "manual" | "retention" | "shared" => {
+            DisconnectReason::DeviceRevoked
+        }
         "replace" => DisconnectReason::RepairingInvalidated,
         "disable" | "stop" => DisconnectReason::HostShutdown,
         _ => panic!("unexpected action"),

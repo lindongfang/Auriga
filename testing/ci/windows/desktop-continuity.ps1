@@ -5,8 +5,13 @@ param(
     [Parameter(Mandatory)][string]$ReleaseDir,
     [Parameter(Mandatory)][string]$AcpMock,
     [Parameter(Mandatory)][string]$CodexMock,
+    [Parameter(Mandatory)][string]$NodeJs,
+    [Parameter(Mandatory)][string]$NodeJsSha256,
+    [Parameter(Mandatory)][string]$NodeJsVersion,
     [Parameter(Mandatory)][string]$EvidenceRoot,
     [Parameter(Mandatory)][ValidateSet('active','approval','shared')][string]$Scenario,
+    [string]$SharedObserver,
+    [string]$SharedObserverSha256,
     [switch]$DisposableVm,
     [string]$RegisteredManifest,
     [string]$ManifestSha256,
@@ -18,6 +23,9 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/../windows-owner.ps1"
 . "$PSScriptRoot/desktop-observation.ps1"
 . "$PSScriptRoot/desktop-drivers.ps1"
+. "$PSScriptRoot/desktop-observer-runtime.ps1"
+. "$PSScriptRoot/desktop-model.ps1"
+. "$PSScriptRoot/desktop-witness.ps1"
 . "$PSScriptRoot/workbench-controls.ps1"
 if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'Interactive session required' }
 $installed = $null
@@ -30,13 +38,17 @@ if ($DisposableVm) {
 if (($Maintenance -or $MaintenanceUi) -and !($installed -and $Maintenance -and $MaintenanceUi)) {
     throw 'Maintenance requires a verified installation, operation and UI mode'
 }
+if (($SharedObserver -or $SharedObserverSha256) -and
+    ($Scenario -ne 'shared' -or $SharedObserver -cnotmatch '^[a-zA-Z]:[\\/]' -or
+     $SharedObserverSha256 -notmatch '^[a-f0-9]{64}$')) { throw 'Expected a separate shared run with verified observer' }
+$observer = New-AurigaObserver $NodeJs $NodeJsSha256 $NodeJsVersion
 New-AurigaTestRoot $EvidenceRoot
 $trial = @{
     Node=(Get-Item -LiteralPath (Join-Path $ReleaseDir 'auri.exe')).FullName
     Desktop=(Get-Item -LiteralPath (Join-Path $ReleaseDir 'auri-desktop.exe')).FullName
     Run=(New-AurigaDriverRun $EvidenceRoot $AcpMock $CodexMock)
     Owner=$null; App=$null; UI=$null; Status=$null
-    Tasks=@{}; Log=(Join-Path $EvidenceRoot 'progress.jsonl')
+    Witness=$null; Tasks=@{}; Log=(Join-Path $EvidenceRoot 'progress.jsonl')
 }
 $driver = if ($Scenario -eq 'shared') { 'codex' } else { 'agy' }
 $labels = @(switch ($Scenario) {
@@ -52,12 +64,17 @@ function Write-AurigaCheckpoint([hashtable]$Facts) {
     $Facts | ConvertTo-Json -Compress | Tee-Object -FilePath $trial.Log -Append
 }
 
+function Confirm-AurigaDriverStage([string]$Stage) {
+    Assert-AurigaDriverConfig $trial.Run
+    $counts = Invoke-AurigaObserver $observer @('--drivers',$trial.Run.Root,$Scenario,$Stage)
+    Write-AurigaCheckpoint @{event='drivers'; phase=$Stage; agyProcesses=$counts.agy; codexProcesses=$counts.codex
+        catalogProbes=$counts.probes; modelLists=$counts.lists; environmentMatches=$true; directoriesMatch=$true}
+}
+
 function Start-AurigaTestNode {
     $data = $trial.Run.Data
     $info = New-AurigaTestCommand $trial.Node @('daemon','start','--foreground','--data-dir',$data,'--log-dir',(Join-Path $data 'logs'))
-    $trial.Owner = [Diagnostics.Process]::Start($info)
-    $trial.Out = $trial.Owner.StandardOutput.ReadToEndAsync()
-    $trial.Err = $trial.Owner.StandardError.ReadToEndAsync()
+    Start-AurigaForegroundOwner $trial $info
     if ([AurigaChecks.ProcessCount]::Image($trial.Owner) -ne $trial.Node) { throw 'Wrong node image' }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -83,12 +100,7 @@ function Assert-AurigaOwner {
 }
 
 function Stop-AurigaTestNode {
-    if (!$trial.Owner.HasExited) { $null = & $trial.Node stop --data-dir $trial.Run.Data 2>$null }
-    if (!$trial.Owner.WaitForExit(15000) -or $trial.Owner.ExitCode -or (Test-AurigaDataLock (Join-Path $trial.Run.Data 'host.lock'))) {
-        throw 'Node did not stop cleanly'
-    }
-    $trial.Owner.Dispose()
-    $trial.Owner = $null
+    Stop-AurigaForegroundOwner $trial
 }
 
 function Wait-AurigaReceipt([string]$Event,[string]$Label,[string]$Stage='') {
@@ -108,9 +120,7 @@ function Wait-AurigaReceipt([string]$Event,[string]$Label,[string]$Stage='') {
 function Confirm-AurigaHistory([string]$Label,[int]$Inputs) {
     if ($trial.Owner -or $trial.App) { throw 'Offline comparison requires a clean stop' }
     $task = $trial.Tasks[$Label]
-    $raw = & node --no-warnings "$PSScriptRoot/desktop-timeline.mjs" $trial.Run.Root $Label $task.Receipt.native
-    if ($LASTEXITCODE) { throw "Inconsistent history $Label" }
-    $proof = $raw | ConvertFrom-Json
+    $proof = Invoke-AurigaObserver $observer @($trial.Run.Root,$Label,$task.Receipt.native)
     if ($proof.receipts -ne $Inputs -or $proof.inputs -ne $Inputs -or $proof.complete -ne $Inputs -or
         $proof.approvals -ne [int]($Label -eq 'acp-approval') -or
         $proof.resumeReply -ne ($Inputs -eq 2) -or $proof.selectedOnce -ne ($Label -eq 'acp-approval')) {
@@ -118,10 +128,13 @@ function Confirm-AurigaHistory([string]$Label,[int]$Inputs) {
     }
     if ($task.Proof -and ($proof.rootSession -cne $task.Proof.rootSession -or
             $proof.generation -cne $task.Proof.generation -or $proof.run -cne $task.Proof.run -or
-            $proof.seq -le $task.Proof.seq)) { throw 'Restored history or first run changed' }
+            $proof.primaryTurn -ne $task.Proof.primaryTurn -or $proof.primaryEndSeq -ne $task.Proof.primaryEndSeq -or
+            ($Inputs -eq 2 -and $proof.seq -le $task.Proof.seq) -or
+            ($Inputs -eq 1 -and $proof.seq -ne $task.Proof.seq))) { throw 'Restored history or first run changed' }
     $task.Proof = $proof
     Write-AurigaCheckpoint @{event='history'; label=$Label; inputs=$proof.inputs; receipts=$proof.receipts; seq=$proof.seq
-        approvals=$proof.approvals; complete=$proof.complete; selectedOnce=$proof.selectedOnce; ordered=$true; singleGeneration=$true}
+        approvals=$proof.approvals; complete=$proof.complete; selectedOnce=$proof.selectedOnce; ordered=$true; singleGeneration=$true
+        primaryTurn=$proof.primaryTurn; primaryEndSeq=$proof.primaryEndSeq}
 }
 
 function Assert-AurigaTurn([string]$Label,[string]$Stage) {
@@ -135,7 +148,12 @@ function Assert-AurigaTurn([string]$Label,[string]$Stage) {
 }
 
 function Start-AurigaSyntheticTurn([string]$Label) {
+    if ($Label -ceq 'codex-b') {
+        $trial.Run.Workspace = Join-Path $trial.Run.Root 'workspace-b'
+        New-AurigaTestRoot $trial.Run.Workspace
+    }
     New-AurigaConversation $trial $titles[$Label] $driver
+    if ($Label -ceq $labels[0]) { Confirm-AurigaDriverStage 'catalog' }
     Send-AurigaSyntheticPrompt $trial $Label
     $method = if ($driver -eq 'agy') { 'session/prompt' } else { 'turn/start' }
     $first = Wait-AurigaReceipt $method $Label
@@ -143,6 +161,7 @@ function Start-AurigaSyntheticTurn([string]$Label) {
     $trial.Tasks[$Label] = @{Receipt=$first; Proof=$null}
     Assert-AurigaTurn $Label 'started'
     $null = Wait-AurigaControl $trial "*$Label-started*"
+    Confirm-AurigaModel $trial $titles[$Label] $Label 'started'
     if ($Label -eq 'acp-approval') {
         $null = Wait-AurigaControl $trial 'Allow once' '*tl-approval-btn*'
     }
@@ -165,13 +184,9 @@ function Confirm-AurigaEnd([string]$Label,[bool]$Cancelled) {
 
 function Confirm-AurigaReopen {
     foreach ($label in $labels) {
-        $task = $trial.Tasks[$label]
-        $first = $task.Receipt
-        $records = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object { $_['native'] -ceq $first.native })
-        if (@($records | Where-Object { $_.event -cin 'thread/resume','session/resume','session/load','terminal','turn/interrupt','session/cancel' }).Count -or
-            @($records | Where-Object { $_.event -cin 'turn/start','session/prompt' }).Count -ne 1) { throw 'Unexpected automatic recovery or command' }
         Select-AurigaConversation $trial $titles[$label]
         $null = Wait-AurigaControl $trial "*$label-closed*"
+        Confirm-AurigaModel $trial $titles[$label] $label 'reopened'
         Send-AurigaDriverStep $trial.Run $label 'reopened'
         Assert-AurigaTurn $label 'reopened'
         $null = Wait-AurigaControl $trial "*$label-reopened*"
@@ -183,15 +198,19 @@ function Complete-AurigaSyntheticTurns {
         $one = $trial.Tasks['codex-a'].Receipt
         $two = $trial.Tasks['codex-b'].Receipt
         Select-AurigaConversation $trial $titles['codex-a']
+        if ($SharedObserver) { Start-AurigaWitness }
+        else { Write-AurigaCheckpoint @{event='witness'; status='not-run'} }
         Invoke-AurigaButton $trial '停止' 'awc-btn awc-btn-danger-solid'
         Confirm-AurigaEnd 'codex-a' $true
         $cancel = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object event -eq 'turn/interrupt')
         if ($cancel.Count -ne 1 -or $cancel[0].turn -cne $one.turn -or $cancel[0].native -cne $one.native -or
             $cancel[0].processId -ne $two.processId) { throw 'Wrong cancellation' }
+        if ($SharedObserver) { Confirm-AurigaWitnessStep 'shared-first' }
         Send-AurigaDriverStep $trial.Run 'codex-b' 'sibling-cancelled'
         Assert-AurigaTurn 'codex-b' 'sibling-cancelled'
         Select-AurigaConversation $trial $titles['codex-b']
         $null = Wait-AurigaControl $trial '*codex-b-sibling-cancelled*'
+        if ($SharedObserver) { Confirm-AurigaWitnessStep 'shared-progress' }
     }
     if ($Scenario -eq 'approval') {
         Invoke-AurigaButton $trial 'Allow once' '*tl-approval-btn*'
@@ -205,6 +224,7 @@ function Complete-AurigaSyntheticTurns {
     $last = $labels[-1]
     Send-AurigaDriverStep $trial.Run $last 'finish'
     Confirm-AurigaEnd $last $false
+    if ($SharedObserver) { Complete-AurigaWitness }
     foreach ($key in $labels) {
         $events = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object { $_['label'] -ceq $key -and $_.event -ceq 'terminal' })
         if ($events.Count -ne 1) { throw 'Terminal count' }
@@ -216,8 +236,11 @@ function Test-AurigaDriverRestore {
     $task = $trial.Tasks[$label]
     $resume = if ($driver -eq 'agy') { 'acp-resume' } else { 'codex-resume' }
     Start-AurigaTestNode
+    Confirm-AurigaDriverStage 'restart'
     Open-AurigaWorkbench $trial
     Select-AurigaConversation $trial $titles[$label]
+    $null = Wait-AurigaControl $trial '提示词输入框' 'awc-textarea'
+    Confirm-AurigaDriverStage 'reload'
     Send-AurigaSyntheticPrompt $trial $resume
     $end = Wait-AurigaReceipt 'terminal' $resume
     $events = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object { $_['native'] -ceq $task.Receipt.native })
@@ -229,16 +252,23 @@ function Test-AurigaDriverRestore {
         throw 'Wrong restore'
     }
     $null = Wait-AurigaControl $trial "*$resume-started*"
+    Confirm-AurigaModel $trial $titles[$label] $label 'restored' -Restored
+    Confirm-AurigaDriverStage 'restored'
     Assert-AurigaOwner
-    Write-AurigaCheckpoint @{event='restored'; label=$label; method=$restored[0].event; observed='npkg-restored'
+    Write-AurigaCheckpoint @{event='restored'; label=$label; method=$restored[0].event; selectedMatches=$true
         sameNative=$true; unchangedConfig=$true; noOverrides=$true}
     Close-AurigaIdleWindow $trial
     Stop-AurigaTestNode
+    Confirm-AurigaDriverStage 'finished'
     Confirm-AurigaHistory $label 2
+    if ($Scenario -eq 'shared') { Confirm-AurigaHistory 'codex-a' 1 }
 }
 
+$completed = $false
 try {
+    Write-AurigaCheckpoint @{event='observer'; version=$observer.Version; sha256=$observer.Sha256}
     Start-AurigaTestNode
+    Confirm-AurigaDriverStage 'node'
     Open-AurigaWorkbench $trial
     foreach ($label in $labels) { Start-AurigaSyntheticTurn $label }
     if ($Scenario -eq 'shared') {
@@ -250,6 +280,7 @@ try {
     }
     Write-AurigaCheckpoint @{event='window'; pid=$trial.App.Id; created=$trial.App.StartTime.ToFileTimeUtc().ToString()
         enabledMs=$trial.ReadyMs; lastDialogMs=$trial.InteractionMs}
+    Confirm-AurigaDriverStage 'active'
     Close-AurigaBusyWindow $trial
     Assert-AurigaOwner
     foreach ($label in $labels) {
@@ -257,30 +288,37 @@ try {
         Assert-AurigaTurn $label 'closed'
     }
     if ($Maintenance) { Wait-AurigaMaintenanceRejection $installed }
+    Confirm-AurigaDriverStage 'closed'
     Open-AurigaWorkbench $trial
     Write-AurigaCheckpoint @{event='reopen'; pid=$trial.App.Id; created=$trial.App.StartTime.ToFileTimeUtc().ToString()
         enabledMs=$trial.ReadyMs}
     Assert-AurigaOwner
     Confirm-AurigaReopen
+    Confirm-AurigaDriverStage 'reopened'
     Complete-AurigaSyntheticTurns
+    foreach ($label in $labels) {
+        Select-AurigaConversation $trial $titles[$label]
+        Confirm-AurigaModel $trial $titles[$label] $label 'completed'
+    }
+    Confirm-AurigaDriverStage 'completed'
     Close-AurigaIdleWindow $trial
     Assert-AurigaOwner
     Stop-AurigaTestNode
+    Confirm-AurigaDriverStage 'stopped'
     foreach ($key in $labels) { Confirm-AurigaHistory $key 1 }
+    if ($SharedObserver) {
+        $first = $trial.Tasks['codex-a'].Proof
+        $second = $trial.Tasks['codex-b'].Proof
+        Confirm-AurigaWitnessHistory $trial.Witness.Report $first $second
+        Write-AurigaCheckpoint @{event='witness'; phase='matched'; firstEnd=$first.primaryEndSeq; secondEnd=$second.primaryEndSeq}
+    }
     if ($Scenario -ne 'approval') { Test-AurigaDriverRestore }
     Assert-AurigaDriverConfig $trial.Run
     foreach ($kind in 'agy','codex') { $null = @(Read-AurigaDriverEvents $trial.Run $kind) }
-    Write-AurigaCheckpoint @{event='finished'; status='ok'}
+    $live = if ($SharedObserver) { 'matched' } elseif ($Scenario -eq 'shared') { 'not-run' } else { 'not-applicable' }
+    Write-AurigaCheckpoint @{event='finished'; status='ok'; liveSubscription=$live}
+    $completed = $true
 } finally {
-    try {
-        if ($trial.App -and !$trial.App.HasExited) {
-            $null = $trial.App.CloseMainWindow()
-            if (!$trial.App.WaitForExit(1000) -and $trial.UI) {
-                Invoke-AurigaButton $trial '仍要关闭窗口' 'desktop-button*'
-                if (!$trial.App.WaitForExit(5000)) { throw 'Synthetic test window remains' }
-            }
-        }
-    } finally {
-        if ($trial.Owner) { Stop-AurigaTestNode }
-    }
+    try { Close-AurigaWitness }
+    finally { Close-AurigaTestRun $trial -Failed:(!$completed) }
 }

@@ -1,4 +1,68 @@
 use super::*;
+use std::os::windows::ffi::OsStrExt as _;
+use windows_sys::Win32::System::Registry::{
+    KEY_ALL_ACCESS, REG_CREATED_NEW_KEY, REG_PROCESS_APPKEY, RegCreateKeyExW, RegDeleteKeyExW,
+    RegLoadAppKeyW,
+};
+
+fn check_unfinished_journal(root: &Path, image: &Path, isolated: &Path) {
+    let scratch = root.join("private");
+    fs::create_dir(&scratch).unwrap();
+    let path: Vec<u16> = scratch
+        .join("journal.dat")
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut hive = ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            RegLoadAppKeyW(
+                path.as_ptr(),
+                &raw mut hive,
+                KEY_ALL_ACCESS,
+                REG_PROCESS_APPKEY,
+                0,
+            )
+        },
+        ERROR_SUCCESS
+    );
+    let user = UserKey(hive);
+    let enter = |path: &Path| acquire_with(path, || journal_absent(&user));
+    drop(enter(image).unwrap());
+    let mut key = ptr::null_mut();
+    let mut disposition = 0;
+    assert_eq!(
+        unsafe {
+            RegCreateKeyExW(
+                user.0,
+                JOURNAL,
+                0,
+                ptr::null(),
+                0,
+                KEY_ALL_ACCESS | KEY_WOW64_64KEY,
+                ptr::null(),
+                &raw mut key,
+                &raw mut disposition,
+            )
+        },
+        ERROR_SUCCESS
+    );
+    drop(UserKey(key));
+    assert_eq!(disposition, REG_CREATED_NEW_KEY);
+    assert_eq!(
+        enter(image).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(enter(isolated).unwrap());
+    assert_eq!(
+        unsafe { RegDeleteKeyExW(user.0, JOURNAL, KEY_WOW64_64KEY, 0) },
+        ERROR_SUCCESS
+    );
+    drop(enter(image).unwrap());
+    drop(user);
+    fs::remove_dir_all(scratch).unwrap();
+}
 
 #[test]
 fn known_layout_and_names_only() {
@@ -61,6 +125,13 @@ fn image_and_maintenance_exclude_each_other_across_versions() {
         fs::write(&maintenance, b"unknown").unwrap();
         assert!(acquire(&image).is_err());
         fs::remove_file(&maintenance).unwrap();
+        check_unfinished_journal(&root, &image, &isolated);
+        for reason in [io::ErrorKind::WouldBlock, io::ErrorKind::PermissionDenied] {
+            let pending = acquire_with(&image, || Err(reason.into()));
+            assert_eq!(pending.err().map(|error| error.kind()), Some(reason));
+            drop(write().expect("failed entry released the image"));
+        }
+        drop(acquire_with(&isolated, || panic!("independent copy checked MSI state")).unwrap());
         drop(acquire(&image).expect("reopen"));
         assert_eq!(fs::read(&image).unwrap(), b"test");
         fs::remove_file(image).unwrap();

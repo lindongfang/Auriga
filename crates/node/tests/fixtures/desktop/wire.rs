@@ -132,6 +132,10 @@ impl State {
         let resume = matches!(method, "session/load" | "session/resume" | "thread/resume");
         let keys = ["cwd", self.key()];
         only_fields(params, if resume { &keys } else { &keys[..1] })?;
+        if self.driver == Driver::Codex && !params["mcpServers"].is_null() {
+            return Err("override-or-extra-fields");
+        }
+        let cwd = self.check_workspace(params, resume)?;
         let prefix = format!("npkg-{}-{}-", self.driver.tag(), self.nonce);
         let native = if resume {
             let native = params[self.key()].as_str().ok_or("missing-resume-id")?;
@@ -150,10 +154,11 @@ impl State {
         if id.is_null() || !self.sessions.insert(native.clone()) {
             return Err("duplicate-session");
         }
-        let model = if resume {
-            "npkg-restored"
-        } else {
-            "npkg-default"
+        let model = match (self.driver, resume, cwd) {
+            (_, true, _) => "npkg-restored",
+            (Driver::Agy, false, _) => "npkg-default",
+            (Driver::Codex, false, "workspace") => "npkg-first",
+            (Driver::Codex, false, _) => "npkg-second",
         };
         let result = match self.driver {
             Driver::Agy => json!({"sessionId":native,"models":{"currentModelId":model,
@@ -162,7 +167,7 @@ impl State {
                 "model":model,"approvalPolicy":"on-request","sandbox":"workspace-write","reasoningEffort":"medium"}),
         };
         self.record(
-            &json!({"event":method,"native":native,"observedModel":model,"noOverrides":true}),
+            &json!({"event":method,"native":native,"observedModel":model,"cwd":cwd,"noOverrides":true}),
         );
         self.emit(json!({"id":id,"result":result}))
     }

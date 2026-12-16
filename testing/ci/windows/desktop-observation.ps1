@@ -27,6 +27,8 @@ namespace AurigaChecks {
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool QueryInformationJobObject(SafeFileHandle job, int type, out Totals info, int bytes, IntPtr returned);
         [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool QueryInformationJobObject(SafeFileHandle job, int type, IntPtr info, int bytes, IntPtr returned);
+        [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool IsProcessInJob(IntPtr process, SafeFileHandle job, out bool included);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, System.Text.StringBuilder path, ref uint size);
@@ -55,29 +57,65 @@ namespace AurigaChecks {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             return totals.total;
         }
+        // JobObjectBasicProcessIdList。只查询本次独立 pwsh 的作业，列表截断时禁止猜测。
+        public int[] Members() {
+            const int capacity = 4096;
+            int size = 8 + capacity * IntPtr.Size;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try {
+                if (!QueryInformationJobObject(job,3,buffer,size,IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                int count = Marshal.ReadInt32(buffer,4);
+                if (count < 1 || count > capacity || count != Marshal.ReadInt32(buffer))
+                    throw new InvalidOperationException("Incomplete process list");
+                var ids = new int[count];
+                for (int i=0; i<count; i++)
+                    ids[i] = Marshal.ReadIntPtr(buffer,8+i*IntPtr.Size).ToInt32();
+                return ids;
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
         public void Dispose() { job.Dispose(); }
     }
 
     public static class EntryGroup {
-        public static void Start(ProcessStartInfo[] commands, Process[] children, string[] images) {
+        public static void Start(ProcessStartInfo[] commands, Process[] children, string[] images, string[] expected) {
             using var ready = new CountdownEvent(commands.Length);
             using var gate = new ManualResetEventSlim();
             var pending = new List<Task>(commands.Length);
+            var handoff = new object();
+            bool accepting = true;
             try {
                 for (int index = 0; index < commands.Length; index++) {
                     int i = index;
                     pending.Add(Task.Factory.StartNew(() => {
                         ready.Signal();
-                        gate.Wait();
-                        children[i] = Process.Start(commands[i]) ??
+                        if (!gate.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Launch barrier");
+                        var child = Process.Start(commands[i]) ??
                             throw new InvalidOperationException("No process returned");
-                        images[i] = ProcessCount.Image(children[i]);
+                        lock (handoff) {
+                            if (accepting) {
+                                children[i] = child;
+                                images[i] = ProcessCount.Image(child);
+                                return;
+                            }
+                        }
+                        // 创建晚于调用方截止时，仍由创建线程收回持有原始句柄的本次启动。
+                        using (child) {
+                            if (!child.HasExited && child.StartTime.ToFileTimeUtc() > 0 &&
+                                String.Equals(ProcessCount.Image(child), expected[i], StringComparison.OrdinalIgnoreCase)) {
+                                child.Kill();
+                                if (!child.WaitForExit(2000)) throw new TimeoutException("Late launch cleanup");
+                            }
+                        }
                     }, TaskCreationOptions.LongRunning));
                 }
                 if (!ready.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Launch preparation");
             } finally {
                 gate.Set();
-                Task.WaitAll(pending.ToArray());
+                try {
+                    if (!Task.WaitAll(pending.ToArray(), TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("Launch");
+                } finally { lock (handoff) { accepting = false; } }
             }
         }
     }
@@ -86,6 +124,7 @@ namespace AurigaChecks {
 }
 
 . "$PSScriptRoot/private-root.ps1"
+. "$PSScriptRoot/desktop-cleanup.ps1"
 
 function New-AurigaShortcut([string]$Path, [string]$Executable, [string]$DataRoot) {
     if (Test-Path -LiteralPath $Path) { throw 'Existing test shortcut' }
@@ -114,9 +153,13 @@ function New-AurigaTestCommand([string]$Program, [string[]]$Parameters) {
     $start
 }
 
-function Get-AurigaTestStatus([string]$Node, [string]$DataRoot) {
-    $raw = & $Node status --data-dir $DataRoot --json 2>$null
-    if (!$LASTEXITCODE) { $raw -join ' ' | ConvertFrom-Json }
+function Get-AurigaTestStatus([string]$Node, [string]$DataRoot, [int]$TimeoutMs=5000) {
+    $command = New-AurigaTestCommand $Node @('status','--data-dir',$DataRoot,'--json')
+    $raw = Invoke-AurigaTestTool $command $TimeoutMs -AllowFailure
+    if ($null -ne $raw) {
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'Empty status response' }
+        try { $raw | ConvertFrom-Json -ErrorAction Stop } catch { throw 'Invalid status response' }
+    }
 }
 
 function Test-AurigaDataLock([string]$Path) {

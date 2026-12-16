@@ -29,6 +29,10 @@ export const trials = {
   'commit-pause': { pauseCleanup: true },
   'rollback-pause': { pauseCleanup: true, fail: 'retired' },
   'partial-release': { partial: true },
+  'commit-root-gap': { rootGap: true },
+  'rollback-root-gap': { rootGap: true, fail: 'retired' },
+  'commit-clear-failure': { clearFailure: true },
+  'rollback-clear-failure': { clearFailure: true, fail: 'retired' },
 }
 
 export function versions(samples) {

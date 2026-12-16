@@ -18,6 +18,10 @@ enum { ORIGINAL = 1, WRITTEN, RETIRED, FINAL_STATE, RESTORED };
 enum { IN_FLIGHT = 1, READY_FOR_INNER, INNER_JOINED, INNER_LEFT, VERIFIED, COMMITTED, ROLLED_BACK };
 enum { ROOT_DIR = 1, OUTER_DIR = 2, INNER_DIR = 4 };
 enum { AU_FORMAT = 0x41550101 };
+typedef enum {
+    CHECK_IDENTITY, CHECK_PATHS, CHECK_RESTART, CHECK_REGISTRATION, CHECK_UNKNOWN,
+    CHECK_NODE_BUSY, CHECK_DESKTOP_BUSY
+} CheckReason;
 
 typedef struct {
     PCWSTR version, product, nodeComponent, desktopComponent;
@@ -67,13 +71,15 @@ extern const Image compiled;
 bool valid_id(PCWSTR text);
 bool locations(Locations *paths);
 bool version_dir(const Locations *paths, DWORD which, PWSTR result);
-bool registered_image(const Locations *paths, DWORD which, Image *image);
+bool registered_image(const Locations *paths, DWORD which, Image *image, CheckReason *reason);
+bool inspect_layout(const Locations *paths, const Action *action, DWORD stage, bool registrations, CheckReason *reason);
 bool layout(const Locations *paths, const Action *action, DWORD stage, bool registrations);
 bool same_package(MSIHANDLE session, const Locations *paths);
 bool valid_action(const Action *action, const Locations *paths);
 bool healthy(MSIHANDLE session);
+bool recovery_outer(MSIHANDLE session);
 bool no_pending_rename(void);
-bool prepare_action(MSIHANDLE session, const Locations *paths, Action *action);
+bool prepare_action(MSIHANDLE session, const Locations *paths, Action *action, CheckReason *reason);
 bool read_action(MSIHANDLE session, const Locations *paths, Action *action, bool deferred);
 bool write_action(MSIHANDLE session, const Action *action);
 bool owns_inner(const Journal *journal, const Action *action);

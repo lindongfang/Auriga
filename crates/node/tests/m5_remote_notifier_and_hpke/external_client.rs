@@ -1,4 +1,8 @@
 //! NPKG-003/004。只经单独构建的受控程序及真实回环端口验证，不代签真人审批。
+#[cfg(windows)]
+#[path = "external_client/shared.rs"]
+mod shared;
+
 use super::*;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, Command, Stdio};
@@ -34,6 +38,7 @@ fn checked_external() -> PathBuf {
     for (source, dest) in [
         ("remote.rs", "main.rs"),
         ("session.rs", "session.rs"),
+        ("witness.rs", "witness.rs"),
         ("access.rs", "access.rs"),
     ] {
         check(

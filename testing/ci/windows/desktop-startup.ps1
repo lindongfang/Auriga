@@ -39,11 +39,9 @@ function Write-AurigaTiming([hashtable]$Facts) {
 function Start-AurigaRunningNode {
     $data = $test.Run.Data
     $info = New-AurigaTestCommand $test.Node @('daemon','start','--foreground','--data-dir',$data,'--log-dir',(Join-Path $data 'logs'))
-    $test.Owner = [Diagnostics.Process]::Start($info)
-    $test.Out = $test.Owner.StandardOutput.ReadToEndAsync()
-    $test.Err = $test.Owner.StandardError.ReadToEndAsync()
+    Start-AurigaForegroundOwner $test $info
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (!(Get-AurigaTestStatus $test.Node $data)) {
+    while (!(Get-AurigaTestStatus $test.Node $data ([int][Math]::Min(5000L,12000L-$clock.ElapsedMilliseconds)))) {
         if ($test.Owner.WaitForExit(50) -or $clock.ElapsedMilliseconds -gt 12000) { throw 'Missing foreground node' }
     }
     Assert-AurigaDaemon $test -CheckFiles
@@ -112,9 +110,10 @@ function Test-AurigaExplicitReconnect {
             Write-AurigaTiming @{event='leftOffline'; exited=$true; restart=$false}
             continue
         }
+        $test.Scope.Pending = $true
         Invoke-AurigaButton $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        while (!(Get-AurigaTestStatus $test.Node $test.Run.Data)) {
+        while (!(Get-AurigaTestStatus $test.Node $test.Run.Data ([int][Math]::Min(5000L,9000L-$clock.ElapsedMilliseconds)))) {
             if ($test.App.WaitForExit(70) -or $clock.ElapsedMilliseconds -gt 9000) { throw 'Missing replacement host' }
         }
         Assert-AurigaDaemon $test -CheckFiles
@@ -128,28 +127,32 @@ function Test-AurigaExplicitReconnect {
         Write-AurigaTiming @{event='reconnected'; pid=$test.Owner.Id; created=$test.Owner.StartTime.ToFileTimeUtc().ToString()
             desktop=$test.App.Id; sameIdentity=$true; received=1}
         Close-AurigaIdleWindow $test
+        Assert-AurigaDaemon $test
         Stop-AurigaObservedNode $test
     }
     Write-AurigaTiming @{event='finished'; offlineClose=$true; explicitReconnect=$true}
 }
 
+$completed = $false
 try {
     $invalid = [Diagnostics.Process]::Start((New-AurigaTestCommand $test.Desktop @('--mode','remote-only','--data-dir',$other)))
     try {
+        $stamp = $invalid.StartTime.ToFileTimeUtc()
         if (!$invalid.WaitForExit(5000) -or $invalid.ExitCode -ne 2 -or (Get-ChildItem -LiteralPath $other -Force)) { throw 'Removed --mode accepted' }
-    } finally { $invalid.Dispose() }
+    } finally {
+        try { if (!$invalid.HasExited) { Stop-AurigaTestChild $invalid $test.Desktop $stamp } }
+        catch { [Console]::Error.WriteLine('Invalid-mode desktop cleanup failed') }
+        finally { $invalid.Dispose() }
+    }
     Write-AurigaTiming @{event='start'; modeExit=2; nodeSha256=(Get-FileHash $test.Node).Hash
         desktopSha256=(Get-FileHash $test.Desktop).Hash; acpSha256=(Get-FileHash $AcpMock).Hash; codexSha256=(Get-FileHash $CodexMock).Hash}
-    if ($Recovery) { Test-AurigaExplicitReconnect; return }
+    if ($Recovery) { Test-AurigaExplicitReconnect; $completed = $true; return }
     foreach ($kind in 'initial','cold','hot') {
         if ($kind -eq 'hot') { Start-AurigaRunningNode }
         foreach ($round in 1..$rounds) { Measure-AurigaWindow $kind $round }
     }
     Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds}
+    $completed = $true
 } finally {
-    if ($test.App -and !$test.App.HasExited) {
-        if (!$test.App.CloseMainWindow() -or !$test.App.WaitForExit(5000)) { throw 'Test workbench still open' }
-    }
-    if ($test.App) { $test.App.Dispose(); $test.App = $null }
-    if ($test.Run -and (Get-AurigaTestStatus $test.Node $test.Run.Data)) { Stop-AurigaObservedNode $test }
+    Close-AurigaTestRun $test -Failed:(!$completed)
 }

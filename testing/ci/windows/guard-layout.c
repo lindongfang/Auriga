@@ -40,10 +40,12 @@ static bool known(const KNOWNFOLDERID *key, HANDLE user, PWSTR output) {
 bool locations(Locations *p) {
     HANDLE token = NULL;
     DWORD access = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE;
-    if (!OpenThreadToken(GetCurrentThread(), access, TRUE, &token)) {
-        if (GetLastError() != ERROR_NO_TOKEN || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token))
+    BOOL impersonating = OpenThreadToken(GetCurrentThread(), access, TRUE, &token);
+    if (!impersonating) {
+        if (GetLastError() != ERROR_NO_TOKEN || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
             return false;
     }
+    HANDLE folderUser = impersonating ? token : NULL;
     DWORD needed = 0;
     union { TOKEN_USER user; BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } info;
     PWSTR sid = NULL;
@@ -52,7 +54,7 @@ bool locations(Locations *p) {
         !IsWellKnownSid(info.user.User.Sid, WinLocalServiceSid) &&
         !IsWellKnownSid(info.user.User.Sid, WinNetworkServiceSid) &&
         ConvertSidToStringSidW(info.user.User.Sid, &sid) && COPY(p->sid, sid) &&
-        known(&FOLDERID_LocalAppData, token, p->local) && known(&FOLDERID_Programs, token, p->menu) &&
+        known(&FOLDERID_LocalAppData, folderUser, p->local) && known(&FOLDERID_Programs, folderUser, p->menu) &&
         FORMAT(p->programs, L"%s\\Programs", p->local) && FORMAT(p->root, L"%s\\Auriga", p->programs) &&
         FORMAT(p->fence, L"%s\\.auriga-msi-%s", p->local, AU_FAMILY_BARE) &&
         directory(p->programs, true) && directory(p->root, true);
@@ -86,14 +88,16 @@ static bool sha256(HANDLE file, BYTE *output) {
 }
 
 // https://learn.microsoft.com/windows/win32/api/restartmanager/nf-restartmanager-rmgetlist
-static bool available(PCWSTR file) {
+static bool available(PCWSTR file, bool *busy) {
     WCHAR key[CCH_RM_SESSION_KEY + 1] = {0};
     DWORD session = 0, reboot = 0;
     if (RmStartSession(&session, 0, key) != ERROR_SUCCESS) return false;
     UINT need = 0, count = 0;
-    bool ok = RmRegisterResources(session, 1, &file, 0, NULL, 0, NULL) == ERROR_SUCCESS &&
-        RmGetList(session, &need, &count, NULL, &reboot) == ERROR_SUCCESS && !need && !count && !reboot;
-    return RmEndSession(session) == ERROR_SUCCESS && ok;
+    DWORD status = RmRegisterResources(session, 1, &file, 0, NULL, 0, NULL);
+    if (status == ERROR_SUCCESS) status = RmGetList(session, &need, &count, NULL, &reboot);
+    if (RmEndSession(session) != ERROR_SUCCESS) return false;
+    *busy = status == ERROR_MORE_DATA && need > 0;
+    return status == ERROR_SUCCESS && !need && !count && !reboot;
 }
 
 static bool regular(PCWSTR path, bool present) {
@@ -102,12 +106,16 @@ static bool regular(PCWSTR path, bool present) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
 }
 
-static bool program(PCWSTR path, BYTE *digest) {
-    if (!available(path)) return false;
+static bool program(PCWSTR path, BYTE *digest, bool *busy) {
+    *busy = false;
+    if (!available(path,busy)) return false;
     // OPEN_EXISTING 且不写。和入口只共享读的自持句柄冲突。检查期间不允许另一方再占用。
     HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (file == INVALID_HANDLE_VALUE) return false;
+    if (file == INVALID_HANDLE_VALUE) {
+        *busy = GetLastError() == ERROR_SHARING_VIOLATION;
+        return false;
+    }
     BY_HANDLE_FILE_INFORMATION info;
     WCHAR actual[AU_PATH + 4];
     DWORD len = GetFinalPathNameByHandleW(file, actual, ARRAYSIZE(actual), FILE_NAME_NORMALIZED);
@@ -179,24 +187,33 @@ static bool component(DWORD v, int i, PCWSTR path, bool present) {
     return code == ERROR_SUCCESS && size == (wcslen(value) + 1) * sizeof(WCHAR) && SAME(value, path);
 }
 
-static bool inspect(const Locations *p, DWORD v, Image *image, bool registrations) {
+static bool inspect(const Locations *p, DWORD v, Image *image, bool registrations, CheckReason *reason) {
     WCHAR dir[AU_PATH], programPath[AU_PATH], link[AU_PATH];
+    *reason = CHECK_PATHS;
     if (!version_dir(p, v, dir) || !FORMAT(link, L"%s\\Auriga %s.lnk", p->menu, versions[v].version) ||
         !regular(link, image != NULL)) return false;
+    *reason = CHECK_REGISTRATION;
     if (registrations && !registration(v, dir, image)) return false;
     for (int i = 0; i < 2; ++i) {
+        *reason = CHECK_PATHS;
         if (!FORMAT(programPath, L"%s\\%s", dir, i ? L"auri-desktop.exe" : L"auri.exe") ||
-            !regular(programPath, image != NULL) ||
-            (registrations && !component(v, i, programPath, image != NULL)) ||
-            (image && !program(programPath, image->digest[i]))) return false;
+            !regular(programPath, image != NULL)) return false;
+        *reason = CHECK_REGISTRATION;
+        if (registrations && !component(v, i, programPath, image != NULL)) return false;
+        bool busy;
+        if (image && !program(programPath, image->digest[i], &busy)) {
+            *reason = !busy ? CHECK_UNKNOWN : (i ? CHECK_DESKTOP_BUSY : CHECK_NODE_BUSY);
+            return false;
+        }
     }
+    *reason = CHECK_PATHS;
     return !image || shortcut(link, programPath);
 }
 
-bool registered_image(const Locations *p, DWORD which, Image *out) {
+bool registered_image(const Locations *p, DWORD which, Image *out, CheckReason *reason) {
     ZeroMemory(out, sizeof(*out));
     out->version = which;
-    return inspect(p, which, out, true);
+    return inspect(p, which, out, true, reason);
 }
 
 static bool related(DWORD wanted) {
@@ -215,7 +232,7 @@ static bool related(DWORD wanted) {
 
 // ORIGINAL 只允许原组合。外层升级在新文件落地和旧版移除之间同时校验两版。
 // 内层移除在同一阶段只移走自己的旧版，外层新版始终保持完整。
-bool layout(const Locations *p, const Action *a, DWORD stage, bool registrations) {
+bool inspect_layout(const Locations *p, const Action *a, DWORD stage, bool registrations, CheckReason *reason) {
     const Image *expected[3] = {0};
     bool before = stage == ORIGINAL || stage == RESTORED;
     if (before || (stage == WRITTEN && a->operation == UPGRADE_PAIR))
@@ -226,7 +243,8 @@ bool layout(const Locations *p, const Action *a, DWORD stage, bool registrations
     for (DWORD v = AU_OLD; v <= AU_NEW; ++v) {
         Image actual = {0};
         actual.version = v;
-        if (!inspect(p, v, expected[v] ? &actual : NULL, registrations)) return false;
+        if (!inspect(p, v, expected[v] ? &actual : NULL, registrations,reason)) return false;
+        *reason = CHECK_REGISTRATION;
         if (expected[v]) {
             wanted |= v;
             if (memcmp(actual.digest, expected[v]->digest, sizeof(actual.digest)) ||
@@ -234,4 +252,9 @@ bool layout(const Locations *p, const Action *a, DWORD stage, bool registrations
         }
     }
     return !registrations || related(wanted);
+}
+
+bool layout(const Locations *p, const Action *a, DWORD stage, bool registrations) {
+    CheckReason reason;
+    return inspect_layout(p,a,stage,registrations,&reason);
 }

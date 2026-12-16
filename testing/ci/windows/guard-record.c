@@ -50,6 +50,13 @@ bool create_journal(const Journal *j) {
     HKEY key;
     if (open_current(&key,KEY_READ | KEY_SET_VALUE,true) != ERROR_SUCCESS) return false;
     bool ok = single_value(key,0) && persist(key,j);
+    if (!ok) {
+        HKEY user;
+        if (RegOpenCurrentUser(KEY_WRITE,&user) == ERROR_SUCCESS) {
+            if (single_value(key,0)) (void)RegDeleteKeyExW(user,STATE_KEY,KEY_WOW64_64KEY,0);
+            RegCloseKey(user);
+        }
+    }
     RegCloseKey(key);
     return ok;
 }

@@ -99,6 +99,22 @@ fn drain(pipe: &mut Option<File>, bytes: &mut Vec<u8>, limit: usize) -> Result<b
     }
 }
 impl SpawnedManagedProcess {
+    /// 桌面冒烟测试需在读取后保留同一组内的独立节点，交给测试持有者收尾。
+    /// # Errors
+    /// 管道读取失败或超出上限时不交付部分结果。
+    #[cfg(feature = "test-support")]
+    pub fn test_drain_stdout(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<(), CaptureCause> {
+        drain(&mut self.stdout, bytes, limit)?;
+        if bytes.len() > limit {
+            return Err(CaptureCause::Overflow);
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// 超时、取消、读管或回收失败时不交付部分结果。
     pub fn capture(

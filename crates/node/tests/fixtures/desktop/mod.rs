@@ -1,5 +1,6 @@
 //! NPKG-007/010 外置程序。仅指定名称、原生参数与独占目录说明同时匹配时启用。
 //! 读写路径限程序旁的预定义文件。只记录本测试生成的标识和固定枚举。
+mod observation;
 mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,8 +72,8 @@ pub(super) fn run_if_selected(tag: &str, args: &[String]) -> bool {
     let Some((dir, nonce)) = guide(driver, args) else {
         return false;
     };
-    let mut state = State::new(driver, dir, nonce);
-    if let Err(reason) = state.run() {
+    let (mut state, created) = State::new(driver, dir, nonce);
+    if let Err(reason) = state.check_launch(args, created).and_then(|()| state.run()) {
         state.record(&json!({"event":"failed","reason":reason}));
         std::process::exit(1);
     }
@@ -103,19 +104,13 @@ struct LiveRequest {
 }
 
 impl State {
-    fn new(driver: Driver, dir: PathBuf, nonce: String) -> Self {
+    fn new(driver: Driver, dir: PathBuf, nonce: String) -> (Self, u64) {
         let pid = std::process::id();
-        #[cfg(windows)]
         let created =
-            auriga_platform::process::test_current_process_creation().expect("creation FILETIME");
-        #[cfg(unix)]
-        let created = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+            auriga_platform::process::test_current_process_creation().expect("process creation");
         let events = File::create_new(dir.join(format!("events-{pid}-{created}.jsonl")))
             .expect("fresh events");
-        let mut state = Self {
+        let state = Self {
             driver,
             dir,
             nonce,
@@ -126,17 +121,7 @@ impl State {
             active: BTreeMap::new(),
             sessions: BTreeSet::new(),
         };
-        let clean = std::env::vars_os().all(|(key, _)| {
-            let key = key.to_string_lossy().to_ascii_uppercase();
-            !key.starts_with("AURIGA_MOCK_")
-                && !key.starts_with("AURIGA_HOST_TEST_MOCK_")
-                && key != "AURIGA_LOCAL_IPC_ENDPOINT"
-        });
-        state.record(
-            &json!({"event":"launch","driver":driver.tag(),"args":driver.native_args(),
-            "pid":pid,"created":created.to_string(),"noTestOverrides":clean}),
-        );
-        state
+        (state, created)
     }
 
     fn record(&mut self, value: &Value) {

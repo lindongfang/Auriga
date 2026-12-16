@@ -2404,7 +2404,6 @@ fn process_residuals(host: &HeadlessHost, launches: &[Launch]) -> (Vec<u32>, Vec
     (managed, live.remaining(launches))
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn dbnd_011_probe_checks_process_identity() {
     process_identity::assert_identity_controls();

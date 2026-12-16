@@ -38,6 +38,8 @@ function Read-AurigaInstallerEvents([string]$Path) {
         $count++
         if ($line -cmatch ("(?:^|\s)($actions)\.\s*(?:Return value|返回值)\s*(\d+)[.。]?\s*$")) {
             [ordered]@{ line=$count; event=$Matches[1]; result=[int]$Matches[2] }
+        } elseif ($line -cmatch 'Auriga preflight blocked: (identity|paths|registration|restart|unknown|node-busy|desktop-busy)\. Maintenance cancelled\.') {
+            [ordered]@{ line=$count; event='preflight'; reason=$Matches[1] }
         } elseif ($line -cmatch 'Auriga maintenance blocked\. Close both programs') {
             [ordered]@{ line=$count; event='blocked' }
         } elseif ($line -cmatch 'Auriga trial ready: (BeforeEnter|BeforeRetire|BeforeCommit|BeforeCleanup)\b') {
@@ -48,11 +50,12 @@ function Read-AurigaInstallerEvents([string]$Path) {
     }
 }
 
-function Assert-AurigaBlocked([int]$ExitCode,[object[]]$Events) {
+function Assert-AurigaBlocked([int]$ExitCode,[object[]]$Events,[string]$Expected='node-busy') {
     $failures = @($Events | Where-Object { $_.event -ceq 'AuCheck' -and $_.result -eq 3 })
-    $messages = @($Events | Where-Object { $_.event -ceq 'blocked' })
+    $messages = @($Events | Where-Object { $_.event -ceq 'preflight' })
     if ($ExitCode -ne 1603 -or $failures.Count -ne 1 -or !$messages.Count -or
-        $messages[0].line -ge $failures[0].line -or @($Events | Where-Object { $_.event -cnotin 'blocked','AuCheck' }).Count) {
+        @($messages | Where-Object { $_.reason -cne $Expected -or $_.line -ge $failures[0].line }).Count -or
+        $Events.Count -ne $messages.Count + 1) {
         throw 'Expected an explicit, pre-transaction maintenance refusal'
     }
 }
@@ -96,5 +99,6 @@ function Wait-AurigaMaintenanceRejection($Receipt) {
         }).Count) { throw 'Turn ended before maintenance returned' }
     }
     Write-AurigaCheckpoint @{ event='maintenance-refused'; operation=$Maintenance; ui=$MaintenanceUi; pid=$trial.Owner.Id
+        stage='AuCheck'; reason='node-busy'
         elapsedMs=$watch.ElapsedMilliseconds; lockChecks=$checks; installerExit=[int]$exitText; logSha256=(Get-FileHash -LiteralPath $log).Hash }
 }

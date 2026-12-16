@@ -417,18 +417,15 @@ fn record_fixture_launch(variable: &str) {
         && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&pid_log)
     {
         let pid = std::process::id();
-        #[cfg(windows)]
-        {
-            let creation = auriga_platform::process::test_current_process_creation().unwrap_or(0);
-            let mut sidecar = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(pid_log.with_added_extension("creation"))
-                .expect("creation log");
-            sidecar
-                .write_all(format!("{pid} {creation}\n").as_bytes())
-                .expect("creation");
-        }
+        let creation = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+        let mut sidecar = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(pid_log.with_added_extension("creation"))
+            .expect("creation log");
+        sidecar
+            .write_all(format!("{pid} {creation}\n").as_bytes())
+            .expect("creation");
         f.write_all(format!("{pid}\n").as_bytes()).expect("PID");
     }
 }
@@ -989,14 +986,10 @@ fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
         let mut entry = serde_json::json!({
             "event": "spawn",
             "pid": std::process::id(),
+            "created": auriga_platform::process::test_current_process_creation(),
             "cwd": cwd,
             "argCount": env::args_os().skip(1).count(),
         });
-        #[cfg(windows)]
-        {
-            entry["created"] =
-                serde_json::json!(auriga_platform::process::test_current_process_creation());
-        }
         if env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").is_some() {
             entry["args"] = serde_json::json!(env::args().skip(1).collect::<Vec<_>>());
             entry["environmentMatches"] = serde_json::json!(

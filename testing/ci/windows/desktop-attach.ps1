@@ -83,8 +83,8 @@ function Test-AurigaRejection([string]$Case,[string]$Directory,[bool]$Smoke,[Dia
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = [Diagnostics.Process]::Start($cmd)
     try {
-        if (!$counter.Includes($app) -or [AurigaChecks.ProcessCount]::Image($app) -ne $desktop) { throw 'Wrong launch' }
         $stamp = $app.StartTime.ToFileTimeUtc()
+        if (!$counter.Includes($app) -or [AurigaChecks.ProcessCount]::Image($app) -ne $desktop) { throw 'Wrong launch' }
         if ($Smoke) {
             $errTask = $app.StandardError.ReadToEndAsync()
             $outTask = $app.StandardOutput.ReadToEndAsync()
@@ -110,7 +110,9 @@ function Test-AurigaRejection([string]$Case,[string]$Directory,[bool]$Smoke,[Dia
         $delta = $counter.Total() - $before
         if ($delta -ne 1 -or $app.ExitCode -ne 1) { throw "Unexpected process count or exit ($delta, $($app.ExitCode))" }
         if ($Smoke) {
-            if ($seen.Count -or $errTask.Result.Trim() -cne $expectedDiagnostic -or $outTask.Result.Trim()) { throw 'Smoke diagnostic mismatch' }
+            if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($errTask,$outTask),
+                    [int][Math]::Max(0L,15000L-$clock.ElapsedMilliseconds)) -or
+                $seen.Count -or $errTask.Result.Trim() -cne $expectedDiagnostic -or $outTask.Result.Trim()) { throw 'Smoke diagnostic mismatch' }
         } elseif ($seen.Count -ne 1) { throw 'Expected a visible native rejection' }
         if ($Case -eq 'protocol') {
             $received = Join-Path $Directory 'hello'
@@ -133,15 +135,16 @@ function Test-AurigaRejection([string]$Case,[string]$Directory,[bool]$Smoke,[Dia
             helloPidVerifiedAndNoBusinessBytes=$(if ($Case -eq 'protocol') { $true })
         }
     } finally {
-        if (!$app.HasExited -and [AurigaChecks.ProcessCount]::Image($app) -eq $desktop) {
-            $until = $clock.ElapsedMilliseconds + 7000
-            while (!$app.WaitForExit(40) -and $clock.ElapsedMilliseconds -lt $until) {
-                $app.Refresh()
-                if ($app.MainWindowTitle -ceq 'Auriga') { $null = $app.CloseMainWindow() }
+        try {
+            if (!$app.HasExited -and $counter.Includes($app)) {
+                Assert-AurigaTestChild $app $desktop $stamp
+                try { if ($app.MainWindowTitle -ceq 'Auriga') { $null = $app.CloseMainWindow() } }
+                finally {
+                    if (!$app.WaitForExit(1000)) { Stop-AurigaTestChild $app $desktop $stamp }
+                }
             }
-            if (!$app.HasExited) { throw "Test desktop $($app.Id) still open" }
-        }
-        $app.Dispose()
+        } catch { [Console]::Error.WriteLine('Rejection window cleanup failed') }
+        finally { $app.Dispose() }
     }
 }
 
@@ -153,6 +156,7 @@ function Invoke-AurigaRejection([string]$Case,[bool]$Smoke) {
     $lock = Join-Path $data 'host.lock'
     $holder = $null
     $server = $null
+    $observed = $false
     try {
         if ($Case -eq 'lock') {
             [void][IO.Directory]::CreateDirectory($data)
@@ -168,6 +172,7 @@ function Invoke-AurigaRejection([string]$Case,[bool]$Smoke) {
                 $start = New-AurigaTestCommand $owner @('daemon','start','--foreground','--data-dir',$data,'--log-dir',(Join-Path $data 'logs'))
             }
             $server = [Diagnostics.Process]::Start($start)
+            $created = $server.StartTime.ToFileTimeUtc()
             $serverOut = $server.StandardOutput.ReadToEndAsync()
             $serverErr = $server.StandardError.ReadToEndAsync()
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -175,7 +180,7 @@ function Invoke-AurigaRejection([string]$Case,[bool]$Smoke) {
                 if ($Case -eq 'protocol') {
                     if ([IO.File]::Exists((Join-Path $dir 'ready'))) { break }
                 } else {
-                    $original = Get-AurigaTestStatus $owner $data
+                    $original = Get-AurigaTestStatus $owner $data ([int][Math]::Min(5000L,10000L-$clock.ElapsedMilliseconds))
                     if ($original -and $original.nodeId -and $original.identityFingerprint -and !$original.remoteGatewayEnabled -and !$original.activeSessions) { break }
                 }
                 if ($server.WaitForExit(50) -or $clock.ElapsedMilliseconds -gt 10000) { throw 'Server not ready' }
@@ -193,23 +198,33 @@ function Invoke-AurigaRejection([string]$Case,[bool]$Smoke) {
                 $after.activeSessions -or $after.remoteGatewayEnabled) { throw 'Unexpected state after rejection' }
             $record.originalIdentityAndState = $true
         }
+        $observed = $true
     } finally {
-        if ($holder) { $holder.Dispose() }
-        if ($server) {
-            try {
+        try {
+            if ($holder) { $holder.Dispose() }
+            if ($server) {
                 if ($Case -eq 'protocol') {
                     [IO.File]::WriteAllText((Join-Path $dir 'done'),'1')
-                } elseif (!$server.HasExited) {
-                    $null = & $owner stop --data-dir $data 2>$null
+                    if (!$server.WaitForExit(15000) -or $server.ExitCode -or
+                        ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($serverOut,$serverErr),1000) -or
+                        !$serverOut.Result.Contains('1 passed; 0 failed')) { throw 'Server did not complete checks' }
+                } else {
+                    Stop-AurigaNodeAndConfirm $server $owner $data $created
                 }
-                if (!$server.WaitForExit(15000)) { throw 'Server still running in test root' }
-                if ($server.ExitCode -or ($Case -eq 'protocol' -and !$serverOut.Result.Contains('1 passed; 0 failed'))) {
-                    throw 'Server did not complete checks'
-                }
-            } finally { $server.Dispose() }
+            }
+        } catch {
+            if ($observed) { throw }
+            [Console]::Error.WriteLine('Rejection peer cleanup failed')
+        } finally {
+            try {
+                if ($server -and !$server.HasExited) { Stop-AurigaTestChild $server $start.FileName $created }
+                Assert-AurigaTestOffline $data
+            } catch {
+                if ($observed) { throw }
+                [Console]::Error.WriteLine('Rejection peer, endpoint or lock not released')
+            } finally { if ($server) { $server.Dispose() } }
         }
     }
-    if (Test-AurigaDataLock $lock) { throw 'Lock not released' }
     $record.lockReacquired = $true
     $record | ConvertTo-Json -Compress | Tee-Object -FilePath (Join-Path $dir 'result.json')
 }

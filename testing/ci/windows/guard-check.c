@@ -3,6 +3,7 @@
 #include "guard.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <shlobj.h>
 
 static HKEY hive;
 static bool match = true, pending = false;
@@ -17,11 +18,78 @@ static bool fixture_layout(const Locations *p, const Action *a, DWORD stage, boo
 }
 static bool can_finish(void) { return !pending; }
 
+// 只对照目录接口收到的令牌和权限。测试期间不切换身份，不查看真实安装路径。
+static DWORD tokenResult;
+static int folderCalls;
+
+static BOOL fixture_thread_token(HANDLE thread, DWORD rights, BOOL self, PHANDLE result) {
+    CHECK(thread == GetCurrentThread() && self && rights == (TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE));
+    if (tokenResult == ERROR_SUCCESS) return OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,result);
+    SetLastError(tokenResult);
+    return FALSE;
+}
+static HRESULT fixture_folder(const KNOWNFOLDERID *id, DWORD flags, HANDLE token, PWSTR *out) {
+    CHECK((id == &FOLDERID_LocalAppData || id == &FOLDERID_Programs) && flags == KF_FLAG_DEFAULT);
+    CHECK((token != NULL) == (tokenResult == ERROR_SUCCESS));
+    ++folderCalls;
+    *out = CoTaskMemAlloc(AU_PATH * sizeof(WCHAR));
+    CHECK(*out != NULL);
+    DWORD size = GetFullPathNameW(L"isolated",AU_PATH,*out,NULL);
+    return size && size < AU_PATH ? S_OK : E_FAIL;
+}
+
+#define OpenThreadToken fixture_thread_token
+#define SHGetKnownFolderPath fixture_folder
 #include "guard-layout.c"
+#undef OpenThreadToken
+#undef SHGetKnownFolderPath
+
+static void check_user_routes(void) {
+    Locations paths = {0};
+    tokenResult = ERROR_NO_TOKEN;
+    CHECK(locations(&paths) && folderCalls == 2);
+    tokenResult = ERROR_SUCCESS;
+    CHECK(locations(&paths) && folderCalls == 4);
+    tokenResult = ERROR_ACCESS_DENIED;
+    CHECK(!locations(&paths) && folderCalls == 4);
+}
+static UINT parent_property(MSIHANDLE session, PCWSTR name, PWSTR value, DWORD *size) {
+    if (session == 4 || *size < AU_ID) return ERROR_INVALID_HANDLE;
+    bool nestedSession = (session == 2 && !wcscmp(name,L"UPGRADINGPRODUCTCODE")) ||
+        (session == 3 && !wcscmp(name,L"ParentProductCode"));
+    return SUCCEEDED(StringCchCopyW(value,*size,nestedSession ? AU_FAMILY : L"")) ?
+        ERROR_SUCCESS : ERROR_MORE_DATA;
+}
+#define MsiGetPropertyW parent_property
 #include "guard-session.c"
+#undef MsiGetPropertyW
+enum Fault { NORMAL, WRITE_FAILED, FLUSH_FAILED, READ_FAILED, CLEAR_FAILED, FOREIGN_VALUE };
+static enum Fault fault;
+static bool written;
+
+static LSTATUS write_value(HKEY key, PCWSTR name, DWORD reserved, DWORD type, const BYTE *data, DWORD size) {
+    if (fault == WRITE_FAILED) return ERROR_WRITE_FAULT;
+    if (fault == FOREIGN_VALUE) {
+        DWORD value = 1;
+        CHECK(RegSetValueExW(key,L"Other",0,REG_DWORD,(BYTE *)&value,sizeof(value)) == ERROR_SUCCESS);
+        return ERROR_WRITE_FAULT;
+    }
+    LSTATUS status = RegSetValueExW(key,name,reserved,type,data,size);
+    written = status == ERROR_SUCCESS;
+    return status;
+}
+
+#define RegSetValueExW write_value
+#define RegFlushKey(key) (fault == FLUSH_FAILED ? ERROR_WRITE_FAULT : RegFlushKey(key))
+#define RegGetValueW(...) ((fault == READ_FAILED && written) ? ERROR_READ_FAULT : RegGetValueW(__VA_ARGS__))
+#define RegDeleteKeyExW(...) (fault == CLEAR_FAILED ? ERROR_ACCESS_DENIED : RegDeleteKeyExW(__VA_ARGS__))
 #define RegOpenCurrentUser open_test_user
 #include "guard-record.c"
 #undef RegOpenCurrentUser
+#undef RegSetValueExW
+#undef RegFlushKey
+#undef RegGetValueW
+#undef RegDeleteKeyExW
 
 #define layout fixture_layout
 #define no_pending_rename can_finish
@@ -144,21 +212,94 @@ static void cycle(const Locations *p, DWORD op, DWORD result, bool afterRemoval,
     CHECK(!finalize_markers(0,p,&a,result,true,true));
 }
 
+static void check_first_write(const Locations *paths, enum Fault failure) {
+    Action action = operation(paths,REPAIR_PAIR);
+    written = false;
+    fault = failure;
+    CHECK(!enter_maintenance(paths,&action));
+    fault = NORMAL;
+    if (failure == WRITE_FAILED) {
+        CHECK(!written && journal_absent() && absent(paths->fence));
+    } else if (failure == FOREIGN_VALUE) {
+        HKEY key;
+        DWORD value = 0, size = sizeof(value);
+        CHECK(!finalize_markers(0,paths,&action,ROLLED_BACK,true,false));
+        CHECK(open_current(&key,KEY_READ,false) == ERROR_SUCCESS && single_value(key,1));
+        CHECK(RegGetValueW(key,NULL,L"Other",RRF_RT_REG_DWORD,NULL,&value,&size) == ERROR_SUCCESS && value == 1);
+        CHECK(RegCloseKey(key) == ERROR_SUCCESS && !absent(paths->fence));
+        return;
+    } else {
+        CHECK(written && !journal_absent() && !absent(paths->fence));
+    }
+    CHECK(finalize_markers(0,paths,&action,ROLLED_BACK,true,false));
+    CHECK(journal_absent() && absent(paths->fence));
+}
+
+static void check_failed_commit(const Locations *paths, enum Fault failure) {
+    Action action = operation(paths,UPGRADE_PAIR);
+    CHECK(enter_maintenance(paths,&action) && mark_written(paths,&action));
+    Action inner = nested(paths,&action);
+    CHECK(mark_retired(paths,&action));
+    written = false;
+    fault = failure;
+    CHECK(!finalize_markers(0,paths,&action,COMMITTED,false,false));
+    fault = NORMAL;
+    Journal state;
+    CHECK(written && load_journal(paths,&state) && state.phase == COMMITTED);
+    CHECK(!finalize_markers(0,paths,&action,ROLLED_BACK,true,true));
+    CHECK(finalize_markers(0,paths,&inner,ROLLED_BACK,true,false));
+    CHECK(load_journal(paths,&state) && state.phase == COMMITTED);
+    CHECK(!finalize_markers(0,paths,&action,ROLLED_BACK,false,false));
+    Action other = operation(paths,UPGRADE_PAIR);
+    CHECK(!finalize_markers(0,paths,&other,ROLLED_BACK,true,false));
+    match = false;
+    CHECK(!finalize_markers(0,paths,&action,ROLLED_BACK,true,false));
+    match = true;
+    CHECK(finalize_markers(0,paths,&action,ROLLED_BACK,true,false));
+    CHECK(journal_absent() && absent(paths->fence));
+}
+
+static void check_last_step(const Locations *paths, DWORD direction, bool beforeUpdate) {
+    Action action = operation(paths,REPAIR_PAIR);
+    CHECK(enter_maintenance(paths,&action) && mark_written(paths,&action) && mark_retired(paths,&action));
+    CHECK(finalize_markers(0,paths,&action,direction,false,false));
+    Journal state;
+    CHECK(load_journal(paths,&state) && release_one(paths,&state,false));
+    CHECK(state.remaining == ROOT_DIR);
+    if (beforeUpdate) {
+        state.deleting = ROOT_DIR;
+        CHECK(update_journal(&state) && check_dir(paths->fence,&state.rootId,NULL,NULL,true));
+    } else {
+        fault = CLEAR_FAILED;
+        CHECK(!finalize_markers(0,paths,&action,direction,true,true));
+        fault = NORMAL;
+    }
+    CHECK(absent(paths->fence) && !journal_absent() && !enter_maintenance(paths,&action));
+    CHECK(!finalize_markers(0,paths,&action,ROLLED_BACK,true,false));
+    CHECK(finalize_markers(0,paths,&action,direction,true,true));
+    CHECK(journal_absent() && absent(paths->fence));
+}
+
 static void check_occupancy(void) {
     WCHAR path[AU_PATH];
     DWORD size = GetFullPathNameW(L"isolated\\probe.bin", AU_PATH, path, NULL);
     CHECK(size && size < AU_PATH);
     BYTE first[AU_DIGEST], second[AU_DIGEST];
     HANDLE owner = CreateFileW(path,GENERIC_READ | GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_NEW,0,NULL);
-    DWORD written = 0;
-    CHECK(owner != INVALID_HANDLE_VALUE && WriteFile(owner,"test",4,&written,NULL) && written == 4);
-    CHECK(!program(path,first));
-    CHECK(CloseHandle(owner) && program(path,first) && program(path,second));
+    DWORD bytesWritten = 0;
+    CHECK(owner != INVALID_HANDLE_VALUE && WriteFile(owner,"test",4,&bytesWritten,NULL) && bytesWritten == 4);
+    bool busy = false;
+    CHECK(!program(path,first,&busy) && busy);
+    CHECK(CloseHandle(owner) && program(path,first,&busy) && !busy && program(path,second,&busy) && !busy);
     CHECK(!memcmp(first,second,AU_DIGEST));
+    CHECK(!program(L"isolated\\absent.bin",first,&busy) && !busy);
 }
 
 int main(void) {
+    CHECK(recovery_outer(1) && !recovery_outer(2) && !recovery_outer(4));
+    CHECK(!recovery_outer(3));
     CHECK(CreateDirectoryW(L"isolated",NULL));
+    check_user_routes();
     check_occupancy();
     private_hive();
     Locations p = {0};
@@ -181,7 +322,17 @@ int main(void) {
     cycle(&p,REPAIR_PAIR,ROLLED_BACK,true,true);
     cycle(&p,REMOVE_PAIR,ROLLED_BACK,true,true);
     cycle(&p,UPGRADE_PAIR,ROLLED_BACK,true,true);
+    check_first_write(&p,WRITE_FAILED);
+    check_first_write(&p,FLUSH_FAILED);
+    check_first_write(&p,READ_FAILED);
+    check_failed_commit(&p,FLUSH_FAILED);
+    check_failed_commit(&p,READ_FAILED);
+    check_last_step(&p,COMMITTED,true);
+    check_last_step(&p,COMMITTED,false);
+    check_last_step(&p,ROLLED_BACK,true);
+    check_last_step(&p,ROLLED_BACK,false);
+    check_first_write(&p,FOREIGN_VALUE);
     CHECK(RegCloseKey(hive) == ERROR_SUCCESS);
-    puts("private hive, marker ownership, occupancy, 11 modeled transactions and interrupted release passed");
+    puts("private hive, marker ownership, user routing, occupancy, 11 modeled transactions and 10 journal fault cases passed");
     return 0;
 }

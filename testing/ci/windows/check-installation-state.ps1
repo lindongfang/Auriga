@@ -92,9 +92,21 @@ $log = Join-Path $EvidenceRoot 'installer.log'
 @('ignore TEST_SECRET', 'Auriga maintenance blocked. Close both programs',
   'Action ended 18:01:33: AuCheck. Return value 3.') | Set-Content -LiteralPath $log -Encoding Unicode
 $events = @(Read-AurigaInstallerEvents $log)
+Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 $events } 'Expected an explicit*'
+foreach ($reason in 'identity','paths','registration','restart','unknown','desktop-busy','node-busy') {
+    @('ignore TEST_SECRET', "Auriga preflight blocked: $reason. Maintenance cancelled.",
+      'Action ended 18:01:33: AuCheck. Return value 3.') | Set-Content -LiteralPath $log -Encoding Unicode
+    $events = @(Read-AurigaInstallerEvents $log)
+    if ($reason -cne 'node-busy') {
+        Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 $events } 'Expected an explicit*'
+    }
+    Assert-AurigaBlocked 1603 $events $reason
+}
 Assert-AurigaBlocked 1603 $events
 if ($events.Count -ne 2 -or ($events | ConvertTo-Json) -match 'TEST_SECRET') { throw 'Unexpected log contents' }
 Confirm-AurigaRefusal { Assert-AurigaBlocked 0 $events } 'Expected an explicit*'
 Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 @($events[1]) } 'Expected an explicit*'
+Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 ($events + @{event='preflight'; line=4; reason='node-busy'}) } 'Expected an explicit*'
+Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 ($events + @{event='preflight'; line=1; reason='unknown'}) } 'Expected an explicit*'
 Confirm-AurigaRefusal { Assert-AurigaBlocked 1603 ($events + @{event='InstallExecute'; line=4; result=1}) } 'Expected an explicit*'
 'PASS synthetic installation, journal, maintenance refusal and redaction checks'

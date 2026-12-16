@@ -7,7 +7,6 @@ pub mod process_identity;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -180,26 +179,49 @@ pub fn mock_harness_registry(mut env_overrides: BTreeMap<String, String>) -> Har
 }
 
 pub fn live_os_process_ids() -> Result<Vec<u32>, String> {
+    use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
+
     // Windows 下使用 `CREATE_NO_WINDOW` 拉起受管控制台子进程时，内核会在同一 Job Object 中
     // 自动伴生系统控制台宿主 `conhost.exe`；测试层枚举受管业务进程需排除该辅助进程，
     // 进程树回收完整性仍由 `ManagedProcessGroup` 内部 Job 计数归零来保证。
     #[cfg(windows)]
-    let output = Command::new("powershell.exe")
-        .args([
+    let mut spec = {
+        let windows = std::env::var_os("SystemRoot").ok_or("缺少 Windows 系统目录")?;
+        let program =
+            PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut spec = ManagedProcessSpec::new(program);
+        spec.args = [
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             "Get-CimInstance -ClassName Win32_Process -Property ProcessId,Name -ErrorAction Stop | Where-Object { $_.Name -ne 'conhost.exe' } | ForEach-Object { $_.ProcessId }",
-        ])
-        .output();
+        ].map(Into::into).into();
+        spec
+    };
     #[cfg(unix)]
-    let output = Command::new("ps")
-        .args(["-ax", "-o", "pid=", "-o", "stat="])
-        .output();
-
-    let output = output.map_err(|err| format!("启动系统进程枚举失败：{err}"))?;
-    if !output.status.success() {
-        return Err(format!("系统进程枚举失败：{}", output.status));
+    let mut spec = {
+        let mut spec = ManagedProcessSpec::new(if Path::new("/bin/ps").is_file() {
+            "/bin/ps"
+        } else {
+            "/usr/bin/ps"
+        });
+        spec.args = ["-ax", "-o", "pid=", "-o", "stat="].map(Into::into).into();
+        spec
+    };
+    spec.stdout = ProcessStdio::Piped;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let output = ManagedProcessRegistry::new()
+        .spawn_for_capture(&spec)
+        .map_err(|_| "启动系统进程枚举失败")?
+        .capture(
+            deadline,
+            Duration::from_millis(250),
+            8 * 1024 * 1024,
+            || false,
+        )
+        .map_err(|_| "系统进程枚举或回收未完成")?;
+    if output.exit_code != 0 {
+        return Err(format!("系统进程枚举失败：{}", output.exit_code));
     }
     let stdout = std::str::from_utf8(&output.stdout).map_err(|_| "进程枚举输出编码无效")?;
     let mut pids = Vec::new();
@@ -219,8 +241,8 @@ pub fn live_os_process_ids() -> Result<Vec<u32>, String> {
         }
         pids.push(pid);
     }
-    if pids.is_empty() {
-        return Err("系统进程枚举未返回任何存活进程".to_owned());
+    if !pids.contains(&std::process::id()) {
+        return Err("系统进程枚举没有包含当前进程".to_owned());
     }
     Ok(pids)
 }

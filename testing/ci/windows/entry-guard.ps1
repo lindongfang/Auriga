@@ -72,7 +72,7 @@ function Test-AurigaInstallationBlock([string]$Phase,[string]$Version,[string[]]
                 $children[0] = [Diagnostics.Process]::Start($commands[0].start)
                 $images[0] = [AurigaChecks.ProcessCount]::Image($children[0])
             } else {
-                [AurigaChecks.EntryGroup]::Start([Diagnostics.ProcessStartInfo[]]$commands.start,$children,$images)
+                [AurigaChecks.EntryGroup]::Start([Diagnostics.ProcessStartInfo[]]$commands.start,$children,$images,[string[]]$commands.bin)
             }
         } finally {
             # 其他启动失败时也保留已经成功启动的对象供下方 finally 回收。
@@ -89,12 +89,17 @@ function Test-AurigaInstallationBlock([string]$Phase,[string]$Version,[string[]]
         }
         foreach ($item in $active) {
             $app = $item.app
+            if ($item.entry -ne 'shortcut') {
+                $err = $app.StandardError.ReadToEndAsync()
+                $out = $app.StandardOutput.ReadToEndAsync()
+            }
             if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 1) { throw 'Expected prompt maintenance refusal' }
             $elapsed = [Math]::Round(($app.ExitTime - $app.StartTime).TotalMilliseconds,3)
             if (Test-Path -LiteralPath $item.data) { throw 'Maintenance reached application data' }
             if ($item.entry -ne 'shortcut') {
                 $expected = [IO.Path]::GetFileNameWithoutExtension($item.bin) + ': 安装维护尚未完成或无法确认安装状态。'
-                if ($app.StandardError.ReadToEnd().Trim() -cne $expected -or $app.StandardOutput.ReadToEnd().Trim()) { throw 'Unexpected diagnostic' }
+                if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($err,$out),1000) -or
+                    $err.Result.Trim() -cne $expected -or $out.Result.Trim()) { throw 'Unexpected diagnostic' }
             }
             [ordered]@{ phase=$Phase; layout=$Version; entry=$item.entry; pid=$app.Id
                 createdUtcFileTime=$app.StartTime.ToFileTimeUtc().ToString(); exitedUtcFileTime=$app.ExitTime.ToFileTimeUtc().ToString()
@@ -108,15 +113,21 @@ function Test-AurigaInstallationBlock([string]$Phase,[string]$Version,[string[]]
     } finally {
         # 即使核对映像时失败，也要保持标识直到最后一个快捷方式进程完成入口检查。
         foreach ($item in $active) {
-            if (!$item.app.WaitForExit(5000)) {
-                if ($item.entry -eq 'node') {
-                    $null = & $inputs['auri.exe'] stop --data-dir $item.data 2>$null
-                } else {
-                    $null = $item.app.CloseMainWindow()
+            try {
+                if (!$item.app.WaitForExit(5000)) {
+                    $item.created = $item.app.StartTime.ToFileTimeUtc()
+                    Assert-AurigaTestChild $item.app $item.bin $item.created
+                    if ($item.entry -eq 'node') {
+                        Stop-AurigaNodeAndConfirm $item.app $item.bin $item.data $item.created
+                    } else {
+                        try { $null = $item.app.CloseMainWindow() }
+                        finally {
+                            if (!$item.app.WaitForExit(1000)) { Stop-AurigaTestChild $item.app $item.bin $item.created }
+                        }
+                    }
                 }
-                if (!$item.app.WaitForExit(8000)) { throw "Test application $($item.app.Id) still open" }
-            }
-            $item.app.Dispose()
+            } catch { [Console]::Error.WriteLine('Maintenance rejection process cleanup failed') }
+            finally { $item.app.Dispose() }
         }
     }
 }
@@ -128,16 +139,23 @@ function Test-AurigaRunningFirst {
     $selector = @('--data-dir',$data,'--log-dir',(Join-Path $data 'logs'))
     $owner = [Diagnostics.Process]::Start((New-AurigaTestCommand $node (@('daemon','start','--foreground')+$selector)))
     $shell = $null
+    $observed = $false
     try {
+        $ownerTime = $owner.StartTime.ToFileTimeUtc()
+        $null = $owner.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $null = $owner.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
-            $status = Get-AurigaTestStatus $node $data
+            $status = Get-AurigaTestStatus $node $data ([int][Math]::Min(5000L,12000L-$timer.ElapsedMilliseconds))
             if ($status -and $status.nodeId -and $status.identityFingerprint -and !$status.remoteGatewayEnabled) { break }
             if ($owner.WaitForExit(50) -or $timer.ElapsedMilliseconds -gt 12000) { throw 'Node not ready' }
         } while ($true)
         Assert-AurigaWriteAccess $node $false
         Assert-AurigaWriteAccess $desktop $true
         $shell = [Diagnostics.Process]::Start((New-AurigaTestCommand $desktop $selector))
+        $shellTime = $shell.StartTime.ToFileTimeUtc()
+        $null = $shell.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $null = $shell.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
         $start = [Diagnostics.Stopwatch]::StartNew()
         do {
             $shell.Refresh()
@@ -163,14 +181,27 @@ function Test-AurigaRunningFirst {
         if ($owner.HasExited -or $later.nodeId -cne $status.nodeId -or $later.identityFingerprint -cne $status.identityFingerprint) { throw 'Lost node after desktop close' }
         [ordered]@{phase='running-first'; owner=$owner.Id; desktop=$shell.Id; conflictBoth=$true; survived=$true;
             independentQuery=$true; oneOwnerAfterClose=$true} | ConvertTo-Json -Compress
+        $observed = $true
     } finally {
-        if ($shell) {
-            if (!$shell.HasExited) { $null = $shell.CloseMainWindow(); $null = $shell.WaitForExit(5000) }
-            $shell.Dispose()
+        try {
+            if ($shell -and !$shell.HasExited) {
+                Assert-AurigaTestChild $shell $desktop $shellTime
+                try { $null = $shell.CloseMainWindow() }
+                finally {
+                    if (!$shell.WaitForExit(1000)) { Stop-AurigaTestChild $shell $desktop $shellTime }
+                }
+            }
+        } catch { [Console]::Error.WriteLine('Active desktop cleanup failed') }
+        finally {
+            try { Stop-AurigaNodeAndConfirm $owner $node $data $ownerTime }
+            catch {
+                if ($observed) { throw }
+                [Console]::Error.WriteLine('Active node cleanup failed')
+            } finally {
+                if ($shell) { $shell.Dispose() }
+                $owner.Dispose()
+            }
         }
-        if (!$owner.HasExited) { $null = & $inputs['auri.exe'] stop --data-dir $data 2>$null }
-        if (!$owner.WaitForExit(15000) -or $owner.ExitCode) { throw 'Node did not stop' }
-        $owner.Dispose()
     }
     Assert-AurigaWriteAccess $node $true
 }
@@ -183,9 +214,7 @@ try {
         Test-AurigaInstallationBlock 'concurrent' $version $all
     }
     foreach ($file in $inputs.Values) {
-        $child = [Diagnostics.Process]::Start((New-AurigaTestCommand $file @('--help')))
-        try { if (!$child.WaitForExit(5000) -or $child.ExitCode) { throw 'Unexpected effect on uninstalled copy' } }
-        finally { $child.Dispose() }
+        $null = Invoke-AurigaTestTool (New-AurigaTestCommand $file @('--help')) 5000
     }
 } finally { [IO.Directory]::Delete($marker,$false) }
 [IO.File]::WriteAllText($marker,'unknown')

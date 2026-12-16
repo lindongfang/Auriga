@@ -47,10 +47,16 @@ function Set-AurigaInput($Trial,[string]$Class,[string]$Text) {
 
 function Open-AurigaWorkbench($Trial) {
     if ($Trial.App -and !$Trial.App.HasExited) { throw 'An earlier workbench is still open' }
+    Initialize-AurigaTestRun $Trial
+    if ($Trial.Scope.Desktop -cne $Trial.Desktop) { throw 'Desktop changed' }
     $launch = New-AurigaTestCommand $Trial.Desktop @('--data-dir',$Trial.Run.Data,'--log-dir',(Join-Path $Trial.Run.Data logs))
     $time = [Diagnostics.Stopwatch]::StartNew()
     $Trial.App = [Diagnostics.Process]::Start($launch)
     $app = $Trial.App
+    $Trial.Scope.AppTime = $app.StartTime.ToFileTimeUtc()
+    $Trial.Scope.Pending = $true
+    $Trial.AppOut = $app.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $Trial.AppErr = $app.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
     if ([AurigaChecks.ProcessCount]::Image($app) -ne $Trial.Desktop) { throw 'Desktop image mismatch' }
     do {
         $app.Refresh()

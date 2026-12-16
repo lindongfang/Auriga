@@ -1,0 +1,90 @@
+// 用直连替身的合成记录重放检查点。每项反例仅修改本次独立副本，原件保持不变。
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { auditDrivers } from './desktop-driver-audit.mjs'
+
+function sample(parent, groups) {
+  const root = join(parent, 'npkg-' + randomUUID().replaceAll('-', ''))
+  mkdirSync(root, { mode: 0o700 })
+  for (const driver of ['agy', 'codex']) mkdirSync(join(root, driver))
+  for (const rows of groups) {
+    const { driver, pid, created } = rows[0]
+    const file = join(root, driver, 'events-' + pid + '-' + created + '.jsonl')
+    writeFileSync(file, rows.map(row => JSON.stringify(row) + '\n').join(''), { flag: 'wx' })
+  }
+  return root
+}
+
+export function verifyDriverAudit(parent, probe, shared, resumed) {
+  const until = match => shared.slice(0, shared.findIndex(match))
+  const native = shared.find(row => row.label === 'codex-b').native
+  const restart = resumed.map(row => row.native ? { ...row, native } : row)
+  const checkpoints = {
+    node: [],
+    catalog: [probe, shared.slice(0, 4)],
+    active: [probe, until(row => row.stage === 'closed')],
+    closed: [probe, until(row => row.stage === 'reopened')],
+    reopened: [probe, until(row => row.event === 'turn/interrupt')],
+    completed: [probe, until(row => row.event === 'thread/unsubscribe')],
+    stopped: [probe, shared],
+    restart: [probe, shared],
+    reload: [probe, shared, restart.slice(0, 4)],
+    restored: [probe, shared, restart.slice(0, -1)],
+    finished: [probe, shared, restart],
+  }
+  const stages = Object.keys(checkpoints)
+  const successful = new Map()
+  function replay(stage, groups) {
+    const root = sample(parent, groups)
+    const index = stages.indexOf(stage)
+    if (index > 0) {
+      const prior = stages[index - 1]
+      const file = 'drivers-' + prior + '.json'
+      copyFileSync(join(successful.get(prior), file), join(root, file))
+    }
+    const counts = auditDrivers(root, 'shared', stage)
+    successful.set(stage, root)
+    return counts
+  }
+  for (const stage of stages) {
+    const counts = replay(stage, checkpoints[stage])
+    if (stage === 'reopened') assert.deepEqual(counts, { agy: 1, codex: 1, probes: 2, lists: 3 })
+    if (stage === 'restored') assert.deepEqual(counts, { agy: 0, codex: 1, probes: 1, lists: 2 })
+  }
+  let rejected = 0
+  function reject(stage, mutate, reason) {
+    const groups = structuredClone(checkpoints[stage])
+    mutate(groups)
+    assert.throws(() => replay(stage, groups), reason, stage + ' rejection ' + (rejected + 1))
+    rejected++
+  }
+  const extraList = { event: 'model/list' }
+  for (const stage of ['closed', 'reopened', 'reload', 'restored']) {
+    reject(stage, groups => groups.at(-1).push(extraList), /unexpected (background|driver) method/)
+    reject(stage, groups => {
+      if (stage === 'reload') groups.push([{ ...probe[0], pid: 1000000 }, probe[1]])
+      groups.push([{ ...probe[0], pid: 1000001 }, probe[1]])
+    },
+      /unexpected (probe|driver count)/)
+    reject(stage, groups => groups.push([{ ...shared[0], pid: 1000002 }, ...shared.slice(1, 4)]),
+      /unexpected shared process/)
+  }
+  reject('catalog', groups => groups[1].push(extraList), /unexpected background method/)
+  reject('active', groups => groups[1].splice(5, 0, extraList), /driver method order/)
+  reject('closed', groups => groups[0].push({ event: 'session/list' }), /unexpected probe/)
+  reject('reopened', groups => groups[1].push({ event: 'thread/list' }), /unexpected driver method/)
+  reject('reopened', groups => groups[1][0].created += '1', /lost or replaced process/)
+  reject('reopened', groups => groups[0].push(...groups[1].splice(-2)), /unexpected probe/)
+  reject('reload', groups => groups[2].push(restart[4]), /unexpected background method/)
+  reject('restored', groups => { groups[2][4].native = 'other' }, /different restored session/)
+  reject('restored', groups => { groups[2][4].observedModel = 'npkg-first' }, /binding mismatch/)
+  reject('restored', groups => { delete groups[2][4].observedModel }, /binding mismatch/)
+  reject('restored', groups => { groups[2][4].cwd = 'workspace' }, /binding mismatch/)
+  reject('restored', groups => { groups[2][6].noOverrides = false }, /invalid turn request/)
+  reject('catalog', groups => { groups[1][0].environmentMatches = false }, /arguments or environment/)
+  reject('catalog', groups => { delete groups[0][0].ipcStripped }, /arguments or environment/)
+  reject('catalog', groups => { groups[1][0].cwd = 'workspace' }, /unexpected shared process/)
+  console.log('Fixture audit passed. All ' + stages.length + ' checkpoints and ' + rejected + ' refusals exercised.')
+}

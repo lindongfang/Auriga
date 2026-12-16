@@ -1,5 +1,17 @@
 #Requires -Version 7.4
 # 仅供独立验收的新根，配合 desktop-observation.ps1 使用。
+function Get-AurigaPublicEnvironmentHash([string]$Nonce) {
+    # 与两份替身的白名单一致。只把本轮比较用的摘要交给替身。
+    $fields = @($Nonce)
+    foreach ($name in 'PATH','PATHEXT','OS','PROCESSOR_ARCHITECTURE') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ([string]::IsNullOrEmpty($value)) { throw 'Missing public environment input' }
+        $fields += $value
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($fields -join [char]0))
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+
 function New-AurigaDriverRun([string]$Parent,[string]$AcpMock,[string]$CodexMock) {
     $nonce = [Guid]::NewGuid().ToString('N')
     $root = Join-Path $Parent "npkg-$nonce"
@@ -8,6 +20,7 @@ function New-AurigaDriverRun([string]$Parent,[string]$AcpMock,[string]$CodexMock
     $data = Join-Path $root 'data'
     New-AurigaTestRoot $workspace
     New-AurigaTestRoot $data
+    $environment = Get-AurigaPublicEnvironmentHash $nonce
     $programs = @{}
     $entries = @{}
     $hashes = @{}
@@ -20,6 +33,7 @@ function New-AurigaDriverRun([string]$Parent,[string]$AcpMock,[string]$CodexMock
         [IO.File]::Copy($source,$programs[$driver],$false)
         if ((Get-FileHash -LiteralPath $programs[$driver]).Hash -cne $hashes[$driver]) { throw 'Wrong mock copy' }
         [IO.File]::WriteAllText((Join-Path $folder 'driver.txt'),"v1 $driver $nonce")
+        [IO.File]::WriteAllText((Join-Path $folder 'environment.sha256'),$environment)
         $entries[$driver] = @{
             enabled=$true; customProgram=$programs[$driver]
             source=$(if ($driver -eq 'agy') { 'declarative_acp' } else { 'builtin_plugin' })
@@ -48,11 +62,15 @@ function Read-AurigaDriverEvents($Run,[ValidateSet('agy','codex')][string]$Drive
         for ($i=0; $i -lt $lines.Count-1; $i++) {
             $record = $lines[$i] | ConvertFrom-Json -AsHashtable
             if ($i -eq 0) {
-                if ($record.event -cne 'launch' -or $record.driver -cne $Driver -or !$record.noTestOverrides -or
+                if ($record.event -cne 'launch' -or $record.driver -cne $Driver -or
+                    $record.noTestOverrides -isnot [bool] -or !$record.noTestOverrides -or
+                    $record.ipcStripped -isnot [bool] -or !$record.ipcStripped -or
+                    $record.environmentMatches -isnot [bool] -or !$record.environmentMatches -or
+                    !$record.cwd -or $record.created -cnotmatch '^[1-9][0-9]+$' -or
                     $file.Name -cne "events-$($record.pid)-$($record.created).jsonl") { throw 'Driver identity missing' }
                 $launch = $record
             }
-            if ($record.event -eq 'failed') { throw "Fixture $Driver failed ($($record.reason))" }
+            if ($record.event -eq 'failed') { throw "Fixture $Driver failed" }
             $record.processId = $launch.pid
             $record.createdTime = $launch.created
             $record
@@ -90,5 +108,10 @@ function Assert-AurigaDriverConfig($Run) {
     if ((Get-FileHash -LiteralPath $Run.Config).Hash -cne $Run.Hashes.config) { throw 'Driver configuration was modified' }
     foreach ($driver in 'agy','codex') {
         if ((Get-FileHash -LiteralPath $Run.Programs[$driver]).Hash -cne $Run.Hashes[$driver]) { throw 'Driver changed' }
+        $folder = Join-Path $Run.Root $driver
+        if ([IO.File]::ReadAllText((Join-Path $folder 'driver.txt')) -cne "v1 $driver $($Run.Nonce)" -or
+            [IO.File]::ReadAllText((Join-Path $folder 'environment.sha256')) -cne (Get-AurigaPublicEnvironmentHash $Run.Nonce)) {
+            throw 'Driver observation inputs changed'
+        }
     }
 }

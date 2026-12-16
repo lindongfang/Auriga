@@ -56,40 +56,26 @@ fn auri_bin_path() -> PathBuf {
 }
 
 fn remaining_processes(launches: &[Launch]) -> Vec<u32> {
-    #[cfg(windows)]
-    {
-        process_identity::Snapshot::read(launches)
-            .expect("enumerate OS processes")
-            .remaining(launches)
-    }
-    #[cfg(unix)]
-    {
-        launches
-            .iter()
-            .map(|launch| launch.pid)
-            .filter(|pid| {
-                let out = Command::new("ps")
-                    .args(["-p", &pid.to_string(), "-o", "stat="])
-                    .output()
-                    .expect("enumerate OS processes");
-                let s = String::from_utf8_lossy(&out.stdout);
-                !s.trim().is_empty() && !s.trim().starts_with('Z')
-            })
-            .collect()
-    }
+    process_identity::Snapshot::read(launches)
+        .expect("enumerate OS processes")
+        .remaining(launches)
 }
 
-fn is_os_pid_alive(launch: Launch) -> bool {
+fn may_still_be_running(launch: Launch) -> bool {
     !remaining_processes(&[launch]).is_empty()
+}
+
+fn confirmed_running(launch: Launch) -> bool {
+    process_identity::Snapshot::read(&[launch])
+        .expect("enumerate OS processes")
+        .confirms(launch)
 }
 
 fn reset_pid_log(path: &Path) {
     let _ = fs::remove_file(path);
-    #[cfg(windows)]
     let _ = fs::remove_file(path.with_added_extension("creation"));
 }
 
-#[cfg(windows)]
 #[test]
 fn dbnd_011_external_checks_process_identity() {
     process_identity::assert_identity_controls();
@@ -98,14 +84,19 @@ fn dbnd_011_external_checks_process_identity() {
     let pid = std::process::id();
     fs::write(&path, format!("{pid}\n")).unwrap();
     assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
+    assert!(!confirmed_running(read_pid_log(&path)[0]));
     let created = auriga_platform::process::test_current_process_creation().unwrap();
     let times = path.with_added_extension("creation");
-    fs::write(&times, format!("{pid} 1\n")).unwrap();
-    assert!(!is_os_pid_alive(read_pid_log(&path)[0]));
+    let prior = if created == 1 { 2 } else { 1 };
+    fs::write(&times, format!("{pid} {prior}\n")).unwrap();
+    assert!(!may_still_be_running(read_pid_log(&path)[0]));
     fs::write(&path, format!("{pid}\n{pid}\n")).unwrap();
     assert_eq!(remaining_processes(&read_pid_log(&path)), [pid, pid]);
-    fs::write(&times, format!("{pid} {created}\n{pid} 1\n")).unwrap();
+    fs::write(&times, format!("{pid} {created}\n{pid} {prior}\n")).unwrap();
     assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
+    let records = read_pid_log(&path);
+    assert!(confirmed_running(records[0]));
+    assert!(!confirmed_running(records[1]));
 }
 
 async fn assert_all_logged_pids_dead(pid_log: &Path, context: &str) {
@@ -670,7 +661,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     );
     let pids = read_pid_log(&pid_log);
     assert_eq!(pids.len(), 1);
-    assert!(is_os_pid_alive(pids[0]), "活跃底层 ACP 子进程必须存活");
+    assert!(confirmed_running(pids[0]), "活跃底层 ACP 子进程必须存活");
     assert!(host_hold.process_registry().is_pid_managed(pids[0].pid));
 
     drop(client2);
@@ -1323,11 +1314,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 1");
     let ro_pid_1 = *read_pid_log(&pid_ev).last().expect("ro pid 1");
     let dl1 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_1) && Instant::now() < dl1 {
+    while may_still_be_running(ro_pid_1) && Instant::now() < dl1 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_1),
+        !may_still_be_running(ro_pid_1),
         "ephemeral list 1 只读子进程完成即退出"
     );
 
@@ -1386,11 +1377,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 2");
     let ro_pid_2 = *read_pid_log(&pid_ev).last().expect("ro pid 2");
     let dl2 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_2) && Instant::now() < dl2 {
+    while may_still_be_running(ro_pid_2) && Instant::now() < dl2 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_2),
+        !may_still_be_running(ro_pid_2),
         "ephemeral list 2 只读子进程完成即退出"
     );
     let (new_sid, _) = create_session_and_sub(&mut owner_ev, &ws, "sub-ev").await;
@@ -1418,11 +1409,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 3");
     let ro_pid_3 = *read_pid_log(&pid_ev).last().expect("ro pid 3");
     let dl3 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_3) && Instant::now() < dl3 {
+    while may_still_be_running(ro_pid_3) && Instant::now() < dl3 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_3),
+        !may_still_be_running(ro_pid_3),
         "ephemeral list 3 只读子进程完成即退出"
     );
     let _ = owner_ev
@@ -1446,11 +1437,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn before shutdown");
     let ro_pid_4 = *read_pid_log(&pid_ev).last().expect("ro pid 4");
     let dl4 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_4) && Instant::now() < dl4 {
+    while may_still_be_running(ro_pid_4) && Instant::now() < dl4 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_4),
+        !may_still_be_running(ro_pid_4),
         "ephemeral list 4 只读子进程完成即退出"
     );
 
@@ -2305,14 +2296,17 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
 
     // 删 A 后立即校验 A 的受管 ACP 进程退出且 B 进程仍存活：
     let pid_deadline = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(pid_a) && Instant::now() < pid_deadline {
+    while may_still_be_running(pid_a) && Instant::now() < pid_deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(
-        !is_os_pid_alive(pid_a),
+        !may_still_be_running(pid_a),
         "会话 A 的 ACP 进程必须在硬删除后退出"
     );
-    assert!(is_os_pid_alive(pid_b), "对照会话 B 的 ACP 进程必须保持存活");
+    assert!(
+        confirmed_running(pid_b),
+        "对照会话 B 的 ACP 进程必须保持存活"
+    );
 
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -3416,7 +3410,6 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     // 阶段 B：5 会话缩时空闲卸载 + session/resume 原代际续轮次无感唤醒：
     reset_pid_log(&pid_log);
     assert!(!pid_log.exists());
-    #[cfg(windows)]
     assert!(!pid_log.with_added_extension("creation").exists());
     let data_b = tmp.sub("data-b");
     let log_b = tmp.sub("log-b");

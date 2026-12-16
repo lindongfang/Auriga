@@ -2327,18 +2327,83 @@ fn windows_process_times(proc_guard: &OwnedWindowsHandle) -> Result<(u64, u64), 
     Ok((filetime_to_u64(creation), total_ticks_100ns))
 }
 
-#[cfg(all(windows, feature = "test-support"))]
-fn test_creation_time(pid: u32) -> Option<u64> {
-    let handle = open_windows_query_process(pid)?;
-    let (created, _) = windows_process_times(&handle).ok()?;
-    (created != 0).then_some(created)
+/// 测试专用。只在同机同一次启动期间与 PID 联合比较，不作为授权或终止依据。
+/// Windows 保留 FILETIME，Linux 保留启动以来的时钟滴答，macOS 保留创建时间的微秒值。
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn test_process_creation(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let handle = open_windows_query_process(pid)?;
+        let (created, _) = windows_process_times(&handle).ok()?;
+        (created != 0).then_some(created)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        linux_start_ticks(pid, &stat)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+        // SAFETY: proc_bsdinfo 仅含整数和定长字节数组，全零值有效。
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        // SAFETY: 写入独占且对齐的结构体，长度与 PROC_PIDTBSDINFO 的目标类型一致。
+        let read = unsafe {
+            libc::proc_pidinfo(
+                i32::try_from(pid).ok()?,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if read != size || info.pbi_pid != pid || info.pbi_status == libc::SZOMB {
+            return None;
+        }
+        macos_start_micros(info.pbi_start_tvsec, info.pbi_start_tvusec)
+    }
 }
 
-/// 返回当前测试夹具的 Windows 创建时间，UTC FILETIME 原始 100 ns 计数。
-#[cfg(all(windows, feature = "test-support"))]
+#[cfg(any(test, all(target_os = "linux", feature = "test-support")))]
+fn linux_start_ticks(pid: u32, stat: &[u8]) -> Option<u64> {
+    // comm 可含空白、右括号和非 UTF-8 字节。仅解析最后一个右括号之后的 ASCII 字段。
+    let rest = stat.strip_prefix(format!("{pid} (").as_bytes())?;
+    let end = rest.iter().rposition(|&byte| byte == b')')?;
+    let mut fields = std::str::from_utf8(rest[end..].strip_prefix(b") ")?)
+        .ok()?
+        .split_ascii_whitespace();
+    let state = fields.next()?;
+    if state.len() != 1 || matches!(state, "X" | "x" | "Z") {
+        return None;
+    }
+    // 已消费第 3 字段 state，余下从第 4 字段起，starttime 是第 22 字段。
+    fields
+        .nth(18)?
+        .parse::<u64>()
+        .ok()
+        .filter(|&time| time != 0)
+}
+
+#[cfg(any(test, all(target_os = "macos", feature = "test-support")))]
+fn macos_start_micros(seconds: u64, micros: u64) -> Option<u64> {
+    if micros >= 1_000_000 {
+        return None;
+    }
+    seconds
+        .checked_mul(1_000_000)?
+        .checked_add(micros)
+        .filter(|&time| time != 0)
+}
+
+/// 返回当前测试夹具与外部采样使用的同一系统创建标识。
+#[cfg(feature = "test-support")]
 #[must_use]
 pub fn test_current_process_creation() -> Option<u64> {
-    test_creation_time(std::process::id())
+    test_process_creation(std::process::id())
 }
 
 /// 在测试进程内枚举系统进程，并为指定编号采样创建时间。身份不可读时保留编号。
@@ -2373,7 +2438,7 @@ pub fn test_windows_processes(tracked: &[u32]) -> std::io::Result<Vec<(u32, Opti
             .into_iter()
             .map(|pid| {
                 let creation = if tracked.contains(&pid) {
-                    test_creation_time(pid)
+                    test_process_creation(pid)
                 } else {
                     None
                 };
@@ -2504,6 +2569,38 @@ mod tests {
     const HELPER_MODE_ENV: &str = "AURIGA_TEST_PROCESS_HELPER_MODE";
     const HELPER_OUT_ENV: &str = "AURIGA_TEST_PROCESS_HELPER_OUT";
     const HELPER_HOLD_MS_ENV: &str = "AURIGA_TEST_PROCESS_HOLD_MS";
+
+    #[test]
+    fn linux_creation_reads_stat_field_22_after_the_entire_comm() {
+        let stat = b"37 (a) \xff\n(b) c) R 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 4294967297 23\n";
+        assert_eq!(linux_start_ticks(37, stat), Some(4_294_967_297));
+        assert_eq!(linux_start_ticks(38, stat), None);
+        for (state, start) in [("Z", "55"), ("X", "55"), ("R", ""), ("R", "0"), ("R", "-1")] {
+            let row = format!(
+                "37 (test) {state} 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 {start}"
+            );
+            assert_eq!(linux_start_ticks(37, row.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn macos_creation_preserves_microseconds_and_rejects_invalid_time() {
+        assert_eq!(macos_start_micros(123, 0), Some(123_000_000));
+        assert_eq!(macos_start_micros(123, 1), Some(123_000_001));
+        assert_eq!(macos_start_micros(0, 0), None);
+        assert_eq!(macos_start_micros(123, 1_000_000), None);
+        assert_eq!(macos_start_micros(u64::MAX, 1), None);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_process_creation_matches_repeated_samples() {
+        let created = test_current_process_creation().expect("current process creation");
+        assert_ne!(created, 0);
+        assert_eq!(test_process_creation(std::process::id()), Some(created));
+        assert_eq!(test_process_creation(0), None);
+        assert_eq!(test_process_creation(u32::MAX), None);
+    }
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         let id = crate::random::generate_host_boot_id().unwrap_or(1);

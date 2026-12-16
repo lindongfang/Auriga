@@ -25,14 +25,13 @@ static UINT status(MSIHANDLE session, bool ok, PCWSTR message) {
 }
 
 AU_EXPORT AuRecover(MSIHANDLE session) {
-    WCHAR selected[2] = {0}, parent[2] = {0};
+    WCHAR selected[2] = {0};
     DWORD count = ARRAYSIZE(selected);
     Locations paths;
     Journal j;
     bool ok = MsiGetPropertyW(session,L"AURIGARECOVER",selected,&count) == ERROR_SUCCESS &&
         !wcscmp(selected,L"1");
-    count = ARRAYSIZE(parent);
-    ok = ok && MsiGetPropertyW(session,L"UPGRADINGPRODUCTCODE",parent,&count) == ERROR_SUCCESS && !count &&
+    ok = ok && recovery_outer(session) &&
         locations(&paths) && same_package(session,&paths) && healthy(session) && load_journal(&paths,&j) &&
         valid_action(&j.outer,&paths) && (j.phase == COMMITTED || j.phase == ROLLED_BACK) &&
         finalize_markers(session,&paths,&j.outer,j.phase,true,true);
@@ -45,14 +44,30 @@ AU_EXPORT AuRecover(MSIHANDLE session) {
 AU_EXPORT AuCheck(MSIHANDLE session) {
     Locations paths;
     Action action;
-    return status(session,locations(&paths) && prepare_action(session,&paths,&action),
-        L"Auriga verified user, directories, registration and occupancy.");
+    CheckReason reason = CHECK_PATHS;
+    if (locations(&paths) && prepare_action(session,&paths,&action,&reason))
+        return status(session,true,L"Auriga verified user, directories, registration and occupancy.");
+    PCWSTR label;
+    switch (reason) {
+        case CHECK_IDENTITY: label = L"identity"; break;
+        case CHECK_PATHS: label = L"paths"; break;
+        case CHECK_REGISTRATION: label = L"registration"; break;
+        case CHECK_RESTART: label = L"restart"; break;
+        case CHECK_NODE_BUSY: label = L"node-busy"; break;
+        case CHECK_DESKTOP_BUSY: label = L"desktop-busy"; break;
+        default: label = L"unknown"; break;
+    }
+    WCHAR message[AU_PATH];
+    if (FORMAT(message,L"Auriga preflight blocked: %s. Maintenance cancelled.",label))
+        (void)report(session,INSTALLMESSAGE_ERROR,message);
+    return ERROR_INSTALL_FAILURE;
 }
 
 AU_EXPORT AuPrepare(MSIHANDLE session) {
     Locations paths;
     Action action = {0};
-    bool ok = locations(&paths) && prepare_action(session,&paths,&action);
+    CheckReason reason;
+    bool ok = locations(&paths) && prepare_action(session,&paths,&action,&reason);
 #ifdef AU_SAMPLE
     ok = ok && action.operation == UPGRADE_PAIR;
 #endif

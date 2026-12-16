@@ -12,6 +12,6 @@ export function guardChecks(dir, chain, kind, pair) {
   const exe = join(dir,'guard-check.exe')
   const id = measure(exe)
   const facts = invoke(exe,[],{ cwd:dir, phase:'guard-check', err:join(dir,'check.err') })
-  requireFact(facts.startsWith('private hive, marker ownership, occupancy, 11 modeled transactions'),'missing-guard-proof')
+  requireFact(facts.trim() === 'private hive, marker ownership, user routing, occupancy, 11 modeled transactions and 10 journal fault cases passed','missing-guard-proof')
   return { ...id, facts }
 }

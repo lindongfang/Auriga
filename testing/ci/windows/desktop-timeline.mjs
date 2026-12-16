@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { basename, join } from 'node:path'
 import { lstatSync, readFileSync } from 'node:fs'
+import { auditDrivers } from './desktop-driver-audit.mjs'
 
 function requireCheck(ok, reason) {
   if (!ok) throw Object.assign(new Error(), { check: reason })
@@ -13,7 +14,7 @@ function events(db, sessionId, label, resume) {
   const snapshot = db.prepare('SELECT generation,last_event_seq,has_write_gap FROM transcript_sessions WHERE root_session_id=?').get(sessionId)
   if (!snapshot) return null
   requireCheck(snapshot.has_write_gap === 0, 'display gap')
-  const rows = db.prepare('SELECT item_kind,event_seq,turn_index,is_complete,payload_json FROM transcript_events WHERE root_session_id=? AND generation=? ORDER BY event_seq').all(sessionId, snapshot.generation)
+  const rows = db.prepare("SELECT item_kind,event_seq,turn_index,is_complete,payload_json,json_extract(payload_json,'$.itemKey') AS item_key FROM transcript_events WHERE root_session_id=? AND generation=? ORDER BY event_seq").all(sessionId, snapshot.generation)
   const list = type => rows.filter(e => e.item_kind === type)
   const prompt = 'npkg-' + label
   const payload = e => JSON.parse(e.payload_json).textDelta
@@ -22,6 +23,18 @@ function events(db, sessionId, label, resume) {
   if (!primary.length) return null
   requireCheck(primary.length === 1 && follow.length <= 1 && list('user_prompt').length === 1 + follow.length, 'repeated or foreign input')
   const messages = list('assistant_message')
+  const ends = rows.filter(e => e.item_key?.endsWith(':turn_end'))
+  const prompts = [...primary, ...follow]
+  requireCheck(ends.length === prompts.length && messages.filter(e => e.is_complete).length === ends.length,
+    'terminal count')
+  for (const [index, input] of prompts.entries()) {
+    const end = ends[index]
+    requireCheck(end.item_kind === 'assistant_message' && end.is_complete === 1 &&
+      end.turn_index === input.turn_index && end.item_key === 't' + input.turn_index + ':turn_end' &&
+      end.event_seq > input.event_seq && end.event_seq <= snapshot.last_event_seq &&
+      (!index || (ends[index - 1].event_seq < input.event_seq && input.turn_index > prompts[index - 1].turn_index)),
+    'invalid terminal')
+  }
   const answer = messages.filter(e => e.turn_index === primary[0].turn_index).map(payload).join('')
   const stages = ['started', 'closed', 'reopened']
   if (label === 'codex-b') stages.push('sibling-cancelled')
@@ -30,7 +43,7 @@ function events(db, sessionId, label, resume) {
     generation: digest(snapshot.generation), seq: snapshot.last_event_seq, inputs: list('user_prompt').length,
     approvals: list('approval_card').length,
     resumeReply: follow.length === 1 && messages.some(e => e.turn_index === follow[0].turn_index && payload(e).includes(resume.slice(5) + '-started')),
-    complete: messages.filter(e => e.is_complete).length,
+    complete: ends.length, primaryTurn: ends[0].turn_index, primaryEndSeq: ends[0].event_seq,
   }
 }
 
@@ -47,8 +60,12 @@ function proof(root, label, native) {
   const control = new DatabaseSync(join(data, 'control.db'), { readOnly: true })
   try {
     control.exec('PRAGMA query_only=ON; BEGIN')
-    const row = control.prepare('SELECT session_id FROM sessions WHERE harness_id=? AND native_session_id=?').get(tag, tag === 'codex' ? 'codex-thread:' + native : native)
+    const row = control.prepare('SELECT session_id,canonical_path FROM sessions JOIN workspaces USING(workspace_id) WHERE harness_id=? AND native_session_id=?').get(tag, tag === 'codex' ? 'codex-thread:' + native : native)
     if (!row) return null
+    const workspace = join(root, label === 'codex-b' ? 'workspace-b' : 'workspace')
+    requireCheck(row.canonical_path.replace(/^\\\\\?\\/, '') === workspace, 'wrong persisted workspace')
+    requireCheck(!control.prepare("SELECT 1 FROM command_idempotency WHERE kind='SessionConfigUpdate' LIMIT 1").get(),
+      'unexpected configuration change')
     const receipts = control.prepare("SELECT payload FROM command_idempotency WHERE kind='SessionPrompt' ORDER BY created_at_ms,rowid").all()
     const runs = receipts.map(r => JSON.parse(r.payload).SessionPrompt)
       .filter(r => r.session_id === row.session_id).map(r => r.run_id)
@@ -70,8 +87,14 @@ function proof(root, label, native) {
 }
 
 try {
-  const result = proof(...process.argv.slice(2))
-  if (result) console.log(JSON.stringify(result))
+  const [mode, ...args] = process.argv.slice(2)
+  let result
+  if (mode === '--check-runtime') {
+    const sqlite = new DatabaseSync(':memory:')
+    try { result = { sqlite: sqlite.prepare('SELECT 1 AS ok').get().ok === 1 } } finally { sqlite.close() }
+  } else if (mode === '--drivers') result = auditDrivers(...args)
+  else result = proof(mode, ...args)
+  if (result) console.log(JSON.stringify({ ...result, runtime: process.version }))
   else process.exitCode = 3
 } catch (err) {
   const sqlite = err.code === 'ERR_SQLITE_ERROR' && Number.isInteger(err.errcode)

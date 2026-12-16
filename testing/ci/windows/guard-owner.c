@@ -98,7 +98,8 @@ bool validate_markers(const Locations *p, const Journal *j) {
 }
 
 // 每步先保存即将删除的唯一条目，再按原句柄置删除标记。中断重开只容许该一项已消失。
-static bool release_one(const Locations *p, Journal *j) {
+static bool release_one(const Locations *p, Journal *j, bool recovery) {
+    (void)recovery;
     if (!validate_markers(p,j)) return false;
     DWORD bit = next_dir(j);
     WCHAR path[AU_PATH];
@@ -110,6 +111,9 @@ static bool release_one(const Locations *p, Journal *j) {
         if (!update_journal(j)) return false;
     }
     if (!(continuing && absent(path)) && !check_dir(path,id,NULL,NULL,true)) return false;
+#ifdef AU_ROOTGAP
+    if (bit == ROOT_DIR && !recovery) return false;
+#endif
     j->deleting = 0;
     j->remaining &= ~bit;
     return update_journal(j) && validate_markers(p,j);
@@ -181,16 +185,22 @@ bool mark_retired(const Locations *p, const Action *a) {
     return update_journal(&j);
 }
 
+static bool can_rollback_commit(const Journal *journal, DWORD direction, bool release) {
+    return direction == ROLLED_BACK && release && journal->phase == COMMITTED &&
+        journal->remaining == (ROOT_DIR | OUTER_DIR) && !journal->deleting;
+}
+
 static bool inner_exit(const Locations *p, const Action *a, Journal *j, DWORD direction, bool release) {
     // 外层终检通过后仍可能因未提交的后续操作回滚。内层正常退出时已释放自己的
     // 标识，只有同一次内层的后续通知可以空操作返回，不替外层记录方向或清理。
-    if ((j->phase == INNER_LEFT || j->phase == VERIFIED) && !(j->remaining & INNER_DIR))
+    if ((j->phase == INNER_LEFT || j->phase == VERIFIED || can_rollback_commit(j,direction,release)) &&
+        !(j->remaining & INNER_DIR))
         return j->inner[0] && SAME(j->inner,a->transaction);
     if (j->phase == READY_FOR_INNER && !j->inner[0]) return direction == ROLLED_BACK;
     if (j->phase != INNER_JOINED || !(j->remaining & INNER_DIR) ||
         !layout(p,a,direction == ROLLED_BACK ? RESTORED : FINAL_STATE,true)) return false;
     if (!release) return true;
-    if (!release_one(p,j)) return false;
+    if (!release_one(p,j,false)) return false;
     j->phase = INNER_LEFT;
     return update_journal(j);
 }
@@ -209,7 +219,8 @@ bool finalize_markers(MSIHANDLE session, const Locations *p, const Action *a,
     if (recovery || (direction == COMMITTED && release)) {
         if (j.phase != direction) return false;
     } else {
-        if (j.phase >= COMMITTED || (direction == COMMITTED && j.phase != VERIFIED)) return false;
+        if (j.phase >= COMMITTED && !can_rollback_commit(&j,direction,release)) return false;
+        if (direction == COMMITTED && j.phase != VERIFIED) return false;
         j.phase = direction;
         if (!update_journal(&j)) return false;
     }
@@ -221,10 +232,13 @@ bool finalize_markers(MSIHANDLE session, const Locations *p, const Action *a,
     if (!recovery && !trial_pause(session,L"BeforeCleanup")) return false;
 #endif
     while (j.remaining) {
-        if (!release_one(p,&j)) return false;
+        if (!release_one(p,&j,recovery)) return false;
 #ifdef AU_PARTIAL
         if (!recovery) return false;
 #endif
     }
+#ifdef AU_CLEARFAILURE
+    if (!recovery) return false;
+#endif
     return clear_journal(&j);
 }

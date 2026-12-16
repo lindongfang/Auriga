@@ -8,27 +8,19 @@ function Get-AurigaEndpointProcess($Trial,[switch]$Exited) {
     $cmd.Environment['AURIGA_TEST_NPKG_NODE'] = $Trial.Node
     $null = $cmd.Environment.Remove('AURIGA_TEST_NPKG_EXITED')
     if ($Exited) { $cmd.Environment['AURIGA_TEST_NPKG_EXITED'] = '1' }
-    $probe = [Diagnostics.Process]::Start($cmd)
+    $text = Invoke-AurigaTestTool $cmd 12000
+    if ($Exited) {
+        if (!$text.Contains('NPKG-007 exited endpoint=false reacquired=true released=true')) { throw 'No exit proof' }
+        return
+    }
+    if ($text -notmatch 'NPKG-007 pid=([1-9][0-9]*) created=([1-9][0-9]*) protocol=([0-9]+)') { throw 'No server identity' }
+    $server = [Diagnostics.Process]::GetProcessById([int]$Matches[1])
     try {
-        $out = $probe.StandardOutput.ReadToEndAsync()
-        $err = $probe.StandardError.ReadToEndAsync()
-        if (!$probe.WaitForExit(12000) -or $probe.ExitCode) { throw 'Independent node observation failed' }
-        $text = $out.GetAwaiter().GetResult()
-        if ($Exited) {
-            if (!$text.Contains('NPKG-007 exited endpoint=false reacquired=true released=true')) { throw 'No exit proof' }
-            return
-        }
-        if ($text -notmatch 'NPKG-007 pid=([1-9][0-9]*) created=([1-9][0-9]*) protocol=([0-9]+)') { throw 'No server identity' }
-        $server = [Diagnostics.Process]::GetProcessById([int]$Matches[1])
         $Trial.Protocol = [uint32]$Matches[3]
-        if ($server.StartTime.ToFileTimeUtc() -ne [long]$Matches[2] -or
-            [AurigaChecks.ProcessCount]::Image($server) -ne $Trial.Node -or
-            ![AurigaChecks.FileUsers]::SameUser($server)) {
-            $server.Dispose()
-            throw 'Unexpected kernel peer'
-        }
+        Assert-AurigaTestChild $server $Trial.Scope.Node ([long]$Matches[2])
+        if (!$Trial.Counter.Includes($server)) { throw 'Unexpected kernel peer' }
         $server
-    } finally { $probe.Dispose() }
+    } catch { $server.Dispose(); throw }
 }
 
 function Assert-AurigaDaemon($Trial,[switch]$CheckFiles) {
@@ -39,7 +31,10 @@ function Assert-AurigaDaemon($Trial,[switch]$CheckFiles) {
                 throw 'The owner changed during the trial'
             }
         } finally { $found.Dispose() }
-    } else { $Trial.Owner = $found }
+    } else {
+        $Trial.Owner = $found
+        $Trial.Scope.OwnerTime = $found.StartTime.ToFileTimeUtc()
+    }
     if ($Trial.App -and ($Trial.App.HasExited -or $Trial.App.Id -eq $Trial.Owner.Id -or
         [AurigaChecks.ProcessCount]::Image($Trial.App) -ne $Trial.Desktop -or
         ![AurigaChecks.FileUsers]::SameUser($Trial.App))) { throw 'Unexpected workbench process' }
@@ -64,11 +59,7 @@ function Assert-AurigaDaemon($Trial,[switch]$CheckFiles) {
 }
 
 function Stop-AurigaObservedNode($Trial) {
-    Assert-AurigaDaemon $Trial
-    $null = & $Trial.Node stop --data-dir $Trial.Run.Data 2>$null
-    if ($LASTEXITCODE -or !$Trial.Owner.WaitForExit(15000) -or $Trial.Owner.ExitCode -or
-        (Get-AurigaTestStatus $Trial.Node $Trial.Run.Data)) { throw 'No confirmed owner exit' }
+    Stop-AurigaForegroundOwner $Trial
+    if (Get-AurigaTestStatus $Trial.Node $Trial.Run.Data) { throw 'No confirmed owner exit' }
     Get-AurigaEndpointProcess $Trial -Exited
-    $Trial.Owner.Dispose()
-    $Trial.Owner = $null
 }

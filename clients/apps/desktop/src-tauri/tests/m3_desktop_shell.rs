@@ -513,61 +513,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         "CARGO_BIN_EXE_auri-desktop 与 CARGO_BIN_EXE_auri 必须位于同级目录以通过默认受托路径核验"
     );
 
-    let tmp_smoke = TempTestDir::new("desk002-real-smoke");
-    let smoke_data = tmp_smoke.sub("data");
-    let smoke_logs = tmp_smoke.sub("logs");
-
-    let cold_out = Command::new(&debug_desktop)
-        .args([
-            "--data-dir",
-            &smoke_data.display().to_string(),
-            "--log-dir",
-            &smoke_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run debug auri-desktop cold smoke");
-    assert!(
-        cold_out.status.success(),
-        "真实桌面壳冷启动冒烟失败 {:?}: stderr={}",
-        cold_out.status,
-        String::from_utf8_lossy(&cold_out.stderr)
-    );
-
-    // 确认关闭桌面窗口后，后台 auri daemon 仍保持运行并响应 status。
-    let smoke_endpoint = LocalOwnerEndpoint::for_data_dir(&smoke_data).expect("smoke endpoint");
-    assert!(
-        LocalOwnerStream::try_connect(&smoke_endpoint).is_ok(),
-        "桌面壳关窗退出后，后台守护进程应继续存活"
-    );
-    let status_before_hot = Command::new(&debug_auri)
-        .args([
-            "status",
-            "--json",
-            "--data-dir",
-            &smoke_data.display().to_string(),
-        ])
-        .output()
-        .expect("auri status before hot attach");
-    assert!(status_before_hot.status.success());
-
-    let hot_out = Command::new(&debug_desktop)
-        .args([
-            "--data-dir",
-            &smoke_data.display().to_string(),
-            "--log-dir",
-            &smoke_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run debug auri-desktop hot smoke");
-    assert!(
-        hot_out.status.success(),
-        "真实桌面壳热附着冒烟失败 {:?}: stderr={}",
-        hot_out.status,
-        String::from_utf8_lossy(&hot_out.stderr)
-    );
-    shutdown_daemon_and_wait(&smoke_data, &smoke_logs);
+    startup::debug_smoke(debug_desktop.parent().unwrap());
 
     // 3.3 后台真实 auri daemon 被 OS 强杀时，对端通道立即观测到 EOF 断连且绝不删改 host.lock。
     let tmp_kill = TempTestDir::new("desk002-daemon-kill");

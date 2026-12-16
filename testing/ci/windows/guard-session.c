@@ -11,6 +11,10 @@ static bool matches(MSIHANDLE session, PCWSTR name, PCWSTR expected) {
     return get(session, name, raw, ARRAYSIZE(raw)) && !wcscmp(raw, expected);
 }
 
+bool recovery_outer(MSIHANDLE session) {
+    return matches(session,L"ParentProductCode",L"") && matches(session,L"UPGRADINGPRODUCTCODE",L"");
+}
+
 static bool summary_code(MSIHANDLE session) {
     MSIHANDLE database = MsiGetActiveDatabase(session), summary = 0;
     if (!database) return false;
@@ -100,7 +104,7 @@ static bool setup_inner(const Locations *p, Action *a, PCWSTR parent) {
     return owns_inner(&j, a);
 }
 
-static bool classify(MSIHANDLE session, const Locations *p, Action *a) {
+static bool classify(MSIHANDLE session, const Locations *p, Action *a, CheckReason *reason) {
     WCHAR parent[AU_ID] = {0}, old[AU_ID] = {0};
     INSTALLSTATE installed, planned;
     if (MsiGetFeatureStateW(session, L"Pair", &installed, &planned) != ERROR_SUCCESS ||
@@ -119,7 +123,7 @@ static bool classify(MSIHANDLE session, const Locations *p, Action *a) {
         if (planned != INSTALLSTATE_LOCAL || !matches(session, L"Installed", L"")) return false;
         if (old[0]) {
             if (a->version != AU_NEW || !SAME(old,versions[AU_OLD].product) ||
-                !registered_image(p,AU_OLD,&a->before)) return false;
+                !registered_image(p,AU_OLD,&a->before,reason)) return false;
             a->operation = UPGRADE_PAIR;
         } else a->operation = INSTALL_PAIR;
     }
@@ -127,22 +131,27 @@ static bool classify(MSIHANDLE session, const Locations *p, Action *a) {
     return true;
 }
 
-bool prepare_action(MSIHANDLE session, const Locations *p, Action *a) {
+bool prepare_action(MSIHANDLE session, const Locations *p, Action *a, CheckReason *reason) {
     GUID id;
     WCHAR dir[AU_PATH];
     ZeroMemory(a, sizeof(*a));
     a->format = AU_FORMAT;
     a->version = AU_VERSION;
-    return same_package(session,p) && healthy(session) &&
-        matches(session,L"AURIGARECOVER",L"") &&
-        version_dir(p, AU_VERSION, dir) &&
-        target(session,L"LocalAppDataFolder",p->local) && target(session,L"ProgramMenuFolder",p->menu) &&
-        target(session,L"AuPrograms",p->programs) && target(session,L"AuRoot",p->root) &&
-        target(session,L"AuVersion",dir) && MsiSetPropertyW(session,L"ARPINSTALLLOCATION",dir) == ERROR_SUCCESS &&
-        SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(&id, a->transaction, AU_ID) == AU_ID &&
+    *reason = CHECK_IDENTITY;
+    if (!same_package(session,p) || !matches(session,L"AURIGARECOVER",L"")) return false;
+    *reason = CHECK_RESTART;
+    if (!healthy(session)) return false;
+    *reason = CHECK_PATHS;
+    if (!version_dir(p, AU_VERSION, dir) ||
+        !target(session,L"LocalAppDataFolder",p->local) || !target(session,L"ProgramMenuFolder",p->menu) ||
+        !target(session,L"AuPrograms",p->programs) || !target(session,L"AuRoot",p->root) ||
+        !target(session,L"AuVersion",dir) || MsiSetPropertyW(session,L"ARPINSTALLLOCATION",dir) != ERROR_SUCCESS)
+        return false;
+    *reason = CHECK_REGISTRATION;
+    return SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(&id, a->transaction, AU_ID) == AU_ID &&
         COPY(a->family,AU_FAMILY) && COPY(a->product,versions[AU_VERSION].product) &&
         COPY(a->package,compiled.package) && COPY(a->sid,p->sid) &&
-        classify(session,p,a) && valid_action(a,p) && layout(p,a,ORIGINAL,true);
+        classify(session,p,a,reason) && valid_action(a,p) && inspect_layout(p,a,ORIGINAL,true,reason);
 }
 
 static const WCHAR hex[] = L"0123456789ABCDEF";

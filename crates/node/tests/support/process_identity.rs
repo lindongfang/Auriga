@@ -1,4 +1,4 @@
-//! 一次启动对应一条记录。Windows 两侧均用内核原始的 UTC FILETIME，不经过字符串日期或毫秒换算。
+//! 一次启动对应一条记录。夹具和观察者都从系统读取同一平台的创建标识。
 use std::io;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,11 +50,8 @@ pub fn read_pid_log(path: &std::path::Path) -> Vec<Launch> {
         .lines()
         .map(|line| line.trim().parse::<u32>().expect("plain PID"))
         .collect::<Vec<_>>();
-    #[cfg(windows)]
     let identities =
         std::fs::read_to_string(path.with_added_extension("creation")).unwrap_or_default();
-    #[cfg(unix)]
-    let identities = String::new();
     pair_launches(&pids, &identities)
 }
 
@@ -67,12 +64,24 @@ impl Snapshot {
             &launches.iter().map(|p| p.pid).collect::<Vec<_>>(),
         );
         #[cfg(unix)]
-        let result = {
-            let _ = launches;
-            super::live_os_process_ids()
-                .map(|pids| pids.into_iter().map(|pid| (pid, None)).collect())
-                .map_err(io::Error::other)
-        };
+        let result = super::live_os_process_ids()
+            .map_err(io::Error::other)
+            .and_then(|pids| {
+                if !pids.contains(&std::process::id()) {
+                    return Err(io::Error::other("process table missing observer"));
+                }
+                Ok(pids
+                    .into_iter()
+                    .map(|pid| {
+                        let created = if launches.iter().any(|p| p.pid == pid) {
+                            auriga_platform::process::test_process_creation(pid)
+                        } else {
+                            None
+                        };
+                        (pid, created)
+                    })
+                    .collect())
+            });
         Self::from_sample(result)
     }
 
@@ -90,11 +99,8 @@ impl Snapshot {
 
     // 证明启动仍在运行要取得正面身份。缺身份时既不能确认存活，也不能排除残留。
     pub fn confirms(&self, launch: Launch) -> bool {
-        #[cfg(windows)]
-        if launch.created.is_none() {
-            return false;
-        }
-        self.0.contains(&(launch.pid, launch.created))
+        matches!(launch.created, Some(time) if time != 0)
+            && self.0.contains(&(launch.pid, launch.created))
     }
 
     pub fn remaining(&self, launches: &[Launch]) -> Vec<u32> {
@@ -115,22 +121,22 @@ impl Snapshot {
 pub fn report(stage: &str, launches: &[Launch]) {
     let known = launches.iter().filter(|p| p.created.is_some()).count();
     eprintln!("{stage} launches={} identities={known}", launches.len());
-    #[cfg(windows)]
     assert_eq!(known, launches.len(), "{stage} 缺少启动身份");
 }
 
-#[cfg(windows)]
 pub fn assert_identity_controls() {
     let pid = std::process::id();
     let created =
         auriga_platform::process::test_current_process_creation().expect("current creation");
     let current = Launch::new(pid, Some(created));
-    let prior = Launch::new(pid, Some(1));
+    let previous = if created == 1 { 2 } else { 1 };
+    let prior = Launch::new(pid, Some(previous));
     let unknown = Launch::new(pid, None);
     let live = Snapshot::read(&[current]).expect("system enumeration");
     assert!(live.confirms(current));
     assert!(!live.confirms(prior));
     assert!(!live.confirms(unknown));
+    assert!(Snapshot::read(&[current]).unwrap().confirms(current));
     assert_eq!(live.remaining(&[current, prior, unknown]), [pid, pid]);
     assert!(live.remaining(&[prior]).is_empty());
     // 首次与末次都有可能对应仍活跃的记录，不允许按编号去重。
@@ -139,7 +145,10 @@ pub fn assert_identity_controls() {
     let indistinguishable = Snapshot(vec![(pid, Some(created))]);
     assert_eq!(indistinguishable.remaining(&[current]), [pid]);
     for missing in [None, Some(0)] {
-        assert_eq!(Snapshot(vec![(pid, missing)]).remaining(&[prior]), [pid]);
+        let incomplete = Snapshot(vec![(pid, missing)]);
+        assert!(!incomplete.confirms(unknown));
+        assert!(!incomplete.confirms(current));
+        assert_eq!(incomplete.remaining(&[prior]), [pid]);
     }
     assert!(
         Snapshot(vec![(pid + 1, None)])
@@ -149,6 +158,10 @@ pub fn assert_identity_controls() {
     assert!(Snapshot::from_sample(Err(io::Error::other("enumeration failed"))).is_err());
     let incomplete = pair_launches(&[pid, pid], &format!("{pid} 1"));
     assert_eq!(live.remaining(&incomplete), [pid, pid]);
-    let recorded = pair_launches(&[pid, 42, pid], &format!("42 1\n{pid} {created}\n{pid} 1"));
-    assert_eq!(recorded, [current, Launch::new(42, Some(1)), prior]);
+    let other = pid + 1;
+    let recorded = pair_launches(
+        &[pid, other, pid],
+        &format!("{other} 1\n{pid} {created}\n{pid} {previous}"),
+    );
+    assert_eq!(recorded, [current, Launch::new(other, Some(1)), prior]);
 }

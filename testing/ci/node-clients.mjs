@@ -43,7 +43,7 @@ for (const feature of (kind === 'both' ? ['local', 'remote'] : [kind])) {
   mkdirSync(join(cwd, 'src'), { recursive: true })
   const sources = { 'main.rs': source }
   if (feature === 'remote') {
-    for (const file of ['access.rs', 'session.rs']) sources[file] = join(ci, 'node-clients', file)
+    for (const file of ['access.rs', 'session.rs', 'witness.rs']) sources[file] = join(ci, 'node-clients', file)
   }
   for (const [file, path] of Object.entries(sources)) copyFileSync(path, join(cwd, 'src', file))
   copyFileSync(lock, join(cwd, 'Cargo.lock'))
