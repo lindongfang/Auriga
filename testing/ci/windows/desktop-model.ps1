@@ -33,7 +33,7 @@ function Confirm-AurigaModel($Trial,[string]$Title,[string]$Label,[string]$Phase
     $byTitle = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Title)
     $scope = [Windows.Automation.TreeScope]::Descendants
     do {
-        if ($Trial.App.HasExited -or $Trial.UI.Current.ProcessId -ne $Trial.App.Id) { throw 'Window no longer available' }
+        Assert-AurigaWindow $Trial $clock
         try {
             $heading = @($Trial.UI.FindAll($scope,$byTitle) | Where-Object {
                 $_.Current.ClassName -ceq 'conv-title' -and !$_.Current.IsOffscreen
@@ -46,6 +46,7 @@ function Confirm-AurigaModel($Trial,[string]$Title,[string]$Label,[string]$Phase
                 $selection = @(Get-AurigaModelValues $controls[0])
                 if (Test-AurigaModelValue $Label $Restored $selection) {
                     Assert-AurigaDriverConfig $Trial.Run
+                    Assert-AurigaAction $Trial $clock $Title
                     Write-AurigaCheckpoint @{event='model'; phase=$Phase; label=$Label; selectedMatches=$true; unchangedConfig=$true}
                     return
                 }

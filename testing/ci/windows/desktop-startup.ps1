@@ -69,7 +69,7 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
         $null = Wait-AurigaControl $test "*$($test.PreviousTitle)*" 'aw-thread-select-btn'
     }
     $test.PreviousTitle = $title
-    Send-AurigaSyntheticPrompt $test 'acp-resume'
+    Send-AurigaSyntheticPrompt $test 'acp-resume' $title
     $null = Wait-AurigaControl $test '*acp-resume-started*'
     $records = @(Read-AurigaDriverEvents $test.Run 'agy')
     $all = @($records | Where-Object event -eq 'session/prompt')
@@ -77,6 +77,7 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
     if ($all.Count -ne $observed+1 -or $done.Count -ne $all.Count -or
         @($all | Where-Object {!$_.noOverrides -or !$_.oneText}).Count -or
         @($done | Where-Object cancel).Count) { throw 'Wrong number of accepted turns' }
+    Assert-AurigaWindow $test
     $entry = @{event='window'; group=$Group; round=$Round; pid=$test.Owner.Id
         created=$test.Owner.StartTime.ToFileTimeUtc().ToString(); desktopPid=$test.App.Id
         desktopCreated=$test.App.StartTime.ToFileTimeUtc().ToString(); sameUser=$true; exclusiveFiles=3
@@ -136,7 +137,7 @@ function Test-AurigaExplicitReconnect {
         Assert-AurigaDaemon $test -CheckFiles
         if ($test.Owner.StartTime.ToFileTimeUtc().ToString() -ceq $before) { throw 'Expected replacement' }
         New-AurigaConversation $test 'NpkgAfterReattach' 'agy'
-        Send-AurigaSyntheticPrompt $test 'acp-resume'
+        Send-AurigaSyntheticPrompt $test 'acp-resume' 'NpkgAfterReattach'
         $null = Wait-AurigaControl $test '*acp-resume-started*'
         $records = @(Read-AurigaDriverEvents $test.Run 'agy')
         if (@($records | Where-Object event -eq 'session/prompt').Count -ne 1 -or
