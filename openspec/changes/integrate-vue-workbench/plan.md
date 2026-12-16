@@ -60,8 +60,8 @@
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
 | 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | passed | BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
-| 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
-| 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
+| 集成交付门禁 Tech/Sec | tech_gate | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，同版独立逐例表、修前证据、输入与调用路径已查。T7-01 至 05 均 open，含 4 项 major。需原提出者复核和独立 R2。Windows 租约实证通过，两原生平台、实装、授权与其他门槛未齐 |
+| 集成交付门禁 Spec/QA | spec_gate | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，对齐 22 份用例正文的 796 项编号及标题、独立执行索引和实际断言。增量 108 过、28 败、14 未完整执行。SQA-R1-01 至 09 均 open，含 8 项 major，05 的 Windows 独立补验通过，仅待入库复核。R1-VIS-01 已复现。须原轮复核与一次 R2 |
 
 ## Main E2E
 
@@ -91,7 +91,7 @@ mode: required
 | VI-012 | 仅校验应用类型无法发现测试夹具依赖的旧全局声明、CSS 类型和 Node 类型缺失 | `wp4-types-5.log`、`wp4-static-5.log`。扩展测试类型检查，新增开发期声明包，线上双审计 0 项 |
 | VI-013 | 原版与候选正常历史的 VI-007 已修复。历史未就绪时窄窗挂载备用面板缺少初始焦点，按 Esc 无效。旧封装还缺 P-05 文件清单截断标记 | Vue 候选配对视觉报告。补挂起与失败两种回归，按实际字段补正普通测试数据 |
 | VI-014 | 子代理面板激活时，万行主时间线的 100 次正文更新会触发 8000 次范围读取，首次挂载重复建表 | 轮次投影按复合定位订阅，正常同场景只读 100 个变化行，初订仅构建一次。见 `agent-turns-{red,green,eslint}.log`，双核专项与工作台 6/6 见 PV6 |
-| VI-015 | **`48c5aefa` 已修复，Windows 候选重连开发验证通过。独立及三平台证据未齐，原切换门槛保留。** 同一主体的连接数归零后，新连接在旧清理前已经成功暂存，新租约和文件仍被旧清理一起删除。影响重连后的附件认领 | IVW-018 原失败。`wp6-lease-3.log` 的 DREG-005 固定先后，`survived=false file=false`。HINTG-008 等待 EOF 的串行对照存活。旧测试只判文件与记录一致，退出 0 不代表满足本次标准。收紧后 `wp8-red1.log` 退出 101，EX-04 修复后三序、真正交叠、连续重连及迟到操作的开发回归通过。独立验收与实机证据分列 |
+| VI-015 | **`48c5aefa` 已修复，Windows 候选重连开发验证通过。独立验收已确认 Windows 通过，两项原生平台仍缺，原切换门槛保留。** 同一主体的连接数归零后，新连接在旧清理前已经成功暂存，新租约和文件仍被旧清理一起删除。影响重连后的附件认领 | IVW-018 原失败。`wp6-lease-3.log` 的 DREG-005 固定先后，`survived=false file=false`。HINTG-008 等待 EOF 的串行对照存活。旧测试只判文件与记录一致，退出 0 不代表满足本次标准。收紧后 `wp8-red1.log` 退出 101，EX-04 修复后三序、真正交叠、连续重连及迟到操作的开发回归通过。独立验收与实机证据分列 |
 | VI-016 | Windows 独立节点新根逐轮（关联 BR 启动基线）与普通窗口逐轮超限，两个入口都出现 | `wp6-node-{legacy,vue}-{1,2}.log`、`wp6-window-{legacy,vue}-1.jsonl`。指定阈值原样，汇总见下。产品无启动优化，保留完整样本交独立性能专项 |
 | VI-017 | 普通窗口无公开的精确握手耗时，现有 DESK-003 在自动退出条件下另行测量 | 两套窗口不注入调试参数。普通窗口不以首次回调或窗口出现上界代签握手。macOS、Linux 原生未验 |
 | VI-018 | 原生 `wp6-Latency-2.log`。历史与侧表约 33 ms 到达，最后一条正文实际在阅读区下方 521 px，五秒仍未可见。静态快照初始没有定位到尾部，卸载组件也丢失滚动锚点 | `77b8441e` 限 Vue 阅读区。`wp6-host-view-before2.log` Chromium 三例失败（末轮超出 587.78 px，前插后切回偏移 320.125 px，跟随切回锚点不可见），修复后同组 `wp6-host-view-after1.log` 双核 6/6，位置偏移容差 1 px。两个新单元、类型和专项 ESLint 通过。原生首屏复核 47.2 ms |
@@ -151,11 +151,18 @@ mode: required
 
 **实施与复核**　按 `89702aa0` 已复审的方案完成。试验失败、修复后节点和展示库回归、命令及未验边界见下方 EX-04 证据。测试屏障和测试授权认领入口仅在测试构建可用。没有数据库迁移，`owner_client_id` 仍为真实核验主体。新旧组沿用原幂等键，客户端不改接线。正式候选和独立验收结果继续单列。
 
+### EX-05 仅补 IVL-003 的 HTTPS 重配对回归（实施前记录）
+
+- **原因与证据**　SQA-R1-05 在 `974407c2` 发现远程测试覆盖了撤权、通知身份、最后断连和控制连接重新配对，未验证同一设备换发授权时在途正文能否落库。独立测试者在 2224 个原对象逐一核对的隔离导出，仅增加测试入口，`tester-r1-974407c2/br02-https-wire.log` 精确命中 1 项通过，13 项过滤。补证显示原后端能拒绝旧请求，未见该路径的产品回归。
+- **根因与替代**　原用例未把 HTTPS 读正文前的授权和提交前再次核验分开断言。Vue 无法确定服务端读取时点、信任记录和写库结果。复用普通断连、仅撤权或客户端模拟都不能证明已重新获权的同一主体仍能区分两次授权。只保留隔离导出的外部脚本又不能随仓回归。
+- **范围与风险**　仅限 `crates/node/tests/m4_remote_gateway_and_tls` 一组集成测试，使用现有合成设备、临时目录和回环入口。复用原始请求与存储夹具。不改 Rust 产品源码、特性、依赖、协议、权限、驱动或真实配对。主要风险是测试超时和资源残留，沿用有界等待与主动停机。
+- **验证与回退**　先核旧授权已获准接收，再在正文提交前重新配对。断言旧请求被拒、无正文回显、不新增行、文件或引用，新授权按原主链实收，逐件核对归属和唯一正式引用。单独运行新增项及原节点远程集成组，复核格式与静态检查。只反向提交本次测试可回退，不涉及产品或数据迁移。
+
 ## Handoff
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 原范围编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。VI-024 后两入口回归均通过。2026-12-17 本地时间已完成前端长测取样。WP8 增量编码前门禁已通过，已收紧 DREG-005 复现故障并实施 EX-04。节点、写线程、受控驱动与重开回归通过。`48c5aefa` 后旧上传回执与新草稿、Windows 候选重连上传的开发验证通过。`1407b066` 的默认和候选 MSI 各两套已从干净提交构建并按独立摘要回读。受控实测补齐空宿主与双窗竞争，`8ab6e363` 修复外部仅登记（VI-032），实际解包及无头回归通过。`5d72d325` 已按原动作验证 VI-021，完成受影响的节点、阅读区与候选包开发复核。下一步在完成 6.1、6.2 勾选的干净提交立即执行 WP7 独立验收与交付审查，核对本轮 150 个增量和受影响存量。独立门禁前保留 SolidJS，不归档。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 原范围编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。VI-024 后两入口回归均通过。2026-12-17 本地时间已完成前端长测取样。WP8 增量编码前门禁已通过，已收紧 DREG-005 复现故障并实施 EX-04。节点、写线程、受控驱动与重开回归通过。`48c5aefa` 后旧上传回执与新草稿、Windows 候选重连上传的开发验证通过。`1407b066` 的默认和候选 MSI 各两套已从干净提交构建并按独立摘要回读。受控实测补齐空宿主与双窗竞争，`8ab6e363` 修复外部仅登记（VI-032），实际解包及无头回归通过。`5d72d325` 已按原动作验证 VI-021，完成受影响的节点、阅读区与候选包开发复核。`974407c2` 的 WP7 独立验收和两视角 R1 均未放行。`tester-r1-974407c2/index.md` 及下表为首轮独立证据。按 `tasks.md` 6.4 至 6.9 补入回归并修复候选，先走原轮次复核，再单次 R2。保留 SolidJS，不归档。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
@@ -165,7 +172,7 @@ mode: required
 | 3 | 恢复与编辑已接入，Windows 已验受控主链和重连，真实驱动只做不推理的探测 | `99b0850c`、`fa739884`、`02297e9e`、`3cbdb200`、`6c0e1f70`、`6812505f` | `3a538731` EX-02，跨进程审批序号重复，R-01 不移植，R-02 取证后未改原生 |
 | 4 | 已接入清单、远端首选与窄窗修复，双内核开发回归通过，待独立验收 | `777aa753`、`932b1bb0`、`11dff9dc`、`9b17d3d4`、`1ac904f6`，VI-006 至 009 双核专项复核通过 | 无，Vue 与验证资产 |
 | 5 | 候选开发完成，Windows 二进制、回退与生命周期已实测。独立验收、实装及平台门槛未齐 | `wp6-candidate4.json`，`898e219c` 候选打包入口，`46d1d668` 附件测试与原裁决记录，`48c5aefa` 见 EX-04，`1407b066` 粘贴和草稿反例，`8ab6e363` 实包仅登记通过，`5d72d325` 复核 VI-021 及受影响回归 | EX-01 仅打包显式选项，EX-03 仅节点测试。EX-04 修复最后注销时未按组区分的旧临时附件清理，保留原授权与正式引用 |
-| 6 | 已准备，未切换。VI-015 待独立及三平台证据，启动、历史扫描、实际安装与真实驱动等亦未过，保留旧生产 | `wp6-cut-03.json` 完成清退前清点，补充原七个未单列的用例，未清退 | 无 |
+| 6 | 已准备，未切换。VI-015 本机已由独立测试者实证，三平台证据未齐，启动、历史扫描、实际安装与真实驱动等亦未过，保留旧生产 | `wp6-cut-03.json` 完成清退前清点，补充原七个未单列的用例，未清退 | 无 |
 
 ## Findings
 
@@ -185,6 +192,26 @@ mode: required
 | BRQ-01 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 缺同请求号跨组在途合并与回执重放控制组 | `b6690172` | closed | specqa 按 domain/ops.rs 复核 IVL-004 在途合并、重复回执及同号异参拒绝 |
 | BRQ-02 | specqa Spec/QA R1 | major | pre-code 0f0ce2c7 | 重开无标记临时项缺首组无上传归零及次组隔离 | `b6690172` | closed | specqa 复核 IVL-005 首组接手、封存及倒序清理，保护新组、异主体与正式引用 |
 | BRQ-03 | specqa Spec/QA R1 | minor | pre-code 0f0ce2c7 | 两道规格审查未列 BR-02 的安全视角 | `b6690172` | closed | specqa 复核两道规格门禁的 [Lens-Security] 绑定 |
+| SQA-R1-01 | spec_gate Spec/QA R1 | major | 974407c2 | 写入缺口和轮内分片并存时，主历史读下一段误判首尾接缝，子域同样须核对。VSMS-004/005、VAGT-001、IVW-008。 9 例中 2 个无缺口对照通过、7 例失败。主子缺口后段不完整，双位置以无效令牌取代轮游标，主缺口子页 0 请求。普通完整轮和固定恢复分开判断。 | 待复核 | open | 主倒序、子正序合法缺口拆轮及首段、续段错误接缝验证。读到所有可用段，明确缺口，不写入、不订阅、不推进游标。 tester-r1-974407c2/history.r1.test.ts、gap-main.log |
+| T7-01 | tech_gate Tech/Sec R1 | major | 974407c2 | 普通跨页轮结束时两字段均有效，继续翻页优先使用已过期 continuation 而忽略完轮游标。VSMS-004、VAGT-001。 9 例中 2 个无缺口对照通过、7 例失败。主子缺口后段不完整，双位置以无效令牌取代轮游标，主缺口子页 0 请求。普通完整轮和固定恢复分开判断。 | 待复核 | open | 只在普通完整轮边界使用 cursorTurn，轮内使用 continuation，固定恢复的请求保持不变，验证主子双字段与过期或压力。 tester-r1-974407c2/history.r1.test.ts、gap-main.log |
+| SQA-R1-02 | spec_gate Spec/QA R1 | major | 974407c2 | G1 补齐已退订，G2 摘要早于旧页的恢复答复。更新行时中断继续跟随，清除选区，新代未重建且无错误提示。IVW-009。 正常换代和零轮通过。滞后补齐中摘要先至，旧页成功或令牌失效均丢选区。冲突空历史 5 组均误派发 1 次，模拟回执后无稿，无真实写入。 | 待复核 | open | 模拟恢复页或 history_restart_required 迟到，切换次序，保留选区，有界重建 G2，按新游标只接收一次有效事件，提示失败可重读，不干扰其他订阅，不重播写入。 tester-r1-974407c2/{reset-issue.log,reset.r1.test.ts,zero.r1.test.ts,resets.config.mjs} |
+| T7-02 | tech_gate Tech/Sec R1 | major | 974407c2 | 零轮回退后空主页与非零持久水位、边界或非空子表冲突时，仍可能继续发送。IVW-010、VMSG-003。 正常换代和零轮通过。滞后补齐中摘要先至，旧页成功或令牌失效均丢选区。冲突空历史 5 组均误派发 1 次，模拟回执后无稿，无真实写入。 | 待复核 | open | 受控回退到零核对空页、零边界和水位、订阅前后可信空子表。冲突保稿、零派发，正常和非零不变。 tester-r1-974407c2/{reset-issue.log,reset.r1.test.ts,zero.r1.test.ts,resets.config.mjs} |
+| T7-03 | tech_gate Tech/Sec R1 | minor | 974407c2 | IVS-010。挂起 Windows 平台 bootstrap，pagehide(persisted=false) 卸载后迟到的 setPlatform 可注册新窗口大小监听。尚未证实真实刷新泄漏。 双核页面和计数桥。pagehide 非持久卸载时 5/5 已关，迟到 bootstrap 各新增 1 观察并改平台，终态 6/5。正常和 persisted 为 6/6。4 过 2 败，无 JS 错误。 | 待复核 | open | 客户端在卸载后屏蔽平台副作用。受控桥计数，迟到返回无属性更新、无新增观察，正常初始化与重新挂载不变。 tester-r1-974407c2/{window-late.json,late-pagehide.log} |
+| SQA-R1-03 | spec_gate Spec/QA R1 | major | 974407c2 | VTLM-004、IVW-009。固定恢复的完整轮换页同时给出令牌和下轮号，客户端未核实下页是否覆盖明确指定的轮。主域 11..15 后遗漏游标 10 直接到 6..9，子域对称。 4 个连续与稀疏正例通过。主明确 10 实 9、子明确 4 实 5 均误提交至 15 并重订。 | 待复核 | open | 固定恢复继续首选令牌，同时按明确下一轮证据核对主子页相接。错位不提交、不重订，原游标保留，能显式重读。不能推定所有轮号及事件都连续。 tester-r1-974407c2/{recovery-issue.log,recovery.r1.test.ts} |
+| SQA-R1-04 | spec_gate Spec/QA R1 | major | 974407c2 | VSMS-003、IVW-003。归档、恢复、删除时明确拒绝和回执未知都提示操作未获确认。 改名可区分，归档、恢复及删除相同提示。能力拒绝后移除发释放一次，重提同标识，内部故障对照两者都无。 | 待复核 | open | 归档、恢复和彻底删除在原目标一致时区分确定拒绝、回执未知和预检失败，不重试、不泄漏，旧目标迟到不影响新目标。 tester-r1-974407c2/{receipt-issue.log,receipt.r1.test.ts} |
+| SQA-R1-05 | spec_gate Spec/QA R1 | major | 974407c2 | IVL-003 缺 HTTPS 提交前同设备重配对的专用证据。仅通知、撤权、旧正文跨最后断开与控制连接重配对均不等同。仅判覆盖缺口。 974407c2 导出 2224 项逐对象匹配。仅加测试，精确 1 过 13 过滤。收到 100 Continue 后正文提交前同设备重配对，旧 401、行/引用/文件 0。新 4 件、4 引用、2 回合、拒重复 2，逐字节一致。缺入库回归。 | 待复核 | open | 独立合成环境验证授权后、正文提交前重配对。旧回执无暂存行、文件和引用，无正文泄露，新授权可正常唯一暂存与认领，不改协议或策略。 tester-r1-974407c2/{exports.json,ivl-003.rs.in,br02-https-wire.log} |
+| T7-04 | tech_gate Tech/Sec R1 | major | 974407c2 | D-12、VPRM-004、IVW-017。相同 capability_unsupported 回执可能来自认领后，不能仅按错误类别推论租约仍有效，旧 ID 可能被复用或尝试释放。 改名可区分，归档、恢复及删除相同提示。能力拒绝后移除发释放一次，重提同标识，内部故障对照两者都无。 | 待复核 | open | 只在客户端区分确定拒绝与租约归属不明。无临时证据时核对原节点，旧 ID 不重发、不释放，保护原文和可恢复选择。保留可确定拒绝分支。 tester-r1-974407c2/{receipt-issue.log,receipt.r1.test.ts} |
+| SQA-R1-06 | spec_gate Spec/QA R1 | major | 974407c2 | VTLM-003、VPRM-004。已知 device_revoked 告别后连接池送 disconnected/auth_rejected，可能当作普通离线保留跟随意图和草稿。 短断线恢复和权限受限清除对照通过。仅告别、仅状态、两种先后共四组仍保留旧文字，重读及重订各一次。无旧附件、无重发。 | 待复核 | open | 按实际告别及状态顺序核对。撤权或授权失效清除旧授权意图、草稿与附件，普通网络故障继续保护原稿并须重新核对授权和会话。不改权限模型。 tester-r1-974407c2/{revocation-issue.log,revocation.r1.test.ts} |
+| T7-05 | tech_gate Tech/Sec R1 | major | 974407c2 | 同 SQA-R1-06。VPRM-004、VTLM-008、VNOD-003。失权告别按普通断线处理，可能保留文字与恢复意图。 短断线恢复和权限受限清除对照通过。仅告别、仅状态、两种先后共四组仍保留旧文字，重读及重订各一次。无旧附件、无重发。 | 待复核 | open | 同时核验失权告别、迟到状态及短时断网三种序列。保持 disconnected 提示和正常原目标重连的保护。 tester-r1-974407c2/{revocation-issue.log,revocation.r1.test.ts} |
+| SQA-R1-07 | spec_gate Spec/QA R1 | major | 974407c2 | IVW-012。外部接管以同一旧快照校验显式选项，无法识别选择后撤键、作用域、默认值或候选变化。 撤键、改作用域、改默认和移除候选均派发旧值，未改和无选项对照通过。外部接管能力拒绝后关闭也会释放一次。 | 待复核 | open | 仅显式修改时按已授权入口核验原声明和当前声明，冲突阻止发送保留附件和正文，不暗选、不启动无关探测，不增加内置驱动支持。 tester-r1-974407c2/external-issue.log |
+| SQA-R1-08 | spec_gate Spec/QA R1 | minor | 974407c2 | VMSG-001 当天底栏只显示 HH:mm，现行用例和原用例要求 MM-DD HH:mm，固定测试日期未覆盖当天。 固定当天不含月日，对照前一天正常。普通和排队各四组，纯文本 30/30 字节。选择、手输提及 55/62。行引用问题 61/68。VCFG-003 同会话显式强度两轮保留，手动重置后与另一会话无此项。 | 待复核 | open | 当天、跨日本地日期、缺失值和两类底栏显示按规格核对，不改时间线内容。 tester-r1-974407c2/text-issue.log |
+| SQA-R1-09 | spec_gate Spec/QA R1 | major | 974407c2 | IVW-012/013。文件提及和行引用问题将有效正文 trim 后写回或发送，丢失缩进及换行。 固定当天不含月日，对照前一天正常。普通和排队各四组，纯文本 30/30 字节。选择、手输提及 55/62。行引用问题 61/68。VCFG-003 同会话显式强度两轮保留，手动重置后与另一会话无此项。 | 待复核 | open | 仅判空，保留有效正文和问题字节，保留引用规则和空输入行为，验证直接及排队的真实出站。 tester-r1-974407c2/text-issue.log |
+| AT-R1-HINTG006 | acceptance QA R1 | major | 974407c2 | 存量门槛 VI-034 / BR-06。九轮均排空、锁释放，底层 1/1，独立基线轮 143 句柄。3–6 轮 +1，7–8 轮 −1，8 轮新增 1 未命名线程身份，严格退出 1。 d194c78e 同一判据独立对照九轮句柄 141/143/143/144/144/145/144/142/142，两个额外线程身份，同样底层成功、严格退出 1。未归因为本次新引入。 | 待复核 | open | 按原判据独占复验和基准对照，保留原失败，不扩展资源治理或调整阈值。 tester-r1-974407c2/{baseline-cycles2.log,release-cycles.log,resource-cycles.json} |
+| NPKG-Q01 | acceptance QA R1 | major | 974407c2 | 存量 BR-05。264/282 与扩展 268/286 根在 CreateProcessW 返回 OS 267，短根 111/129 成功，237、238 同根恢复、独立长工作区和两库各长写读通过。 | 待复核 | open | 保留原例与关联项 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013。路径专项另验，不作路径别名或截短处理。 tester-r1-974407c2/{npkg-cwd-264-1.log,npkg-cwd-282-1.log}、crates/node/tests/headless_session_loop.rs:1211 |
+| R1-VIS-01 | acceptance QA R1 | minor | 974407c2 | VPRD-002。多卡会话初开 457/1539/1082 变到 400/1495/1082，5 s 底距 13 px，最后文字可见、底内距被裁。路由 5 组、真实时钟 1/5。原 266 对 908 帧控件检查无候选命中失败。 Chromium 两种视口 1440×900、1024×700，三主题 DPR=1。wall 4/6 首检失败、2/6 首次为零后仍差13px，moving 6/6 失败。全部12组人工滚动后准确实收一次，未削弱 <2px 判据。VPRD-002 失败。 | 待复核 | open | 初始跟随期间布局完成应抵达底部，保留首次手动滚动及命中、阅读位置和键盘判据。 tester-r1-974407c2/{R1-VIS-01.md,v04-repro.mjs}，仓库根 node <脚本> wall 1 / moving 1 |
+| R1-HAPI-01 | acceptance QA R1 | major | 974407c2 | 存量 HAPI-001。冻结旧消费者对 Delta 的构造和穷举缺 background、display 字段，E0063/E0027，退出 101。现有示例成功，原变化来自 45d15eef（#582）。 | 待复核 | open | 旧消费者按原例保留失败，不修改 Harness API 或旧代码。由原专项核对兼容义务与取代依据。 tester-r1-974407c2/{frozen-run2.log,current-api-example.log}。3150544e independent.rs:100,149。d194c78e 和 974407c2 的 crates/harness-api 树 817083185a82 |
+
+首轮按 `974407c2` 锁定。原始位置、反例与复核约定在本机 `testing/runs/integrate-vue-workbench/lead-wp7-974407c2.json`。T7-05 与 SQA-R1-06 共用修复并分别复核。SQA-R1-05 仅缺入库覆盖。T7-04 的认领时点不能从错误分类反推，即便是 InvalidRequest、Unauthorized 或 HarnessAuthRequired 也须核对租约证据。SQA-R1-02 的实宿主旧用例将丢选区作为预期，须同步改以换代后保留选区、重建及拒收旧页为准。外部存量问题保持原编号和失败状态，不在本轮改动后端规则。
 
 ## Verification Results
 
@@ -305,7 +332,823 @@ mode: required
 - `pkg-read-vue3-{summary,bytes}.json`。两套普通样本 MSI 摘要依次为 `a51a79e3f477e831d825be91a0b901fa6eb5519ae626d2e7c2baa9fdd71e7a6a`、`3e0cd20cb8d6fb04d134ba39f6094a23ed0de41988068331478bbc7e46d0e462`。两套网页各自与 `wp8-candidate-web2.json` 一致。节点、桌面全文件各有 24 字节差异，均为 COFF 及 3 个调试记录的时间戳各 2 字节和 PDB 标识 16 字节。两组 `.text` 分别相同，无其他字节差异。未宣称位级复现。
 - IVW-022 `wp8-seat-soak1.log`、`wp8-seat-soak1-{rc,summary}.json`，`5d72d325` 上独占执行 `pwsh -NoProfile -File testing/suites/desktop-workbench/vue-soak.ps1`，先保存内部命令退出码 0 再提取摘要，日志摘要相符。4/4 通过。Chromium 159.0.8154.6 与 WebKit 27.2 各采集 31 点，586、460 轮，5870、4610 次历史分页，逐点各一个活动跟随，最大漂移与回收后旧样本存活均为 0，各释放 21 份历史。
 - Chromium 文档、节点、监听数逐点为 2、5490、495。回收后堆从 11714 到 13150 KiB，峰值 13152。WebKit 同一网页进程专用内存从 408552 到 717988 KiB，区间 379308 至 732952，期间多次回落。未提供堆、DOM 与监听细项，不补零或折算为增长预算。VI-027 旧记录不改。此次补验和交接仅更新计划与任务，无新增后端、原生或打包行为变更。
-- 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
+
+### WP7 首轮独立验收
+
+受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。
+
+| 受测范围 | passed | failed | not-run |
+| --- | ---: | ---: | ---: |
+| 本次增量 150 | 108 | 28 | 14 |
+| 主归属工作台 56 | 30 | 2 | 24 |
+| 其他对照及关联 590 | 240 | 20 | 330 |
+| 全部记录 796 | 378 | 50 | 368 |
+
+其他对照含历史规则及扩展项。按具体影响分别判定，未将其他专项的所有项目设成新增工作包。`not-run` 包括只完成一部分前提的项目。已执行失败优先列 `failed`。独立 R1 台账保留此前失败，后续按修复版本复验。
+
+- 后端 `d194c78e`、Vue `fc0232cf` 和主干 `8e94db30` 均经 `refs.log` 与远程只读核对，整合分支仅本地。主执行者的 `lead-provenance-974407c2.json`（同级上层，摘要 `0edf55ce502c6296b2effa3d10df512750e7d1367fac7956ae29ace6991d69ec`）记录 38 个线性提交、390 条差异、473 个不同证据路径及三次视觉取样目录的文件摘要。#594 两个 Git 补丁指纹因 AGENTS.md 既有推送与 PR 约定的上下文不同，12 个文件剔除上下文的增删行和路径完全相同。原 Vue 115 个文件中 69 个原样、46 个适配、无缺失，另增 14 个。仅留摘要不能证明检查通过。
+- `web-full.log` 静态 26、单元 950、构建隔离 3。独占双核复核旧生产 116、候选 502、真实宿主帧 4 及 Vue 宿主 46 项均通过。两核各 30 个测量区间和起点，714、558 轮，锚点最大漂移 0，回收后无存活样本。266 组视觉配对、908 帧同条件对照，另有首开 13 px 底距失败。独立 57 项补充模型测试有 37 败、20 过。真实宿主与受控驱动补充出站核对 6 败、2 过。迟到启动回调双核各 1 败。不能由原始回归成功替代。
+- `rust-full.log` 原始全量 1452 过、2 败、13 忽略。与前端有并行负载，分时重测 agy_mode_restore 两个失败项均过，补跑未及分组 543 过、33 忽略，文档 34 过。保留原退出 101。Linux x64、macOS ARM64 交叉检查和 Clippy 通过，Linux 仿真协议 45、租约及存储 34、平台 41 项通过。原生跨平台未完成。
+- BR-02 在 `89702aa0` 还原行和文件同失。`974407c2` 的 Windows 三序、迟到、跨主体、正式引用、重开和真实壳重连均通过，IVL-003 远程补验证据见 EX-05。VI-015 的原故障在本机已消失，IVW-018、IVL-001 至 005 因两原生平台缺失总体仍为 `not-run`。保留正式切换阻断。无新的后端产品修复依据。
+- 普通候选 20 组 Windows 实窗、观察版 6 组。普通 Concurrent 200 块，另组 Overlap 348 块，10 次刷新中五次延迟退订，共收旧帧 132、旧增量 116，无重复，未覆盖 T7-03 的卸载后迟到回调。旧→候选→旧→候选四段历史 3、6、6、6，重新进入候选 168、166 ms。两入口各两组 MSI，60 份样本、900 张表、68 份映像。核对代码段和各自摘要，双份二进制差异只在时间戳与调试标识。无安装事务实测。
+- 原阈值下普通新根独立节点旧入口超 5/5、候选 4/5，窗口交互超 3/5、4/5。普通窗口热握手未取到。两版本资源外层、长根进程和冻结旧 Harness 示例仍有失败。真实 Codex 0.172.0 生命周期通过，能力协商失败。agy 1.5.25 无登录探测通过，另备 Pi 适配器有 2 条 high 未运行。项目 npm 审计与 Rust 供应链通过。历史扫描 21 个告警包含基线 20 及本次区间 1，均保留。真实授权、真人配对、付费回合、系统输入与安装条件未齐。未动用户数据或改写历史。
+
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| IVS-001 | acceptance | 974407c2 | passed | revision.json、exports.json、refs.log、baseline-check-spec.log、baseline-check.log、baseline-web.log、source-web.log、web-full.log。完整三方与 HEAD 文件数为 1911/1776/1670/2224，38 个增量提交。Solid app.tsx 仍装配，Tauri 默认 ../dist/web。#594 输入与门禁保留。例外见 plan.md 的 EX-01～04，含另行授权的 BR-02。公开协议、Cargo 锁与清单、签发、旧入口无变化。修前断言、兼容和范围见 br02-pre2.json、IVL-001～005 与原始差异表。 |
+| IVS-002 | acceptance | 974407c2 | passed | web-full.log:55-66 生产、预览、候选逐一正反序，另外两份清单和摘要均不变。dual-vue.log:70/188/191/323/445/447 双核旧参数、无桥隔离和预览哨兵，dual-solid.log 116 项，native-Empty.log、native-Loop.log 实桥两程序启动。 |
+| IVS-003 | acceptance | 974407c2 | passed | web-full.log 的 check:static 26/26、check:builds 3/3，核对 desktop-layout、security-boundaries、vue-boundaries、production-build 的真实编译反例、别名/转导出/动态导入、Solid 规则、目录隔离及新三份图。 |
+| IVS-004 | acceptance | 974407c2 | failed | spec.log、web-full.log 均成功。rust-full.log 的 npm run check:rust 在 agy_mode_restore 两例失败，退出101。执行时有负载，后续分时补验另列，不覆盖首次全量失败。三平台原生全量未齐。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| IVS-005 | acceptance | 974407c2 | not-run | revision.json 与 web-full.log 覆盖配置差异和受控端。缺两套实窗远程分段、失权、非本窗来源与全链路敏感标记实测。 |
+| IVS-006 | acceptance | 974407c2 | passed | inputs.json、platform.json、root-audit.log、clients-audit.log、supply.log、web-full.log。两层锁与许可、在线 npm 审计均零已知漏洞，cargo-deny 的公告、禁用、许可证、来源均通过。 |
+| IVS-007 | acceptance | 974407c2 | failed | scan.json。在线核对并执行 Gitleaks 8.30.1，全历史命中21，d194c78e 仍有20，38项整合提交新增1，三轮均返回1。 |
+| IVS-008 | acceptance | 974407c2 | failed | Windows 发行节点，五新根逐轮含重试到 HostStatus 实收需 ≤500 ms。npkg-node-s-complete.log 628/551/558/549/524 ms 全超，npkg-node-v.log 502/506/525/455/535 ms 超 4 轮。首轮 npkg-node-s.log 漏留首样，保留其余 4 样与原退出。独立 Release 基准另计。 |
+| IVS-009 | acceptance | 974407c2 | failed | Windows 普通发行窗口 timing-s.json 与 timing-v.json，各三组五轮均可交互，新根冷启动 ≤1500 ms 分别超 3/5、4/5，原根复启均达标。普通窗口热附着累计握手缺逐轮独立计时，自动退出中位数另见 desk-s.json、desk-v.json。未测另两平台原生。 |
+| IVS-010 | acceptance | 974407c2 | failed | T7-03，双核真实候选配计数桥在卸载后收到迟到 bootstrap，各保留 1 个观察，见 window-late.json。原生十次刷新与并行订阅单列，桥缺陷不能推定已观察到原生订阅泄漏。native-Refresh/Concurrent/Handover/Overlap.log 各 10 次刷新。两并行组分别 200/348 个分片。Overlap 五轮延迟各 4 个订阅，旧帧 132、旧增量 116，错误和重复均为零。 |
+| IVS-011 | acceptance | 974407c2 | not-run | native-Lifecycle.log 与 native-Buttons.log。Windows 普通候选三键、102 CSS px、取消后审批保留、关窗同节点同驱动重开、停机和手动重连通过。未验真实拖动、系统输入法与剪贴板、其他两平台真实桌面。 |
+| IVS-012 | acceptance | 974407c2 | not-run | 无获准独立设备、真实授权与人工配对。合成回环与桥层测试未覆盖该前提。 |
+| IVS-013 | acceptance | 974407c2 | passed | pkg-{sa,sb,va,vb}.log、pkg-check-{s,v}.log、packages.json、pe-compare.json、pkg-controls.json、msi-counts.json、msi.json。60 份 MSI 只读核对 900 张表、68 份映像，缺件、错误来源/架构/运行库、错入口和错摘要均拒绝。入口、installation.rs、guard.c、guard-record.c 与动作序核对。原始 PE 哈希不同，差异仅时间和调试 GUID。未作安装事务判定。 |
+| IVS-014 | acceptance | 974407c2 | not-run | 当前无授权的可恢复安装机，未调用安装服务。程序解包、故障样本或维护模型均不能替代安装事务。 |
+| IVS-015 | acceptance | 974407c2 | not-run | 当前无授权的可恢复安装机，未调用安装服务。程序解包、故障样本或维护模型均不能替代安装事务。 |
+| IVS-016 | acceptance | 974407c2 | passed | exports.json、build-baseline-node.json、build-baseline-desktop.json、packages.json 与 native-Upgrade.log。Windows 真实双进程同根 d194c78e→974407c2→d194c78e→同组 974407c2，旧偏好与新值回读、身份、备份通过，事件数 3→6→6→6。两次候选历史可见 168/166 ms。两个版本各 5 轮已有根另测。未涉及安装服务。 |
+| IVW-001 | acceptance | 974407c2 | failed | revocation-issue.log。真实格式 device_revoked 或 auth_rejected 后由同目标第二代重新授权，旧稿与跟随意图仍恢复。短时中断、受限角色为对照。SQA-R1-06 / T7-05。 |
+| IVW-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gateway 与 vue-receipts 的角色降级、精简确认、误配和推送优先。 |
+| IVW-003 | acceptance | 974407c2 | failed | receipt-issue.log。明确拒绝与回执未知在改名对照可区分，归档、恢复、删除却使用同一提示。SQA-R1-04。 |
+| IVW-004 | acceptance | 974407c2 | passed | rust-proto.log 合同 45 项、web-full.log 两入口类型及单元、type-negatives.json 内存覆盖 13 处按预期精确报错。vue-directory-remote、workbench-tauri-transport、contract-client-transport 覆盖实参、匹配代次、缺键、旧帧、延迟发送及订阅结束，采用测试桥，非远端真机。 |
+| IVW-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-workspace-lists、vue-history-detail、vue-history-detail-refill 与 vue-tools 的变化三态及截断、异锚、分段解码和失效处理。 |
+| IVW-006 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-workspace-lists、vue-history-detail、vue-history-detail-refill 与 vue-tools 的变化三态及截断、异锚、分段解码和失效处理。 |
+| IVW-007 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-workspace-lists、vue-history-detail、vue-history-detail-refill 与 vue-tools 的变化三态及截断、异锚、分段解码和失效处理。 |
+| IVW-008 | acceptance | 974407c2 | failed | gap-main.log。缺口下主域倒序及子域正序的合法跨页不完整轮被拒，普通翻页同时给出下一轮和旧续页令牌时仍使用失效令牌。SQA-R1-01 / T7-01。 |
+| IVW-009 | acceptance | 974407c2 | failed | reset-issue.log、recovery-issue.log。G2 摘要先于 G1 的过期恢复响应或重启错误，选中和跟随丢失。固定恢复同时声明下轮与续页时跳过指明轮仍提交。SQA-R1-02/03。dual-host-vue.log:19、42 为实机宿主旧预期下的对应换代现场。 |
+| IVW-010 | acceptance | 974407c2 | failed | reset-issue.log。回退至零轮，空主表在非零持久化水位、非零边界、订阅前或后子表非空时仍发送一次并清空草稿。T7-02。 |
+| IVW-011 | acceptance | 974407c2 | failed | SQA-R1-02。dual-host-vue.log:19、42 真实宿主页面在旧恢复页挂起时先到新代，vue-edit.spec.mjs:269–296 的旧断言明确要求丢选择、仅 3 次订阅，未按 IVW-009 重建。reset-issue.log 计数桥亦复现。dual-host.log:5–8 实时及回放 262143/262144/262145 字节，原生 native-Frames.log 读回主子 2097188/2097191 字节、追加失效与一次实收。 |
+| IVW-012 | acceptance | 974407c2 | failed | external-issue.log、text-issue.log。选择后撤销选项、改有效值或作用域仍发旧参数。文件引用与行引用的普通和排队正文丢失首尾空白，纯文本保持。SQA-R1-07/09。 |
+| IVW-013 | acceptance | 974407c2 | failed | SQA-R1-09，dual-outbound.log、outbound.spec.mjs。真实双核候选、HeadlessHost、受控驱动实收摘要显示每核无引用 30/30 字节，选择及手打引用 55/62，行引用 61/68，六次原文缺失均等于前端去首尾空白后的指令，受控原生端未二次修改。非真实模型，其他作用域与窗口分列。 |
+| IVW-014 | acceptance | 974407c2 | not-run | 真实 Codex 的专用授权账号、实际推理和恢复后首发不在许可范围，禁止拿受控替身、无登录握手抵充真实回合。real-codex.json 0.172.0 无登录生命周期通过，但缓存前置探测 101，missing negotiated capabilities，VI-026。 |
+| IVW-015 | acceptance | 974407c2 | not-run | pi-input.json 与 pi-admission.log，指定 Pi ACP 0.0.36 九个锁包核验后在线独立审计仍有两项 high，未启动。另无获准的隔离计费登录与回合，其他 ACP 诊断不能替代。 |
+| IVW-016 | acceptance | 974407c2 | passed | native-{Loop,SharedQueue,SharedApproval,SharedQuestions,SharedChild,ExternalPreview,ExternalRegister,ExternalSend,Compose,Queue,RestartApproval,Lifecycle}.log 普通 Windows 双进程，同步竞争、回执、回退、关窗重开和实收均对齐。copy-real.log 双核 4/4，真实 HeadlessHost，用户/已完成助手/已取消输入 132239/133352/132596 字节各三段，预览均 919，故障与新草稿不写。copy-fixture.json 仅导出替身改动，剪贴板使用单页计数端口。native-Queue.log 三排队一拒、预览 1024/原文 6290，native-Compose.log 另见 1023/6287、编辑重发文件保留，native-Frames.log 实收主子历史。复制端只验证页面实收字节，未读写用户系统剪贴板。 |
+| IVW-017 | acceptance | 974407c2 | failed | receipt-issue.log、external-issue.log。能力拒绝可能发生在认领后，前端仍复用或释放该附件，未可靠区分。明确拒绝与结果未知对照在日志内。T7-04。 |
+| IVW-018 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 重连三序组 3 项通过，未测 Linux 实窗。br02-pre2.json 旧版修前失败，rust-remaining.log:188–192 与 IVL-001～005 的同代并存、两种先后、真实单写线程双向交叠、持续换代、迟到、不同主体和引用重开按序断言。br02-https-wire.log 另补同设备换代。native-Paste.log 的 Windows 候选、独立节点和受控下行在原进程上传、认领一次，旧临时图已清、正式图保留。输入为观察版合成粘贴，web-full.log 另核对迟到结果不碰新稿。 |
+| IVW-019 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-density-contract、vue-step-timing、vue-density-timing、vue-appearance、vue-commands 的四档过程、时钟和主题别名。旧默认以 desktop-workbench 为对照。 |
+| IVW-020 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-density-contract、vue-step-timing、vue-density-timing、vue-appearance、vue-commands 的四档过程、时钟和主题别名。旧默认以 desktop-workbench 为对照。 |
+| IVW-021 | acceptance | 974407c2 | passed | benchmark-pairs.json、source-workbench.log 和 vue-workbench.log，双核两版各 6 通过，万条会话、输入、五万文件与大差异，前插漂移均 0.15625 px。native-Latency.log 同机实测有效快照可见 38.5 ms，20 个增量样本 P95 为 9.085 ms，未丢失、重复或出现负值。 |
+| IVW-022 | acceptance | 974407c2 | passed | vue-soak.log、soak-summary.json，双核各 1 轮预热及 30 个区间，累计 714/558 轮，测量期弱引用样本 2073/1620，无持续存活，最大漂移均 0。各 21 次历史释放，测中订阅 1，退出 0。Chromium 监听495，WebKit 只核独立进程私有内存，不虚构堆或 DOM。 |
+| IVW-023 | acceptance | 974407c2 | not-run | native-Workspace.log、native-Maintenance.log，真实隔离工作树、审查、归档恢复及清理，驱动设置、12 项存储指标、诊断与同版备份验证通过。可瘦身项为零。真实获权远程、非空回收实效、历史和实时选行复制对照未齐。 |
+| IVL-001 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 对应前缀 3 项通过。rust-full.log:437、439 与 rust-remaining.log:187。普通/预认证、登记/授权复核后、撤销/重配对、单独/并存共 16 组交错，未发布欢迎、失败注销及共享租约的两种断序。 |
+| IVL-002 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 对应前缀 5 项通过。rust-full.log:356、814、821，rust-remaining.log:185、188–192。含旧清理先、新暂存先、同写线程双向在途屏障、三组同毫秒、同标识复用及倒序清理。修前失败另见 br02-pre2.json。 |
+| IVL-003 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 对应前缀 6 项通过，未补跑 Windows 导出的独立 HTTPS 换钥项。rust-full.log:440、806、809 和 rust-remaining.log:191、398–399。内存、写线程及排队、IPC/HTTPS。另以 exports.json 所列两个纯测试文件补旧正文前同设备换钥，br02-https-wire.log 独立命中 1 例。旧 HTTP 401、零行/文件/引用，新 4 次认领及逐字节一致。HEAD 无该单独回归。 |
+| IVL-004 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 对应前缀 9 项通过。rust-full.log:445、810、813、816，rust-remaining.log:193–197。直接、队列、追加、接管的撤回、迟到、原号重放和冲突，双组在途同参加入，已释放同号不动新图，驱动发送次数、认领和引用复核。前端无自动重发与用户手动再次操作分列。 |
+| IVL-005 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。Linux RAM 客体仅作补证。guest-lease-run.log 对应前缀 4 项通过。rust-full.log:815、817、822 与 rust-remaining.log:186。宿主重开首组不上传、同名碰撞、逆序清理、回滚/删除待重试及已引用保护。生产差异未新增协议、持久字段、日志组号。 |
+| CTI-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。timeline-index、contract-client-timeline-recovery 与 vue-timeline。双锚、稳定排序、主子索引、换代通知、增量计数及退订。受测 974407c2 的 contract-client-timeline-recovery.test.ts:1725–1759 实跑 TSREF-004 与 IMB-QA-02，分别在合同及工作台实收 historyx@3、historyxx@5，见 unit-inventory.json、web-full.log:46 的 950/950。仅作历史对照，a8ab35d1 补入其直接子提交 b983f2a9 的一条原样测试后误得 historyxxx，b983f2a9 原测试全符。二者非受测版祖先，受测线从 0a35c160 引入该期望。anchors-export.json、anchor-red.log、anchor-green.log 不参与受测版判分。 |
+| CTI-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。timeline-index、contract-client-timeline-recovery 与 vue-timeline。双锚、稳定排序、主子索引、换代通知、增量计数及退订。 |
+| CTI-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。timeline-index、contract-client-timeline-recovery 与 vue-timeline。双锚、稳定排序、主子索引、换代通知、增量计数及退订。 |
+| CTI-004 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。timeline-index、contract-client-timeline-recovery 与 vue-timeline。双锚、稳定排序、主子索引、换代通知、增量计数及退订。 |
+| CTI-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。timeline-index、contract-client-timeline-recovery 与 vue-timeline。双锚、稳定排序、主子索引、换代通知、增量计数及退订。 |
+| CTI-006 | acceptance | 974407c2 | passed | 同机 Node 22.20.0 对照，benchmark-pairs.json、source-timeline.log、vue-timeline.log。每个提交的原始与索引投影各处理 6900 帧，索引通知及变更各 6900，稳态全量操作 0，结束态逐轮一致。20×万行索引更新中位数/P95 从 1.6/5.8 到 2.4/8.0 微秒，冷建中位从 984.8 到 3051.9 微秒。原投影冷建也上升，单次样本不作因果解释。 |
+| VSMS-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-management 的角色、创建、成功确认与去重，宽窄管理和快照。异常回执及跨页缺口另见 VSMS-003至005。 |
+| VSMS-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-management 的角色、创建、成功确认与去重，宽窄管理和快照。异常回执及跨页缺口另见 VSMS-003至005。 |
+| VSMS-003 | acceptance | 974407c2 | failed | receipt-issue.log。明确拒绝与回执未知在改名对照可区分，归档、恢复、删除却使用同一提示。SQA-R1-04。 |
+| VSMS-004 | acceptance | 974407c2 | failed | gap-main.log。缺口下主域倒序及子域正序的合法跨页不完整轮被拒，普通翻页同时给出下一轮和旧续页令牌时仍使用失效令牌。SQA-R1-01 / T7-01。 |
+| VSMS-005 | acceptance | 974407c2 | failed | gap-main.log。缺口下主域倒序及子域正序的合法跨页不完整轮被拒，普通翻页同时给出下一轮和旧续页令牌时仍使用失效令牌。SQA-R1-01 / T7-01。 |
+| VSMS-006 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-management 的角色、创建、成功确认与去重，宽窄管理和快照。异常回执及跨页缺口另见 VSMS-003至005。 |
+| VSMS-007 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-management 的角色、创建、成功确认与去重，宽窄管理和快照。异常回执及跨页缺口另见 VSMS-003至005。 |
+| VSMS-008 | acceptance | 974407c2 | passed | native-Empty.log，独立空根候选与同版节点，真实本地在线和四视图，关窗同节点响应，明确停机，驱动会话正文资源均为空。 |
+| VTLM-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VTLM-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VTLM-003 | acceptance | 974407c2 | failed | revocation-issue.log。真实格式 device_revoked 或 auth_rejected 后由同目标第二代重新授权，旧稿与跟随意图仍恢复。短时中断、受限角色为对照。SQA-R1-06 / T7-05。 |
+| VTLM-004 | acceptance | 974407c2 | failed | reset-issue.log、recovery-issue.log。G2 摘要先于 G1 的过期恢复响应或重启错误，选中和跟随丢失。固定恢复同时声明下轮与续页时跳过指明轮仍提交。SQA-R1-02/03。 |
+| VTLM-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VTLM-006 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VTLM-007 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VTLM-008 | acceptance | 974407c2 | failed | revocation-issue.log。真实格式 device_revoked 或 auth_rejected 后由同目标第二代重新授权，旧稿与跟随意图仍恢复。短时中断、受限角色为对照。SQA-R1-06 / T7-05。 |
+| VTLM-009 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-timeline 与 vue-reading-positions 覆盖安全 Markdown、起订游标、常规重置、局部渲染和阅读位置。滞后恢复并发换代另见 IVW-009。 |
+| VPRM-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-prompts、vue-files 覆盖队列边界、停止、输入法、引用选择及附件生命周期。带引用时首尾空白保真另见 IVW-012。 |
+| VPRM-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-prompts、vue-files 覆盖队列边界、停止、输入法、引用选择及附件生命周期。带引用时首尾空白保真另见 IVW-012。 |
+| VPRM-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-prompts、vue-files 覆盖队列边界、停止、输入法、引用选择及附件生命周期。带引用时首尾空白保真另见 IVW-012。 |
+| VPRM-004 | acceptance | 974407c2 | failed | receipt-issue.log、external-issue.log。能力拒绝可能发生在认领后，前端仍复用或释放该附件，未可靠区分。明确拒绝与结果未知对照在日志内。T7-04。 |
+| VPRM-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-prompts、vue-files 覆盖队列边界、停止、输入法、引用选择及附件生命周期。带引用时首尾空白保真另见 IVW-012。 |
+| VPRM-006 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-prompts、vue-files 覆盖队列边界、停止、输入法、引用选择及附件生命周期。带引用时首尾空白保真另见 IVW-012。 |
+| VGAT-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VGAT-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VGAT-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VGAT-004 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VGAT-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VGAT-006 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gates 的待决复核、乱序终态、结构化多题、展开、取消、网页授权与只读角色。 |
+| VCFG-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-config 的按目标选择、单项更新和异步隔离。text-issue.log 附加强度实参，保留选择时后续普通消息仍显式携带，手工选回默认后省略，零配置回写。 |
+| VCFG-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-config 的按目标选择、单项更新和异步隔离。text-issue.log 附加强度实参，保留选择时后续普通消息仍显式携带，手工选回默认后省略，零配置回写。 |
+| VCFG-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-config 的按目标选择、单项更新和异步隔离。text-issue.log 附加强度实参，保留选择时后续普通消息仍显式携带，手工选回默认后省略，零配置回写。 |
+| VSTG-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-stage、vue-agent-turns 的协作投影、只读检查、焦点还原及订阅。 |
+| VSTG-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-stage、vue-agent-turns 的协作投影、只读检查、焦点还原及订阅。 |
+| VSTG-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-stage、vue-agent-turns 的协作投影、只读检查、焦点还原及订阅。 |
+| VFIL-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-files、vue-workspace-lists 的受控文件、分片、历史补丁、过期结果及选区还焦。 |
+| VFIL-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-files、vue-workspace-lists 的受控文件、分片、历史补丁、过期结果及选区还焦。 |
+| VFIL-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-files、vue-workspace-lists 的受控文件、分片、历史补丁、过期结果及选区还焦。 |
+| VAGT-001 | acceptance | 974407c2 | failed | gap-main.log。缺口下主域倒序及子域正序的合法跨页不完整轮被拒，普通翻页同时给出下一轮和旧续页令牌时仍使用失效令牌。SQA-R1-01 / T7-01。 |
+| VAGT-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-agents 主子密度、步进、只读复制与三主题快照退栈。主子分页及写缺口独立见 VAGT-001。 |
+| VAGT-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-agents 主子密度、步进、只读复制与三主题快照退栈。主子分页及写缺口独立见 VAGT-001。 |
+| VEXT-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-external 菜单显式加载、只读预览、无写入与未发送附件回收。接管写后见 VEXT-003。 |
+| VEXT-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-external 菜单显式加载、只读预览、无写入与未发送附件回收。接管写后见 VEXT-003。 |
+| VEXT-003 | acceptance | 974407c2 | failed | external-issue.log。外部接管携附件遭 capability_unsupported，关闭仍释放一次。不能凭该类别认定未认领。变更后的选项未复核另见 IVW-012，T7-04。 |
+| VSYS-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-system 的分级菜单、账单、压缩、备份与诊断。 |
+| VSYS-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-system 的分级菜单、账单、压缩、备份与诊断。 |
+| VSYS-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-system 的分级菜单、账单、压缩、备份与诊断。 |
+| VDRV-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-drivers 的权限、来源、UTF-8 上限、参数、移除和回读。宽窄三主题组同一脚本覆盖001至003。 |
+| VDRV-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-drivers 的权限、来源、UTF-8 上限、参数、移除和回读。宽窄三主题组同一脚本覆盖001至003。 |
+| VDRV-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-drivers 的权限、来源、UTF-8 上限、参数、移除和回读。宽窄三主题组同一脚本覆盖001至003。 |
+| VGWY-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gateway 仅合成网关与角色输入。覆盖码显示、决定回执、推送与撤销次序，未实际批准设备。 |
+| VGWY-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gateway 仅合成网关与角色输入。覆盖码显示、决定回执、推送与撤销次序，未实际批准设备。 |
+| VGWY-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-gateway 仅合成网关与角色输入。覆盖码显示、决定回执、推送与撤销次序，未实际批准设备。 |
+| VNOD-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-nodes 含 VNOD-001、002 联合脚本。校验、轮询、迟到与批准归属均为测试桥数据。 |
+| VNOD-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-nodes 含 VNOD-001、002 联合脚本。校验、轮询、迟到与批准归属均为测试桥数据。 |
+| VNOD-003 | acceptance | 974407c2 | failed | revocation-issue.log。真实格式 device_revoked 或 auth_rejected 后由同目标第二代重新授权，旧稿与跟随意图仍恢复。短时中断、受限角色为对照。SQA-R1-06 / T7-05。 |
+| VWIN-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-lifecycle 关窗确认监听、显式本机重连、停机与受理回执。迟到窗口尺寸监听另见 IVS-010。 |
+| VWIN-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-lifecycle 关窗确认监听、显式本机重连、停机与受理回执。迟到窗口尺寸监听另见 IVS-010。 |
+| VWIN-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-lifecycle 关窗确认监听、显式本机重连、停机与受理回执。迟到窗口尺寸监听另见 IVS-010。 |
+| VAPP-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-appearance、vue-density-timing 的窗口偏好、阅读宽度、草稿及四档过程。 |
+| VAPP-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-appearance、vue-density-timing 的窗口偏好、阅读宽度、草稿及四档过程。 |
+| VAPP-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-appearance、vue-density-timing 的窗口偏好、阅读宽度、草稿及四档过程。 |
+| VCMD-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-commands 键盘焦点、命令检索、文件定位与迟到响应。 |
+| VCMD-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-commands 键盘焦点、命令检索、文件定位与迟到响应。 |
+| VCMD-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-commands 键盘焦点、命令检索、文件定位与迟到响应。 |
+| VREV-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-review 受控入口能力、四类目标、只读/忙碌、迟到与跟随。 |
+| VREV-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-review 受控入口能力、四类目标、只读/忙碌、迟到与跟随。 |
+| VREV-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-review 受控入口能力、四类目标、只读/忙碌、迟到与跟随。 |
+| VFRK-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-fork 目标和取值复核、派生工作树与取消、清理重置。 |
+| VFRK-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-fork 目标和取值复核、派生工作树与取消、清理重置。 |
+| VFRK-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-fork 目标和取值复核、派生工作树与取消、清理重置。 |
+| VSBR-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-sidebar 目录消歧、折叠与搜索、摘要排序及授权隔离。 |
+| VSBR-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-sidebar 目录消歧、折叠与搜索、摘要排序及授权隔离。 |
+| VSBR-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-sidebar 目录消歧、折叠与搜索、摘要排序及授权隔离。 |
+| VFLD-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-folders 的精确路径、创建校验、合成远端与焦点恢复。 |
+| VFLD-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-folders 的精确路径、创建校验、合成远端与焦点恢复。 |
+| VFLD-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-folders 的精确路径、创建校验、合成远端与焦点恢复。 |
+| VMSG-001 | acceptance | 974407c2 | failed | text-issue.log。固定本地时间，同日未显示 MM-DD，前一日对照符合。复制正文与日期为独立断言。SQA-R1-08。 |
+| VMSG-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-messages、vue-history-detail 的完整原文、解码上限、定位与确认复核。回退后零轮问题另见 VMSG-003。 |
+| VMSG-003 | acceptance | 974407c2 | failed | reset-issue.log。回退至零轮，空主表在非零持久化水位、非零边界、订阅前或后子表非空时仍发送一次并清空草稿。T7-02。 |
+| VSET-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-settings 含独立窗口偏好、快捷键、权限和版本复制。 |
+| VSET-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-settings 含独立窗口偏好、快捷键、权限和版本复制。 |
+| VSET-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-settings 含独立窗口偏好、快捷键、权限和版本复制。 |
+| VCTX-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-context、vue-history-detail-refill、vue-prompts 覆盖临时上下文、静默、详情、显式取消后的完整读取与草稿保护。 |
+| VCTX-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-context、vue-history-detail-refill、vue-prompts 覆盖临时上下文、静默、详情、显式取消后的完整读取与草稿保护。 |
+| VCTX-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-context、vue-history-detail-refill、vue-prompts 覆盖临时上下文、静默、详情、显式取消后的完整读取与草稿保护。 |
+| VCTX-004 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-context、vue-history-detail-refill、vue-prompts 覆盖临时上下文、静默、详情、显式取消后的完整读取与草稿保护。 |
+| VREF-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-references 的历史引用解析、同名隔离、当前文件定位与回退。 |
+| VREF-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-references 的历史引用解析、同名隔离、当前文件定位与回退。 |
+| VTOOL-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-tools 的分组、增量、按字节续读及跨会话隔离。 |
+| VTOOL-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-tools 的分组、增量、按字节续读及跨会话隔离。 |
+| VCARD-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-cards、vue-agents 的计划、历史补丁、嵌套来源和待办定位。 |
+| VCARD-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-cards、vue-agents 的计划、历史补丁、嵌套来源和待办定位。 |
+| VCARD-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-cards、vue-agents 的计划、历史补丁、嵌套来源和待办定位。 |
+| VPREF-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-preferences、vue-settings、vue-directory-remote 的本机继承和损坏降级、登记身份与窗口偏好、远程最近目录仅驻内存。 |
+| VPREF-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-preferences、vue-settings、vue-directory-remote 的本机继承和损坏降级、登记身份与窗口偏好、远程最近目录仅驻内存。 |
+| VPRD-002 | acceptance | 974407c2 | failed | R1-VIS-01。visual-summary.md、visual-controls.json、v-pair-matrix-quick-supp-wall.json 共两核 266 组 908 帧。窄窗设置、底行菜单、授权中心命中和次数通过。Chromium production 1024×700 Slate 首开初始底距 13px 超过 <2px 断言，手动滚动后才复核命中，详 R1-VIS-01.md。原双核入口通过，不能覆盖额外首开失败。 |
+| VPRD-003 | acceptance | 974407c2 | failed | T7-03，window-late.json / late-pagehide.log。候选双核测试桥中非持久 pagehide 先卸载，随后 bootstrap 才完成，各新增 1 个 resize 观察未回收并改平台。正常与持久对照每核 6 开 6 关，其余窗口链见 dual-vue.log。 |
+| VPRD-004 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-production 的业务入口及跨节点，结合 vue-prompts、vue-gates、vue-stage 和 vue-system 只读与内容安全。 |
+| VPRD-005 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-vue.log。vue-preferences、vue-settings、vue-directory-remote 的本机继承和损坏降级、登记身份与窗口偏好、远程最近目录仅驻内存。 |
+| ACP-001 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 acp_driver_integration 共 15 项，Windows 受控生命周期、模拟 Pi 与行限。缺三原生平台，未执行有高危告警的第三方测试程序。 |
+| ACP-002 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-003 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-004 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-005 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-006 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-007 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-008 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 acp_driver_integration 共 15 项，Windows 受控生命周期、模拟 Pi 与行限。缺三原生平台，未执行有高危告警的第三方测试程序。 |
+| ACP-009 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-010 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-011 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-012 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-013 | acceptance | 974407c2 | passed | rust-remaining.log:517–523 的 standard_acp_interop，rust-protocol-runners.log 受控连接。核对确认先后、投递与取消、旧连接、失效回合隔离。 |
+| ACP-014 | acceptance | 974407c2 | passed | rust-remaining.log:517–523 的 standard_acp_interop，rust-protocol-runners.log 受控连接。核对确认先后、投递与取消、旧连接、失效回合隔离。 |
+| ACP-015 | acceptance | 974407c2 | passed | rust-remaining.log:517–523 的 standard_acp_interop，rust-protocol-runners.log 受控连接。核对确认先后、投递与取消、旧连接、失效回合隔离。 |
+| ACP-016 | acceptance | 974407c2 | passed | rust-remaining.log:517–523 的 standard_acp_interop，rust-protocol-runners.log 受控连接。核对确认先后、投递与取消、旧连接、失效回合隔离。 |
+| ACP-017 | acceptance | 974407c2 | passed | rust-remaining.log:517–523 的 standard_acp_interop，rust-protocol-runners.log 受控连接。核对确认先后、投递与取消、旧连接、失效回合隔离。 |
+| ACP-018 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-019 | acceptance | 974407c2 | passed | rust-protocol-runners.log 中 acp_driver_integration 的注册清单全部 15 项命中。版本协商、行限、会话与反向审批、超时、未知字段、大整数、脱敏及进程回收。 |
+| ACP-020 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-021 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-022 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-023 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-024 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-025 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-026 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的三程序与 rust-remaining.log 的 standard_acp_interop、ACP-024、025。Windows 受控互操作，缺三平台原生结果。 |
+| ACP-027 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-028 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-029 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-030 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-031 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-032 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-033 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log，注册、静默、委派、附件、驱动设置、风险通知，当前 Windows 受控样本。原套件三平台未齐。 |
+| ACP-034 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-035 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-036 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-037 | acceptance | 974407c2 | passed | rust-full.log 的 acp_037_codex_inputs 与 rust-remaining.log 的 acp_037_codex_attachments。小图直传、大图受控临时副本及主动内容拒绝。 |
+| ACP-038 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-039 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-040 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 Codex 多路、取消、显式配置与受控跨轨校验，rust-protocol-runners.log 协议 12 项。原套件三平台未齐。 |
+| ACP-041 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-042 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-043 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-044 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-045 | acceptance | 974407c2 | passed | rust-full.log 与 rust-remaining.log 的 acp_045、046 和 elicitation_barrier_e2e 对照，结构化请求、回执与静默暂停。 |
+| ACP-046 | acceptance | 974407c2 | passed | rust-full.log 与 rust-remaining.log 的 acp_045、046 和 elicitation_barrier_e2e 对照，结构化请求、回执与静默暂停。 |
+| ACP-049 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-050 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-051 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-052 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-053 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-054 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-055 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-056 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-057 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-058 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-059 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-060 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-061 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log:94–125、265–275，含冷态、同代能力、显式设置、审批静默、共享进程与重绑，原套件三平台未齐。 |
+| ACP-062 | acceptance | 974407c2 | passed | rust-full.log 的 acp_062 单来源，rust-remaining.log 的工作区与治理门禁，spec.log 与实际 harness.md、ADR-0030。 |
+| ACP-063 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-064 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-065 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-066 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-067 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-068 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-069 | acceptance | 974407c2 | passed | rust-full.log 的 registry、独立工厂、前缀保留/冲突与 longest_prefix，rust-remaining.log:94–98、265–275 的跨轨隔离与真实受控双轨回归，工作区及治理门禁。 |
+| ACP-070 | acceptance | 974407c2 | passed | rust-full.log 的 codex_subagent_diagnostic，rust-remaining.log:57–68、elicitation_barrier_e2e 与 codex_app_server_interop。委派、即时首个交互及恢复。 |
+| ACP-071 | acceptance | 974407c2 | passed | rust-full.log 的 codex_subagent_diagnostic，rust-remaining.log:57–68、elicitation_barrier_e2e 与 codex_app_server_interop。委派、即时首个交互及恢复。 |
+| ACP-072 | acceptance | 974407c2 | passed | rust-full.log 的 codex_subagent_diagnostic，rust-remaining.log:57–68、elicitation_barrier_e2e 与 codex_app_server_interop。委派、即时首个交互及恢复。 |
+| ACP-073 | acceptance | 974407c2 | passed | rust-full.log 中 reverse_receipt、交互及 agy_acp_guardrails，rust-protocol-runners.log、rust-remaining.log 的双轨审批、取消和阻塞下回执。 |
+| ACP-074 | acceptance | 974407c2 | passed | rust-full.log 中 reverse_receipt、交互及 agy_acp_guardrails，rust-protocol-runners.log、rust-remaining.log 的双轨审批、取消和阻塞下回执。 |
+| ACP-075 | acceptance | 974407c2 | passed | rust-full.log 中 reverse_receipt、交互及 agy_acp_guardrails，rust-protocol-runners.log、rust-remaining.log 的双轨审批、取消和阻塞下回执。 |
+| ACP-076 | acceptance | 974407c2 | passed | rust-full.log 中 reverse_receipt、交互及 agy_acp_guardrails，rust-protocol-runners.log、rust-remaining.log 的双轨审批、取消和阻塞下回执。 |
+| ACP-077 | acceptance | 974407c2 | passed | rust-full.log 中 reverse_receipt、交互及 agy_acp_guardrails，rust-protocol-runners.log、rust-remaining.log 的双轨审批、取消和阻塞下回执。 |
+| ACP-078 | acceptance | 974407c2 | passed | rust-full.log 的 optional_session_operations 与宿主控制端，rust-remaining.log 的 acp_061、035、051、d1_plugin、d2_d3。默认拒绝、目录能力、归档/删除及零覆写。 |
+| ACP-079 | acceptance | 974407c2 | passed | rust-full.log 的 optional_session_operations 与宿主控制端，rust-remaining.log 的 acp_061、035、051、d1_plugin、d2_d3。默认拒绝、目录能力、归档/删除及零覆写。 |
+| ACP-080 | acceptance | 974407c2 | passed | rust-full.log 的 optional_session_operations 与宿主控制端，rust-remaining.log 的 acp_061、035、051、d1_plugin、d2_d3。默认拒绝、目录能力、归档/删除及零覆写。 |
+| ACP-081 | acceptance | 974407c2 | passed | rust-full.log 的 optional_session_operations 与宿主控制端，rust-remaining.log 的 acp_061、035、051、d1_plugin、d2_d3。默认拒绝、目录能力、归档/删除及零覆写。 |
+| ACP-082 | acceptance | 974407c2 | passed | rust-full.log 的 harness_adapter、CLI 与 agy_acp_guardrails，rust-remaining.log:265–275、Codex 跨轨、真实受控入口与旧配置。 |
+| ACP-083 | acceptance | 974407c2 | passed | rust-full.log 的 harness_adapter、CLI 与 agy_acp_guardrails，rust-remaining.log:265–275、Codex 跨轨、真实受控入口与旧配置。 |
+| ACP-084 | acceptance | 974407c2 | passed | rust-full.log 的 harness_adapter、CLI 与 agy_acp_guardrails，rust-remaining.log:265–275、Codex 跨轨、真实受控入口与旧配置。 |
+| ACP-085 | acceptance | 974407c2 | passed | rust-full.log 的 harness_adapter、CLI 与 agy_acp_guardrails，rust-remaining.log:265–275、Codex 跨轨、真实受控入口与旧配置。 |
+| ACP-086 | acceptance | 974407c2 | not-run | real-codex.json 的签名 0.172.0 生命周期 1 项通过，real-agy.json 的签名 1.5.25 握手和新字段等 6 项通过，doctor-agy.json 确认实际探测 1 个标准 ACP 端。Pi 未通过独立输入审计，授权登录回合未执行。 |
+| ACP-087 | acceptance | 974407c2 | passed | rust-remaining.log:50–58。issue514 并发同代列表、到期前活动、停机、连接保活、错误/超时与取消共 8 项。 |
+| ACP-088 | acceptance | 974407c2 | passed | rust-remaining.log:50–58。issue514 并发同代列表、到期前活动、停机、连接保活、错误/超时与取消共 8 项。 |
+| ACP-089 | acceptance | 974407c2 | passed | rust-remaining.log:50–58。issue514 并发同代列表、到期前活动、停机、连接保活、错误/超时与取消共 8 项。 |
+| STAGE-001 | acceptance | 974407c2 | passed | rust-full.log 的 staged_attachment、rust-remaining.log 的 staged_attachment_windows_sharing_violation、正常与取消、迟到追加、停机与断连清理。 |
+| STAGE-002 | acceptance | 974407c2 | passed | rust-full.log 的 staged_attachment、rust-remaining.log 的 staged_attachment_windows_sharing_violation、正常与取消、迟到追加、停机与断连清理。 |
+| STAGE-003 | acceptance | 974407c2 | passed | rust-full.log 的 staged_attachment、rust-remaining.log 的 staged_attachment_windows_sharing_violation、正常与取消、迟到追加、停机与断连清理。 |
+| STAGE-004 | acceptance | 974407c2 | passed | rust-remaining.log:267–269、acp_025 和 acp_037，rust-full.log 清扫边界与符号链接隔离。持锁孤儿、跨根归属及受控双轨正常恢复。 |
+| STAGE-005 | acceptance | 974407c2 | passed | rust-remaining.log:267–269、acp_025 和 acp_037，rust-full.log 清扫边界与符号链接隔离。持锁孤儿、跨根归属及受控双轨正常恢复。 |
+| STAGE-006 | acceptance | 974407c2 | passed | rust-remaining.log:267–269、acp_025 和 acp_037，rust-full.log 清扫边界与符号链接隔离。持锁孤儿、跨根归属及受控双轨正常恢复。 |
+| ACPMAT-001 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACPMAT-002 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACPMAT-003 | acceptance | 974407c2 | passed | rust-remaining.log 的 standard_acp_interop、驱动参数、错误回执和受控恢复，rust-protocol-runners.log 版本及事件。 |
+| ACPMAT-004 | acceptance | 974407c2 | not-run | 实机矩阵仅能按未运行条件与受控诊断分列，缺指定工具和授权的多账户原生逐阶段证据。 |
+| ACP-090 | acceptance | 974407c2 | passed | rust-full.log 中 acp_090 至 092，rust-remaining.log 的 acp_093_session_modes、ACP 及治理测试，双源联合、去重、未知选项及无默认值回填。 |
+| ACP-091 | acceptance | 974407c2 | passed | rust-full.log 中 acp_090 至 092，rust-remaining.log 的 acp_093_session_modes、ACP 及治理测试，双源联合、去重、未知选项及无默认值回填。 |
+| ACP-092 | acceptance | 974407c2 | passed | rust-full.log 中 acp_090 至 092，rust-remaining.log 的 acp_093_session_modes、ACP 及治理测试，双源联合、去重、未知选项及无默认值回填。 |
+| ACP-093 | acceptance | 974407c2 | passed | rust-full.log 中 acp_090 至 092，rust-remaining.log 的 acp_093_session_modes、ACP 及治理测试，双源联合、去重、未知选项及无默认值回填。 |
+| ACP-094 | acceptance | 974407c2 | passed | rust-full.log 中 acp_090 至 092，rust-remaining.log 的 acp_093_session_modes、ACP 及治理测试，双源联合、去重、未知选项及无默认值回填。 |
+| ACP-095 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| ACP-096 | acceptance | 974407c2 | passed | rust-protocol-runners.log 的 15、12、7 项，rust-full.log 解析与错误映射，rust-remaining.log:78–90、268–269 的参数、恢复、路由及取消。 |
+| ACP-097 | acceptance | 974407c2 | passed | rust-protocol-runners.log 的 15、12、7 项，rust-full.log 解析与错误映射，rust-remaining.log:78–90、268–269 的参数、恢复、路由及取消。 |
+| ACP-098 | acceptance | 974407c2 | passed | rust-protocol-runners.log 的 15、12、7 项，rust-full.log 解析与错误映射，rust-remaining.log:78–90、268–269 的参数、恢复、路由及取消。 |
+| ACP-099 | acceptance | 974407c2 | not-run | harness-consumers.log、rust-remaining.log 的工作区与治理、注册冲突。缺独立工作区单程序完整图片、交互、别名及最长前缀组合证据。 |
+| ACP-100 | acceptance | 974407c2 | passed | rust-protocol-runners.log、rust-full.log 的 strict_lf、registry、attachments 与 rust-remaining.log 的 D1、ACP-025、037。独立错误分类与受控附件路径。 |
+| ACP-101 | acceptance | 974407c2 | passed | rust-protocol-runners.log、rust-full.log 的 strict_lf、registry、attachments 与 rust-remaining.log 的 D1、ACP-025、037。独立错误分类与受控附件路径。 |
+| ACP-102 | acceptance | 974407c2 | passed | rust-protocol-runners.log、rust-full.log 的 strict_lf、registry、attachments 与 rust-remaining.log 的 D1、ACP-025、037。独立错误分类与受控附件路径。 |
+| ACP-103 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 probe、issue514、d1、d9 与 daem_039。缺操作表逐请求号的完整保存、应用及实例启动证据。 |
+| ACP-104 | acceptance | 974407c2 | passed | rust-remaining.log:78–90。driver_conformance 共 13 项含双轨真实子进程、启动/环境、恢复、回合、审批与定向取消，三个事件破坏对照和虚报恢复。 |
+| ACP-105 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| HAPI-001 | acceptance | 974407c2 | failed | R1-HAPI-01。按旧断言。frozen-run2.log，3150544e 原样独立消费者在 100、149 行因 Delta 增加 background、display 而报 E0063、E0027。旧外部锁已在指定 1.98.1 生成。current-api-example.log 与两道架构门禁通过。d194c78e 和 974407c2 的 harness-api 树同为 817083185a82，追溯到 #582，属旧版兼容问题。 |
+| HAPI-002 | acceptance | 974407c2 | passed | rust-full.log 的 negotiated_fork、snapshots_are_lazy、independent_handles 与 dbnd_006。rust-remaining.log:94–98 的受控并发与代际。 |
+| HAPI-003 | acceptance | 974407c2 | passed | rust-full.log 的 negotiated_fork、snapshots_are_lazy、independent_handles 与 dbnd_006。rust-remaining.log:94–98 的受控并发与代际。 |
+| HAPI-004 | acceptance | 974407c2 | passed | rust-full.log、rust-remaining.log 的 both_open_paths、dcr_001 至 008 与 dbnd_008。创建消费状态、显式值和恢复补交。 |
+| HAPI-005 | acceptance | 974407c2 | passed | rust-full.log、rust-remaining.log 的 both_open_paths、dcr_001 至 008 与 dbnd_008。创建消费状态、显式值和恢复补交。 |
+| HAPI-006 | acceptance | 974407c2 | passed | rust-full.log 独立工厂、受限入口、旧消费者及 interaction，rust-remaining.log 的配置、并发、定向取消、委派与大整数原帧。 |
+| HAPI-007 | acceptance | 974407c2 | passed | rust-full.log 独立工厂、受限入口、旧消费者及 interaction，rust-remaining.log 的配置、并发、定向取消、委派与大整数原帧。 |
+| HAPI-008 | acceptance | 974407c2 | passed | rust-full.log 独立工厂、受限入口、旧消费者及 interaction，rust-remaining.log 的配置、并发、定向取消、委派与大整数原帧。 |
+| HAPI-009 | acceptance | 974407c2 | passed | rust-full.log 独立工厂、受限入口、旧消费者及 interaction，rust-remaining.log 的配置、并发、定向取消、委派与大整数原帧。 |
+| HAPI-010 | acceptance | 974407c2 | passed | rust-remaining.log:78–90。driver_conformance 共 13 项含双轨真实子进程、启动/环境、恢复、回合、审批与定向取消，三个事件破坏对照和虚报恢复。 |
+| HAPI-011 | acceptance | 974407c2 | not-run | 缺获准的隔离登录、真实双轨推理或指定工具实收，未运行收费轮次。pi-input.json 中测试目录两项高危阻止执行。受控进程和零轮诊断不替代。 |
+| HAPI-012 | acceptance | 974407c2 | passed | rust-full.log 的 attachments、privacy、dbnd_004、005，rust-remaining.log 的 ACP-025、037、061，错误分类、归属、大小及诊断脱敏。 |
+| IMB-012 | acceptance | 974407c2 | not-run | rust-remaining.log 中 D11、暂存清扫与真实受控 Codex 子进程，native-Paste.log、br02-https-wire.log、guest-lease.log、legacy.json 另核实暂存、断连、正式引用和旧孤儿。未在所有实机实测每轮 30 秒及长占用矩阵。 |
+| PROT-001 | acceptance | 974407c2 | passed | rust-proto.log 的 45 项。主从帧与 Watch 双向往返、旧样本、未知字段和开放枚举、指令参数反例、零长及 256 KiB 临界和超限。 |
+| PROT-002 | acceptance | 974407c2 | passed | rust-proto.log 的 45 项。主从帧与 Watch 双向往返、旧样本、未知字段和开放枚举、指令参数反例、零长及 256 KiB 临界和超限。 |
+| PROT-003 | acceptance | 974407c2 | passed | rust-proto.log 的 45 项。主从帧与 Watch 双向往返、旧样本、未知字段和开放枚举、指令参数反例、零长及 256 KiB 临界和超限。 |
+| PROT-004 | acceptance | 974407c2 | passed | rust-proto.log 的 45 项。主从帧与 Watch 双向往返、旧样本、未知字段和开放枚举、指令参数反例、零长及 256 KiB 临界和超限。 |
+| PROT-005 | acceptance | 974407c2 | passed | rust-proto.log 的 remote_roles 与 forward_compatible，rust-full.log 的 rejects_backend_role_that_contradicts_hello_claim、rejects_local_only_kinds_and_incompatible_versions_before_backend、assembled_gateway_admits_remote_peers_only_through_trust_gate_registry。 |
+| PROT-006 | acceptance | 974407c2 | passed | rust-proto.log 的 45 项。主从帧与 Watch 双向往返、旧样本、未知字段和开放枚举、指令参数反例、零长及 256 KiB 临界和超限。 |
+| PROT-007 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-008 | acceptance | 974407c2 | passed | codec.in、codec2.log 外部消费者以两种错误分类逐字节回读 subscription_rejected。rust-proto.log、web-full.log 校验样本和 TS 分支。首轮 codec.log 外部默认工具链缺失，按项目固定版本补验。 |
+| PROT-009 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-010 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-011 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-012 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-013 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-014 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-015 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-016 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-017 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-018 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-020 | acceptance | 974407c2 | not-run | 原 HarnessCircuitReset 及熔断枚举已被 PROT-038 的清退要求取代，原三指令矩阵不再适用。rust-proto.log 现行 prot_020_harness_guardrail_contracts_roundtrip_and_compat 与 rust-full.log 的 harness_config_commands_enforce_scope_and_redact_remote_paths 通过。 |
+| PROT-021 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-022 | acceptance | 974407c2 | passed | rust-proto.log 对应用例编号的协议往返、旧样本、缺字段及脱敏断言。web-full.log、contract-dist.json 对应正负类型。crates/protocol/Cargo.toml 常规仅 serde、serde_json。 |
+| PROT-023 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-024 | acceptance | 974407c2 | passed | rust-proto.log 默认模式校验 45/45。schema-export 纯导出启用两种更新开关，generate-mode.log 2/2、generate.json 双生成物字节相同。protocol-tree.json 正常依赖守恒，schema 指南五处核对，supply.log 与 workspace_dependency_rules 通过。 |
+| PROT-025 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-026 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-027 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-028 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-029 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-030 | acceptance | 974407c2 | passed | rust-proto.log workbench c01/c02 双向兼容，rust-full.log 中 c01/c02 控制面拒绝、幂等与权限，prot_033_034 的清单/征询帧合并。web-full.log、contract-dist.json。 |
+| PROT-032 | acceptance | 974407c2 | not-run | rust-proto.log workbench 编解码，rust-full.log 控制面和 web-full.log 类型回归。Linux、macOS 两个原生平台实测未齐。 |
+| PROT-033 | acceptance | 974407c2 | passed | rust-proto.log workbench c01/c02 双向兼容，rust-full.log 中 c01/c02 控制面拒绝、幂等与权限，prot_033_034 的清单/征询帧合并。web-full.log、contract-dist.json。 |
+| PROT-034 | acceptance | 974407c2 | passed | rust-proto.log workbench c01/c02 双向兼容，rust-full.log 中 c01/c02 控制面拒绝、幂等与权限，prot_033_034 的清单/征询帧合并。web-full.log、contract-dist.json。 |
+| PROT-035 | acceptance | 974407c2 | not-run | rust-proto.log workbench 编解码，rust-full.log 控制面和 web-full.log 类型回归。Linux、macOS 两个原生平台实测未齐。 |
+| PROT-036 | acceptance | 974407c2 | failed | rust-full.log 中控制面相关断言、web-full.log、spec.log 有结果，首轮 npm run check:rust 在 agy_mode_restore 两项失败，返回101。按原用例的全量命令要求记失败，不归因于协议。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| PROT-037 | acceptance | 974407c2 | failed | rust-full.log 中控制面相关断言、web-full.log、spec.log 有结果，首轮 npm run check:rust 在 agy_mode_restore 两项失败，返回101。按原用例的全量命令要求记失败，不归因于协议。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| PROT-038 | acceptance | 974407c2 | not-run | retired-refs2.json。当前动作与返回 48/48，等同 d194c78e，旧版 41 已被新增指令取代。当前无生产废弃符号，type-negatives.json 的 13 个负向断言通过，生成物同源。原条目要求归档后所有符号字面量为零，长期套件仍有旧操作步骤和负例，不能以现状签通过。 |
+| PROT-039 | acceptance | 974407c2 | passed | rust-full.log:1477、1480，rust-remaining.log:619、620、621、622、623、624。工作区端口与真实客户端读取、内联与旁路及角色裁剪。rust-proto.log、web-full.log、retired-refs2.json 现行动作及返回 48/48 同基线，原用例的历史 41 已由后续协议新增动作取代。 |
+| PROT-040 | acceptance | 974407c2 | passed | rust-proto.log 的 workbench 与 capabilities，rust-full.log 的 host_list_directories、host_create_directory、d10b_elicitation 及 web-full.log。权限、重复请求、错误映射和脱敏按现行协议。 |
+| PROT-041 | acceptance | 974407c2 | passed | rust-proto.log 的 workbench 与 capabilities，rust-full.log 的 host_list_directories、host_create_directory、d10b_elicitation 及 web-full.log。权限、重复请求、错误映射和脱敏按现行协议。 |
+| PROT-042 | acceptance | 974407c2 | passed | rust-proto.log 的 workbench 与 capabilities，rust-full.log 的 host_list_directories、host_create_directory、d10b_elicitation 及 web-full.log。权限、重复请求、错误映射和脱敏按现行协议。 |
+| PROT-043 | acceptance | 974407c2 | passed | rust-proto.log 的 prot_042_to_044、rust-full.log 的 p3_cp1_d9_ops_metadata_and_harness_reload_env_rbac_and_passthrough 与 probe_stubs、web-full.log 类型回归。 |
+| PROT-044 | acceptance | 974407c2 | failed | rust-full.log 中控制面相关断言、web-full.log、spec.log 有结果，首轮 npm run check:rust 在 agy_mode_restore 两项失败，返回101。按原用例的全量命令要求记失败，不归因于协议。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| PROT-045 | acceptance | 974407c2 | passed | rust-proto.log 的 workbench 与 capabilities，rust-full.log 的 host_list_directories、host_create_directory、d10b_elicitation 及 web-full.log。权限、重复请求、错误映射和脱敏按现行协议。 |
+| PROT-046 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-047 | acceptance | 974407c2 | passed | rust-proto.log 默认生成逐字校验、web-full.log 类型、单测和构建通过。contract-dist.json 的 74 项负类型标注均无 TS2578，合同及桌面产物无测试文件。沿用现行协议的变体集与桌面双入口。 |
+| PROT-048 | acceptance | 974407c2 | failed | rust-full.log 中控制面相关断言、web-full.log、spec.log 有结果，首轮 npm run check:rust 在 agy_mode_restore 两项失败，返回101。按原用例的全量命令要求记失败，不归因于协议。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| PROT-049 | acceptance | 974407c2 | not-run | 原迁包历史不是本次整合基线。仅核验 d194c78e 到受测提交的三份现行合同对象与默认生成命令，rust-proto.log。未将旧历史迁包比较推定通过。 |
+| PROT-050 | acceptance | 974407c2 | passed | 工作区外 consumer-codec，引入真实 auriga-protocol，codec.in → codec2.log 2/2，含 Unicode、长度头、空帧、超限、单字节 JSON、截断。首次默认工具链未启动，显式 1.98.1 复核。 |
+| PROT-051 | acceptance | 974407c2 | passed | rust-proto.log 的 timeline、capabilities、v1 样本及默认生成校验，web-full.log、contract-dist.json。核对能力与选项旧值、空项、未知、脱敏与跨端合同。 |
+| PROT-052 | acceptance | 974407c2 | passed | protocol-tree.json 现行命令与包名符合，7 处旧称命中为样本、断言、迁移说明及测试步骤。retired-refs2.json 实际检查 474 个相对引用，0 缺失，首版 5 条为非文件协议样本。spec.log 通过。 |
+| PROT-053 | acceptance | 974407c2 | passed | rust-proto.log 的 pairing_token_is_wire_only、future_extensions_normalize_inside_whole_frames、roext_003_extension_wire，web-full.log 的 contract-client-transport 与类型回归。 |
+| PROT-054 | acceptance | 974407c2 | passed | rust-proto.log 的 pairing_token_is_wire_only、future_extensions_normalize_inside_whole_frames、roext_003_extension_wire，web-full.log 的 contract-client-transport 与类型回归。 |
+| PROT-055 | acceptance | 974407c2 | passed | rust-remaining.log:466、467、468、469、470、471、472、473。本机协商只读扩展，请求标识重放、非法请求、失权后不投递及关闭。 |
+| PROT-056 | acceptance | 974407c2 | passed | rust-full.log:1351、1362、1497、1544，rust-remaining.log:437、613。以现行 Node 私有网关的模块依赖为准。账本角色、身份错配、中继无会话以及信任签发可见性通过。 |
+| PROT-057 | acceptance | 974407c2 | passed | rust-full.log:1333，rust-proto.log:8、26，rust-remaining.log:394、692。协议默认及显式 TTL、16MiB 边界和小容量实例、网关拒绝，另见 cno-remote-only.log:7、guest-lease.log 的 trns 组。 |
+| PROT-058 | acceptance | 974407c2 | passed | rust-check.log、rust-proto.log、codec2.log、rust-full.log、wgit-client.log。协议拆分与重导出、外部消费者、v1 样本、帧长度空与超限及完整帧边界通过，protocol-tree.json 无受测版协议差异。 |
+| PROT-059 | acceptance | 974407c2 | passed | rust-proto.log 的 pairing_token_is_wire_only、future_extensions_normalize_inside_whole_frames、roext_003_extension_wire，web-full.log 的 contract-client-transport 与类型回归。 |
+| PROT-060 | acceptance | 974407c2 | passed | protocol-compile.json、protocol-recheck.json、rust-proto.log、generate.json、protocol-tree.json。空目标编译记录两条警告行，复核为 workspace.rs:86 的 deserialize_with，非 serde(other)，无 no-serde-warnings。受测版原执行 45 项通过，未知枚举、转码及生成物与 d194c78e 保持一致。 |
+| CRT-001 | acceptance | 974407c2 | passed | rust-fetch.log、consumers.log。工作区外六组特性正反编译及依赖树通过，远程裸流编译拒绝。d194c78e 至本次 Cargo.toml、Cargo.lock、crates/client 无差异。 |
+| CRT-002 | acceptance | 974407c2 | passed | rust-full.log 中 m4 的 crt_002_wss_frame_limit_ping_and_protocol_failure 和 crt_002_wss_handshake_deadline_and_cancelled_read，客户端 blocked_close、idle_sdk。真实回环，非外部节点。 |
+| CRT-003 | acceptance | 974407c2 | passed | rust-full.log 的 remote::pump、remote::tests、peer::stopped_reader_cannot_hold_cancelled_writer、oversized_command、malformed_reply、cursor 与 interleaved。受控时钟、阻塞、分类和取消回执。 |
+| CRT-004 | acceptance | 974407c2 | passed | rust-full.log 的 remote::pump、remote::tests、peer::stopped_reader_cannot_hold_cancelled_writer、oversized_command、malformed_reply、cursor 与 interleaved。受控时钟、阻塞、分类和取消回执。 |
+| CRT-005 | acceptance | 974407c2 | passed | rust-full.log 的 recovery_over_real_frames、independent_applied_positions、shared_budget、reconnect_preflights、reduced_scope、long_connection_counts 与 dcn_009_wss。范围为独立客户端和连接泵。Vue 失权后的本地意图另列。 |
+| CRT-006 | acceptance | 974407c2 | passed | rust-full.log 的 recovery_over_real_frames、independent_applied_positions、shared_budget、reconnect_preflights、reduced_scope、long_connection_counts 与 dcn_009_wss。范围为独立客户端和连接泵。Vue 失权后的本地意图另列。 |
+| CRT-007 | acceptance | 974407c2 | passed | rust-full.log 的 recovery_over_real_frames、independent_applied_positions、shared_budget、reconnect_preflights、reduced_scope、long_connection_counts 与 dcn_009_wss。范围为独立客户端和连接泵。Vue 失权后的本地意图另列。 |
+| CNO-001 | acceptance | 974407c2 | passed | rust-fetch.log、consumers.log。工作区外六组特性正反编译及依赖树通过，远程裸流编译拒绝。d194c78e 至本次 Cargo.toml、Cargo.lock、crates/client 无差异。 |
+| CNO-002 | acceptance | 974407c2 | passed | cno-remote-only.log:9 pairing_single_request_and_cancellation，纯 remote。配对页合成提交、单查、拒绝、超时及取消。未实际批准配对。 |
+| CNO-003 | acceptance | 974407c2 | passed | rust-full.log:871。兼容 native 向量及纯 remote 回调，cno-remote-only.log:8 测试签名向量、作用域、时效、标识与失败回传。 |
+| CNO-004 | acceptance | 974407c2 | passed | cno-remote-only.log:7 attachment_request_limits_and_receipts，纯 remote。Range、2/16 MiB 两侧、异常与拒绝状态、回执摘要及不重试。 |
+| CNO-005 | acceptance | 974407c2 | passed | rust-full.log 的 M4 desk_011、desk_012 和 desk_011_012 三项，真实无头节点和同机合成对端。m4_desktop_multinode_and_remote_mode.rs:1886–2027 双节点旧下载、暂存、401/403、每次唯一请求。未审批真实配对。 |
+| CNO-006 | acceptance | 974407c2 | passed | rust-full.log 的 M4 desk_011、desk_012 和 desk_011_012 三项，真实无头节点和同机合成对端。m4_desktop_multinode_and_remote_mode.rs:1886–2027 双节点旧下载、暂存、401/403、每次唯一请求。未审批真实配对。 |
+| WGIT-005 | acceptance | 974407c2 | passed | rust-full.log:1279，rust-proto.log:31，rust-remaining.log:624。wgit-client.log 在真实宿主和合同客户端间送达新旧和截断载荷。type-negatives.json、web-full.log、rust-proto.log 涵盖 null 与错型、完整帧预算及裁剪。 |
+| WGIT-006 | acceptance | 974407c2 | passed | web-full.log 与 dual-vue.log 的 vue-workspace-lists 单元和双核实测，文件三态、截断、普通文件预览与引用和逆序返回，旧响应不得改当前结果。dual-solid.log 核实旧版入口回归。 |
+| IMB-013 | acceptance | 974407c2 | passed | rust-proto.log 45 项，协议 json_schema.rs:566/579 的指令/响应各 48 项，rust-protocol-runners.log 15/12/7，web-full.log 契约与旧样本，revision.json 表明受保护协议未混入 Vue 侧生成件。 |
+| IMB-014 | acceptance | 974407c2 | not-run | rust-full.log、web-full.log 分层覆盖命令幂等与晚到回执。缺双真实窗口并发节点上重启同号、ReceiptUnavailable 和先后改名全序实证。 |
+| IMB-018 | acceptance | 974407c2 | passed | 受测提交 974407c2，rust-remaining.log、tsref-007.log、web-full.log:46、unit-inventory.json。真实恢复和投影 TSREF-004 及 IMB-QA-02 均命中，historyx@3、historyxx@5。旧反例 a8ab35d1 仅移入其子 b983f2a9 的 TSREF-004 后误得 historyxxx，后者原版通过，二者均不在受测版祖先链。期望由 0a35c160 进入受测线，见 anchors-export.json、anchor-red.log、anchor-green.log。另见 11e02c3b 同名索引对照，Vue 翻页故障另计。 |
+| IMB-019 | acceptance | 974407c2 | not-run | rust-full.log:818、1093，rust-proto.log:47、48，rust-remaining.log:407、589、590、591。跨节点、主子推理、消息、历史差异分段，修订、撤权、重试与错误位置有命中。双核见 dual-host-vue.log。缺同一组真实工具输入及输出逐段还原并在解除引用时复验。 |
+| IMB-020 | acceptance | 974407c2 | passed | dual-host.log:5–8 真实 HeadlessHost 控制连接等限、超限和另订阅，dual-host-vue.log:12–19、35–42 两内核与独立宿主超时、缺口、断连、换代及同代续订，旧页被丢弃。此项检查同代补齐与实收次数，新代丢失选择和跟随另按 IVW-011 判失败。 |
+| CSTR-001 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-002 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-003 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-004 | acceptance | 974407c2 | passed | rust-remaining.log 的 cstr_004_parity 与 cstr_006_persistent，rust-full.log 的内存对照。SQLite 与内存恢复降级、幂等裁剪和审批冲突。 |
+| CSTR-005 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-006 | acceptance | 974407c2 | passed | rust-remaining.log 的 cstr_004_parity 与 cstr_006_persistent，rust-full.log 的内存对照。SQLite 与内存恢复降级、幂等裁剪和审批冲突。 |
+| CSTR-007 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-008 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-009 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| CSTR-010 | acceptance | 974407c2 | not-run | Windows 上按 storage_integration、control-store 与 node 对应编号核对锁、备份、迁移及授权交易，见 rust-full.log、rust-remaining.log。未完成 macOS、Linux 原生同版本。 |
+| IMB-015 | acceptance | 974407c2 | passed | rust-full.log:1287、1289、1290、1291、1301、1420，rust-remaining.log:552。DREG-008 中内存与磁盘键交叉冲突、损坏行、加入与取消、精确淘汰，并核对双端并发和写锁约束。 |
+| IMB-017 | acceptance | 974407c2 | passed | rust-full.log:897、904，rust-remaining.log:350、423、428、475、552、554。真实临时 SQLite 和内存对照，旧库升级、拒绝新库或损坏库、恢复、回执事务与删除重放。时钟与容量另见 IMB-015。 |
+| DESK-001 | acceptance | 974407c2 | not-run | Windows 无头构建与默认桌面、受控程序核验见 rust-cli.log、rust-build.log、rust-full.log。旧 desktop-shell 特性已按 DESK-015 分包。未在 macOS 原生启动并独立复跑。 |
+| DESK-002 | acceptance | 974407c2 | not-run | rust-full.log:936，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-003 | acceptance | 974407c2 | not-run | Windows 双入口 Release 串行，desk-s.json、desk-v.json 五样中位数首次就绪/总时长/热握手分别 1052/1139/5.83 和 962/1047/5.83 ms，符合此判据。另两平台原生未测。逐次窗口交互另见 IVS-009。 |
+| DESK-004 | acceptance | 974407c2 | not-run | rust-full.log:933，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-005 | acceptance | 974407c2 | not-run | rust-full.log:934，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-006 | acceptance | 974407c2 | not-run | rust-full.log:933，rust-remaining.log:615。web-full.log 与 dual-solid.log 116/116，双核默认 Solid 布局及边界验证。缺各原生目标系统执行。 |
+| DESK-007 | acceptance | 974407c2 | not-run | rust-full.log:935，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-008 | acceptance | 974407c2 | not-run | rust-full.log:951，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-009 | acceptance | 974407c2 | not-run | 真实账号、专用计费授权和推理条件未具备，未访问个人账号。独立探测与合成原生协议仅作分列证据，不计入真实推理。Pi 另受 pi-admission.log 限制。 |
+| DESK-010 | acceptance | 974407c2 | not-run | rust-full.log:956，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-011 | acceptance | 974407c2 | not-run | rust-full.log:958、960，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-012 | acceptance | 974407c2 | not-run | rust-full.log:959，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-013 | acceptance | 974407c2 | not-run | rust-full.log:962，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DESK-014 | acceptance | 974407c2 | failed | rust-full.log 的 M3、M4、窗口权限和桥接测试通过，整套 npm run check:rust 在 agy_mode_restore 两项失败，分时 rust-agy-failed-only.log 已恢复。受全量口径约束，不把重试覆盖为通过。 |
+| DESK-015 | acceptance | 974407c2 | not-run | 受测 Cargo.toml 的成员数已由后续拆分与合并调整至 12 个。rust-cli.log、rust-build.log 和启动组验证 Windows 默认构建及命令。无迁移前版本全量帮助文本、错误参数和运行时依赖同条件比对。 |
+| DESK-016 | acceptance | 974407c2 | not-run | sdk-life.in、sdk-life.log、sdk-guards.json。外部消费者在无 test-support 条件下完成真实节点生命周期，12 组反例均在目标公开接口处编译拒绝。节点公开层与测试层另见 node-consumers.log、rust-doc.log。此记录仅覆盖现有环境，缺按原套件要求的三原生平台对照。 |
+| DESK-017 | acceptance | 974407c2 | not-run | sdk-life.log、sdk-life.in。持锁后控制库故障、竞争拒绝、受控进程运行与挂起审批各 1，停机后同根同身份重开、恢复 1、运行 0、批准与总裁决均 0。此记录仅覆盖现有环境，缺按原套件要求的三原生平台对照。 |
+| DESK-018 | acceptance | 974407c2 | not-run | desktop-tree.json、channel-raw-2.log 与 channel-desktop-2.log 外部实际每项首帧、版本、作用域、异节点各拒 1，所有者成功 1，无变更。两种普通入口及显式备选真实 Windows 重附着见 timing-s.json、timing-v.json、timing-explicit.json。初次通道测试参数展开错误已更正，缺另两原生平台。 |
+| DESK-019 | acceptance | 974407c2 | failed | Windows 普通发行窗口 timing-s.json 与 timing-v.json，各三组五轮均可交互，新根冷启动 ≤1500 ms 分别超 3/5、4/5，原根复启均达标。普通窗口热附着累计握手缺逐轮独立计时，自动退出中位数另见 desk-s.json、desk-v.json。未测另两平台原生。 |
+| DESK-020 | acceptance | 974407c2 | not-run | Windows rust-full.log:936、947，desk-002.log、guard-s.log、guard-v.log、attach-s.json、attach-v.json 以及 native-Approval.log 和 native-Lifecycle.log。有锁等待、取消、重附着、失联及待决审批对照，macOS、Linux 原生未齐。 |
+| DESK-021 | acceptance | 974407c2 | not-run | Windows rust-full.log:956、961 的旧配置兼容、参数拒绝和新根身份，native-Empty.log、desk-s.json、desk-v.json 与普通启动时序均有实窗。未齐两地原生平台。 |
+| DESK-022 | acceptance | 974407c2 | failed | rust-full.log 的 M3、M4、窗口权限和桥接测试通过，整套 npm run check:rust 在 agy_mode_restore 两项失败，分时 rust-agy-failed-only.log 已恢复。受全量口径约束，不把重试覆盖为通过。 |
+| DCN-005 | acceptance | 974407c2 | not-run | rust-full.log:880、882、1333、1337，rust-remaining.log:399。本机流断开、上传提交后回写失败与到期、客户端限制均有命中。欠元数据 0/4096/4097 全部临界与双方刷新、取消精确时序联合证据。 |
+| DCN-006 | acceptance | 974407c2 | not-run | rust-full.log:665、913、934、959，rust-remaining.log:572。分层核对读取范围、主动内容、共享删除与节点旁路。缺真实主窗口同时读写和删除大附件的同一次记录。 |
+| DCN-007 | acceptance | 974407c2 | not-run | rust-full.log:958、959、960，rust-remaining.log:394、396、398。合成回环、真实 TLS 和两端互证，欠正式窗口同轮代理撤权 403、断连 503、无本地回落及内容头完整链实测。 |
+| DCN-008 | acceptance | 974407c2 | not-run | rust-full.log:877、889、890、958、959、960、1427、1503。合成双节点同号与错误握手、撤销窗口见上述和 web-full.log。欠同一试验中受控错握手、双节点交错查询和撤权的逐连接实收计数。 |
+| DCN-009 | acceptance | 974407c2 | failed | rust-full.log:872、878、955。底层回放和应用位置通过。receipt-issue.log 的 Vue 归档/恢复/删除对未知结果不作区分，SQA-R1-04 直接违背未确认命令须显示未知。未在真实远端重现。 |
+| WKBN-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。contract-client-transport 的握手、断连、请求路由与静态工作区边界。 |
+| WKBN-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。contract-client-timeline-recovery、multinode-client 和 timeline-helpers 的恢复、排序及隔离。 |
+| WKBN-003 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。时间线、检视器和 Markdown 回归覆盖渲染与危险链接。缺逐层子委派递归分页原例的独立证据。 |
+| WKBN-004 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。conversation-timeline 的待审批与终态同步已有覆盖。未逐项证明原审批卡的每种旧状态迁移。 |
+| WKBN-005 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。desktop-workbench 场景2、3及 workbench-composer 覆盖生命周期、队列和附件。缺旧界面全部角色切换及释放时序证据。 |
+| WKBN-006 | acceptance | 974407c2 | failed | spec.log、web-full.log 均成功。rust-full.log 的 npm run check:rust 在 agy_mode_restore 两例失败，退出101。执行时有负载，后续分时补验另列，不覆盖首次全量失败。三平台原生全量未齐。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| WKBN-007 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。external-preview、workbench-sidebar 和 desktop-workbench 场景2、9覆盖按需加载和双路径。未直接核实原对话库条目数。 |
+| WKBN-008 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-ops-inspector、desktop-workbench 场景1、5及新设置覆盖脱敏、运维与检查器。缺旧面板全路径对照。 |
+| WKBN-009 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。场景1、6与 desktop-smoke 覆盖关窗、失联、窄窗。未分别逐件复验所有原面板与三平台安全区。 |
+| WKBN-010 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。multinode-client 与 workbench-multinode 的并行路由、隔离和类型边界。 |
+| WKBN-011 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。场景1、2、8、10与 workbench-multinode 覆盖直启与跨节点。关联 WKBN-003 至009 证据不齐。 |
+| WKBN-012 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-multinode 含配对文本与错误校验。缺两内核完整四类断连、轮询节流、操作和窄窗组合的原用例。 |
+| WKBN-013 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。新设置 WKBN-033 及场景5有对照，缺原 HostOpsPanel 全组合回归。 |
+| WKBN-014 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。storage-helpers 与场景5覆盖账单和瘦身。缺每种本机、远端授权与窄窗组合。 |
+| WKBN-017 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-multinode 与场景1、5、WHS-004 包含仅通知角色和分级授权。旧 HostOpsPanel 全路径未齐。 |
+| WKBN-018 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。合同与时间线已执行。该项关联 WKBN-003 至006 原回归不全。 |
+| WKBN-019 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-shell、workbench-shell-foundation 与静态边界。含三主题、安全区、分隔条钳位、Esc 和窄窗。 |
+| WKBN-020 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-shell、workbench-shell-foundation 与静态边界。含三主题、安全区、分隔条钳位、Esc 和窄窗。 |
+| WKBN-021 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。合同时间线恢复与 workbench-store，多节点复合键、预览、草稿切换与释放。 |
+| WKBN-022 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。合同时间线恢复与 workbench-store，多节点复合键、预览、草稿切换与释放。 |
+| WKBN-023 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。conversation-canvas、markdown-renderer、conversation-timeline、markdown-table 的安全渲染、门禁与过程密度。 |
+| WKBN-024 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。conversation-canvas、markdown-renderer、conversation-timeline、markdown-table 的安全渲染、门禁与过程密度。 |
+| WKBN-025 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。code-diff-engine、workbench-inspector-model 与 workbench-inspector 的双源、快照、主子审阅和还焦。 |
+| WKBN-026 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。code-diff-engine、workbench-inspector-model 与 workbench-inspector 的双源、快照、主子审阅和还焦。 |
+| WKBN-027 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。code-diff-engine、workbench-inspector-model 与 workbench-inspector 的双源、快照、主子审阅和还焦。 |
+| WKBN-028 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals、workbench-sidebar 同名目录、外部预览、上下文菜单及重排。 |
+| WKBN-029 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals、workbench-sidebar 同名目录、外部预览、上下文菜单及重排。 |
+| WKBN-030 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals、workbench-sidebar 同名目录、外部预览、上下文菜单及重排。 |
+| WKBN-031 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 单元及双核、静态边界、六标签、权限分级、网关与命令中心。 |
+| WKBN-032 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 单元及双核、静态边界、六标签、权限分级、网关与命令中心。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-033 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 单元及双核、静态边界、六标签、权限分级、网关与命令中心。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-034 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 单元及双核、静态边界、六标签、权限分级、网关与命令中心。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-035 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 单元及双核、静态边界、六标签、权限分级、网关与命令中心。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-036 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-composer 单元与双核，能力显隐、临时附件、输入意图与文件引用。 |
+| WKBN-037 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-composer 单元与双核，能力显隐、临时附件、输入意图与文件引用。 |
+| WKBN-038 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。静态边界、desktop-workbench 场景1至12、desktop-smoke 两内核覆盖默认旧生产和预览。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-039 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。静态边界、desktop-workbench 场景1至12、desktop-smoke 两内核覆盖默认旧生产和预览。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-040 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals、desktop-workbench 场景7、12与 #395/#402。模型、权限、新建和异构切换。 |
+| WKBN-041 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals、desktop-workbench 场景7、12与 #395/#402。模型、权限、新建和异构切换。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-042 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command、场景5、12、WHS-003/004，显式参数与本机入口隔离。 |
+| WKBN-043 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals 与 desktop-workbench 场景12、WKBN-045，目录导航及新建子目录。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-044 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-session-review 单元与双核的能力门控、四目标与焦点。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-045 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-sidebar-modals 与 desktop-workbench 场景12、WKBN-045，目录导航及新建子目录。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-046 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。desktop-workbench #404 及 #427 双核联动与相关单元。 |
+| WKBN-047 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。conversation-timeline #420 和受控模型，URL 授权及只读引导。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-048 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-composer 动态图像前置、workbench-sidebar 外部会话能力标记与缺省处理。 |
+| WKBN-049 | acceptance | 974407c2 | not-run | web-full.log、unit-inventory.json、dual-solid.log。workbench-composer 动态图像前置、workbench-sidebar 外部会话能力标记与缺省处理。Windows 本地回归与双内核单列，缺本提交三平台 CI。 |
+| WKBN-050 | acceptance | 974407c2 | failed | spec.log、web-full.log 均成功。rust-full.log 的 npm run check:rust 在 agy_mode_restore 两例失败，退出101。执行时有负载，后续分时补验另列，不覆盖首次全量失败。三平台原生全量未齐。rust-agy-failed-only.log 分时仅补失败两项，2/2。 |
+| WHS-001 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 的来源与参数、desktop-workbench #508 本机和两远程角色。 |
+| WHS-002 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 的来源与参数、desktop-workbench #508 本机和两远程角色。 |
+| WHS-003 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 的来源与参数、desktop-workbench #508 本机和两远程角色。 |
+| WHS-004 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-settings-command 的来源与参数、desktop-workbench #508 本机和两远程角色。 |
+| WKBN-051 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-session-recovery 单元及双核，原会话、待回执、人为重试和跨节点隔离。 |
+| WKBN-052 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-session-recovery 单元及双核，原会话、待回执、人为重试和跨节点隔离。 |
+| WKBN-053 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-session-recovery 单元及双核，原会话、待回执、人为重试和跨节点隔离。 |
+| WKBN-054 | acceptance | 974407c2 | passed | web-full.log、unit-inventory.json、dual-solid.log。workbench-session-recovery 单元及双核，原会话、待回执、人为重试和跨节点隔离。 |
+| TRST-001 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-002 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-003 | acceptance | 974407c2 | passed | rust-full.log 对应 trst_003、trst_004、trst_009，rust-remaining.log 的 M4 真实节点合成客户端握手及角色降级，rust-doc.log 编译期反例。未操作真实设备。 |
+| TRST-004 | acceptance | 974407c2 | passed | rust-full.log 对应 trst_003、trst_004、trst_009，rust-remaining.log 的 M4 真实节点合成客户端握手及角色降级，rust-doc.log 编译期反例。未操作真实设备。 |
+| TRST-005 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-006 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-007 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-008 | acceptance | 974407c2 | not-run | rust-full.log 的信任域和合成账本测试。真实账户及设备未用，三平台原生同提交未齐。 |
+| TRST-009 | acceptance | 974407c2 | passed | rust-full.log 对应 trst_003、trst_004、trst_009，rust-remaining.log 的 M4 真实节点合成客户端握手及角色降级，rust-doc.log 编译期反例。未操作真实设备。 |
+| DAEM-001 | acceptance | 974407c2 | not-run | rust-remaining.log:308，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-002 | acceptance | 974407c2 | not-run | rust-remaining.log:306、307，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-003 | acceptance | 974407c2 | not-run | rust-remaining.log:309，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-004 | acceptance | 974407c2 | not-run | rust-remaining.log:314，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-005 | acceptance | 974407c2 | failed | 通常根和分离工作区成功，rust-remaining.log:310/339。原 DAEM-005 同路径兼工作区复核见 NPKG-005，实测 237/238 字节通过，264/282 不通过（OS 267）。其他原生平台未齐。 |
+| DAEM-006 | acceptance | 974407c2 | failed | perf-perf-src-006.log。Windows Release 候选闲置 17563648 B、0% CPU，5 次启动 552.960/489.067/452.981/479.687/473.721ms，首轮 >500ms，exit101。clean_stop 均 <84ms。perf-perf-src-006-tail.log 仅诊断，补回收 554/571/575ms、清零重获锁，不替代原失败。作为另案性能问题保留原门槛，本轮未更改。 |
+| DAEM-007 | acceptance | 974407c2 | not-run | 真实账号、专用计费授权和推理条件未具备，未访问个人账号。独立探测与合成原生协议仅作分列证据，不计入真实推理。Pi 另受 pi-admission.log 限制。 |
+| DAEM-008 | acceptance | 974407c2 | not-run | rust-remaining.log:343、344，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-009 | acceptance | 974407c2 | not-run | rust-remaining.log:345，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-010 | acceptance | 974407c2 | not-run | rust-remaining.log:349，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-011 | acceptance | 974407c2 | not-run | rust-remaining.log:353，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-013 | acceptance | 974407c2 | not-run | rust-remaining.log:376、377，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。perf-perf-src-013.log，受测版独占 Release 忽略项 1/1。 |
+| DAEM-014 | acceptance | 974407c2 | not-run | rust-remaining.log:378，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-015 | acceptance | 974407c2 | not-run | rust-remaining.log:383，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。perf-perf-src-015.log，受测版独占 Release 忽略项 1/1。 |
+| DAEM-016 | acceptance | 974407c2 | not-run | rust-remaining.log:385，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-017 | acceptance | 974407c2 | not-run | rust-remaining.log:389，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-018 | acceptance | 974407c2 | not-run | rust-remaining.log:391，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-019 | acceptance | 974407c2 | not-run | rust-remaining.log:571，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-020 | acceptance | 974407c2 | not-run | rust-remaining.log:572，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-021 | acceptance | 974407c2 | not-run | rust-remaining.log:563，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-022 | acceptance | 974407c2 | not-run | rust-remaining.log:564，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-023 | acceptance | 974407c2 | not-run | rust-remaining.log:565，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-024 | acceptance | 974407c2 | not-run | rust-full.log:1568，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-025 | acceptance | 974407c2 | not-run | headless_session_loop.rs:2151–2158 核实显式入口和文件校验。缺获准专用认证与计费条件，未执行 daem_025_real_agy_acp_e2e，绝不以替身或独立握手代替。 |
+| DAEM-026 | acceptance | 974407c2 | not-run | rust-remaining.log:412，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-027 | acceptance | 974407c2 | not-run | rust-remaining.log:413，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-028 | acceptance | 974407c2 | not-run | rust-remaining.log:408，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-029 | acceptance | 974407c2 | not-run | rust-remaining.log:405，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-030 | acceptance | 974407c2 | not-run | rust-remaining.log:619，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-031 | acceptance | 974407c2 | not-run | rust-remaining.log:623，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-032 | acceptance | 974407c2 | not-run | rust-remaining.log:620，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-033 | acceptance | 974407c2 | not-run | rust-full.log:924、925，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-034 | acceptance | 974407c2 | not-run | rust-full.log:1463、1512、1523，rust-remaining.log:335。宿主配置和诊断、目录与按需探测有 Windows 结果，三原生平台未齐。 |
+| DAEM-035 | acceptance | 974407c2 | not-run | headless_session_loop.rs:2151–2158 核实显式入口和文件校验。缺获准专用认证与计费条件，未执行 daem_025_real_agy_acp_e2e，绝不以替身或独立握手代替。 |
+| DAEM-036 | acceptance | 974407c2 | not-run | rust-full.log:681、1478、1479，rust-remaining.log:621、622。受控工作区目录边界、拒绝及本机/合成远端分类在 Windows 通过，缺其他原生系统。 |
+| DAEM-037 | acceptance | 974407c2 | not-run | rust-full.log:681、1478、1479，rust-remaining.log:621、622。受控工作区目录边界、拒绝及本机/合成远端分类在 Windows 通过，缺其他原生系统。 |
+| DAEM-038 | acceptance | 974407c2 | not-run | rust-full.log:1311，rust-remaining.log:267。孤立附件清理、延迟回收和多实例隔离已验证 Windows，三原生平台未齐。 |
+| DAEM-039 | acceptance | 974407c2 | passed | rust-full.log:1346、1566，rust-remaining.log:272。缺失和无效驱动配置、兼容读取、配置换代失败与旧值隔离。 |
+| DAEM-040 | acceptance | 974407c2 | passed | rust-full.log:1346、1566，rust-remaining.log:272。缺失和无效驱动配置、兼容读取、配置换代失败与旧值隔离。 |
+| WGIT-001 | acceptance | 974407c2 | passed | rust-full.log:835、849、851、853、856，rust-remaining.log:597、598、599。Windows 独立命令、双流上限、路径和环境过滤、非法分支无启动。 |
+| WGIT-002 | acceptance | 974407c2 | not-run | Windows rust-full.log:716 及管道/回收测试。wgit-002.log 的默认文件与工作树截止实测 5.031s、30.003s。guest-platform-run.log 的 output、supervision 与 guest-workspace-run.log 的 Unix 等待通过。缺全平台原生，Linux 客体未跑实时 Git 代理的双流全矩阵。 |
+| WGIT-003 | acceptance | 974407c2 | not-run | rust-full.log:843、845、846、847，rust-remaining.log:624。Windows 真实本机连接下受管 Git 与子进程、关闭时排空。缺 Unix 身份发布前注册窗口与完整关停实测。 |
+| WGIT-004 | acceptance | 974407c2 | passed | rust-full.log:833、838、854、863，rust-remaining.log:619、620、623。真实和受控仓库两种列表、前缀与边界、不可用与截断、统计缺失及读取权限均覆盖。 |
+| IMB-003 | acceptance | 974407c2 | not-run | rust-full.log:928、958、960、1365、1369、1448、1546，rust-remaining.log:393。临时测试宿主与独立节点按层验握手、权限和审批争用。native-Shared*.log 见真正双窗结果。未覆盖获批真实远程窗口、全过期配对 404 和本机足迹联合实测。 |
+| IMB-006 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 中的双实例停机、延迟回收、失败再试、实例锁与作用域隔离，plat-104.log 和 guest-platform-run.log 补交接。缺三原生平台同组实测，故障并行收尾未逐一追踪资源身份。 |
+| IMB-028 | acceptance | 974407c2 | not-run | Windows 的 Git 沙箱、组清理和跨端预算见 wgit-client.log、wgit-002.log、rust-remaining.log、type-negatives.json。guest-workspace-run.log 的 Unix 组等待与真实 Git，原环境一项失败，guest-workspaceps-run.log 仅补失败项。原生平台未齐。guest-workspaceps.log 记录 BusyBox ps 对必需参数不兼容和 procps 正常。 |
+| PLAT-001 | acceptance | 974407c2 | not-run | rust-full.log 平台 paths、lock、random 模块及节点 resolves_default_and_isolated_host_paths 通过。缺三原生系统，macOS 排除云同步与 Unix 路径/锁未在目标机复验。 |
+| PLAT-002 | acceptance | 974407c2 | passed | rust-full.log 的 paths::rejects_root_and_windows_service_accounts 和节点 resolves_default_and_isolated_host_paths。普通用户及模拟 Unix 超级用户、Windows 系统账户边界。 |
+| PLAT-003 | acceptance | 974407c2 | not-run | rust-full.log 平台 paths、lock、random 模块及节点 resolves_default_and_isolated_host_paths 通过。缺三原生系统，macOS 排除云同步与 Unix 路径/锁未在目标机复验。 |
+| PLAT-004 | acceptance | 974407c2 | not-run | rust-full.log 平台 paths、lock、random 模块及节点 resolves_default_and_isolated_host_paths 通过。缺三原生系统，macOS 排除云同步与 Unix 路径/锁未在目标机复验。 |
+| PLAT-005 | acceptance | 974407c2 | not-run | rust-full.log 平台 paths、lock、random 模块及节点 resolves_default_and_isolated_host_paths 通过。缺三原生系统，macOS 排除云同步与 Unix 路径/锁未在目标机复验。 |
+| PLAT-006 | acceptance | 974407c2 | not-run | rust-full.log 的 process::tests、ipc::tests。Windows 去本机环境、进程树及孙进程、双向管道及 EOF、读取超时、停机、分离启动和对端路径通过。未获三原生平台完整结果。 |
+| PLAT-007 | acceptance | 974407c2 | not-run | rust-full.log 的 process::tests、ipc::tests。Windows 去本机环境、进程树及孙进程、双向管道及 EOF、读取超时、停机、分离启动和对端路径通过。未获三原生平台完整结果。 |
+| PLAT-008 | acceptance | 974407c2 | not-run | rust-full.log 的 env::tests 验证 Windows 环境采集和合成敏感值脱敏。其余登录 shell 与挂起回收须原生 macOS/Linux，未齐。 |
+| PLAT-009 | acceptance | 974407c2 | not-run | rust-full.log 的 env::tests 验证 Windows 环境采集和合成敏感值脱敏。其余登录 shell 与挂起回收须原生 macOS/Linux，未齐。 |
+| PLAT-010 | acceptance | 974407c2 | not-run | rust-full.log 的 IPC 深层目录、字节往返、拒绝跨身份及受管树。Windows 路径已测，Unix 实机未齐。 |
+| PLAT-011 | acceptance | 974407c2 | not-run | rust-full.log 的 IPC 深层目录、字节往返、拒绝跨身份及受管树。Windows 路径已测，Unix 实机未齐。 |
+| PLAT-012 | acceptance | 974407c2 | passed | rust-remaining.log:434、435、436、437、438、439、440、597。CI 与 commitlint 配置复核。rust-full.log 的全目标 Clippy 无警告，supply.log 全特性 cargo deny 锁定源、许可、禁用和公告四类均通过。 |
+| PLAT-013 | acceptance | 974407c2 | not-run | rust-full.log 的 process::tests、ipc::tests。Windows 去本机环境、进程树及孙进程、双向管道及 EOF、读取超时、停机、分离启动和对端路径通过。未获三原生平台完整结果。 |
+| PLAT-014 | acceptance | 974407c2 | not-run | rust-full.log 的 process::tests、ipc::tests。Windows 去本机环境、进程树及孙进程、双向管道及 EOF、读取超时、停机、分离启动和对端路径通过。未获三原生平台完整结果。 |
+| PLAT-015 | acceptance | 974407c2 | not-run | rust-full.log 的 process::tests、ipc::tests。Windows 去本机环境、进程树及孙进程、双向管道及 EOF、读取超时、停机、分离启动和对端路径通过。未获三原生平台完整结果。 |
+| PLAT-016 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。tree-proof.json 六目标依赖和 cross-* 交叉编译只能补证。rust-remaining.log 的 desktop_shell_runtime_closure_forbids_option_ext_and_build_only_mpl_across_all_six_targets，六目标非宏闭包实际守护通过。tree-proof.json 含宏的展开仅作对照。补丁保留 LICENSE-MIT 与 LICENSE-APACHE，锁中无 option-ext，S1 探针代码未残留，supply.log、spec.log 通过。 |
+| PLAT-017 | acceptance | 974407c2 | not-run | rust-full.log:735，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| PLAT-018 | acceptance | 974407c2 | not-run | Windows 不具备 Linux 原生密钥环环境。合成来宾的特定回退配置不可充抵真实密钥环及桌面会话。 |
+| PLAT-019 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。tree-proof.json 六目标依赖和 cross-* 交叉编译只能补证。tree-proof.json 六目标图及重复依赖，Cargo.lock 无 aws-lc-rs、aws-lc-sys、openssl、openssl-sys。supply.log 公告、许可、禁项和源均通过。rust-remaining.log 和 rust-full.log 的依赖方向、节点四层、纯平台和远端模块隔离均通过，rust-check.log 与两交叉 clippy 通过。 |
+| PLAT-020 | acceptance | 974407c2 | not-run | rust-full.log 平台 net_watch 模块的四项 Windows 初始化、去抖、失败及幂等回收通过。缺其余原生系统。 |
+| PLAT-021 | acceptance | 974407c2 | not-run | rust-full.log:664，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| PLAT-022 | acceptance | 974407c2 | not-run | rust-full.log 与 rust-remaining.log 的 workspace、process 和 WGIT，真实本机 Git 工具及合成仓库有覆盖。macOS/Linux 原生矩阵未齐。 |
+| PLAT-023 | acceptance | 974407c2 | passed | rust-full.log:858、861、865，rust-remaining.log:258、259、260、261。Windows 真实 Git 与节点的创建、主仓库清理、冲突、分叉补偿、重启、拒绝越界和回收。 |
+| PLAT-025 | acceptance | 974407c2 | not-run | Windows 的 host_paths、CLI、节点启动与隔离根见 rust-full.log、rust-remaining.log、native-Empty.log。guest-platform-run.log、guest-cli.log 补 Linux RAM 客体及临时密钥。未执行 macOS 备份排除与原生三方密钥回读。 |
+| PLAT-026 | acceptance | 974407c2 | passed | rust-full.log:668、698、735、871、916、1327、1444、1447。另见 guest-platform-run.log 的 Linux 临时密钥及签名、cno-remote-only.log 的互操作。所测均用隔离测试材料。 |
+| PLAT-027 | acceptance | 974407c2 | not-run | rust-full.log:858、861、865，rust-remaining.log:258、259、260、261。Windows 真实 Git 与节点的创建、主仓库清理、冲突、分叉补偿、重启、拒绝越界和回收。Linux 客体 guest-workspace-run.log 中 SESS-028 首次失败。/bin/ps 对要求参数不兼容，仅将客体 ps 指向原受核验的 procps 后在 guest-workspaceps-run.log 目标 1/1 通过。不推定唯一原因。 |
+| PLAT-028 | acceptance | 974407c2 | passed | rust-full.log:657、808、995、1082、1506，rust-proto.log:22，rust-remaining.log:244、268、269。合成链接与计数端口，ACP 解析、平台复核、只允许 LocalOwner，取消和摘要脱敏。harness_governance_d1_d11_e2e、受控驱动真实传参另见 IMB-010。 |
+| PLAT-029 | acceptance | 974407c2 | passed | rust-remaining.log:600、607、608、613、614。desktop-tree.json 普通包与显式备选工作区闭包不同，显式才有 node。运行时和测试特性界线及模块分层通过。 |
+| DCN-001 | acceptance | 974407c2 | passed | rust-build.log、rust-check.log、rust-remaining.log。库与 auri 无头同源，workspace_dependency_rules 的 19 项及 node_layer_rules 的 7 项命中，默认生产图无反向依赖，双库隔离，desktop-tree.json 无 test-support，guest-tree.json 独立 CLI 无 GUI。 |
+| DCN-002 | acceptance | 974407c2 | passed | rust-remaining.log:597、609、612。consumers.log 工作区外 6 组独立消费，含 local、remote、组合、native 及指定缺口负例。 |
+| DCN-003 | acceptance | 974407c2 | not-run | Windows guard-s.log、guard-v.log、attach-s.json、attach-v.json、timing-explicit.json、sdk-life.log 真实普通及备选入口的附着、等待与争锁。guest-cli.log 两次同根重开。未覆盖全部默认及显式根组合、原生三端的相同重试时序。 |
+| DCN-004 | acceptance | 974407c2 | not-run | Windows 的 host_paths、CLI、节点启动与隔离根见 rust-full.log、rust-remaining.log、native-Empty.log。guest-platform-run.log、guest-cli.log 补 Linux RAM 客体及临时密钥。未执行 macOS 备份排除与原生三方密钥回读。 |
+| IMB-002 | acceptance | 974407c2 | failed | consumers.log、rust-build.log、dual-solid.log 见外部消费、真实构建与双核。组合全量的 Rust 阶段 rust-full.log 在 agy_mode_restore 两项失败，分时 rust-agy-failed-only.log 两项成功，原命令未通过。 |
+| IMB-004 | acceptance | 974407c2 | passed | rust-full.log:684，rust-remaining.log:645、646、647、649。创建线程部分失败回收、单线程阻塞与异常、64 许可满载、取消与恢复、128 个待接管跨批。 |
+| IMB-005 | acceptance | 974407c2 | not-run | Windows plat-104.log、rust-full.log:707、rust-remaining.log 含接管、取消、失败槽与保留责任。guest-platform-run.log 另补 Linux 101～105，guest-workspace-run.log 的 Unix 整组等待。未在三平台原生分别执行并保留每阶段 128 槽原始计数。 |
+| IMB-007 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的普通用户受控根与隔离、替换、权限和碰撞，legacy.json 改前改后 ACL 对比。guest-platform-run.log Linux 受控目录 7/7。未齐多身份及 macOS 原生权限检查。 |
+| IMB-008 | acceptance | 974407c2 | not-run | Windows plat-111.log，rust-full.log 与 rust-remaining.log 的授权回收、失败及迟到，guest-platform-run.log 对 109～111 的 Linux 复核。未齐所有原生平台的范围、故障预算及迟到对照。 |
+| IMB-009 | acceptance | 974407c2 | passed | rust-full.log:679、834、836、960，rust-remaining.log:633、638、639、640。进程和文件故障代码分列，Debug/Display、跨层包装、配对和轮询脱敏，rust-doc.log 负例编译。 |
+| ELP-001 | acceptance | 974407c2 | passed | rust-remaining.log:597、609、612。consumers.log 工作区外 6 组独立消费，含 local、remote、组合、native 及指定缺口负例。 |
+| ELP-002 | acceptance | 974407c2 | passed | rust-full.log:914、1450、1451、1452、1455。日志入口、过滤、敏感字段、轮转和关闭后迟到写入。 |
+| ELP-003 | acceptance | 974407c2 | passed | rust-full.log:916、921、1327。两端的显式开关、环境及本地合成配置分类。 |
+| ELP-004 | acceptance | 974407c2 | not-run | rust-full.log:735。隔离 Windows DPAPI 已核。Linux 不同密钥环条件及 macOS 原生验证未齐。 |
+| ELP-005 | acceptance | 974407c2 | passed | rust-full.log:910。同一组合法及越界区间与主动内容分类。 |
+| ELP-006 | acceptance | 974407c2 | passed | rust-full.log:665、934、959。桌面读取端的来源、范围、权限及共享删除后句柄读取。 |
+| APPR-001 | acceptance | 974407c2 | passed | rust-full.log 对应 appr_001 至 appr_004，分别实测并发首个裁决、取消/断开/关闭、先写审计及写失败、子域零等待。原生受控审批实收另记。 |
+| APPR-002 | acceptance | 974407c2 | passed | rust-full.log 对应 appr_001 至 appr_004，分别实测并发首个裁决、取消/断开/关闭、先写审计及写失败、子域零等待。原生受控审批实收另记。 |
+| APPR-003 | acceptance | 974407c2 | passed | rust-full.log 对应 appr_001 至 appr_004，分别实测并发首个裁决、取消/断开/关闭、先写审计及写失败、子域零等待。原生受控审批实收另记。 |
+| APPR-004 | acceptance | 974407c2 | passed | rust-full.log 对应 appr_001 至 appr_004，分别实测并发首个裁决、取消/断开/关闭、先写审计及写失败、子域零等待。原生受控审批实收另记。 |
+| APPR-005 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的迁移、审批与双轨原生协议替身。未完成 macOS、Linux 原生同提交。 |
+| APPR-006 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的迁移、审批与双轨原生协议替身。未完成 macOS、Linux 原生同提交。 |
+| ROEXT-001 | acceptance | 974407c2 | not-run | extension-consumers.log、rust-full.log、rust-remaining.log。工作区外编译、事件发件箱、授权和扩展接收测试有 Windows 证据，未齐三原生平台及完整交叉恢复。 |
+| ROEXT-002 | acceptance | 974407c2 | not-run | rust-full.log:968，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-003 | acceptance | 974407c2 | not-run | rust-proto.log:10，rust-remaining.log:476，Windows 命中 2 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-004 | acceptance | 974407c2 | not-run | rust-full.log:898，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-005 | acceptance | 974407c2 | not-run | rust-full.log:899、969，rust-remaining.log:477、478，Windows 命中 4 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-006 | acceptance | 974407c2 | not-run | rust-full.log:1419，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-007 | acceptance | 974407c2 | not-run | extension-consumers.log、rust-full.log、rust-remaining.log。工作区外编译、事件发件箱、授权和扩展接收测试有 Windows 证据，未齐三原生平台及完整交叉恢复。 |
+| ROEXT-008 | acceptance | 974407c2 | not-run | extension-consumers.log、rust-full.log、rust-remaining.log。工作区外编译、事件发件箱、授权和扩展接收测试有 Windows 证据，未齐三原生平台及完整交叉恢复。 |
+| ROEXT-009 | acceptance | 974407c2 | not-run | rust-remaining.log:480，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-010 | acceptance | 974407c2 | not-run | rust-remaining.log:483，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-011 | acceptance | 974407c2 | not-run | rust-remaining.log:482，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-012 | acceptance | 974407c2 | not-run | rust-remaining.log:485，Windows 命中 1 个同编号测试通过。按本套件共用执行条件须三原生平台同 SHA 各验证。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| ROEXT-013 | acceptance | 974407c2 | not-run | extension-consumers.log、rust-full.log、rust-remaining.log。工作区外编译、事件发件箱、授权和扩展接收测试有 Windows 证据，未齐三原生平台及完整交叉恢复。 |
+| ROEXT-014 | acceptance | 974407c2 | not-run | extension-consumers.log、rust-full.log、rust-remaining.log。工作区外编译、事件发件箱、授权和扩展接收测试有 Windows 证据，未齐三原生平台及完整交叉恢复。 |
+| RMTG-001 | acceptance | 974407c2 | not-run | rust-full.log:1365，rust-remaining.log:393，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| RMTG-002 | acceptance | 974407c2 | not-run | rust-full.log:1360，rust-remaining.log:392，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| RMTG-003 | acceptance | 974407c2 | not-run | rust-remaining.log:394，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| RMTG-004 | acceptance | 974407c2 | not-run | rust-remaining.log:396，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| RMTG-005 | acceptance | 974407c2 | not-run | rust-remaining.log:395，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| RMTG-006 | acceptance | 974407c2 | not-run | 总体 not-run。Windows 本机 passed，Linux 原生 not-run，macOS 原生 not-run。tree-proof.json 六目标依赖和 cross-* 交叉编译只能补证。tree-proof.json 六目标图及重复依赖，Cargo.lock 无 aws-lc-rs、aws-lc-sys、openssl、openssl-sys。supply.log 公告、许可、禁项和源均通过。rust-remaining.log 和 rust-full.log 的依赖方向、节点四层、纯平台和远端模块隔离均通过，rust-check.log 与两交叉 clippy 通过。 |
+| SESS-001 | acceptance | 974407c2 | passed | rust-full.log:1486，rust-remaining.log:434、435、436、437、438、439、440。控制面内部单向、工作区传递依赖与两个节点入口的分层门禁。 |
+| SESS-002 | acceptance | 974407c2 | passed | rust-full.log:1526。三种权限经统一握手，管理、业务、订阅拒绝和授权成功对照。 |
+| SESS-003 | acceptance | 974407c2 | not-run | rust-full.log:1546。静默、非首帧、版本不兼容三类已核，自动化容差实际 4.8–7 秒。缺原用例所列 5.0–5.5 秒和逐路独立健康连接时间记录。 |
+| SESS-004 | acceptance | 974407c2 | passed | rust-full.log:1062、1483、1528。协议超限判定及第 17 个订阅/在途命令拒绝、释放再申请。双核节点边界另见 dual-host.log。 |
+| SESS-005 | acceptance | 974407c2 | not-run | rust-full.log:1529，rust-remaining.log:512。受阻写入、回放环、续传与代际重置有覆盖。未取得 2 次同根并发输入配实际写线程阻塞下全部 20 次增量逐次亚秒记录。 |
+| SESS-006 | acceptance | 974407c2 | passed | rust-full.log:1483、1530，rust-remaining.log:372。慢端与正常端、取消、追赶、关闭及停机广播，另见 dual-host.log。 |
+| SESS-007 | acceptance | 974407c2 | passed | rust-full.log:1420，rust-remaining.log:195、197。在途合并与分层幂等、异主体和冲突，跨组回执另见 IVL-004。 |
+| SESS-008 | acceptance | 974407c2 | passed | br02-https-wire.log:8，rust-full.log:1375、1421。撤权、重配对、首帧发布和同设备 HTTPS。补证见 br02-https-wire.log。 |
+| SESS-009 | acceptance | 974407c2 | passed | rust-full.log:1424，rust-remaining.log:344。同一根多端入队、容量、先进先出和连续摘要修订。 |
+| SESS-010 | acceptance | 974407c2 | passed | rust-full.log:810、813、816、821、1423，rust-remaining.log:194、197。租约校验、转正、末连接清理和原会话所有权，按 IVL-001 至 005 补断开换组。 |
+| SESS-011 | acceptance | 974407c2 | passed | rust-full.log:1427，rust-remaining.log:368。主子树共用事件序列，交错合并，委派无伪造，按域快照查询。 |
+| SESS-012 | acceptance | 974407c2 | passed | rust-full.log:1425，rust-remaining.log:370、372。树取消、子回合隔离、中途滞后排空仍保脏、零进程快照。 |
+| SESS-013 | acceptance | 974407c2 | not-run | rust-full.log:1426，rust-remaining.log:372，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-014 | acceptance | 974407c2 | passed | rust-full.log:1381，rust-remaining.log:273、354。默认阈值及禁用、执行和待办保护、共享容量分别在节点与受控驱动验证。 |
+| SESS-015 | acceptance | 974407c2 | passed | rust-full.log:1382，rust-remaining.log:355。缩时回收、连续轮次、并发卸载与旧执行体关闭边界。 |
+| SESS-016 | acceptance | 974407c2 | not-run | rust-full.log:1097、1096、1383，rust-remaining.log:357，Windows 命中 4 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-017 | acceptance | 974407c2 | not-run | rust-full.log:1384，rust-remaining.log:356，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-018 | acceptance | 974407c2 | not-run | rust-full.log:1385，rust-remaining.log:359，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| DAEM-012 | acceptance | 974407c2 | not-run | Windows perf-perf-src-012.json/.log，空闲及活跃 RSS 中位数分别 14487552 和 20443136 B，每会话增量 1191116 B，五会话缩时卸载 268ms，10 次拉起、10 个身份，停机排空。perf-base5-012.log 旧版也通过。缺其余两原生平台。原始采样存本轮专用目录。 |
+| SESS-020 | acceptance | 974407c2 | not-run | rust-full.log:1531，rust-remaining.log:69、462，Windows 命中 3 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-021 | acceptance | 974407c2 | not-run | rust-full.log:1532，rust-remaining.log:461，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-022 | acceptance | 974407c2 | not-run | rust-full.log:1538、1540，rust-remaining.log:12、69、672。Windows 活跃写入、分叉、回退及差异/用量边界有覆盖。缺原用例指定的 macOS 和 Linux 原生结果。 |
+| SESS-023 | acceptance | 974407c2 | not-run | rust-full.log:1538、1540，rust-remaining.log:12、69、672。Windows 活跃写入、分叉、回退及差异/用量边界有覆盖。缺原用例指定的 macOS 和 Linux 原生结果。 |
+| SESS-024 | acceptance | 974407c2 | not-run | rust-full.log:1538、1540，rust-remaining.log:12、69、672。Windows 活跃写入、分叉、回退及差异/用量边界有覆盖。缺原用例指定的 macOS 和 Linux 原生结果。 |
+| SESS-025 | acceptance | 974407c2 | passed | rust-full.log:1474、1475、1536、1537。改名授权、标题规范、回执与零唤醒。 |
+| SESS-026 | acceptance | 974407c2 | passed | rust-full.log:1438、1537，rust-remaining.log:107。跨连接通知、持久回执重放及重启。 |
+| SESS-027 | acceptance | 974407c2 | not-run | rust-remaining.log:259，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-028 | acceptance | 974407c2 | not-run | rust-remaining.log:260，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。Linux 客体 guest-workspace-run.log 中 SESS-028 首次失败。/bin/ps 对要求参数不兼容，仅将客体 ps 指向原受核验的 procps 后在 guest-workspaceps-run.log 目标 1/1 通过。不推定唯一原因。 |
+| SESS-029 | acceptance | 974407c2 | not-run | rust-full.log:1486、1489、1536，rust-remaining.log:107。冷态权限、回执、切换及运行时实收有 Windows 结果。未齐三原生系统。 |
+| SESS-030 | acceptance | 974407c2 | not-run | rust-full.log:1486、1489、1536，rust-remaining.log:107。冷态权限、回执、切换及运行时实收有 Windows 结果。未齐三原生系统。 |
+| SESS-031 | acceptance | 974407c2 | passed | rust-remaining.log:245。提问、合法性、并发抢答及历史还原。 |
+| SESS-032 | acceptance | 974407c2 | passed | rust-remaining.log:247。自动取消、关闭、回收与脱敏。 |
+| SESS-033 | acceptance | 974407c2 | passed | rust-full.log:1489。创建和配置的冷态权限、去重和原样绑定。 |
+| SESS-034 | acceptance | 974407c2 | passed | rust-full.log:1490。唤醒时更新配置、协商复核和失败清理。 |
+| SESS-035 | acceptance | 974407c2 | not-run | rust-full.log:1510，rust-remaining.log:273。独立与共享进程分级、卸载及满容量的受控驱动已验，三原生平台未齐。 |
+| SESS-036 | acceptance | 974407c2 | passed | rust-full.log:1388、1392、1398、1399，rust-remaining.log:273。满守护、受保护项、冷观察/退订/断开和首次输入在 d4_d5_d7 与 SESS-063..066 分段核对。 |
+| SESS-037 | acceptance | 974407c2 | not-run | rust-full.log:1511，rust-remaining.log:270。静默提示、重新订阅、活动清除及零落盘已在 Windows 核对，三原生平台未齐。 |
+| SESS-038 | acceptance | 974407c2 | not-run | rust-full.log:1512，rust-remaining.log:271。重载、权限及代际切换有 Windows 结果，三原生平台未齐。 |
+| SESS-039 | acceptance | 974407c2 | passed | rust-full.log:1255，rust-remaining.log:244。身份、访问授权、只读对照和脱敏。展示库版本采用 #582 当前 v7，Tauri 能力文件与 d194c78e 相同。 |
+| SESS-040 | acceptance | 974407c2 | passed | rust-full.log:1269、1270、1513。扩展选项边界、默认裁剪和两作用域，另见 DBND 测试。 |
+| SESS-041 | acceptance | 974407c2 | not-run | rust-full.log:1514，rust-remaining.log:233，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| SESS-042 | acceptance | 974407c2 | passed | rust-full.log:1412。慢快照不阻塞其他根订阅、取消与恢复。 |
+| SESS-043 | acceptance | 974407c2 | passed | rust-full.log:1413。同根共享，首位取消后继续，最后一位释放。 |
+| SESS-044 | acceptance | 974407c2 | passed | rust-full.log:1414、1415。存储失败共享及重试、快照与锚点错误分层。 |
+| SESS-045 | acceptance | 974407c2 | passed | rust-full.log:1403、1404、1405、1406、1407。创建、派生、并发归档、补偿与已有记录保护。 |
+| SESS-046 | acceptance | 974407c2 | passed | rust-full.log:1416。删除或清理使对应旧读取失效。 |
+| SESS-047 | acceptance | 974407c2 | passed | rust-full.log:1408、1409、1410、1417、1515。迟到快照、归档旧覆写、共享守护与卸载重建。 |
+| SESS-048 | acceptance | 974407c2 | passed | rust-full.log:1411。停机唤醒、关准入及排空退出实例。 |
+| SESS-049 | acceptance | 974407c2 | passed | rust-full.log:1418。保代水位续接，子审批串行裁决。 |
+| SESS-050 | acceptance | 974407c2 | not-run | rust-remaining.log:127、268、269、273、538。同版双协议替身、启动和恢复实收通过。采用原 Rust 全量的两线程，未另跑指定单线程 D1 至 D7 矩阵，按用户要求保留已过结果。 |
+| SESS-051 | acceptance | 974407c2 | passed | rust-full.log:1433、1434。读首值、阻塞首帧及唯一变化。 |
+| SESS-052 | acceptance | 974407c2 | passed | rust-full.log:1429、1435、1436。背压下收敛、取消、撤销及退订。 |
+| SESS-053 | acceptance | 974407c2 | passed | rust-full.log:1432、1436。同可见范围共享查询与重新计量。 |
+| SESS-054 | acceptance | 974407c2 | passed | rust-full.log:1296、1431。双存储目录修订、错误和无版本回退。 |
+| SESS-055 | acceptance | 974407c2 | passed | rust-full.log:1430、1437。缓存命中时仍按会话和实时权限核对。 |
+| SESS-056 | acceptance | 974407c2 | passed | rust-remaining.log:390。真实本机 IPC 与合成授权回环 WSS 的摘要更新。 |
+| SESS-057 | acceptance | 974407c2 | passed | rust-full.log:1491。能力来源约束创建与冷更新。 |
+| SESS-058 | acceptance | 974407c2 | passed | rust-remaining.log:234。仅原生新建返回候选的受控驱动。 |
+| SESS-059 | acceptance | 974407c2 | passed | rust-remaining.log:235。无效首开及同范围重试。 |
+| SESS-060 | acceptance | 974407c2 | passed | rust-full.log:1492、1493。新连接未提供会话快照时拒绝套用目录及历史值。 |
+| SESS-061 | acceptance | 974407c2 | passed | rust-full.log:1091，rust-remaining.log:236。路径、工作树、配置代际隔离。 |
+| SESS-062 | acceptance | 974407c2 | passed | rust-full.log:1563，rust-remaining.log:20、49、50、108、109、122、127。双轨探测、取消、能力与真实受控报文，生成物见 rust-proto.log、web-full.log。 |
+| SESS-063 | acceptance | 974407c2 | passed | rust-full.log:1271、1272、1273、1388。冷订阅不造成额外驱动启动，首次输入才淘汰。绑定复核。 |
+| SESS-064 | acceptance | 974407c2 | passed | rust-full.log:1396、1397、1398、1399、1400、1401、1402、1505。并发订阅、断开、取消和旧接收端保护。 |
+| SESS-065 | acceptance | 974407c2 | passed | rust-full.log:1389、1390、1391、1494。打开失败、断开、拒绝配置、删除与回收。 |
+| SESS-066 | acceptance | 974407c2 | passed | rust-full.log:1392、1393、1394、1495。保护、超限、真实活动改变顺序及已应用配置。 |
+| SESS-067 | acceptance | 974407c2 | passed | rust-full.log:1388、1392、1398、1399，rust-remaining.log:273。满守护、受保护项、冷观察/退订/断开和首次输入在 d4_d5_d7 与 SESS-063..066 分段核对。 |
+| SESS-068 | acceptance | 974407c2 | passed | rust-full.log:1496、1498、1527，rust-remaining.log:506。首次发送与连续绑定、作用域过期、重连。 |
+| SESS-069 | acceptance | 974407c2 | passed | rust-remaining.log:507。受控恢复方法、已保存字段与配置回环。 |
+| SESS-070 | acceptance | 974407c2 | passed | rust-full.log:1395，rust-remaining.log:508、509、510、511。错误分类、附件、恢复重试与冷态协商。 |
+| SESS-071 | acceptance | 974407c2 | not-run | rust-full.log:1281 和 rust-remaining.log 的 queued_creation_stops、routed_idle_cancel、sess_020。响应断开、排队取消、旧绑定释放及脏水位有覆盖，未核全候选安装前取消与迟到清理、已下行中断和兄弟路由组合。 |
+| WGIT-007 | acceptance | 974407c2 | passed | rust-full.log:841、857、861、862、864、865、866，rust-remaining.log:261。真实仓库和受控 Git，首次抢建、缺归属证明、交叉登记、重启同名、保留旁树与缺证失败。 |
+| WGIT-008 | acceptance | 974407c2 | passed | rust-full.log:670、692、708、710、850、858、861、862、866。受控替换、占用、预算耗尽与真实 remove 复核，保留不属于本轮对象和旁树，按现行只读 prune 检查。 |
+| WGIT-009 | acceptance | 974407c2 | passed | rust-full.log:1545、1548，rust-remaining.log:17、259、260、261。Windows 两棵独立工作树和原生派生、重启归属、补偿及持续阻塞、删除与排空。native-Workspace.log 另核原生审阅、归档和清理。 |
+| IMB-010 | acceptance | 974407c2 | passed | rust-full.log:1086、1117、1221，rust-remaining.log:107、122、127、128、135、269、489、491、538。受控子进程真实线缆，配置发出、恢复、取消和按需单飞。另有 native-Config.log、native-Acp.log 实际 8/7 个回合、2/2 次探测与重启恢复。均非外部付费推理。 |
+| IMB-011 | acceptance | 974407c2 | not-run | 真实账号、专用计费授权和推理条件未具备，未访问个人账号。独立探测与合成原生协议仅作分列证据，不计入真实推理。Pi 另受 pi-admission.log 限制。 |
+| IMB-016 | acceptance | 974407c2 | passed | rust-full.log:1288、1438、1474、1475、1536、1537，rust-remaining.log:107。Windows 真实节点加受控驱动，标题边界与权限、重启同键重放、双连接摘要、配置变更失败与显式传参、冷态零拉起。 |
+| IMB-027 | acceptance | 974407c2 | passed | rust-full.log:1545、1548，rust-remaining.log:17、259、260、261。Windows 两棵独立工作树和原生派生、重启归属、补偿及持续阻塞、删除与排空。native-Workspace.log 另核原生审阅、归档和清理。 |
+| CPN-001 | acceptance | 974407c2 | passed | rust-build.log、rust-check.log、rust-remaining.log。库与 auri 无头同源，workspace_dependency_rules 的 19 项及 node_layer_rules 的 7 项命中，默认生产图无反向依赖，双库隔离，desktop-tree.json 无 test-support，guest-tree.json 独立 CLI 无 GUI。 |
+| CPN-002 | acceptance | 974407c2 | passed | rust-doc.log、node-consumers.log、sdk-guards.json，合法嵌入及错误编译隔离、授权不可伪造、生产目录规则及 trust_minting_is_not_crate_visible 等 7 个节点层次门禁通过。 |
+| CPN-003 | acceptance | 974407c2 | passed | rust-full.log:1497，rust-remaining.log:412、434。加密与测试解密目录边界、受准许及被拒绝的通知角色，日志脱敏。 |
+| CPN-004 | acceptance | 974407c2 | not-run | 外部进程内两入口首帧及版本拒绝、合法握手见 channel-raw-2.log 与 channel-desktop-2.log。sess_003 超时及非法首帧，m4_remote_gateway_and_tls、Owner IPC 及账本角色见 rust-full.log、rust-remaining.log。未独立记录三通道各自的首帧非法业务和注册数。 |
+| CPN-005 | acceptance | 974407c2 | passed | rust-full.log:1375、1421、1517，rust-remaining.log:390。旧授权失效、主动通知、撤销后重连与本机对照，补充 npkg-remote.log 合成授权撤销、重配及停机。 |
+| CPN-006 | acceptance | 974407c2 | passed | rust-full.log:1367、1368、1369、1371，rust-remaining.log:367。同根主子审批的并发唯一终态、原样回传、取消与审计。 |
+| CPN-007 | acceptance | 974407c2 | passed | rust-full.log:1280、1538、1540，rust-remaining.log:12、69、213、214。受控写入、忙碌或冷态、轮次绑定、回退与审查。 |
+| TRNS-001 | acceptance | 974407c2 | not-run | rust-remaining.log:685，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-002 | acceptance | 974407c2 | passed | rust-remaining.log:687，transcript_integration.rs:161。同轮和跨批追加、粘滞替换、跨代隔离、正反两向翻页。后锚实际采用序号 13。 |
+| TRNS-003 | acceptance | 974407c2 | passed | rust-remaining.log:688。trns-y.log 补满队列逐次拒绝计时，拒绝无阻塞，首个写失败返回 4700ns，重开双缺口不消失，健康对照无误。trns-x 在外部默认工具链未启动，已按固定 1.98.1 补跑。 |
+| TRNS-004 | acceptance | 974407c2 | passed | rust-remaining.log:690。trns-y.log。崩溃脏表与冷会话隔离通过，追加缺失与损坏恢复查询各报一次错误，用时 16μs 与 324μs，保留完整对照。 |
+| TRNS-005 | acceptance | 974407c2 | not-run | rust-remaining.log:691，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-006 | acceptance | 974407c2 | not-run | rust-remaining.log:692。Windows 上限、覆盖保护、整组认领与失败回滚通过，异组约束见 IVL-004。未齐三原生平台。附 guest-lease-run.log，隔离 Linux 客体所选 34/34，含三序 3/3。只保留测试计数，不替代原生平台。 |
+| TRNS-007 | acceptance | 974407c2 | not-run | rust-remaining.log:693。Windows 幂等释放、断连清理、到期及正式附件保护通过，重开和倒序见 IVL-005。未齐三原生平台。附 guest-lease-run.log，隔离 Linux 客体所选 34/34，含三序 3/3。只保留测试计数，不替代原生平台。 |
+| TRNS-008 | acceptance | 974407c2 | not-run | rust-remaining.log:696，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-009 | acceptance | 974407c2 | not-run | rust-remaining.log:694，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-010 | acceptance | 974407c2 | not-run | rust-remaining.log:695，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-011 | acceptance | 974407c2 | not-run | rust-remaining.log:657，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-012 | acceptance | 974407c2 | not-run | rust-remaining.log:656，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-013 | acceptance | 974407c2 | not-run | rust-remaining.log:658，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-014 | acceptance | 974407c2 | not-run | rust-remaining.log:659，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-015 | acceptance | 974407c2 | not-run | rust-remaining.log:660，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-016 | acceptance | 974407c2 | not-run | rust-remaining.log:661，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-017 | acceptance | 974407c2 | not-run | rust-remaining.log:662，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-018 | acceptance | 974407c2 | not-run | rust-remaining.log:584、664，Windows 命中 2 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-019 | acceptance | 974407c2 | not-run | rust-remaining.log:681，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-020 | acceptance | 974407c2 | not-run | rust-remaining.log:679，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-021 | acceptance | 974407c2 | not-run | rust-remaining.log:680，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-022 | acceptance | 974407c2 | not-run | rust-remaining.log:673，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-023 | acceptance | 974407c2 | not-run | rust-remaining.log:672，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-024 | acceptance | 974407c2 | not-run | rust-remaining.log:668，Windows 命中 1 个同编号测试通过。原用例要求 Windows、macOS、Linux 分列。缺其余原生平台，跨编译或隔离来宾不能代替。 |
+| TRNS-025 | acceptance | 974407c2 | passed | rust-full.log:802、1295，rust-remaining.log:657、673、674、681、685、696。按现行 #582 升 v7 并拒 v8。新建、旧库迁移、回滚、未来库原字节、创建时间及 Diff/Usage 保留。原条目关于拒绝 v7 的历史预期已由后续迁移取代。 |
+| TRNS-026 | acceptance | 974407c2 | passed | rust-full.log:820。v6-export.json、v6-old-y.log、v6-new-y.log。757d6903 旧外部写入，受测版外部原位重开，一库一图三条，双向历史及水位和附件无损。按 #582 经 v6→v7，原条目要求继续留 v6 已被取代。初次 x 默认工具链无法解析元数据，已固定 1.98.1。 |
+| TRNS-027 | acceptance | 974407c2 | passed | rust-remaining.log:672–675，superset_v5_and_revert。受保护 df 前缀、已保留和裁剪的独占与共享引用、排空异常及创建时间在新代保留。 |
+| TRNS-028 | acceptance | 974407c2 | not-run | revision.json、rust-build.log、rust-remaining.log 与工作区门禁记录当前 12 包，不将早期七包两次更名的历史检查伪作本次执行，未重演当年两个中间提交。 |
+| IMB-021 | acceptance | 974407c2 | not-run | rust-remaining.log:512–513、570、585–586、688–690，授权、登记、两级拒收与回报、迟到排空及异常退出有断言。未确认写线程退出及缺口登记本身失败时的全部序列归属。 |
+| IMB-022 | acceptance | 974407c2 | not-run | rust-remaining.log:587、672、675，四种缺口在重开前后、代际封闭与重复事件、排空错误有覆盖。未单独证明前缀提交阶段故障与删除后复用索引的完整交叉。 |
+| IMB-023 | acceptance | 974407c2 | not-run | rust-full.log:48、802、820，rust-remaining.log:672–675、687、694，备份来源、旧版迁移、v6 回滚和回退时间戳有覆盖。未核全同一备份上缺创建时间、来源、未完成与仅预览组合。 |
+| IMB-024 | acceptance | 974407c2 | not-run | rust-full.log:176、211、795 与 rust-remaining.log:687 及 trns_024。工具窗口、公开块、覆盖与提问、计划预算和冷折叠各自验证，未核全主子重复及观测值逐字段同库往返。 |
+| IMB-025 | acceptance | 974407c2 | not-run | rust-full.log:804 与 rust-remaining.log:663，TRNS-013 至 016 含 UTF-8、压缩、图片和损坏测试。原文与损坏分段已有覆盖，未逐类核全列表、分页、分段读取并计量落盘写入。 |
+| IMB-026 | acceptance | 974407c2 | not-run | rust-remaining.log:672、697–698，trns_020、IVL-002 至 005。物理回收重试、同名保护、转正、回退及重复折叠有覆盖。未在同一复合夹具核全分叉和运行中子域。 |
+| DBND-001 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-002 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-003 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-004 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-005 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-006 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 对应 dbnd_001 至 006。声明与旧入口、换代与单项否定、结构化只读、作用域、组合及并发目录校验。缺旧工厂修复前全量对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-007 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 67 个不重复 dbnd_007 用例名。控制面输入、忙时队列、追加、认领可撤与获准后的真实提交。原需求所有旧版反例未逐组重演。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-008 | acceptance | 974407c2 | not-run | rust-remaining.log 的 dbnd_008 七个目标及 dcr_005/006。握手、配置、已确认及过期项、补交与保留。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-009 | acceptance | 974407c2 | not-run | harness-consumers.log、rust-full.log 及 rust-remaining.log 的 dbnd_009。新旧工厂、别名及生产调用边界。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-010 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90 受控 ACP、Codex 实收与事件反例，DCR-007/008、ACP-061、原生协议及共享进程。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-011 | acceptance | 974407c2 | not-run | rust-remaining.log 的 dbnd_011_probe_checks_process_identity 和 external 对照。未按进程号单独推断回收。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DBND-012 | acceptance | 974407c2 | not-run | rust-full.log 的 dbnd_012、d10b、审批与错误分类，rust-remaining.log 的反向调用和 URL 授权对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-001 | acceptance | 974407c2 | not-run | rust-protocol-runners.log。NDC-001 两组 ACP 预算 453，各 3 个提示及 1 项越界，Codex 4 请求、2 项越界。未重建 f3455e47 旧反例。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-002 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-003 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-004 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-005 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-006 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-007 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-008 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 ndc_002 至 008。两轨图片、分级、追加、委派、预览、审批，旧版逐项字节对照未齐。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-009 | acceptance | 974407c2 | not-run | rust-full.log 转换与验证，rust-remaining.log 的 elicitation_barrier_e2e、审批和双轨回复。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-010 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 distinct_frames 2、旧结果 1，rust-full.log、rust-remaining.log 的 ndc_010 至 013 原始帧选择、路由、隔离与诊断。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-011 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 distinct_frames 2、旧结果 1，rust-full.log、rust-remaining.log 的 ndc_010 至 013 原始帧选择、路由、隔离与诊断。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-012 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 distinct_frames 2、旧结果 1，rust-full.log、rust-remaining.log 的 ndc_010 至 013 原始帧选择、路由、隔离与诊断。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-013 | acceptance | 974407c2 | not-run | rust-protocol-runners.log 的 distinct_frames 2、旧结果 1，rust-full.log、rust-remaining.log 的 ndc_010 至 013 原始帧选择、路由、隔离与诊断。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-014 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90、dcr_、acp_043 和 routed_。缺 f3455e47 同输入前后采样。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NDC-015 | acceptance | 974407c2 | not-run | harness-consumers.log、rust-remaining.log 三项依赖与治理门禁、源代码调用边界。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-001 | acceptance | 974407c2 | not-run | rust-full.log 的 cmux_003、routed_confirmed、routed_observer、pending_requests，rust-protocol-runners.log。未重建原始改动前各路由。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-002 | acceptance | 974407c2 | not-run | rust-full.log 的 cmux_003、routed_confirmed、routed_observer、pending_requests，rust-protocol-runners.log。未重建原始改动前各路由。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-003 | acceptance | 974407c2 | not-run | rust-full.log 的 cmux_003、routed_confirmed、routed_observer、pending_requests，rust-protocol-runners.log。未重建原始改动前各路由。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-004 | acceptance | 974407c2 | not-run | rust-full.log 的 cmux_003、routed_confirmed、routed_observer、pending_requests，rust-protocol-runners.log。未重建原始改动前各路由。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-005 | acceptance | 974407c2 | not-run | rust-remaining.log 中 routed_mixed/routed_spaced_first_approval、子会话审批与 Codex 恢复取消。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-006 | acceptance | 974407c2 | not-run | rust-remaining.log 中 routed_mixed/routed_spaced_first_approval、子会话审批与 Codex 恢复取消。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-007 | acceptance | 974407c2 | not-run | rust-remaining.log 中 routed_mixed/routed_spaced_first_approval、子会话审批与 Codex 恢复取消。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-008 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90 的 driver_conformance 与原生协议，rust-full.log 的审批数据及错误脱敏。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| CDRT-009 | acceptance | 974407c2 | not-run | harness-consumers.log、rust-remaining.log 外部消费者、依赖、治理，web-full.log 及双核复核。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| NPKG-001 | acceptance | 974407c2 | not-run | packages.json、msi-counts.json、pe-compare.json 与 consumers.log 核实两版 Windows 普通构建、PE 导入、包内身份、外部消费，npkg-wire.log 两种受控下行实际收发。未齐无图形依赖原生环境独立发行、NPKG-005 三历史版本同策略对照。 |
+| NPKG-002 | acceptance | 974407c2 | failed | Windows 发行节点，五新根逐轮含重试到 HostStatus 实收需 ≤500 ms。npkg-node-s-complete.log 628/551/558/549/524 ms 全超，npkg-node-v.log 502/506/525/455/535 ms 超 4 轮。首轮 npkg-node-s.log 漏留首样，保留其余 4 样与原退出。独立 Release 基准另计。 |
+| NPKG-003 | acceptance | 974407c2 | not-run | node-consumers.log、npkg-ordinary-s.log、npkg-remote.log、br02-https-wire.log。工作区外消费、同名伪装、非交互拒绝、合成授权回环、撤权及重配对通过。真人配对审批及普通发行节点连接真实设备未获授权。 |
+| NPKG-004 | acceptance | 974407c2 | not-run | node-consumers.log、npkg-ordinary-s.log、npkg-remote.log、br02-https-wire.log。工作区外消费、同名伪装、非交互拒绝、合成授权回环、撤权及重配对通过。真人配对审批及普通发行节点连接真实设备未获授权。 |
+| NPKG-005 | acceptance | 974407c2 | failed | BR-05 / NPKG-Q01。rust-remaining.log:310、339、555、559，普通和分离工作区及两库长根通过。npkg-deep-237-1.log、238 成功，npkg-cwd-264-1.log、282 实测同根兼工作区及扩展形式 CreateProcessW 均 OS 267，exit=101。发行节点 40 次同路径状态成功，跨路径表示的附加 status 失败见 npkg-length-v-fix1.jsonl。无实装恢复。 |
+| NPKG-006 | acceptance | 974407c2 | failed | spec.log、web-full.log 和 dual-solid.log/dual-vue.log 构建及双核通过。rust-full.log 整体退出 101，分时仅补原失败与未运行。scan.json 全仓、基版和 38 提交增量 Gitleaks 非零，分别 21/20/1。 |
+| NPKG-007 | acceptance | 974407c2 | failed | Windows 普通发行窗口 timing-s.json 与 timing-v.json，各三组五轮均可交互，新根冷启动 ≤1500 ms 分别超 3/5、4/5，原根复启均达标。普通窗口热附着累计握手缺逐轮独立计时，自动退出中位数另见 desk-s.json、desk-v.json。未测另两平台原生。 |
+| NPKG-008 | acceptance | 974407c2 | not-run | attach-s.json、attach-v.json、recovery-s/v.json 和 npkg-cleanup、npkg-procs、npkg-observer、npkg-nav、npkg-window 日志，附着错误、重连、取消、关窗和残留回收分层通过。缺同类修前版本与受信安装目录实窗拒绝对照、每次握手累计到截止的正式端点记录。 |
+| NPKG-009 | acceptance | 974407c2 | passed | pkg-{sa,sb,va,vb}.log、pkg-check-{s,v}.log、packages.json、pe-compare.json、pkg-controls.json、msi-counts.json、msi.json。60 份 MSI 只读核对 900 张表、68 份映像，缺件、错误来源/架构/运行库、错入口和错摘要均拒绝。入口、installation.rs、guard.c、guard-record.c 与动作序核对。原始 PE 哈希不同，差异仅时间和调试 GUID。未作安装事务判定。 |
+| NPKG-010 | acceptance | 974407c2 | not-run | 当前无授权的可恢复安装机，未调用安装服务。程序解包、故障样本或维护模型均不能替代安装事务。 |
+| NPKG-011 | acceptance | 974407c2 | not-run | 当前无授权的可恢复安装机，未调用安装服务。程序解包、故障样本或维护模型均不能替代安装事务。 |
+| NPKG-012 | acceptance | 974407c2 | not-run | 当前无授权的可恢复安装机，未调用安装服务。程序解包、故障样本或维护模型均不能替代安装事务。 |
+| NPKG-013 | acceptance | 974407c2 | not-run | npkg-remote.log 中同设备重启、历史、206 及撤销通过。install-state.log 为合成状态机。真实 MSI 卸载重装及登记恢复未授权。 |
+| HDBG-001 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact、prompt_bytes_are_lossless、raw_frames_and_correlation 等。未重建原泄漏版本。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-002 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact、prompt_bytes_are_lossless、raw_frames_and_correlation 等。未重建原泄漏版本。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-003 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact、prompt_bytes_are_lossless、raw_frames_and_correlation 等。未重建原泄漏版本。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-004 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact、prompt_bytes_are_lossless、raw_frames_and_correlation 等。未重建原泄漏版本。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-005 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact、prompt_bytes_are_lossless、raw_frames_and_correlation 等。未重建原泄漏版本。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-006 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90。普通启动、格式化、两轨恢复、取消、审批及三种事件负例。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-007 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90。普通启动、格式化、两轨恢复、取消、审批及三种事件负例。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-008 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90。普通启动、格式化、两轨恢复、取消、审批及三种事件负例。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-009 | acceptance | 974407c2 | not-run | rust-remaining.log 的 driver_model_permission_switch、standard_acp_interop、codex_app_server_interop 和 driver_isolation。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HDBG-010 | acceptance | 974407c2 | not-run | harness-consumers.log、extension-consumers.log。外部调用、独立工厂及旧接口正反编译。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-001 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-002 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-003 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-004 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-005 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-006 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001 至 dcr_006。返回字段越界、部分成功、旧/新工厂、恢复后保留与不重发。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-007 | acceptance | 974407c2 | not-run | rust-remaining.log 的 dcr_007、008。ACP 模式与模型顺序、Codex 显式值和默认值、失败恢复隔离。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-008 | acceptance | 974407c2 | not-run | rust-remaining.log 的 dcr_007、008。ACP 模式与模型顺序、Codex 显式值和默认值、失败恢复隔离。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-009 | acceptance | 974407c2 | not-run | rust-full.log 的 dcr_009_bridged_error_keeps_values_out_of_debug，rust-remaining.log 的驱动契约与真实节点。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DCR-010 | acceptance | 974407c2 | not-run | harness-consumers.log、rust-full.log 与 web-full.log。外部调用、节点桥与双核，原始失败另见 IVS-004。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-001 | acceptance | 974407c2 | not-run | harness-consumers.log 的四类外部 Cargo 项目，各自启用和停用默认特性。extension-consumers.log 另含编译拒绝对照。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-002 | acceptance | 974407c2 | not-run | 36 个特性组合去重后 24 个构建检查全部通过，见 feature-*.log、tree-proof.json、desktop-tree.json。rust-remaining.log 的架构、Harness 与运行时分层守护通过。此记录仅覆盖现有环境，缺按原套件要求的三原生平台对照。 |
+| HINTG-003 | acceptance | 974407c2 | not-run | rust-remaining.log 的监督用例 hintg_003_saturated_close_preserves_both_the_live_pipe_and_the_returned_request、plat_101 至 plat_103，rust-full.log 工作线程故障与抢占。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-004 | acceptance | 974407c2 | not-run | rust-remaining.log 的监督用例 hintg_003_saturated_close_preserves_both_the_live_pipe_and_the_returned_request、plat_101 至 plat_103，rust-full.log 工作线程故障与抢占。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-005 | acceptance | 974407c2 | not-run | Windows plat-104.log、rust-full.log:707、rust-remaining.log 含接管、取消、失败槽与保留责任。guest-platform-run.log 另补 Linux 101～105，guest-workspace-run.log 的 Unix 整组等待。未在三平台原生分别执行并保留每阶段 128 槽原始计数。 |
+| HINTG-006 | acceptance | 974407c2 | failed | VI-034 / HINTG-Q02，release-cycles.log、resource-cycles.json。严格外层退出 1。9 轮排空和重获锁，6 条共享身份固定，内层 Rust 1 过。第 2 轮基线 143 句柄，第 3 至 6 轮各 +1，第 8 轮 1 个新未命名线程，即使总数下降仍未满足门槛。 |
+| HINTG-007 | acceptance | 974407c2 | not-run | rust-remaining.log 的 controlled、acp_057、目录预检。未创建异系统属主或核验 macOS 扩展授权。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-008 | acceptance | 974407c2 | not-run | rust-remaining.log:189、192、驱动提交与收尾，rust-full.log 的 staging、claim 测试。清理正常完成才重连的顺序和仍在途交错分开。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。附 guest-lease-run.log，隔离 Linux 客体所选 34/34，含三序 3/3。只保留测试计数，不替代原生平台。 |
+| HINTG-009 | acceptance | 974407c2 | not-run | legacy-source.json、oldsample-case.log、oldsample-upgrade.log、legacy.json。ea934a25 原来源恢复指南样本，Windows 两启动，仅 1 个已确认只读孤儿消失，另外 5 项含未知项及源文件属性与 ACL 均相同。plat-111.log、guest-platform-run.log 支持边界。未齐三原生平台。 |
+| HINTG-010 | acceptance | 974407c2 | not-run | rust-remaining.log:78–90 的 13 条驱动契约及 separate_samples、harness_audit 受控正反，rust-protocol-runners.log 的三程序。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-011 | acceptance | 974407c2 | not-run | rust-remaining.log 的双轨冷态探测、同代隔离、D2/D3、DBND 目标校验、目录和状态对照。未宣称真实驱动已有会话可补探。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-012 | acceptance | 974407c2 | not-run | rust-full.log、rust-remaining.log 的 dcr_001–009、dbnd_004、008、sess_041。有效补丁、组合错误、原标识恢复与重复输入分开。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-013 | acceptance | 974407c2 | not-run | rust-protocol-runners.log、rust-full.log、rust-remaining.log 中 routed_*、ndc_*、流式受管程序和原帧边界。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-014 | acceptance | 974407c2 | not-run | rust-remaining.log 的两轨静默、取消、换代及治理相关测试。原先后交错和跨批对照未全部独立还原。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-015 | acceptance | 974407c2 | failed | perf-base5-006.log、perf-perf-src-006.log，62ad4e35 同口径 5 轮中 4 轮 >500ms，本版 1/5 超，均 exit101。首段断言后同一入口剩余项未运行。两版 012 及候选 006-tail、013、015 诊断通过不改变结论。作为另案性能问题保留原门槛，本轮未更改。 |
+| HINTG-016 | acceptance | 974407c2 | not-run | rust-full.log 的 privacy、redact，rust-remaining.log 的审批、诊断、NDC-013、DREG，核对受控原生实收。未逐一复测所有外发端。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| HINTG-017 | acceptance | 974407c2 | not-run | 归档 refine-harness-api/plan.md 第123行的两次真实历史错误缺当时隔离证据。当前未获真实隔离账户及付费轮次授权。零登录与零轮诊断不抵真实矩阵。 |
+| HINTG-018 | acceptance | 974407c2 | not-run | 归档 refine-harness-api/plan.md 第123行的两次真实历史错误缺当时隔离证据。当前未获真实隔离账户及付费轮次授权。零登录与零轮诊断不抵真实矩阵。 |
+| HINTG-019 | acceptance | 974407c2 | failed | rust-full.log 首轮全量在 agy_mode_restore 失败，分时 rust-agy-failed-only.log 两项通过，rust-remaining.log 543/0/33、rust-doc.log 34/0，三原生平台未齐。 |
+| HINTG-020 | acceptance | 974407c2 | failed | supply.log 与两层在线 npm 审计通过，scan.json 的 Gitleaks 历史及增量均非零。 |
+| DREG-001 | acceptance | 974407c2 | not-run | rust-remaining.log:418、466–481 与 188–192。注册顺序、角色、授权、接收故障与未确认、重启、断连及真实受控驱动回收。扩展关闭和旧租约收尾分别核对。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-002 | acceptance | 974407c2 | not-run | rust-remaining.log:418、466–481 与 188–192。注册顺序、角色、授权、接收故障与未确认、重启、断连及真实受控驱动回收。扩展关闭和旧租约收尾分别核对。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-003 | acceptance | 974407c2 | not-run | rust-remaining.log:418、466–481 与 188–192。注册顺序、角色、授权、接收故障与未确认、重启、断连及真实受控驱动回收。扩展关闭和旧租约收尾分别核对。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-004 | acceptance | 974407c2 | not-run | rust-remaining.log:418、466–481 与 188–192。注册顺序、角色、授权、接收故障与未确认、重启、断连及真实受控驱动回收。扩展关闭和旧租约收尾分别核对。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-005 | acceptance | 974407c2 | not-run | rust-remaining.log:418、466–481 与 188–192。注册顺序、角色、授权、接收故障与未确认、重启、断连及真实受控驱动回收。扩展关闭和旧租约收尾分别核对。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。附 guest-lease-run.log，隔离 Linux 客体所选 34/34，含三序 3/3。只保留测试计数，不替代原生平台。 |
+| DREG-006 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_006，rust-remaining.log:125、129、275。同源别名、订阅前后原文、恢复及共享守护空闲期限。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-007 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_007、008、009、cstr_013，rust-remaining.log:475。两控制端口的请求分类、写入、损坏键及扩展策略回滚重放。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-008 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_007、008、009、cstr_013，rust-remaining.log:475。两控制端口的请求分类、写入、损坏键及扩展策略回滚重放。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-009 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_007、008、009、cstr_013，rust-remaining.log:475。两控制端口的请求分类、写入、损坏键及扩展策略回滚重放。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-010 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_010 与控制库恢复测试，rust-remaining.log:423–428、cstr_002–003。旧库升级、来源/权限复核、失败拒装与恢复。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-011 | acceptance | 974407c2 | not-run | rust-full.log 的 dreg_010 与控制库恢复测试，rust-remaining.log:423–428、cstr_002–003。旧库升级、来源/权限复核、失败拒装与恢复。Windows 受测路径通过，缺原套件规定的三平台原生覆盖。 |
+| DREG-012 | acceptance | 974407c2 | not-run | rust-remaining.log:125、425，dual-solid.log 的 WKBN-036/037 两核各命中两项。独立客户端不自动重发、预览取消和手输对照。Vue 文件引用另见 SQA-R1-09。主体为 Windows 受控样本，缺该套件要求的三平台原生证据。 |
+| DREG-013 | acceptance | 974407c2 | not-run | rust-remaining.log 的监督、双库、隔离工作树和恢复。Windows 缺独立系统属主与完整原生平台证据。路径扩展对照 npkg-deep-264-1.log、npkg-deep-282-1.log 的同根作工作目录失败见 BR-05。 |
+| DREG-014 | acceptance | 974407c2 | not-run | rust-cli.log、rust-remaining.log、consumers.log、extension-consumers.log，独立生产 CLI 与外部消费者通过。缺三原生平台完整交付证据。 |
