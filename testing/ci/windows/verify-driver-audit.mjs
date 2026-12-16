@@ -36,7 +36,7 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
   }
   const stages = Object.keys(checkpoints)
   const successful = new Map()
-  function replay(stage, groups) {
+  function replay(stage, groups, alterEvidence) {
     const root = sample(parent, groups)
     const index = stages.indexOf(stage)
     if (index > 0) {
@@ -44,7 +44,10 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
       const file = 'drivers-' + prior + '.json'
       copyFileSync(join(successful.get(prior), file), join(root, file))
     }
-    const counts = auditDrivers(root, 'shared', stage)
+    const starts = groups.map(([{ driver, pid, created }]) => ({ driver, pid, created, exited: true }))
+    const evidence = { total: starts.length + 1, received: starts.length + 1, starts }
+    alterEvidence?.(evidence)
+    const counts = auditDrivers(root, 'shared', stage, evidence)
     successful.set(stage, root)
     return counts
   }
@@ -60,6 +63,27 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
     assert.throws(() => replay(stage, groups), reason, stage + ' rejection ' + (rejected + 1))
     rejected++
   }
+  function refuseProcess(stage, alterEvidence, reason) {
+    assert.throws(() => replay(stage, checkpoints[stage], alterEvidence), reason)
+    rejected++
+  }
+  for (const stage of ['closed', 'reopened']) {
+    for (const driver of ['agy', 'codex']) {
+      refuseProcess(stage, evidence => {
+        evidence.total++
+        evidence.received++
+        evidence.starts.push({ driver, pid: 1000003, created: '1', exited: true })
+      }, /unmatched process creation/)
+    }
+    refuseProcess(stage, ({ starts }) => starts.pop(), /missing process creation/)
+    refuseProcess(stage, proof => proof.received--, /incomplete creation evidence/)
+    refuseProcess(stage, ({ starts }) => { starts[0].created += '1' }, /unmatched process creation/)
+    refuseProcess(stage, ({ starts }) => { starts[1] = starts[0] }, /unmatched process creation/)
+  }
+  for (const stage of ['stopped', 'restart', 'finished']) {
+    refuseProcess(stage, ({ starts }) => { starts.at(-1).exited = false }, /driver still running/)
+  }
+  refuseProcess('restored', ({ starts }) => { starts[1].exited = false }, /driver still running/)
   const extraList = { event: 'model/list' }
   for (const stage of ['closed', 'reopened', 'reload', 'restored']) {
     reject(stage, groups => groups.at(-1).push(extraList), /unexpected (background|driver) method/)

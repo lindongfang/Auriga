@@ -76,9 +76,20 @@ function New-AurigaConversation($Trial,[string]$Title,[string]$Driver) {
     Set-AurigaInput $Trial 'aw-modal-input' $Title
     Set-AurigaInput $Trial 'aw-modal-input is-mono' $Trial.Run.Workspace
     $entry = if ($Driver -eq 'agy') { 'Antigravity' } else { 'Codex' }
-    $chip = Wait-AurigaControl $Trial $entry 'aw-modal-chip*'
-    if ($chip.Current.ClassName -cne 'aw-modal-chip is-active') {
-        Invoke-AurigaButton $Trial $entry 'aw-modal-chip'
+    # 配置返回后列表可能整体换行。只重新定位这个本地单选项，先查结果，再决定是否仍需选择。
+    for ($attempt=0; $attempt -lt 2; $attempt++) {
+        $chip = Wait-AurigaControl $Trial $entry 'aw-modal-chip*'
+        try {
+            if ($chip.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw 'Invalid driver selector' }
+            if ($chip.Current.ClassName -ceq 'aw-modal-chip is-active') { break }
+            if ($chip.Current.ClassName -cne 'aw-modal-chip') { throw 'Ambiguous driver state' }
+            $chip.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            break
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($attempt -gt 0 -or $cause -isnot [Windows.Automation.ElementNotAvailableException] -or
+                $Trial.App.WaitForExit(40)) { throw 'Driver selection failed' }
+        }
     }
     $null = Wait-AurigaControl $Trial $entry 'aw-modal-chip is-active'
     Invoke-AurigaButton $Trial '创建项目会话' 'aw-modal-btn is-primary'

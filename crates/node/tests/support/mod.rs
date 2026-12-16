@@ -87,29 +87,56 @@ pub struct TempTestDir {
 }
 
 impl TempTestDir {
-    #[must_use]
-    pub fn new(prefix: &str) -> Self {
+    fn fresh_path(prefix: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
+        std::env::temp_dir().join(format!(
             "auriga-node-{prefix}-{}-{nanos}-{seq}",
             std::process::id()
-        ));
+        ))
+    }
+
+    #[must_use]
+    pub fn new_private(prefix: &str) -> Self {
+        let path = Self::fresh_path(prefix);
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        // 只有排他创建成功后才交给自动删除的夹具，不接管碰巧存在的目录。
+        builder.create(&path).expect("create new private root");
+        Self { path }
+    }
+
+    #[must_use]
+    pub fn new(prefix: &str) -> Self {
+        let dir = Self::fresh_path(prefix);
         let _ = fs::create_dir_all(&dir);
         Self { path: dir }
     }
 
     #[must_use]
     pub fn sub(&self, name: &str) -> PathBuf {
+        assert!(!self.path.as_os_str().is_empty(), "临时目录已移交");
         self.path.join(name)
+    }
+
+    /// 子进程退出尚未确认时交还路径并停用自动删除，调用者此后不能再使用本夹具。
+    pub fn preserve(&mut self) -> PathBuf {
+        std::mem::take(&mut self.path)
     }
 }
 
 impl Drop for TempTestDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 

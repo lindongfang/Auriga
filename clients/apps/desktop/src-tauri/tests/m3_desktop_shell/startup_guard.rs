@@ -1,7 +1,12 @@
 //! 桌面退出后仍持有整轮的进程组。收尾只依赖本轮目录和内核身份，不读业务状态。
 use super::*;
+use auriga_platform::fs::controlled::DirectoryIdentity;
 use auriga_platform::process::{ReapState, SpawnedManagedProcess};
 use tokio::runtime::Handle;
+
+#[cfg(unix)]
+#[path = "startup_guard_unix.rs"]
+mod unix;
 
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -51,42 +56,77 @@ impl Drop for Cancellation {
 }
 
 pub(super) fn checked_peer(stream: &LocalOwnerStream, binary: &Path) -> Option<Launch> {
-    let pid = stream.test_server_pid().ok()?;
-    let launch = process_identity(pid)?;
-    let image = resolve_peer_executable_path(pid).ok()?;
-    (image == canonicalize_workspace_path(binary).ok()? && process_identity(pid)? == launch)
-        .then_some(launch)
+    // 收尾不能再依赖触发原始错误的全局进程枚举。Unix 同时核对套接字对端用户。
+    let sample = || kernel_identity(stream.test_server_pid().ok()?);
+    let launch = sample()?;
+    let image = resolve_peer_executable_path(launch.pid).ok()?;
+    (image == canonicalize_workspace_path(binary).ok()? && sample()? == launch).then_some(launch)
+}
+
+pub(super) fn endpoint_absent(endpoint: &LocalOwnerEndpoint) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        LocalOwnerStream::try_connect(endpoint),
+        Err(auriga_platform::PlatformError::Io { source, .. })
+            if matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+    )
+}
+
+pub(super) fn send_shutdown(
+    stream: &mut LocalOwnerStream,
+    end: Instant,
+) -> Result<(), &'static str> {
+    let frame = ClientFrame::Command {
+        request_id: "stop".into(),
+        command: CommandPayload::HostShutdown(EmptyCommandParams {}),
+    };
+    stream
+        .write_client_until(
+            &encode_frame_bytes(&frame).map_err(|_| "shutdown encoding")?,
+            end,
+            &AtomicBool::new(false),
+        )
+        .map_err(|_| "shutdown delivery unknown")
 }
 
 pub(super) struct StartupRun {
     pub(super) root: TempTestDir,
     dir: PathBuf,
+    root_identity: DirectoryIdentity,
     desktop: PathBuf,
     node: PathBuf,
     endpoint: LocalOwnerEndpoint,
     registry: Arc<ManagedProcessRegistry>,
     children: Vec<SpawnedManagedProcess>,
     owner: Option<Launch>,
+    node_id: Option<String>,
+    unconfirmed: bool,
+    shutdown_attempted: bool,
     cancelled: Arc<AtomicBool>,
 }
 
 impl StartupRun {
     pub(super) fn new(bin: &Path, prefix: &str, cancellation: &Cancellation) -> Self {
-        let root = TempTestDir::new(prefix);
+        let root = TempTestDir::new_private(prefix);
         let dir = fs::canonicalize(&root.path).expect("private test root");
+        let root_identity = DirectoryIdentity::open(&root.path).expect("test root identity");
         assert!(!root.sub("data").exists());
         let endpoint = LocalOwnerEndpoint::for_data_dir(&root.sub("data")).expect("endpoint");
-        assert!(LocalOwnerStream::try_connect(&endpoint).is_err());
+        assert!(endpoint_absent(&endpoint));
         let binary = |name: &str| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         Self {
             root,
             dir,
+            root_identity,
             desktop: binary("auri-desktop"),
             node: binary("auri"),
             endpoint,
             registry: ManagedProcessRegistry::new(),
             children: Vec::new(),
             owner: None,
+            node_id: None,
+            unconfirmed: false,
+            shutdown_attempted: false,
             cancelled: Arc::clone(&cancellation.requested),
         }
     }
@@ -110,8 +150,7 @@ impl StartupRun {
             "--smoke-exit-after-ready".into(),
         ];
         spec.stdout = ProcessStdio::Piped;
-        let child = self.registry.spawn_captured(&spec).expect("start desktop");
-        self.children.push(child);
+        self.start(&spec);
         let sample = wait_for_output(
             self.children.last_mut().unwrap(),
             &self.cancelled,
@@ -125,18 +164,52 @@ impl StartupRun {
         sample
     }
 
-    pub(super) fn inspect(&self) -> Daemon {
+    fn start(&mut self, spec: &ManagedProcessSpec) {
+        assert!(!self.unconfirmed, "earlier launch or shutdown unconfirmed");
+        self.unconfirmed = true;
+        let child = self.registry.spawn_captured(spec).expect("start desktop");
+        self.children.push(child);
+        self.unconfirmed = false;
+    }
+
+    pub(super) fn inspect(&mut self) -> Daemon {
         let observed = Daemon::inspect(&self.root.sub("data"), &self.node);
         assert_eq!(Some(observed.launch), self.owner);
+        self.node_id = Some(observed.status.node_id.clone());
         observed
     }
 
-    fn identify(&mut self, stream: &LocalOwnerStream) -> Result<Launch, &'static str> {
+    pub(super) async fn seed_history(&mut self, expected: &HostStatusSnapshot) {
+        self.unconfirmed = true;
+        super::seed_history(&self.root, expected).await;
+        self.unconfirmed = false;
+    }
+
+    fn owns_endpoint(&self) -> bool {
+        self.root_identity.matches(&self.root.path)
+            && LocalOwnerEndpoint::for_data_dir(&self.root.sub("data"))
+                .ok()
+                .as_ref()
+                == Some(&self.endpoint)
+    }
+
+    fn verified_lock(&self) -> Option<PathBuf> {
         let data = self.root.sub("data");
+        let lock = data.join("host.lock");
+        (self.owns_endpoint()
+            && fs::canonicalize(&data).ok()? == self.dir.join("data")
+            && fs::canonicalize(&lock).ok()? == self.dir.join("data").join("host.lock")
+            && lock.is_file())
+        .then_some(lock)
+    }
+
+    fn identify(&mut self, stream: &LocalOwnerStream) -> Result<Launch, &'static str> {
+        let lock = self
+            .verified_lock()
+            .ok_or("data root or endpoint mismatch")?;
         if self.children.is_empty()
-            || fs::canonicalize(&data).ok() != Some(self.dir.join("data"))
             || !matches!(
-                DirectoryLock::try_acquire(&data.join("host.lock"), None),
+                DirectoryLock::try_acquire(&lock, None),
                 Err(auriga_platform::PlatformError::LockContention { .. })
             )
         {
@@ -154,40 +227,40 @@ impl StartupRun {
         Ok(owner)
     }
 
-    // 在原连接上停机，避免按核实过的地址重连时误停替代进程。Unix 守护节点已脱离桌面进程组。
-    fn shutdown(&mut self, end: Instant) -> Result<(), &'static str> {
-        let stream = loop {
-            if let Ok(stream) = LocalOwnerStream::try_connect(&self.endpoint) {
-                break stream;
-            }
-            if Instant::now() >= end {
-                return Err("no verified node endpoint");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let owner = self.identify(&stream)?;
-        let (mut stream, _) = handshake(
-            stream,
-            ClientKind::LocalAdminCli,
-            None,
-            end.saturating_duration_since(Instant::now()),
-        )
-        .map_err(|_| "shutdown handshake failed")?
-        .into_parts();
-        if checked_peer(&stream, &self.node) != Some(owner) {
-            return Err("node changed before shutdown");
+    // 桌面退出后节点可能仍在初始化。仅在尚未写入任何命令时重连，每次都复核同一实例。
+    fn shutdown_connection(&mut self, end: Instant) -> Result<LocalOwnerStream, &'static str> {
+        if self.shutdown_attempted || !self.owns_endpoint() {
+            return Err("shutdown already attempted or endpoint mismatch");
         }
-        let frame = ClientFrame::Command {
-            request_id: "stop".into(),
-            command: CommandPayload::HostShutdown(EmptyCommandParams {}),
-        };
-        stream
-            .write_client_until(
-                &encode_frame_bytes(&frame).map_err(|_| "shutdown encoding")?,
-                end,
-                &AtomicBool::new(false),
-            )
-            .map_err(|_| "shutdown write failed")?;
+        let mut failure = "no verified node endpoint";
+        while Instant::now() < end {
+            if let Ok(stream) = LocalOwnerStream::try_connect(&self.endpoint) {
+                let owner = self.identify(&stream)?;
+                let timeout = end.saturating_duration_since(Instant::now());
+                if let Ok(connected) = handshake(
+                    stream,
+                    ClientKind::LocalAdminCli,
+                    self.node_id.as_deref(),
+                    timeout.min(Duration::from_millis(500)),
+                ) {
+                    let (stream, _) = connected.into_parts();
+                    if self.identify(&stream)? != owner {
+                        return Err("node changed before shutdown");
+                    }
+                    return Ok(stream);
+                }
+                failure = "shutdown handshake failed";
+            }
+            let remaining = end.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+        Err(failure)
+    }
+
+    fn shutdown(&mut self, end: Instant) -> Result<(), &'static str> {
+        let mut stream = self.shutdown_connection(end)?;
+        self.shutdown_attempted = true;
+        send_shutdown(&mut stream, end)?;
         // 允许服务端先送达回执，再等待实际退出。退出证据独立于回执。
         while Instant::now() < end {
             if self.released() {
@@ -199,24 +272,26 @@ impl StartupRun {
     }
 
     fn released(&self) -> bool {
-        if let Some(launch) = self.owner
-            && !confirmed_exit(launch, Snapshot::read(&[launch]))
-        {
+        let Some(lock) = self.verified_lock() else {
             return false;
-        }
-        let data = self.root.sub("data");
-        let lock = data.join("host.lock");
-        LocalOwnerStream::try_connect(&self.endpoint).is_err()
-            && fs::canonicalize(&data).ok() == Some(self.dir.join("data"))
-            && lock.is_file()
-            && DirectoryLock::try_acquire(&lock, None).is_ok()
+        };
+        DirectoryLock::try_acquire(&lock, None).is_ok()
+            && self
+                .owner
+                .is_none_or(|launch| confirmed_exit(launch, Snapshot::read(&[launch])))
+            && endpoint_absent(&self.endpoint)
     }
 
     fn finish(&mut self) -> Result<(), &'static str> {
-        let stopped = self.shutdown(Instant::now() + LIMIT);
+        self.finish_within(LIMIT)
+    }
+
+    fn finish_within(&mut self, timeout: Duration) -> Result<(), &'static str> {
+        let missing_handoff = std::mem::replace(&mut self.unconfirmed, true);
+        let stopped = self.shutdown(Instant::now() + timeout);
         // Windows 作业对象包括启动器的后代，须在有序停机后才释放。失败路径同样按持有的
         // 原始组句柄收尾，不能仅凭 PID 发信号。所有组共用一个收尾期限。
-        let end = Instant::now() + LIMIT;
+        let end = Instant::now() + timeout;
         let mut drained = true;
         for mut child in self.children.drain(..) {
             drop(child.stdout.take());
@@ -227,12 +302,14 @@ impl StartupRun {
                 drained = false;
             }
         }
-        let released = self.released();
-        if !drained || !released {
+        stopped?;
+        if missing_handoff || !drained || !self.released() {
             return Err("unconfirmed desktop group, node, endpoint or lock");
         }
         self.owner = None;
-        stopped
+        self.unconfirmed = false;
+        self.shutdown_attempted = false;
+        Ok(())
     }
 
     pub(super) fn stop(&mut self) {
@@ -254,7 +331,14 @@ impl Drop for StartupRun {
         if !self.children.is_empty()
             && let Err(reason) = self.finish()
         {
-            eprintln!("desktop emergency cleanup: {reason}");
+            let _ = writeln!(std::io::stderr(), "desktop emergency cleanup: {reason}");
+        }
+        if self.unconfirmed || !self.root_identity.matches(&self.root.path) {
+            self.root.preserve();
+            let _ = writeln!(
+                std::io::stderr(),
+                "desktop test root retained: handoff, shutdown or root identity unconfirmed"
+            );
         }
     }
 }
@@ -334,12 +418,8 @@ fn stalled_child(cancellation: &Cancellation) -> (StartupRun, Launch) {
         run.root.sub("logs").into_os_string(),
     ];
     spec.stdout = ProcessStdio::Piped;
-    let child = run
-        .registry
-        .spawn_captured(&spec)
-        .expect("start test owner");
-    let pid = child.group.pid();
-    run.children.push(child);
+    run.start(&spec);
+    let pid = run.children[0].group.pid();
     let deadline = Instant::now() + LIMIT;
     loop {
         if let Ok(stream) = LocalOwnerStream::try_connect(&run.endpoint) {
@@ -351,6 +431,21 @@ fn stalled_child(cancellation: &Cancellation) -> (StartupRun, Launch) {
         assert!(Instant::now() < deadline, "test owner did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[tokio::test]
+async fn npkg_007_preserve_without_launch_handoff() {
+    let cancellation = Cancellation::listen(&Handle::current());
+    let mut run = StartupRun::new(Path::new(""), "desk003-no-launch", &cancellation);
+    let path = run.root.path.clone();
+    let identity = DirectoryIdentity::open(&path).unwrap();
+    let missing = ManagedProcessSpec::new(run.root.sub("never-created"));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run.start(&missing)));
+    assert!(result.is_err());
+    assert!(identity.matches(&path));
+    // 此反例的程序路径从未存在，已知没有子进程，核实保留后由测试接回清理责任。
+    drop(TempTestDir { path });
 }
 
 #[tokio::test]
@@ -378,6 +473,12 @@ async fn npkg_007_reap_on_stall_cancel_and_invalid_metrics() {
             }
         );
         assert!(run.owner.is_none());
+        let own_endpoint = std::mem::replace(&mut run.endpoint, other.endpoint.clone());
+        assert!(run.shutdown_connection(Instant::now() + LIMIT).is_err());
+        run.endpoint = own_endpoint;
+        run.owner = Some(Launch::new(launch.pid, Some(launch.created.unwrap() + 1)));
+        assert!(run.shutdown_connection(Instant::now() + LIMIT).is_err());
+        run.owner = None;
         run.finish().expect("independent cleanup without status");
         assert!(run.released());
         assert!(!Snapshot::read(&[launch]).unwrap().confirms(launch));
@@ -401,7 +502,7 @@ async fn npkg_007_reap_on_stall_cancel_and_invalid_metrics() {
             .remaining(&[launch])
             .is_empty()
     );
-    assert!(LocalOwnerStream::try_connect(&endpoint).is_err());
+    assert!(endpoint_absent(&endpoint));
     assert_eq!(other.inspect().launch, other_launch);
     other.stop();
 }

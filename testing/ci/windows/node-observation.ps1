@@ -62,4 +62,5 @@ function Stop-AurigaObservedNode($Trial) {
     Stop-AurigaForegroundOwner $Trial
     if (Get-AurigaTestStatus $Trial.Node $Trial.Run.Data) { throw 'No confirmed owner exit' }
     Get-AurigaEndpointProcess $Trial -Exited
+    if ($Trial['DriverRuns']) { $null = Get-AurigaDriverProof $Trial -Stopped }
 }

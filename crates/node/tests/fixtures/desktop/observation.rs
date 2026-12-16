@@ -22,12 +22,20 @@ fn startup_workspace(name: &str) -> bool {
 }
 
 fn environment_matches(state: &State) -> bool {
+    #[cfg(windows)]
+    let keys = ["PATH", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE"];
+    #[cfg(unix)]
+    let keys = ["PATH"];
+
     let mut hash = Sha256::new();
     hash.update(&state.nonce);
-    for key in ["PATH", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE"] {
+    for key in keys {
         let Ok(value) = env::var(key) else {
             return false;
         };
+        if value.is_empty() {
+            return false;
+        }
         hash.update([0]);
         hash.update(value.as_bytes());
     }

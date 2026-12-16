@@ -98,7 +98,27 @@ function checkSession(rows, driver, labels, stage, restore, original) {
   return digest(opened.get(last).native)
 }
 
-export function auditDrivers(root, scenario, stage) {
+// 每个进程必须同时有系统创建身份和相符的入口记录。只凭替身日志不能判定没有误启动。
+function checkProcesses(records, evidence, stage, archived) {
+  const { total, received, starts } = evidence ?? {}
+  check(Number.isSafeInteger(total) && total === received && Array.isArray(starts) &&
+    total > starts.length, 'incomplete creation evidence')
+  const seen = new Set()
+  for (const start of starts) {
+    const { pid, created, driver, exited } = start
+    const id = pid + '-' + created
+    const launch = records.get(id)?.[0]
+    check(launch && !seen.has(id) && launch.pid === pid && launch.created === created &&
+      launch.driver === driver && typeof exited === 'boolean', 'unmatched process creation')
+    if (archived.includes(id) || ['stopped', 'restart', 'finished'].includes(stage)) {
+      check(exited, 'driver still running')
+    }
+    seen.add(id)
+  }
+  check(seen.size === records.size, 'missing process creation')
+}
+
+export function auditDrivers(root, scenario, stage, evidence) {
   const position = stages.indexOf(stage)
   check(/^npkg-[a-f0-9]{32}$/.test(basename(root)) && position >= 0 &&
     ['active', 'approval', 'shared'].includes(scenario), 'invalid checkpoint')
@@ -113,6 +133,7 @@ export function auditDrivers(root, scenario, stage) {
     check(rows && digest(rows.slice(0, count)) === hash, 'lost or replaced process')
   }
   const archived = stage === 'restart' ? Object.keys(prior.prefixes) : prior.archived
+  checkProcesses(records, evidence, stage, archived)
   const catalog = stage === 'restart' ? [] : prior.catalog
   const listing = stage === 'catalog' || stage === 'reload'
   const restore = position >= stages.indexOf('restart')

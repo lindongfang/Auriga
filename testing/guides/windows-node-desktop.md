@@ -101,6 +101,9 @@ $observer = @('-NodeJs',$nodejs,'-NodeJsSha256',$nodejsSha,'-NodeJsVersion',$nod
 pwsh -NoProfile -File "$win/verify-desktop-observer.ps1" @observer
 if ($LASTEXITCODE) { throw 'Unverified observer' }
 pwsh -NoProfile -File "$win/desktop-cleanup-tests.ps1" -Node $auri -EvidenceRoot "$area\cleanup"
+if ($LASTEXITCODE) { throw 'Cleanup checks failed' }
+pwsh -NoProfile -File "$win/desktop-driver-process-tests.ps1" -Node $auri -AcpMock $acp -CodexMock $codex -EvidenceRoot "$area\processes"
+if ($LASTEXITCODE) { throw 'Driver process checks failed' }
 & $nodejs "$win/verify-desktop-drivers.mjs" $area $acp $codex
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\boot"
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\loss" -Recovery
@@ -112,6 +115,8 @@ foreach ($scenario in 'active','approval','shared') {
 ```
 
 - 首次初始化、同根有历史且原进程已退、附着已有节点各留五轮原始值。记录创建身份、保护级别、文件占用、锁、端点和实际退出。`attachHandshakeMs` 与 `firstReadyMs` 从同一入口起算，外部计时、窗口可操作、交互完成另列。保留 DESK-003 冷启 1.5 秒、热附着 300 毫秒及第 6 批 500 毫秒各自的原判据。`-Diagnostic` 只做一轮定位。不要用跳过安全初始化、预启动或缩减采样代替。
+- [进程反例](../ci/windows/desktop-driver-process-tests.ps1)在单独的测试进程中运行。两份副本各用空参、错误参数对照，要求零日志也能识别额外启动。另在真实测试节点停止后保持替身输入打开，首次停机与恢复后须分别拒绝一件、两件已发终态但仍存活的替身。核对异常和取消时保留失败、原进程退出及同名异根进程连续。此处故意保活，不计为产品泄漏。
+- 每阶段将[匿名作业的内核通知](../ci/windows/driver-processes.cs)与累计创建数对账。要求 `jobObserved` 等于 `jobTotal`，`checkedLaunches` 与专用映像、摘要、进程号、系统创建时间及全部启动记录逐件对应。停机、再启前和结束时 `liveDrivers` 为零，最终核实 `driverExitConfirmed`。通知丢失、无法读取身份、异常收尾或强制清理都不能通过。观察范围只包含专用验收进程及其本轮后代。
 - 关窗前后核实 `progress.jsonl`、两份进程实收及停机后两库对账。active 与 approval 走 ACP，shared 要在同一 Codex 进程有两个独立回合。核实关窗取消与确认、窗口关闭期间的新增进度、原生代际、重开后无重复发送、只取消第一轮与另一轮最终完成。恢复单测两类原生入口和未改项，配置不得变化。
 - 按节点启动、首次配置、活跃、关窗、重开、完成、停机、再启、重载、恢复及结束分段核实两份替身的完整记录，包含无会话号的探测。核对共享进程的空目录、每个工作区、两种原生参数、非敏感环境字段和宿主私有通道隔离。每次只读取本窗口当前会话的模型触发器值，核对共享会话间隔离及恢复新值。多进程、多探测、观测歧义、无结果和错误绑定均不能通过。
 - 启动、失败退出和停止均限时核实。核对进程号和系统创建标识，遇到同号替换、身份未知、未清端点或持锁都须留证。清理仅允许使用本轮保留的进程句柄或已核实作业与端点的同一节点，禁止按名称终止。

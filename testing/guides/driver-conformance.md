@@ -98,8 +98,17 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 - [租约时钟](../../crates/node/tests/driver_model_permission_switch/bindings/lease_time.rs)在独立测试库按最早到期前一毫秒、恰好到期、到期后分别对照单图及混批。核对事务检查时刻与提交前复核，交换最早到期项，不把引用记录时间当作提交时间。真实等待期间跨期另测，不改系统时间。
 - [迟到回执](../../crates/node/tests/driver_model_permission_switch/bindings/commit.rs)用测试库的延迟外键约束使目标事务在提交时实际失败，逐一核实回滚、成功、原回执和同根顺序。[停机](../../crates/node/tests/driver_model_permission_switch/bindings/closing.rs)检查目录锁与同一次关闭的再次等待。[执行登记](../../crates/node/tests/driver_model_permission_switch/bindings/admission.rs)与原生拒绝分别记录，核对提交、消息、登记、入队出队、实际次数和完整标识顺序。原请求接手后丢失应答不触发重投。
 - [初始同名选项](../../crates/node/tests/driver_model_permission_switch/bindings/initial.rs)经显式打开和首次发言各测 32 组。与[注册表直调](../../crates/harness-runtime/src/harness_adapter/factory/tests/receipts.rs)分别检查同名首项、不同作用域、无默认值和越界。核实创建实收、实际补交、观测、待交付及主动重置，避免仅凭列表推断已生效。
-- [进程检查](../../crates/node/tests/support/process_identity.rs)在 Windows 对照启动记录和系统进程表中的原始创建时间。`launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。用挂起探针同时检出受管登记与实际存活，再核实停机排空。Unix 沿用进程表和非僵尸状态判断，无 Windows 身份字段。
+- [进程检查](../../crates/node/tests/support/process_identity.rs)按进程号和[系统创建标识](../../crates/platform/src/process.rs)逐件对照启动记录与进程表。Windows 取创建时间原始 `FILETIME`，Linux 取 `/proc/<pid>/stat` 第 22 字段的启动时钟滴答数，macOS 取 `proc_bsdinfo` 的启动秒及微秒合成的微秒数。Unix 另排除僵尸进程。日志写入时刻不能代替创建标识。同号且任一侧身份未知时保留残留判定，枚举错误单独失败。
+- `launches` 和 `identities` 必须逐组相等。原生回执组分别为 ACP 7 次启动、31 帧，Codex 5 次启动、69 帧。外部只读会话在不支持、调用错误、超时三个阶段累计检查 5、7、9 条启动记录。累计数包含先前启动，不要相加。用挂起探针同时检出受管登记与实际存活，再核实停机排空。
 - 授权测试用记录型浏览器端口。分别核对回环地址的端口、路径截断、查询标记，以及只有本机所有者可向浏览器交付完整地址。错误分类、原因码、展示摘要和调试输出单独比对。证据只记录类别及断言结果。
+
+## 桌面外置驱动的跨平台核对
+
+NPKG-007 在三平台分别运行[直连检查](../ci/windows/verify-desktop-drivers.mjs)。向本机 Node.js 依次传入脚本、本轮私有目录、同版 `mock_acp_harness` 和 `mock_codex_app_server` 的绝对路径。用本次 Cargo 的 `compiler-artifact` 定位两件程序并核实摘要。[替身](../../crates/node/tests/fixtures/desktop/mod.rs)只有在专用目录、映像名称、本轮说明和原生参数 `acp` 或 `app-server --stdio` 同时匹配时才启用。逐件核对握手、回合、主动恢复和未改项零覆写。单独记录普通发行节点与桌面的实收。
+
+[环境对照](../../crates/node/tests/fixtures/desktop/observation.rs)以入口实际继承的非敏感字段为准。Windows 依次取 `PATH`、`PATHEXT`、`OS`、`PROCESSOR_ARCHITECTURE`，Linux 和 macOS 只取 `PATH`，保留缺少 Windows 专用变量的原生环境。普通节点按本次生效的登录环境核对。将本轮随机标记和适用字段值用零字节分隔，按 UTF-8 计算 SHA-256，仅在各自私有目录的 `environment.sha256` 写入小写十六进制摘要，不带换行。证据只留匹配结果。仅在隔离反例逐项改变、置空或删除应有字段，确认两件替身都以环境不匹配拒绝。Windows 另用临时父进程清除搜索路径，防止 Node.js 自动补回。不得修改产品环境或增加探测。
+
+普通窗口另按[桌面核对指南](windows-node-desktop.md)分段核实。Linux 和 macOS 在节点启动前启用独立的系统进程事件观测，覆盖本轮两件映像从创建到退出。按实际路径、映像摘要、进程号和系统创建标识逐次与实收对账，包含短命的初探以及错参、空参未留日志的启动。关窗与重开期间不得新增启动或探测。首次停机后、同根再启前、恢复后停机及最终清理时逐件核实已退出，排除异根同名进程。额外启动、身份不明、观测丢失或残留均不能通过，清理后保留原失败。缺少本机环境或独立观测条件时对应项记 `not-run`，交叉编译、直连日志和间隔采样均无法证明零启动或完整退出。
 
 ## 同一提供者的驱动与只读订阅
 

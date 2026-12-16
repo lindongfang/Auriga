@@ -91,11 +91,26 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
     }
 }
 
+function Wait-AurigaRecoveryCatalog {
+    # “新建”早于驱动目录可用。在当前窗口读到本轮已配置的两个选项再关闭弹窗。
+    # 不创建会话、不补发探测，也不把失联准备时间计入三组启动时间。
+    Invoke-AurigaButton $test '新建' 'aw-sidebar-new-btn'
+    $null = Wait-AurigaControl $test '新建项目会话' 'aw-modal-content'
+    foreach ($entry in 'Antigravity','Codex') {
+        $null = Wait-AurigaControl $test $entry 'aw-modal-chip*'
+    }
+    Invoke-AurigaButton $test '取消' 'aw-modal-btn'
+    $null = Wait-AurigaControl $test '新建' 'aw-sidebar-new-btn'
+    $proof = Get-AurigaDriverProof $test
+    Write-AurigaTiming @{event='catalog'; observed=$proof.starts.Count}
+}
+
 function Test-AurigaExplicitReconnect {
     $test.Run = New-AurigaDriverRun $EvidenceRoot $AcpMock $CodexMock
     foreach ($choice in 'leave','reconnect') {
         Open-AurigaWorkbench $test
         Assert-AurigaDaemon $test -CheckFiles
+        Wait-AurigaRecoveryCatalog
         $before = $test.Owner.StartTime.ToFileTimeUtc().ToString()
         $old = $test.Owner.Id
         Stop-AurigaObservedNode $test
@@ -130,7 +145,6 @@ function Test-AurigaExplicitReconnect {
         Assert-AurigaDaemon $test
         Stop-AurigaObservedNode $test
     }
-    Write-AurigaTiming @{event='finished'; offlineClose=$true; explicitReconnect=$true}
 }
 
 $completed = $false
@@ -146,13 +160,20 @@ try {
     }
     Write-AurigaTiming @{event='start'; modeExit=2; nodeSha256=(Get-FileHash $test.Node).Hash
         desktopSha256=(Get-FileHash $test.Desktop).Hash; acpSha256=(Get-FileHash $AcpMock).Hash; codexSha256=(Get-FileHash $CodexMock).Hash}
-    if ($Recovery) { Test-AurigaExplicitReconnect; $completed = $true; return }
-    foreach ($kind in 'initial','cold','hot') {
-        if ($kind -eq 'hot') { Start-AurigaRunningNode }
-        foreach ($round in 1..$rounds) { Measure-AurigaWindow $kind $round }
+    if ($Recovery) {
+        Test-AurigaExplicitReconnect
+    } else {
+        foreach ($kind in 'initial','cold','hot') {
+            if ($kind -eq 'hot') { Start-AurigaRunningNode }
+            foreach ($round in 1..$rounds) { Measure-AurigaWindow $kind $round }
+        }
     }
-    Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds}
     $completed = $true
 } finally {
     Close-AurigaTestRun $test -Failed:(!$completed)
+}
+if ($Recovery) {
+    Write-AurigaTiming @{event='finished'; offlineClose=$true; explicitReconnect=$true; driverExitConfirmed=$true}
+} else {
+    Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds; driverExitConfirmed=$true}
 }

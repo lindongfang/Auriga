@@ -73,27 +73,6 @@ fn build_test_paths(root: &TempTestDir) -> (HostPaths, PathBuf) {
     )
 }
 
-fn shutdown_daemon_and_wait(data_dir: &Path, log_dir: &Path) {
-    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("paths");
-    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir).expect("endpoint");
-    let _ = execute_local_admin_rpc(
-        &endpoint,
-        CommandPayload::HostShutdown(EmptyCommandParams {}),
-        Duration::from_secs(5),
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if LocalOwnerStream::try_connect(&endpoint).is_err()
-            && let Ok(lock) = DirectoryLock::try_acquire(&paths.lock_file, None)
-        {
-            drop(lock);
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    panic!("后台宿主未按期释放端点和数据锁");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect() {
     let tmp = TempTestDir::new("desk002-pipe");
@@ -516,55 +495,7 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
     startup::debug_smoke(debug_desktop.parent().unwrap());
 
     // 3.3 后台真实 auri daemon 被 OS 强杀时，对端通道立即观测到 EOF 断连且绝不删改 host.lock。
-    let tmp_kill = TempTestDir::new("desk002-daemon-kill");
-    let kill_data = tmp_kill.sub("data");
-    let kill_logs = tmp_kill.sub("logs");
-    let mut daemon_child = Command::new(&debug_auri)
-        .args([
-            "daemon",
-            "start",
-            "--foreground",
-            "--data-dir",
-            &kill_data.display().to_string(),
-            "--log-dir",
-            &kill_logs.display().to_string(),
-        ])
-        .spawn()
-        .expect("spawn foreground auri daemon for kill test");
-    let kill_ep = LocalOwnerEndpoint::for_data_dir(&kill_data).expect("kill endpoint");
-    let mut watch_stream = {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(s) = LocalOwnerStream::try_connect(&kill_ep) {
-                break s;
-            }
-            assert!(Instant::now() < deadline, "等待测试守护进程就绪超时");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let hello_bytes = encode_frame_bytes(&ClientFrame::Hello {
-        hello: HelloFrame::current(ClientKind::LocalAdminCli),
-        device_assertion: None,
-    })
-    .expect("encode hello");
-    watch_stream.write_all(&hello_bytes).expect("write hello");
-    watch_stream.flush().expect("flush hello");
-    let welcome = read_frame::<_, ServerFrame>(&mut watch_stream).expect("read welcome");
-    assert!(matches!(welcome, ServerFrame::Welcome { .. }));
-
-    daemon_child.kill().expect("OS kill background daemon");
-    let _ = daemon_child.wait();
-
-    // 强杀后读取通道必须明确报 EOF / 断开错误，同时 host.lock 依然存在不被私自删除。
-    let eof_res = read_frame::<_, ServerFrame>(&mut watch_stream);
-    assert!(
-        eof_res.is_err(),
-        "强杀后台守护后连接读取必须返回 EOF 断连错误"
-    );
-    assert!(
-        kill_data.join("host.lock").exists(),
-        "后台守护意外强杀后客户端不得私自删除 host.lock"
-    );
+    startup::standalone::check_foreground_disconnect(&debug_auri).await;
 }
 
 fn median_ms(samples: &mut [f64]) -> f64 {

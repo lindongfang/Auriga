@@ -66,9 +66,13 @@ function Write-AurigaCheckpoint([hashtable]$Facts) {
 
 function Confirm-AurigaDriverStage([string]$Stage) {
     Assert-AurigaDriverConfig $trial.Run
-    $counts = Invoke-AurigaObserver $observer @('--drivers',$trial.Run.Root,$Scenario,$Stage)
+    $proof = Get-AurigaDriverProof $trial -Stopped:($Stage -in 'stopped','finished')
+    $counts = Invoke-AurigaObserver $observer @('--drivers',$trial.Run.Root,$Scenario,$Stage,
+        ($proof | ConvertTo-Json -Compress -Depth 5))
     Write-AurigaCheckpoint @{event='drivers'; phase=$Stage; agyProcesses=$counts.agy; codexProcesses=$counts.codex
-        catalogProbes=$counts.probes; modelLists=$counts.lists; environmentMatches=$true; directoriesMatch=$true}
+        catalogProbes=$counts.probes; modelLists=$counts.lists; environmentMatches=$true; directoriesMatch=$true
+        jobTotal=$proof.total; jobObserved=$proof.received; checkedLaunches=$proof.starts.Length
+        liveDrivers=@($proof.starts | Where-Object { !$_.exited }).Count}
 }
 
 function Start-AurigaTestNode {
@@ -316,9 +320,9 @@ try {
     Assert-AurigaDriverConfig $trial.Run
     foreach ($kind in 'agy','codex') { $null = @(Read-AurigaDriverEvents $trial.Run $kind) }
     $live = if ($SharedObserver) { 'matched' } elseif ($Scenario -eq 'shared') { 'not-run' } else { 'not-applicable' }
-    Write-AurigaCheckpoint @{event='finished'; status='ok'; liveSubscription=$live}
     $completed = $true
 } finally {
     try { Close-AurigaWitness }
     finally { Close-AurigaTestRun $trial -Failed:(!$completed) }
 }
+Write-AurigaCheckpoint @{event='finished'; status='ok'; liveSubscription=$live; driverExitConfirmed=$true}

@@ -9,7 +9,7 @@ use support::process_identity::{Launch, Snapshot};
 #[path = "startup_guard.rs"]
 mod guard;
 #[path = "standalone.rs"]
-mod standalone;
+pub(super) mod standalone;
 
 use guard::{Cancellation, StartupRun, checked_peer};
 
@@ -78,9 +78,13 @@ fn expected_launch(current: Launch, prior: Launch, live: bool) -> bool {
     current.created.is_some() && prior.created.is_some() && (current == prior) == live
 }
 
-fn process_identity(pid: u32) -> Option<Launch> {
+fn kernel_identity(pid: u32) -> Option<Launch> {
     let created = auriga_platform::process::test_process_creation(pid)?;
-    let launch = Launch::new(pid, Some(created));
+    (pid != 0 && created != 0).then(|| Launch::new(pid, Some(created)))
+}
+
+fn process_identity(pid: u32) -> Option<Launch> {
+    let launch = kernel_identity(pid)?;
     Snapshot::read(&[launch])
         .ok()?
         .confirms(launch)
@@ -124,10 +128,9 @@ fn npkg_007_observe_daemon() {
     );
     let data = root.join("data");
     if std::env::var_os("AURIGA_TEST_NPKG_EXITED").is_some() {
-        assert!(
-            LocalOwnerStream::try_connect(&LocalOwnerEndpoint::for_data_dir(&data).unwrap())
-                .is_err()
-        );
+        assert!(guard::endpoint_absent(
+            &LocalOwnerEndpoint::for_data_dir(&data).unwrap()
+        ));
         assert!(data.join("host.lock").is_file());
         drop(DirectoryLock::try_acquire(&data.join("host.lock"), None).expect("lock not released"));
         println!("NPKG-007 exited endpoint=false reacquired=true released=true");
@@ -180,7 +183,7 @@ async fn seed_history(root: &TempTestDir, expected: &HostStatusSnapshot) {
     config.trusted_desktop_executables = Some(vec![
         canonicalize_workspace_path(&std::env::current_exe().unwrap()).unwrap(),
     ]);
-    let host = HeadlessHost::start(config).expect("fixture host");
+    let host = Arc::new(HeadlessHost::start(config).expect("fixture host"));
     let client = AttachedOwnerClient::connect_or_spawn(
         &AttachedClientConfig::for_paths(
             auriga_desktop::DesktopPaths::from_data_dir(&paths.data_dir, &paths.log_dir)
@@ -268,7 +271,10 @@ async fn seed_history(root: &TempTestDir, expected: &HostStatusSnapshot) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     client.close_client();
-    host.shutdown().await;
+    host.shutdown_with_timeout(LIMIT)
+        .await
+        .expect("fixture host shutdown");
+    assert!(host.process_registry().snapshot().drained());
 
     drop(DirectoryLock::try_acquire(&paths.lock_file, None).expect("fixture lock released"));
     println!("DESK-003 syntheticHistory=true sameIdentity=true stopped=true");
@@ -323,7 +329,7 @@ pub(super) fn baseline() {
                 .enable_all()
                 .build()
                 .expect("fixture runtime")
-                .block_on(seed_history(&run.root, &prior.status));
+                .block_on(run.seed_history(&prior.status));
         }
         let current = restart.run(&mut run, "restart");
         current.compare(&prior, false);

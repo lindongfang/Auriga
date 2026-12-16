@@ -108,7 +108,19 @@ impl SpawnedManagedProcess {
         bytes: &mut Vec<u8>,
         limit: usize,
     ) -> Result<(), CaptureCause> {
-        drain(&mut self.stdout, bytes, limit)?;
+        Self::test_drain_pipe(&mut self.stdout, bytes, limit)
+    }
+
+    /// 对测试直接启动的子进程使用同一套零等待读取。读到 EOF 后清空独占的管道读端。
+    /// # Errors
+    /// 管道读取失败或缓冲区超过上限时报告错误。
+    #[cfg(feature = "test-support")]
+    pub fn test_drain_pipe(
+        pipe: &mut Option<File>,
+        bytes: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<(), CaptureCause> {
+        drain(pipe, bytes, limit)?;
         if bytes.len() > limit {
             return Err(CaptureCause::Overflow);
         }

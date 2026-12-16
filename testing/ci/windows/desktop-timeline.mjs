@@ -92,8 +92,9 @@ try {
   if (mode === '--check-runtime') {
     const sqlite = new DatabaseSync(':memory:')
     try { result = { sqlite: sqlite.prepare('SELECT 1 AS ok').get().ok === 1 } } finally { sqlite.close() }
-  } else if (mode === '--drivers') result = auditDrivers(...args)
-  else result = proof(mode, ...args)
+  } else if (mode === '--drivers' && args.length === 4) {
+    result = auditDrivers(args[0], args[1], args[2], JSON.parse(args[3]))
+  } else result = proof(mode, ...args)
   if (result) console.log(JSON.stringify({ ...result, runtime: process.version }))
   else process.exitCode = 3
 } catch (err) {

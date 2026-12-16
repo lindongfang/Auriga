@@ -52,8 +52,9 @@ function Invoke-AurigaTestTool([Diagnostics.ProcessStartInfo]$Command,[int]$Time
     }
 }
 
+. "$PSScriptRoot/desktop-driver-processes.ps1"
+
 function Initialize-AurigaTestRun($Trial) {
-    if (!$Trial['Counter']) { $Trial.Counter = [AurigaChecks.ProcessCount]::new() }
     $run = $Trial.Run
     if ($run.Nonce -cnotmatch '^[a-f0-9]{32}$' -or
         [IO.Path]::GetFileName($run.Root) -cne "npkg-$($run.Nonce)" -or
@@ -62,6 +63,7 @@ function Initialize-AurigaTestRun($Trial) {
     foreach ($directory in $run.Root,$run.Data) {
         if ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected test root' }
     }
+    Register-AurigaTestDrivers $Trial
     if (!$Trial['Scope'] -or $Trial.Scope.Data -cne $run.Data) {
         if ($Trial.Owner -or $Trial.App) { throw 'Previous trial still active' }
         if ([AurigaChecks.TestEndpoint]::Exists($run.Data) -or [IO.File]::Exists((Join-Path $run.Data 'host.lock'))) {
@@ -214,7 +216,12 @@ function Close-AurigaTestRun($Trial,[switch]$Failed) {
             } catch { $problems.Add('endpoint or lock') }
             if ($Trial.App) { $Trial.App.Dispose(); $Trial.App = $null }
             if ($Trial.Owner) { $Trial.Owner.Dispose(); $Trial.Owner = $null }
-            if ($Trial['Counter']) { $Trial.Counter.Dispose(); $Trial.Counter = $null }
+            try { Close-AurigaTestDrivers $Trial $problems }
+            catch { $problems.Add('driver cleanup') }
+            if ($Trial['Counter']) {
+                try { $Trial.Counter.Dispose() } catch { $problems.Add('process observer cleanup') }
+                $Trial.Counter = $null
+            }
         }
     }
     if ($problems.Count) {

@@ -10,6 +10,9 @@ use crate::error::PlatformError;
 use crate::paths::canonicalize_workspace_path;
 use crate::process::ManagedProcessRegistry;
 
+#[cfg(unix)]
+mod unix_connect;
+
 /// Unix `sockaddr_un.sun_path` 安全字节长度上限（macOS 上限 104 字节含结尾 NUL，因此路径必须严格 `< 104`）。
 pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
 
@@ -544,12 +547,18 @@ impl LocalOwnerStream {
     /// 在测试中向操作系统核对本机连接所属的服务进程。
     ///
     /// # Errors
-    /// 不是客户端连接或系统无法读取对端身份时返回错误。
+    /// 不是客户端连接、无法读取对端身份或 Unix 对端用户不匹配时返回错误。
     #[cfg(feature = "test-support")]
     pub fn test_server_pid(&self) -> Result<u32, PlatformError> {
         #[cfg(unix)]
         {
-            read_unix_peer_identity(&self.stream).map(|identity| identity.pid)
+            let identity = read_unix_peer_identity(&self.stream)?;
+            if identity.os_user_id != current_os_user_id()? {
+                return Err(PlatformError::PeerRejected {
+                    reason: "本机通道服务进程用户不匹配",
+                });
+            }
+            Ok(identity.pid)
         }
         #[cfg(windows)]
         {
@@ -734,7 +743,7 @@ impl LocalOwnerStream {
 
     fn connect_with_busy_retry(
         endpoint: &LocalOwnerEndpoint,
-        #[cfg_attr(unix, allow(unused_variables))] busy_retry: Duration,
+        busy_retry: Duration,
     ) -> Result<Self, PlatformError> {
         #[cfg(windows)]
         {
@@ -772,7 +781,7 @@ impl LocalOwnerStream {
 
         #[cfg(unix)]
         {
-            let stream = std::os::unix::net::UnixStream::connect(&endpoint.socket_path)
+            let stream = unix_connect::connect(&endpoint.socket_path, busy_retry)
                 .map_err(|err| PlatformError::io("连接 Unix 本机 Owner 套接字", err))?;
             Ok(Self { stream })
         }
@@ -1476,6 +1485,60 @@ mod tests {
     fn unique_tag(prefix: &str) -> String {
         let id = crate::random::generate_host_boot_id().unwrap_or(1);
         format!("{prefix}-{:08x}", id & 0xffff_ffff)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npkg_008_connected_stream_is_blocking_and_not_inherited() {
+        use std::os::fd::AsRawFd;
+
+        let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("connected")).unwrap();
+        let _server =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new()).unwrap();
+        let stream = LocalOwnerStream::try_connect(&endpoint).unwrap();
+        let fd = stream.stream.as_raw_fd();
+        // SAFETY: stream 保持描述符有效。两个只读查询均不需要第三参数。
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let descriptor = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(flags >= 0 && descriptor >= 0);
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        assert_ne!(descriptor & libc::FD_CLOEXEC, 0);
+        #[cfg(feature = "test-support")]
+        assert_eq!(stream.test_server_pid().unwrap(), std::process::id());
+    }
+
+    // 监听者持有端点却不接收。旧实现即使调用 try_connect 也会停在 connect(2)。
+    #[cfg(unix)]
+    #[test]
+    fn npkg_008_full_local_queue_respects_both_connect_budgets() {
+        use std::os::fd::AsRawFd;
+        use std::sync::mpsc;
+
+        let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("busy")).unwrap();
+        let server =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new()).unwrap();
+        // SAFETY: 只缩小本次私有 Unix 监听器的队列，调用期间文件描述符有效。
+        assert_eq!(unsafe { libc::listen(server.listener.as_raw_fd(), 1) }, 0);
+        let (report, receive) = mpsc::sync_channel(1);
+        let _worker = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..16 {
+                let Ok(stream) = LocalOwnerStream::try_connect(&endpoint) else {
+                    break;
+                };
+                held.push(stream);
+            }
+            let busy = LocalOwnerStream::connect(&endpoint).is_err();
+            let _ = report.send((held.len(), busy));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        drop(server);
+        if result.is_err() {
+            // 释放队列，让旧版阻塞的调用也有机会自行返回。
+            let _ = receive.recv_timeout(Duration::from_secs(1));
+        }
+        let (accepted, busy) = result.expect("local connect exceeded deadline");
+        assert!((1..16).contains(&accepted) && busy);
     }
 
     #[test]

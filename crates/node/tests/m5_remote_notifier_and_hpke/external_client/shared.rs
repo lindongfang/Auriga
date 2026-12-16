@@ -6,7 +6,6 @@ use auriga_protocol::{
     CursorStreamFrame, ExtensionKind, ExtensionOp, SessionCancelParams, SessionCreatedResult,
     TimelineDelta, TimelineEventStamp,
 };
-use futures_util::FutureExt as _;
 use serde_json::Value;
 use std::io::Write as _;
 use support::process_identity::{Launch, Snapshot};
@@ -14,7 +13,7 @@ use support::process_identity::{Launch, Snapshot};
 const COUNTER: &str = "completion-counter";
 
 struct Fixture {
-    root: TempTestDir,
+    root: Root,
     nonce: String,
     config: Vec<u8>,
 }
@@ -26,9 +25,9 @@ impl Fixture {
         let nonce = format!("{:032x}", u128::from_be_bytes(random));
         let parent = Directory::root(&std::env::temp_dir()).unwrap();
         let private = parent.exclusive(&format!("npkg-{nonce}")).unwrap();
-        let root = TempTestDir {
+        let root = Root::from(TempTestDir {
             path: private.directory().path().to_owned(),
-        };
+        });
         for name in ["workspace", "workspace-b", "data", "logs", "codex"] {
             private.directory().private(name).unwrap();
         }
@@ -68,7 +67,7 @@ impl Fixture {
         }
     }
 
-    fn start(&self) -> Arc<HeadlessHost> {
+    fn configuration(&self) -> HeadlessHostConfig {
         let mut cfg = HeadlessHostConfig::for_paths(build_test_paths(&self.root)).unwrap();
         cfg.keyvault_prefer_hardware = false;
         cfg.keyvault_isolated_namespace = Some(format!("npkg-{}", self.nonce));
@@ -80,7 +79,7 @@ impl Fixture {
         })
         .unwrap();
         assert_eq!(cfg.harness_registry.keys(), ["codex"]);
-        Arc::new(HeadlessHost::start(cfg).expect("isolated owner"))
+        cfg
     }
 
     fn release(&self, label: &str, stage: &str) {
@@ -279,7 +278,7 @@ impl Session {
     }
 }
 
-impl Observer {
+impl Observer<'_> {
     async fn expect_signal(&mut self, signal: &str) {
         assert!(self.next().await == signal, "expected {signal}");
     }
@@ -320,7 +319,7 @@ async fn exercise_shared(
             session.progress(stage).await;
         }
     }
-    let mut remote = Observer::spawn(exe);
+    let mut remote = Observer::spawn(exe, &fixture.root);
     let (pid, id, public_key): (u32, String, String) =
         serde_json::from_str(&remote.next().await).expect("public test identity");
     assert!(id.starts_with("npkg-") && pid == remote.process.id() && pid != std::process::id());
@@ -385,26 +384,16 @@ async fn exercise_shared(
 async fn npkg_007_shared_remote_confirms_turns() {
     let exe = checked_external();
     let fixture = Fixture::new();
-    let host = fixture.start();
-    let run = tokio::time::timeout(
-        Duration::from_secs(120),
-        exercise_shared(&fixture, &host, &exe),
-    );
-    let result = std::panic::AssertUnwindSafe(run).catch_unwind().await;
-    host.shutdown_with_timeout(Duration::from_secs(15))
-        .await
-        .expect("drain test host");
-    assert!(host.process_registry().snapshot().drained());
-    let (launch, address) = result
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        .expect("controlled exercise deadline");
-    assert!(
-        Snapshot::read(&[launch])
-            .unwrap()
-            .remaining(&[launch])
-            .is_empty()
-    );
-    assert!(TcpStream::connect(address).await.is_err());
+    let (launch, address) = supervised(&fixture.root, async |hosts| {
+        let host = hosts.start(fixture.configuration());
+        exercise_shared(&fixture, host, &exe).await
+    })
+    .await;
+    if !Snapshot::read(&[launch]).is_ok_and(|snapshot| snapshot.remaining(&[launch]).is_empty()) {
+        fixture.root.retain("shared driver exit unconfirmed");
+        panic!("shared driver exit unconfirmed");
+    }
+    check_listener_closed(&fixture.root, address).await;
     fixture.check_wire();
     assert!(checked_external() == exe, "external observer changed");
     eprintln!(

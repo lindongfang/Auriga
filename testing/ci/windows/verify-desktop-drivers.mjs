@@ -3,21 +3,43 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, constants, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, constants, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { verifyDriverAudit } from './verify-driver-audit.mjs'
 
-const [parent, acp, codex] = process.argv.slice(2)
-assert.ok([parent, acp, codex].every(p => isAbsolute(p)))
-const publicEnv = {
-  PATH: process.env.PATH, PATHEXT: '.EXE;.CMD', OS: 'fixture', PROCESSOR_ARCHITECTURE: 'x64',
+const [directory, acp, codex] = process.argv.slice(2)
+assert.ok([directory, acp, codex].every(p => isAbsolute(p)))
+// macOS 的 /tmp 可以是符号链接。与替身通过实际映像算出的根保持一致。
+const parent = realpathSync(directory)
+const windows = process.platform === 'win32'
+function publicInputs(onWindows, source) {
+  const fields = onWindows ? ['PATH', 'PATHEXT', 'OS', 'PROCESSOR_ARCHITECTURE'] : ['PATH']
+  const env = {}
+  for (const field of fields) {
+    const value = source[field]
+    assert.ok(typeof value === 'string' && value.length > 0, 'missing public launch input')
+    env[field] = value
+  }
+  return env
 }
-if (process.platform === 'win32') publicEnv.SystemRoot = process.env.SystemRoot
-const environmentHash = nonce => createHash('sha256').update([
-  nonce, publicEnv.PATH, publicEnv.PATHEXT, publicEnv.OS, publicEnv.PROCESSOR_ARCHITECTURE,
-].join('\0')).digest('hex')
+
+// 交叉核对只用内存样本。它们不会传入子进程。
+const unixSample = { PATH: '/fixture/bin' }
+const windowsSample = { PATH: 'bin', PATHEXT: '.EXE', OS: 'fixture', PROCESSOR_ARCHITECTURE: 'x64' }
+assert.deepEqual(publicInputs(false, unixSample), unixSample)
+assert.deepEqual(publicInputs(false, { ...windowsSample, ...unixSample }), unixSample)
+assert.deepEqual(publicInputs(true, windowsSample), windowsSample)
+assert.throws(() => publicInputs(true, unixSample), /missing public launch input/)
+assert.throws(() => publicInputs(false, {}), /missing public launch input/)
+console.log('Fixture input checks passed in memory. Windows four-field and Unix PATH-only selection covered.')
+
+const inputs = publicInputs(windows, process.env)
+const publicEnv = { ...inputs }
+if (windows) publicEnv.SystemRoot = process.env.SystemRoot
+const environmentHash = nonce => createHash('sha256')
+  .update([nonce, ...Object.values(inputs)].join('\0')).digest('hex')
 
 function prepare(tag, source, args) {
   const nonce = randomUUID().replaceAll('-', '')
@@ -30,7 +52,7 @@ function prepare(tag, source, args) {
   const neutral = join(root, 'data', 'runtime', tag === 'agy' ? 'acp-probe-cwd' : 'codex-empty-cwd')
   for (const folder of [workspace, second, neutral]) mkdirSync(folder, { recursive: true })
   writeFileSync(join(dir, 'environment.sha256'), environmentHash(nonce))
-  const bin = join(dir, 'npkg-' + tag + (process.platform === 'win32' ? '.exe' : ''))
+  const bin = join(dir, 'npkg-' + tag + (windows ? '.exe' : ''))
   copyFileSync(source, bin, constants.COPYFILE_EXCL)
   const guide = join(dir, 'driver.txt')
   const idle = flags => {
@@ -174,13 +196,29 @@ await controlled(agy, async ({ send }) => {
   send({ method: 'session/new', id: 2, params: { cwd: agy.workspace, model: 'npkg-private-canary' } })
 }, 'override-or-extra-fields')
 
-// 独立直连组在子进程中使用合成环境。当前进程和发行程序的环境不变。
+// Windows 的 Node.js 会给缺 PATH 的子进程补回父进程的值。
+// 仅在独立直连反例中用一个临时父进程清除此项。保留替身的实际进程号及退出码。
+function launch(bin, args, options) {
+  if (!windows || options.env.PATH !== undefined) return spawnSync(bin, args, options)
+  const helper = spawnSync(process.execPath, ['-e', `
+    delete process.env.PATH
+    if (Object.hasOwn(process.env, 'PATH')) process.exit(1)
+    const child = require('node:child_process').spawnSync(process.argv[1], process.argv.slice(2), {
+      windowsHide: true, input: require('node:fs').readFileSync(0), timeout: 10000,
+    })
+    process.stdout.write(JSON.stringify({ pid: child.pid, status: child.status }))
+  `, bin, ...args], { ...options, timeout: 15000, encoding: 'utf8' })
+  assert.equal(helper.status, 0)
+  return JSON.parse(helper.stdout)
+}
+
+// 只在独立直连反例的子进程中更改环境。当前进程和发行程序的环境不变。
 function checkLaunch(fixture, cwd, patch, failure) {
   const { dir, bin, args, nonce } = fixture
   const before = new Set(readdirSync(dir))
   const env = { ...publicEnv, ...patch }
   const init = JSON.stringify({ ...(fixture === agy ? { jsonrpc: '2.0' } : {}), method: 'initialize', id: 1 })
-  const proc = spawnSync(bin, args, { windowsHide: true, cwd, env, input: init + '\n', timeout: 10000 })
+  const proc = launch(bin, args, { windowsHide: true, cwd, env, input: init + '\n', timeout: 10000 })
   assert.equal(proc.status, failure ? 1 : 0)
   const files = readdirSync(dir).filter(name => !before.has(name) && name.endsWith('.jsonl'))
   assert.equal(files.length, 1)
@@ -189,8 +227,9 @@ function checkLaunch(fixture, cwd, patch, failure) {
   const entries = text.trim().split('\n').map(s => JSON.parse(s))
   assert.equal(entries[0].pid, proc.pid)
   if (failure) {
+    assert.deepEqual(entries.map(r => r.event), ['launch', 'failed'])
     assert.equal(entries.at(-1).reason, failure)
-    if (failure === 'environment') assert.ok(!entries[0].ipcStripped || !entries[0].environmentMatches)
+    assert.equal(entries[0].noTestOverrides, true)
   } else {
     assert.deepEqual(entries.map(r => r.event), ['launch', 'initialize'])
     assert.equal(entries[0].cwd, 'acp-probe-cwd')
@@ -201,14 +240,23 @@ const handshake = checkLaunch(agy, agy.neutral, {})
 for (const f of [agy, shared]) {
   const acpDriver = f === agy
   checkLaunch(f, acpDriver ? f.second : f.workspace, {}, 'process-directory')
-  checkLaunch(f, f.cwd, { PATHEXT: 'npkg-private-canary' }, 'environment')
-  checkLaunch(f, f.cwd, { OS: undefined }, 'environment')
-  checkLaunch(f, f.cwd, { Auriga_Local_IPC_Extra: 'npkg-private-canary' }, 'environment')
-  checkLaunch(f, f.cwd, { AURIGA_OWNER_CHANNEL: 'npkg-private-canary' }, 'environment')
+  for (const field of Object.keys(inputs)) {
+    for (const value of ['npkg-private-canary', '', undefined]) {
+      const [entry] = checkLaunch(f, f.cwd, { [field]: value }, 'environment')
+      assert.equal(entry.environmentMatches, false)
+      assert.equal(entry.ipcStripped, true)
+    }
+  }
+  for (const field of ['Auriga_Local_IPC_Extra', 'AURIGA_OWNER_CHANNEL']) {
+    const [entry] = checkLaunch(f, f.cwd, { [field]: 'npkg-private-canary' }, 'environment')
+    assert.equal(entry.environmentMatches, true)
+    assert.equal(entry.ipcStripped, false)
+  }
   writeFileSync(join(f.neutral, 'nonempty'), '')
   checkLaunch(f, f.neutral, {}, 'nonempty-neutral-directory')
 }
-console.log('Fixture launch checks passed. Probe, process directories, public environment differences and internal variables covered.')
+console.log('Fixture launch checks passed on ' + process.platform + '. Both drivers rejected changed, empty and missing values for ' +
+  Object.keys(inputs).length + ' native fields each. Probe, process directories and internal variables covered.')
 
 for (const f of [prepare('agy', acp, agy.args), prepare('codex', codex, shared.args)]) {
   const acpDriver = f.tag === 'agy'
