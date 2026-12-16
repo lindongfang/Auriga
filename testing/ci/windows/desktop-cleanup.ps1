@@ -80,6 +80,7 @@ function Start-AurigaForegroundOwner($Trial,[Diagnostics.ProcessStartInfo]$Comma
         $Command.ArgumentList[3] -cne '--data-dir' -or [AurigaChecks.TestEndpoint]::Exists($scope.Data)) {
         throw 'Invalid foreground trial'
     }
+    Confirm-AurigaDriverRestart $Trial
     $Trial.Owner = [Diagnostics.Process]::Start($Command)
     $scope.OwnerTime = $Trial.Owner.StartTime.ToFileTimeUtc()
     $Trial.Out = $Trial.Owner.StandardOutput.ReadToEndAsync()
@@ -179,6 +180,7 @@ function Stop-AurigaForegroundOwner($Trial) {
     }
     try {
         Stop-AurigaNodeAndConfirm $Trial.Owner $scope.Node $scope.Data $scope.OwnerTime
+        if ($Trial['DriverRuns']) { $null = Get-AurigaDriverProof $Trial -Stopped }
     } finally {
         if ($Trial.Owner.HasExited) {
             $Trial.Owner.Dispose()
@@ -207,7 +209,10 @@ function Close-AurigaTestRun($Trial,[switch]$Failed) {
         try {
             if (!$Trial.Owner -and $Trial['Scope']) { Get-AurigaCleanupOwner $Trial }
             if ($Trial.Owner) { Stop-AurigaForegroundOwner $Trial }
-        } catch { $problems.Add('node cleanup') }
+        } catch {
+            if (!$Trial.Owner -and $Trial['DriverStopFailed']) { $problems.Add('driver at node exit') }
+            else { $problems.Add('node cleanup') }
+        }
         finally {
             try {
                 if ($Trial['Scope'] -and [IO.File]::Exists((Join-Path $Trial.Scope.Data 'host.lock'))) {

@@ -134,7 +134,15 @@ function Complete-HeldCodex($Child,$Run,[string]$Previous) {
     $native
 }
 
-function Test-HeldAfterTerminal([string]$Kind) {
+function Start-HeldDriver($Trial,$Children,[string]$Kind,[string]$Previous='') {
+    $arguments = if ($Kind -eq 'agy') { 'acp' } else { 'app-server'; '--stdio' }
+    $child = Start-Direct $Trial.Run $Kind $arguments
+    $Children.Add($child)
+    if ($Kind -eq 'agy') { Complete-HeldTurn $child $Trial.Run.Workspace $Previous }
+    else { Complete-HeldCodex $child $Trial.Run $Previous }
+}
+
+function Test-HeldAfterTerminal([string]$Kind,[string]$Phase) {
     $trial = New-TestTrial
     $children = [Collections.Generic.List[Diagnostics.Process]]::new()
     $other = $null
@@ -142,22 +150,31 @@ function Test-HeldAfterTerminal([string]$Kind) {
         $outside = New-AurigaDriverRun $EvidenceRoot $AcpMock $CodexMock
         $arguments = if ($Kind -eq 'agy') { 'acp' } else { 'app-server'; '--stdio' }
         $other = Start-Direct $outside $Kind $arguments
-        $native = ''
-        foreach ($phase in 'stopped','finished') {
-            Start-TestOwner $trial
-            $child = Start-Direct $trial.Run $Kind $arguments
-            $children.Add($child)
-            $native = if ($Kind -eq 'agy') { Complete-HeldTurn $child $trial.Run.Workspace $native }
-                else { Complete-HeldCodex $child $trial.Run $native }
+        Start-TestOwner $trial
+        $native = Start-HeldDriver $trial $children $Kind
+        $expected = 1
+        if ($Phase -eq 'finished') {
+            # 只有正常停机的独立样本才允许进入恢复分支。恢复后另起一个活跃对照。
+            $children[0].StandardInput.Close()
+            if (!$children[0].WaitForExit(2000) -or $children[0].ExitCode) { throw 'First turn did not exit' }
             Stop-AurigaForegroundOwner $trial
-            $proof = Get-AurigaDriverProof $trial
-            if ($proof.starts.Count -ne $children.Count -or @($proof.starts | Where-Object exited).Count -or
-                @(Read-AurigaDriverEvents $trial.Run $Kind | Where-Object event -eq 'terminal').Count -ne $children.Count) {
-                throw 'Expected all test-owned drivers still live'
-            }
-            Assert-Refused { Get-AurigaDriverProof $trial -Stopped } 'Live test driver after shutdown'
-            "driver=$Kind phase=$phase terminal=$($children.Count) alive=$($children.Count) offline=true refused=true"
+            Start-TestOwner $trial
+            $null = Start-HeldDriver $trial $children $Kind $native
+            $null = Start-HeldDriver $trial $children $Kind
+            $expected = 2
         }
+        Assert-Refused { Stop-AurigaForegroundOwner $trial } 'Live test driver after shutdown'
+        Assert-AurigaTestOffline $trial.Run.Data
+        $proof = Get-AurigaDriverProof $trial
+        if ($proof.starts.Count -ne $children.Count -or
+            @($proof.starts | Where-Object { !$_.exited }).Count -ne $expected -or
+            @(Read-AurigaDriverEvents $trial.Run $Kind | Where-Object event -eq 'terminal').Count -ne $children.Count) {
+            throw 'Wrong count of held drivers'
+        }
+        Assert-Refused { Get-AurigaDriverProof $trial -Stopped } 'Live test driver after shutdown'
+        Assert-Refused { Start-TestOwner $trial } 'Live test driver after shutdown'
+        if ($trial.Owner) { throw 'Restart with held driver' }
+        "driver=$Kind phase=$Phase terminal=$($children.Count) alive=$expected offline=true refused=true restart=false"
         Assert-Refused { Close-AurigaTestRun $trial } 'Desktop emergency cleanup (driver audit or exit)'
         if ($other.HasExited -or @($children | Where-Object { !$_.WaitForExit(100) }).Count) {
             throw 'Driver cleanup not confined to test run'
@@ -169,6 +186,93 @@ function Test-HeldAfterTerminal([string]$Kind) {
             foreach ($child in $children) { Release-Direct $child }
             if ($other) { Release-Direct $other }
         }
+    }
+}
+
+function Test-LateExit([string]$Kind,[switch]$Cleanup) {
+    $trial = New-TestTrial
+    $children = [Collections.Generic.List[Diagnostics.Process]]::new()
+    $timer = [PowerShell]::Create()
+    $ready = [Threading.ManualResetEventSlim]::new()
+    $go = [Threading.ManualResetEventSlim]::new()
+    try {
+        Start-TestOwner $trial
+        $null = Start-HeldDriver $trial $children $Kind
+        $child = $children[0]
+        # 单独测阶段审计和最终清理。仅停本次节点，跳过两者共用的前置停机审计。
+        Stop-AurigaNodeAndConfirm $trial.Owner $Node $trial.Run.Data $trial.Scope.OwnerTime
+        $trial.Owner.Dispose()
+        $trial.Owner = $null
+        $trial.Scope.Pending = $false
+        $trial.Scope.OwnerTime = 0L
+        $null = $timer.AddScript({
+            param($Child,$Ready,$Go)
+            $Ready.Set()
+            if (!$Go.Wait(5000)) { throw 'Missing checkpoint' }
+            if (!$Child.WaitForExit(650)) { $Child.StandardInput.Close(); 'released' }
+            else { 'cleaned' }
+        }).AddArgument($child).AddArgument($ready).AddArgument($go)
+        $pending = $timer.BeginInvoke()
+        if (!$ready.Wait(5000) -or $child.HasExited) { throw 'Not held at checkpoint' }
+        $go.Set()
+        if ($Cleanup) {
+            Assert-Refused { Close-AurigaTestRun $trial } 'Desktop emergency cleanup (driver audit or exit)'
+        } else {
+            Assert-Refused { Get-AurigaDriverProof $trial -Stopped } 'Live test driver after shutdown'
+        }
+        if (!$pending.AsyncWaitHandle.WaitOne(4000)) { throw 'Missing delayed release' }
+        $result = $timer.EndInvoke($pending)
+        if ($timer.HadErrors -or $result.Count -ne 1 -or (!$Cleanup -and $result[0] -cne 'released') -or
+            !$child.WaitForExit(2000)) { throw 'Delayed exit not confirmed' }
+        if (!$Cleanup) {
+            Assert-Refused { Start-TestOwner $trial } 'Previous driver shutdown audit failed'
+            Assert-Refused { Close-AurigaTestRun $trial } 'Desktop emergency cleanup (driver audit or exit)'
+        }
+        "driver=$Kind cleanup=$([bool]$Cleanup) delayMs=650 result=$($result[0]) refused=true afterClose=0"
+    } finally {
+        $go.Set()
+        try { if ($trial.Counter) { Close-AurigaTestRun $trial -Failed } }
+        finally {
+            $timer.Dispose()
+            $ready.Dispose()
+            $go.Dispose()
+            foreach ($child in $children) { Release-Direct $child }
+        }
+    }
+}
+
+function Test-OwnerCleanup([string]$Kind) {
+    $trial = New-TestTrial
+    $children = [Collections.Generic.List[Diagnostics.Process]]::new()
+    try {
+        Start-TestOwner $trial
+        $null = Start-HeldDriver $trial $children $Kind
+        Assert-Refused { Close-AurigaTestRun $trial } 'Desktop emergency cleanup (driver at node exit, driver audit or exit)'
+        Assert-AurigaTestOffline $trial.Run.Data
+        if ($trial.Owner -or !$children[0].WaitForExit(100)) { throw 'Incomplete owner cleanup' }
+        "driver=$Kind ownerAtCleanup=true firstLiveRefused=true offline=true afterClose=0"
+    } finally {
+        try { if ($trial.Counter) { Close-AurigaTestRun $trial -Failed } }
+        finally { foreach ($child in $children) { Release-Direct $child } }
+    }
+}
+
+function Test-StartAfterStop([string]$Kind) {
+    $trial = New-TestTrial
+    $children = [Collections.Generic.List[Diagnostics.Process]]::new()
+    try {
+        Start-TestOwner $trial
+        Stop-AurigaForegroundOwner $trial
+        $null = Start-HeldDriver $trial $children $Kind
+        $children[0].StandardInput.Close()
+        if (!$children[0].WaitForExit(2000) -or $children[0].ExitCode) { throw 'Unexpected driver exit' }
+        Assert-Refused { Start-TestOwner $trial } 'New test driver after shutdown'
+        if ($trial.Owner) { throw 'Restart with post-stop launch' }
+        Assert-Refused { Close-AurigaTestRun $trial } 'Desktop emergency cleanup (driver audit or exit)'
+        "driver=$Kind postStopLaunch=1 exited=true restart=false refused=true"
+    } finally {
+        try { if ($trial.Counter) { Close-AurigaTestRun $trial -Failed } }
+        finally { foreach ($child in $children) { Release-Direct $child } }
     }
 }
 
@@ -218,7 +322,12 @@ function Test-InterruptedCleanup([switch]$Cancel) {
 foreach ($kind in 'agy','codex') {
     Test-Unreported $kind @()
     Test-Unreported $kind @('unexpected')
-    Test-HeldAfterTerminal $kind
+    Test-HeldAfterTerminal $kind stopped
+    Test-HeldAfterTerminal $kind finished
+    Test-LateExit $kind
+    Test-LateExit $kind -Cleanup
+    Test-OwnerCleanup $kind
+    Test-StartAfterStop $kind
 }
 Test-InterruptedCleanup
 Test-InterruptedCleanup -Cancel

@@ -50,6 +50,7 @@ function Open-AurigaWorkbench($Trial) {
     Initialize-AurigaTestRun $Trial
     if ($Trial.Scope.Desktop -cne $Trial.Desktop) { throw 'Desktop changed' }
     $launch = New-AurigaTestCommand $Trial.Desktop @('--data-dir',$Trial.Run.Data,'--log-dir',(Join-Path $Trial.Run.Data logs))
+    if (!$Trial.Owner) { Confirm-AurigaDriverRestart $Trial }
     $time = [Diagnostics.Stopwatch]::StartNew()
     $Trial.App = [Diagnostics.Process]::Start($launch)
     $app = $Trial.App
@@ -63,7 +64,9 @@ function Open-AurigaWorkbench($Trial) {
         if ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.MainWindowTitle -ceq 'Auriga Workbench') { break }
         if ($app.WaitForExit(20) -or $time.ElapsedMilliseconds -gt 10000) { throw 'Missing main window' }
     } while ($true)
+    $Trial.WindowMs = $time.ElapsedMilliseconds
     $Trial.UI = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    $Trial.AutomationMs = $time.ElapsedMilliseconds
     $null = Wait-AurigaControl $Trial '新建' 'aw-sidebar-new-btn'
     $Trial.ReadyMs = $time.ElapsedMilliseconds
     $Trial.Started = $time
@@ -96,24 +99,57 @@ function New-AurigaConversation($Trial,[string]$Title,[string]$Driver) {
     $null = Wait-AurigaControl $Trial $Title 'conv-title'
 }
 
-function Select-AurigaConversation($Trial,[string]$Title) {
-    # 初始化时工作台可能已经选中此会话，同时替换侧栏行。先看实际标题。
-    # 只允许重新定位导航按钮。发送、审批、停止等命令不能按此方式重试。
-    $match = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Title)
-    for ($attempt=0; $attempt -lt 2; $attempt++) {
-        $active = @($Trial.UI.FindAll([Windows.Automation.TreeScope]::Descendants,$match) |
-            Where-Object { $_.Current.ClassName -ceq 'conv-title' -and !$_.Current.IsOffscreen })
-        if ($active.Count -eq 1) { return }
-        $row = Wait-AurigaControl $Trial "*$Title*" 'aw-thread-select-btn'
-        if ($row.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw 'Missing navigation button' }
-        try {
-            $row.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            break
-        } catch {
-            if ($attempt -gt 0 -or $Trial.App.WaitForExit(100)) { throw 'Session selection unavailable' }
+function Get-AurigaCurrentConversation($Trial) {
+    $app = $Trial.App
+    $window = $Trial.UI.Current
+    if ($app.HasExited -or $window.ProcessId -ne $app.Id -or !$window.NativeWindowHandle -or
+        $window.NativeWindowHandle -ne $app.MainWindowHandle.ToInt64()) { throw 'Window no longer available' }
+    $caption = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ClassNameProperty,'conv-title')
+    $visible = @($Trial.UI.FindAll([Windows.Automation.TreeScope]::Descendants,$caption) |
+        Where-Object { !$_.Current.IsOffscreen })
+    if ($visible.Count -gt 1) { throw 'Ambiguous conversation heading' }
+    if ($visible.Count -eq 1) {
+        $current = $visible[0].Current
+        if ($current.ClassName -cne 'conv-title' -or $current.IsOffscreen -or !$current.IsEnabled) {
+            throw [Windows.Automation.ElementNotAvailableException]::new()
         }
+        $current.Name
     }
-    $null = Wait-AurigaControl $Trial $Title 'conv-title'
+}
+
+function Select-AurigaConversation($Trial,[string]$Title) {
+    # 初始化可能自动选中会话并替换侧栏。只重新查找控件，导航至多调用一次。
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $query = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ClassNameProperty,'aw-thread-select-btn')
+    $name = '(?:^|\s)' + [regex]::Escape($Title) + '(?:\s|$)'
+    $sent = $false
+    do {
+        try {
+            if ((Get-AurigaCurrentConversation $Trial) -ceq $Title) { return }
+            if (!$sent) {
+                $rows = @($Trial.UI.FindAll([Windows.Automation.TreeScope]::Descendants,$query) |
+                    Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -cmatch $name })
+                if ((Get-AurigaCurrentConversation $Trial) -ceq $Title) { return }
+                if ($rows.Count -gt 1) { throw 'Ambiguous navigation button' }
+                if ($rows.Count -eq 1) {
+                    $item = $rows[0].Current
+                    if ($item.IsEnabled -and !$item.IsOffscreen -and $item.ClassName -ceq 'aw-thread-select-btn' -and
+                        $item.Name -cmatch $name -and $item.ControlType -eq [Windows.Automation.ControlType]::Button) {
+                        $action = $rows[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+                        if ((Get-AurigaCurrentConversation $Trial) -ceq $Title) { return }
+                        $sent = $true
+                        $action.Invoke()
+                    }
+                }
+            }
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [Windows.Automation.ElementNotAvailableException]) { throw }
+        }
+        if ($Trial.App.WaitForExit(35)) { throw 'Window no longer available' }
+    } while ($clock.ElapsedMilliseconds -lt 7000)
+    throw 'Session selection unavailable'
 }
 
 function Send-AurigaSyntheticPrompt($Trial,[ValidateSet('acp-hold','acp-approval','acp-resume','codex-a','codex-b','codex-resume')][string]$Label) {

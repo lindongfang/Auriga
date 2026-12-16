@@ -81,6 +81,7 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
         created=$test.Owner.StartTime.ToFileTimeUtc().ToString(); desktopPid=$test.App.Id
         desktopCreated=$test.App.StartTime.ToFileTimeUtc().ToString(); sameUser=$true; exclusiveFiles=3
         version=$test.Status.productVersion; protocol=$test.Protocol; protection=$test.Status.keyProtection
+        windowMs=$test.WindowMs; automationMs=$test.AutomationMs
         enabledMs=$test.ReadyMs; dialogMs=$test.InteractionMs; accepted=$all.Count; otherRootOffline=$true}
     Close-AurigaIdleWindow $test
     Assert-AurigaDaemon $test
@@ -125,6 +126,7 @@ function Test-AurigaExplicitReconnect {
             Write-AurigaTiming @{event='leftOffline'; exited=$true; restart=$false}
             continue
         }
+        Confirm-AurigaDriverRestart $test
         $test.Scope.Pending = $true
         Invoke-AurigaButton $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
         $clock = [Diagnostics.Stopwatch]::StartNew()

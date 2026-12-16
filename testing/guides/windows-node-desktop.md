@@ -104,6 +104,8 @@ pwsh -NoProfile -File "$win/desktop-cleanup-tests.ps1" -Node $auri -EvidenceRoot
 if ($LASTEXITCODE) { throw 'Cleanup checks failed' }
 pwsh -NoProfile -File "$win/desktop-driver-process-tests.ps1" -Node $auri -AcpMock $acp -CodexMock $codex -EvidenceRoot "$area\processes"
 if ($LASTEXITCODE) { throw 'Driver process checks failed' }
+pwsh -NoProfile -File "$win/workbench-navigation-tests.ps1"
+if ($LASTEXITCODE) { throw 'Navigation checks failed' }
 & $nodejs "$win/verify-desktop-drivers.mjs" $area $acp $codex
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\boot"
 pwsh -NoProfile -File "$win/desktop-startup.ps1" @common -PeerTest $peer -EvidenceRoot "$area\loss" -Recovery
@@ -115,7 +117,9 @@ foreach ($scenario in 'active','approval','shared') {
 ```
 
 - 首次初始化、同根有历史且原进程已退、附着已有节点各留五轮原始值。记录创建身份、保护级别、文件占用、锁、端点和实际退出。`attachHandshakeMs` 与 `firstReadyMs` 从同一入口起算，外部计时、窗口可操作、交互完成另列。保留 DESK-003 冷启 1.5 秒、热附着 300 毫秒及第 6 批 500 毫秒各自的原判据。`-Diagnostic` 只做一轮定位。不要用跳过安全初始化、预启动或缩减采样代替。
-- [进程反例](../ci/windows/desktop-driver-process-tests.ps1)在单独的测试进程中运行。两份副本各用空参、错误参数对照，要求零日志也能识别额外启动。另在真实测试节点停止后保持替身输入打开，首次停机与恢复后须分别拒绝一件、两件已发终态但仍存活的替身。核对异常和取消时保留失败、原进程退出及同名异根进程连续。此处故意保活，不计为产品泄漏。
+- [进程反例](../ci/windows/desktop-driver-process-tests.ps1)在单独的测试进程中运行。两份副本各用空参、错误参数对照，要求零日志也能识别额外启动。另在真实测试节点停止后保持替身输入打开，首次停机与恢复后须分别拒绝一件、两件已发终态但仍存活的替身。核对异常和取消时保留失败、原进程退出及同名异根进程连续。两件替身各另测延迟 650 毫秒释放输入与首次停机后额外启动又退出。首次查到仍活跃就必须失败，即使后来退出也不能通过或重新拉起节点。最终清理独立核实，确认已知进程全部退出。此处故意保活，不计为产品泄漏。
+- [导航对照](../ci/windows/workbench-navigation-tests.ps1)只验证自动选回、控件替换、重复标题、错误窗口与按钮判别。普通窗口复测必须在原进程和窗口中看见唯一实际会话标题。侧栏定位共用七秒预算，只可调用一次导航，不重发输入、审批或取消。
+- 三组窗口计时沿用创建进程前的同一起点。分别保留首次识别主窗口 `windowMs`、取得自动化根控件 `automationMs`、“新建”可用 `enabledMs` 与对话框实收 `dialogMs`。前两项只定位等待阶段，不能替代可操作判据或已有节点握手。
 - 每阶段将[匿名作业的内核通知](../ci/windows/driver-processes.cs)与累计创建数对账。要求 `jobObserved` 等于 `jobTotal`，`checkedLaunches` 与专用映像、摘要、进程号、系统创建时间及全部启动记录逐件对应。停机、再启前和结束时 `liveDrivers` 为零，最终核实 `driverExitConfirmed`。通知丢失、无法读取身份、异常收尾或强制清理都不能通过。观察范围只包含专用验收进程及其本轮后代。
 - 关窗前后核实 `progress.jsonl`、两份进程实收及停机后两库对账。active 与 approval 走 ACP，shared 要在同一 Codex 进程有两个独立回合。核实关窗取消与确认、窗口关闭期间的新增进度、原生代际、重开后无重复发送、只取消第一轮与另一轮最终完成。恢复单测两类原生入口和未改项，配置不得变化。
 - 按节点启动、首次配置、活跃、关窗、重开、完成、停机、再启、重载、恢复及结束分段核实两份替身的完整记录，包含无会话号的探测。核对共享进程的空目录、每个工作区、两种原生参数、非敏感环境字段和宿主私有通道隔离。每次只读取本窗口当前会话的模型触发器值，核对共享会话间隔离及恢复新值。多进程、多探测、观测歧义、无结果和错误绑定均不能通过。

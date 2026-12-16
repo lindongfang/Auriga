@@ -48,11 +48,24 @@ namespace AurigaChecks {
                 Created = created;
             }
         }
+        // 到达检查点时即取状态。等待补齐进程加入通知时，不重读已核过的句柄来改判。
+        public sealed class DriverState {
+            public string Program { get; }
+            public int Pid { get; }
+            public long Created { get; }
+            public bool Exited { get; }
+            internal DriverState(DriverStart process) {
+                Program = process.Program;
+                Pid = process.Pid;
+                Created = process.Created;
+                Exited = process.Exited;
+            }
+        }
         public sealed class Launches {
             public uint Total { get; }
             public uint Received { get; }
-            public DriverStart[] Drivers { get; }
-            internal Launches(uint total, uint received, DriverStart[] drivers) {
+            public DriverState[] Drivers { get; }
+            internal Launches(uint total, uint received, DriverState[] drivers) {
                 Total = total;
                 Received = received;
                 Drivers = drivers;
@@ -133,11 +146,13 @@ namespace AurigaChecks {
         public Launches Snapshot() {
             if (reader == null) throw new InvalidOperationException("Driver observation is inactive");
             var clock = Stopwatch.StartNew();
+            var states = new List<DriverState>();
             lock (gate) {
                 while (true) {
+                    while (states.Count < drivers.Count) states.Add(new DriverState(drivers[states.Count]));
                     uint total = Total();
                     if (incomplete || received > total) throw new InvalidOperationException("Unknown job process");
-                    if (received == total && total > 0) return new Launches(total,received,drivers.ToArray());
+                    if (received == total && total > 0) return new Launches(total,received,states.ToArray());
                     if (clock.ElapsedMilliseconds >= 2000) throw new TimeoutException("Missing process notification");
                     Monitor.Wait(gate,25);
                 }

@@ -21,14 +21,20 @@ function Register-AurigaTestDrivers($Trial) {
 }
 
 function Get-AurigaDriverProof($Trial,[switch]$Stopped) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $snapshot = $Trial.Counter.Snapshot()
-        $live = @($snapshot.Drivers | Where-Object { !$_.Exited })
-        if (!$Stopped -or !$live.Count) { break }
-        if ($clock.ElapsedMilliseconds -ge 2000) { throw 'Live test driver after shutdown' }
-        [Threading.Thread]::Sleep(25)
-    } while ($true)
+    $snapshot = $Trial.Counter.Snapshot()
+    if ($Stopped) {
+        foreach ($seen in $snapshot.Drivers) {
+            if (!$seen.Exited) {
+                $Trial.DriverStopFailed = $true
+                throw 'Live test driver after shutdown'
+            }
+        }
+        if ($null -ne $Trial['StoppedDriverCount'] -and $Trial.StoppedDriverCount -ne $snapshot.Drivers.Length) {
+            $Trial.DriverStopFailed = $true
+            throw 'New test driver after shutdown'
+        }
+        if ($Trial['DriverStopFailed']) { throw 'Previous driver shutdown audit failed' }
+    }
 
     $current = $Trial.Run
     $starts = [Collections.Generic.List[object]]::new()
@@ -54,7 +60,14 @@ function Get-AurigaDriverProof($Trial,[switch]$Stopped) {
         }
     }
     if ($count -ne $snapshot.Drivers.Length) { throw 'Unknown driver root' }
+    if ($Stopped) { $Trial.StoppedDriverCount = $count }
     @{total=$snapshot.Total; received=$snapshot.Received; starts=$starts.ToArray()}
+}
+
+function Confirm-AurigaDriverRestart($Trial) {
+    if (!$Trial['DriverRuns']) { return }
+    $null = Get-AurigaDriverProof $Trial -Stopped
+    $Trial.Remove('StoppedDriverCount')
 }
 
 function Close-AurigaTestDrivers($Trial,$Problems) {
