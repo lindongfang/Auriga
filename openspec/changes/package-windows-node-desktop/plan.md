@@ -59,7 +59,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 package_tech_next、package_spec_next，R2 package_pre_r2_tech、package_pre_r2_spec | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 发行来源、身份、占用、原生附着与真实安装证据 | 结构和两视角独立审查通过，问题全部关闭 | passed | `pre-code pre-c` 原轮九项均经提出者关闭，R2 两位全新复审者分别通过，详见下方记录 |
-| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551`、`dcf3c0b7` 独立验收与双视角审查均阻断，见集成 R1 至 R1d。 |
+| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551`、`dcf3c0b7`、`8f24bc94`。R1e 关闭 S10、T10、Q04，独立验收及交付仍阻断，见集成 R1 至 R1e。 |
 
 ## Main E2E
 
@@ -119,11 +119,11 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 | NPKG-Q02 | 集成 R1 `package_tester_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 全历史脱敏检查仍有 20 个原有命中，增量为零。 | 待修复 | open | `pkg_test_resume` R1b 核实。增量 48 个提交未命中，历史仍 20 项，退出 1。 |
 | NPKG-Q03 | 集成 R1 `pkg_test_resume` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 完整 Rust 检查在工作区三项时限测试中失败。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_test_resume` R1b 核实。按原命令和时限第二次全量退出 0，保留两次历史超时，不推断根因。 |
 | NPKG-T09 | 集成 R1c `pkg_tech_resume` | blocker | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 节点停机后已见替身存活，审计等其退出后误判成功。首次存活即失败，启动前和最终清理另查。 | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | closed | `pkg_tech_resume` R1d 核实同版两驱动、两次停机、两入口八组均拒绝，保留首次失败、限制重启且核实退出。 |
-| NPKG-Q04 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 普通工作台重启后侧栏行未通过按钮判定，连续两次在恢复输入前中断。限时核实同窗当前标题及目标行。 | 待修复 | open | window-active、window-active-b 与 navigation-errors-b。后续成功不抵消中断。R1d 三轮普通恢复成功，S10、T10 的五项受控反例仍阻断。 |
-| NPKG-Q05 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 默认保护下新根初始化超 500 毫秒。按原入口分列首次、常规冷启动及在线附着。 | 待修复 | open | daem006 和 node-start 各 4/5 超时。保留 HINTG-Q01 和原限值。 |
-| NPKG-Q06 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 新根普通窗口首次可操作超 1500 毫秒。按同一时钟区分窗口与控件就绪。 | 待修复 | open | startup 第五轮 4149 毫秒。DESK-003 中位通过另列。R1d 结果见分组验收，仍保留原失败及门槛。 |
-| NPKG-S10 | 集成 R1d `pkg_spec_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 读取后窗口身份改变仍可误判成功，后续计时或合成动作使用错误控件。查询返回、采信及操作前核实原窗口。 | 待修复 | open | spec-R1d-nav-first、last、actions 和 tech-R1d-readiness-identity。均为受控内存对照。 |
-| NPKG-T10 | 集成 R1d `pkg_tech_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 标题或控件查询越过七秒后仍接受或调用导航。重查与等待共用原截止，返回时和动作前核时。 | 待修复 | open | tech-R1d-nav-deadline、nav-probe 和 tester-R1d-nav-edge。 |
+| NPKG-Q04 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 普通工作台重启后侧栏行未通过按钮判定，连续两次在恢复输入前中断。限时核实同窗当前标题及目标行。 | `8f24bc94d8d862eb2d9da31b661ea41879b54498` | closed | `pkg_test_resume` R1e 复核三次普通主动恢复、同窗导航和受控瞬态、换窗及逾期分支，原报错与关联误判均已消除。限验收工具。 |
+| NPKG-Q05 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 默认保护下新根初始化超 500 毫秒。按原入口分列首次、常规冷启动及在线附着。 | 待修复 | open | daem006 和 node-start 各 4/5 超时。保留 HINTG-Q01 和原限值。R1e 首次各 3/5 超 500，分组数据见独占计时。 |
+| NPKG-Q06 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 新根普通窗口首次可操作超 1500 毫秒。按同一时钟区分窗口与控件就绪。 | 待修复 | open | startup 第五轮 4149 毫秒。DESK-003 中位通过另列。R1d 结果见分组验收，仍保留原失败及门槛。R1e 可用时间未超限，原超时未定位。 |
+| NPKG-S10 | 集成 R1d `pkg_spec_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 读取后窗口身份改变仍可误判成功，后续计时或合成动作使用错误控件。查询返回、采信及操作前核实原窗口。 | `8f24bc94d8d862eb2d9da31b661ea41879b54498` | closed | `pkg_spec_resume` R1e 核原窗口、进程及控件树，刷新缓存句柄，确认查询返回、计时、终态与操作前均拒绝错窗。见 spec-R1e-final。 |
+| NPKG-T10 | 集成 R1d `pkg_tech_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 标题或控件查询越过七秒后仍接受或调用导航。重查与等待共用原截止，返回时和动作前核时。 | `8f24bc94d8d862eb2d9da31b661ea41879b54498` | closed | `pkg_tech_resume` R1e 核标题、控件及调用对象迟到，含两段累计超时，无逾期采信、调用或重复导航。见 tech-R1e-review。 |
 
 ## Verification Results
 
@@ -463,3 +463,67 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 - `window-a` 的 37 组后补充进程仍缓存旧主窗口句柄的情形。刷新前 `cached-before-a` 在首项错误采信就绪，修复后 `window-b` 六组正常、37 组拒绝。覆盖可操作计时、目标标题、输入、回读、停止、发送及模拟批准。已完成一次录入后发现窗口异常的情形没有发出点击。发送前、终态和模型回读均核对目标。
 - `actual-active-{a,b,c}`、`actual-shared-a`、`actual-approval-a` 五次真实专用窗口，51 个进程检查点全部对账，22 次选中值一致、6 次终态、4 次原生恢复。每次末尾均核到驱动归零。另以 `proc-a`、`cleanup-a` 检查停机仍活、650 毫秒短留、无记录启动、清理及异根。
 - `recovery-a` 失联关窗与显式重连通过，原身份只收到一次。`startup-a` 仅各一组诊断，首次初始化、常规冷启动、已有节点附着的“新建”可用和弹窗可操作分别为 1277/1433、679/832、487/702 毫秒。不替代节点或桌面正式计时。原独立意见、门禁与任务勾选保持原状，交原轮三方复核。
+
+### 集成 R1e 独立复核
+
+2026-12-16，干净受测提交 `8f24bc94d8d862eb2d9da31b661ea41879b54498`。沿用原交接，`package_tester_relay`、`package_tech_relay`、`package_spec_next` 因原会话中断无法继续，分别由 `pkg_test_resume`、`pkg_tech_resume`、`pkg_spec_resume` 独立复验，不继承原签字。证据位于 `testing/runs/package-windows-node-desktop/`。下文省略独立测试文件前缀 `tester-R1e-` 及 .txt。
+
+#### 受测输入及工程验收
+
+- `r1e-main-a-inputs` 核对 R1d 的 1908 个 Git 对象和本次的 1909 个。其中 1900 个相同，9 处差异仅 6 份 Windows 验收脚本、指南和两份变更记录，产品与构建入口未变。脚本语法见 `r1e-main-a-ps-verify`。
+- `r1e-main-engineering` 汇总同版构建、完整 Rust 89 组 2176 过、50 忽略，前端静态 14 过、单测 206 过、Chromium 与 WebKit 各 58 过。客户端默认带原生、本机、远程分开执行，各过 21、14、8 项和各一例文档测试。单变更 13 例、全仓 376 处场景映射与 12 包生产依赖图通过。Linux、macOS 后端及桌面交叉检查和 Linux 工作区 Clippy 通过，原生验收仍缺。
+- `r1e-main-supply-a-codes` 依赖准入及两项 npm 审计通过。`r1e-main-a-gitleaks` 增量 54 个提交无命中。全历史 671 次修订、工具计 662，13 个旧提交共 20 条命中，脱敏元数据对照不变，退出 1，保留 Q02。
+- 两组 `r1e-pack-{a,b}-build`、`r1e-read`、`r1e-manifest.json`、`r1e-pe-proof.json`，受信清单分别以 `03707d79` 和 `73b08507` 开头。各含 15 件实包，30 个独立包号，每件核 18 张表。每组 27 个输入和 9 个表反例、11 个模拟事务、10 项登记故障。两份普通 MSI 的 SHA-256 分别为 `6c48c9c077a01f7769c9c2bcf103ad93ad4c0d19fba850cab368694c89d5feec`、`bab5a4a71adc27a02d8184f673ee36abc19e7b11a64b83eebadc4d928a6af21b`。节点、桌面及维护检查库对应的不同字节各为 19、20、91。差异仅为时间戳和调试标识，检查库另含包号和程序摘要。运行组取 `r1e-pair` 复核的普通 A 组，未安装或发布。
+
+#### 窗口身份、截止和恢复
+
+- `nav` 与 `window-guard` 的 19 组导航、43 组控件测试均符合预期。测试者另以 `nav-{first,last,edge}` 共 24 组覆盖换窗、引用替换、缓存句柄、查询迟到和进程退出。五组迟到分别在读取返回后拒绝，前四组未发导航，已调用的一组未重放。技术审查另以两段 3600 毫秒同步查询核对共用七秒截止。同步调用本身仍可能迟到，返回后不能再采用结果或补发操作。
+- `actions` 的 6 正 120 负覆盖真实函数的内存控件路径。模拟输入、发送、停止、批准均在正常对照实际触发。引用变化在检查前被拒绝时，原 `end-check` 误要求再次刷新。测试者按拒绝位置调整计数，`end-check-b` 的 2 正 47 负通过。另核模型 16 正 48 负。两位审查者的阶段性独立对照分别为 64 和 150 组。
+- `window-{active-a,active-b,active-c,shared,approval}` 五次普通窗口，51 个作业检查点、22 次模型选中、6 个原回合终态、11 次历史核对，4 次恢复。首次和重开后的额外空参或错参启动共八次，实测进程合计从 14 增至 22，驱动自报均未增加，全部拒绝，最后作业为空。四次故障场景另有强制关窗诊断。
+- `window-verify` 中的五个摘要针对原始 `progress.jsonl` 文件。清单覆盖的是筛选字段再输出的报告，摘要各异。测试者以 `tester-R1e-window-provenance.md` 单独核对逐行来源，未更改原清单。两位审查者和主执行者分别复核保留字段，28、28、28、39、20 共 143 条事件摘要吻合。见 `tech-R1e-window-addendum.md`、`spec-R1e-window-provenance.txt` 及 `r1e-main-provenance.txt`。只有原测试者复核了未脱敏原文件。
+
+#### 独占计时
+
+`timing-review` 与 `r1e-main-window-breakdown` 分别复算 15:04 后的独占样本，单位毫秒。各行使用自身起点，普通程序保留默认硬件保护。
+
+| 入口 | 首次初始化 | 同根进程冷启动 | 已有节点附着 |
+| --- | --- | --- | --- |
+| DAEM-006 原判据 | 508.054、563.1832、486.4133、489.4666、511.8265，3/5 超 500，退出 101 | 不适用 | 不适用 |
+| HINTG-015 分段诊断 | 520.734 | 五次 50.302 至 81.555 | 六次 10.921 至 16.3 |
+| 普通节点，每组五次 | 中位 520.455，3/5 超 500 | 中位 71.81 | 管理查询中位 15.635 |
+| DESK-003，每组五次 | 首屏和总时长中位 1066.9589、1152.9957 | 首屏和总时长中位 485.9072、584.6453 | 累计握手中位 5.7853 |
+| 普通窗口，每组五次 | “新建”可用中位 1339，实际打开弹窗中位 1461 | 可用 657，弹窗 799 | 可用 511，弹窗 646 |
+
+- `daem006` 未通过，`hintg015` 和 `hintg015-diagnostic` 单独执行，单向传递 p95 为 3.041。保留 Q05 与 HINTG-Q01。第 6 批的[分段分析](../verify-driver-integration-boundaries/plan.md#分别核对三种启动条件)定位到首次身份固化与校验，本次仍未见可安全省去的重复工作，建议在其他受支持硬件对照。未改指标、密钥保护、就绪条件和起点。
+- `desk003` 原判据通过。`startup` 普通窗口新根主窗口出现 1046 至 1226，取得自动化根耗时 1 至 35，“新建”可用再需 212 至 236。五轮可用 1296、1368、1312、1339、1440。第五轮到弹窗 1565，另保留原 4149 异常。握手、可操作、实收对话框分别报告，不能以计时中位数消去超时样本。
+
+#### 逐项验收
+
+`tester-R1e-summary.md`、`tester-R1e-issues.md` 与 `tester-R1e-manifest.txt`。主执行者在 `r1e-main-tester-checks.txt` 逐一核对 62 件共 275745 字节，清单 SHA-256 为 `1D9DB6AA347E4DB71C2DF3A6689B07E37F9FDF0DD63B6CEFBAE89C5184EF4C67`。独立测试者另核 R1d 56 份清单和 R1c 九份未变分支关联依据，见 `scope` 与 `records-check`。Windows x64 2 项通过、4 项失败、7 项未执行。Linux、macOS 的 001 至 008 原生项逐项均为 not-run。
+
+| Windows 用例 | 独立结论 | 同版实测及未完成部分 |
+| --- | --- | --- |
+| NPKG-001 | not-run | 已核 12 包生产依赖图、普通与显式嵌入隔离。缺无开发工具、无图形服务的干净机器。 |
+| NPKG-002 | failed | Q05。默认保护的 DAEM-006 和普通节点首次各三次超时。R1c 同根争用和异根保持原覆盖。 |
+| NPKG-003 | not-run | 三种客户端构建和执行有证。R1c 本机管理及受控五条外连不替代普通远端真人批准。 |
+| NPKG-004 | not-run | R1c 受控远程重启、撤权、区间及共享取消有效。普通工作台真实接续、附件和远端订阅未验。 |
+| NPKG-005 | failed | Q01。普通和分离工作区的 DAEM-005 通过。R1c 的 264、282 字节同一英文长目录在创建进程时仍失败，双库入口及原独立复核结论均保留。 |
+| NPKG-006 | failed | 完整工程与依赖检查通过，Q03 维持关闭。Q02 原有历史扫描命中保留。 |
+| NPKG-007 | failed | 普通窗口和新反例已验，原 Q06 仍未解决。共享实时远程订阅缺普通实连。 |
+| NPKG-008 | passed | Windows 六例附着、离线关闭与另次显式重连、异常退出及清理。原始默认五秒入口本版命中两次，六组分段见 R1c 未变路径。不外推为在途取消。 |
+| NPKG-009 | passed | `assembly`、`readback` 与 `pe-verify` 核对双组实包及回读，不含安装。 |
+| NPKG-010 | not-run | 缺可还原的干净隔离机，未新装和核对真实入口。 |
+| NPKG-011 | not-run | 模拟事务与占用对照不覆盖实装升级、修复、卸载。 |
+| NPKG-012 | not-run | 中断、回滚接手、版本切换、清理与恢复未实装验证。 |
+| NPKG-013 | not-run | 同设备重启不替代真实卸载保留及重装。 |
+
+#### 跨批 Linux 补充对照
+
+- 主执行者使用同一干净提交交叉构建 Linux x64 Release 集成测试。见 `r1e-clean-linux-{integration,pv2}-a` 和对应的 `-inputs.json`。默认组及全特性组分目录，Cargo 实际选中 14 和 8 件，含各自双替身。全特性在新目录构建。保留链接器选项弃用告警。QEMU TCG、Debian 13 内核 6.12.117、普通用户 1000、纯内存根、无网卡或共享目录，仅客体回环。显式使用合成 CI 的 Linux 文件密钥配置。编译期宿主路径在客体内仅链接到本组 CLI 或测试资源，不改生产代码。这些均不是原生、实装、真实厂商或默认密钥策略的通过证据。
+- `r1e-main-linux-supplement.json` 汇集七份 `r1e-guest-*` 记录内的 19 次测试程序执行，共报 345 过、1 失败、18 忽略，含重复。ACP-051 在精简客体因未带 Git 而无法创建测试仓库。补入已核测试工具后 `proto-git-b` 用原程序按完整用例名单独重跑，命中一例并通过，首次失败保留。19 项的名字和状态没有形成可连续抽取的同一行，另按程序列出的名称以 `--exact` 定向重验全部 19 项通过，见 `r1e-main-linux-confirm.txt`。未把复核次数叠入原计数。
+- 覆盖驱动能力与会话恢复、共享取消与并发隔离、插件订阅和授权、存储、无头双库重启及停机。全特性 PV2 五个目标共 53 过、3 忽略，另以本组双替身、Node.js 和已编译的契约客户端单独命中 TSREF-007 通过。保留原生平台及真实授权缺口。
+- HINTG-006 在 `r1e-guest-cycles-a.sh` 和同名 .txt 中按原入口单独命中一次。九轮均排空并重获锁，静置后各 11 条线程、9 个文件描述符、无子进程。按线程号和内核创建时刻核对全组与四条创建、一条回收和一条通知线程，身份均稳定。三件程序测试前后摘要一致。该结果不改变 Windows 的 HINTG-Q02 或任何未验门禁。
+
+#### 同轮检视结论
+
+`tech-R1e-review.md`、`tech-R1e-recheck.txt`、`spec-R1e-final.md` 与 `spec-R1e-counts.txt`。两位审查者均已核对五个绑定领域、逐例结果和证据清单。技术审查者关闭 T10，规格与验收审查者关闭 S10。原测试者关闭 Q04，Q03 维持关闭。未发现新增有效 blocker 或 major。交付仍阻断，Q01、Q02、Q05、Q06 仍为 major 且 open，集成任务 4.1 至 4.5 保留未勾选。修复影响按流程转一次独立 R2。
