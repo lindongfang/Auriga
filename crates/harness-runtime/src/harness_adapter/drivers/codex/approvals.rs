@@ -23,7 +23,9 @@ use auriga_harness_protocol::{
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 
-use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
+use crate::harness_adapter::kernel::approvals::{
+    ReverseTarget, approval_id, driver_questions_to_wire,
+};
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::harness_guardrails::{map_error_hint_to_category, safe_error_hint_notice};
@@ -164,7 +166,9 @@ pub(crate) async fn forward_codex_approval(
     target: ReverseTarget,
 ) -> CodexApprovalDecision {
     let seq = NEXT_CODEX_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let approval_id = format!("appr_codex_{seq}");
+    let Some(approval_id) = approval_id("appr_codex", seq) else {
+        return CodexApprovalDecision::Cancel;
+    };
     let tool_name = match req.meta.kind {
         CodexApprovalKind::CommandExecution => "终端命令执行".to_owned(),
         CodexApprovalKind::FileChange => "工作区文件修改".to_owned(),

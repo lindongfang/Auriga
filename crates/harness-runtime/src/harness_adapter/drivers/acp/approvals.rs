@@ -1,7 +1,9 @@
 //! 标准 ACP 反向权限审批透传、结构化提问转发与驱动错误映射。
 
 use super::session::NativeSessionRoute;
-use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
+use crate::harness_adapter::kernel::approvals::{
+    ReverseTarget, approval_id, driver_questions_to_wire,
+};
 use crate::harness_guardrails::map_error_hint_to_category;
 use crate::logging::redact_sensitive_text;
 use crate::model::{DriverError, ElicitationUrlAuth};
@@ -67,7 +69,9 @@ pub(crate) async fn forward_permission_request(
 ) -> AcpPermissionDecision {
     tracing::debug!("acp_tool_update");
     let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let approval_id = format!("appr_{seq}");
+    let Some(approval_id) = approval_id("appr", seq) else {
+        return cancelled_permission();
+    };
     let Some((tool_call_id, tool_name)) = req
         .params
         .tool_call()
