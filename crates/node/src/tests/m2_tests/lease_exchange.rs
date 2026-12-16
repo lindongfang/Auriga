@@ -1,0 +1,387 @@
+//! 直接读取通道，避免客户端丢弃末帧而看不到欢迎及结束的真实先后。
+use super::*;
+use crate::domain::trust::ConnectionGrant;
+use crate::ingress::open_pre_authenticated_channel;
+use std::task::Poll;
+
+const DEVICE: &str = "attachment-peer";
+const FILE: &str = "blob-exchange-sample";
+const WAIT: Duration = Duration::from_secs(8);
+
+fn environment() -> TestEnv {
+    build_env(
+        InteractiveScript::Immediate,
+        SessionResourcePolicy::standard(),
+        DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
+    )
+}
+
+fn local(env: &TestEnv) -> ConnectionGrant {
+    env.app
+        .trust()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap()
+}
+
+fn peer(env: &TestEnv) -> ConnectionGrant {
+    env.app
+        .trust()
+        .admit_remote(
+            &HelloFrame::current(ClientKind::RemoteSessionClient),
+            &DeviceAssertion {
+                device_id: DEVICE.into(),
+                compact_jws: "valid-jws".into(),
+            },
+        )
+        .unwrap()
+}
+
+async fn stage(env: &TestEnv, grant: &ConnectionGrant, bytes: &[u8]) {
+    env.app
+        .stage_ephemeral_blob(
+            env.app.lease_owner(grant),
+            grant.write_token().unwrap(),
+            FILE.to_owned(),
+            "image/png".to_owned(),
+            bytes.to_vec(),
+            i64::MAX / 2,
+        )
+        .await
+        .unwrap();
+}
+
+async fn closed(rx: &mut mpsc::Receiver<ServerFrame>) {
+    assert!(
+        tokio::time::timeout(WAIT, rx.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn ivl_001_unpublished_welcome_releases_only_on_last_connection() {
+    for existing in [false, true] {
+        for remote in [false, true] {
+            let env = environment();
+            let (grant, evidence, kind) = if remote {
+                let grant = pair_and_admit_remote(&env, DEVICE, PairedDeviceKind::Client);
+                (
+                    grant,
+                    IngressPeerAuth::PreAuthorized(peer(&env)),
+                    ClientKind::RemoteSessionClient,
+                )
+            } else {
+                (
+                    local(&env),
+                    IngressPeerAuth::Local(LocalPeerEvidence::InProcessChannel),
+                    ClientKind::LocalWorkbench,
+                )
+            };
+            stage(&env, &grant, b"unpublished").await;
+            let surviving = if !existing {
+                None
+            } else if remote {
+                Some(connect_remote_with_grant(&env, peer(&env), kind).await)
+            } else {
+                Some(connect_local_owner(&env).await)
+            };
+            let count = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&count);
+            env.registry
+                .observe_handshake(move |step, _| {
+                    if step == "removed" {
+                        observed.fetch_add(1, Ordering::AcqRel);
+                    }
+                })
+                .await;
+            let (tx, rx) = mpsc::channel(1);
+            tx.send(ClientFrame::Hello {
+                hello: HelloFrame::current(kind),
+                device_assertion: None,
+            })
+            .await
+            .unwrap();
+            let (out, discarded) = mpsc::channel(1);
+            drop(discarded);
+            serve_connection(
+                Arc::clone(&env.app),
+                Arc::clone(&env.registry),
+                evidence,
+                rx,
+                out,
+                env.shutdown.child_token(),
+            )
+            .await;
+            assert_eq!(count.load(Ordering::Acquire), 1);
+            assert_eq!(env.registry.active_count().await, usize::from(existing));
+            assert_eq!(env.blob_lease.get_blob(FILE).is_some(), existing);
+            if let Some((tx, mut rx)) = surviving {
+                drop(tx);
+                closed(&mut rx).await;
+                assert_eq!(count.load(Ordering::Acquire), 2);
+            }
+            assert!(env.blob_lease.get_blob(FILE).is_none());
+            assert_eq!(env.registry.active_count().await, 0);
+        }
+    }
+}
+
+async fn drain_invalidated(
+    mut rx: mpsc::Receiver<ServerFrame>,
+    reason: DisconnectReason,
+    welcome: bool,
+) {
+    if welcome {
+        assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+    }
+    assert!(
+        matches!(rx.recv().await, Some(ServerFrame::Goodbye { reason: observed }) if reason == observed)
+    );
+    closed(&mut rx).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn ivl_001_invalidation_order_is_serialized_with_publication() {
+    for repair in [false, true] {
+        for shared in [false, true] {
+            for gateway in [false, true] {
+                for pause in ["registered", "checked"] {
+                    tokio::time::timeout(WAIT, invalidate(pause, repair, shared, gateway))
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
+}
+
+// 只有测试态登记回调持有屏障。生产路径不在登记锁内等待。
+async fn invalidate(pause: &'static str, repair: bool, shared: bool, gateway: bool) {
+    let env = environment();
+    let grant = pair_and_admit_remote(&env, DEVICE, PairedDeviceKind::Client);
+    let stale = peer(&env);
+    stage(&env, &stale, b"owner").await;
+    let sibling = if shared {
+        Some(connect_remote_with_grant(&env, peer(&env), ClientKind::RemoteSessionClient).await)
+    } else {
+        None
+    };
+    let (events, mut observed) = mpsc::unbounded_channel();
+    let (release, hold) = std::sync::mpsc::sync_channel(1);
+    let hold = Mutex::new(hold);
+    env.registry
+        .observe_handshake(move |step, id| {
+            events.send((step, id)).unwrap();
+            if step == pause {
+                hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+        })
+        .await;
+    let app = Arc::clone(&env.app);
+    let registry = Arc::clone(&env.registry);
+    let stop = env.shutdown.child_token();
+    let channel = tokio::spawn(async move {
+        let hello = HelloFrame::current(ClientKind::RemoteSessionClient);
+        if gateway {
+            open_pre_authenticated_channel(app, registry, grant, &hello, stop).await
+        } else {
+            let (tx, rx) = mpsc::channel(4);
+            let (out, frames) = mpsc::channel(4);
+            tx.send(ClientFrame::Hello {
+                hello,
+                device_assertion: None,
+            })
+            .await
+            .unwrap();
+            tokio::spawn(serve_connection(
+                app,
+                registry,
+                IngressPeerAuth::PreAuthorized(grant),
+                rx,
+                out,
+                stop,
+            ));
+            Ok((tx, frames))
+        }
+    });
+    let (first, id) = observed.recv().await.unwrap();
+    assert_eq!(first, "registered");
+    if pause == "checked" {
+        assert_eq!(observed.recv().await, Some(("checked", id)));
+    }
+    let reason = if repair {
+        let _new_peer = pair_and_admit_remote(&env, DEVICE, PairedDeviceKind::Client);
+        DisconnectReason::RepairingInvalidated
+    } else {
+        let owner = local(&env);
+        assert!(
+            env.app
+                .trust()
+                .revoke_device(owner.admin_token().unwrap(), DEVICE)
+                .unwrap()
+        );
+        DisconnectReason::DeviceRevoked
+    };
+    // 失效已经生效，但登记尚未退出临界区，扫除操作必须仍在等待。
+    let mut sweep = Box::pin(env.registry.sweep_revoked_connections(env.app.trust()));
+    std::future::poll_fn(|cx| {
+        assert!(sweep.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    let _ = sweep.await;
+    let frames = channel.await.unwrap();
+    if gateway && pause == "registered" {
+        assert_eq!(frames.err(), Some(ContractErrorCategory::Unauthorized));
+    } else {
+        let (tx, rx) = frames.unwrap();
+        drain_invalidated(rx, reason, pause == "checked").await;
+        assert!(tx.is_closed());
+    }
+    if let Some((tx, rx)) = sibling {
+        drain_invalidated(rx, reason, false).await;
+        assert!(tx.is_closed());
+    }
+    let mut removed = Vec::new();
+    while let Ok((step, identifier)) = observed.try_recv() {
+        assert_eq!(step, "removed");
+        removed.push(identifier);
+    }
+    assert_eq!(removed.len(), 1 + usize::from(shared));
+    assert_eq!(removed.iter().filter(|v| **v == id).count(), 1);
+    assert_eq!(env.registry.active_count().await, 0);
+    assert!(env.blob_lease.get_blob(FILE).is_none());
+    let rejected = env
+        .app
+        .execute_idempotent_command(&stale, "after", release_file())
+        .await;
+    assert!(matches!(
+        rejected,
+        CommandOutcome::Err {
+            category: ContractErrorCategory::Unauthorized,
+            ..
+        }
+    ));
+}
+
+fn release_file() -> CommandPayload {
+    CommandPayload::BlobLeaseRelease(BlobLeaseReleaseParams {
+        blob_id: FILE.into(),
+    })
+}
+
+#[tokio::test]
+async fn ivl_003_memory_rechecks_at_write_and_refuses_unscoped_access() {
+    for new_first in [true, false] {
+        let env = environment();
+        let (tx, mut rx) = connect_local_owner(&env).await;
+        let grant = local(&env);
+        let old = env.app.lease_owner(&grant);
+        let write = grant.write_token().unwrap();
+        let pending = env.app.stage_ephemeral_blob(
+            old,
+            write,
+            FILE.to_owned(),
+            "image/png".to_owned(),
+            b"first".to_vec(),
+            i64::MAX / 2,
+        );
+        drop(tx);
+        closed(&mut rx).await;
+        let (tx, mut rx) = connect_local_owner(&env).await;
+        if new_first {
+            stage(&env, &grant, b"next").await;
+        }
+        assert_eq!(
+            pending.await.err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        if !new_first {
+            assert!(env.blob_lease.get_blob(FILE).is_none());
+            stage(&env, &grant, b"next").await;
+        }
+        let new = env.blob_lease.get_blob(FILE).unwrap();
+        assert_eq!(new.byte_len, 4);
+        assert_eq!(
+            env.blob_lease
+                .release_owner_leases(grant.client_id())
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            env.blob_lease.release_ephemeral(FILE, grant.client_id()),
+            Err(ContractErrorCategory::InvalidRequest)
+        );
+        assert_eq!(
+            env.blob_lease
+                .claim_for_session(&[FILE.into()], "test", grant.client_id(), 1)
+                .err(),
+            Some(ContractErrorCategory::InvalidRequest)
+        );
+        assert!(
+            env.blob_lease.get_blob(FILE).unwrap() == new,
+            "新租约被改变"
+        );
+        drop(tx);
+        closed(&mut rx).await;
+        assert!(env.blob_lease.get_blob(FILE).is_none());
+    }
+}
+
+#[tokio::test]
+async fn ivl_004_tasks_awaiting_first_poll_must_keep_their_origin() {
+    let env = environment();
+    let (tx, mut rx) = connect_local_owner(&env).await;
+    let grant = local(&env);
+    let sid = create_session_via_client(&tx, &mut rx, "target").await;
+    stage(&env, &grant, b"first").await;
+    let old = env.app.lease_owner(&grant);
+    let prompt = CommandPayload::SessionPrompt(SessionPromptParams {
+        session_id: sid,
+        text: "test".to_owned(),
+        attachment_blob_ids: vec![FILE.into()],
+        effort: None,
+        turn_options: std::collections::BTreeMap::new(),
+    });
+    let release = env
+        .app
+        .execute_in_group(old.clone(), &grant, "release", release_file());
+    let claim = env
+        .app
+        .execute_in_group(old, &grant, "claim", prompt.clone());
+    drop(tx);
+    closed(&mut rx).await;
+    assert!(env.blob_lease.get_blob(FILE).is_none());
+    let (tx, mut rx) = connect_local_owner(&env).await;
+    stage(&env, &grant, b"next").await;
+    for outcome in [release.await, claim.await] {
+        assert!(matches!(
+            outcome,
+            CommandOutcome::Err {
+                category: ContractErrorCategory::InvalidRequest,
+                ..
+            }
+        ));
+        assert!(env.blob_lease.get_blob(FILE).unwrap().is_ephemeral);
+        assert_eq!(env.harness_probe.prompt_calls.load(Ordering::Acquire), 0);
+    }
+    tx.send(ClientFrame::Command {
+        request_id: "new".to_owned(),
+        command: prompt,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        recv_cmd_outcome(&mut rx, "new").await,
+        CommandOutcome::Ok { .. }
+    ));
+    drop(tx);
+    closed(&mut rx).await;
+    assert!(!env.blob_lease.get_blob(FILE).unwrap().is_ephemeral);
+    assert_eq!(env.harness_probe.prompt_calls.load(Ordering::Acquire), 1);
+}

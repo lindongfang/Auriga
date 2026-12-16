@@ -2423,14 +2423,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     )
     .await
     .expect("stage drop blob");
-    host.transcript_store()
-        .expect("store")
-        .claim_for_session(
-            std::slice::from_ref(&drop_blob_id),
-            &sid,
-            grant.client_id(),
-            1000,
-        )
+    host.claim_for_grant_for_test(&grant, std::slice::from_ref(&drop_blob_id), &sid, 1000)
         .expect("claim drop blob");
 
     let mut opened = host
@@ -2496,7 +2489,6 @@ async fn stage_and_verify_acp037_guards(
     sid_b: &str,
     owner_grant: &ConnectionGrant,
 ) -> (String, String, String, String) {
-    let store = host.transcript_store().expect("transcript store");
     let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsmall".to_vec();
     let source = ws_a.join("source-image.png");
     std::fs::write(&source, attachment_png(b'B')).expect("write workspace original");
@@ -2529,13 +2521,7 @@ async fn stage_and_verify_acp037_guards(
         .await
         .expect("stage blob");
     }
-    store
-        .claim_for_session(
-            std::slice::from_ref(&id_b),
-            sid_b,
-            owner_grant.client_id(),
-            1000,
-        )
+    host.claim_for_grant_for_test(owner_grant, std::slice::from_ref(&id_b), sid_b, 1000)
         .expect("claim b");
 
     // 1) 控制面第一道防线：拒绝他会话已转正、前缀伪造及路径穿越 ID。

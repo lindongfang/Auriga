@@ -16,7 +16,7 @@ use auriga_protocol::{
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::app::ControlPlaneApp;
+use crate::app::{ControlPlaneApp, LeaseOwner};
 use crate::domain::attention::AttentionTransition;
 use crate::domain::session_hub::{CursorSubscription, SessionStreamEvent};
 use crate::domain::trust::{ConnectionGrant, LocalPeerEvidence, TrustGate};
@@ -45,7 +45,7 @@ pub enum IngressPeerAuth {
 }
 
 struct RegisteredConnection {
-    client_id: String,
+    owner: LeaseOwner,
     device_id: Option<String>,
     auth_generation: u64,
     tx_frames: mpsc::Sender<ServerFrame>,
@@ -57,6 +57,37 @@ struct RegisteredConnection {
 struct RegistryState {
     conns: HashMap<u64, RegisteredConnection>,
     client_counts: HashMap<String, usize>,
+    #[cfg(test)]
+    handshake: Option<Box<dyn Fn(&'static str, u64) + Send + Sync>>,
+}
+
+struct ActiveConnection {
+    id: u64,
+    grant: Arc<ConnectionGrant>,
+    owner: LeaseOwner,
+    extensions: bool,
+    conn_cancel: CancellationToken,
+    goodbye_sent: Arc<AtomicBool>,
+    invalidation_rx: Option<broadcast::Receiver<crate::domain::trust::AuthInvalidationEvent>>,
+}
+
+impl RegistryState {
+    // 在同一临界区内完成 1 -> 0 和封存，不能将裸主体名传给异步清理。
+    fn unregister(&mut self, app: &ControlPlaneApp, id: u64) -> Option<LeaseOwner> {
+        let owner = self.conns.remove(&id)?.owner;
+        #[cfg(test)]
+        if let Some(report) = &self.handshake {
+            report("removed", id);
+        }
+        let count = self.client_counts.get_mut(&owner.client_id)?;
+        *count -= 1;
+        if *count != 0 {
+            return None;
+        }
+        self.client_counts.remove(&owner.client_id);
+        app.seal_leases(&owner);
+        Some(owner)
+    }
 }
 
 /// 仅测试。阶段时刻（until 为实际截止点）、线程和计数。连接只取本宿主的登记顺序，
@@ -83,43 +114,98 @@ impl ConnectionRegistry {
         Arc::new(Self::default())
     }
 
-    /// 登记一条已通过握手的连接并分配唯一连接标识。
-    pub async fn register(
+    #[cfg(test)]
+    pub(crate) async fn observe_handshake(
         &self,
-        grant: &ConnectionGrant,
-        tx_frames: mpsc::Sender<ServerFrame>,
-        conn_cancel: CancellationToken,
-        goodbye_sent: Arc<AtomicBool>,
-    ) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let client_id = grant.client_id().to_owned();
-        let entry = RegisteredConnection {
-            client_id: client_id.clone(),
-            device_id: grant.device_id().map(str::to_owned),
-            auth_generation: grant.auth_generation(),
-            tx_frames,
-            conn_cancel,
-            goodbye_sent,
-        };
-        let mut guard = self.state.lock().await;
-        guard.conns.insert(id, entry);
-        let count = guard.client_counts.entry(client_id).or_insert(0);
-        *count = count.saturating_add(1);
-        id
+        observe: impl Fn(&'static str, u64) + Send + Sync + 'static,
+    ) {
+        self.state.lock().await.handshake = Some(Box::new(observe));
     }
 
-    /// 从注册表注销已关闭的连接；仅当该 `client_id` 活跃连接计数归零时返回 `Some(client_id)`。
-    pub async fn unregister(&self, conn_id: u64) -> Option<String> {
+    /// 订阅后再复核。失效查找和登记共享同一把锁，欢迎帧只占用首个空槽，不等待对端。
+    async fn register(
+        &self,
+        app: &ControlPlaneApp,
+        grant: ConnectionGrant,
+        hello: &HelloFrame,
+        tx_frames: &mpsc::Sender<ServerFrame>,
+        shutdown: &CancellationToken,
+    ) -> Result<ActiveConnection, ContractErrorCategory> {
+        let invalidation_rx = grant
+            .device_id()
+            .map(|_| app.trust().subscribe_invalidations());
+        let conn_cancel = shutdown.child_token();
+        let goodbye_sent = Arc::new(AtomicBool::new(false));
+        let welcome = WelcomeFrame {
+            node_id: app.config().node_id.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            product_version: PRODUCT_VERSION.to_owned(),
+            granted_scope: grant.access_scope(),
+            accepted_features: accepted_features(hello),
+        };
+        let extensions = hello
+            .features
+            .iter()
+            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1);
         let mut guard = self.state.lock().await;
-        let removed = guard.conns.remove(&conn_id)?;
-        if let Some(count) = guard.client_counts.get_mut(&removed.client_id) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                guard.client_counts.remove(&removed.client_id);
-                return Some(removed.client_id);
-            }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let owner = app.lease_owner(&grant);
+        let entry = RegisteredConnection {
+            owner: owner.clone(),
+            device_id: grant.device_id().map(str::to_owned),
+            auth_generation: grant.auth_generation(),
+            tx_frames: tx_frames.clone(),
+            conn_cancel: conn_cancel.clone(),
+            goodbye_sent: Arc::clone(&goodbye_sent),
+        };
+        guard.conns.insert(id, entry);
+        *guard
+            .client_counts
+            .entry(owner.client_id.clone())
+            .or_default() += 1;
+        #[cfg(feature = "test-support")]
+        self.sample(
+            "registered",
+            usize::try_from(id).unwrap_or(usize::MAX),
+            tx_frames.max_capacity(),
+        );
+
+        #[cfg(test)]
+        if let Some(report) = &guard.handshake {
+            report("registered", id);
         }
-        None
+        let result = if let Some(reason) = app.trust().check_grant_invalidation(&grant) {
+            send_goodbye_once(tx_frames, &goodbye_sent, reason);
+            Err(ContractErrorCategory::Unauthorized)
+        } else {
+            #[cfg(test)]
+            if let Some(report) = &guard.handshake {
+                report("checked", id);
+            }
+            tx_frames
+                .try_send(ServerFrame::Welcome { welcome })
+                .map_err(|_| ContractErrorCategory::InternalUnavailable)
+        };
+        if let Err(err) = result {
+            let last = guard.unregister(app, id);
+            drop(guard);
+            conn_cancel.cancel();
+            if let Some(sealed) = last {
+                let _ = app.release_owner_leases(&sealed).await;
+            }
+            return Err(err);
+        }
+        #[cfg(feature = "test-support")]
+        self.sample("welcome", tx_frames.max_capacity(), tx_frames.capacity());
+        Ok(ActiveConnection {
+            id,
+            grant: Arc::new(grant),
+            owner,
+            extensions,
+            conn_cancel,
+            goodbye_sent,
+            invalidation_rx,
+        })
     }
 
     /// 返回当前已登记的活跃连接总数。
@@ -424,23 +510,18 @@ pub async fn serve_connection(
     tx_frames: mpsc::Sender<ServerFrame>,
     shutdown_token: CancellationToken,
 ) {
-    let Some((grant, extensions)) =
+    let Some((grant, hello)) =
         perform_handshake(&app, peer_auth, &mut rx_frames, &tx_frames, &shutdown_token).await
     else {
         return;
     };
-    #[cfg(feature = "test-support")]
-    registry.sample("welcome", tx_frames.max_capacity(), tx_frames.capacity());
-    run_authenticated_connection_loop(
-        app,
-        registry,
-        Arc::new(grant),
-        extensions,
-        rx_frames,
-        tx_frames,
-        shutdown_token,
-    )
-    .await;
+    let Ok(active) = registry
+        .register(&app, grant, &hello, &tx_frames, &shutdown_token)
+        .await
+    else {
+        return;
+    };
+    run_authenticated_connection_loop(app, registry, active, rx_frames, tx_frames).await;
 }
 
 /// 打开一条已由外围网关完成首帧 `Hello` 握手与身份核验的预认证帧通道（直接发送 `Welcome` 并复用主循环，不再等待二次 `Hello`）。
@@ -450,7 +531,7 @@ pub async fn serve_connection(
 /// 协议主版本不兼容返回 [`ContractErrorCategory::ProtocolIncompatible`]；
 /// 授权范围未知或设备已在入网前被撤销/淘汰返回 [`ContractErrorCategory::Unauthorized`]；
 /// 通道初始化异常返回 [`ContractErrorCategory::InternalUnavailable`]。
-pub fn open_pre_authenticated_channel(
+pub async fn open_pre_authenticated_channel(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     grant: ConnectionGrant,
@@ -464,28 +545,11 @@ pub fn open_pre_authenticated_channel(
 
     let (client_tx, server_rx) = mpsc::channel(64);
     let (server_tx, client_rx) = mpsc::channel(64);
-    let welcome = WelcomeFrame {
-        node_id: app.config().node_id.clone(),
-        protocol_version: PROTOCOL_VERSION,
-        product_version: PRODUCT_VERSION.to_owned(),
-        granted_scope: grant.access_scope(),
-        accepted_features: accepted_features(hello),
-    };
-    server_tx
-        .try_send(ServerFrame::Welcome { welcome })
-        .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-
+    let active = registry
+        .register(&app, grant, hello, &server_tx, &shutdown)
+        .await?;
     tokio::spawn(run_authenticated_connection_loop(
-        app,
-        registry,
-        Arc::new(grant),
-        hello
-            .features
-            .iter()
-            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
-        server_rx,
-        server_tx,
-        shutdown,
+        app, registry, active, server_rx, server_tx,
     ));
     Ok((client_tx, client_rx))
 }
@@ -494,43 +558,27 @@ pub fn open_pre_authenticated_channel(
 async fn run_authenticated_connection_loop(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
-    grant: Arc<ConnectionGrant>,
-    extensions: bool,
+    active: ActiveConnection,
     mut rx_frames: mpsc::Receiver<ClientFrame>,
     tx_frames: mpsc::Sender<ServerFrame>,
-    shutdown_token: CancellationToken,
 ) {
-    let conn_cancel = shutdown_token.child_token();
-    let goodbye_sent = Arc::new(AtomicBool::new(false));
-    let conn_id = registry
-        .register(
-            &grant,
-            tx_frames.clone(),
-            conn_cancel.clone(),
-            Arc::clone(&goodbye_sent),
-        )
-        .await;
-
+    let ActiveConnection {
+        id: conn_id,
+        grant,
+        owner,
+        extensions,
+        conn_cancel,
+        goodbye_sent,
+        mut invalidation_rx,
+    } = active;
     #[cfg(feature = "test-support")]
     let order = usize::try_from(conn_id).unwrap_or(usize::MAX);
-    #[cfg(feature = "test-support")]
-    registry.sample("registered", order, tx_frames.max_capacity());
 
     let in_flight = Arc::new(AtomicUsize::new(0));
     let (cmd_done_tx, mut cmd_done_rx) = mpsc::channel::<(String, CommandOutcome)>(64);
     let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<String>(32);
     let mut subscriptions: HashMap<String, CancellationToken> = HashMap::new();
-    let is_remote = grant.device_id().is_some();
-    let mut invalidation_rx = is_remote.then(|| app.trust().subscribe_invalidations());
     let mut host_shutdown = false;
-
-    // 登记并订阅失效广播后立即二次复核授权有效性，关闭入表与订阅之间的调度间隙漏踢竞态。
-    if let Some(reason) = app.trust().check_grant_invalidation(&grant) {
-        send_goodbye_once(&tx_frames, &goodbye_sent, reason);
-        conn_cancel.cancel();
-        let _ = registry.unregister(conn_id).await;
-        return;
-    }
 
     loop {
         tokio::select! {
@@ -624,7 +672,7 @@ async fn run_authenticated_connection_loop(
                         registry.sample("dispatch", tx_frames.max_capacity(), tx_frames.capacity());
                         let _ = conn_cancel.run_until_cancelled(handle_command_frame(
                             &app,
-                            &grant,
+                            (&grant, &owner),
                             &in_flight,
                             &cmd_done_tx,
                             &tx_frames,
@@ -662,7 +710,8 @@ async fn run_authenticated_connection_loop(
     for (_, sub_cancel) in subscriptions.drain() {
         sub_cancel.cancel();
     }
-    if let Some(last_client_id) = registry.unregister(conn_id).await {
+    let last = registry.state.lock().await.unregister(&app, conn_id);
+    if let Some(sealed) = last {
         // 普通断开先等该主体的旧租约清理返回，再让等待通道结束的客户端重连。
         // 仅宿主停机时提前释放通道，原任务仍等待已获提交资格的事务和租约清理。
         if host_shutdown {
@@ -670,7 +719,7 @@ async fn run_authenticated_connection_loop(
         }
         #[cfg(feature = "test-support")]
         registry.sample("cleanup", order, usize::from(host_shutdown));
-        let _ = app.release_owner_leases(&last_client_id).await;
+        let _ = app.release_owner_leases(&sealed).await;
         #[cfg(feature = "test-support")]
         registry.sample("cleaned", order, usize::from(host_shutdown));
     }
@@ -682,7 +731,7 @@ async fn perform_handshake(
     rx_frames: &mut mpsc::Receiver<ClientFrame>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     shutdown_token: &CancellationToken,
-) -> Option<(ConnectionGrant, bool)> {
+) -> Option<(ConnectionGrant, HelloFrame)> {
     let first_frame = tokio::select! {
         () = shutdown_token.cancelled() => return None,
         res = tokio::time::timeout(app.config().handshake_timeout, rx_frames.recv()) => {
@@ -746,27 +795,7 @@ async fn perform_handshake(
         }
     };
 
-    let welcome = WelcomeFrame {
-        node_id: app.config().node_id.clone(),
-        protocol_version: PROTOCOL_VERSION,
-        product_version: PRODUCT_VERSION.to_owned(),
-        granted_scope: grant.access_scope(),
-        accepted_features: accepted_features(&hello),
-    };
-    if tx_frames
-        .send(ServerFrame::Welcome { welcome })
-        .await
-        .is_err()
-    {
-        return None;
-    }
-    Some((
-        grant,
-        hello
-            .features
-            .iter()
-            .any(|v| v == auriga_protocol::FEATURE_READ_ONLY_EXTENSIONS_V1),
-    ))
+    Some((grant, hello))
 }
 
 fn accepted_features(hello: &HelloFrame) -> Vec<String> {
@@ -785,7 +814,7 @@ fn accepted_features(hello: &HelloFrame) -> Vec<String> {
 
 async fn handle_command_frame(
     app: &Arc<ControlPlaneApp>,
-    grant: &Arc<ConnectionGrant>,
+    (grant, owner): (&Arc<ConnectionGrant>, &LeaseOwner),
     in_flight: &Arc<AtomicUsize>,
     cmd_done_tx: &mpsc::Sender<(String, CommandOutcome)>,
     tx_frames: &mpsc::Sender<ServerFrame>,
@@ -823,6 +852,7 @@ async fn handle_command_frame(
 
     let app_cloned = Arc::clone(app);
     let grant_cloned = Arc::clone(grant);
+    let origin = owner.clone();
     let in_flight_cloned = Arc::clone(in_flight);
     let done_tx = cmd_done_tx.clone();
     tokio::spawn(async move {
@@ -831,7 +861,7 @@ async fn handle_command_frame(
             CommandPayload::WorkspaceFilesList(_) | CommandPayload::WorkspaceReadFile(_)
         );
         let outcome = tokio::select! {
-          result=app_cloned.execute_idempotent_command(&grant_cloned,&request_id,command)=>result,
+          result=app_cloned.execute_in_group(origin,&grant_cloned,&request_id,command)=>result,
           ()=done_tx.closed(),if query=>{in_flight_cloned.fetch_sub(1,Ordering::AcqRel);return}
         };
         in_flight_cloned.fetch_sub(1, Ordering::AcqRel);

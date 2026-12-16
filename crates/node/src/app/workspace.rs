@@ -164,17 +164,17 @@ impl ControlPlaneApp {
     /// # Errors
     ///
     /// 标识非法、超出字节硬上限、碰撞冲突或底层存储不可用时返回对应 [`ContractErrorCategory`]。
-    pub async fn stage_ephemeral_blob(
+    pub(crate) async fn stage_ephemeral_blob(
         &self,
-        grant: &ConnectionGrant,
+        owner: crate::ports::blob::LeaseOwner,
         _write: &SessionWriteToken,
         blob_id: String,
         media_type: String,
         bytes: Vec<u8>,
         expires_at_ms: i64,
     ) -> Result<StagedBlobInfo, ContractErrorCategory> {
-        let blob_lease = Arc::clone(&self.blob_lease);
-        let owner = grant.client_id().to_owned();
+        let blob_lease = owner.bind(&self.blob_lease)?;
+        let owner = owner.client_id;
         spawn_blocking(move || {
             blob_lease.stage_ephemeral_blob(&blob_id, &owner, &media_type, &bytes, expires_at_ms)
         })
@@ -187,33 +187,17 @@ impl ControlPlaneApp {
     /// # Errors
     ///
     /// 标识非法、越权或目标已转正时返回 [`ContractErrorCategory::InvalidRequest`]。
-    pub async fn release_ephemeral_blob(
+    pub(super) async fn release_ephemeral_blob(
         &self,
-        grant: &ConnectionGrant,
+        owner: crate::ports::blob::LeaseOwner,
         _write: &SessionWriteToken,
         params: BlobLeaseReleaseParams,
     ) -> Result<EmptyCommandAck, ContractErrorCategory> {
-        let blob_lease = Arc::clone(&self.blob_lease);
-        let owner = grant.client_id().to_owned();
+        let blob_lease = owner.bind(&self.blob_lease)?;
+        let owner = owner.client_id;
         spawn_blocking(move || blob_lease.release_ephemeral(&params.blob_id, &owner))
             .await
             .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
         Ok(EmptyCommandAck { accepted: true })
-    }
-
-    /// 当指定 `client_id` 的活跃连接数归零时清理该客户端尚未转正的临时 `Blob`。
-    ///
-    /// # Errors
-    ///
-    /// 底层存储不可用时返回 [`ContractErrorCategory::InternalUnavailable`]。
-    pub async fn release_owner_leases(
-        &self,
-        client_id: &str,
-    ) -> Result<usize, ContractErrorCategory> {
-        let blob_lease = Arc::clone(&self.blob_lease);
-        let owner = client_id.to_owned();
-        spawn_blocking(move || blob_lease.release_owner_leases(&owner))
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
     }
 }

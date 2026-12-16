@@ -122,14 +122,14 @@ impl ControlPlaneApp {
         write: &SessionWriteToken,
         params: SessionPromptParams,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
-        self.session_prompt_detailed(grant, write, params)
+        self.session_prompt_detailed(self.lease_owner(grant), write, params)
             .await
             .map_err(Into::into)
     }
 
     pub(super) async fn session_prompt_detailed(
         &self,
-        grant: &ConnectionGrant,
+        owner: super::LeaseOwner,
         _write: &SessionWriteToken,
         params: SessionPromptParams,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
@@ -146,7 +146,7 @@ impl ControlPlaneApp {
                     effort: params.effort,
                     turn_options: params.turn_options,
                 },
-                grant.client_id().to_owned(),
+                owner,
             )
             .await
     }
@@ -158,9 +158,20 @@ impl ControlPlaneApp {
     /// # Errors
     ///
     /// 会话无活跃可插话回合、引擎不支持、附件非法/越权或对端业务拒绝时返回对应错误。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn session_steer(
         &self,
         grant: &ConnectionGrant,
+        write: &SessionWriteToken,
+        params: SessionSteerParams,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.session_steer_in_group(self.lease_owner(grant), write, params)
+            .await
+    }
+
+    pub(super) async fn session_steer_in_group(
+        &self,
+        owner: super::LeaseOwner,
         _write: &SessionWriteToken,
         params: SessionSteerParams,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
@@ -168,11 +179,11 @@ impl ControlPlaneApp {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         self.session_hub
-            .steer_session(
+            .steer_session_in_group(
                 &params.session_id,
                 params.text,
                 params.attachment_blob_ids,
-                grant.client_id().to_owned(),
+                owner,
             )
             .await
     }

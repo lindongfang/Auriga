@@ -7,14 +7,15 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::ports::blob::{BlobLeasePort, InputClaim, StagedBlobInfo};
+use crate::ports::blob::{BlobLeasePort, InputClaim, LeaseOwner, StagedBlobInfo};
 use auriga_protocol::ContractErrorCategory;
-use auriga_transcript_store::{StoredBlobMeta, TranscriptError, TranscriptStore};
+use auriga_transcript_store::{LeaseScope, StoredBlobMeta, TranscriptError, TranscriptStore};
 
 /// 将 [`TranscriptStore`] 适配为控制面 [`BlobLeasePort`] 的宿主桥接实现。
 #[derive(Clone)]
 pub struct HostBlobLeaseAdapter {
     store: Option<Arc<TranscriptStore>>,
+    group: Option<LeaseScope>,
     #[cfg(feature = "test-support")]
     observed: std::sync::OnceLock<tokio::sync::mpsc::Sender<ClaimObservation>>,
 }
@@ -25,7 +26,7 @@ impl fmt::Debug for HostBlobLeaseAdapter {
         state.field("available", &self.store.is_some());
         #[cfg(feature = "test-support")]
         state.field("observed", &self.observed.get().is_some());
-        state.finish()
+        state.finish_non_exhaustive()
     }
 }
 
@@ -35,6 +36,7 @@ impl HostBlobLeaseAdapter {
     pub const fn new(store: Arc<TranscriptStore>) -> Self {
         Self {
             store: Some(store),
+            group: None,
             #[cfg(feature = "test-support")]
             observed: std::sync::OnceLock::new(),
         }
@@ -45,6 +47,7 @@ impl HostBlobLeaseAdapter {
     pub const fn unavailable() -> Self {
         Self {
             store: None,
+            group: None,
             #[cfg(feature = "test-support")]
             observed: std::sync::OnceLock::new(),
         }
@@ -79,6 +82,17 @@ impl HostBlobLeaseAdapter {
 }
 
 impl BlobLeasePort for HostBlobLeaseAdapter {
+    fn for_lease_group(
+        self: Arc<Self>,
+        owner: &LeaseOwner,
+    ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+        let group = LeaseScope::new(Arc::clone(&owner.end), owner.inherits_untagged);
+        Ok(Arc::new(Self {
+            group: Some(group),
+            ..(*self).clone()
+        }))
+    }
+
     #[cfg(feature = "test-support")]
     fn input_submitted_for_test(&self, permit: &InputClaim) {
         if let Some(observer) = self.observed.get() {
@@ -133,7 +147,14 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
         store
-            .stage_ephemeral_blob(blob_id, owner_client_id, media_type, bytes, expires_at_ms)
+            .stage_ephemeral_blob_scoped(
+                blob_id,
+                owner_client_id,
+                media_type,
+                bytes,
+                expires_at_ms,
+                self.group.clone(),
+            )
             .map(map_blob_meta)
             .map_err(|err| map_transcript_error(&err))
     }
@@ -154,7 +175,13 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             };
         };
         store
-            .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+            .claim_for_session_scoped(
+                blob_ids,
+                root_session_id,
+                owner_client_id,
+                now_ms,
+                self.group.clone(),
+            )
             .map(|items| items.into_iter().map(map_blob_meta).collect())
             .map_err(|err| map_transcript_error(&err))
     }
@@ -171,12 +198,13 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             .as_ref()
             .ok_or(ContractErrorCategory::InternalUnavailable)?;
         store
-            .claim_for_input(
+            .claim_for_input_scoped(
                 blob_ids,
                 root_session_id,
                 owner_client_id,
                 permit.deadline,
                 permit.decision,
+                self.group.clone(),
             )
             .map_err(|err| map_transcript_error(&err))?
             .map(|items| items.into_iter().map(map_blob_meta).collect())
@@ -192,7 +220,7 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             return Err(ContractErrorCategory::InternalUnavailable);
         };
         store
-            .release_ephemeral(blob_id, owner_client_id)
+            .release_ephemeral_scoped(blob_id, owner_client_id, self.group.clone())
             .map_err(|err| map_transcript_error(&err))
     }
 
@@ -201,7 +229,7 @@ impl BlobLeasePort for HostBlobLeaseAdapter {
             return Ok(0);
         };
         store
-            .release_owner_leases(owner_client_id)
+            .release_owner_leases_scoped(owner_client_id, self.group.clone())
             .map_err(|err| map_transcript_error(&err))
     }
 

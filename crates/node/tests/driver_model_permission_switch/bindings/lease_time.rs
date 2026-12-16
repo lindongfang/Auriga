@@ -147,9 +147,22 @@ async fn invalid(route: Route, bad: Bad) {
                 assert!(path.starts_with(&rig.tmp.path));
                 std::fs::remove_file(&path).unwrap();
             } else {
-                let owner = snapshot(&store, &id).unwrap().owner;
-                store
-                    .claim_for_session(std::slice::from_ref(&id), "previous", &owner, clock_ms())
+                let grant = rig
+                    .host
+                    .trust_gate()
+                    .admit_local(
+                        &HelloFrame::current(ClientKind::LocalWorkbench),
+                        &LocalPeerEvidence::InProcessChannel,
+                    )
+                    .unwrap();
+                assert_eq!(snapshot(&store, &id).unwrap().owner, grant.client_id());
+                rig.host
+                    .claim_for_grant_for_test(
+                        &grant,
+                        std::slice::from_ref(&id),
+                        "previous",
+                        clock_ms(),
+                    )
                     .unwrap();
             }
         }

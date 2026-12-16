@@ -642,8 +642,37 @@ impl HeadlessHost {
             return Err(ContractErrorCategory::Unauthorized);
         };
         self.app
-            .stage_ephemeral_blob(grant, write, blob_id, media_type, bytes, expires_at_ms)
+            .stage_ephemeral_blob(
+                self.app.lease_owner(grant),
+                write,
+                blob_id,
+                media_type,
+                bytes,
+                expires_at_ms,
+            )
             .await
+    }
+
+    /// 受控测试的显式时间认领，和上传使用同一宿主当前组。
+    ///
+    /// # Errors
+    /// 授权失效、租约已过期或不在当前组时拒绝。
+    #[cfg(feature = "test-support")]
+    pub fn claim_for_grant_for_test(
+        &self,
+        grant: &ConnectionGrant,
+        ids: &[String],
+        sid: &str,
+        now_ms: i64,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        self.app.claim_for_grant(grant, ids, sid, now_ms)
+    }
+
+    /// 单次通知本宿主下一次合法本机上传即将读取正文。无正文、身份或文件信息。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn watch_local_blob_body_for_test(&self) -> std::sync::mpsc::Receiver<()> {
+        self.app.watch_local_blob_body()
     }
 
     /// 阻塞运行宿主主循环，直至通过 `HostShutdown` 或外部 `os_signal` 触发停机，随后完成五步确定性退出。

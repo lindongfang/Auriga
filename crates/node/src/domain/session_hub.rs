@@ -48,7 +48,7 @@ use crate::domain::session_config::{
     validate_options_syntax_detailed, validate_session_config_syntax,
     validate_session_override_patch, validate_turn_options,
 };
-use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
+use crate::ports::blob::{BlobLeasePort, LeaseOwner, NoopBlobLeasePort};
 use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
 use crate::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
@@ -710,13 +710,13 @@ enum ActorCommand {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
         reply: oneshot::Sender<Result<SessionPromptAcceptedResult, PromptError>>,
     },
     Steer {
         text: String,
         attachment_blob_ids: Vec<String>,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
         started: Arc<AtomicBool>,
         reply: oneshot::Sender<Result<SessionSteeredResult, ContractErrorCategory>>,
     },
@@ -799,7 +799,7 @@ impl SessionActorHandle {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionPromptAcceptedResult, ActorCallError<PromptError>> {
         let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -829,7 +829,7 @@ impl SessionActorHandle {
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionSteeredResult, ActorCallError> {
         let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -2936,7 +2936,7 @@ impl SessionHub {
             text,
             attachment_blob_ids,
             options,
-            submitted_by,
+            submitted_by.into(),
         )
         .await
         .map_err(Into::into)
@@ -2948,7 +2948,7 @@ impl SessionHub {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
@@ -2977,12 +2977,24 @@ impl SessionHub {
     /// # Errors
     ///
     /// 会话无活跃可插话回合、引擎不支持或对端业务拒收（如 `activeTurnNotSteerable`）时返回对应错误。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn steer_session(
         &self,
         session_id: &str,
         text: String,
         attachment_blob_ids: Vec<String>,
         submitted_by: String,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.steer_session_in_group(session_id, text, attachment_blob_ids, submitted_by.into())
+            .await
+    }
+
+    pub(crate) async fn steer_session_in_group(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
@@ -3921,7 +3933,7 @@ mod prompt_delivery_tests {
             handle.steer(
                 "  append\n".into(),
                 vec!["z".into(), "a".into()],
-                "owner".into(),
+                "owner".to_owned().into(),
             )
         };
         let (result, ()) = tokio::join!(send(), async {
@@ -3937,7 +3949,7 @@ mod prompt_delivery_tests {
             };
             assert_eq!(text, "  append\n");
             assert_eq!(attachment_blob_ids, ["z", "a"]);
-            assert_eq!(submitted_by, "owner");
+            assert_eq!(submitted_by.client_id, "owner");
             assert!(!started.load(Ordering::Acquire));
             started.store(true, Ordering::Release);
             drop(reply);
@@ -3969,7 +3981,7 @@ mod prompt_delivery_tests {
                 "prompt".into(),
                 vec![],
                 TurnPromptOptions::default(),
-                "owner".into(),
+                "owner".to_owned().into(),
             )
         };
         let (result, ()) = tokio::join!(send(), async {

@@ -6,6 +6,11 @@ mod claim;
 pub mod claim_probe;
 #[cfg(test)]
 mod claim_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod lease_probe;
+#[cfg(test)]
+mod lease_tests;
 use claim::ClaimClock;
 #[cfg(any(test, feature = "test-support"))]
 use claim_probe::Step;
@@ -21,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -390,6 +395,35 @@ pub struct TranscriptStorageStats {
 /// 按 `(root_session_id, generation)` 记录内存态不可逆 `has_write_gap`。
 type GapMap = Arc<Mutex<HashMap<String, WriteFailure>>>;
 
+/// 同一主体的一组临时租约，仅用于单次打开的展示库。主体和引用仍由库内记录校验。
+#[derive(Clone)]
+pub struct LeaseScope {
+    end: Arc<OnceLock<()>>,
+    inherits_untagged: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    probe: Option<Arc<lease_probe::Probe>>,
+}
+
+impl LeaseScope {
+    /// 同组操作共享同一个封存信号。只有接手旧租约的组可处理无标记的临时项。
+    #[must_use]
+    pub const fn new(end: Arc<OnceLock<()>>, inherits_untagged: bool) -> Self {
+        Self {
+            end,
+            inherits_untagged,
+            #[cfg(any(test, feature = "test-support"))]
+            probe: None,
+        }
+    }
+
+    fn permits(scope: Option<&Self>, tag: Option<&Arc<OnceLock<()>>>) -> bool {
+        match tag {
+            Some(end) => scope.is_some_and(|s| Arc::ptr_eq(&s.end, end)),
+            None => scope.is_none_or(|s| s.inherits_untagged),
+        }
+    }
+}
+
 enum WriteCmd {
     RegisterMarker {
         marker: Marker,
@@ -421,6 +455,7 @@ enum WriteCmd {
         media_type: String,
         bytes: Vec<u8>,
         expires_at_ms: i64,
+        scope: Option<LeaseScope>,
         reply: mpsc::SyncSender<Result<StoredBlobMeta, TranscriptError>>,
     },
     ClaimForSession {
@@ -428,15 +463,18 @@ enum WriteCmd {
         root_session_id: String,
         owner_client_id: String,
         clock: ClaimClock,
+        scope: Option<LeaseScope>,
         reply: mpsc::SyncSender<claim::Reply>,
     },
     ReleaseEphemeral {
         blob_id: String,
         owner_client_id: String,
+        scope: Option<LeaseScope>,
         reply: mpsc::SyncSender<Result<(), TranscriptError>>,
     },
     ReleaseOwnerLeases {
         owner_client_id: String,
+        scope: Option<LeaseScope>,
         reply: mpsc::SyncSender<Result<usize, TranscriptError>>,
     },
     PurgeExpiredBlobs {
@@ -484,6 +522,8 @@ enum WriteCmd {
 pub struct TranscriptStore {
     #[cfg(any(test, feature = "test-support"))]
     next_claim: Mutex<Option<Arc<claim_probe::Probe>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    next_lease: Mutex<lease_probe::Pending>,
     close_state: Arc<AtomicU8>,
     wake: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
     db_path: PathBuf,
@@ -592,6 +632,7 @@ impl TranscriptStore {
         let close_state = Arc::new(AtomicU8::new(0));
         let ctx = WriterLoopContext {
             close_state: close_state.clone(),
+            lease_tags: HashMap::new(),
             conn,
             blobs_dir: blobs_dir.clone(),
             config,
@@ -617,6 +658,8 @@ impl TranscriptStore {
             wake: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             next_claim: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            next_lease: Mutex::default(),
             fail_next_write,
             block_writer_flag,
         })
@@ -1230,6 +1273,30 @@ impl TranscriptStore {
         bytes: &[u8],
         expires_at_ms: i64,
     ) -> Result<StoredBlobMeta, TranscriptError> {
+        self.stage_ephemeral_blob_scoped(
+            blob_id,
+            owner_client_id,
+            media_type,
+            bytes,
+            expires_at_ms,
+            None,
+        )
+    }
+
+    /// 按上传开始时的租约组暂存，在写线程发布文件前复核封存信号。
+    ///
+    /// # Errors
+    ///
+    /// 组已封存返回 [`TranscriptError::BlobLeaseError`]，其余错误同 [`Self::stage_ephemeral_blob`]。
+    pub fn stage_ephemeral_blob_scoped(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+        media_type: &str,
+        bytes: &[u8],
+        expires_at_ms: i64,
+        scope: Option<LeaseScope>,
+    ) -> Result<StoredBlobMeta, TranscriptError> {
         validate_blob_id(blob_id)?;
         if is_reserved_internal_blob_id(blob_id) {
             return Err(TranscriptError::InvalidBlobId);
@@ -1260,6 +1327,7 @@ impl TranscriptStore {
             media_type,
             bytes,
             expires_at_ms,
+            scope,
             reply,
         })
     }
@@ -1279,12 +1347,29 @@ impl TranscriptStore {
         owner_client_id: &str,
         now_ms: i64,
     ) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
+        self.claim_for_session_scoped(blob_ids, root_session_id, owner_client_id, now_ms, None)
+    }
+
+    /// 按发起组和指定时刻整批认领临时附件。
+    ///
+    /// # Errors
+    ///
+    /// 组不匹配时整批拒绝，其余错误同 [`Self::claim_for_session`]。
+    pub fn claim_for_session_scoped(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        now_ms: i64,
+        scope: Option<LeaseScope>,
+    ) -> Result<Vec<StoredBlobMeta>, TranscriptError> {
         // 显式时间入口没有等待方撤销，写线程必定返回整批结果或错误。
         self.submit_claim(
             blob_ids,
             root_session_id,
             owner_client_id,
             &ClaimClock::Supplied(now_ms),
+            scope,
         )?
         .ok_or(TranscriptError::StoreClosed)
     }
@@ -1300,6 +1385,20 @@ impl TranscriptStore {
         blob_id: &str,
         owner_client_id: &str,
     ) -> Result<(), TranscriptError> {
+        self.release_ephemeral_scoped(blob_id, owner_client_id, None)
+    }
+
+    /// 仅释放属于发起组的临时附件。不存在时保持幂等。
+    ///
+    /// # Errors
+    ///
+    /// 组不匹配时拒绝释放，其余错误同 [`Self::release_ephemeral`]。
+    pub fn release_ephemeral_scoped(
+        &self,
+        blob_id: &str,
+        owner_client_id: &str,
+        scope: Option<LeaseScope>,
+    ) -> Result<(), TranscriptError> {
         validate_blob_id(blob_id)?;
         if owner_client_id.trim().is_empty() {
             return Err(TranscriptError::InvalidArgument {
@@ -1311,16 +1410,30 @@ impl TranscriptStore {
         self.send_sync_cmd(|reply| WriteCmd::ReleaseEphemeral {
             blob_id,
             owner_client_id,
+            scope,
             reply,
         })
     }
 
-    /// 按客户端连接归零断开清理全部未转正临时 `Blob`（已转正持久附件绝不误删）。
+    /// 清理指定客户端无组标记的未转正临时 `Blob`。
     ///
     /// # Errors
     ///
-    /// `owner_client_id` 为空或数据库/文件清理失败时返回 [`TranscriptError`]。
+    /// `owner_client_id` 为空或事务失败时返回 [`TranscriptError`]。未成功删除的文件不计入返回数。
     pub fn release_owner_leases(&self, owner_client_id: &str) -> Result<usize, TranscriptError> {
+        self.release_owner_leases_scoped(owner_client_id, None)
+    }
+
+    /// 清理最后断开时交出的那一组临时附件。
+    ///
+    /// # Errors
+    ///
+    /// 参数或事务错误同 [`Self::release_owner_leases`]，物理删除失败的对象留待重试。
+    pub fn release_owner_leases_scoped(
+        &self,
+        owner_client_id: &str,
+        scope: Option<LeaseScope>,
+    ) -> Result<usize, TranscriptError> {
         if owner_client_id.trim().is_empty() {
             return Err(TranscriptError::InvalidArgument {
                 context: "owner_client_id 不能为空",
@@ -1329,6 +1442,7 @@ impl TranscriptStore {
         let owner_client_id = owner_client_id.to_owned();
         self.send_sync_cmd(|reply| WriteCmd::ReleaseOwnerLeases {
             owner_client_id,
+            scope,
             reply,
         })
     }
@@ -1504,9 +1618,14 @@ impl TranscriptStore {
             let guard = self.tx.lock().map_err(|_| TranscriptError::StoreClosed)?;
             guard.clone().ok_or(TranscriptError::StoreClosed)?
         };
-        sender
-            .send(build(reply_tx))
-            .map_err(|_| TranscriptError::StoreClosed)?;
+        let cmd = build(reply_tx);
+        #[cfg(any(test, feature = "test-support"))]
+        let (cmd, queued) = self.observe_lease_write(cmd);
+        sender.send(cmd).map_err(|_| TranscriptError::StoreClosed)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(signal) = queued {
+            let _ = signal.send(());
+        }
         reply_rx.recv().map_err(|_| TranscriptError::StoreClosed)?
     }
 }
@@ -1848,6 +1967,8 @@ fn now_unix_ms() -> i64 {
 
 struct WriterLoopContext {
     close_state: Arc<AtomicU8>,
+    // 仅由本库写线程在提交成功后维护，重开时现存临时行均无标记。
+    lease_tags: HashMap<String, Arc<OnceLock<()>>>,
     conn: Connection,
     blobs_dir: PathBuf,
     config: TranscriptStoreConfig,
@@ -2240,6 +2361,7 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
             media_type,
             bytes,
             expires_at_ms,
+            scope,
             reply,
         } => {
             let res = exec_stage_ephemeral_blob(
@@ -2249,6 +2371,7 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
                 &media_type,
                 &bytes,
                 expires_at_ms,
+                scope,
             );
             let _ = reply.send(res);
         }
@@ -2257,10 +2380,17 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
             root_session_id,
             owner_client_id,
             clock,
+            scope,
             reply,
         } => {
-            let res =
-                exec_claim_for_session(ctx, &blob_ids, &root_session_id, &owner_client_id, &clock);
+            let res = exec_claim_for_session(
+                ctx,
+                &blob_ids,
+                &root_session_id,
+                &owner_client_id,
+                &clock,
+                scope.as_ref(),
+            );
             #[cfg(any(test, feature = "test-support"))]
             if !matches!(res, Ok(Some(_))) {
                 clock.mark(Step::Rejected);
@@ -2270,15 +2400,19 @@ fn handle_blob_write_command(ctx: &mut WriterLoopContext, cmd: WriteCmd) {
         WriteCmd::ReleaseEphemeral {
             blob_id,
             owner_client_id,
+            scope,
             reply,
         } => {
-            let _ = reply.send(exec_release_ephemeral(ctx, &blob_id, &owner_client_id));
+            let result = exec_release_ephemeral(ctx, &blob_id, &owner_client_id, scope.as_ref());
+            let _ = reply.send(result);
         }
         WriteCmd::ReleaseOwnerLeases {
             owner_client_id,
+            scope,
             reply,
         } => {
-            let _ = reply.send(exec_release_owner_leases(ctx, &owner_client_id));
+            let result = exec_release_owner_leases(ctx, &owner_client_id, scope.as_ref());
+            let _ = reply.send(result);
         }
         WriteCmd::PurgeExpiredBlobs { now_ms, reply } => {
             let _ = reply.send(exec_purge_expired_blobs(ctx, now_ms));
@@ -3485,6 +3619,7 @@ fn exec_stage_ephemeral_blob(
     media_type: &str,
     bytes: &[u8],
     expires_at_ms: i64,
+    scope: Option<LeaseScope>,
 ) -> Result<StoredBlobMeta, TranscriptError> {
     if is_reserved_internal_blob_id(blob_id) {
         return Err(TranscriptError::InvalidBlobId);
@@ -3495,6 +3630,14 @@ fn exec_stage_ephemeral_blob(
             limit_bytes: ctx.config.max_ephemeral_blob_bytes,
         });
     }
+    // 封存可能发生在入队之后。通过这里后，清理只能在本次写入结束后执行。
+    if scope.as_ref().is_some_and(|s| s.end.get().is_some()) {
+        return Err(TranscriptError::BlobLeaseError {
+            context: "临时 Blob 租约已结束",
+        });
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    lease_probe::pause_writer(scope.as_ref())?;
 
     let tx = ctx
         .conn
@@ -3546,6 +3689,9 @@ fn exec_stage_ephemeral_blob(
         return Err(TranscriptError::sqlite("提交临时 Blob 暂存事务", err));
     }
 
+    if let Some(scope) = scope {
+        ctx.lease_tags.insert(blob_id.to_owned(), scope.end);
+    }
     confirm_publication(&ctx.blobs_dir, blob_id);
     Ok(StoredBlobMeta {
         blob_id: blob_id.to_owned(),
@@ -3574,6 +3720,7 @@ fn exec_claim_for_session(
     root_session_id: &str,
     owner_client_id: &str,
     clock: &ClaimClock,
+    scope: Option<&LeaseScope>,
 ) -> claim::Reply {
     #[cfg(any(test, feature = "test-support"))]
     clock.mark(Step::Received);
@@ -3616,7 +3763,9 @@ fn exec_claim_for_session(
                 context: "目标 Blob 已转正，不能重复认领",
             });
         }
-        if candidate.owner_client_id.as_deref() != Some(owner_client_id) {
+        if candidate.owner_client_id.as_deref() != Some(owner_client_id)
+            || !LeaseScope::permits(scope, ctx.lease_tags.get(blob_id))
+        {
             return Err(TranscriptError::BlobLeaseError {
                 context: "无权认领非本客户端暂存的临时 Blob",
             });
@@ -3668,7 +3817,13 @@ fn exec_claim_for_session(
         .map_err(|err| TranscriptError::sqlite("登记转正 Blob 会话引用", err))?;
     }
 
-    commit_claim(clock, tx, first_expiry, metas)
+    let committed = commit_claim(clock, tx, first_expiry, metas)?;
+    if committed.is_some() {
+        for id in blob_ids {
+            ctx.lease_tags.remove(id);
+        }
+    }
+    Ok(committed)
 }
 
 fn commit_claim(
@@ -3698,6 +3853,7 @@ fn exec_release_ephemeral(
     ctx: &mut WriterLoopContext,
     blob_id: &str,
     owner_client_id: &str,
+    scope: Option<&LeaseScope>,
 ) -> Result<(), TranscriptError> {
     let tx = ctx
         .conn
@@ -3721,33 +3877,57 @@ fn exec_release_ephemeral(
             context: "已转正持久 Blob 禁止释放",
         });
     }
-    if row_owner.as_deref() != Some(owner_client_id) {
+    if row_owner.as_deref() != Some(owner_client_id)
+        || !LeaseScope::permits(scope, ctx.lease_tags.get(blob_id))
+    {
         return Err(TranscriptError::BlobLeaseError {
             context: "无权释放非本客户端暂存的临时 Blob",
         });
     }
 
-    tx.execute(
-        "DELETE FROM blobs WHERE blob_id = ?1 AND is_ephemeral = 1 AND owner_client_id = ?2",
-        params![blob_id, owner_client_id],
-    )
-    .map_err(|err| TranscriptError::sqlite("删除临时 Blob 元数据", err))?;
+    delete_leases(&tx, [blob_id], owner_client_id)?;
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交释放临时 Blob 事务", err))?;
 
+    ctx.lease_tags.remove(blob_id);
     remove_blob_file(&ctx.blobs_dir, blob_id)
+}
+
+fn delete_leases<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    ids: impl IntoIterator<Item = &'a str>,
+    owner_client_id: &str,
+) -> Result<(), TranscriptError> {
+    let mut stmt = tx
+        .prepare(
+            "DELETE FROM blobs WHERE blob_id = ?1 AND is_ephemeral = 1 AND owner_client_id = ?2
+             AND NOT EXISTS (SELECT 1 FROM session_blob_refs WHERE blob_id = ?1)",
+        )
+        .map_err(|err| TranscriptError::sqlite("准备删除临时 Blob 元数据", err))?;
+    for id in ids {
+        let deleted = stmt
+            .execute(params![id, owner_client_id])
+            .map_err(|err| TranscriptError::sqlite("删除临时 Blob 元数据", err))?;
+        if deleted != 1 {
+            return Err(TranscriptError::BlobLeaseError {
+                context: "释放临时 Blob 状态变更冲突",
+            });
+        }
+    }
+    Ok(())
 }
 
 fn exec_release_owner_leases(
     ctx: &mut WriterLoopContext,
     owner_client_id: &str,
+    scope: Option<&LeaseScope>,
 ) -> Result<usize, TranscriptError> {
     let tx = ctx
         .conn
         .transaction()
         .map_err(|err| TranscriptError::sqlite("开启批量清理归属租约事务", err))?;
 
-    let ids: Vec<String> = {
+    let mut ids: Vec<String> = {
         let mut stmt = tx
             .prepare("SELECT blob_id FROM blobs WHERE is_ephemeral = 1 AND owner_client_id = ?1")
             .map_err(|err| TranscriptError::sqlite("查询归属临时 Blob", err))?;
@@ -3758,21 +3938,26 @@ fn exec_release_owner_leases(
             .map_err(|err| TranscriptError::sqlite("读取归属临时 Blob ID", err))?
     };
 
-    tx.execute(
-        "DELETE FROM blobs WHERE is_ephemeral = 1 AND owner_client_id = ?1",
-        params![owner_client_id],
-    )
-    .map_err(|err| TranscriptError::sqlite("删除归属临时 Blob 元数据", err))?;
+    ids.retain(|id| LeaseScope::permits(scope, ctx.lease_tags.get(id)));
+    #[cfg(any(test, feature = "test-support"))]
+    lease_probe::pause_writer(scope)?;
+    delete_leases(&tx, ids.iter().map(String::as_str), owner_client_id)?;
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交批量清理归属租约事务", err))?;
 
+    Ok(remove_committed_leases(ctx, &ids))
+}
+
+// 删除记录时触发器已登记待回收对象。即使删除文件失败，旧租约也已结束。
+fn remove_committed_leases(ctx: &mut WriterLoopContext, ids: &[String]) -> usize {
     let mut deleted = 0_usize;
-    for id in &ids {
+    for id in ids {
+        ctx.lease_tags.remove(id);
         if validate_blob_id(id).is_ok() && remove_blob_file(&ctx.blobs_dir, id).is_ok() {
             deleted += 1;
         }
     }
-    Ok(deleted)
+    deleted
 }
 
 fn exec_purge_expired_blobs(
@@ -3806,12 +3991,7 @@ fn exec_purge_expired_blobs(
     tx.commit()
         .map_err(|err| TranscriptError::sqlite("提交过期 Blob 清理", err))?;
 
-    let mut deleted_count = 0_usize;
-    for id in &ids {
-        if validate_blob_id(id).is_ok() && remove_blob_file(&ctx.blobs_dir, id).is_ok() {
-            deleted_count += 1;
-        }
-    }
+    let deleted_count = remove_committed_leases(ctx, &ids);
     let tmp_removed = remove_stale_orphan_tmps(&ctx.blobs_dir, now_ms, ctx.config.orphan_tmp_grace);
     Ok(deleted_count + tmp_removed)
 }

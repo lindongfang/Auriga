@@ -538,7 +538,7 @@ async fn sess_070_legacy_failure_preserves_phase_without_declaring_exhaustion() 
                     "run".into(),
                     vec![],
                     TurnPromptOptions::default(),
-                    "owner".into(),
+                    "owner".to_owned().into(),
                 )
                 .await;
             assert_eq!(result.err(), Some(expected));

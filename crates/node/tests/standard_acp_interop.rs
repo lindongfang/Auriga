@@ -2485,14 +2485,9 @@ async fn verify_acp025_inline_budget_and_overframe(
                 .await,
         );
     }
-    let store = h_all.host.transcript_store().expect("transcript store");
-    store
-        .claim_for_session(
-            &over_ids,
-            &h_all.session_id,
-            h_all.owner_grant.client_id(),
-            2000,
-        )
+    h_all
+        .host
+        .claim_for_grant_for_test(&h_all.owner_grant, &over_ids, &h_all.session_id, 2000)
         .expect("claim over_ids for session");
     let huge_prompt_text = "B".repeat(MAX_ACP_LINE_BYTES - 256 * 1024 - 160);
     let direct_over = h_all
@@ -2991,14 +2986,9 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
         )
         .await
         .expect("stage blob_b");
-    let store = h_all.host.transcript_store().expect("transcript store");
-    store
-        .claim_for_session(
-            &[blob_b.to_owned()],
-            &sid_b,
-            h_all.owner_grant.client_id(),
-            2000,
-        )
+    h_all
+        .host
+        .claim_for_grant_for_test(&h_all.owner_grant, &[blob_b.to_owned()], &sid_b, 2000)
         .expect("claim blob_b for session B");
 
     // 会话 A 还有未转正的临时 Blob。

@@ -2158,6 +2158,7 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
         &ws_hello,
         shutdown.clone(),
     )
+    .await
     .unwrap_or_else(|e| panic!("{e:?}"));
 
     // 首帧必须直接是 Welcome，无需客户端发第二次 Hello。

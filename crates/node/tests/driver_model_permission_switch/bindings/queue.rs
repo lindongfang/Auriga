@@ -11,18 +11,27 @@ pub(super) fn submit(
     let owner = snapshot(rig.host.transcript_store().unwrap(), &ids[0])
         .unwrap()
         .owner;
-    let hub = Arc::clone(rig.host.app().session_hub());
-    let root = sid.to_owned();
-    let ids = ids.to_vec();
+    let grant = rig
+        .host
+        .trust_gate()
+        .admit_local(
+            &HelloFrame::current(ClientKind::LocalWorkbench),
+            &LocalPeerEvidence::InProcessChannel,
+        )
+        .unwrap();
+    assert_eq!(grant.client_id(), owner);
+    let app = Arc::clone(rig.host.app());
+    let input = route.input(sid, ids);
     tokio::spawn(async move {
-        if route == Route::Steer {
-            hub.steer_session(&root, TEXT.into(), ids, owner)
-                .await
-                .map(|_| ())
-        } else {
-            hub.prompt_session(&root, TEXT.into(), ids, owner)
-                .await
-                .map(|_| ())
+        let write = grant.write_token().unwrap();
+        match input {
+            CommandPayload::SessionSteer(params) => {
+                app.session_steer(&grant, write, params).await.map(|_| ())
+            }
+            CommandPayload::SessionPrompt(params) => {
+                app.session_prompt(&grant, write, params).await.map(|_| ())
+            }
+            _ => unreachable!(),
         }
     })
 }

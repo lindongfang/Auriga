@@ -15,10 +15,10 @@
 
 ### BR-02
 
-**旧连接清理与同主体重连重叠**　批 5～7，本机通道与临时租约。未定级，P1。整合局部受限，发布沿用 HINTG-008，建议在断线恢复联调时处理。
+**旧连接清理与同主体重连重叠**　批 5～7，本机通道与临时租约。原专项未定级，P1。Vue 整合已复现并获准单独修复，切换以 [VI-015 与 EX-04](../../../openspec/changes/integrate-vue-workbench/plan.md#risks) 的独立验收为准。
 
-- 最后一条普通连接断开后，不等旧通道终止即用同主体重连、暂存和认领。已有证据确认等待通道结束后能重新准入，停机场景有独立收尾顺序。并发组没有记录谁先完成，不能判定新图会丢失或竞态已消除。见[普通断连记录](../../../openspec/changes/verify-driver-integration-boundaries/plan.md#L432)、[补证](../../../openspec/changes/verify-driver-integration-boundaries/plan.md#linux-合成客体)及[双注册设计](../../../openspec/changes/verify-independent-extension-lifecycles/design.md)。
-- 后续固定清理先、重连先及真正重叠三序，核实各连接与主体的租约归属。旧临时项按规则回收，新连接的有效暂存可正常认领，其他主体和正式引用不变。失败时先核实状态，不按主体批量重删。
+- 原重构基线下，最后一条普通连接断开后，不等旧通道终止即用同主体重连、暂存和认领。已有证据确认等待通道结束后能重新准入，停机场景有独立收尾顺序。并发组没有记录谁先完成，不能判定新图会丢失或竞态已消除。见[普通断连记录](../../../openspec/changes/verify-driver-integration-boundaries/plan.md#L432)、[补证](../../../openspec/changes/verify-driver-integration-boundaries/plan.md#linux-合成客体)及[双注册设计](../../../openspec/changes/verify-independent-extension-lifecycles/design.md)。
+- 整合分支的 DREG-005 证实旧清理会误删同主体后续暂存的行和文件。用户的追加授权取代先前的另案处理决定。修复按[临时附件交接](../../architecture/backend/overview.md#附件读取与暂存)隔离延迟上传、释放、认领和归零清理。复核 [IVW-018](../../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序) 与 IVL-001 至 005 的先后、真实交叠、倒序清理、异主体和正式引用。复核前保留阻断，不变更原专项结论。
 
 ## 启动与运行资源
 

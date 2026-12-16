@@ -4086,6 +4086,13 @@ mod runtime_tests {
             claim_calls: AtomicUsize,
         }
         impl BlobLeasePort for CountingBlobPort {
+            fn for_lease_group(
+                self: Arc<Self>,
+                _: &crate::ports::blob::LeaseOwner,
+            ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+                Ok(self)
+            }
+
             fn stage_ephemeral_blob(
                 &self,
                 blob_id: &str,
@@ -4902,6 +4909,13 @@ mod superset_control_tests {
     }
 
     impl BlobLeasePort for MemBlobPort {
+        fn for_lease_group(
+            self: Arc<Self>,
+            _: &crate::ports::blob::LeaseOwner,
+        ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+            Ok(self)
+        }
+
         fn stage_ephemeral_blob(
             &self,
             _blob_id: &str,

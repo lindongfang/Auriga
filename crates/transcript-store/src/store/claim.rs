@@ -2,7 +2,7 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::claim_probe::{Probe, Step};
 use super::{
-    Arc, Duration, HashSet, Instant, RecvTimeoutError, StoredBlobMeta, TranscriptError,
+    Arc, Duration, HashSet, Instant, LeaseScope, RecvTimeoutError, StoredBlobMeta, TranscriptError,
     TranscriptStore, TrySendError, WriteCmd, mpsc, now_unix_ms, validate_blob_id,
 };
 use std::sync::OnceLock;
@@ -115,6 +115,30 @@ impl TranscriptStore {
         deadline: Instant,
         decision: Arc<OnceLock<bool>>,
     ) -> Result<Option<Vec<StoredBlobMeta>>, TranscriptError> {
+        self.claim_for_input_scoped(
+            blob_ids,
+            root_session_id,
+            owner_client_id,
+            deadline,
+            decision,
+            None,
+        )
+    }
+
+    /// 携带发起组认领，沿用原输入的截止时间和唯一提交资格。
+    ///
+    /// # Errors
+    ///
+    /// 组不匹配时整批拒绝，其余错误同 [`Self::claim_for_input`]。
+    pub fn claim_for_input_scoped(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        deadline: Instant,
+        decision: Arc<OnceLock<bool>>,
+        scope: Option<LeaseScope>,
+    ) -> Result<Option<Vec<StoredBlobMeta>>, TranscriptError> {
         self.submit_claim(
             blob_ids,
             root_session_id,
@@ -125,6 +149,7 @@ impl TranscriptStore {
                 #[cfg(any(test, feature = "test-support"))]
                 probe: self.next_claim.lock().ok().and_then(|mut slot| slot.take()),
             },
+            scope,
         )
     }
 
@@ -134,6 +159,7 @@ impl TranscriptStore {
         root_session_id: &str,
         owner_client_id: &str,
         clock: &ClaimClock,
+        scope: Option<LeaseScope>,
     ) -> Reply {
         if root_session_id.trim().is_empty() {
             return Err(TranscriptError::InvalidArgument {
@@ -163,6 +189,7 @@ impl TranscriptStore {
             root_session_id,
             owner_client_id,
             clock: clock.clone(),
+            scope,
             reply,
         };
         let ClaimClock::Live {

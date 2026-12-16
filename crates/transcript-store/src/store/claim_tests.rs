@@ -8,21 +8,23 @@ const B: &str = "claim-sample-0002";
 const C: &str = "claim-sample-0003";
 const LEASE: i64 = i64::MAX / 2;
 
-struct Root(PathBuf);
+pub(super) struct Root(PathBuf);
 
 impl Root {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("auriga-claim-{}-{stamp}", std::process::id()));
+            std::env::temp_dir().join(format!("auriga-claim-{}-{stamp}-{seq}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
 
-    fn open(&self) -> Arc<TranscriptStore> {
+    pub(super) fn open(&self) -> Arc<TranscriptStore> {
         Arc::new(
             TranscriptStore::open(
                 self.0.join("transcript.db"),
@@ -63,7 +65,7 @@ fn temporary(store: &TranscriptStore, id: &str, expiry: i64) {
     assert!(bytes == b"sample", "contents unchanged");
 }
 
-fn reach(probe: &claim_probe::Probe, step: Step) {
+pub(super) fn reach(probe: &claim_probe::Probe, step: Step) {
     let end = Instant::now() + Duration::from_secs(2);
     while !probe.steps().contains(&step) {
         assert!(Instant::now() < end, "missing {step:?} {:?}", probe.steps());

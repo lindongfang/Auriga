@@ -233,6 +233,7 @@ fn handle_blob_ingress_connection(
         return;
     };
 
+    let owner = app.lease_owner(&grant);
     // 第二步：带超时校验并解析请求元数据及大小上限（先校验再分配）。
     let meta = match read_validated_ingress_meta(&mut stream, stop_flag) {
         Some(Request::Upload(meta)) => meta,
@@ -265,6 +266,8 @@ fn handle_blob_ingress_connection(
         None => return,
     };
 
+    #[cfg(feature = "test-support")]
+    app.notify_local_blob_body();
     let mut body = vec![0_u8; meta.byte_len];
     if read_exact_with_timeout(
         &mut stream,
@@ -281,7 +284,7 @@ fn handle_blob_ingress_connection(
     let ttl_ms = blob_ttl_ms(meta.ttl_seconds);
     let expires_at_ms = current_unix_ms().saturating_add(ttl_ms);
     let staged = rt_handle.block_on(app.stage_ephemeral_blob(
-        &grant,
+        owner,
         write_token,
         meta.blob_id,
         meta.media_type,

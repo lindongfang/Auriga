@@ -5,7 +5,7 @@ use super::{
     SessionSteeredResult, TimelineDelta, TimelineItemKind, TurnPromptOptions, UserPromptStatus,
     validate_options_for_scope_detailed, validate_options_syntax_detailed, validate_turn_options,
 };
-use crate::ports::blob::InputClaim;
+use crate::ports::blob::{InputClaim, LeaseOwner};
 use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
 use std::borrow::Cow;
 
@@ -74,15 +74,15 @@ impl ActorContext {
     async fn claim_input_attachments(
         &self,
         blob_ids: &[String],
-        owner_client_id: &str,
+        submitted_by: &LeaseOwner,
     ) -> Result<(), ContractErrorCategory> {
         if blob_ids.is_empty() {
             return Ok(());
         }
-        let blob_lease = Arc::clone(&self.blob_lease);
+        let blob_lease = submitted_by.bind(&self.blob_lease)?;
         let ids = blob_ids.to_vec();
         let sid = self.session_id.clone();
-        let owner = owner_client_id.to_owned();
+        let owner = submitted_by.client_id.clone();
         let permit = InputClaim::until(std::time::Instant::now() + STORE_BRIDGE_TIMEOUT);
         let writer = permit.clone();
         let bridge = tokio::task::spawn_blocking(move || {
@@ -269,7 +269,7 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
         self.reset_idle_timer();
         if text.trim().is_empty() {
@@ -329,7 +329,7 @@ impl ActorContext {
                 text,
                 attachment_blob_ids,
                 options: norm_options,
-                _submitted_by: submitted_by,
+                _submitted_by: submitted_by.client_id,
             });
             self.sync_live_state_and_bump_watch();
             return Ok(SessionPromptAcceptedResult {
@@ -363,7 +363,7 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        claim_owner: Option<&str>,
+        claim_owner: Option<&LeaseOwner>,
     ) -> Result<(), DispatchPromptError> {
         // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
         let handle = self
@@ -429,7 +429,7 @@ impl ActorContext {
         &mut self,
         text: String,
         attachment_blob_ids: Vec<String>,
-        submitted_by: &str,
+        submitted_by: &LeaseOwner,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         self.reset_idle_timer();
         if text.trim().is_empty() {

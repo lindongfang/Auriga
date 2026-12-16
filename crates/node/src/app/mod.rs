@@ -6,6 +6,7 @@
 mod devices;
 mod dispatch;
 mod external;
+mod leases;
 mod operations;
 mod session_catalog;
 mod sessions;
@@ -69,6 +70,7 @@ use crate::domain::trust::{
     generate_random_push_target_id, resolve_pairing_granted_role, sign_push_target_record,
     sign_trust_record,
 };
+pub(crate) use crate::ports::blob::LeaseOwner;
 #[cfg(any(test, feature = "test-support"))]
 use crate::ports::blob::NoopBlobLeasePort;
 use crate::ports::blob::{BlobLeasePort, StagedBlobInfo};
@@ -207,6 +209,9 @@ pub struct ControlPlaneApp {
     control_store: Arc<dyn ControlStore>,
     harness_port: Arc<dyn HarnessPort>,
     blob_lease: Arc<dyn BlobLeasePort>,
+    lease_groups: leases::LeaseGroups,
+    #[cfg(feature = "test-support")]
+    local_body_ready: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
     snapshot_sink: Arc<dyn SnapshotWriteSink>,
     snapshot_reader: Arc<dyn SnapshotReadSource>,
     workspace_fs: Arc<dyn WorkspaceFsPort>,
@@ -303,6 +308,9 @@ impl ControlPlaneApp {
             control_store,
             harness_port,
             blob_lease,
+            lease_groups: leases::LeaseGroups::default(),
+            #[cfg(feature = "test-support")]
+            local_body_ready: std::sync::Mutex::default(),
             snapshot_sink,
             snapshot_reader: Arc::new(NoopSnapshotReadSource),
             workspace_fs: Arc::new(NoopWorkspaceFsPort),

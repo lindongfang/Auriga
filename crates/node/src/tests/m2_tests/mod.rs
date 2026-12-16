@@ -3,6 +3,7 @@
 //! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`SESS-063`~`SESS-066`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
+mod lease_exchange;
 mod receipts;
 mod recovery_lifecycle;
 mod recovery_tests;

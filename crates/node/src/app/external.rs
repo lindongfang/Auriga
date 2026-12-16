@@ -1,10 +1,10 @@
 use super::{
-    Arc, ClientReadToken, ConnectionGrant, ContractErrorCategory, ControlPlaneApp,
-    ExternalNativeSessionSummary, ExternalPreviewBudget, ExternalPreviewItem,
-    ExternalSessionPreviewParams, ExternalSessionPreviewResult, ExternalSessionPromptParams,
-    ExternalSessionPromptResult, ExternalSessionsListParams, ExternalSessionsListResult,
-    HarnessLaunchSpec, PromptError, SessionHub, SessionWriteToken, TimelineGeneration,
-    TurnPromptOptions, spawn_blocking, validate_turn_options,
+    Arc, ClientReadToken, ContractErrorCategory, ControlPlaneApp, ExternalNativeSessionSummary,
+    ExternalPreviewBudget, ExternalPreviewItem, ExternalSessionPreviewParams,
+    ExternalSessionPreviewResult, ExternalSessionPromptParams, ExternalSessionPromptResult,
+    ExternalSessionsListParams, ExternalSessionsListResult, HarnessLaunchSpec, PromptError,
+    SessionHub, SessionWriteToken, TimelineGeneration, TurnPromptOptions, spawn_blocking,
+    validate_turn_options,
 };
 
 impl ControlPlaneApp {
@@ -133,18 +133,18 @@ impl ControlPlaneApp {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn external_session_prompt(
         &self,
-        grant: &ConnectionGrant,
+        grant: &super::ConnectionGrant,
         write: &SessionWriteToken,
         params: ExternalSessionPromptParams,
     ) -> Result<ExternalSessionPromptResult, ContractErrorCategory> {
-        self.external_session_prompt_detailed(grant, write, params)
+        self.external_session_prompt_detailed(self.lease_owner(grant), write, params)
             .await
             .map_err(Into::into)
     }
 
     pub(super) async fn external_session_prompt_detailed(
         &self,
-        grant: &ConnectionGrant,
+        owner: super::LeaseOwner,
         _write: &SessionWriteToken,
         params: ExternalSessionPromptParams,
     ) -> Result<ExternalSessionPromptResult, PromptError> {
@@ -197,7 +197,7 @@ impl ControlPlaneApp {
                                 effort: params.effort,
                                 turn_options: params.turn_options,
                             },
-                            grant.client_id().to_owned(),
+                            owner,
                         )
                         .await?;
                     let generation = match self.session_hub.session_generation(&sid) {
