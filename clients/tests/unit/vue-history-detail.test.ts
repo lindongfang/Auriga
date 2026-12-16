@@ -1,0 +1,217 @@
+import { describe, expect, it, vi } from "vitest";
+import type { HistoryDetailResult } from "@auriga/contract-client";
+import {
+  detailBlock, detailError, DetailInvalidated, detailName, detailWindow, messageReference, readMessageText,
+  type DetailRef, type ReadHistoryDetail,
+} from "../../apps/desktop/vue/actions/history-detail";
+import type { Message } from "../../apps/desktop/vue/models";
+
+const size = 65536;
+const encoder = new TextEncoder();
+const signal = new AbortController().signal;
+
+function message(patch: Partial<DetailRef> = {}): Message {
+  return {
+    itemKey: "duplicate", anchorSeq: 8, lastItemEventSeq: 10, turnIndex: 2, kind: "user_prompt", isComplete: true,
+    text: "preview", details: [{ status: "available", revision: "8-10-0", field: "message", ...patch }],
+    subagentSessionId: null, delegation: null, approvalCard: null, promptStatus: null, fileDiff: null,
+    turnUsage: null, compactedAtMs: null, createdAtMs: null, payloadRawBytes: null,
+    planChecklist: null, elicitationCard: null, diagnosticNotice: null,
+  };
+}
+
+function fixture(text: string, pageSize = size) {
+  const bytes = encoder.encode(text);
+  const item = message({ rawBytes: bytes.length });
+  const offsets: number[] = [];
+  const read: ReadHistoryDetail = async (target, reference, offset, request) => {
+    expect(target).toBe(item);
+    expect(reference).toBe(item.details![0]);
+    expect(request.aborted).toBe(false);
+    offsets.push(offset);
+    const end = Math.min(offset + pageSize, bytes.length);
+    const dataBase64 = Buffer.from(bytes.slice(offset, end)).toString("base64");
+    return { dataBase64, status: offset ? "complete" : "available", ...(end < bytes.length && { nextOffset: end }) };
+  };
+  return { bytes, item, reference: item.details![0]!, offsets, read };
+}
+
+describe("IVW-006 完整原文", () => {
+  it.each(["copy", "edit", "refill"] as const)("不带引用的 %s 保留首尾空白与 Markdown", async purpose => {
+    const text = "\n  **文本**\t  ";
+    const item = { ...message(), text, details: null };
+    expect(messageReference(item)).toBeUndefined();
+    expect(await readMessageText(item, undefined, purpose)).toBe(text);
+  });
+
+  it.each([0, 65535, 65536, 65537, size * 5 + 1])("VMSG-001 按实际 %i 字节而非预览或字符数核对", async bytes => {
+    const text = bytes === 0 ? "" : "a".repeat(bytes - 7) + "中🪐";
+    const f = fixture(text);
+    expect((await readMessageText(f.item, f.read, "copy")) === text).toBe(true);
+    expect(f.offsets).toEqual(Array.from({ length: Math.max(1, Math.ceil(bytes / size)) }, (_, i) => i * size));
+  });
+
+  it.each([1, 2, 3, 5, 9])("VCTX-004 页长 %i 逐字节拆开中文、BOM 与四字节字符，末段仍严格解码", async pageSize => {
+    const text = "\uFEFF  A中🪐 \uFEFF序\n  ";
+    const f = fixture(text, pageSize);
+    expect(await readMessageText(f.item, f.read, "refill")).toBe(text);
+  });
+
+  it("VMSG-002 编辑上限按原始字节计，未知长度可浏览和复制，不填编辑区", async () => {
+    const exact = fixture("🪐".repeat(size));
+    expect((await readMessageText(exact.item, exact.read, "edit")).length).toBe(size * 2);
+    const over = fixture("🪐".repeat(size) + "x");
+    await expect(readMessageText(over.item, over.read, "edit")).rejects.toThrow("256 KiB");
+    expect(over.offsets).toEqual([]);
+    const f = fixture("🌳", 1);
+    f.reference.rawBytes = null;
+    await expect(readMessageText(f.item, f.read, "edit")).rejects.toThrow("未知");
+    expect(f.offsets).toEqual([]);
+    expect(await readMessageText(f.item, f.read, "copy")).toBe("🌳");
+    const window = detailWindow(f.item, f.reference, f.read);
+    while (!window.view().done) await window.move("next", signal);
+    expect(window.view().progress).toBe(4);
+  });
+
+  it.each(["message", "reasoning", "tool_input", "tool_output", "diff_text"] as const)(
+    "%s 多于四段的正文双向有界回看且复用同修订", async field => {
+      const f = fixture("中🪐<p> " + "字段".repeat(20), 16);
+      f.reference.field = field;
+      expect(detailName(field)).toBeTruthy();
+      const window = detailWindow(f.item, f.reference, f.read);
+      expect(f.offsets).toEqual([]);
+      let text = "";
+      while (!window.view().done) {
+        const result = await window.move("next", signal);
+        expect(result.pages.length).toBeLessThanOrEqual(4);
+        text += result.pages.at(-1)!.text;
+      }
+      expect(text).toBe("中🪐<p> " + "字段".repeat(20));
+      expect(window.view().earlier).toBe(true);
+      while (window.view().earlier) await window.move("previous", signal);
+      expect(f.offsets.at(-1)).toBe(0);
+      const start = window.view();
+      expect(start.later).toBe(true);
+      let replay = start.pages.map(page => page.text).join("");
+      while (window.view().later) replay += (await window.move("next", signal)).pages.at(-1)!.text;
+      expect(replay).toBe(text);
+      expect(window.view().progress).toBe(f.bytes.length);
+    },
+  );
+
+  it("回看超出断点缓存的内容时重新读取，保留进度和跨段字符", async () => {
+    const f = fixture("🍀".repeat(73), 1);
+    const window = detailWindow(f.item, f.reference, f.read);
+    while (!window.view().done) await window.move("next", signal);
+    while (window.view().earlier) await window.move("previous", signal);
+    expect(window.view().progress).toBe(f.bytes.length);
+    expect(window.view().pages.map(page => page.text).join("")).toBe("🍀");
+    expect(f.offsets.filter(value => value === 0).length).toBeGreaterThan(1);
+  });
+});
+
+describe("IVW-007 非法片段、失效与重试", () => {
+  it.each([
+    ["source_missing", "来源缺失"], ["write_gap", "写入缺口"], ["truncated", "裁剪"],
+    ["compacted", "精简"], ["read_failed", "读取失败"], ["unknown", "状态未知"],
+  ] as const)("引用或分段状态 %s 均阻止复制预览", async (status, label) => {
+    const read = vi.fn(async () => ({ status, dataBase64: "YQ==" }));
+    await expect(readMessageText(message({ status }), read, "copy")).rejects.toThrow(label);
+    expect(read).not.toHaveBeenCalled();
+    await expect(readMessageText(message({ rawBytes: 1 }), read, "copy")).rejects.toThrow(label);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { rawBytes: -1 }, { rawBytes: 1.5 }, { rawBytes: Number.MAX_SAFE_INTEGER + 1 }, { rawBytes: NaN },
+    { discardedBytes: 1 }, { discardedThrough: 0 }, { revision: "  " },
+  ])("原始字节元数据或修订无效时拒绝请求 %#", async patch => {
+    const read = vi.fn();
+    const item = message(patch);
+    expect(detailBlock(messageReference(item)!)).toBeTruthy();
+    await expect(readMessageText(item, read, "copy")).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("拒绝伪造、重复和跨锚点引用", async () => {
+    const a = message();
+    const b = { ...message({ revision: "9-10-0" }), anchorSeq: 9 };
+    const read = vi.fn();
+    await expect(detailWindow(a, messageReference(b)!, read).move("next", signal)).rejects.toBeInstanceOf(DetailInvalidated);
+    await expect(detailWindow(a, { ...messageReference(a)! }, read).move("next", signal)).rejects.toThrow();
+    await expect(readMessageText({ ...a, details: [...a.details!, ...b.details!] }, read, "copy")).rejects.toThrow();
+    await expect(readMessageText({ ...a, details: [...a.details!, ...a.details!] }, read, "copy")).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("无权与普通传输失败分开处理，不向展示层传入服务端文案", async () => {
+    const denied = async () => { throw { category: "unauthorized", message: "private-marker" }; };
+    await expect(readMessageText(message(), denied, "copy")).rejects.toBeInstanceOf(DetailInvalidated);
+    await expect(readMessageText(message(), denied, "copy")).rejects.not.toThrow("private-marker");
+  });
+
+  const bad: [string, Partial<HistoryDetailResult>, number | null][] = [
+    ["无效字符", { dataBase64: "%%" }, null], ["非规范填充", { dataBase64: "YR==" }, 1],
+    ["空白", { dataBase64: "Y Q==" }, 1], ["缺少填充", { dataBase64: "YQ" }, 1],
+    ["段过长", { dataBase64: Buffer.alloc(size + 1).toString("base64") }, size + 1],
+    ["末段不完整", { dataBase64: "8J8=" }, 2], ["正文损坏", { dataBase64: "/w==" }, 1],
+    ["不推进", { nextOffset: 0 }, 1], ["偏移跳跃", { nextOffset: 2 }, 3],
+    ["空续段", { dataBase64: "", nextOffset: 0 }, null], ["提前完成", {}, 2],
+    ["多余下一位置", { nextOffset: 1 }, 1], ["超过总长", {}, 0],
+  ];
+  it.each(bad)("%s 不提交正文或推进位置", async (_, patch, total) => {
+    const item = message({ rawBytes: total });
+    const read: ReadHistoryDetail = async () => ({ dataBase64: "YQ==", status: "complete", ...patch });
+    const window = detailWindow(item, messageReference(item)!, read);
+    await expect(window.move("next", signal)).rejects.toThrow();
+    expect(window.view()).toMatchObject({ progress: 0, done: false, pages: [] });
+    await expect(readMessageText(item, read, "copy")).rejects.toThrow();
+  });
+
+  it("错段和非完整 UTF-8 不推进，重试保留上一段不完整字符", async () => {
+    const f = fixture("前中", 4);
+    let attempt = 0;
+    const read: ReadHistoryDetail = async (...args) => {
+      const part = await f.read(...args);
+      if (args[2] === 4 && ++attempt === 1) return { ...part, dataBase64: "YWI=" };
+      return part;
+    };
+    const window = detailWindow(f.item, f.reference, read);
+    const first = await window.move("next", signal);
+    await expect(window.move("next", signal)).rejects.toThrow("UTF-8");
+    expect(window.view()).toEqual(first);
+    const last = await window.move("next", signal);
+    expect(last.pages.map(page => page.text).join("")).toBe("前中");
+    expect(f.offsets).toEqual([0, 4, 4]);
+  });
+
+  it("取消无需等待迟到回执，不保留原始异常或继续发段", async () => {
+    const f = fixture("abcdef", 1);
+    const controller = new AbortController();
+    let resolve!: (result: HistoryDetailResult) => void;
+    const read = vi.fn<ReadHistoryDetail>(() => new Promise(done => { resolve = done; }));
+    const window = detailWindow(f.item, f.reference, read);
+    const pending = window.move("next", controller.signal);
+    controller.abort(new Error("private-marker"));
+    await expect(pending).rejects.toThrow("已取消");
+    expect(read.mock.calls[0]![3].aborted).toBe(true);
+    resolve({ dataBase64: "YQ==", status: "complete", nextOffset: 1 });
+    expect(window.view().progress).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    const denied = async () => { throw new Error("private-marker"); };
+    await expect(readMessageText(f.item, denied, "edit")).rejects.toThrow("传输失败");
+    expect(detailError(new Error("private-marker"))).not.toContain("private-marker");
+  });
+
+  it("无响应时超时并中止本段等待，未残留计时器", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn<ReadHistoryDetail>(() => new Promise(() => {}));
+      const pending = expect(readMessageText(message(), read, "copy")).rejects.toThrow("超时");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await pending;
+      expect(read.mock.calls[0]![3].aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+});

@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import type { DetailAccess } from "../../actions/detail-access";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { detailError, messageReference, readMessageText } from "../../actions/history-detail";
 import { editable, messageTime } from "../../shared/messages";
 import type { Message } from "../../models";
 import type { Turn } from "../../actions/turn";
 import ModalFrame from "../../ui/ModalFrame.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-const props = defineProps<{ item: Message; model?: string | null | undefined; turn?: Turn | undefined;
+const props = defineProps<{ detail?: DetailAccess | undefined; item: Message; model?: string | null | undefined; turn?: Turn | undefined;
   revisionBlock?: string | null | undefined; forkable?: boolean; alignEnd?: boolean; interim?: boolean }>();
 defineEmits<{ fork: [origin: EventTarget | null] }>();
 const user = computed(() => props.item.kind === "user_prompt");
@@ -14,22 +16,37 @@ const stamp = computed(() => messageTime(props.item.createdAtMs));
 const feedback = ref("");
 let ticket = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+let controller: AbortController | undefined;
+
 function reset() {
   ticket++;
+  controller?.abort();
+  controller = undefined;
   clearTimeout(timer);
   feedback.value = "";
 }
-watch(() => props.item, reset);
+function show(notice: string) {
+  feedback.value = notice;
+  timer = setTimeout(reset, 3000);
+}
+watch(() => props.item, reset, { flush: "sync" });
 onBeforeUnmount(reset);
 async function copy() {
   reset();
   const current = ticket;
-  let notice = "已复制";
-  try { await navigator.clipboard.writeText(props.item.text); }
-  catch { notice = "复制失败，请手动选择正文"; }
-  if (current !== ticket) return;
-  feedback.value = notice;
-  timer = setTimeout(reset, 2500);
+  const item = props.item;
+  controller = new AbortController();
+  if (messageReference(item)) feedback.value = "正在读取原文…";
+  try {
+    const text = await readMessageText(item, props.detail?.read, "copy", controller.signal);
+    if (current !== ticket || props.item !== item) return;
+    if (!props.detail?.current(item)) return show("原消息或读取权限已变化，请重新打开。");
+    try { await navigator.clipboard.writeText(text); }
+    catch { if (current === ticket) show("复制失败，请展开并手动选择原文"); return; }
+    if (current === ticket) show("已复制");
+  } catch (error) {
+    if (current === ticket) show(detailError(error));
+  }
 }
 
 const editing = ref(false);
@@ -38,13 +55,26 @@ const draft = ref("");
 const trigger = ref<HTMLButtonElement>();
 let original: Message;
 let generation = "";
-function edit() {
+async function edit() {
   if (!props.turn || props.revisionBlock !== "") return;
+  reset();
+  const current = ticket;
+  const turn = props.turn;
   original = props.item;
-  generation = props.turn.state.row.generation ?? "";
-  draft.value = original.text;
-  confirming.value = false;
-  editing.value = true;
+  generation = turn.state.row.generation ?? "";
+  controller = new AbortController();
+  if (messageReference(original)) feedback.value = "正在读取原文…";
+  try {
+    const text = await turn.revision.open(original, controller.signal);
+    if (current !== ticket || props.turn !== turn || props.item !== original) return;
+    if (!props.detail?.current(original) || props.revisionBlock !== "") return show("原消息已变化，请重新打开。");
+    feedback.value = "";
+    draft.value = text;
+    confirming.value = false;
+    editing.value = true;
+  } catch (error) {
+    if (current === ticket) show(detailError(error));
+  }
 }
 const blocked = computed(() => {
   if (!editing.value) return "";
@@ -67,7 +97,7 @@ function submit() {
     <time v-if="user && stamp" class="msg-meta mono" :title="item.createdAtMs ? new Date(item.createdAtMs).toLocaleString() : undefined">{{ stamp }}</time>
     <span v-if="!user && !interim && model" class="model-tag mono" :title="model">{{ model }}</span>
     <span class="action-btns">
-      <button v-if="item.text" type="button" class="act-btn icon-only" aria-label="复制消息" title="复制消息" @click="copy">
+      <button v-if="item.text || messageReference(item)" type="button" class="act-btn icon-only" aria-label="复制消息" title="复制消息" @click="copy">
         <WorkbenchIcon name="copy" :size="13" />
       </button>
       <button v-if="editable(item) && revisionBlock != null" ref="trigger" type="button" class="act-btn"

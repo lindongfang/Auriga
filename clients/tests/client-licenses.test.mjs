@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL } from "node:url";
 
 // 精确列出当前运行时锁中已核对的许可表达式。新表达式需先按准入规则审查。
 const runtimeLicenses = new Set([

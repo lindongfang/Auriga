@@ -1,3 +1,5 @@
+import { DetailInvalidated, messageReference, readMessageText } from "./history-detail";
+import { detailAccess } from "./detail-access";
 import type { SessionApi } from "../backend/api";
 import type { draft } from "../models/draft";
 import type { Message } from "../models";
@@ -29,10 +31,27 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     return blocked(target);
   }
 
+  let loaded: Message | undefined;
+  async function open(item: Message, signal: AbortSignal) {
+    const target = visible();
+    const ticket = ++selection;
+    const generation = state.row.generation;
+    const active = () => ticket === selection && !signal.aborted && target === visible() &&
+      state.row.generation === generation && !reason() && editable(item);
+    const access = detailAccess(api, visible, active);
+    loaded = undefined;
+    if (!access.current(item)) throw new DetailInvalidated();
+    const text = await readMessageText(item, access.read, "edit", signal);
+    if (!access.current(item)) throw new DetailInvalidated();
+    loaded = item;
+    return text;
+  }
+
   async function send(original: Message, generation: string, input: string) {
     const target = visible();
-    const text = input.trim();
-    if (!target || !text || !editable(original) || reason() || state.row.generation !== generation ||
+    const text = input;
+    if (!target || !text.trim() || !editable(original) || reason() || state.row.generation !== generation ||
+        (messageReference(original) && original !== loaded) ||
         target.model.index.read(null, original.itemKey, original.anchorSeq).item !== original) return false;
     const ticket = selection;
     const active = () => ticket === selection && !state.disposed && api.valid() && visible() === target && !target.disposed;
@@ -97,5 +116,5 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
     }
     return true;
   }
-  return { reason, send, leave() { selection++; } };
+  return { reason, open, send, leave() { selection++; loaded = undefined; } };
 }

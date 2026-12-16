@@ -942,7 +942,7 @@ const chatStatusDot = computed(() => {
               <span class="idle-left"><WorkbenchIcon name="clock" :size="13" /><span>已 {{ s.selected.idleSecs }} 秒无响应</span></span>
               <button type="button" :disabled="!actions.turn.canInterrupt()" @click="actions.turn.submit(true)">中断本轮</button>
             </p>
-            <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
+            <TimelineReader :open-card="openCard" :read-tool="actions.review.toolOutput" :detail="actions.review.detail" :can-locate="canLocate" @locate="locate" :turn="actions.turn" :revision-block="revisionBlock" :model="s.selected.model"
                             :session-running="s.selected.isRunning"
                             :forkable="forkable && !!s.selected.supportsFork" @fork="openEditor('fork', $event)" :key="s.selected.sessionId" :timeline="s.timeline" :approvals="actions.approvals"
                             @inspect="(key, origin) => showStage('消息数据', origin, key)" @earlier="actions.read(s.selected, true)" />

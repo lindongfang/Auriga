@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { messageReference } from "../../actions/history-detail";
+import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
 import { computed, nextTick, ref, watch } from "vue";
 import { messageReferences } from "../../shared/messageReferences";
@@ -12,11 +14,12 @@ import type { ApprovalActions } from "../../actions/approval";
 import type { DisplayMode, Timeline } from "../../models";
 import { isRunningOrErrorTimelineItem } from "../../../code/density";
 import MessageActions from "./MessageActions.vue";
+import HistoryDetail from "./HistoryDetail.vue";
 import type { Turn } from "../../actions/turn";
 import GateCard from "./GateCard.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-const props = defineProps<{ cell: Cell; running?: ReadonlySet<string>; openCard?: OpenCard | undefined; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; interim?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; mode?: DisplayMode | undefined; duration?: string | undefined; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
+const props = defineProps<{ cell: Cell; running?: ReadonlySet<string>; openCard?: OpenCard | undefined; detail?: DetailAccess | undefined; readTool?: ToolOutput | undefined; canLocate?: boolean; forkable?: boolean; interim?: boolean; position?: number; model?: string | null | undefined; turn?: Turn | undefined; revisionBlock?: string | null | undefined; expanded?: boolean; mode?: DisplayMode | undefined; duration?: string | undefined; readonlyDetail?: boolean; approvals: ApprovalActions | undefined; gates: Timeline["index"]["gates"] }>();
 const item = computed(() => props.cell.item.value);
 const agent = computed(() => item.value.delegation);
 const scope = computed(() => agent.value?.subagentSessionId ?? "");
@@ -307,7 +310,7 @@ const kinds: Record<string, string> = {
       <div class="msg-col is-user">
         <div v-if="item.promptStatus === 'cancelled_queued'" class="msg-cancelled-head">
           <span class="msg-cancelled-badge">已取消（未派发）</span>
-          <button v-if="turn && item.subagentSessionId == null && item.text.trim()" type="button"
+          <button v-if="turn && item.subagentSessionId == null && (item.text.trim() || messageReference(item))" type="button"
                   class="msg-refill-btn" :disabled="!turn.canRefill(item)"
                   aria-label="重新编辑未发送消息" @click="turn.refill(item)">
             <WorkbenchIcon name="rotate-ccw" :size="11" /><span>重新编辑</span>
@@ -324,7 +327,7 @@ const kinds: Record<string, string> = {
           </div>
           <div class="body">{{ item.text }}</div>
         </div>
-        <MessageActions :item="item" :turn="turn" :revision-block="revisionBlock" :model="model"
+        <MessageActions :detail="detail" :item="item" :turn="turn" :revision-block="revisionBlock" :model="model"
                         :forkable="forkable" align-end @fork="emit('fork', $event)" />
       </div>
     </div>
@@ -338,11 +341,12 @@ const kinds: Record<string, string> = {
             <div v-else class="body">{{ item.text }}</div>
           </div>
         </div>
-        <MessageActions v-if="item.kind === 'assistant_message' && item.isComplete"
+        <MessageActions :detail="detail" v-if="item.kind === 'assistant_message' && item.isComplete"
                         :item="item" :turn="turn" :revision-block="revisionBlock" :model="model"
                         :forkable="forkable" :interim="interim" @fork="emit('fork', $event)" />
       </div>
     </div>
+    <HistoryDetail :item="item" :read="detail?.read" />
   </article>
 </template>
 

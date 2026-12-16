@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
 import { computed, onBeforeUnmount, ref, shallowRef, watchEffect } from "vue";
 import type { Timeline, Message } from "../../models";
@@ -19,7 +20,7 @@ import MessageRow from "./MessageRow.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 import { WINDOW_SIZE } from "./window";
 
-const props = defineProps<{ timeline: Timeline; readTool?: ToolOutput | undefined; scope: string }>();
+const props = defineProps<{ timeline: Timeline; detail?: DetailAccess | undefined; readTool?: ToolOutput | undefined; scope: string }>();
 const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["fileDiff"]>["files"], index: number] }>();
 const index = props.timeline.index;
 const mode = ref(useAppearance().mode);
@@ -125,14 +126,14 @@ async function copy() {
   </div>
   <p v-if="message" class="copy-status" role="status">{{ message }}</p>
   <aside v-if="pendingOutside.length" class="outside-gates" aria-label="更早的待办">
-    <MessageRow v-for="item in pendingOutside" :key="rowKey(item)" :cell="cell(item)" readonly-detail
+    <MessageRow :detail="detail" v-for="item in pendingOutside" :key="rowKey(item)" :cell="cell(item)" readonly-detail
                 :approvals="undefined" :gates="gates" />
   </aside>
   <button v-if="hidden" class="earlier-btn" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key, entry.kind === 'item' ? entry.item.anchorSeq : entry.items[0]?.anchorSeq])">
       <template v-if="entry.kind === 'item'">
-        <MessageRow :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail
+        <MessageRow :detail="detail" :running="running" :read-tool="readTool" :cell="cell(entry.item)" readonly-detail
                     :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(entry.item))"
                     :approvals="undefined" :gates="gates" />
         <button v-for="(file, i) in entry.item.fileDiff?.files" :key="i" class="file mono"
@@ -148,7 +149,7 @@ async function copy() {
           <span v-if="groupDuration(entry.items.map(rowKey))" class="fold-dur mono">{{ groupDuration(entry.items.map(rowKey)) }}</span>
         </summary>
         <div class="child-fold-body">
-          <MessageRow :running="running" :read-tool="readTool" v-for="item in entry.items" :key="rowKey(item)" :cell="cell(item)" readonly-detail
+          <MessageRow :detail="detail" :running="running" :read-tool="readTool" v-for="item in entry.items" :key="rowKey(item)" :cell="cell(item)" readonly-detail
                       :expanded="mode === 'expanded'" :mode="mode" :duration="itemDuration(rowKey(item))"
                       :approvals="undefined" :gates="gates" />
         </div>

@@ -1,3 +1,5 @@
+import { detailAccess } from "./detail-access";
+import { detailError, messageReference, readMessageText } from "./history-detail";
 import type { Message } from "../models";
 import { revisionActions } from "./revision";
 import { reviewTarget, type ReviewForm } from "../shared/native-review";
@@ -51,6 +53,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     const checked = checkAttachment(file, !!state.row.images);
     if (typeof checked === "string") { state.notice = checked; return; }
     const { image } = checked;
+    cancelRefill();
     state.uploading++;
     state.notice = "";
     try {
@@ -199,18 +202,38 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     } else state.notice = "";
   }
 
+  let refillRequest: AbortController | undefined;
+  function cancelRefill() {
+    refillRequest?.abort();
+    refillRequest = undefined;
+  }
+
   function canRefill(item: Message) {
     return visible && ready() && !state.row.isRunning && !state.row.queuedInputs &&
       !state.uploading && !state.text && !state.filled && !state.revisionText &&
       item.kind === "user_prompt" && item.subagentSessionId == null && item.promptStatus === "cancelled_queued" &&
-      !!item.text.trim() && feed.model.index.read(null, item.itemKey, item.anchorSeq).item === item;
+      (!!item.text.trim() || !!messageReference(item)) && feed.model.index.read(null, item.itemKey, item.anchorSeq).item === item;
   }
 
-  function refill(item: Message) {
-    if (!canRefill(item)) return;
-    state.text = item.text;
-    state.notice = "已放回正文，如需附件请重新选择。";
-    state.refillCount++;
+  async function refill(item: Message) {
+    if (!canRefill(item) || refillRequest) return;
+    const request = new AbortController();
+    refillRequest = request;
+    const original = binding;
+    const active = () => request === refillRequest && binding === original && canRefill(item);
+    try {
+      const text = messageReference(item)
+        ? await readMessageText(item, detailAccess(api, () => feed, active).read, "refill", request.signal)
+        : item.text;
+      if (!active()) return;
+      state.text = text;
+      state.notice = "已放回正文，如需附件请重新选择。";
+      state.refillCount++;
+    } catch (error) {
+      if (active()) state.notice = detailError(error);
+    } finally {
+      if (refillRequest === request) refillRequest = undefined;
+    }
   }
 
   async function probeOptions() {
@@ -240,9 +263,10 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       state.paths = null;
       state.loading = state.truncated = false;
     },
-    unbind() { binding++; visible = false; revision.leave(); },
+    unbind() { cancelRefill(); binding++; visible = false; revision.leave(); },
     edit(text: string) {
       if (state.draftLocked) return;
+      cancelRefill();
       state.text = text;
       state.notice = "";
     },
@@ -252,12 +276,14 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       if (start !== null && (!Number.isSafeInteger(start) || start < 1 || end == null ||
           !Number.isSafeInteger(end) || end < start)) return false;
       const suffix = start === null ? "" : ":L" + start + (end === start ? "" : "-L" + end);
+      cancelRefill();
       state.references = [...new Set([...state.references, path + suffix])];
       if (question.trim()) state.text += (state.text ? "\n" : "") + question.trim();
       return true;
     },
     mention(path: string, text: string) {
       if (state.draftLocked || !state.paths?.includes(path)) return;
+      cancelRefill();
       state.references = [...new Set([...state.references, path])];
       state.text = text;
     },
@@ -272,6 +298,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     clearRevision() { if (!state.draftLocked) state.revisionText = ""; },
     checked() { state.uncertain = false; state.notice = ""; },
     dispose(): SavedDraft {
+      cancelRefill();
       state.disposed = true;
       if (!dispatched) state.attachments.forEach(a => release(a.blobId));
       const unknown = state.reverting || reviewing || stopping || dispatched || state.uncertain;

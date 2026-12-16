@@ -1,0 +1,230 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { HistoryDetailParams } from "@auriga/contract-client";
+
+type Scenario = "long" | "facts" | "messages" | "live";
+type Probe = { calls: HistoryDetailParams[]; copies: number[]; writes: string[] };
+const action = (root: Page | Locator, name: string) => root.getByRole("button", { name, exact: true });
+
+async function open(page: Page, scenario: Scenario) {
+  const errors: string[] = [];
+  page.on("pageerror", () => errors.push("page"));
+  page.on("console", msg => { if (msg.type() === "error" || msg.text().includes("private-marker")) errors.push("console"); });
+  await page.addInitScript(mode => {
+    const events = new Map<string, number>();
+    const listeners = new Map<number, (event: object) => void>();
+    const deliver = (payload: object) => listeners.get(events.get("auriga://server-frame")!)!({ payload });
+    const row = { sessionId: "s", title: "Atlas", isRunning: mode === "live", generation: "g",
+      capabilities: { supportsRevert: true } };
+    const calls: HistoryDetailParams[] = [];
+    const copies: number[] = [];
+    const writes: string[] = [];
+    const bodies = new Map<string, string>();
+    const encoder = new TextEncoder();
+    const raw = (n: number) => "  " + "x".repeat(65533) + "🌳中段" + n + "\n<img src=x onerror=alert(1)>" +
+      (mode === "long" && n === 1 ? "y".repeat(3 * 65536) : "") + "\n末尾" + n + "  ";
+    const item = (n: number, kind: string, field: HistoryDetailParams["field"] = "message", text = raw(n)) => {
+      const revision = [n, n, 0].join("-");
+      bodies.set(revision, text);
+      return { kind, itemKey: "same", turnIndex: n, isComplete: true, text: text.slice(0, 1024),
+        stamp: { generation: "g", eventSeq: n, anchorSeq: n }, mergeMode: "replace",
+        details: [{ field, revision, rawBytes: encoder.encode(text).length, status: "available" }] };
+    };
+    const items = mode === "facts" ? [
+      { ...item(1, "reasoning_block", "reasoning", "公开摘要"), display: { reasoningSource: "summary", blockIndex: 0 } },
+      { ...item(2, "tool_call", "tool_input", "工具原始输入"),
+        display: { input: "<img src=x>", output: "工具输出预览", category: "test", exitCode: 0, testCount: 0,
+          outputLoss: { field: "tool_output", revision: "2-2-0", status: "truncated", discardedBytes: 7 } } },
+      item(3, "file_diff", "diff_text", "历史补丁"),
+    ] : [
+      item(1, mode === "live" ? "assistant_message" : "user_prompt"),
+      item(2, "assistant_message"),
+      ...(mode === "messages" ? [{ ...item(3, "user_prompt"), promptStatus: "cancelled_queued" }] : []),
+    ];
+    let stream = "", seq = items.length, fault = "";
+    let release: (() => void) | undefined;
+    function part(p: HistoryDetailParams) {
+      const bytes = encoder.encode(bodies.get(p.revision)!);
+      const end = Math.min(bytes.length, p.offset + 65536);
+      let binary = "";
+      for (const byte of bytes.subarray(p.offset, end)) binary += String.fromCharCode(byte);
+      return { status: "complete", dataBase64: btoa(binary), ...(end < bytes.length && { nextOffset: end }) };
+    }
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      async writeText(value: string) {
+        if (fault === "deny-copy") throw Error("private-marker");
+        copies.push([1, 2, 3].find(n => value === raw(n)) ?? -1);
+      },
+    } });
+    Object.assign(window, {
+      isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+      __TAURI_INTERNALS__: {
+        transformCallback(fn: (event: object) => void) { listeners.set(listeners.size + 1, fn); return listeners.size; },
+        async invoke(cmd: string, args: { event: string; handler: number;
+          frame: { type: string; target: { kind: string }; subscriptionId: string; requestId: string;
+            command: { action: string; payload: HistoryDetailParams } } }) {
+          if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
+          if (cmd === "plugin:event|unlisten") return;
+          if (cmd === "desktop_bootstrap_state") return { nodeId: "L", grantedScope: "local_owner", connected: true,
+            protocolVersion: 1, productVersion: "1", acceptedFeatures: [] };
+          if (cmd === "desktop_remote_nodes_list") return [];
+          const f = args.frame;
+          if (f.type === "subscribe" && f.target.kind === "cursor_stream") stream = f.subscriptionId;
+          if (f.type !== "command") return;
+          const { action, payload } = f.command;
+          const detail = action === "history_detail";
+          if (detail) calls.push(payload);
+          if (action === "session_prompt" || action === "session_revert") writes.push(action);
+          const data = action === "session_list" ? { sessions: [row] }
+            : action === "session_history_page" ? { sessionId: "s", generation: "g", items,
+              boundarySeq: seq, persistedWatermarkSeq: seq, nextCursorTurn: null, nextContinuation: null,
+              firstTurn: 1, lastTurn: items.length, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false }
+            : action === "session_subagents_list" ? { sessionId: "s", generation: "g", subagents: [] }
+            : detail ? fault === "broken" ? { dataBase64: "/w==", status: "complete" } : part(payload) : {};
+          const reply = () => deliver({ type: "command_result", requestId: f.requestId,
+            outcome: { status: "ok", response: { action, data } } });
+          if (detail && (fault === "delay" || (fault === "delay-end" && payload.offset > 0))) release = reply;
+          else reply();
+        },
+      },
+      detailProbe(command: string) {
+        if (command === "release") { release?.(); release = undefined; fault = ""; }
+        else if (command === "append" || command === "replace" || command === "other") {
+          const anchorSeq = command === "other" ? 2 : 1;
+          const eventSeq = ++seq;
+          bodies.set([anchorSeq, eventSeq, 0].join("-"), raw(anchorSeq) + "新增");
+          deliver({ type: "stream_delta", subscriptionId: stream, frame: { streamId: "s",
+            mergeMode: command === "replace" ? "replace" : "append", stamp: { generation: "g", eventSeq, anchorSeq },
+            delta: { itemKey: "same", turnIndex: anchorSeq, kind: "assistant_message", isComplete: true,
+              textDelta: command === "replace" ? "完整替换" : "新增" } } });
+        } else if (command) fault = command;
+        return { calls, copies, writes };
+      },
+      matchesSource(text: string, n: number) { return text === raw(n); },
+    });
+  }, scenario);
+  const probe = (cmd = "") => page.evaluate(value =>
+    (window as Window & { detailProbe(command: string): Probe }).detailProbe(value), cmd);
+  const matches = (source: Locator, n: number) => source.evaluate((node, index) =>
+    (window as Window & { matchesSource(text: string, n: number): boolean })
+      .matchesSource((node as HTMLTextAreaElement).value, index), n);
+  await page.goto("/");
+  await action(page, "Atlas").click();
+  const article = (n: number) => page.locator('article[aria-posinset="' + n + '"]');
+  await expect(article(1)).toBeVisible();
+  expect((await probe()).calls).toHaveLength(0);
+  async function check() {
+    expect((await probe()).writes).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(page.locator(".history-detail img, .history-detail script, .history-detail [onerror]")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("private-marker");
+    expect(errors).toEqual([]);
+  }
+  return { article, probe, matches, check };
+}
+
+test("IVW-006 双锚分段展开、淘汰和滚动回看不串行", async ({ page }) => {
+  const { article, probe, check } = await open(page, "long");
+  const first = article(1), second = article(2);
+  const text = first.getByLabel("正文原文");
+  await action(first, "展开正文").press("Enter");
+  await expect(first).toContainText("已读 65536");
+  const [call] = (await probe()).calls;
+  const { subagentSessionId, ...root } = call!;
+  expect(subagentSessionId == null).toBe(true);
+  expect(root).toEqual({ sessionId: "s", generation: "g", itemKey: "same", field: "message", revision: "1-1-0", offset: 0 });
+  await action(second, "展开正文").click();
+  await action(second, "继续读取").click();
+  await expect(second.getByLabel("正文原文")).toContainText("🌳中段2");
+  await expect(first).toContainText("已读 65536");
+  await action(first, "继续读取").click();
+  await expect(text).toContainText("🌳中段1");
+  await action(first, "完整展开").click();
+  await expect(first).toContainText("读取完成");
+  await expect(text).toContainText("末尾1");
+  await expect(text.locator("span")).toHaveCount(4);
+  expect((await probe()).calls.filter(c => c.revision === "1-1-0").map(c => c.offset))
+    .toEqual([0, 65536, 131072, 196608, 262144]);
+  await text.evaluate(el => { el.scrollTop = 0; });
+  await expect.poll(async () => (await probe()).calls.at(-1)?.offset).toBe(0);
+  await expect(text).not.toContainText("末尾1");
+  await expect(text).not.toContainText("�");
+  await action(first, "收起正文").click();
+  await action(first, "展开正文").click();
+  await expect(first).toContainText("已读 65536");
+  await expect(second.getByLabel("正文原文")).toContainText("末尾2");
+  await check();
+});
+
+test("IVW-006 展示来源、缺失信息和原始字段保留纯文本", async ({ page }) => {
+  const { article, probe, check } = await open(page, "facts");
+  await expect(article(1)).toContainText("公开推理摘要");
+  await article(2).getByText("展示信息", { exact: true }).click();
+  await expect(article(2)).toContainText("原文已裁剪 · 丢弃 7 字节");
+  await expect(article(2)).toContainText("<img src=x>");
+  expect((await probe()).calls).toEqual([]);
+  for (const [n, name] of ["公开推理", "工具输入", "差异文本"].entries()) {
+    await action(article(n + 1), "展开" + name).click();
+    await expect(article(n + 1)).toContainText("读取完成");
+  }
+  expect((await probe()).calls.map(c => c.field)).toEqual(["reasoning", "tool_input", "diff_text"]);
+  await check();
+});
+
+test("IVW-007 取消和错段不推进，无关锚点更新保留进度，追加和替换废弃迟到段", async ({ page }) => {
+  const { article, probe, check } = await open(page, "live");
+  const first = article(1);
+  await action(first, "展开正文").click();
+  await probe("delay");
+  await action(first, "继续读取").click();
+  await action(first, "取消读取").click();
+  await probe("release");
+  await expect(first).toContainText("已取消读取");
+  await probe("broken");
+  await action(first, "重试").click();
+  await expect(first).toContainText("分段或字节位置不一致");
+  await probe("other");
+  await expect(first).toContainText("已读 65536");
+  await probe("delay");
+  await action(first, "重试").click();
+  await probe("append");
+  await expect(first).toContainText("总长度未知");
+  await probe("release");
+  await expect(first.getByLabel("正文原文")).toHaveCount(0);
+  await action(first, "展开正文").click();
+  await expect(first).toContainText("已读 65536");
+  expect((await probe()).calls.at(-1)).toMatchObject({ revision: "1-4-0", offset: 0 });
+  await probe("replace");
+  await expect(first).toContainText("完整替换");
+  await expect(first.getByLabel("正文详情")).toHaveCount(0);
+  await check();
+});
+
+test("VMSG-001/002 和 VCTX-004 仅完整原文进入剪贴板、编辑区与空草稿", async ({ page }) => {
+  const { article, probe, matches, check } = await open(page, "messages");
+  for (const n of [1, 2]) {
+    await action(article(n), "复制消息").click();
+    await expect.poll(async () => (await probe()).copies.at(-1)).toBe(n);
+  }
+  await probe("broken");
+  await action(article(1), "复制消息").click();
+  await expect.poll(async () => (await probe()).calls.length).toBe(5);
+  await probe("ok");
+  await action(article(1), "重新编辑").click();
+  const editor = page.getByLabel("编辑正文");
+  await expect.poll(() => matches(editor, 1)).toBe(true);
+  await page.keyboard.press("Escape");
+  await probe("delay-end");
+  const draft = page.getByLabel("消息正文");
+  await action(article(3), "重新编辑未发送消息").click();
+  await expect.poll(async () => (await probe()).calls.length).toBe(9);
+  await expect(draft).toHaveValue("");
+  await draft.fill("新稿");
+  await probe("release");
+  await expect(draft).toHaveValue("新稿");
+  await draft.fill("");
+  await action(article(3), "重新编辑未发送消息").click();
+  await expect.poll(() => matches(draft, 3)).toBe(true);
+  await expect(draft).toBeFocused();
+  expect((await probe()).copies).toEqual([1, 2]);
+  await check();
+});

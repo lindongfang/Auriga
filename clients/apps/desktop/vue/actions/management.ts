@@ -1,3 +1,4 @@
+import { detailAccess } from "./detail-access";
 import { toolDisplay, type Message } from "../models";
 import { canFork, managedPath, nativeFork, worktree, type TreeRequest } from "../shared/worktree";
 import type { SessionApi } from "../backend/api";
@@ -395,6 +396,8 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   const review = {
     toolOutput,
+    detail: detailAccess(api, () => selected, () => !disposed && !!state.selected && !!current(state.selected) &&
+      selected?.model.displayGeneration === state.selected.generation),
     child(scope: string, signal: AbortSignal) {
       if (!selected || disposed || !state.selected || !current(state.selected)) return Promise.resolve(false);
       const version = selection;

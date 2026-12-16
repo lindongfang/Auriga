@@ -270,7 +270,7 @@ function statusLabel(status?: string) {
         <button v-else-if="failed || history?.nextCursorTurn != null || history?.nextContinuation" type="button" class="load-btn" @click="load">
           {{ failed ? "重试" : "加载后续消息" }}
         </button>
-        <ChildTimeline :read-tool="actions.review.toolOutput" :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
+        <ChildTimeline :read-tool="actions.review.toolOutput" :detail="actions.review.detail" :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
                        @file="(event, files, i) => emit('file', event, files, i)" />
       </div>
     </template>

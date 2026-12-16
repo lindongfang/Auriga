@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, watchEffect } from "vue";
 import { runningParents, type OpenCard } from "../../shared/cards";
@@ -26,7 +27,7 @@ const props = defineProps<{
   timeline: Timeline;
   sessionRunning?: boolean | undefined;
   openCard?: OpenCard;
-  readTool?: ToolOutput | undefined;
+  detail?: DetailAccess | undefined; readTool?: ToolOutput | undefined;
   canLocate?: boolean;
   turn?: Turn | undefined;
   model?: string | null | undefined;
@@ -469,7 +470,7 @@ onBeforeUnmount(() => {
                 <span v-if="groupDuration(seg.stepKeys)" class="tl-process-dur mono">{{ groupDuration(seg.stepKeys) }}</span>
               </div>
               <template v-for="entry in seg.entries" :key="entry.key">
-                <MessageRow v-if="entry.kind === 'item'" v-show="!collapsedStacks[seg.key] || isLiveEntry(entry)"
+                <MessageRow :detail="detail" v-if="entry.kind === 'item'" v-show="!collapsedStacks[seg.key] || isLiveEntry(entry)"
                             :running="running" :open-card="openCard" :read-tool="readTool"
                             :cell="entry.rows[0]!.cell" :position="entry.rows[0]!.i"
                             :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
@@ -487,7 +488,7 @@ onBeforeUnmount(() => {
                     <span v-if="groupDuration(entry.rows.map(r => r.cell.key))" class="group-dur mono">{{ groupDuration(entry.rows.map(r => r.cell.key)) }}</span>
                   </summary>
                   <div class="group-body">
-                    <MessageRow :running="running" :open-card="openCard" :read-tool="readTool"
+                    <MessageRow :detail="detail" :running="running" :open-card="openCard" :read-tool="readTool"
                                 v-for="{ cell, i } in entry.rows" :key="cell.key" :cell="cell" :position="i"
                                 :mode="appearance.mode" :duration="itemDuration(cell.key)"
                                 :approvals="approvals" :gates="bound.state.gates"
@@ -496,7 +497,7 @@ onBeforeUnmount(() => {
                 </details>
               </template>
             </div>
-            <MessageRow v-else :running="running" :open-card="openCard" :read-tool="readTool"
+            <MessageRow :detail="detail" v-else :running="running" :open-card="openCard" :read-tool="readTool"
                         :cell="seg.entry.rows[0]!.cell" :position="seg.entry.rows[0]!.i"
                         :can-locate="!!canLocate" @locate="(path, origin) => emit('locate', path, origin)"
                         :forkable="Boolean(forkable && seg.entry.rows[0]!.cell.key === lastCompletedAssistantKey)"
