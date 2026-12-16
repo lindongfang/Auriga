@@ -168,7 +168,6 @@ function submit() {
   width: 24px;
   padding: 0;
 }
-.act-btn:hover:not(:disabled),
 .act-btn:focus-visible:not(:disabled) {
   background: var(--bg-surface-hover);
   color: var(--text-primary);
@@ -177,9 +176,16 @@ function submit() {
   opacity: 0.42;
   cursor: not-allowed;
 }
-.act-btn:disabled:hover {
-  color: var(--text-muted);
-  background: transparent;
+
+@media (hover: hover) and (pointer: fine) {
+  .act-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .act-btn:disabled:hover {
+    color: var(--text-muted);
+    background: transparent;
+  }
 }
 
 .copy-toast {

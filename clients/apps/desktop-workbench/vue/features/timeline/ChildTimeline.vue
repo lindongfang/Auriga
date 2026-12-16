@@ -188,11 +188,7 @@ async function copy() {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  transition: background 110ms ease, color 110ms ease;
-}
-.copy-all:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .copy-status {
@@ -211,10 +207,6 @@ async function copy() {
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
 }
-.earlier-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 
 .file {
   display: inline-flex;
@@ -229,9 +221,6 @@ async function copy() {
   max-width: 100%;
   overflow-wrap: anywhere;
   margin: 0 6px 6px 0;
-}
-.file:hover {
-  background: var(--bg-surface-hover);
 }
 
 .child-fold {
@@ -256,9 +245,17 @@ async function copy() {
 .child-fold > summary::-webkit-details-marker {
   display: none;
 }
-.child-fold > summary:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+
+@media (hover: hover) and (pointer: fine) {
+  .copy-all:hover:not(:disabled),
+  .earlier-btn:hover,
+  .child-fold > summary:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .file:hover {
+    background: var(--bg-surface-hover);
+  }
 }
 .fold-spark {
   color: var(--accent);

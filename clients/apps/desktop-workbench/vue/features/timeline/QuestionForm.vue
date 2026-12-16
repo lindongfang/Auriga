@@ -162,11 +162,7 @@ function labels(i: number) {
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-.gate-ghost-link:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .gate-body {
@@ -193,11 +189,7 @@ function labels(i: number) {
   background: var(--bg-chrome);
   color: var(--text-muted);
   border: 1px solid transparent;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.q-step-tab:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .q-step-tab[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -257,14 +249,22 @@ function labels(i: number) {
   align-items: center;
   row-gap: 2px;
   column-gap: 6px;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.option:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  transition: border-color var(--duration-fast) ease, background var(--duration-fast) ease;
 }
 .option[aria-pressed="true"] {
   background: var(--q-opt-selected-bg);
   border-color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gate-ghost-link:hover,
+  .q-step-tab:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .option:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
 }
 
 .opt-check {
@@ -299,9 +299,9 @@ function labels(i: number) {
   border: 1px solid var(--border-hairline);
   background: var(--bg-input);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
-  resize: vertical;
+  resize: none;
   outline: none;
 }
 .q-custom-note::placeholder {

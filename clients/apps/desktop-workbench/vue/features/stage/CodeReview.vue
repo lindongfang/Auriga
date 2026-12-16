@@ -386,11 +386,7 @@ onMounted(() => {
   justify-content: center;
   color: var(--text-muted);
   background: transparent;
-  transition: background 110ms ease, color 110ms ease;
-}
-.tool-ico-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .tool-ico-btn[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -410,11 +406,7 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  transition: background 110ms ease, color 110ms ease;
-}
-.bar-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .bar-btn.accent {
   color: var(--accent-text);
@@ -474,7 +466,8 @@ onMounted(() => {
 
 .code {
   flex: 1;
-  min-height: 150px;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: 0 0 18px;
   background: var(--bg-canvas);
@@ -515,9 +508,6 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-.fold-bar:hover {
-  background: var(--bg-surface-hover);
 }
 
 .line {
@@ -564,10 +554,6 @@ onMounted(() => {
   position: sticky;
   left: 0;
   background: var(--bg-canvas);
-}
-button.gutter-num:hover {
-  color: var(--accent-text);
-  background: var(--accent-soft);
 }
 
 .line-sign {
@@ -704,14 +690,26 @@ mark {
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
-}
-.foot-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .foot-btn.is-cite {
   color: var(--accent-text);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tool-ico-btn:hover:not(:disabled),
+  .bar-btn:hover:not(:disabled),
+  .foot-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .fold-bar:hover {
+    background: var(--bg-surface-hover);
+  }
+  button.gutter-num:hover {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
 }
 
 .status-note {

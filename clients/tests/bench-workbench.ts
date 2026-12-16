@@ -115,8 +115,8 @@ test("Vue file index and diff", async ({ page, browser }) => {
       await frame();
       return performance.now() - start;
     }
-    const list = () => document.querySelectorAll<HTMLButtonElement>(".files button");
-    const expand = await measure(() => (el as HTMLElement).click(), () => list().length === 101);
+    const list = () => document.querySelectorAll<HTMLButtonElement>(".files .ft-file-row");
+    const expand = await measure(() => (el as HTMLElement).click(), () => list().length === 120);
     const filter = document.querySelector<HTMLInputElement>('input[aria-label="筛选文件"]')!;
     const search = [];
     for (let i = 49980; i < 50000; i++) {
@@ -124,10 +124,10 @@ test("Vue file index and diff", async ({ page, browser }) => {
       search.push(await measure(() => {
         filter.value = name;
         filter.dispatchEvent(new Event("input", { bubbles: true }));
-      }, () => list().length === 1 && list()[0]!.textContent === "src/" + name));
+      }, () => list().length === 1 && list()[0]!.getAttribute("aria-label") === "src/" + name));
     }
     const open = await measure(() => list()[0]!.click(), () => !!document.querySelector(".code .line"));
-    const split = Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Split")!;
+    const split = Array.from(document.querySelectorAll("button")).find(b => b.getAttribute("aria-label") === "Split")!;
     const compare = await measure(() => split.click(), () => !!document.querySelector(".code.split .line"));
     await frame();
     if (observer) {

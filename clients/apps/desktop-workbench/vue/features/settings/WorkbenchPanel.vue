@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Copy } from "@lucide/vue";
 import { useSessionDefaults } from "../../models";
 import type { DirectoryNode } from "../../shared/directory";
-import { shortcutList, versionInfo } from "../../shared/settings";
+import { isMacPlatform, shortcutList, versionInfo } from "../../shared/settings";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
+import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-const props = defineProps<{ tab: string; node: DirectoryNode; version: string }>();
+const props = defineProps<{ tab: string; node: DirectoryNode; version: string; platform?: string | undefined }>();
 const defaults = useSessionDefaults();
 const emit = defineEmits<{ toggleWorktree: [] }>();
 const writable = computed(() => props.node.status === "ready" && props.node.settings !== "basic");
-const shortcuts = computed(() => shortcutList(writable.value, /Macintosh|Mac OS X/.test(navigator.userAgent)));
+const shortcuts = computed(() =>
+  shortcutList(writable.value, isMacPlatform(props.platform || document.documentElement.dataset.platform, navigator.userAgent)));
 const versions = computed(() => versionInfo(import.meta.env.AURIGA_UI_VERSION, props.version));
 const result = ref("");
 const copying = ref(false);
@@ -28,7 +29,7 @@ async function copy() {
 
 <template>
   <div v-if="tab === '通用'" class="panel">
-    <div class="wb-card">
+    <div class="ui-card">
       <h3>新建会话</h3>
       <div v-if="writable" class="item">
         <div>
@@ -41,7 +42,7 @@ async function copy() {
       <p v-else class="card-note">此连接没有新建会话的权限。</p>
     </div>
 
-    <div class="wb-card">
+    <div class="ui-card">
       <h3>本机电源</h3>
       <div class="item">
         <strong>防休眠</strong>
@@ -51,7 +52,7 @@ async function copy() {
   </div>
 
   <div v-else-if="tab === '通知'" class="panel">
-    <div class="wb-card">
+    <div class="ui-card">
       <h3>桌面系统通知</h3>
       <p v-if="node.settings === 'basic'" class="card-note">此设备仅可转发通知，无法查看或操作会话。</p>
       <p class="card-note">当前桌面端未接入系统通知，无法请求权限或发送通知预览。</p>
@@ -61,7 +62,7 @@ async function copy() {
   </div>
 
   <div v-else-if="tab === '快捷键'" class="panel">
-    <div v-for="group in shortcuts" :key="group.name" class="wb-card">
+    <div v-for="group in shortcuts" :key="group.name" class="ui-card">
       <h3>{{ group.name }}</h3>
       <div v-for="[key, action] in group.items" :key="key" class="item">
         <span>{{ action }}</span><kbd class="mono">{{ key }}</kbd>
@@ -70,13 +71,13 @@ async function copy() {
   </div>
 
   <div v-else-if="tab === '关于'" class="panel">
-    <div class="wb-card">
+    <div class="ui-card">
       <div class="item brand-row">
         <div class="about-brand">
           <div class="about-logo" aria-hidden="true"><HarnessIcon brand :size="18" /></div>
           <strong>Auriga</strong>
         </div>
-        <button class="btn-secondary copy" :disabled="copying" @click="copy"><Copy :size="13" />复制信息</button>
+        <button class="btn-secondary copy" :disabled="copying" @click="copy"><WorkbenchIcon name="copy" :size="13" />复制信息</button>
       </div>
       <p v-if="result" class="copy-toast" role="status">{{ result }}</p>
       <dl class="about-dl">
@@ -97,18 +98,15 @@ async function copy() {
   line-height: 1.55;
 }
 
-.wb-card {
-  border-radius: var(--radius-md);
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border-default);
-  overflow: hidden;
+.panel .ui-card {
+  margin-bottom: 0;
 }
 
 h3 {
   margin: 0;
   padding: 10px 14px;
-  font-size: 12.5px;
-  font-weight: 650;
+  font-size: var(--font-size-base);
+  font-weight: 600;
   color: var(--text-primary);
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-hairline);

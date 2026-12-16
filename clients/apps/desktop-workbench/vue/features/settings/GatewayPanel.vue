@@ -27,13 +27,13 @@ function focus(event: MouseEvent) {
       <button class="btn-secondary" :disabled="disabled" @click="actions.refresh">刷新状态</button>
     </div>
 
-    <p v-if="s.notice" class="gw-alert" role="alert">{{ s.notice }}</p>
-    <p v-if="s.result" class="gw-status" role="status">{{ s.result }}</p>
-    <p v-if="s.busy" class="gw-status" role="status">正在处理…</p>
+    <p v-if="s.notice" class="ui-alert" role="alert">{{ s.notice }}</p>
+    <p v-if="s.result" class="ui-status" role="status">{{ s.result }}</p>
+    <p v-if="s.busy" class="ui-status" role="status">正在处理…</p>
 
     <template v-if="devices && !s.failed">
-      <div class="gw-card">
-        <div class="gw-head">
+      <div class="ui-card">
+        <div class="ui-card-head">
           <h3>信任设备 · {{ s.devices.length }}</h3>
           <span class="gw-meta">客户端 {{ s.devices.filter(d => d.role === "client").length }} · 仅通知 {{ s.devices.filter(d => d.role === "notifier").length }}</span>
         </div>
@@ -51,8 +51,8 @@ function focus(event: MouseEvent) {
     </template>
 
     <template v-else-if="g">
-      <div class="gw-card">
-        <div class="gw-head">
+      <div class="ui-card">
+        <div class="ui-card-head">
           <div class="gw-state">
             <span class="status-dot" :class="g.enabled ? 'online pulse' : 'muted'" aria-hidden="true" />
             <h3>网关{{ g.enabled ? "已开启" : "已关闭" }}</h3>
@@ -63,14 +63,14 @@ function focus(event: MouseEvent) {
         </div>
         <div class="gw-body">
           <p v-if="g.enabled">监听地址 <strong class="mono">{{ g.address }}</strong> · 远程连接 {{ g.connections }} · 配对窗口 {{ g.windows }}</p>
-          <label v-else class="field-label">监听地址<input v-model="listen" class="gw-input mono" autocomplete="off" /></label>
+          <label v-else class="field-label">监听地址<input v-model="listen" class="ui-input gw-input mono" autocomplete="off" /></label>
           <p>TLS · {{ g.mode || "未知" }}</p>
           <p>公钥指纹 <code class="mono">{{ grouped(g.fingerprint) }}</code></p>
         </div>
       </div>
 
-      <div v-if="g.enabled" class="gw-card">
-        <div class="gw-head"><h3>短期配对码</h3></div>
+      <div v-if="g.enabled" class="ui-card">
+        <div class="ui-card-head"><h3>短期配对码</h3></div>
         <div class="gw-body">
           <p>请确认目标设备能访问监听地址。回环地址仅限本机使用。配对码仅供受信任的设备使用。</p>
           <div class="pair-actions">
@@ -83,8 +83,8 @@ function focus(event: MouseEvent) {
         </div>
       </div>
 
-      <div class="gw-card">
-        <div class="gw-head"><h3>待审配对 · {{ s.pending.length }}</h3></div>
+      <div class="ui-card">
+        <div class="ui-card-head"><h3>待审配对 · {{ s.pending.length }}</h3></div>
         <p v-if="!s.pending.length" class="gw-empty">暂无待审配对请求</p>
         <article v-for="p in s.pending" :key="p.id" class="gw-row">
           <div class="gw-info">
@@ -117,14 +117,14 @@ function focus(event: MouseEvent) {
           <div v-if="confirm.approve" class="role-radios">
             <label v-if="confirm.item.role === 'client'" class="radio-row"><input v-model="grant" type="radio" value="client" /> 客户端</label>
             <label class="radio-row"><input v-model="grant" type="radio" value="notifier" /> 仅通知</label>
-            <p v-if="grant === 'notifier'" class="gw-alert" role="alert">仅通知角色只能接收受限提醒，不能读取或操作会话。仅通知申请不可提级。</p>
+            <p v-if="grant === 'notifier'" class="ui-alert gw-confirm-alert" role="alert">仅通知角色只能接收受限提醒，不能读取或操作会话。仅通知申请不可提级。</p>
           </div>
         </template>
-        <p v-else class="gw-alert" role="alert">{{ confirm.item.role === "client" ? "将断开客户端并清除推送公钥与绑定。" :
+        <p v-else class="ui-alert gw-confirm-alert" role="alert">{{ confirm.item.role === "client" ? "将断开客户端并清除推送公钥与绑定。" :
           "将断开通知中继并清除受管推送目标，关联客户端的绑定将失效。" }}</p>
       </template>
     </div>
-    <div class="modal-foot">
+    <div class="ui-modal-foot">
       <button class="btn-secondary" @click="actions.cancel">取消</button>
       <button class="btn-primary" :disabled="disabled" @click="actions.confirm(grant)">确认{{ confirm.kind === "toggle" ?
         confirm.gateway.enabled ? "关闭" : "开启" : confirm.kind === "revoke" ? "撤销" : confirm.approve ? "批准" : "拒绝" }}</button>
@@ -147,46 +147,8 @@ function focus(event: MouseEvent) {
   gap: 8px;
 }
 
-.gw-alert,
-.gw-status {
-  margin: 0;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-}
-.gw-alert {
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-}
-.gw-status {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-}
-
-.gw-card {
-  border-radius: var(--radius-md);
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border-default);
-  overflow: hidden;
-}
-
-.gw-head {
-  padding: 10px 14px;
-  background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.gw-head h3 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--text-primary);
+.gw-root :is(.ui-card, .ui-alert, .ui-status) {
+  margin-bottom: 0;
 }
 
 .gw-state {
@@ -257,22 +219,7 @@ code {
 }
 
 .gw-input {
-  display: block;
-  width: 100%;
-  height: 33px;
   margin-top: 5px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  user-select: text;
-  outline: none;
-}
-.gw-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .confirm-box {
@@ -282,9 +229,12 @@ code {
 }
 .confirm-box p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--text-secondary);
+}
+.gw-confirm-alert {
+  margin-bottom: 0;
 }
 
 .role-radios {
@@ -297,20 +247,9 @@ code {
 .radio-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-input[type="radio"] {
-  appearance: auto;
-  -webkit-appearance: auto;
-  accent-color: var(--accent-solid);
-}
-
-.modal-foot {
-  margin-top: 16px;
-  display: flex;
-  justify-content: flex-end;
   gap: 8px;
+  font-size: var(--font-size-sm);
+  color: var(--text-primary);
+  cursor: pointer;
 }
 </style>

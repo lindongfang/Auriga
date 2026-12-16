@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { Management } from "../../actions/management";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
@@ -7,6 +7,20 @@ import ModalFrame from "../../ui/ModalFrame.vue";
 const { actions } = defineProps<{ actions: Management["external"] }>();
 const s = actions.state;
 const picker = ref<HTMLInputElement>();
+const extHeader = ref<HTMLElement>();
+watch(extHeader, (header, _, onCleanup) => {
+  const host = header?.closest<HTMLElement>("#workbench");
+  if (!header || !host || document.documentElement.dataset.platform !== "tauri-windows") return;
+  const observer = new ResizeObserver(([entry]) => {
+    const height = entry?.borderBoxSize[0]?.blockSize;
+    if (height) host.style.setProperty("--chat-header-height", height + "px");
+  });
+  observer.observe(header, { box: "border-box" });
+  onCleanup(() => {
+    observer.disconnect();
+    host.style.removeProperty("--chat-header-height");
+  });
+}, { flush: "post" });
 const registered = computed(() => s.rows.filter(row => row.registeredSessionId));
 const choices = computed(() => s.rows.filter(row => !row.registeredSessionId));
 function add(files: FileList | null | undefined) {
@@ -59,7 +73,7 @@ function paste(event: ClipboardEvent) {
   </ModalFrame>
 
   <div v-else class="preview">
-    <header class="ext-header">
+    <header ref="extHeader" class="ext-header">
       <button class="btn-secondary" @click="actions.close">返回列表</button>
       <strong>外部会话 · 只读预览</strong>
       <span v-if="s.driver" class="st-badge accent">{{ s.driver.name }}</span>
@@ -149,16 +163,11 @@ function paste(event: ClipboardEvent) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 550;
   color: var(--text-secondary);
   background: var(--bg-surface-subtle);
   border: 1px solid var(--border-default);
-}
-.drv-pill:hover,
-.effort-pill:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 .drv-pill[aria-pressed="true"],
 .effort-pill[aria-pressed="true"] {
@@ -202,6 +211,8 @@ function paste(event: ClipboardEvent) {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  min-height: 0;
   max-height: 36dvh;
   overflow: auto;
 }
@@ -218,9 +229,17 @@ function paste(event: ClipboardEvent) {
   background: var(--bg-surface-subtle);
   border: 1px solid var(--border-default);
 }
-.native:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent-border);
+
+@media (hover: hover) and (pointer: fine) {
+  .drv-pill:hover,
+  .effort-pill:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .native:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--accent-border);
+  }
 }
 .native-title {
   font-size: 12.5px;
@@ -293,8 +312,9 @@ function paste(event: ClipboardEvent) {
 
 .history {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
-  min-height: 100px;
   padding: 16px clamp(12px, 4vw, 52px);
   user-select: text;
 }
@@ -339,6 +359,11 @@ article.mine p {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.adopt-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .check-bar {

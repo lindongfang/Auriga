@@ -434,16 +434,27 @@
   [data-platform="tauri-windows"] .stage:not(.drawer) .stage-top {
     padding-right: calc(var(--safe-right) - var(--right) + 6px);
   }
-  [data-platform="tauri-windows"] .stage-hidden .chat-header {
+  [data-platform="tauri-windows"] .stage-hidden .chat-header,
+  [data-platform="tauri-windows"] .stage-hidden .ext-header {
     padding-right: calc(var(--safe-right) - var(--right) + 8px);
+  }
+  [data-platform="tauri-windows"] .ext-header {
+    min-height: var(--header-height);
   }
 }
 
 @media (max-width: 1139px) {
+  [data-platform="tauri-windows"] .workbench {
+    --header-height: var(--chat-header-height, 89px);
+  }
+  [data-platform="tauri-windows"] .stage.drawer + .rail.right-rail {
+    --header-height: 45px;
+  }
   [data-platform="tauri-windows"] .stage.drawer .stage-top {
     padding-right: calc(var(--safe-right) - var(--right) + 6px);
   }
-  [data-platform="tauri-windows"] .chat-header {
+  [data-platform="tauri-windows"] .chat-header,
+  [data-platform="tauri-windows"] .ext-header {
     padding-top: 38px;
   }
 }
@@ -454,12 +465,20 @@
   }
 }
 
-/* macOS 红绿灯窗口按钮安全避让 */
-[data-platform="tauri-macos"] .sidebar-top {
-  padding-left: calc(var(--safe-left) - var(--rail) + 8px);
+/* macOS 红绿灯窗口按钮安全避让：背景色自然延伸至窗口顶边，内容下沉避开 28px 顶部安全区 */
+[data-platform="tauri-macos"] .workbench {
+  padding-top: 0;
 }
-[data-platform="tauri-macos"] .chat-header.is-sidebar-closed {
-  padding-left: calc(var(--safe-left) - var(--rail) + 12px);
+[data-platform="tauri-macos"] .rail {
+  padding-top: calc(var(--safe-top) + 10px);
+}
+[data-platform="tauri-macos"] .sidebar,
+[data-platform="tauri-macos"] .stage,
+[data-platform="tauri-macos"] .workbench .chat {
+  padding-top: var(--safe-top);
+}
+[data-platform="tauri-macos"] .drawer {
+  inset-block: 0 var(--safe-bottom);
 }
 
 @media (max-width: 767px) {

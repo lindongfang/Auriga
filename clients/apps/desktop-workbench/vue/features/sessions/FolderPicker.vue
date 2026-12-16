@@ -316,11 +316,11 @@ async function create() {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: min(496px, calc(100dvh - 36px));
+  height: min(496px, calc(100dvh - var(--modal-safe-top) - 24px));
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--font-size-base);
 }
 
 /* 顶部返回与节点标识栏（固定高度） */
@@ -357,11 +357,7 @@ async function create() {
   color: var(--text-secondary);
   background: transparent;
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-.stage-back-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .ns-db-node-pill {
@@ -418,8 +414,9 @@ async function create() {
   overflow-x: auto;
   scrollbar-width: none;
   gap: 2px;
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   min-width: 0;
+  min-height: 0;
   flex: 1;
   height: 28px;
   padding: 0 6px;
@@ -437,15 +434,11 @@ async function create() {
 
 .ns-crumb {
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease;
-}
-.ns-crumb:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .ns-crumb.active {
   color: var(--text-primary);
@@ -549,11 +542,7 @@ async function create() {
   font-size: 11.5px;
   color: var(--text-secondary);
   text-align: left;
-  transition: background 110ms ease, color 110ms ease;
-}
-.ns-db-side-item:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .side-item-text {
@@ -687,10 +676,7 @@ async function create() {
   color: var(--text-primary);
   text-align: left;
   flex-shrink: 0;
-  transition: background 100ms ease, border-color 100ms ease;
-}
-.ns-db-row:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .ns-db-row.is-selected {
   background: var(--accent-soft);
@@ -705,9 +691,23 @@ async function create() {
   color: var(--text-muted);
   flex-shrink: 0;
 }
-.ns-db-row:hover .ns-db-folder-ico,
 .ns-db-row.is-selected .ns-db-folder-ico {
   color: var(--accent-text);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stage-back-btn:hover,
+  .ns-crumb:hover:not(:disabled),
+  .ns-db-side-item:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .ns-db-row:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
+  .ns-db-row:hover .ns-db-folder-ico {
+    color: var(--accent-text);
+  }
 }
 
 .ns-db-name {

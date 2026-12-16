@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { Search } from "@lucide/vue";
 import type { Management } from "../features/sessions";
 import { modes, themes, useAppearance } from "../models";
 import { commandFile, sessionCommands } from "../shared/commands";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
 import { settingsSections } from "../shared/settings";
 import ModalFrame from "../ui/ModalFrame.vue";
+import WorkbenchIcon from "../ui/WorkbenchIcon.vue";
 
 const props = defineProps<{ actions: Management; node: DirectoryNode; stage: boolean; forkable: boolean; blocked: string | null; ready: boolean }>();
 const emit = defineEmits<{ cancel: []; fork: []; review: []; create: []; session: []; settings: [tab: string]; file: [path: string]; toggle: [] }>();
@@ -120,7 +120,7 @@ function keydown(event: KeyboardEvent) {
 <template>
   <ModalFrame medium flush title="命令中心" @cancel="emit('cancel')">
     <label class="cmd-search">
-      <Search :size="16" class="cmd-icon" />
+      <WorkbenchIcon name="search" :size="16" class="cmd-icon" />
       <input v-model="query" aria-label="搜索命令" role="combobox" aria-expanded="true" aria-controls="commands"
              :aria-activedescendant="index >= 0 ? 'cmd-' + index : undefined"
              placeholder="搜索会话、分支、文件或设置…" autocomplete="off" @keydown="keydown" />
@@ -134,7 +134,7 @@ function keydown(event: KeyboardEvent) {
               class="cmd-item" role="option" tabindex="-1" :aria-selected="i + start === index"
               :disabled="busy || (item.id === 'review' && !!blocked)"
               @mousedown.prevent @click="execute(item.id)">
-        <span class="cmd-label">{{ item.label }}</span>
+        <span class="cmd-label" :title="item.label">{{ item.label }}</span>
         <small class="cmd-hint">{{ item.hint }}</small>
       </button>
     </div>
@@ -164,6 +164,10 @@ function keydown(event: KeyboardEvent) {
 .cmd-icon {
   color: var(--accent-text);
   flex-shrink: 0;
+}
+
+.cmd-search:focus-within {
+  box-shadow: inset 0 -1px 0 var(--accent);
 }
 
 input {
@@ -196,6 +200,8 @@ input::placeholder {
 }
 
 .cmd-list {
+  min-width: 0;
+  min-height: 0;
   max-height: min(46dvh, 380px);
   overflow-y: auto;
   overflow-x: hidden;
@@ -204,7 +210,7 @@ input::placeholder {
 
 .cmd-item {
   width: 100%;
-  min-height: 34px;
+  min-height: var(--control-height);
   padding: 6px 10px;
   border-radius: 7px;
   display: flex;
@@ -212,10 +218,7 @@ input::placeholder {
   gap: 10px;
   text-align: left;
   position: relative;
-  transition: background 100ms ease, color 100ms ease;
-}
-.cmd-item:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .cmd-item[aria-selected="true"] {
   background: var(--accent-soft);
@@ -225,7 +228,10 @@ input::placeholder {
 .cmd-label {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-base);
   font-weight: 530;
 }
 
@@ -257,11 +263,15 @@ input::placeholder {
 .pages button {
   height: 24px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--accent-text);
 }
-.pages button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
+
+@media (hover: hover) and (pointer: fine) {
+  .cmd-item:hover:not(:disabled),
+  .pages button:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
 }
 
 .cmd-empty {

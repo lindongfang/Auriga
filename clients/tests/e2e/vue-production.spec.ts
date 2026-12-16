@@ -135,3 +135,60 @@ test("VPRD-003 Windows 窗口控制三键与左轨三模式底栏顺序", async 
   expect(winCalls).not.toContain("plugin:window|destroy");
   expect(errors).toEqual([]);
 });
+
+test("视觉与交互基线回归：遮罩层级、Windows 窄屏安全区、自绘复选框与平台快捷键", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  const { button, errors } = await openAgentSession(page, "daylight", false, [], undefined, "tauri-windows");
+
+  // ISS-017: 无论内核 UA，tauri-windows 侧栏命令中心按钮统一显示 Ctrl+K
+  await expect(page.locator(".search-kbd")).toHaveText("Ctrl+K");
+
+  // ISS-013: Windows <1140px 下右轨顶栏盖帽高度与对话顶栏严格齐平
+  await expect.poll(async () => page.evaluate(() => {
+    const header = document.querySelector(".chat-header")?.getBoundingClientRect().height ?? 0;
+    const cap = parseFloat(getComputedStyle(document.querySelector(".right-rail")!, "::after").height);
+    return Math.abs(header - cap) <= 1;
+  })).toBe(true);
+
+  // ISS-011: 一级弹窗遮罩层 z-index 严格高于左轨，防止左轨穿透
+  await button("设置").click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  await expect(dialog).toBeVisible();
+  const zOrder = await page.evaluate(() => ({
+    backdrop: Number(getComputedStyle(document.querySelector(".backdrop")!).zIndex),
+    rail: Number(getComputedStyle(document.querySelector(".rail")!).zIndex),
+  }));
+  expect(zOrder.backdrop).toBeGreaterThan(zOrder.rail);
+
+  // ISS-012: Windows 390×600 窄屏设置弹窗顶部不与右上角窗口三键重叠（弹窗打开时背景进入 aria-hidden，按定位器核对几何）
+  await page.setViewportSize({ width: 390, height: 600 });
+  await expect.poll(async () => {
+    const controls = await page.locator(".win-controls-dock").boundingBox();
+    const modal = await dialog.boundingBox();
+    return Boolean(controls && modal && modal.y >= controls.y + controls.height);
+  }).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // ISS-003: 新建会话弹窗复选框保持 appearance: none 自绘一致
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button("新建会话").click();
+  const checkboxAppearance = await page.locator('.modal input[type="checkbox"]').first()
+    .evaluate(el => getComputedStyle(el).appearance);
+  expect(checkboxAppearance).toBe("none");
+  await page.keyboard.press("Escape");
+  expect(errors).toEqual([]);
+});
+
+test("视觉与交互基线回归：macOS 顶部背景连续延展与快捷键提示", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { errors } = await openAgentSession(page, "daylight", false, [], undefined, "tauri-macos");
+  await expect(page.locator(".search-kbd")).toHaveText("⌘K");
+  const macGeometry = await page.evaluate(() => ({
+    wbPadTop: parseFloat(getComputedStyle(document.querySelector(".workbench")!).paddingTop),
+    railTop: Math.round(document.querySelector(".rail")!.getBoundingClientRect().top),
+    sidebarTop: Math.round(document.querySelector(".sidebar")!.getBoundingClientRect().top),
+  }));
+  expect(macGeometry).toEqual({ wbPadTop: 0, railTop: 0, sidebarTop: 0 });
+  expect(errors).toEqual([]);
+});

@@ -441,9 +441,6 @@ function statusLabel(status?: string) {
 .agent + .agent {
   margin-top: var(--sub-item-gap, 0px);
 }
-button.agent:hover {
-  background: var(--bg-surface-hover);
-}
 .agent.is-unavailable {
   opacity: 0.72;
   cursor: default;
@@ -591,12 +588,18 @@ button.agent:hover {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   align-self: flex-start;
-  transition: background 110ms ease, color 110ms ease;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.back-btn:hover,
-.load-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+
+@media (hover: hover) and (pointer: fine) {
+  button.agent:hover {
+    background: var(--bg-surface-hover);
+  }
+  .back-btn:hover,
+  .load-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
 }
 
 .hero-bot-ico {

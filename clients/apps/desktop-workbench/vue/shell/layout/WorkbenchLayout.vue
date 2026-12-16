@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef } from "vue";
+import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import PanelDivider from "./PanelDivider.vue";
 import type { sizes } from "./sizing";
 
@@ -77,13 +77,21 @@ function onSideOver(event: MouseEvent) {
   }, 180);
 }
 
-onBeforeUnmount(hideTip);
+onMounted(() => {
+  window.addEventListener("blur", hideTip);
+  window.addEventListener("keydown", hideTip);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("blur", hideTip);
+  window.removeEventListener("keydown", hideTip);
+  hideTip();
+});
 </script>
 
 <template>
   <div class="workbench" :class="{ 'stage-hidden': !stage }">
     <nav :inert="modalStage && stage && !geometry.dockRight" class="rail" aria-label="主导航栏"
-         @mouseover="onRailOver($event, 'left')" @mouseleave="hideTip" @pointerdown="hideTip"><slot name="rail" /></nav>
+         @mouseover="onRailOver($event, 'left')" @mouseleave="hideTip" @pointerdown="hideTip" @click="hideTip" @focusout="hideTip"><slot name="rail" /></nav>
     <button v-if="(sidebar && !geometry.dockLeft && !listOnly) || (stage && !geometry.dockRight)"
             class="shade" aria-label="收起抽屉" tabindex="-1" @click="$emit('dismiss')" />
     <aside v-if="sidebar" ref="sideEl" class="sidebar" :inert="stage && !geometry.dockRight" :class="{ drawer: !geometry.dockLeft && !listOnly }"
@@ -98,7 +106,7 @@ onBeforeUnmount(hideTip);
     <aside v-if="stage" class="stage" :class="{ drawer: !geometry.dockRight }"
            :style="{ width: geometry.panel + 'px' }" aria-label="协作区"><slot name="stage" /></aside>
     <nav class="rail right-rail" aria-label="右侧协作导航轨"
-         @mouseover="onRailOver($event, 'right')" @mouseleave="hideTip" @pointerdown="hideTip"><slot name="right" /></nav>
+         @mouseover="onRailOver($event, 'right')" @mouseleave="hideTip" @pointerdown="hideTip" @click="hideTip" @focusout="hideTip"><slot name="right" /></nav>
 
     <div v-if="railTip" class="rail-tooltip" :class="{ 'session-tip': railTip.multiline }" aria-hidden="true"
          :style="railTip.side === 'right'

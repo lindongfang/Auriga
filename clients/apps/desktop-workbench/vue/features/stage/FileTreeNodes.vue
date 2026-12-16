@@ -125,11 +125,7 @@ function splitPath(path: string) {
   gap: 5px;
   text-align: left;
   color: var(--text-secondary);
-  transition: background 110ms ease, color 110ms ease;
-}
-.ft-dir-row:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .ft-dir-row.has-changes {
   color: var(--text-primary);
@@ -199,10 +195,7 @@ function splitPath(path: string) {
   display: flex;
   align-items: center;
   gap: 4px;
-  transition: background 110ms ease;
-}
-.ft-file-wrap:hover {
-  background: var(--bg-surface-hover);
+  transition: background var(--duration-fast) ease;
 }
 .ft-file-wrap.is-active {
   background: var(--accent-soft);
@@ -253,9 +246,6 @@ function splitPath(path: string) {
   color: var(--text-secondary);
   font-weight: 500;
 }
-.ft-file-wrap:hover .ft-name {
-  color: var(--text-primary);
-}
 .tone-deleted .ft-name {
   color: var(--text-muted);
   font-weight: 450;
@@ -298,12 +288,27 @@ function splitPath(path: string) {
   flex-shrink: 0;
   transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
 }
-.ft-file-wrap:hover .tree-at-btn,
 .ft-file-wrap:focus-within .tree-at-btn {
   opacity: 1;
 }
-.tree-at-btn:hover {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+
+@media (hover: hover) and (pointer: fine) {
+  .ft-dir-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .ft-file-wrap:hover {
+    background: var(--bg-surface-hover);
+  }
+  .ft-file-wrap:hover .ft-name {
+    color: var(--text-primary);
+  }
+  .ft-file-wrap:hover .tree-at-btn {
+    opacity: 1;
+  }
+  .tree-at-btn:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
 }
 </style>

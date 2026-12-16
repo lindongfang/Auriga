@@ -246,9 +246,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--track-gap, 6px);
-  transition: background 120ms ease, box-shadow 120ms ease, color 120ms ease;
+  transition: background var(--duration-fast) ease, box-shadow var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.chat-topology-pill:hover,
 .chat-topology-pill.open {
   background: var(--bg-surface-hover);
   box-shadow: inset 0 0 0 1px var(--border-strong);
@@ -466,16 +465,24 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.chat-pop-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .chat-pop-btn.is-active,
 .chat-pop-btn.is-accent {
   color: var(--accent-text);
   background: var(--accent-soft);
   border-color: var(--accent-border);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chat-topology-pill:hover {
+    background: var(--bg-surface-hover);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    color: var(--text-primary);
+  }
+  .chat-pop-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+  }
 }
 </style>

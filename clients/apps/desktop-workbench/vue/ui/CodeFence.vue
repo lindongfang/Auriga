@@ -61,18 +61,23 @@ button {
   margin-left: auto;
   height: 22px;
   padding: 0 8px;
-  border-radius: 5px;
-  font-size: 11px;
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
   font-weight: 550;
   color: var(--text-secondary);
 }
-button:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+
+@media (hover: hover) and (pointer: fine) {
+  button:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
 }
 
 pre {
   margin: 0;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: 12px 14px;
   font: 12.5px/1.65 var(--font-mono);

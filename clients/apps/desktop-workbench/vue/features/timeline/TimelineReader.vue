@@ -260,7 +260,7 @@ function scroll() {
   const state = bound.value?.state;
   if (!el || !state || updating) return;
   pinned.value = live() && state.start + state.cells.length >= state.total &&
-    el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+    el.scrollHeight - el.scrollTop - el.clientHeight < 28;
   capture();
 }
 function restore() {
@@ -579,17 +579,14 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 120ms ease;
-}
-.attention-nav-btn:hover {
-  background: var(--amber-soft);
+  transition: background var(--duration-fast) ease;
 }
 
 .locate-btn {
   height: 28px;
   padding: 0 8px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--amber-text);
   background: transparent;
@@ -597,10 +594,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  transition: background 120ms ease, opacity 120ms ease;
-}
-.locate-btn:hover {
-  background: var(--amber-soft);
+  transition: background var(--duration-fast) ease, opacity var(--duration-fast) ease;
 }
 
 .reader-stage {
@@ -619,7 +613,7 @@ onBeforeUnmount(() => {
   overflow-x: hidden;
   overflow-anchor: none;
   overscroll-behavior-y: contain;
-  padding: 12px 16px;
+  padding: 12px 16px 44px;
   user-select: text;
   outline: none;
 }
@@ -670,9 +664,9 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   color: var(--text-muted);
   border-radius: var(--radius-pill);
-  transition: background 120ms ease, color 120ms ease;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.timeline-history button:is(:hover, :focus-visible):not(:disabled) {
+.timeline-history button:focus-visible:not(:disabled) {
   background: var(--bg-surface);
   color: var(--text-primary);
 }
@@ -721,10 +715,6 @@ onBeforeUnmount(() => {
 .tl-process-toggle > span {
   white-space: nowrap;
 }
-.tl-process-toggle:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 
 .tl-process-stat {
   color: var(--text-muted);
@@ -762,10 +752,6 @@ onBeforeUnmount(() => {
 }
 .group > summary::-webkit-details-marker {
   display: none;
-}
-.group > summary:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 
 .group-spark {
@@ -807,7 +793,7 @@ onBeforeUnmount(() => {
   left: 0;
   right: 10px;
   bottom: 0;
-  height: 46px;
+  height: 34px;
   background: var(--timeline-fade-bg);
   pointer-events: none;
   z-index: var(--level-fade);
@@ -815,14 +801,13 @@ onBeforeUnmount(() => {
 
 .latest {
   position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  right: 18px;
+  bottom: 10px;
   z-index: var(--level-float);
   height: 28px;
-  padding: 0 13px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--text-primary);
   background: var(--bg-elevated);
@@ -832,10 +817,26 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  transition: transform 120ms ease, border-color 120ms ease;
+  transition: transform var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
-.latest:hover {
-  border-color: var(--accent);
-  transform: translate(-50%, -1px);
+
+@media (hover: hover) and (pointer: fine) {
+  .attention-nav-btn:hover,
+  .locate-btn:hover {
+    background: var(--amber-soft);
+  }
+  .timeline-history button:hover:not(:disabled) {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
+  .tl-process-toggle:hover,
+  .group > summary:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .latest:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
 }
 </style>

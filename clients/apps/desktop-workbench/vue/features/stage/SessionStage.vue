@@ -337,11 +337,7 @@ onBeforeUnmount(() => {
   font-weight: 550;
   color: var(--text-secondary);
   flex-shrink: 0;
-  transition: background 110ms ease, color 110ms ease;
-}
-.stage-back-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .stage-tab-sep {
@@ -366,11 +362,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  transition: background 110ms ease, color 110ms ease;
-}
-.stage-icon-act:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 /* 仅在 < 640px 隐藏最右侧三图标导航轨时内联显示面板切换胶囊与关闭按钮 */
@@ -405,16 +397,24 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 110ms ease, color 110ms ease, box-shadow 110ms ease;
-}
-.compact-tab-btn:hover {
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
 .compact-tab-btn[aria-pressed="true"] {
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: var(--shadow-seg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stage-back-btn:hover,
+  .stage-icon-act:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .compact-tab-btn:hover {
+    color: var(--text-primary);
+  }
 }
 
 .stage-close {

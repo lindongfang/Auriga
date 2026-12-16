@@ -65,24 +65,26 @@ defineEmits<{ minimize: []; toggleMaximize: []; close: [] }>();
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .win-btn svg {
   flex-shrink: 0;
 }
 
-.win-btn:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-hairline);
-  color: var(--text-primary);
-}
+@media (hover: hover) and (pointer: fine) {
+  .win-btn:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-hairline);
+    color: var(--text-primary);
+  }
 
-.win-btn.win-close:hover {
-  background: var(--rose-solid);
-  border-color: var(--rose-solid);
-  color: var(--on-rose);
+  .win-btn.win-close:hover {
+    background: var(--rose-solid);
+    border-color: var(--rose-solid);
+    color: var(--on-rose);
+  }
 }
 </style>

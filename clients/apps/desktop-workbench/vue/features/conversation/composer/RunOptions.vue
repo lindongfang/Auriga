@@ -118,7 +118,6 @@ summary {
 summary::-webkit-details-marker {
   display: none;
 }
-summary:hover,
 .run-opts[open] > summary {
   background: var(--bg-surface-hover);
   border-color: var(--border-strong);
@@ -259,18 +258,22 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4.5px;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
-}
-button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 button[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-text);
   font-weight: 600;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  summary:hover,
+  button:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
 }
 
 b {

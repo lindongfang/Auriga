@@ -47,13 +47,13 @@ function selectDriver(driver: string) {
   <ModalFrame :medium="creating" :title="titles[kind]" :return-to="origin" @cancel="actions.cancel">
     <form class="ed-form" @submit.prevent="actions.submit(form)">
       <p class="ed-target">{{ node.label }}<template v-if="target"> · {{ target.title || "未命名会话" }}（{{ target.sessionId }}）</template></p>
-      <p v-if="editor.error" class="ed-alert" role="alert">{{ editor.error }}</p>
+      <p v-if="editor.error" class="ui-alert" role="alert">{{ editor.error }}</p>
 
       <template v-if="creating">
         <p class="ed-hint">临时会话仅在原上下文存续时可续聊，空闲回收或退出后可能需要新建，历史仍可查看。</p>
         <p v-if="fork" class="fork-path mono">派生当前会话 · {{ form.path }}</p>
         <div v-else class="path">
-          <label class="field-label">工作目录<input v-model="form.path" class="field-input mono" placeholder="~/ 或绝对路径" required autocomplete="off" :disabled="s.submitting" /></label>
+          <label class="field-label">工作目录<input v-model="form.path" class="ui-input field-input mono" placeholder="~/ 或绝对路径" required autocomplete="off" :disabled="s.submitting" /></label>
           <button ref="browseButton" type="button" class="btn-secondary browse-btn" :disabled="s.submitting" @click="browsing = true">
             <WorkbenchIcon name="folder" :size="13" />浏览文件夹
           </button>
@@ -79,7 +79,7 @@ function selectDriver(driver: string) {
           </div>
         </fieldset>
 
-        <p v-if="fork && form.driver" class="ed-status" role="status">{{ native ? "原生派生，继承当前会话历史" : "新建空白会话，不继承历史" }}，使用独立工作树。</p>
+        <p v-if="fork && form.driver" class="ui-status" role="status">{{ native ? "原生派生，继承当前会话历史" : "新建空白会话，不继承历史" }}，使用独立工作树。</p>
 
         <RunOptions v-if="!fork && options" :key="form.driver" creating :options="options" :disabled="s.submitting"
                     :model="form.model" :permission="form.permissionMode" @change="(key, value) => form[key] = value" />
@@ -87,25 +87,25 @@ function selectDriver(driver: string) {
         <label v-if="!fork" class="check-row"><input v-model="form.isolated" type="checkbox" :disabled="s.submitting" /> 使用独立工作树</label>
 
         <div v-if="form.isolated" class="wt-box">
-          <label class="field-label">基准分支<input v-model="form.base" class="field-input mono" placeholder="留空使用当前分支" :disabled="s.submitting" /></label>
-          <label class="field-label">新分支<input v-model="form.branch" class="field-input mono" required placeholder="例如 feature/new-task" :disabled="s.submitting" /></label>
-          <p v-if="treeError" class="ed-alert" role="status">{{ treeError }}</p>
+          <label class="field-label">基准分支<input v-model="form.base" class="ui-input field-input mono" placeholder="留空使用当前分支" :disabled="s.submitting" /></label>
+          <label class="field-label">新分支<input v-model="form.branch" class="ui-input field-input mono" required placeholder="例如 feature/new-task" :disabled="s.submitting" /></label>
+          <p v-if="treeError" class="ui-alert" role="status">{{ treeError }}</p>
         </div>
       </template>
 
       <label v-if="kind === 'create' || kind === 'rename' || (fork && !native && form.driver)" class="field-label">
-        会话标题<input v-model="form.title" class="field-input" :disabled="s.submitting" />
+        会话标题<input v-model="form.title" class="ui-input field-input" :disabled="s.submitting" />
       </label>
 
-      <p v-if="kind === 'delete'" class="ed-danger">此操作不可撤销，可能同时删除原生会话记录。</p>
+      <p v-if="kind === 'delete'" class="ui-danger">此操作不可撤销，可能同时删除原生会话记录。</p>
       <p v-if="kind === 'archive'" class="ed-hint">归档后可从已归档列表恢复。</p>
 
       <div v-if="cleanupPath" class="cleanup-box">
         <label class="check-row"><input v-model="form.cleanup" type="checkbox" :disabled="s.submitting" /> 同时清理受管工作树</label>
-        <p :class="form.cleanup ? 'ed-danger' : 'ed-hint'" class="mono">{{ cleanupPath }} · {{ form.cleanup ? "请求删除此目录及其内容，可能丢失未提交的更改，不可撤销。" : "保留工作树。" }}</p>
+        <p :class="form.cleanup ? 'ui-danger' : 'ed-hint'" class="mono">{{ cleanupPath }} · {{ form.cleanup ? "请求删除此目录及其内容，可能丢失未提交的更改，不可撤销。" : "保留工作树。" }}</p>
       </div>
 
-      <footer>
+      <footer class="ui-modal-foot ed-foot">
         <button type="button" class="btn-secondary" :disabled="s.submitting" @click="actions.cancel">取消</button>
         <button type="submit" :class="kind === 'delete' ? 'btn-danger' : 'btn-primary'" :disabled="s.submitting || !!treeError ||
           (kind === 'rename' && !form.title.trim()) || (creating && (!form.path.trim() || !form.driver))">
@@ -155,29 +155,8 @@ function selectDriver(driver: string) {
   color: var(--text-primary);
 }
 
-.ed-alert,
-.ed-status,
-.ed-danger {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.ed-alert {
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-}
-.ed-status {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-}
-.ed-danger {
-  color: var(--danger-text);
-  background: var(--rose-soft);
-  border: 1px solid var(--rose-border);
+.ed-form :is(.ui-alert, .ui-status, .ui-danger) {
+  margin-bottom: 0;
 }
 
 .path {
@@ -188,32 +167,18 @@ function selectDriver(driver: string) {
 }
 
 .browse-btn {
-  height: 34px;
+  height: var(--control-height);
 }
 
 .field-label {
   display: block;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 550;
   color: var(--text-secondary);
 }
 
 .field-input {
-  display: block;
-  width: 100%;
-  height: 34px;
   margin-top: 5px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  outline: none;
-}
-.field-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .recent {
@@ -237,15 +202,11 @@ function selectDriver(driver: string) {
 .recent-list button {
   width: 100%;
   padding: 5px 8px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   text-align: left;
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--text-primary);
   overflow-wrap: anywhere;
-}
-.recent-list button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--accent-text);
 }
 
 .driver-set {
@@ -256,7 +217,7 @@ function selectDriver(driver: string) {
 }
 .driver-set legend {
   margin-bottom: 6px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 550;
   color: var(--text-secondary);
 }
@@ -274,15 +235,11 @@ function selectDriver(driver: string) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 550;
   color: var(--text-secondary);
   background: var(--bg-surface-subtle);
   border: 1px solid var(--border-default);
-}
-.driver-pill:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 .driver-pill[aria-pressed="true"] {
   background: var(--accent-soft);
@@ -291,18 +248,25 @@ function selectDriver(driver: string) {
   font-weight: 620;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .recent-list button:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--accent-text);
+  }
+  .driver-pill:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+}
+
 .check-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
+  gap: 8px;
+  font-size: var(--font-size-sm);
   font-weight: 550;
   color: var(--text-primary);
-}
-input[type="checkbox"] {
-  appearance: auto;
-  -webkit-appearance: auto;
-  accent-color: var(--accent-solid);
+  cursor: pointer;
 }
 
 .wt-box,
@@ -316,10 +280,7 @@ input[type="checkbox"] {
   gap: 10px;
 }
 
-footer {
+.ed-foot {
   margin-top: 4px;
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 </style>

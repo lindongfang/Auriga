@@ -131,10 +131,16 @@ defineExpose({ focus: () => trigger.value?.focus() });
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.node-chip:hover:not(:disabled),
 .node-chip.open {
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .node-chip:hover:not(:disabled) {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
 }
 
 .node-chip.filtered {
@@ -260,16 +266,16 @@ defineExpose({ focus: () => trigger.value?.focus() });
   transform: translateY(-50%);
   width: 24px;
   height: 24px;
+  opacity: 0.65;
+  transition: opacity var(--duration-fast) ease, background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .node-entry:has(.node-cfg) .node-pick { padding-right: 32px; }
 
+.node-entry:focus-within .node-cfg { opacity: 1; }
+
 @media (hover: hover) and (pointer: fine) {
   .node-entry:not(.current):hover { background: var(--bg-surface-hover); }
-  .node-entry:not(:hover, :focus-within) .node-cfg {
-    opacity: 0;
-    pointer-events: none;
-  }
-  .node-entry:not(:hover, :focus-within) .node-pick { padding-right: 9px; }
+  .node-entry:hover .node-cfg { opacity: 1; }
 }
 </style>

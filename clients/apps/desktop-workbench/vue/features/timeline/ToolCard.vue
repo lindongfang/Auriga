@@ -180,10 +180,6 @@ summary.tool-row {
 summary.tool-row::-webkit-details-marker {
   display: none;
 }
-summary.tool-row:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 
 .tool-card.is-running > .tool-row {
   background: var(--accent-soft);
@@ -294,15 +290,22 @@ pre {
 button {
   height: 25px;
   padding: 0 9px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-xs);
   font-weight: 550;
   color: var(--accent-text);
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
 }
-button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
+
+@media (hover: hover) and (pointer: fine) {
+  summary.tool-row:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  button:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+  }
 }
 
 .more-btn {

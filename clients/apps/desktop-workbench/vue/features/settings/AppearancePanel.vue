@@ -9,7 +9,7 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 
 <template>
   <p class="app-hint">阅读宽度保存在本机。主题和对话过程仅在当前窗口生效。</p>
-  <p v-if="preferences.notice" class="app-alert" role="alert">{{ preferences.notice }}</p>
+  <p v-if="preferences.notice" class="ui-alert" role="alert">{{ preferences.notice }}</p>
 
   <fieldset class="app-card">
     <legend>主题</legend>
@@ -59,18 +59,8 @@ const labels = { daylight: "日光", obsidian: "黑曜石", slate: "岩灰" };
 <style scoped>
 .app-hint {
   margin: 0 0 12px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-muted);
-}
-
-.app-alert {
-  margin: 0 0 12px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
 }
 
 .app-card {
@@ -108,10 +98,7 @@ legend {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.theme-card:hover {
-  border-color: var(--accent-border);
+  transition: border-color var(--duration-fast) ease, background var(--duration-fast) ease;
 }
 .theme-card[aria-pressed="true"] {
   border-color: var(--accent);
@@ -222,14 +209,18 @@ legend {
   align-items: stretch;
   gap: 4px;
   text-align: left;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-.density-card:hover {
-  border-color: var(--accent-border);
+  transition: border-color var(--duration-fast) ease, background var(--duration-fast) ease;
 }
 .density-card[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .theme-card:hover,
+  .density-card:hover {
+    border-color: var(--accent-border);
+  }
 }
 
 .density-card-head {

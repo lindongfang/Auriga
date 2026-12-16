@@ -4,6 +4,7 @@ import { modeMeta, modes as displayModes, themes, useAppearance, type Message } 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import CommandCenter from "./CommandCenter.vue";
 import { filters } from "../shared/sidebar";
+import { isMacPlatform } from "../shared/settings";
 import { sidebar } from "./sidebar";
 import { SessionContext, SessionEditor, ExternalBrowser, type Management } from "../features/sessions";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
@@ -29,7 +30,7 @@ import NodeSwitcher from "./NodeSwitcher.vue";
 import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
 import { sizes } from "./layout/sizing";
 
-const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; remoteError?: boolean; actions: Management }>();
+const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; remoteError?: boolean; platform?: string | undefined; actions: Management }>();
 const nodeMenuOpen = defineModel<boolean>("nodeMenuOpen", { default: false });
 const emit = defineEmits<{ selectNode: [node: DirectoryNode]; settings: [node: DirectoryNode, origin: EventTarget | null, tab?: string] }>();
 const { state: s } = props.actions;
@@ -144,7 +145,9 @@ const themeIcons: Record<ThemeName, WorkbenchIconName> = {
   obsidian: "theme-obsidian",
   slate: "theme-slate",
 };
-const modHint = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘ + " : "Ctrl + ";
+const isMac = computed(() =>
+  isMacPlatform(props.platform || document.documentElement.dataset.platform, navigator.userAgent));
+const modHint = computed(() => (isMac.value ? "⌘ + " : "Ctrl + "));
 watch(() => geometry.value.dockRight, docked => {
   if (!docked && page.value) void nextTick(() => root.value?.querySelector<HTMLElement>(".stage button")?.focus());
 });
@@ -384,7 +387,7 @@ function startReview(trigger: EventTarget | null) {
   reviewing.value = true;
 }
 const commands = ref(false);
-const shortcut = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
+const shortcut = computed(() => (isMac.value ? "⌘K" : "Ctrl+K"));
 const canOpen = computed(() => !s.listing && !s.submitting && !s.editor && !external.directory && !external.pending);
 const ready = computed(() => !!s.history && !!s.selected && s.selected.generation === s.timeline?.displayGeneration);
 let commandOrigin: HTMLElement | null = null;
@@ -1203,10 +1206,6 @@ section.chat-pane {
   align-items: center;
   justify-content: center;
 }
-button.search-kbd:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 .search-kbd.is-hint {
   pointer-events: none;
   opacity: 0.78;
@@ -1226,10 +1225,6 @@ button.search-kbd:hover:not(:disabled) {
 .search-clear svg {
   width: 12px;
   height: 12px;
-}
-.search-clear:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 
 .filters {
@@ -1253,10 +1248,7 @@ button.search-kbd:hover:not(:disabled) {
   align-items: center;
   gap: 3.5px;
   white-space: nowrap;
-  transition: color 120ms ease;
-}
-.filters button:hover {
-  color: var(--text-primary);
+  transition: color var(--duration-fast) ease;
 }
 .filters button[aria-pressed="true"] {
   color: var(--text-primary);
@@ -1304,11 +1296,7 @@ button.search-kbd:hover:not(:disabled) {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: background 120ms ease, border-color 120ms ease;
-}
-.sidebar-locate:hover {
-  background: var(--bg-surface-hover);
-  border-color: var(--accent);
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 
 /* ==================== 侧栏会话滚动列表（树状垂直引导线与双行叶子） ==================== */
@@ -1357,10 +1345,6 @@ button.search-kbd:hover:not(:disabled) {
   color: var(--text-muted);
   align-self: flex-start;
 }
-.disclosure:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 .more-rows {
   margin: 1px 0 2px 4px;
 }
@@ -1383,11 +1367,7 @@ button.search-kbd:hover:not(:disabled) {
   align-items: center;
   gap: 4px;
   color: var(--text-secondary);
-  transition: background 110ms ease, color 110ms ease;
-}
-.tree-node-head:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .tree-node-toggle {
@@ -1424,9 +1404,6 @@ button.search-kbd:hover:not(:disabled) {
   letter-spacing: 0.01em;
   color: var(--text-secondary);
 }
-.tree-node-head:hover .node-tree-name {
-  color: var(--text-primary);
-}
 
 .tree-local-tag {
   flex-shrink: 0;
@@ -1452,15 +1429,10 @@ button.search-kbd:hover:not(:disabled) {
   flex-shrink: 0;
   color: var(--text-muted);
   opacity: 0;
-  transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
+  transition: opacity var(--duration-fast) ease, background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.tree-node-head:hover .node-plus-btn,
 .tree-node-head:focus-within .node-plus-btn {
   opacity: 1;
-}
-.node-plus-btn:hover:not(:disabled) {
-  background: var(--bg-surface-active);
-  color: var(--text-primary);
 }
 
 .tree-node-children {
@@ -1494,11 +1466,7 @@ button.search-kbd:hover:not(:disabled) {
   font-size: 11px;
   font-weight: 650;
   color: var(--text-secondary);
-  transition: background 110ms ease, color 110ms ease;
-}
-.stream-section-head:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .stream-section-head:disabled {
   opacity: 1;
@@ -1552,11 +1520,7 @@ button.search-kbd:hover:not(:disabled) {
   padding: 0 5px;
   border-radius: 6px;
   color: var(--text-secondary);
-  transition: background 110ms ease, color 110ms ease;
-}
-.directory:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .folder {
@@ -1641,7 +1605,6 @@ button.search-kbd:hover:not(:disabled) {
   opacity: 0;
   transition: opacity 110ms ease;
 }
-.directory:hover .dir-actions,
 .directory:focus-within .dir-actions,
 .dir-actions.is-open {
   opacity: 1;
@@ -1654,6 +1617,13 @@ button.search-kbd:hover:not(:disabled) {
     transform: none;
     padding-left: 0;
     background: transparent;
+  }
+  .node-plus-btn,
+  .row-more-btn {
+    opacity: 1;
+  }
+  .tree-leaf .leaf-r2 {
+    padding-right: 28px;
   }
 }
 
@@ -1671,10 +1641,6 @@ button.search-kbd:hover:not(:disabled) {
 .dir-act svg {
   width: 12.5px;
   height: 12.5px;
-}
-.dir-act:hover:not(:disabled) {
-  background: var(--bg-surface-active);
-  color: var(--text-primary);
 }
 .dir-act[aria-pressed="true"],
 .dir-act[aria-expanded="true"] {
@@ -1725,17 +1691,9 @@ button.search-kbd:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 7px;
-  transition: background 100ms ease, color 100ms ease;
-}
-.pop-item:hover:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .pop-item.is-danger {
-  color: var(--danger-text);
-}
-.pop-item.is-danger:hover:not(:disabled) {
-  background: var(--rose-soft);
   color: var(--danger-text);
 }
 
@@ -1787,9 +1745,7 @@ button.search-kbd:hover:not(:disabled) {
   position: relative;
   transition: background 110ms ease;
 }
-.tree-leaf:hover .row:not(:disabled):not([aria-current="true"]),
-.tree-leaf.menu-open .row:not([aria-current="true"]),
-.row:hover:not(:disabled):not([aria-current="true"]) {
+.tree-leaf.menu-open .row:not([aria-current="true"]) {
   background: var(--bg-surface-hover);
 }
 .row[aria-current="true"] {
@@ -1825,18 +1781,15 @@ button.search-kbd:hover:not(:disabled) {
   opacity: 0;
   transition: opacity 110ms ease, background 110ms ease, color 110ms ease;
 }
-.tree-leaf:hover .row-more-btn,
 .tree-leaf:focus-within .row-more-btn,
 .tree-leaf.menu-open .row-more-btn {
   opacity: 1;
 }
-.row-more-btn:hover:not(:disabled),
 .row-more-btn[aria-expanded="true"] {
   background: var(--bg-surface-active);
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
-.tree-leaf:hover .leaf-r2,
 .tree-leaf:focus-within .leaf-r2,
 .tree-leaf.menu-open .leaf-r2 {
   padding-right: 28px;
@@ -2143,7 +2096,6 @@ button.search-kbd:hover:not(:disabled) {
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.chat-header-right > .icon-btn:hover:not(:disabled),
 .chat-header-right .icon-btn.is-open {
   background: var(--bg-surface-hover);
   border-color: var(--border-hairline);
@@ -2173,7 +2125,6 @@ button.search-kbd:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.chat-cache-pill:hover,
 .chat-cache-pill:focus-visible {
   background: var(--bg-surface-hover);
   border-color: var(--border-hairline);
@@ -2202,6 +2153,13 @@ button.search-kbd:hover:not(:disabled) {
   }
   .chat-header {
     gap: 6px;
+  }
+  .chat-meta-line {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .chat-resume-hint {
+    flex-shrink: 0;
   }
 }
 
@@ -2324,7 +2282,6 @@ button.search-kbd:hover:not(:disabled) {
   white-space: nowrap;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.chat-density-btn:hover,
 .chat-density-btn.open {
   background: var(--bg-surface-hover);
   border-color: var(--border-hairline);
@@ -2367,9 +2324,6 @@ button.search-kbd:hover:not(:disabled) {
 .density-item svg {
   flex-shrink: 0;
 }
-.density-item:hover {
-  background: var(--bg-surface-hover);
-}
 .density-item.active {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -2408,9 +2362,6 @@ button.search-kbd:hover:not(:disabled) {
   white-space: nowrap;
   flex-shrink: 0;
 }
-.banner-reload-btn:hover:not(:disabled) {
-  background: var(--amber-soft);
-}
 
 .idle {
   margin: 0;
@@ -2441,11 +2392,75 @@ button.search-kbd:hover:not(:disabled) {
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
-.idle button:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
+
+@media (hover: hover) and (pointer: fine) {
+  button.search-kbd:hover:not(:disabled),
+  .search-clear:hover,
+  .disclosure:hover,
+  .tree-node-head:hover,
+  .stream-section-head:hover:not(:disabled),
+  .directory:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .filters button:hover,
+  .tree-node-head:hover .node-tree-name {
+    color: var(--text-primary);
+  }
+  .sidebar-locate:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--accent);
+  }
+  .tree-node-head:hover .node-plus-btn,
+  .tree-leaf:hover .row-more-btn {
+    opacity: 1;
+  }
+  .node-plus-btn:hover:not(:disabled),
+  .dir-act:hover:not(:disabled) {
+    background: var(--bg-surface-active);
+    color: var(--text-primary);
+  }
+  .directory:hover .dir-actions {
+    opacity: 1;
+    background: var(--dir-actions-hover-bg);
+  }
+  .pop-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .pop-item.is-danger:hover:not(:disabled) {
+    background: var(--rose-soft);
+    color: var(--danger-text);
+  }
+  .tree-leaf:hover .row:not(:disabled):not([aria-current="true"]),
+  .row:hover:not(:disabled):not([aria-current="true"]),
+  .density-item:hover {
+    background: var(--bg-surface-hover);
+  }
+  .row-more-btn:hover:not(:disabled) {
+    background: var(--bg-surface-active);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+  .tree-leaf:hover .leaf-r2 {
+    padding-right: 28px;
+  }
+  .chat-header-right > .icon-btn:hover:not(:disabled),
+  .chat-cache-pill:hover,
+  .chat-density-btn:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-hairline);
+    color: var(--text-primary);
+  }
+  .banner-reload-btn:hover:not(:disabled) {
+    background: var(--amber-soft);
+  }
+  .idle button:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+  }
 }
 
 .archived-dock-wrap {

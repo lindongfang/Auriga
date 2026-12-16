@@ -96,6 +96,7 @@
 | openspec/specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 单按钮与零预热 | VPRM-001、VPRM-005 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 引用与临时附件 | VPRM-002、VPRM-003、VPRM-006 |
+| openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 预览普通会话的草稿附件和引用 | VPRM-006 |
 | openspec/specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 草稿隔离与结果核对 | VPRM-003、VPRM-004、VPRM-005、VPRM-006 |
 | openspec/specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004 |
 | openspec/specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005 |

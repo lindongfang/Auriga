@@ -337,7 +337,6 @@ function paste(event: ClipboardEvent) {
   display: flex;
   align-items: center;
 }
-.choices button:hover,
 .choices button[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -386,11 +385,6 @@ function paste(event: ClipboardEvent) {
   border-left: 1px solid var(--border-hairline);
   flex-shrink: 0;
 }
-.chip-jump:hover:not(:disabled),
-.chip-close:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 
 .chips span {
   overflow: hidden;
@@ -429,10 +423,6 @@ function paste(event: ClipboardEvent) {
   font-size: 11.5px;
   color: var(--text-secondary);
   background: var(--bg-chrome);
-}
-.clear-rev:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 
 .tools {
@@ -480,12 +470,7 @@ function paste(event: ClipboardEvent) {
   color: var(--text-secondary);
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-.tool-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .verify-btn {
@@ -521,7 +506,6 @@ function paste(event: ClipboardEvent) {
 .composer-context.is-critical {
   color: var(--context-tone-critical);
 }
-.composer-context:hover,
 .composer-context:focus-visible {
   background: var(--bg-surface-hover);
 }
@@ -668,11 +652,7 @@ function paste(event: ClipboardEvent) {
   flex-shrink: 0;
   background: var(--accent-solid);
   color: var(--on-accent);
-  transition: transform 120ms ease, background 120ms ease, opacity 120ms ease;
-}
-.main:not(.stop):hover:not(:disabled) {
-  background: var(--accent-solid-hover);
-  transform: translateY(-1px);
+  transition: transform var(--duration-fast) ease, background var(--duration-fast) ease, opacity var(--duration-fast) ease;
 }
 .main:disabled {
   opacity: 0.38;
@@ -707,5 +687,30 @@ function paste(event: ClipboardEvent) {
 }
 .dock-status:not(:empty) {
   padding: 0 12px 8px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .choices button:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .chip-jump:hover:not(:disabled),
+  .chip-close:hover:not(:disabled),
+  .clear-rev:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .tool-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+  }
+  .composer-context:hover {
+    background: var(--bg-surface-hover);
+  }
+  .main:not(.stop):hover:not(:disabled) {
+    background: var(--accent-solid-hover);
+    transform: translateY(-1px);
+  }
 }
 </style>

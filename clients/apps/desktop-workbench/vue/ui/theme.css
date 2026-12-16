@@ -11,16 +11,30 @@
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
 
   --reading-width: 780px;
+  --radius-xs: 5px;
+  --radius-control: 6px;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-xl: 16px;
   --radius-pill: 9999px;
 
+  --control-height: 34px;
+  --control-height-sm: 30px;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-base: 13px;
+  --font-size-body: 14px;
+  --font-size-title: 15px;
+  --font-size-modal: 16px;
+  --duration-fast: 120ms;
+  --duration-normal: 140ms;
+
   --safe-top: 0px;
   --safe-right: 0px;
   --safe-bottom: 0px;
   --safe-left: 0px;
+  --modal-safe-top: 0px;
 
   --level-fade: 13;
   --level-float: 15;
@@ -30,6 +44,7 @@
   --level-panel: 42;
   --level-rail: 45;
   --level-popover: 50;
+  --level-modal-shade: 55;
   --level-modal: 60;
   --level-nested: 70;
 
@@ -410,7 +425,7 @@
 
 /* 平台安全区与阅读列宽映射 */
 [data-platform="tauri-macos"] { --safe-top: 28px; --safe-left: 72px; }
-[data-platform="tauri-windows"] { --safe-right: 102px; }
+[data-platform="tauri-windows"] { --safe-right: 102px; --modal-safe-top: 40px; }
 [data-reading="720"] { --reading-width: 720px; }
 [data-reading="920"] { --reading-width: 920px; }
 
@@ -450,6 +465,78 @@ button, input, textarea {
   color: inherit;
   appearance: none;
   -webkit-appearance: none;
+}
+
+/* 防线 1：全站统一语义自绘复选框与单选框，保留原生角色与键盘语义 */
+input[type="checkbox"],
+input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  background: var(--bg-input);
+  border: 1.5px solid var(--border-strong);
+  cursor: pointer;
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+input[type="checkbox"] {
+  border-radius: var(--radius-xs);
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="checkbox"]::after {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  margin-bottom: 1.5px;
+  border-right: 2px solid var(--on-accent);
+  border-bottom: 2px solid var(--on-accent);
+  transform: rotate(45deg) scale(0);
+  transition: transform var(--duration-fast) ease;
+}
+
+input[type="radio"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--on-accent);
+  transform: scale(0);
+  transition: transform var(--duration-fast) ease;
+}
+
+input[type="checkbox"]:checked,
+input[type="radio"]:checked {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+}
+
+input[type="checkbox"]:checked::after {
+  transform: rotate(45deg) scale(1);
+}
+
+input[type="radio"]:checked::after {
+  transform: scale(1);
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  input[type="checkbox"]:hover:not(:disabled):not(:checked),
+  input[type="radio"]:hover:not(:disabled):not(:checked) {
+    border-color: var(--accent);
+    background: var(--bg-surface-hover);
+  }
 }
 
 button {
@@ -526,17 +613,17 @@ input, textarea, code, pre {
 .btn-secondary,
 .btn-danger,
 .btn-ghost {
-  height: 30px;
+  height: var(--control-height-sm);
   padding: 0 12px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  font-weight: 550;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .btn-primary {
@@ -544,18 +631,11 @@ input, textarea, code, pre {
   color: var(--on-accent);
   border: 1px solid transparent;
 }
-.btn-primary:hover:not(:disabled) {
-  background: var(--accent-solid-hover);
-}
 
 .btn-secondary {
   background: var(--secondary-control-bg);
   border: 1px solid var(--border-strong);
   color: var(--text-secondary);
-}
-.btn-secondary:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
 }
 
 .btn-danger {
@@ -563,40 +643,27 @@ input, textarea, code, pre {
   border: 1px solid var(--rose-border);
   color: var(--danger-text);
 }
-.btn-danger:hover:not(:disabled) {
-  background: var(--rose-solid);
-  border-color: var(--rose-solid);
-  color: var(--on-rose);
-}
 
 .btn-ghost {
   height: 26px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
-  font-size: 12px;
-}
-.btn-ghost:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  font-size: var(--font-size-sm);
 }
 
 .icon-btn {
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   color: var(--text-secondary);
-  transition: background 120ms ease, color 120ms ease;
-}
-.icon-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .icon-btn[aria-pressed="true"],
 .icon-btn[aria-expanded="true"] {
@@ -618,18 +685,15 @@ input, textarea, code, pre {
 .st-seg-btn {
   height: 25px;
   padding: 0 9px;
-  border-radius: 6px;
-  font-size: 12px;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  transition: background 110ms ease, color 110ms ease, box-shadow 110ms ease;
-}
-.st-seg-btn:hover:not(:disabled) {
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
 .st-seg-btn[aria-pressed="true"],
 .st-seg-btn[aria-current="true"],
@@ -640,15 +704,126 @@ input, textarea, code, pre {
   box-shadow: var(--shadow-seg);
 }
 
+/* 公共表面卡片、提示条、表单输入与弹窗底栏原语 */
+.ui-card {
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-default);
+  overflow: hidden;
+}
+
+.ui-card-head {
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-hairline);
+}
+.ui-card-head h3 {
+  margin: 0;
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ui-alert,
+.ui-status,
+.ui-danger {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  line-height: 1.55;
+}
+.ui-alert {
+  color: var(--amber-text);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+.ui-status {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+.ui-danger {
+  color: var(--danger-text);
+  background: var(--rose-soft);
+  border: 1px solid var(--rose-border);
+}
+
+.ui-input,
+.ui-textarea {
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  user-select: text;
+  outline: none;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.ui-input {
+  height: var(--control-height);
+  padding: 0 10px;
+}
+.ui-textarea {
+  padding: 8px 10px;
+  line-height: 1.55;
+}
+.ui-input:focus,
+.ui-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.ui-modal-foot {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--accent-solid-hover);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: var(--rose-solid);
+    border-color: var(--rose-solid);
+    color: var(--on-rose);
+  }
+  .btn-ghost:hover:not(:disabled),
+  .icon-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .st-seg-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+}
+
 .st-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
   height: 20px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 550;
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
   flex-shrink: 0;
   border: 1px solid transparent;
 }
@@ -659,8 +834,16 @@ input, textarea, code, pre {
 .st-badge.muted { color: var(--text-muted); background: var(--bg-chrome); border-color: var(--border-hairline); }
 
 @media (pointer: coarse) {
+  :root {
+    --control-height: 38px;
+    --control-height-sm: 34px;
+  }
   .icon-btn {
-    min-width: 32px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .btn-ghost,
+  .st-seg-btn {
     min-height: 32px;
   }
 }

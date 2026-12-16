@@ -2,7 +2,7 @@
 import { themes, useAppearance } from "./models";
 import { usePreferenceRuntime } from "./models/preferences";
 import { useWorktreeToggle } from "./models/sessionDefaults";
-import { settingsSections } from "./shared/settings";
+import { isMacPlatform, settingsSections } from "./shared/settings";
 import HarnessIcon from "./ui/HarnessIcon.vue";
 import ModalFrame from "./ui/ModalFrame.vue";
 import WindowControls from "./ui/WindowControls.vue";
@@ -49,8 +49,6 @@ const themeIcons: Record<ThemeName, WorkbenchIconName> = {
   obsidian: "theme-obsidian",
   slate: "theme-slate",
 };
-const modHint = /Macintosh|Mac OS X/.test(navigator.userAgent) ? "⌘ + " : "Ctrl + ";
-
 const preferences = usePreferenceRuntime();
 preferences.restore(() => window.localStorage);
 const appearance = useAppearance();
@@ -62,6 +60,8 @@ watch(() => appearance.width, width => { root.dataset.reading = String(width); }
 const initialPlatform = detectInitialPlatform();
 if (initialPlatform) root.dataset.platform = initialPlatform;
 const platform = shallowRef(initialPlatform);
+const modHint = computed(() =>
+  isMacPlatform(platform.value || root.dataset.platform, navigator.userAgent) ? "⌘ + " : "Ctrl + ");
 const maximized = shallowRef(false);
 const winControls = createWindowControls();
 let stopMaximized: (() => void) | undefined = initialPlatform === "tauri-windows"
@@ -288,7 +288,7 @@ onBeforeUnmount(() => {
     <div class="app-viewport">
       <SessionWorkspace v-if="active" :key="active.node.nodeId + ':' + active.node.epoch"
                         v-model:node-menu-open="nodeMenuOpen"
-                        :node="active.node" :nodes="nodes" :remote-error="error === 'remotes'"
+                        :node="active.node" :nodes="nodes" :remote-error="error === 'remotes'" :platform="platform"
                         :actions="active.actions" @select-node="enter($event, true)" @settings="configure" />
 
       <div v-else class="workspace standby">
@@ -373,7 +373,7 @@ onBeforeUnmount(() => {
     </div>
 
     <SettingsCenter v-if="settings" :connections="connections" :node="settings.node" :actions="settings.actions" :nodes="nodes"
-                    @close="dismiss" @switch="configure" @toggle-worktree="toggleWorktree(settings.node)" />
+                    :platform="platform" @close="dismiss" @switch="configure" @toggle-worktree="toggleWorktree(settings.node)" />
     <ModalFrame v-if="win.guard" title="确认关闭窗口" @cancel="lifecycle.cancel">
       <p class="guard-text">{{ win.guard }}</p>
       <p v-if="win.closeError" role="alert" class="guard-error">{{ win.closeError }}</p>

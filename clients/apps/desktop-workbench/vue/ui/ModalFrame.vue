@@ -49,7 +49,8 @@ onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanc
   position: fixed;
   inset: 0;
   background: var(--modal-mask);
-  z-index: var(--level-shade);
+  z-index: var(--level-modal-shade);
+  transition: opacity var(--duration-normal) ease;
 }
 
 .backdrop.nested {
@@ -58,12 +59,12 @@ onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanc
 
 .modal {
   position: fixed;
-  top: 50%;
+  top: calc(50% + var(--modal-safe-top) / 2);
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: var(--level-modal);
   width: min(440px, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - var(--modal-safe-top) - 24px);
   overflow: auto;
   overflow-wrap: anywhere;
   background: var(--bg-elevated);
@@ -100,7 +101,7 @@ onBeforeMount(() => { opener = props.returnTo ?? (document.activeElement instanc
 
 h2 {
   margin: 0 0 12px;
-  font-size: 16px;
+  font-size: var(--font-size-modal);
   font-weight: 650;
   color: var(--text-primary);
 }

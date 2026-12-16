@@ -574,10 +574,6 @@ function splitPath(path: string) {
   justify-content: center;
   color: var(--text-muted);
 }
-.file-search-clear:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-}
 
 .stage-filter-bar {
   width: 100%;
@@ -609,10 +605,7 @@ function splitPath(path: string) {
   align-items: center;
   justify-content: center;
   white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
-}
-.stage-filter-btn:hover:not(:disabled) {
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
 .stage-filter-btn.active {
   background: var(--bg-elevated);
@@ -630,11 +623,7 @@ function splitPath(path: string) {
   justify-content: center;
   color: var(--text-muted);
   flex-shrink: 0;
-  transition: background 110ms ease, color 110ms ease;
-}
-.stage-refresh-btn:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .stage-scope-note {
@@ -687,6 +676,7 @@ function splitPath(path: string) {
 /* ==================== IDE 紧凑目录文件树 ==================== */
 .files {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   padding: 8px 8px 18px;
@@ -697,6 +687,8 @@ function splitPath(path: string) {
 }
 .files.compact {
   flex: none;
+  min-width: 0;
+  min-height: 0;
   flex-direction: row;
   align-items: center;
   gap: 3px;
@@ -718,18 +710,14 @@ function splitPath(path: string) {
 .compact-file-pill {
   height: 21px;
   padding: 0 7px;
-  border-radius: 5px;
-  font-size: 11.5px;
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
   font-weight: 500;
   color: var(--text-muted);
   background: transparent;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 100ms ease, color 100ms ease;
-}
-.compact-file-pill:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .compact-file-pill.is-active {
   background: var(--accent-soft);
@@ -740,14 +728,11 @@ function splitPath(path: string) {
 .more-files {
   margin-top: 4px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--accent-text);
   font-weight: 550;
-}
-.more-files:hover {
-  background: var(--bg-surface-hover);
 }
 
 /* ==================== 会话轮次补丁快照分组 ==================== */
@@ -794,9 +779,6 @@ function splitPath(path: string) {
 }
 .diff-item > summary::-webkit-details-marker {
   display: none;
-}
-.diff-item > summary:hover {
-  background: var(--bg-surface-hover);
 }
 
 .diff-file-ico {
@@ -904,10 +886,7 @@ function splitPath(path: string) {
   color: var(--accent-text);
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
-  transition: background 110ms ease;
-}
-.snap-btn:hover {
-  background: var(--bg-surface-hover);
+  transition: background var(--duration-fast) ease;
 }
 
 /* ==================== 打开文件的一体化审阅顶栏（对齐原型 .file-stage-topbar） ==================== */
@@ -964,11 +943,7 @@ function splitPath(path: string) {
   font-weight: 550;
   color: var(--text-secondary);
   flex-shrink: 0;
-  transition: background 110ms ease, color 110ms ease;
-}
-.back-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .head-sep {
@@ -1011,11 +986,26 @@ function splitPath(path: string) {
   justify-content: center;
   color: var(--text-muted);
   flex-shrink: 0;
-  transition: background 110ms ease, color 110ms ease;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.copy-path-ico:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+
+@media (hover: hover) and (pointer: fine) {
+  .file-search-clear:hover,
+  .stage-refresh-btn:hover:not(:disabled),
+  .compact-file-pill:hover,
+  .back-btn:hover,
+  .copy-path-ico:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .stage-filter-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+  .more-files:hover,
+  .diff-item > summary:hover,
+  .snap-btn:hover {
+    background: var(--bg-surface-hover);
+  }
 }
 
 .opened-mode {

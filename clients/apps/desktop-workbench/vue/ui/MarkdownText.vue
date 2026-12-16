@@ -37,7 +37,7 @@ const blocks = computed(() => parse(props.text));
 
 <style scoped>
 .prose {
-  font-size: 14px;
+  font-size: var(--font-size-body);
   line-height: 1.65;
   overflow-wrap: anywhere;
   user-select: text;
@@ -95,6 +95,8 @@ li + li {
   margin-top: 3px;
 }
 .table-wrap {
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   border-radius: var(--radius-sm);
   border: 1px solid var(--divider);

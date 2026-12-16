@@ -258,11 +258,7 @@ const submit = (action: Parameters<ApprovalActions["submit"]>[1]) => props.actio
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease;
-}
-.gate-ghost-link:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .gate-body {
@@ -398,24 +394,11 @@ pre {
   color: var(--on-accent);
   font-weight: 600;
 }
-.actions button.tone-allow:hover:not(:disabled) {
-  background: var(--accent-solid-hover);
-}
-
-.actions button.tone-always:hover:not(:disabled),
-.actions button.tone-neutral:hover:not(:disabled) {
-  background: var(--bg-surface-hover);
-  border-color: var(--text-muted);
-}
 
 .actions button.tone-reject-once {
   background: var(--reject-once-bg);
   border-color: var(--reject-once-border);
   color: var(--amber-text);
-}
-.actions button.tone-reject-once:hover:not(:disabled) {
-  background: var(--amber-soft);
-  border-color: var(--amber);
 }
 
 .actions button.tone-reject-always,
@@ -424,10 +407,29 @@ pre {
   border-color: var(--reject-always-border);
   color: var(--danger-text);
 }
-.actions button.tone-reject-always:hover:not(:disabled),
-.actions button.tone-cancel:hover:not(:disabled) {
-  background: var(--rose-soft);
-  border-color: var(--reject-always-hover-border);
+
+@media (hover: hover) and (pointer: fine) {
+  .gate-ghost-link:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+  .actions button.tone-allow:hover:not(:disabled) {
+    background: var(--accent-solid-hover);
+  }
+  .actions button.tone-always:hover:not(:disabled),
+  .actions button.tone-neutral:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--text-muted);
+  }
+  .actions button.tone-reject-once:hover:not(:disabled) {
+    background: var(--amber-soft);
+    border-color: var(--amber);
+  }
+  .actions button.tone-reject-always:hover:not(:disabled),
+  .actions button.tone-cancel:hover:not(:disabled) {
+    background: var(--rose-soft);
+    border-color: var(--reject-always-hover-border);
+  }
 }
 
 .opt-id {

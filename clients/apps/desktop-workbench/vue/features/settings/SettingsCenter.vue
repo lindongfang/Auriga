@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { X } from "@lucide/vue";
 import { settingsSections } from "../../shared/settings";
 import type { Settings } from "../../actions/system";
 import type { DirectoryNode } from "../../shared/directory";
@@ -13,8 +12,9 @@ import GatewayPanel from "./GatewayPanel.vue";
 import DriversPanel from "./DriversPanel.vue";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
+import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings; connections: NodeActions }>();
+const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; actions: Settings; connections: NodeActions; platform?: string | undefined }>();
 const emit = defineEmits<{ close: []; switch: [node: DirectoryNode]; toggleWorktree: [] }>();
 const s = computed(() => props.actions.state);
 const path = ref("");
@@ -59,14 +59,14 @@ watch(() => props.actions, () => { path.value = ""; });
                       :aria-pressed="target.nodeId === node.nodeId" @click="emit('switch', target)">{{ target.label }}</button>
             </div>
             <button class="close-btn" aria-label="关闭设置" title="关闭设置" @click="emit('close')">
-              <X :size="15" /><span>关闭设置</span>
+              <WorkbenchIcon name="x" :size="15" /><span>关闭设置</span>
             </button>
           </div>
         </header>
 
         <div class="page">
-          <p v-if="s.notice" class="st-alert" role="alert">{{ s.notice }}</p>
-          <p v-if="s.busy" class="st-status" role="status">正在处理…</p>
+          <p v-if="s.notice" class="ui-alert" role="alert">{{ s.notice }}</p>
+          <p v-if="s.busy" class="ui-status" role="status">正在处理…</p>
 
           <GatewayPanel v-if="local && (s.tab === '网关服务' || s.tab === '信任设备')" :key="s.tab"
                         :devices="s.tab === '信任设备'" :actions="actions.gateway" />
@@ -80,17 +80,17 @@ watch(() => props.actions, () => { path.value = ""; });
               <button class="btn-secondary" :disabled="s.busy" @click="actions.refresh">刷新账单</button>
               <button ref="trigger" class="btn-primary" :disabled="s.busy || !s.stats" @click="ask">冷态压缩瘦身</button>
             </div>
-            <p v-if="s.compacted" class="st-status" role="status">
+            <p v-if="s.compacted" class="ui-status" role="status">
               已瘦身 {{ s.compacted.sessions }} 个会话、{{ s.compacted.agents }} 个子代理、{{ s.compacted.items }} 条记录。
               释放逻辑空间 {{ bytes(s.compacted.logical) }}，清理 {{ s.compacted.files }} 个文件（{{ bytes(s.compacted.bytes) }}），
               回收 {{ s.compacted.pages }} 页，跳过 {{ s.compacted.skipped }} 个活跃会话。
             </p>
             <template v-if="s.stats">
-              <p v-for="(warning, i) in s.stats.warnings" :key="i" class="st-alert" role="alert">
+              <p v-for="(warning, i) in s.stats.warnings" :key="i" class="ui-alert" role="alert">
                 {{ warning.kind }} · 当前 {{ bytes(warning.actual) }}，阈值 {{ bytes(warning.threshold) }}
               </p>
-              <div class="st-card">
-                <div class="st-card-head">
+              <div class="ui-card">
+                <div class="ui-card-head">
                   <h3>受管空间 · {{ bytes(s.stats.total) }}</h3>
                   <span class="mono muted-meta">磁盘可用 {{ s.stats.available === null ? "未知" : bytes(s.stats.available) }}</span>
                 </div>
@@ -105,8 +105,8 @@ watch(() => props.actions, () => { path.value = ""; });
                   已折叠 {{ s.stats.compacted }} 条，自动瘦身{{ s.stats.auto ? "已启用" : "已关闭" }}。</p>
               </div>
 
-              <div v-if="s.stats.dirs.length" class="st-card">
-                <div class="st-card-head"><h3>驱动原生目录</h3></div>
+              <div v-if="s.stats.dirs.length" class="ui-card">
+                <div class="ui-card-head"><h3>驱动原生目录</h3></div>
                 <div v-for="(dir, i) in s.stats.dirs" :key="i" class="st-dir-row">
                   <span>{{ dir.name }} · {{ dir.count }} 个文件 · <strong class="mono">{{ bytes(dir.bytes) }}</strong> {{ dir.truncated ? "（已截断）" : "" }}</span>
                   <span v-if="local" class="dir-path mono">{{ dir.path }}</span>
@@ -119,8 +119,8 @@ watch(() => props.actions, () => { path.value = ""; });
             <div class="st-toolbar">
               <button class="btn-primary" :disabled="s.busy" @click="actions.doctor">运行健康自检</button>
             </div>
-            <div v-if="s.report" class="st-card">
-              <div class="st-card-head">
+            <div v-if="s.report" class="ui-card">
+              <div class="ui-card-head">
                 <h3 class="mono">{{ s.report.os }} · {{ s.report.arch }}</h3>
               </div>
               <div class="st-diag-list">
@@ -138,15 +138,15 @@ watch(() => props.actions, () => { path.value = ""; });
           </template>
 
           <template v-else-if="s.tab === '数据备份' && local">
-            <div class="st-card">
+            <div class="ui-card">
               <p class="st-desc">输入本机备份文件的绝对路径。恢复操作需要在终端中确认。</p>
               <div class="backup-bar">
-                <input v-model="path" class="st-input mono" @input="s.backup = null; s.notice = ''" :disabled="s.busy" aria-label="备份路径" autocomplete="off" placeholder="备份文件路径（.auribak）" />
+                <input v-model="path" class="ui-input st-input mono" @input="s.backup = null; s.notice = ''" :disabled="s.busy" aria-label="备份路径" autocomplete="off" placeholder="备份文件路径（.auribak）" />
                 <button class="btn-primary" :disabled="s.busy" @click="actions.backup(path)">生成备份</button>
               </div>
             </div>
-            <div v-if="s.backup" class="st-card">
-              <div class="st-card-head"><h3>备份已生成</h3></div>
+            <div v-if="s.backup" class="ui-card">
+              <div class="ui-card-head"><h3>备份已生成</h3></div>
               <div class="st-diag-list">
                 <p class="mono">{{ s.backup.path }} · {{ bytes(s.backup.bytes) }} · 数据版本 {{ s.backup.schema }}</p>
                 <p class="mono">身份指纹 {{ s.backup.fingerprint }}</p>
@@ -158,8 +158,8 @@ watch(() => props.actions, () => { path.value = ""; });
           </template>
 
           <template v-else-if="s.tab === '节点连接' && !basic">
-            <div v-if="local" class="st-card">
-              <div class="st-card-head">
+            <div v-if="local" class="ui-card">
+              <div class="ui-card-head">
                 <h3>本机宿主 · <span class="mono">{{ node.nodeId }}</span></h3>
                 <button ref="trigger" class="btn-danger" :disabled="s.busy || actions.stopping()" @click="ask">
                   {{ actions.stopping() ? "等待宿主断开" : "停止本机宿主" }}
@@ -173,14 +173,14 @@ watch(() => props.actions, () => { path.value = ""; });
           </template>
 
           <WorkbenchPanel v-else :key="JSON.stringify([node.nodeId, node.epoch, s.tab])"
-                          :tab="s.tab" :node="node" :version="actions.version" @toggle-worktree="emit('toggleWorktree')" />
+                          :tab="s.tab" :node="node" :version="actions.version" :platform="platform" @toggle-worktree="emit('toggleWorktree')" />
         </div>
       </div>
     </div>
 
     <ModalFrame v-if="s.confirmation && local && s.tab === '节点连接'" nested title="确认停止本机宿主" @cancel="s.confirmation = false">
       <p class="confirm-body">目标节点 {{ node.nodeId }}。停机将关闭本机后台服务，影响正在运行的任务和连接。之后可显式重新连接宿主。</p>
-      <div class="confirm-foot">
+      <div class="ui-modal-foot">
         <button class="btn-secondary" @click="s.confirmation = false">取消</button>
         <button class="btn-danger" @click="actions.shutdown">确认停机</button>
       </div>
@@ -188,7 +188,7 @@ watch(() => props.actions, () => { path.value = ""; });
 
     <ModalFrame v-if="s.confirmation && s.tab === '存储空间'" nested title="确认冷态瘦身" @cancel="s.confirmation = false">
       <p class="confirm-body">目标节点 {{ node.label }}（{{ node.nodeId }}）。仅折叠冷态过程，保留主对话和图像附件。折叠的过程不可恢复。</p>
-      <div class="confirm-foot">
+      <div class="ui-modal-foot">
         <button class="btn-secondary" @click="s.confirmation = false">取消</button>
         <button class="btn-primary" @click="actions.confirm">确认瘦身</button>
       </div>
@@ -200,7 +200,8 @@ watch(() => props.actions, () => { path.value = ""; });
 .settings {
   display: grid;
   grid-template-columns: 188px minmax(0, 1fr);
-  height: min(640px, calc(100dvh - 48px));
+  height: min(640px, calc(100dvh - var(--modal-safe-top) - 32px));
+  min-width: 0;
   min-height: 0;
   background: var(--bg-canvas);
 }
@@ -212,6 +213,7 @@ watch(() => props.actions, () => { path.value = ""; });
   padding: 14px 10px;
   overflow-y: auto;
   overflow-x: hidden;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -253,11 +255,7 @@ watch(() => props.actions, () => { path.value = ""; });
   font-weight: 500;
   color: var(--text-secondary);
   position: relative;
-  transition: background 110ms ease, color 110ms ease;
-}
-.st-nav button:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 .st-nav button[aria-current="true"] {
   background: var(--accent-soft);
@@ -298,7 +296,7 @@ watch(() => props.actions, () => { path.value = ""; });
 
 .st-header h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-title);
   font-weight: 650;
   color: var(--text-primary);
 }
@@ -317,42 +315,29 @@ watch(() => props.actions, () => { path.value = ""; });
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 500;
   color: var(--text-secondary);
   background: var(--bg-chrome);
   border: 1px solid var(--border-hairline);
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
 }
-.close-btn:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
+
+@media (hover: hover) and (pointer: fine) {
+  .st-nav button:hover,
+  .close-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
 }
 
 .page {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 16px 20px 22px;
-}
-
-.st-alert,
-.st-status {
-  margin: 0 0 12px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-.st-alert {
-  color: var(--amber-text);
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-}
-.st-status {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
 }
 
 .st-toolbar {
@@ -361,32 +346,6 @@ watch(() => props.actions, () => { path.value = ""; });
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
-}
-
-.st-card {
-  margin-bottom: 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface-subtle);
-  border: 1px solid var(--border-default);
-  overflow: hidden;
-}
-
-.st-card-head {
-  padding: 11px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  border-bottom: 1px solid var(--border-hairline);
-  background: var(--bg-elevated);
-}
-
-.st-card-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--text-primary);
 }
 
 .muted-meta {
@@ -477,19 +436,8 @@ watch(() => props.actions, () => { path.value = ""; });
 .st-input {
   flex: 1;
   min-width: 180px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  font-size: 12.5px;
-  outline: none;
-  user-select: text;
-}
-.st-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  width: auto;
+  height: var(--control-height-sm);
 }
 
 .st-code {
@@ -498,29 +446,23 @@ watch(() => props.actions, () => { path.value = ""; });
   border-radius: var(--radius-sm);
   background: var(--bg-code);
   border: 1px solid var(--border-default);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text-primary);
   user-select: text;
 }
 
 .confirm-body {
-  margin: 0 0 16px;
-  font-size: 13px;
+  margin: 0;
+  font-size: var(--font-size-base);
   line-height: 1.6;
   color: var(--text-secondary);
-}
-
-.confirm-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
 }
 
 @media (max-width: 640px) {
   .settings {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    height: min(640px, calc(100dvh - 32px));
+    height: min(640px, calc(100dvh - var(--modal-safe-top) - 24px));
   }
   .st-brand {
     display: none;

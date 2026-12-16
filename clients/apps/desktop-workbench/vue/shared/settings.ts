@@ -13,6 +13,14 @@ export function settingsSections(scope: DirectoryNode["settings"]) {
   ];
 }
 
+/**
+ * 优先依据宿主上报的平台标识判定是否为 macOS，未显式指定时回退至浏览器 UA。
+ */
+export function isMacPlatform(platform?: string, userAgent = ""): boolean {
+  if (platform) return platform === "tauri-macos";
+  return /Macintosh|Mac OS X/.test(userAgent);
+}
+
 export function shortcutList(writable: boolean, mac: boolean) {
   const mod = mac ? "⌘ + " : "Ctrl + ";
   const groups = [{ name: "工作台", items: [[mod + ",", "打开设置"], ["Esc", "逐层返回"]] }];
