@@ -36,6 +36,33 @@ npm run check:package:windows -- --out "$area\a" --sha256 $hashA --scratch "$are
 
 单包检查省略两个重复参数。独立读取 MSI 摘要、表结构和行、两种入口读出的嵌入 DLL、导出、CAB 成员及其实际字节。用 dumpbin 分别检查 x64 架构、子系统与导入，拒绝开发库、调试库和未知库。核验不运行待核程序。查看 `read\checked.json`、`read\repeat\checked.json`、两边的 `controls\rejections.json` 和 `read\comparison.json`。交叉核对相同来源、特性、版本、工具与资源，另列每次程序、各节、CAB、DLL、整包摘要、时间戳和 PackageCode。程序摘要有差异须定位并记录，不能用时间戳取代来源核验。每件实物必须与所属构建的输入字节相同。两次构建的文件不要混用。未完成检查的 `unverified` 不可作为候选。
 
+### 单独核验 Vue 候选
+
+仅按[集成变更的 EX-01](../../openspec/changes/integrate-vue-workbench/plan.md#ex-01-windows-测试包选择候选实施前记录)在隔离环境使用。上面的两次默认组包与复核照常执行。候选与默认包的文件名、版本和安装身份相同，务必另用两个尚不存在的输出目录和两份可信摘要，禁止覆盖原包、装入现有用户环境或发布。
+
+```powershell
+node --test testing/ci/windows/workbench.test.mjs
+npm run package:windows -- --vue-candidate --out "$area\vue-a" --samples --offline
+npm run package:windows -- --vue-candidate --out "$area\vue-b" --samples --offline
+```
+
+按前述方式单独交接两次成功输出的 `Assembly SHA-256`，分别设为 `$vueHashA`、`$vueHashB`。同一条复核命令的两个制品必须对应同一入口。
+
+```powershell
+npm run check:package:windows -- --vue-candidate --out "$area\vue-a" --sha256 $vueHashA --scratch "$area\vue-read" --repeat "$area\vue-b" --repeat-sha256 $vueHashB
+```
+
+候选通过 `npm --prefix clients run build:vue` 生成独立的 `dist/vue-candidate`，只在桌面 Cargo 构建时传入对应的 `TAURI_CONFIG`。核对 `pair.json`、`assembly.json`、每份 MSI 相邻清单和 `checked.json` 的 `workbench` 均为 `vue-candidate`。核验器将 `pair.json` 的 `desktop.frontendDist`、`desktop.depInfo` 与发行目标 `auri-desktop.d` 中的实际程序路径和资源逐项核对，保留原构建目录供复读。默认包沿用原清单，不补标记。
+
+再分别执行以下反例，各自应以 `wrong-workbench` 拒绝。使用正确交接的摘要，避免因其他原因失败而误判。
+
+```powershell
+npm run check:package:windows -- --out "$area\vue-a" --sha256 $vueHashA --scratch "$area\reject-vue"
+npm run check:package:windows -- --vue-candidate --out "$area\a" --sha256 $hashA --scratch "$area\reject-default"
+```
+
+按[IVS-013 至 016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-013-windows-默认安装包构建和来源回读)分列默认与候选证据。来源核验后，候选实际装载、安装及维护仍须在独立的授权可还原快照上验证。
+
 ## 2. 独立客户端与本人授权
 
 把 A 的 `pair.json` 中 `node.file`、`desktop.file` 对应文件复制到干净的同一私有目录 `$pair`，保留原程序名。逐个反查 SHA-256。确认只有这两个程序，系统已具备 WebView2。`$auri` 指向其中的 `auri.exe`。普通本机组由程序新建私有测试根。

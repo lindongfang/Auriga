@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { equal, json, measure, ps, requireFact, target } from './material.mjs'
 import { inspectImage } from './image-checks.mjs'
-import { verifySource, walk } from './source.mjs'
+import { verifySource } from './source.mjs'
+import { candidateProof, requireWorkbench, webFiles } from './workbench.mjs'
+
+export { webFiles }
 
 const text = path => readFileSync(path, 'utf8')
 const item = (root,name) => ({ name, ...measure(join(root,name)) })
@@ -14,13 +17,6 @@ export function productVersion(source) {
   requireFact(version && json(join(source,'package.json')).version === version &&
     json(join(source,'clients/apps/desktop/src-tauri/tauri.conf.json')).version === version, 'product-version')
   return version
-}
-
-export function webFiles(source) {
-  const web = join(source,'clients/apps/desktop/dist/web')
-  const paths = walk(web)
-  requireFact(paths.includes('index.html') && paths.some(f => f.endsWith('.js')) && paths.some(f => f.endsWith('.css')), 'web-assets')
-  return paths.map(name => item(web,name))
 }
 
 export function requireOrdinary(artifacts) {
@@ -38,7 +34,7 @@ export function requireImage(path, role, expected, chain) {
   for (const key of Object.keys(image)) equal(expected[key],image[key],'wrong-payload')
 }
 
-export function cargoProof(root, stage, version) {
+export function cargoProof(root, stage, version, vueCandidate, web) {
   const gui = stage === 'desktop'
   const bin = gui ? 'auri-desktop' : 'auri'
   const manifest = gui ? 'clients/apps/desktop/src-tauri' : 'crates/node'
@@ -78,21 +74,23 @@ export function cargoProof(root, stage, version) {
   }
   return {
     file, features:result.features, rustFlags:flags,
+    ...(gui && vueCandidate ? candidateProof(root,file,web) : {}),
     logs:['.tree','.jsonl','.log'].map(suffix => item(root,'logs/'+stage+suffix)),
   }
 }
 
-export function verifyPair(root, chain, anchor, development) {
+export function verifyPair(root, chain, anchor, development, vueCandidate) {
   const file = join(root,'pair.json')
   equal(measure(file).sha256, anchor, 'pair-anchor')
   const pair = json(file)
+  requireWorkbench(pair,vueCandidate)
   const source = join(root,'source')
   const provenance = json(join(root,'source.json'))
   requireSource(pair,provenance,development)
   equal(verifySource(root,provenance),pair.source,'wrong-tree')
   equal(inputs(source),pair.locks,'wrong-locks')
   equal(productVersion(source),pair.product,'wrong-product')
-  equal(webFiles(source),pair.web,'wrong-web')
+  equal(webFiles(source,vueCandidate),pair.web,'wrong-web')
   for (const role of ['control','node','desktop']) {
     const expected = pair[role]
     const desktop = role === 'desktop'
@@ -101,7 +99,10 @@ export function verifyPair(root, chain, anchor, development) {
       '--message-format=json-render-diagnostics','-vv']
     equal(expected.args,args,'wrong-cargo-arguments')
     equal(expected.flags,role === 'node' ? '-Ctarget-feature=+crt-static' : null,'wrong-build-flags')
-    const receipt = cargoProof(root,role,pair.product)
+    const receipt = cargoProof(root,role,pair.product,vueCandidate,pair.web)
+    if (!desktop || !vueCandidate) {
+      requireFact(!Object.hasOwn(expected,'frontendDist') && !Object.hasOwn(expected,'depInfo'), 'unexpected-desktop-config')
+    }
     for (const key of Object.keys(receipt)) equal(expected[key],receipt[key],'wrong-build-record')
     const path = join(root,receipt.file)
     if (role === 'control') {

@@ -6,6 +6,7 @@ import { current, releases, upgrade, versions } from './family.mjs'
 import { equal, measure, ps, requireFact, store } from './material.mjs'
 import { toolchain } from './image-checks.mjs'
 import { verifyPair } from './verify-pair.mjs'
+import { marker } from './workbench.mjs'
 import { buildGuard } from './build-guard.mjs'
 import { pack } from './cabinet.mjs'
 import { database } from './installer-tables.mjs'
@@ -31,9 +32,9 @@ function identity(variant) {
   }
 }
 
-export function assemble(root, anchor, {samples,development}) {
+export function assemble(root, anchor, {samples,development,vueCandidate}) {
   const chain = toolchain()
-  const pair = verifyPair(root,chain,anchor,development)
+  const pair = verifyPair(root,chain,anchor,development,vueCandidate)
   const fileInfo = installerFileInfo(root,pair)
   const media = pack(root,pair,chain)
   const cabinet = join(root,'media','auriga.cab')
@@ -54,14 +55,14 @@ export function assemble(root, anchor, {samples,development}) {
     equal(measure(cabinet),media,'media-replaced')
     ps('msi-database.ps1',['Create',join(pending,file),ddl],{err:join(dir,'database.err')})
     const detail = {
-      kind, file, development, commit:pair.commit, pair:anchor, product:pair.product, upgrade,
+      kind, file, development, ...marker(vueCandidate), commit:pair.commit, pair:anchor, product:pair.product, upgrade,
       release:releases[kind.version], media, msi:measure(join(pending,file)),
       payload:{node:pair.node.sha256,desktop:pair.desktop.sha256,guard:guard.sha256},
     }
     store(join(pending,manifest), detail)
     receipts.push({ ...kind, manifest:measure(join(pending,manifest)), guard })
   }
-  const index = {format:1,pair:anchor,development,samples,commit:pair.commit,media,receipts}
+  const index = {format:1,pair:anchor,development,...marker(vueCandidate),samples,commit:pair.commit,media,receipts}
   store(join(root,'assembly.json'),index)
   return measure(join(root,'assembly.json')).sha256
 }

@@ -20,10 +20,12 @@ function execute() {
   const args = mode === 'build' ? {offline:flag, samples:flag, jobs:value} : {sha256:value,scratch:value,repeat:value,'repeat-sha256':value}
   const { values } = parseArgs({
     args:process.argv.slice(3),
-    options:{ out:value, development:flag, ...args }, allowPositionals:false,
+    options:{ out:value, development:flag, 'vue-candidate':flag, ...args }, allowPositionals:false,
   })
   const {out,development} = values
+  const vueCandidate = values['vue-candidate']
   requireFact(out,'provide-an-absolute-output-root')
+  if (vueCandidate) console.log('VUE CANDIDATE FOR ISOLATED TESTS ONLY')
   if (mode === 'check') {
     const {sha256,scratch} = values
     requireFact(scratch && /^[a-f0-9]{64}$/.test(sha256),'provide-trusted-sha256-and-fresh-scratch')
@@ -32,9 +34,9 @@ function execute() {
     requireFact((!repeat && !second) || (repeat && /^[a-f0-9]{64}$/.test(second) && second !== sha256),
       'provide-independent-build-and-second-sha256')
     const work = freshRoot(scratch)
-    const result = checkPackages(out,work,sha256,development)
+    const result = checkPackages(out,work,sha256,development,{vueCandidate})
     if (repeat) {
-      const proof = checkPackages(repeat,freshRoot(join(work,'repeat')),second,development)
+      const proof = checkPackages(repeat,freshRoot(join(work,'repeat')),second,development,{vueCandidate})
       const match = compareBuilds(work,[{root:out,proof:result},{root:repeat,proof}])
       console.log('Matching inputs, payload SHA-256 equality '+JSON.stringify(match))
     }
@@ -44,12 +46,12 @@ function execute() {
   const {jobs,samples,offline} = values
   requireFact(!jobs || /^[1-9][0-9]?$/.test(jobs),'jobs-out-of-range')
   const root = freshRoot(out)
-  const options = {jobs,samples,offline,development}
+  const options = {jobs,samples,offline,development,vueCandidate}
   const pair = buildPair(root,options)
   const proof = measure(join(root,'pair.json')).sha256
   const anchor = assemble(root,proof,options)
   // 生成与核验分开，两次都按实际字节读回。控制程序另从源编译，禁止运行待核载荷。
-  const checked = checkPackages(root,freshRoot(join(root,'readback')),anchor,development,{ staging:true })
+  const checked = checkPackages(root,freshRoot(join(root,'readback')),anchor,development,{ staging:true,vueCandidate })
   const primary = checked.checked.find(r => r.kind.version === current && r.kind.trial === 'ordinary')
   const model = guardChecks(join(root,'guard-tests'),toolchain(),primary.kind,pair)
   store(join(root,'model.json'),model)

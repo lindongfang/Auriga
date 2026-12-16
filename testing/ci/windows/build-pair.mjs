@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { equal, invoke, measure, ps, requireFact, store, target } from './material.mjs'
 import { inspectImage, toolchain } from './image-checks.mjs'
 import { exportSource, verifySource } from './source.mjs'
-import { cargoProof, inputs, productVersion, webFiles } from './verify-pair.mjs'
+import { cargoProof, inputs, productVersion } from './verify-pair.mjs'
+import { desktopConfig, marker, webCommand, webFiles } from './workbench.mjs'
 
 function toolEnvironment(offline, jobs) {
   const env = {}
@@ -18,7 +19,7 @@ function toolEnvironment(offline, jobs) {
 }
 
 export function buildPair(root, options) {
-  const { offline, jobs, development } = options
+  const { offline, jobs, development, vueCandidate } = options
   console.log('Checking Git source and toolchain')
   const env = toolEnvironment(offline, jobs)
   const chain = toolchain()
@@ -29,7 +30,7 @@ export function buildPair(root, options) {
   const cargo = (args, extra) => invoke('cargo.exe', args, { cwd: source, env, phase: 'cargo', ...extra })
   const runNode = (args, extra) => invoke(process.execPath, args, { cwd: source, env, phase: 'npm', ...extra })
   const record = {
-    commit: provenance.commit, development, target, offline,
+    commit: provenance.commit, development, ...marker(vueCandidate), target, offline,
     product: productVersion(source), locks: inputs(source),
     versions: {
       node: process.version, npm: runNode([chain.npm, '--version']), msvc: chain.msvc, sdk: chain.sdk,
@@ -51,11 +52,11 @@ export function buildPair(root, options) {
       for (const [label, args] of [
         ['root', ['ci','--ignore-scripts','--no-fund','--no-audit']],
         ['clients', ['--prefix','clients','ci','--ignore-scripts','--no-fund','--no-audit']],
-        ['web', ['run','build:web']],
+        ['web', webCommand(vueCandidate)],
       ]) runNode([chain.npm,...args], { out: join(logs,label+'.out'), err: join(logs,label+'.err'), phase: 'web-'+label })
-      record.web = webFiles(source)
+      record.web = webFiles(source,vueCandidate)
     } else {
-      for (const folder of ['node_modules','clients/node_modules','clients/apps/desktop/dist/web']) {
+      for (const folder of ['node_modules','clients/node_modules',vueCandidate ? 'clients/apps/desktop/dist' : 'clients/apps/desktop/dist/web']) {
         requireFact(!existsSync(join(source,folder)), 'frontend-before-node')
       }
     }
@@ -71,8 +72,9 @@ export function buildPair(root, options) {
     cargo(['tree','--locked',...platform,'-p',pkg,'-e','normal,features'], {
       env: scoped, out: join(logs,stage+'.tree'), err: join(logs,stage+'.tree.err'), phase: 'tree-'+stage,
     })
-    cargo(args, { env: scoped, out: join(logs, stage+'.jsonl'), err: join(logs, stage+'.log'), phase: 'build-'+stage })
-    const receipt = cargoProof(root, stage, record.product)
+    const buildEnv = { ...scoped, ...desktopConfig(stage,vueCandidate) }
+    cargo(args, { env: buildEnv, out: join(logs, stage+'.jsonl'), err: join(logs, stage+'.log'), phase: 'build-'+stage })
+    const receipt = cargoProof(root, stage, record.product, vueCandidate, record.web)
     const path = join(root,receipt.file)
     if (stage === 'control') {
       const library = invoke(chain.dumpbin, ['/nologo','/dependents',path])
@@ -92,7 +94,7 @@ export function buildPair(root, options) {
     console.log(stage + ' ' + image.sha256)
   }
   record.source = verifySource(root,provenance)
-  equal(webFiles(source),record.web,'web-changed')
+  equal(webFiles(source,vueCandidate),record.web,'web-changed')
   equal(inputs(source),record.locks,'lock-changed')
   store(join(root,'pair.json'),record)
   return record
