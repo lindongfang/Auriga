@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { sessionActions } from "../../apps/desktop/vue/actions/management";
-import { setup, row, tick, side, history } from "../support/session-bridge";
+import { setup, row, tick, side, history, isStream } from "../support/session-bridge";
 
 const workspacePath = "/repo", harnessId = "custom";
 const native = { workspacePath, harnessId, nativeSessionId: "native", title: "Imported" };
@@ -317,6 +317,54 @@ it.each(["ok", "exit", "refresh", "row", "first", "id", "driver", "directory", "
     expect(f.state.notice).not.toContain("private-marker");
     await f.ext.adopt(false);
     expect(f.payloads("external_session_prompt")).toHaveLength(1);
+    f.dispose(true);
+  });
+
+it.each(["empty", "known", "sent", "stale", "mismatch", "side", "watermark", "gap", "wrongScope", "running", "incomplete"])(
+  "VEXT-003 IVW-016 登记后无持久历史，只有完整空页能以无游标方式跟随 %s", async issue => {
+    const f = await fixture();
+    await f.preview();
+    const send = issue === "sent";
+    if (send) f.state.text = "continue";
+    const pending = f.ext.adopt(send);
+    f.reply("external_session_prompt", { sessionId: adopted.sessionId, generation: "g",
+      newlyRegistered: issue !== "known", runId: send ? "turn" : null });
+    await tick();
+    f.reply("session_list", { sessions: [base, { ...adopted, isRunning: issue === "running" }] });
+    await tick();
+    if (issue === "stale") f.push([base, { ...adopted, generation: "later" }]);
+    const generation = issue === "mismatch" ? "other" : null;
+    f.reply("session_history_page", { ...history("empty", null), sessionId: adopted.sessionId, generation,
+      hasWriteGap: issue === "gap", firstTurnComplete: issue !== "incomplete",
+      persistedWatermarkSeq: issue === "watermark" ? 1 : 0 });
+    f.reply("session_subagents_list", { sessionId: adopted.sessionId,
+      generation: issue === "side" ? "g" : generation, subagents: issue === "wrongScope" ? side.subagents : [] });
+    await pending;
+    const streams = f.frames.map(entry => entry.frame).filter(isStream);
+    if (issue === "empty" || issue === "known") {
+      expect(f.s.selected?.sessionId).toBe(adopted.sessionId);
+      expect(f.s.timeline?.mode).toBe("following");
+      expect(f.s.timeline?.index.generation).toBeNull();
+      expect(f.s.timeline?.displayGeneration).toBe("g");
+      expect(f.s.timeline?.history?.mainItems).toEqual([]);
+      expect(streams).toHaveLength(1);
+      expect(streams[0]?.target.resumeCursor).toBeNull();
+      f.deliver({ type: "stream_delta", subscriptionId: streams[0]!.subscriptionId, frame: {
+        streamId: adopted.sessionId, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 }, mergeMode: "replace",
+        delta: { itemKey: "first", kind: "assistant_message", turnIndex: 0, isComplete: true, textDelta: "first" },
+      } });
+      expect(f.s.timeline?.index.generation).toBe("g");
+      expect(f.s.timeline?.index.snapshot().mainItems.map(item => item.text)).toEqual(["first"]);
+    } else {
+      expect(f.s.selected).toBeNull();
+      expect(streams).toEqual([]);
+      expect(f.state.notice).toContain("核对");
+    }
+    for (const name of ["session_history_page", "session_subagents_list"]) {
+      expect(f.payloads(name)).toEqual([expect.objectContaining({ sessionId: adopted.sessionId, generation: send ? "g" : null })]);
+    }
+    expect(f.payloads("external_session_prompt")).toHaveLength(1);
+    expect(f.payloads("session_prompt")).toEqual([]);
     f.dispose(true);
   });
 

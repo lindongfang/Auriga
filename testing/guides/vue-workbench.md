@@ -59,6 +59,10 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 
 | 模式 | 核对范围及额外输入 |
 | --- | --- |
+| `Empty` | 在全新空数据根只读切换目录、会话、归档，核对本机在线、管理入口和独立状态响应。关窗后同一节点仍在线，显式停机后核对受控驱动没有启动、双库中会话与展示内容均为空。见 [VSMS-008](../../openspec/changes/integrate-vue-workbench/tests.md#vsms-008-windows-隔离空宿主只读验证) |
+| `SharedQueue`、`SharedApproval` | 每次开启两扇普通候选窗口，共用本轮独立节点，使用两个隔离的 WebView 配置目录。先让两端均取得可用操作，再用线程屏障同时调用窗口控件，必须实测两次调用重叠。队列争最后一格，检查接纳、明确拒绝、保留草稿和三项取消。审批同时选相反结果，检查两端收敛、审计、原生实收与零覆写。调用重叠只代表客户端竞争，节点按协议串行处理。见 [IVW-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-016-普通双进程的会话共享队列和审批闭环) |
+| `SharedQuestions`、`SharedChild` | 使用上述两个窗口与屏障。多题给出冲突答案，核对去重后的选项、两端回看、实际答复及下一次审批取消。子代理一端接收实时事件，另一端重开后先按需展开子代理。检查两端子详情各有一张只读待办，主画布各有唯一操作，核对相反裁决和后续跳过。断言两种操作均保存正确来源 |
+| `ExternalPreview`、`ExternalRegister`、`ExternalSend` | 分别用新根先建立一条普通对照会话，显式打开目录菜单，翻页预览第二个受控原生线程。依次在独立运行中退出、仅登记、带正文发送接管。停机后比较双库与原生实收，预览不写入、登记不发送、提交不附加预览正文。在 `clients` 目录先 `npm run build:vue`，再用 `node node_modules/@playwright/test/cli.js test --config playwright.host-vue.config.ts tests/host/vue-external.spec.mjs` 跨内核验证[首次跟随后实际发送](../../clients/tests/host/vue-external.spec.mjs)。见 [VEXT-001 至 003](../../openspec/changes/integrate-vue-workbench/tests.md#vext-001-目录入口分页与驱动切换) |
 | `Loop` | 真实桌面启动独立节点，新建与冷读、普通与大文件、任务区、发送、允许一次、停止跟随、重开、中断。核对受控 Codex 的原文、覆写与审批响应 |
 | `Config` | 使用相同的受控 Codex。验证设置、主题、冷热新建、已取消选择、两个工作区、未声明模型及按需探测，核对两次启动、每条连接的请求序号与 8 个回合的原生参数。失败时只附请求号数字或无效标识，不能输出请求内容 |
 | `Acp` | 将 `MockPath` 与 `Driver` 摘要换成下述 Windows 静态 `mock_acp_harness`。验证首次发现、缓存、新建、连续多轮、数值审批选项、队列、中断及重启续聊。同一会话重启前后驱动复用请求号 9001，先选数字 `42`，再选字符串 `allow_once`，两张卡和两条审计必须各自匹配。停机后逐帧核对受控驱动实收和合成双库，结束项的合帧正文按存储约定核对空串，取消还要核对单独的原生请求与响应 |

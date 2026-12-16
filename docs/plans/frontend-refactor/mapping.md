@@ -71,6 +71,26 @@
 | 直接发送失败保留草稿并按本次结果提示 | WKBN-052、WKBN-053 | VCTX、VPRM | 保留 |
 | 切换与重连隔离恢复反馈 | WKBN-052、WKBN-054 | VCTX、VNOD | 保留 |
 
+### 原套件中未单列映射的七个定义
+
+[原用例正文](../../../testing/suites/desktop-workbench/tests.md)有 56 个定义，原 54 行需求关联只显式引用其中 49 个。下表补充其余七个定义的追溯入口。原根入口联测集中在 WKBN-038、039。仍应逐项查旧定义及对应的新入口断言，不能由联测总数或文件名推定其余场景已通过。
+
+| 原用例 | 切换前仍须核对的行为 | 候选用例 |
+|---|---|---|
+| WKBN-005 | 会话生命周期、权限、共享队列、临时图的回收和转正 | VSMS-001 至 006、VPRM-001、003 至 006、IVW-016 至 018 |
+| WKBN-007 | 外部原生会话零写入浏览、能力不足、预览隔离和显式登记 | VEXT-001 至 003、VPRD-004 |
+| WKBN-008 | 受限运维、脱敏诊断、备份、停机与只读原文查看 | VSYS-001 至 003、VWIN-003、VSTG-003、IVW-023 |
+| WKBN-009 | 关窗取消和确认、异常断连、恢复、窄屏溢出与安全区 | VWIN-001、002、VPRD-002、003、IVS-010、011 |
+| WKBN-013 | 网关开关、配对码、本人确认、权限和撤销 | VGWY-001 至 003、IVS-012 |
+| WKBN-014 | 本机与远端账单、软水位、确认瘦身与权限限制 | VSYS-002、IVW-023 |
+| WKBN-017 | 仅通知角色的提示、推送脱敏、分级撤销与远端隔离 | VGWY-002、003、VSYS-001、IVS-012 |
+
+### 清退前的测试边界
+
+- [时间线与恢复测试](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts)前段以共享协议为主。末尾四例调用旧工作台状态，分别核对同名条目、主子游标、截断预览与换代。切换时保留共享断言，逐条核对 CTI、VTLM、IVW-008、009 的接线和反例，不能按文件整体删除。
+- [协议传输](../../../clients/tests/unit/contract-client-transport.test.ts)、[历史协议样本](../../../clients/tests/unit/history-wire.test.ts)、[多节点](../../../clients/tests/unit/multinode-client.test.ts)和[时间线索引](../../../clients/tests/unit/timeline-index.test.ts)不依赖旧源码。两套构建顺序和反例见[产物隔离检查](../../../clients/tests/production-build.test.mjs)。正式切换后仍须检查实际模块图、懒加载块、预览隔离和唯一正式入口。
+- [驱动凭据隔离检查](../../../crates/node/tests/agy_acp_guardrails.rs)显式要求旧入口存在。切换时把其中有效约束迁到实际生产目录，覆盖 Vue 单文件组件及共享模块。连同 [UI 缺陷模板](../../../.github/ISSUE_TEMPLATE/ai-ui-qa-bug.yml)和[扫描配置](../../../.gitleaks.toml)逐条核对历史引用。全历史仍有效的固定样本需保留原依据，不能扩大例外。
+
 ### Vue 源用例去向
 
 按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 先验证候选隔离，彻底清退检查留在第 6 批。VPRD-006、007 要求实机、同一制品和回退，不能以模拟桥代签。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。

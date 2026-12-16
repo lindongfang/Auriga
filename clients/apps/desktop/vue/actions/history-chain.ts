@@ -25,7 +25,7 @@ export async function historyChain(api: SessionApi, id: string, generation: Gene
     const position = page.nextContinuation ?? null;
     const next = page.nextCursorTurn ?? null;
     if (!active() || page.sessionId !== id || (page.subagentSessionId ?? null) !== scope ||
-        (gen == null && (start || boundary !== 0 || scope !== null)) || (gen != null && !gen.trim()) ||
+        (gen == null && (start || boundary !== 0 || page.persistedWatermarkSeq !== 0 || scope !== null)) || (gen != null && !gen.trim()) ||
         (generation !== null && gen !== generation) || page.recoveryId != null || page.requiredScopes != null ||
         !natural(boundary) || !natural(page.persistedWatermarkSeq) || page.persistedWatermarkSeq < boundary ||
         typeof page.hasWriteGap !== "boolean" || typeof page.lastTurnComplete !== "boolean" ||

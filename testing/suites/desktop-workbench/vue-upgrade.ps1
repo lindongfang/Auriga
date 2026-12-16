@@ -8,7 +8,7 @@ CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出
 回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 param(
-  [ValidateSet('Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
@@ -82,7 +82,7 @@ function Invoke-FixtureProcess([string]$File,[string[]]$Arguments,[switch]$Captu
     }
     if (!$output.Wait(3000) -or !$discard.Wait(3000)) { throw 'child streams failed' }
     if ($process.ExitCode) {
-      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|latency|concurrent|acp|config)-state\.mjs:\d+:\d+)"') {
+      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
         Write-Host "TRACE assertion=$($Matches[1])"
       }
       if ($Mode -eq 'Config' -and $Capture -and
@@ -356,6 +356,7 @@ function New-CandidateSession {
 }
 
 function Test-CandidatePhase {
+  if ($Mode -eq 'Empty') { Test-EmptyCandidate; return }
   if ($Mode -eq 'Acp') { Test-VueAcp; return }
   if ($Mode -eq 'Config') { Test-VueConfig; return }
   if ($Mode -eq 'Upgrade') { Test-CandidatePreferences }
@@ -364,6 +365,8 @@ function Test-CandidatePhase {
   $null=Find-Control $second 'Button' 60
   Press-Button $second
   if ($phase -notin 'resume','repeat') { $null=Find-Control '暂无历史消息' }
+  if ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') { Test-ExternalWindow; return }
+  if ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') { Test-SharedWindows; return }
   switch ($Mode) {
     'Workspace' {
       if ($RealCodex) { Test-InlineReview } else { Test-ManagedWorkspace }
@@ -485,11 +488,14 @@ try {
   }
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
   . "$PSScriptRoot/vue-native-controls.ps1"
+  if ($Mode -eq 'Empty') { . "$PSScriptRoot/vue-empty.ps1" }
+  if ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') { . "$PSScriptRoot/vue-external.ps1" }
   . "$PSScriptRoot/vue-lifecycle.ps1"
   . "$PSScriptRoot/vue-native-loop.ps1"
   . "$PSScriptRoot/vue-workspace.ps1"
   . "$PSScriptRoot/vue-interaction.ps1"
-  if ($Mode -in 'Compose','Queue') { . "$PSScriptRoot/vue-compose.ps1" }
+  if ($Mode -in 'Compose','Queue','SharedApproval','SharedQueue','SharedQuestions','SharedChild') { . "$PSScriptRoot/vue-compose.ps1" }
+  if ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') { . "$PSScriptRoot/vue-shared.ps1" }
   if ($Mode -eq 'Frames') { . "$PSScriptRoot/vue-frames.ps1" }
   if ($Mode -eq 'Concurrent') { . "$PSScriptRoot/vue-concurrent.ps1" }
   if ($Mode -eq 'Acp') { . "$PSScriptRoot/vue-acp.ps1" }
@@ -612,8 +618,10 @@ try {
     Register-Artifact Driver $MockPath $driver
     $childEnv.CODEX_HOME=New-RunDirectory codex
     $childEnv.AURIGA_HOST_TEST_MOCK_CODEX='1'
-    $childEnv.AURIGA_MOCK_CODEX_MODE=if ($Mode -in 'Loop','Refresh','Handover','Concurrent','Compose','Queue','Maintenance','Lifecycle','Approval','RestartApproval') {
+    $childEnv.AURIGA_MOCK_CODEX_MODE=if ($Mode -in 'Loop','Refresh','Handover','Concurrent','Compose','Queue','Maintenance','Lifecycle','Approval','RestartApproval','SharedApproval','SharedQueue') {
       'approval_suspend'
+    } elseif ($Mode -eq 'SharedQuestions') { 'elicit_happy'
+    } elseif ($Mode -eq 'SharedChild') { 'subagent_diagnostics'
     } elseif ($Mode -eq 'Frames') {
       $childEnv.AURIGA_BROWSER_GATE=New-RunDirectory 'frames'
       'browser_transcript'
@@ -632,9 +640,25 @@ try {
   $script:step='node-sqlite'
   Invoke-FixtureProcess $node @('--experimental-sqlite','-e',"require('node:sqlite')")
   if ($Mode -eq 'Workspace' -and !$RealCodex) { Initialize-WorkspaceFixture }
-  if ($Mode -eq 'Upgrade') {
+  if ($Mode -eq 'Empty') {
+    if (@(Get-ChildItem -LiteralPath $data,$logs -Force).Count) { throw 'empty roots required' }
+    $childEnv.AURIGA_MOCK_CODEX_PID_FILE=Join-Path $dir 'driver.pid'
+    Invoke-Phase empty Candidate
+    if (!$script:daemon.HasExited -or $script:daemon.ExitCode -ne 0) { throw 'node did not stop cleanly' }
+    $result=Invoke-State empty @()
+    if ($result.empty -ne $true) { throw 'missing empty state evidence' }
+    Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs'
+  } elseif ($Mode -eq 'Upgrade') {
     $otherFolder=New-RunDirectory additional
     Test-VersionSequence
+  } elseif ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') {
+    Invoke-Phase $Mode Candidate
+    $proof=Invoke-State external @($Mode)
+    Write-Host "PASS $Mode sessions=$($proof.sessions) pages=$($proof.pages) previews=$($proof.previews) resumed=$($proof.resumed) turns=$($proof.turns)"
+  } elseif ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') {
+    Invoke-Phase $Mode Candidate
+    $null=Invoke-State shared @($Mode,$script:choice)
+    Write-Host "PASS $Mode real two-window verdict, persisted history and single delivery"
   } elseif ($Mode -in 'Compose','Queue') {
     Invoke-Phase $Mode Candidate
     $null=Invoke-State compose @($Mode,'mock')

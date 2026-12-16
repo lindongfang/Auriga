@@ -11,7 +11,7 @@ const operations = new WeakMap<SessionApi, {
 const warning = "接管结果未知，请先核对会话列表，勿重复提交";
 
 export function externalActions(api: SessionApi, available: (path: string) => boolean,
-  activate: (id: string, generation: NonNullable<Generation>, target: NativeRow) => Promise<boolean>) {
+  activate: (id: string, generation: NonNullable<Generation>, target: NativeRow, mode: "register" | "send") => Promise<boolean>) {
   const state = externalState();
   if (!operations.has(api)) operations.set(api, { inFlight: new Set(), adopted: new Map(), unknown: new Set() });
   const { inFlight, adopted, unknown } = operations.get(api)!;
@@ -164,7 +164,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
       state.notice = "已接管，请刷新列表核对会话";
       try {
         await api.refresh();
-        if (current(ticket)) await activate(result.sessionId, result.generation, target);
+        if (current(ticket)) await activate(result.sessionId, result.generation, target, send ? "send" : "register");
       } catch { if (current(ticket)) state.notice = "已接管，刷新失败，请返回列表重新读取"; }
     } catch {
       unknown.add(operation);

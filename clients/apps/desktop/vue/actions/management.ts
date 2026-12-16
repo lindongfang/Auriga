@@ -31,17 +31,21 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
 
   const external = externalActions(api,
     path => !!path && !disposed && !state.archived && activeRows().some(r => r.workspacePath === path),
-    async (id, generation, target) => {
+    async (id, generation, target, mode) => {
       const row = activeRows().find(r => r.sessionId === id && r.generation === generation &&
         r.workspacePath === target.workspacePath && r.harnessId === target.harnessId);
       if (!row) return false;
       const feed = createFeed(nodeId, row, api);
       const version = selection;
-      await feed.load(false, generation);
+      // 仅登记不产生首条消息。先查本次实际快照，不能拿运行中的代际要求展示库已有同代历史。
+      await feed.load(false, mode === "register" ? null : generation);
       const latest = current(row);
-      if (disposed || version !== selection || !api.valid() || latest?.workspacePath !== target.workspacePath ||
-          latest.harnessId !== target.harnessId ||
-          external.state.selected !== target || feed.model.index.generation !== generation || !feed.model.history) {
+      const { history, index, summaryFor } = feed.model;
+      const empty = mode === "register" && index.generation === null && summaryFor === generation &&
+        !latest?.isRunning && history?.lastEventSeq === 0 && !history.hasWriteGap;
+      if (disposed || version !== selection || !api.valid() || latest?.generation !== generation ||
+          latest.workspacePath !== target.workspacePath || latest.harnessId !== target.harnessId ||
+          external.state.selected !== target || !history || (!empty && index.generation !== generation)) {
         feed.dispose();
         return false;
       }

@@ -100,7 +100,7 @@ export function runStateCheck(check) {
     const result = check(inspectState(control, transcript), ...options);
     console.log(JSON.stringify(result));
   } catch (error) {
-    const position = /vue-(?:interaction|upgrade|compose|maintenance)-state\.mjs:\d+:\d+/.exec(error?.stack ?? "")?.[0] ?? "unknown";
+    const position = /vue-(?:interaction|upgrade|compose|maintenance|shared|external)-state\.mjs:\d+:\d+/.exec(error?.stack ?? "")?.[0] ?? "unknown";
     console.log(JSON.stringify({ failed: true, position }));
     console.error("Native fixture state mismatch");
     process.exitCode = 1;
