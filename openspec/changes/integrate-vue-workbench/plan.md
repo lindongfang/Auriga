@@ -46,7 +46,7 @@
 | PV3 | `npm run build:web`、`npm --prefix clients run build:preview`、`npm --prefix clients run build:vue`、`npm run check:web`，另核对逆序构建 | IVS-002 至 005、全部旧新前端 L1 至 L5 与适用 L6。两套类型、有效反例、单元、Chromium 与 WebKit、产物隔离均通过，原生和实测另验 |
 | PV4 | `cargo check --workspace --locked`、`npm run check:rust`、`node testing/ci/client-consumers.mjs`，按 CI 运行节点及驱动消费者 | IVW-001 至 018、共享协议、生成物、边界与控制面实收。三平台工作区编译与合同全绿，原 Rust、协议、Tauri 差异逐项复核 |
 | PV5 | 依[工作台指南](../../../testing/guides/vue-workbench.md)用候选壳及独立节点操作真实入口，补做原生驱动记录 | IVS-008 至 012、IVW-001 至 018、023 与所有关联 Vue 行为用例。合成可控驱动和已授权真实 Codex、标准 ACP 分列，核对下行启动及原生报文、零覆写、无注入、缓存隔离、重连、十次刷新及清理 |
-| PV6 | `npm --prefix clients run bench:timeline`、`bench:workbench`、`bench:soak`（后二者同目录同前缀），原生三平台另测 | IVW-019 至 022、IVS-009 与时间线、主题、协作和性能场景。逐内核核对四档、更新量、无全量排序、P95 和回收趋势。按[运行基线](../../../docs/architecture/operations.md#3-性能与资源质量基线)判定冷启动 1.5 s、附着 300 ms、节点 500 ms，未定预算无通过结论 |
+| PV6 | `npm --prefix clients run bench:timeline`、`bench:workbench`、`bench:soak`（后二者同目录同前缀），原生三平台另测 | IVW-019 至 022、IVS-009 与时间线、主题、协作和性能场景。VPRD-002 对照 `fc0232cf` 的 `docs/plans/frontend-integration-prep/inventory-and-matrix.md` V01 至 V16，同数据、主题、缩放、视口与内核留图对比并记录差异与依据。逐内核核对四档、更新量、无全量排序、P95 和回收趋势。按[运行基线](../../../docs/architecture/operations.md#3-性能与资源质量基线)判定冷启动 1.5 s、附着 300 ms、节点 500 ms。保留 DESK-003 原五轮中位数，同时按 NPKG-002 独立预热后五新根逐轮计至管理状态实收，NPKG-007 分旧生产与候选、新根及已有根逐轮核页面真实可交互与活节点附着，超限单列。未定预算无通过结论 |
 | PV7 | [Windows 单包指南](../../../testing/guides/windows-node-desktop.md)的 `npm run package:windows` 与 `npm run check:package:windows`，以独立可信摘要回读 | IVS-008 至 016、IVW-023。两次独立构建、普通与候选可区分、真实隔离机安装和维护。实际配对、无头与双进程、同数据根旧→候选→旧→再升级逐项复核 |
 | PV8 | `git rev-parse HEAD`、`git status --porcelain`、逐例复验与受审版本差异 | 对照所有增量和有效存量用例、独立审查与验收、问题复核，缺一不可。受测提交后仅记录性变动按流程核实继承资格 |
 
@@ -56,8 +56,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | 待固定规划提交 |
-| 编码前门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | pending | 待固定规划提交 |
+| 编码前门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | blocked | R1 tech 在 394bff9c 提出 T1-01 至 03，待复核 |
+| 编码前门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | blocked | R1 specqa 在 394bff9c 提出 Q1-01 至 06，待复核 |
 | 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 | 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 逐例证据和有效存量回归 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
@@ -86,11 +86,11 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 当前在 WP1。核对两项结构检查后提交整套规划，交两名独立 reviewer 审查。编码前门禁通过再启动 WP2。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 当前在 WP1。审查修订经 PV1 后交原 R1 复核，再独立 R2。编码前门禁通过再启动 WP2。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
-| 0 | 基线已核对，规划审查待执行 | `3de3d9b3` 定向吸收 #594，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
+| 0 | 基线已核对，规划 R1 待复核 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
 | 1 | 待实施，三套入口 | WP2 | 计划无 |
 | 2 | 待实施，共享客户端 | WP3 | 计划无 |
 | 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
@@ -102,14 +102,24 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| T1-01 | tech Tech/Sec R1 | major | pre-code 394bff9c | 远程桥缺少收发快照的连接代次校验与迟到帧反例 | 待提交 | open | 待原提出者复核 |
+| T1-02 | tech Tech/Sec R1 | major | pre-code 394bff9c | 原生空描述符无法证明扩展键的正向实收，须分层验收 | 待提交 | open | 待原提出者复核 |
+| T1-03 | tech Tech/Sec R1 | minor | pre-code 394bff9c | 普通设置与按需探测须分开，区分冷、热与已有会话 | 待提交 | open | 待原提出者复核 |
+| Q1-01 | specqa Spec/QA R1 | major | pre-code 394bff9c | 同域同键不同锚不得合并，索引、视图、详情与编辑须对照 | 待提交 | open | 待原提出者复核 |
+| Q1-02 | specqa Spec/QA R1 | major | pre-code 394bff9c | 与 T1-02 同因，声明能力的测试驱动与原生拒绝须分别取证 | 待提交 | open | 待原提出者复核 |
+| Q1-03 | specqa Spec/QA R1 | major | pre-code 394bff9c | 中位数不能代替逐轮无头管理状态、首个可交互与热附着 | 待提交 | open | 待原提出者复核 |
+| Q1-04 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 需以相同条件留存 Vue 原版视觉对照 | 待提交 | open | 待原提出者复核 |
+| Q1-05 | specqa Spec/QA R1 | minor | pre-code 394bff9c | 与 T1-03 同因，显式目录读取允许按需探测 | 待提交 | open | 待原提出者复核 |
+| Q1-06 | specqa Spec/QA R1 | major | pre-code 394bff9c | 正文引用可能仅预览，复制和已取消队列回填须完整取回并保护期间新输入 | 待提交 | open | 待原提出者复核 |
 
 ## Verification Results
 
 - 受测版本待锁定。以下是主执行者的基线核验，不计为独立验收。Windows，Node 22.20.0、npm 10.9.3、Cargo 1.98.1。
 - `d194c78e` 的 `npm run check:spec`、`npm run build:web`、`cargo check --workspace --locked` 退出 0。吸收 #594 后 `npm run check:spec` 退出 0，原 clients 树 `npm run check:web` 退出 0，静态 14、单元 206、双内核各 58。见 `base-*.log` 与 `main-594.log`。网页原有大分块告警保留。
-- `fc0232cf` 的独立网页构建退出 0，`ui-assets.json` 固定比较制品。根、原后端 clients、Vue clients 各自在线 `npm audit` 退出 0，均为 0 项，见 `audit-0-*.json`。合并后的依赖及安全结论待检。
-- 旧版 `d194c78e` 独立干净导出。两层安装、网页及两程序发布构建退出 0。`base-programs.json` 记录 `target-baseline/release` 的 SHA-256，`auri.exe` 为 `CEF5CC57A5A8282A88E52CEFE00632746817DA04154F06103CE0C79285B0E14A`，`auri-desktop.exe` 为 `70C6EB24E07B5B4F3A58FDCC58F298737F4BBB953AB6B58187B62EDBE8286F59`。无数据迁移，回退以匹配旧桌面与同版节点、隔离合成根通过前后读写为条件。
-- 尚未独立执行增量用例，无独立审查结论。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
+- `fc0232cf` 的独立网页构建退出 0，`ui-assets.json` 固定比较制品。按 `npm.cmd --prefix clients run test:e2e` 在该导出目录运行两内核 432 项全过（`ui-dual.log`）。原版 `bench:timeline` 三轮，100、1000、10000 条及 20×10000 条每次更新读取 P95（微秒）依次为 28.5、21.5、18.9、5.5，操作计数对照见 `ui-timeline.log`，不覆盖 DOM 或真机。根、原后端 clients、Vue clients 各自在线 `npm audit` 退出 0，均为 0 项，见 `audit-0-*.json`。合并后的依赖及安全结论待检。
+- 旧版 `d194c78e` 独立干净导出。两层安装、网页及两程序发布构建退出 0。`base-programs.json` 记录 `target-baseline/release` 的 SHA-256，`auri.exe` 为 `CEF5CC57A5A8282A88E52CEFE00632746817DA04154F06103CE0C79285B0E14A`，`auri-desktop.exe` 为 `70C6EB24E07B5B4F3A58FDCC58F298737F4BBB953AB6B58187B62EDBE8286F59`。在私有新根 `daemon start --foreground`、`status --json`、`stop` 的旧节点独立实测退出 0（`base-node-smoke.json`），不计时。无数据迁移，回退以匹配旧桌面与同版节点、隔离合成根通过前后读写为条件。
+- 规划 `394bff9c` 的两项结构检查退出 0（`pre1-{suite,spec}.log`，145 个增量用例）。`node testing/ci/client-consumers.mjs` 六种组合通过。2026-12-16 20:14 +08:00 在线 `npm run check:supply:rust` 退出 0（cargo-deny 0.22.3，四项均通过，`base-supply*.{txt,log}`，核验时效与锁变动后须重查）。Gitleaks 8.30.1 由官方 GitHub Release 资产记录和校验清单双重核对，2026-12-16 20:09 +08:00 核实，Windows x64 压缩包 SHA-256 `d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e`。原规则全遮蔽扫描 `d194c78e..394bff9c` 两提交退出 0，完整可达历史 677 个提交，工具报告扫描 668 个，20 条告警，退出 1（VI-004，`base-scan-*.log`）。不对历史命中自行分类。
+- 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
