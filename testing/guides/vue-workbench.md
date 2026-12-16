@@ -27,6 +27,76 @@
 
 运行 `npm run check:web` 检查两套类型、扫描边界、锁文件中运行依赖的许可证和完整性字段、单元、构建隔离和双内核。单独执行端到端回归前先构建三份产物。`npm --prefix clients run test:e2e:solid` 使用 4173，`npm --prefix clients run test:e2e:vue` 使用 4175 与 4176。端口冲突时先核实占用者，避免误连其他开发窗口。单独性能命令为 `npm --prefix clients run bench:timeline`、`npm --prefix clients run bench:workbench` 和 `npm --prefix clients run bench:soak`，后两项使用独立的候选构建与 15175，顺序执行。浏览器数据不代表原生窗口和真实驱动已验收。
 
+### 独立节点与 Windows 候选
+
+默认桌面仍执行 `npm run build:web`。要验证真实 Vue 窗口，在干净的受测提交中先依次安装根与 clients 锁。用绝对路径指定独占的 Cargo 输出和合成根。以下在 Windows 独立 pwsh 进程中运行。`$area` 为本次测试已创建的专用私有目录。命令失败时先停止这次验证，保留日志和摘要。
+
+```powershell
+. ./testing/ci/windows-owner.ps1
+$qa = 'testing/suites/desktop-workbench'
+npm.cmd --prefix clients run build:vue
+if ($LASTEXITCODE) { throw 'candidate assets failed' }
+$raw = node "$qa/vue-candidate.mjs" --release --target-dir "$area\candidate"
+if ($LASTEXITCODE) { throw 'candidate build failed' }
+$raw | Set-Content -LiteralPath "$area\candidate.json" -Encoding utf8NoBOM
+$pair = $raw | ConvertFrom-Json
+$build = cargo build --locked -p auriga-node --test mock_codex_app_server --message-format=json-render-diagnostics --target-dir "$area\fixture"
+if ($LASTEXITCODE) { throw 'controlled driver failed' }
+$drivers = @($build | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Where-Object {
+  $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mock_codex_app_server' -and $_.executable
+})
+if ($drivers.Count -ne 1) { throw 'ambiguous driver' }
+$driver = $drivers[0].executable
+$hashes = @{ CandidateNode=$pair.cli.sha256; CandidateDesktop=$pair.desktop.sha256; Driver=(Get-FileHash -LiteralPath $driver).Hash }
+$argsForTrial = @{ CandidateDir=(Split-Path -Parent $pair.cli.path); RunParent=$area; MockPath=$driver }
+& "$qa/vue-upgrade.ps1" @argsForTrial -ExpectedHashes ($hashes | ConvertTo-Json -Compress) -Mode Loop
+if ($LASTEXITCODE) { throw 'native loop failed' }
+```
+
+[构建器](../suites/desktop-workbench/vue-candidate.mjs)对本次构建指定 `frontendDist`，保留默认配置。固定网页、程序及受控驱动的 SHA-256，复核 Cargo 构建产物与 `auri-desktop.d` 的资源依赖。复验使用预先留存并独立核对的哈希。运行根内有独立节点身份、测试浏览器数据、数据库和模拟驱动，需保持私有。设备可能使用硬件密钥，不清理用户身份或已有目录。驱动实收断言只用合成正文。不要在同一窗口并行运行、把真实会话或个人凭据带入实验，或在用户环境进行系统选择器和安装服务试验。
+
+[原生入口](../suites/desktop-workbench/vue-upgrade.ps1)每次建立独立的 `vi-…` 根，限定窗口和进程，核对实际驱动来源，退出后只读校验合成双库。Windows UI 自动化需要交互图形会话。优先使用当前 pwsh 7.4 以上版本和仓库所需的 Node 版本。
+
+| 模式 | 核对范围及额外输入 |
+| --- | --- |
+| `Loop` | 真实桌面启动独立节点，新建与冷读、普通与大文件、任务区、发送、允许一次、停止跟随、重开、中断。核对受控 Codex 的原文、覆写与审批响应 |
+| `Config` | 使用相同的受控 Codex。验证设置、主题、冷热新建、已取消选择、两个工作区、未声明模型及按需探测，核对两次启动、每条连接的请求序号与 8 个回合的原生参数。失败时只附请求号数字或无效标识，不能输出请求内容 |
+| `Acp` | 将 `MockPath` 与 `Driver` 摘要换成下述 Windows 静态 `mock_acp_harness`。验证首次发现、缓存、新建、连续多轮、数值审批选项、队列、中断及重启续聊。停机后逐帧核对受控驱动实收和合成双库，结束项的合帧正文按存储约定核对空串，取消还要核对单独的原生请求与响应 |
+| `Compose`、`Queue` | 既有会话收到多字节长文后重读预览和详情，确认编辑并回退重发，核查原文、工作区文件与裁决来源。挂起审批时三条入队、第四条保留草稿、停止和长文回填。各在独立的根执行 |
+| `Frames` | 受控驱动按五个文件屏障暂停，真实主子各约 2 MiB，核对追加导致旧读取失效、UTF-8 边界、尾段和发送次数。256 KiB 封装边界另按 IVW-011 验证 |
+| `Maintenance` | 合成会话完成后归档，检查账单、停用测试驱动的增删、瘦身、诊断、备份摘要与同版 CLI 回读。仅展示恢复命令，不执行恢复 |
+| `Approval`、`RestartApproval` | 两次显式裁决后在同一进程或节点重启后继续，逐件核对审批编号、选项、原生响应、卡片和来源审计 |
+| `Workspace`、`Lifecycle` | 合成 Git 工程、文件与行内审阅，或目录创建、活动关窗、重附着和停机。可选回环网关限隔离机器 |
+| `Refresh` | 只用另一个独占目标，给前述构建器附加 `--observe-refresh`，复核清单中 `testOnly`、原网页与观察版双摘要，换用该对程序与对应哈希。见下文 |
+| `Concurrent` | 复用 `--observe-refresh` 专用版本和同一受控 Codex，另给 `CounterProgram`（Node）和 `CounterFixture`（[声明式 ACP 测试驱动](../suites/desktop-workbench/vue-concurrent-acp.mjs)）两个文件摘要。保持一条审批挂起，另一条连续送达，十次真实刷新后核对完整输出、订阅和原始进程 |
+| `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
+| `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
+| `Upgrade` | 另给 `-BaselineDir` 与两个预先核实的 `BaselineNode`、`BaselineDesktop` 哈希。旧版写入、备份验证、新版读取与写入、旧版回读和再次升级共用一份全新合成根。可选 `-SmokeExisting` 要求 `Upgrade` 与受控夹具，在两版已完成首次写入且全部进程退出后分别复启五次。安装服务回滚须另验 |
+| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放、文本附件单发、图文和纯图片、真实下行字节与持久引用，不访问系统剪贴板。此项不覆盖原生文件选择器 |
+| `Attachments`、`Resume` | 系统文件选择器、真实恢复需要独立环境。`-RealCodex` 另限事先授权、专用无个人记录的配置及独立核对的真实驱动与模型。不能以受控模拟替代 |
+
+执行 `Concurrent` 时使用 Node 可执行文件的真实路径，不接受重解析点。Node 版本管理器若使用符号链接，先核对实际文件与入口的 SHA-256 一致，在本次 pwsh 内将实际目录置于 PATH 首位，子进程仍使用隔离目录。核实两个文件后把以下键加到 `$hashes` 并传入当前观察版的程序对。脚本只把受控夹具复制到全新测试根的 bin，主机真实配置保持原样。
+
+```powershell
+$nodeFile = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$hashes.CounterProgram = (Get-FileHash -LiteralPath $nodeFile).Hash
+$hashes.CounterFixture = (Get-FileHash -LiteralPath "$qa/vue-concurrent-acp.mjs").Hash
+& "$qa/vue-upgrade.ps1" @argsForTrial -Mode Concurrent -ExpectedHashes ($hashes | ConvertTo-Json -Compress)
+if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
+```
+
+延迟观察版在[单独网页](../suites/desktop-workbench/vue-latency.mjs)旁听既有事件。受控 ACP 输出微秒标记，预热一次后取二十次，从驱动写入至窗口收到增量，保留发送、接收与独立墙钟检查值。按最近秩统计第 95 百分位。丢失、重复、负值、换代、中断或不匹配的回执均不能报通过。首屏另从用户点击重开起计时，核对完整有效的历史与侧表、末轮正文在阅读区实际可见，使用下一次动画帧取保守上界。离线检查驱动进程及建会话、加载与发送次数、历史水位和轮次。`node --experimental-sqlite --test testing/suites/desktop-workbench/vue-latency.test.mjs` 可复核边界和拒绝反例。观察版对测量本身有开销，单列此结果，不用它替代普通候选的启动测量。
+
+复验两会话和交接同时发生时，换用 `--observe-handover` 的配套路径及摘要，传 `-Mode Concurrent -Overlap`。旧页先退出与旧退订延迟两种顺序交错执行。在最后一页，两会话都就绪后按流与代际确定共同起点。先处理审批，再结束另一路持续输出，最后送达上一页的原始退订。核对两路全部交叠事件序号、节点余量、旧标识清理和完整持久化。此前新页尚未打开的旧消息不在共同区间，全页仍检查重复与关闭后迟到帧。
+
+刷新观察版在单独的网页副本中加入[订阅计数脚本](../suites/desktop-workbench/vue-refresh.mjs)。它对同一授权连接依次发出受控的本机状态订阅，直至收到节点的明确上限拒绝，再逐个退订并核实回执。以本次默认上限 16 减空位得已有订阅数，同时记录页面退出次数、页级标识变化和重复的状态通知。该版本只用于辅助观察，不能当作普通候选、性能样本或打包输入。普通候选仍要逐项按 IVS-010 核查，记录观察版本的局限。
+
+`Handover` 对同一 Vue 源和生产模式配置[增加测试包装](../suites/desktop-workbench/vue-handover-build.mjs)，不改源码、原生程序逻辑或默认配置。每次只存合成窗口的旧订阅标识及计数，在奇数页退出时暂挂三个实际退订。新页打开同一会话后应先有六个已占名额，释放旧标识收到三个关闭确认后回到三个。最后一次在释放前完成真实审批，核查旧帧到达时的结果。偶数页退出直接退订。五个监听的注册和退订调用指节点目录四个通道及一个关闭确认，不包含测量脚本自身、窗口尺寸通道或 WebView 内部对象。各页都验证设置快捷键和原生关闭确认，离线复核交付次数。
+
+[窗口测量](../suites/desktop-workbench/vue-window-timing.ps1)使用[单包指南](windows-node-desktop.md#3-普通窗口与受控长回合)中的两份静态夹具和同版对端工具，先对程序、依赖、架构和哈希逐一核对。每次以独占的测试用户环境和新证据目录调用 `pwsh -NoProfile -File`。使用普通候选目录或经核验的解包程序对，保留相同的 `-ReleaseDir`、`-AcpMock`、`-CodexMock`、`-PeerTest` 和 `-EvidenceRoot` 参数格式。分别运行不带额外选项的五轮组、`-Recovery`、`-Scenario active` 和 `-Scenario approval`。`-Diagnostic` 只供单轮排障。另运行 `node testing/suites/desktop-workbench/vue-startup.mjs --target-dir "$area\candidate" --release` 观察自动退出启动组。两条测量链分开记录。普通窗口如无法直接测到附着时刻，保留未验。
+
+DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静态驱动放在测试程序旁，独立核对架构、哈希与依赖。将进程级 `AURIGA_TEST_DESK_RELEASE_DIR` 分别指向已核验的默认程序对与候选程序对目录，避免测试构建覆盖被测程序。每次在单独进程运行，退出后检查节点、目录锁和端点释放。保留五轮数据及中位数，同时按 IVS-009 记录普通窗口逐轮实测。
+
 ## 原型与行为对照
 
 按[功能对照表](../../docs/plans/frontend-refactor/mapping.md#逐项核销)选场景。同一数据、视口、缩放和主题下对比原型与 Vue 的视觉结果，再按现行或明确取代后的规格核对实际交互。记录差异原因与证据，不用外观相似代替行为验证。
