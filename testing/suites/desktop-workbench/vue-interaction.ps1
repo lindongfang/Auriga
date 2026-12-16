@@ -69,6 +69,37 @@ function Assert-BlobCount([int]$Expected) {
   throw 'blob count mismatch'
 }
 
+# 仅使用本场受控粘贴样本。退出桌面而保持宿主、驱动和数据目录不变。
+function Test-PasteReattach {
+  if ($Mode -ne 'Paste' -or $RealCodex) { throw 'controlled paste required' }
+  $script:step='unclaimed-before-close'
+  Assert-BlobCount 1
+  $formal=@(Get-ChildItem -LiteralPath "$data/blobs" -Recurse -File)
+  if ($formal.Count -ne 1) { throw 'expected one claimed note' }
+  Select-TestFile "$dir/only.png"
+  Assert-BlobCount 2
+  $prior=@(Get-ChildItem -LiteralPath "$data/blobs" -Recurse -File | Where-Object { $_.FullName -ne $formal[0].FullName })
+  if ($prior.Count -ne 1) { throw 'expected one pending image' }
+  Assert-Driver
+  $script:step='reattach-with-attachment'
+  if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000)) { throw 'idle close with unsent image failed' }
+  $app.Dispose()
+  $script:app=$null
+  Assert-Driver
+  Start-FixtureWindow
+  Press-Button $second
+  $null=Find-Marker '已附加 1 个附件'
+  if (Read-Controls | Where-Object { $_.Current.Name -ceq 'only.png 移除附件' }) { throw 'old draft crossed window' }
+  # 不等待旧清理，不重试上传。新附件仍通过工作台的可见发送操作提交。
+  Select-TestFile "$dir/card.png"
+  Assert-Driver
+  Assert-BlobCount 2
+  if ((Test-Path -LiteralPath $prior[0].FullName) -or !(Test-Path -LiteralPath $formal[0].FullName)) {
+    throw 'unexpected owner cleanup'
+  }
+  Write-Host 'PASS IVW-018 same host and driver, old draft removed, formal kept, fresh staged'
+}
+
 function Test-FileInput {
   $script:step='oversize-attachment'
   Assert-Driver
@@ -120,7 +151,8 @@ function Test-FileInput {
       $bitmap.Save("$dir/only.png",[System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $font.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
   }
-  Select-TestFile "$dir/card.png"
+  if ($Mode -eq 'Paste') { Test-PasteReattach }
+  else { Select-TestFile "$dir/card.png" }
   if ($RealCodex) { Set-Field '消息正文' 'For this and the next image, reply only with the six digits in that image. Do not use tools.' }
   else { Set-Field '消息正文' 'Check image' }
   Press-Button '发送'

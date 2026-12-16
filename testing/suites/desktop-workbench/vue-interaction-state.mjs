@@ -114,6 +114,12 @@ function check(state, mode, source) {
     const wire = readWire(root);
     assert.equal(wire.filter(f => f.method === "thread/start").length, 1);
     assert.equal(wire.filter(f => f.method === "thread/resume").length, 0);
+    for (const { params } of wire.filter(f => f.method === "thread/start" || f.method === "turn/start")) {
+      for (const key of ["model", "effort", "config", "developerInstructions", "baseInstructions"]) {
+        assert.equal(params[key] ?? null, null);
+      }
+    }
+    assert.equal(state.transcript.prepare("SELECT COUNT(*) AS total FROM blobs WHERE is_ephemeral = 1").get().total, 0);
     assert.deepEqual(pastedFiles.map(item => item.name), ["note.txt", "card.png", "only.png"]);
     const expected = pastedFiles.map(item => Buffer.from(item.base64, "base64"));
     assert.equal(new Set(expected.map(bytes => createHash("sha256").update(bytes).digest("hex"))).size, 3);

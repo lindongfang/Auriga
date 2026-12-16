@@ -288,3 +288,62 @@ it.each(["ok", "reject", "unknown", "mismatch", "reconnect", "delete", "restrict
   if (mode === "delete" || mode === "restricted") expect(f.state.disposed).toBe(true);
   f.finish();
 });
+
+// 保留同一客户端与逻辑会话，只有连接代次改变。模拟新组合法重用同一附件标识。
+it.each(["uploaded", "failed", "release"])("IVW-018 旧 %s 不改变新草稿或代为发送", async outcome => {
+  const identifier = "attachment-reused-on-reconnect";
+  let arrive!: (id: string) => void;
+  let started!: () => void;
+  const queued = new Promise<void>(resolve => { started = resolve; });
+  const late = new Promise<string>(resolve => { arrive = resolve; });
+  let attempts = 0;
+  const f = await fixture(async () => {
+    attempts++;
+    if (attempts === 1 && outcome !== "release") {
+      started();
+      await late;
+      if (outcome === "failed") throw new Error("old body");
+    }
+    return identifier;
+  });
+  f.turn.edit("old");
+  const first = f.turn.attach(file);
+  if (outcome === "release") {
+    await first;
+    f.turn.remove(identifier);
+    expect(f.commands("blob_lease_release")).toHaveLength(1);
+  } else {
+    await queued;
+  }
+  f.switchConnection();
+  f.sync();
+  await tick();
+  f.reply("session_list", { sessions: [row, second] });
+  await tick();
+  const { turn, ready } = f.open();
+  await ready;
+  expect(turn.state.attachments).toHaveLength(0);
+  expect(attempts).toBe(1);
+  turn.edit("new");
+  await turn.attach(new File(["new content"], "new.txt"));
+  const notice = turn.state.notice;
+  if (outcome === "release") f.reply("blob_lease_release", {}, true);
+  else arrive(identifier);
+  await first;
+  await tick();
+  expect(attempts).toBe(2);
+  expect(turn.state.text).toBe("new");
+  expect(turn.state.notice).toBe(notice);
+  expect(turn.state.attachments.map(a => [a.blobId, a.name])).toEqual([[identifier, "new.txt"]]);
+  expect(f.commands("blob_lease_release")).toHaveLength(outcome === "release" ? 1 : 0);
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  const submission = turn.submit();
+  const prompts = f.commands("session_prompt");
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]?.command.payload).toMatchObject({ text: "new", attachmentBlobIds: [identifier] });
+  f.reply("session_prompt", ok);
+  await submission;
+  expect(turn.state.attachments).toHaveLength(0);
+  expect(attempts).toBe(2);
+  f.finish();
+});

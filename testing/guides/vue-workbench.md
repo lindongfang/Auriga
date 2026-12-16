@@ -72,7 +72,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
 | `Upgrade` | 另给 `-BaselineDir` 与两个预先核实的 `BaselineNode`、`BaselineDesktop` 哈希。旧版写入、备份验证、新版读取与写入、旧版回读和再次升级共用一份全新合成根。可选 `-SmokeExisting` 要求 `Upgrade` 与受控夹具，在两版已完成首次写入且全部进程退出后分别复启五次。安装服务回滚须另验 |
-| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放、文本附件单发、图文和纯图片、真实下行字节与持久引用，不访问系统剪贴板。此项不覆盖原生文件选择器 |
+| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
 | `Attachments`、`Resume` | 系统文件选择器、真实恢复需要独立环境。`-RealCodex` 另限事先授权、专用无个人记录的配置及独立核对的真实驱动与模型。不能以受控模拟替代 |
 
 执行 `Concurrent` 时使用 Node 可执行文件的真实路径，不接受重解析点。Node 版本管理器若使用符号链接，先核对实际文件与入口的 SHA-256 一致，在本次 pwsh 内将实际目录置于 PATH 首位，子进程仍使用隔离目录。核实两个文件后把以下键加到 `$hashes` 并传入当前观察版的程序对。脚本只把受控夹具复制到全新测试根的 bin，主机真实配置保持原样。
