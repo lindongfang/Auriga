@@ -85,7 +85,8 @@ it.each([true, false])("VTSG-R1-01 换代后不复用预读列表，旧响应失
   f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "new/a.ts" }] });
   await tick();
   expect(f.commands("session_prompt")[0]?.command.payload).toMatchObject({
-    text: "[引用工作区文件: @new/a.ts]\n\ndraft",
+    // 仅提取匹配的路径，保留引用后原有的空格。
+    text: "[引用工作区文件: @new/a.ts]\n\n draft",
   });
   f.reply("session_prompt", ok);
   await pending;
@@ -186,6 +187,36 @@ it("VPRM-002 隔离列表，精确路径与歧义", async () => {
   }
   f.finish();
 });
+
+for (const queued of [false, true]) {
+  it.each(["plain", "selected", "typed", "lines"])(
+    "IVW-012/013 文件引用之外的用户输入逐字节不变，%s，排队=" + queued, async mode => {
+      const f = await fixture();
+      try {
+        if (queued) f.update({ isRunning: true, queuedInputs: 0 });
+        const text = "\n    x = '中文 α'\r\n\t下一行  \n\n";
+        if (mode === "selected" || mode === "typed") {
+          const fetch = f.turn.files();
+          f.reply("workspace_files_list", { sessionId: "s", truncated: false, files: [{ path: "a/index.ts" }] });
+          await fetch;
+          if (mode === "selected") f.turn.mention("a/index.ts", text);
+          else f.turn.edit("@a/index.ts" + text);
+        } else if (mode === "lines") {
+          expect(f.turn.cite("a/index.ts", 2, 5, text)).toBe(true);
+        } else f.turn.edit(text);
+        expect(f.state.text).toBe((mode === "typed" ? "@a/index.ts" : "") + text);
+        const send = f.turn.submit();
+        const prompts = f.commands("session_prompt");
+        expect(prompts).toHaveLength(1);
+        const header = mode === "plain" ? "" :
+          "[引用工作区文件: @a/index.ts" + (mode === "lines" ? ":L2-L5" : "") + "]\n\n";
+        expect(prompts[0]!.command.payload).toEqual({ sessionId: "s", text: header + text, attachmentBlobIds: [] });
+        f.reply("session_prompt", ok);
+        await send;
+        expect(f.commands("session_prompt")).toHaveLength(1);
+      } finally { f.finish(); }
+    });
+}
 
 it.each(["remove", "delete", "dispose", "accepted", "switch", "reconnect"])("VPRM-003 %s", async mode => {
   let resolve!: (s: string) => void;

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { sessionActions } from "../../apps/desktop/vue/actions/management";
+import type { NativeOption } from "../../apps/desktop/vue/shared/native-options";
 import { setup, row, tick, side, history, isStream } from "../support/session-bridge";
 
 const workspacePath = "/repo", harnessId = "custom";
@@ -8,7 +9,12 @@ const base = { ...row, workspacePath, harnessId };
 const adopted = { ...base, sessionId: "adopted" };
 const driver = { harnessId, enabled: true, capabilities: { supportsEffort: true, supportedEfforts: ["deep"] } };
 const page = { sessions: [native] };
-async function fixture(delayed = false, supportsImageAttachments = false) {
+const format: NativeOption = { key: "format", label: "格式", defaultValue: "plain", scope: "turn",
+  choices: [{ value: "plain", label: "普通" }, { value: "special", label: "特殊" }] };
+function catalog(optionDescriptors: readonly NativeOption[], supportsImageAttachments = false) {
+  return { ...driver, capabilities: { ...driver.capabilities, supportsImageAttachments, optionDescriptors } };
+}
+async function fixture(delayed = false, supportsImageAttachments = false, options: readonly NativeOption[] = []) {
   let release!: () => void;
   const uploads: { blobId: string; bytes: Uint8Array; mediaType: string }[] = [];
   const f = await setup(true, async (node, blob, bytes, mediaType) => {
@@ -20,7 +26,7 @@ async function fixture(delayed = false, supportsImageAttachments = false) {
   f.push([base]);
   const ext = f.actions.external;
   const open = f.actions.browse(workspacePath);
-  const current = { ...driver, capabilities: { ...driver.capabilities, supportsImageAttachments } };
+  const current = catalog(options, supportsImageAttachments);
   f.reply("harness_config_list", { harnesses: [{ ...driver, enabled: false, harnessId: "off" }, current,
     { ...driver, harnessId: "other" }] });
   await tick();
@@ -43,6 +49,153 @@ function replyOpened(f: Awaited<ReturnType<typeof fixture>>, generation = adopte
   f.reply("session_subagents_list", { ...side, sessionId: adopted.sessionId,
     subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: adopted.sessionId })) });
 }
+
+it.each(["removed", "scope", "unknown-scope", "default", "old-default", "narrower", "wider", "shadowed", "missing-driver", "failed"])(
+  "IVW-012 外部接管复核本驱动的最新声明，未派发时保留正文和有效租约 %s", async mode => {
+    const f = await fixture(false, false, [format]);
+    try {
+      await f.preview();
+      await f.ext.attach(new File(["x"], "doc.txt"));
+      const [attachment] = f.state.attachments;
+      const selected = { format: mode === "old-default" ? "plain" : "special" };
+      f.state.turnOptions = selected;
+      f.state.text = "  draft  ";
+      const pending = f.ext.adopt(true);
+      expect(f.payloads("harness_config_list")).toHaveLength(2);
+      expect(f.payloads("external_session_prompt")).toEqual([]);
+      const other = { ...catalog([format]), harnessId: "other" };
+      const scoped = { ...format, scope: "session" as const };
+      const changed: readonly NativeOption[] = mode === "removed" ? []
+        : mode === "scope" ? [scoped] : mode === "unknown-scope" ? [{ ...format, scope: "unknown" }]
+        : mode === "narrower" ? [{ ...format, choices: format.choices.slice(0, 1) }]
+        : mode === "wider" ? [{ ...format, choices: [...format.choices, { label: "新增", value: "extra" }] }]
+        : mode === "shadowed" ? [scoped, format] : [{ ...format, defaultValue: "special" }];
+      f.reply("harness_config_list", { harnesses: [other, { ...catalog(changed), enabled: mode !== "missing-driver" }] },
+        mode === "failed");
+      await pending;
+      expect(f.state.text).toBe("  draft  ");
+      expect(f.state.turnOptions).toEqual(selected);
+      expect(f.state.attachments).toEqual([attachment]);
+      expect(f.state.attachments[0]?.lease).toBe("temporary");
+      expect(f.state.pending).toBe(false);
+      expect(f.state.uncertain || f.state.needsCheck).toBe(false);
+      expect(f.state.notice).toMatch(/选项|驱动/);
+      expect(f.state.notice).not.toMatch(/private-marker|已接管|结果未知/);
+      expect(f.payloads("external_session_prompt")).toEqual([]);
+      expect(f.payloads("blob_lease_release")).toEqual([]);
+      f.ext.close();
+      expect(f.payloads("blob_lease_release")).toEqual([{ blobId: attachment!.blobId }]);
+      f.reply("blob_lease_release", { accepted: true });
+    } finally { f.dispose(); }
+  });
+
+it("IVW-012 逐键重选才能继续接管，派发后拒绝保留显式选项且仅可释放新附件", async () => {
+  const quality = { ...format, key: "quality" };
+  const original = [format, quality, { ...format, key: "other" }];
+  const latest = [format, quality].map(d => ({ ...d, defaultValue: "special" }));
+  const f = await fixture(false, false, original);
+  try {
+    await f.preview();
+    const file = new File(["x"], "same.txt");
+    await f.ext.attach(file);
+    f.state.text = "  draft  ";
+    const values = { format: "special", quality: "special", other: "special" };
+    f.state.turnOptions = values;
+    const pending = f.ext.adopt(true);
+    expect(f.payloads("harness_config_list")).toHaveLength(2);
+    const current = { harnesses: [catalog([...latest, original[2]!])] };
+    f.reply("harness_config_list", current);
+    await pending;
+    expect(f.state.invalidated).toEqual(new Set(["format", "quality"]));
+    f.ext.pickOption(values, "format");
+    await f.ext.adopt(true);
+    expect(f.payloads("external_session_prompt")).toEqual([]);
+    expect(f.payloads("harness_config_list")).toHaveLength(2);
+    expect(f.state.invalidated).toEqual(new Set(["quality"]));
+    const updated = { ...values, quality: "plain" };
+    f.ext.pickOption(updated, "quality");
+    const send = f.ext.adopt(true);
+    expect(f.payloads("harness_config_list")).toHaveLength(3);
+    f.reply("harness_config_list", current);
+    await tick();
+    const first = f.uploads[0]!.blobId;
+    expect(f.payloads("external_session_prompt")).toEqual([{ ...native, text: "  draft  ",
+      attachmentBlobIds: [first], turnOptions: { quality: "plain", other: "special" } }]);
+    f.reply("external_session_prompt", {}, true);
+    await send;
+    expect(f.state.turnOptions).toEqual(updated);
+    expect(f.state.attachments[0]?.lease).toBe("unconfirmed");
+    await f.ext.attach(file);
+    await f.ext.adopt(true);
+    expect(f.payloads("harness_config_list")).toHaveLength(3);
+    expect(f.payloads("external_session_prompt")).toHaveLength(1);
+    f.ext.remove(first);
+    expect(f.state.attachments.map(item => item.name)).toEqual(["same.txt"]);
+    f.ext.close();
+    expect(f.payloads("blob_lease_release")).toEqual([{ blobId: f.uploads[1]!.blobId }]);
+    f.reply("blob_lease_release", { accepted: true });
+  } finally { f.dispose(true); }
+});
+
+it.each(["close", "reopen", "disconnect", "path", "reject"])(
+  "IVW-012 复核声明挂起时锁定，失效后不接管或污染新预览 %s", async mode => {
+    const f = await fixture(false, false, [format]);
+    try {
+      await f.preview();
+      await f.ext.attach(new File(["x"], "old.txt"));
+      const { blobId } = f.uploads[0]!;
+      f.state.text = "draft";
+      f.state.turnOptions = { format: "special" };
+      const pending = f.ext.adopt(true);
+      await f.ext.adopt(true);
+      expect(f.state.locked).toBe(true);
+      expect(f.payloads("harness_config_list")).toHaveLength(2);
+      expect(f.payloads("external_session_prompt")).toEqual([]);
+      f.ext.remove(blobId);
+      await f.ext.attach(new File(["y"], "ignored.txt"));
+      f.ext.pickOption({}, "format");
+      expect(f.state.attachments).toHaveLength(1);
+      expect(f.state.turnOptions).toEqual({ format: "special" });
+      expect(f.uploads).toHaveLength(1);
+      let fresh: Promise<void> | undefined;
+      if (mode === "path") f.push([]);
+      else if (mode === "disconnect") f.switchConnection();
+      else {
+        f.ext.close();
+        expect(f.payloads("blob_lease_release")).toEqual([{ blobId }]);
+        f.reply("blob_lease_release", { accepted: true });
+        if (mode === "reopen") {
+          const open = f.actions.browse(workspacePath);
+          f.reply("harness_config_list", { harnesses: [driver] });
+          await tick();
+          f.reply("external_sessions_list", page);
+          await open;
+          const preview = f.ext.preview(f.state.rows[0]!);
+          f.reply("external_session_preview", { nativeSessionId: "native", items: [], truncated: false });
+          await preview;
+          f.state.text = "new";
+          fresh = f.ext.adopt(true);
+          expect(f.payloads("external_session_prompt")).toEqual([{ ...native, text: "new", attachmentBlobIds: [] }]);
+        }
+      }
+      f.reply("harness_config_list", { harnesses: [catalog([format])] }, mode === "reject", 1);
+      await pending;
+      if (mode === "reopen") {
+        expect(f.state.text).toBe("new");
+        expect(f.state.turnOptions).toEqual({});
+        expect(f.state.notice).toBe("");
+        expect(f.state.pending).toBe(true);
+        expect(f.payloads("external_session_prompt")).toHaveLength(1);
+        f.reply("external_session_prompt", {}, true);
+        await fresh;
+      } else expect(f.payloads("external_session_prompt")).toEqual([]);
+      f.ext.close();
+      expect(f.payloads("blob_lease_release")).toEqual([{ blobId }]);
+      expect(f.frames.filter(({ frame }) => frame.type === "command" && frame.command.action === "blob_lease_release")
+        .map(({ id, connectionGeneration }) => [id, connectionGeneration])).toEqual([["R", 1]]);
+      if (mode === "path") f.reply("blob_lease_release", { accepted: true });
+    } finally { f.dispose(mode === "reopen"); }
+  });
 
 it.each(["driver", "close", "connection", "scope", "path"])("VEXT-001 拒绝列表错配或过期响应 %s", async kind => {
   const f = await fixture();
@@ -166,6 +319,12 @@ const images = [
 it.each([
   ["ok", "成功对照"],
   ["capability_unsupported", "恢复或提示外部原生会话失败"],
+  ["capability_unsupported", "private-marker"],
+  ["unauthorized", "private-marker"],
+  ["invalid_request", "private-marker"],
+  ["harness_auth_required", "private-marker"],
+  ["harness_tos_restricted", "private-marker"],
+  ["harness_quota_exhausted", "private-marker"],
   ["internal_unavailable", "恢复或提示外部原生会话失败"],
   ["internal_unavailable", "private-marker"],
   ["receipt_unavailable", "原操作结果不可用，请核实状态，勿自动重发"],
@@ -217,7 +376,7 @@ it.each([
       expect(f.state.notice).not.toMatch(/已接管|已发送|已交付/);
     }
     expect(f.payloads("blob_lease_release")).toEqual([]);
-    const rejected = category === "capability_unsupported";
+    const rejected = !accepted && !["internal_unavailable", "receipt_unavailable"].includes(category);
     if (accepted) {
       expect(f.s.selected?.sessionId).toBe(adopted.sessionId);
       expect(f.s.timeline?.mode).toBe("following");
@@ -227,6 +386,12 @@ it.each([
       expect(f.state.uncertain).toBe(false);
       expect(f.state.needsCheck).toBe(false);
       expect(f.state.attachments.map(a => a.blobId)).toEqual(ids);
+      expect(f.state.attachments.map(a => a.lease)).toEqual(["unconfirmed", "unconfirmed"]);
+      expect(f.state.notice).toContain("核对");
+      expect(f.state.notice).toContain("重新选择");
+      const retry = f.ext.adopt(true);
+      expect(f.payloads("external_session_prompt")).toHaveLength(1);
+      await retry;
     } else {
       expect(f.state.notice).toContain("核对");
       expect(f.state.uncertain).toBe(true);
@@ -237,28 +402,26 @@ it.each([
       expect(f.state.attachments).toEqual([]);
     }
     f.ext.close();
-    const releases = f.payloads("blob_lease_release");
-    expect(releases).toEqual(rejected ? ids.map(blobId => ({ blobId })) : []);
-    releases.forEach((_, i) => f.reply("blob_lease_release", { accepted: true }, false, i));
+    expect(f.payloads("blob_lease_release")).toEqual([]);
     expect(f.commands().filter(c => c.command.action === "external_session_prompt")).toEqual([request]);
     expect(f.payloads("session_prompt")).toEqual([]);
     expect(f.uploads).toHaveLength(2);
   } finally { other.dispose(); f.dispose(true); }
 });
 
-it("VEXT-003 切走后收到明确拒绝，释放原批次附件", async () => {
+it("VEXT-003 切走后收到明确拒绝，不再释放归属不明的附件", async () => {
   const f = await fixture();
   await f.preview();
   await f.ext.attach(new File(["x"], "doc.txt"));
   const blobId = f.state.attachments[0]!.blobId;
   f.state.text = "continue";
   const pending = f.ext.adopt(true);
+  expect(f.payloads("external_session_prompt")).toEqual([{ ...native, text: "continue", attachmentBlobIds: [blobId] }]);
   f.actions.back();
   expect(f.payloads("blob_lease_release")).toEqual([]);
   f.reply("external_session_prompt", {}, true);
   await pending;
-  expect(f.payloads("blob_lease_release")).toEqual([{ blobId }]);
-  f.reply("blob_lease_release", { accepted: true });
+  expect(f.payloads("blob_lease_release")).toEqual([]);
   f.dispose(true);
 });
 
@@ -370,25 +533,28 @@ it.each(["empty", "known", "sent", "stale", "mismatch", "side", "watermark", "ga
 
 it.each(["missing", "scope", "changed", "default", "unknown", "rejected"])(
   "IVW-013 外部接管仅随显式输入发送单轮选项 %s", async mode => {
-    const f = await fixture();
+    const options = mode === "missing" ? [] : [mode === "scope" ? { ...format, scope: "session" as const } : format];
+    const f = await fixture(false, false, options);
     await f.preview();
-    const options = f.state.driver!.options!;
-    const descriptor = { key: "format", label: "格式", defaultValue: "plain",
-      choices: [{ value: "plain", label: "普通" }, { value: "special", label: "特殊" }] };
-    f.state.driver = { ...f.state.driver!, options: { ...options, descriptors: mode === "missing" ? [] :
-      [{ ...descriptor, scope: mode === "scope" ? "session" : "turn" }] } };
     const turnOptions = { format: mode === "default" ? "plain" : "special" };
     f.state.turnOptions = turnOptions;
     const sent = () => f.payloads("external_session_prompt");
     await f.ext.adopt(false);
     expect(sent()).toEqual([]);
+    expect(f.payloads("harness_config_list")).toHaveLength(1);
     expect(f.state.notice).toContain("单轮选项");
     f.state.text = "continue";
     const request = f.ext.adopt(true);
     if (mode === "missing" || mode === "scope") {
       expect(sent()).toEqual([]);
       expect(f.state.notice).toContain("选项");
+      expect(f.payloads("harness_config_list")).toHaveLength(1);
     } else {
+      expect(f.payloads("harness_config_list")).toHaveLength(2);
+      expect(sent()).toEqual([]);
+      f.reply("harness_config_list", { harnesses: [catalog([{ ...format, label: "新标签",
+        choices: [...format.choices].reverse() }])] });
+      await tick();
       expect(sent()).toEqual([{ ...native, text: "continue", attachmentBlobIds: [],
         ...(mode === "default" ? {} : { turnOptions }) }]);
       f.reply("external_session_prompt", mode === "unknown" ? {} :

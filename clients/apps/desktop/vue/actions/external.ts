@@ -1,6 +1,7 @@
-import { prepareOptions } from "../shared/native-options";
+import { changedOptionKeys, prepareOptions, type OptionValues } from "../shared/native-options";
 import type { SessionApi } from "../backend/api";
 import type { Generation } from "../models/timeline";
+import { attachmentWarning } from "../models/draft";
 import { externalState } from "../models/external";
 import { checkAttachment, type NativeRow } from "../shared/external";
 
@@ -9,6 +10,7 @@ const operations = new WeakMap<SessionApi, {
   inFlight: Set<string>; adopted: Map<string, string>; unknown: Set<string>;
 }>();
 const warning = "接管结果未知，请先核对会话列表，勿重复提交";
+const changed = "单轮扩展选项已变更，请重新选择或移除失效选项。";
 
 export function externalActions(api: SessionApi, available: (path: string) => boolean,
   activate: (id: string, generation: NonNullable<Generation>, target: NativeRow, mode: "register" | "send") => Promise<boolean>) {
@@ -18,6 +20,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
   const key = (row: NativeRow) => JSON.stringify([row.workspacePath, row.harnessId, row.nativeSessionId]);
   let version = 0;
   let disposed = false;
+  let dispatched = false;
   const current = (ticket: number) => !disposed && version === ticket && api.valid();
   const cursors = new Set<string>();
 
@@ -27,12 +30,16 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     });
   }
   function close() {
-    if (!state.pending) state.attachments.forEach(a => release(a.blobId, version));
+    // 复核声明期间仍是未发送草稿。接管命令一旦派发，关闭预览不能推断认领结果。
+    if (!dispatched) for (const a of state.attachments) {
+      if (a.lease === "temporary") release(a.blobId, version);
+    }
+    dispatched = false;
     version++;
     cursors.clear();
     Object.assign(state, { directory: "", drivers: [], driver: undefined, rows: [], cursor: null,
       loading: false, notice: "", selected: undefined, preview: null, text: "", effort: "", turnOptions: {},
-      attachments: [], uploading: 0, pending: false, uncertain: false, needsCheck: false });
+      invalidated: new Set<string>(), attachments: [], uploading: 0, pending: false, uncertain: false, needsCheck: false });
   }
 
   async function browse(path: string) {
@@ -110,19 +117,39 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     try {
       const blobId = await api.upload(file);
       if (!current(ticket)) return release(blobId, ticket);
-      state.attachments = [...state.attachments, { blobId, name: file.name, image: checked.image }];
+      state.attachments = [...state.attachments, { blobId, name: file.name, image: checked.image, lease: "temporary" }];
     } catch { if (current(ticket)) state.notice = "附件上传失败"; }
     finally { if (current(ticket)) state.uploading--; }
   }
   function remove(id: string) {
-    if (state.locked || !state.attachments.some(a => a.blobId === id)) return;
+    const item = state.attachments.find(a => a.blobId === id);
+    if (state.locked || !item) return;
     state.attachments = state.attachments.filter(a => a.blobId !== id);
-    release(id, version);
+    if (item.lease === "temporary") release(id, version);
+    else if (!state.needsReselection) state.notice = "";
+  }
+
+  function pickOption(values: OptionValues, selectedKey?: string) {
+    if (state.locked) return;
+    if (state.invalidated.size) {
+      state.invalidated = new Set([...state.invalidated].filter(key => key !== selectedKey && Object.hasOwn(values, key)));
+      if (!state.invalidated.size) state.notice = "";
+    }
+    state.turnOptions = values;
+  }
+
+  function blocked(operation: string) {
+    if (unknown.has(operation)) { state.needsCheck = true; return true; }
+    if (!inFlight.has(operation) && !adopted.has(operation)) return false;
+    state.notice = "该会话已提交接管，请刷新列表核对";
+    return true;
   }
 
   async function adopt(send: boolean) {
     const target = state.selected;
     if (!target || state.locked || state.uploading || !current(version) || !available(state.directory)) return;
+    if (state.needsReselection) { state.notice = attachmentWarning; return; }
+    if (state.invalidated.size) { state.notice = changed; return; }
     if (!send && Object.keys(state.turnOptions).length) {
       state.notice = "请先清除单轮选项，或发送并接管";
       return;
@@ -135,27 +162,70 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
       state.notice = "驱动能力已变化，请重新选择后再接管";
       return;
     }
-    const selected = prepareOptions(state.driver.options?.descriptors, "turn", state.turnOptions, true);
+    const { driver, text, effort, turnOptions, attachments } = state;
+    const shown = driver.options?.descriptors;
+    const selected = prepareOptions(shown, "turn", turnOptions, true);
     if (selected.error) { state.notice = selected.error; return; }
     const operation = key(target);
-    if (unknown.has(operation)) { state.needsCheck = true; return; }
-    if (inFlight.has(operation) || adopted.has(operation)) {
-      state.notice = "该会话已提交接管，请刷新列表核对";
-      return;
-    }
-    inFlight.add(operation);
-    const ids = state.attachments.map(a => a.blobId);
+    if (blocked(operation)) return;
+    const ids = attachments.map(a => a.blobId);
     const ticket = version;
+    let sent = false;
     state.pending = true;
     state.notice = "";
     try {
-      const result = await api.adopt(target, send ? state.text : null, ids, state.effort, send ? selected.values : undefined);
-      if (!result) {
-        if (current(ticket)) state.notice = "宿主拒绝接管，请检查权限与驱动支持";
-        else ids.forEach(id => release(id, ticket));
+      // 选回默认值也要先核对用户看到的声明，未做选择时不额外读目录。
+      if (Object.keys(turnOptions).length) {
+        const drivers = await api.drivers().catch(() => undefined);
+        if (!current(ticket) || blocked(operation)) return;
+        if (state.selected !== target || state.driver !== driver || !available(target.workspacePath) ||
+            state.directory !== target.workspacePath || state.text !== text || state.effort !== effort ||
+            state.turnOptions !== turnOptions || state.attachments !== attachments) {
+          state.notice = "预览或草稿已变化，请核对后再接管。";
+          return;
+        }
+        const latest = drivers?.find(d => d.id === target.harnessId);
+        if (!latest) {
+          state.notice = drivers ? "驱动已不可用，请返回列表重新选择。" : "无法核对驱动选项，请稍后重试。";
+          return;
+        }
+        state.driver = latest;
+        state.invalidated = changedOptionKeys(shown, latest.options?.descriptors, "turn", turnOptions);
+        if (effort && !latest.options?.efforts.includes(effort)) {
+          state.effort = "";
+          state.notice = "驱动不再支持所选推理强度，请重新选择。";
+          return;
+        }
+        if (state.invalidated.size) { state.notice = changed; return; }
+      }
+      if (!state.driver.images && attachments.some(a => a.image)) {
+        state.notice = "请先移除不支持的图片。";
         return;
       }
-      if (!result.sessionId || !result.generation || (send && !result.runId)) throw new Error();
+      // 只给实际接管写入加跨预览锁。旧预览退出后未完成的只读核验不能锁住新预览。
+      inFlight.add(operation);
+      dispatched = sent = true;
+      const response = await api.adopt(target, send ? text : null, ids, effort, send ? selected.values : undefined);
+      if (response.result === "rejected") {
+        if (!current(ticket)) return;
+        state.notice = "宿主拒绝接管，请检查权限与驱动支持。";
+        if (ids.length) {
+          state.attachments = attachments.map(a => ({ ...a, lease: "unconfirmed" }));
+          state.notice += " " + attachmentWarning;
+        }
+        return;
+      }
+      if (response.result === "unknown") {
+        unknown.add(operation);
+        if (!current(ticket)) return;
+        state.attachments = [];
+        state.turnOptions = {};
+        state.uncertain = true;
+        state.needsCheck = true;
+        state.notice = warning;
+        return;
+      }
+      const result = response.receipt;
       adopted.set(operation, result.sessionId);
       if (!current(ticket)) return;
       state.attachments = [];
@@ -166,17 +236,12 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
         await api.refresh();
         if (current(ticket)) await activate(result.sessionId, result.generation, target, send ? "send" : "register");
       } catch { if (current(ticket)) state.notice = "已接管，刷新失败，请返回列表重新读取"; }
-    } catch {
-      unknown.add(operation);
-      if (!current(ticket)) return;
-      state.attachments = [];
-      state.turnOptions = {};
-      state.uncertain = true;
-      state.needsCheck = true;
-      state.notice = warning;
     } finally {
-      inFlight.delete(operation);
-      if (current(ticket)) state.pending = false;
+      if (sent) inFlight.delete(operation);
+      if (current(ticket)) {
+        dispatched = false;
+        state.pending = false;
+      }
     }
   }
   function checked() {
@@ -185,5 +250,5 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     state.needsCheck = false;
     state.notice = "";
   }
-  return { state, checked, browse, query, preview, attach, remove, adopt, close, dispose() { disposed = true; close(); } };
+  return { state, checked, browse, query, preview, attach, remove, pickOption, adopt, close, dispose() { disposed = true; close(); } };
 }

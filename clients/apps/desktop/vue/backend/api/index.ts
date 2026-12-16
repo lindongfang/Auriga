@@ -25,6 +25,7 @@ function options(c: SessionSummary["capabilities"], permission?: string | null):
 
 type PromptResult = { result: "accepted" | "rejected" | "unknown"; notice?: string };
 
+// 这些类别只能判定命令被拒绝，回执没有说明附件是否已经转正。
 function rejected(error: unknown) {
   return error instanceof ContractCommandError && [
     "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
@@ -219,15 +220,19 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     async adopt({ workspacePath, harnessId, nativeSessionId, title }: NativeRow,
       text: string | null, attachmentBlobIds: string[], effort: string, turnOptions?: OptionValues) {
       try {
-        return await manager.sendCommand(nodeId, id(), "external_session_prompt", {
+        const receipt = await manager.sendCommand(nodeId, id(), "external_session_prompt", {
           workspacePath, harnessId, nativeSessionId, title: title ?? null, text, attachmentBlobIds,
           ...(effort ? { effort } : {}),
           ...(text !== null && turnOptions && Object.keys(turnOptions).length ? { turnOptions } : {}),
         });
+        if (typeof receipt?.sessionId !== "string" || !receipt.sessionId.trim() ||
+            typeof receipt.generation !== "string" || !receipt.generation.trim() ||
+            (text !== null && (typeof receipt.runId !== "string" || !receipt.runId.trim()))) {
+          return { result: "unknown" } as const;
+        }
+        return { result: "accepted", receipt } as const;
       } catch (error) {
-        if (error instanceof ContractCommandError && ["unauthorized", "invalid_request", "capability_unsupported"]
-          .includes(error.category)) return null;
-        throw new Error("接管未确认");
+        return rejected(error) ? { result: "rejected" } as const : { result: "unknown" } as const;
       }
     },
     async drivers() {

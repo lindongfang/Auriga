@@ -65,7 +65,7 @@ const matches = computed(() => (s.paths ?? []).filter(p =>
   p.toLowerCase().includes(query.value?.value.toLowerCase() ?? "")).slice(0, 20));
 const running = computed(() => s.row.isRunning);
 const stop = computed(() => running.value && !s.filled);
-const blocked = computed(() => !props.ready || s.locked || !!s.uploading || (!stop.value && (!s.filled || s.full)));
+const blocked = computed(() => !props.ready || s.locked || !!s.uploading || s.needsReselection || (!stop.value && (!s.filled || s.full)));
 const configuringOnlyBlocked = computed(() =>
   s.configuring && props.ready && !s.draftLocked && !s.uploading && (stop.value || (s.filled && !s.full)));
 
@@ -160,10 +160,11 @@ function paste(event: ClipboardEvent) {
           </button>
         </div>
         <div v-for="a in s.attachments" :key="a.blobId" class="chip-pair">
-          <button class="chip-jump mono" :aria-label="'预览附件 ' + a.name" :title="'预览附件 · ' + a.name"
+          <button class="chip-jump mono" :aria-label="'预览附件 ' + a.name + (a.lease === 'unconfirmed' ? ' · 需重新选择' : '')"
+                  :title="'预览附件 · ' + a.name"
                   @click="previewAttachment($event, a.blobId)">
             <WorkbenchIcon name="paperclip" :size="11.5" />
-            <span>{{ a.name }}</span>
+            <span>{{ a.lease === 'unconfirmed' ? '需重新选择 · ' : '' }}{{ a.name }}</span>
           </button>
           <button class="chip-close" :aria-label="a.name + ' 移除附件'" :disabled="s.draftLocked" @click="turn.remove(a.blobId)">
             <WorkbenchIcon name="x" :size="11.5" />

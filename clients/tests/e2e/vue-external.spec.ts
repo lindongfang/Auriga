@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function candidate(page: Page) {
+async function candidate(page: Page, changingOptions = false) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("preview-marker")) errors.push(e.type()); });
-  await page.addInitScript(() => {
+  await page.addInitScript((changing: boolean) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const events = new Map<string, number>();
     const calls: { action: string; payload: { cursor?: string; harnessId?: string; sessionId?: string } }[] = [];
@@ -13,6 +13,10 @@ async function candidate(page: Page) {
     const row = { workspacePath, harnessId, sessionId: "a", title: "Active", generation: "g", isRunning: false };
     let registered = false;
     let unknown = false;
+    let reads = 0;
+    const format = { key: "format", scope: "turn", label: "格式", defaultValue: "plain",
+      choices: [{ value: "plain", label: "普通" }, { value: "full", label: "完整" }] };
+    const detail = { ...format, key: "detail", label: "细节" };
     Object.assign(window, { failAdopt() { unknown = true; } });
     Object.assign(window, {
       calls, isTauri: true,
@@ -38,11 +42,14 @@ async function candidate(page: Page) {
           const { action, payload } = f.command;
           calls.push(f.command);
           const { sessionId } = payload;
-          if (action === "external_session_prompt") registered = true;
+          if (action === "external_session_prompt" && !changing) registered = true;
+          if (action === "harness_config_list") reads++;
           const data = action === "session_list" ? { sessions: registered ?
             [row, { ...row, sessionId: "new", title: "Imported" }] : [row] }
             : action === "harness_config_list" ? { harnesses: [{ enabled: false, harnessId: "hidden" },
-              { enabled: true, harnessId, capabilities: { supportsExternalSessions: true, supportsExternalPreview: true } },
+              { enabled: true, harnessId, capabilities: { supportsExternalSessions: true, supportsExternalPreview: true,
+                ...(changing && { optionDescriptors: reads === 1 ? [format, detail] :
+                  [{ ...format, defaultValue: "full" }, { ...detail, choices: [...detail.choices, { value: "extra", label: "更多" }] }] }) } },
               { enabled: true, harnessId: "other" }] }
             : action === "external_sessions_list" ? payload.cursor ?
               { sessions: [native, { ...native, nativeSessionId: "z", registeredSessionId: "prior", title: "Known" }] }
@@ -55,14 +62,14 @@ async function candidate(page: Page) {
               boundarySeq: 1, persistedWatermarkSeq: 1, hasWriteGap: false, nextCursorTurn: null, nextContinuation: null,
               firstTurn: null, lastTurn: null, firstTurnComplete: true, lastTurnComplete: true }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] } : { accepted: true };
-          const outcome = payload.harnessId === "other"
+          const outcome = payload.harnessId === "other" || (changing && action === "external_session_prompt")
             ? { status: "err", category: "capability_unsupported", message: "preview-marker" }
             : { status: "ok", response: { action, data } };
           callbacks.get(events.get("auriga://server-frame")!)!({ payload: { type: "command_result", requestId: f.requestId, outcome } });
         },
       },
     });
-  });
+  }, changingOptions);
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const calls = (name: string) => page.evaluate(action => (window as typeof window & {
@@ -152,6 +159,50 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(errors).toEqual([]);
   });
 
+  test("IVW-012/017 逐键重选后才能接管，拒绝后旧附件仅供核对", async ({ page }) => {
+    const { button, browse, pick, calls, errors } = await candidate(page, true);
+    await browse();
+    await pick();
+    const text = page.getByLabel("接管消息正文");
+    await text.fill("  continue  ");
+    await page.getByLabel("选择接管附件").setInputFiles({ name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+    await expect(button("draft.txt · 移除")).toBeVisible();
+    await page.locator("summary").filter({ hasText: "单轮选项" }).click();
+    const full = (label: string) => page.getByRole("group", { name: "单轮选项 · " + label })
+      .getByRole("button", { name: "完整", exact: true });
+    await full("格式").click();
+    await full("细节").click();
+    const send = button("发送并接管");
+    await send.click();
+    await expect(button("移除失效选项")).toBeVisible();
+    await expect(text).toHaveValue("  continue  ");
+    await expect(button("draft.txt · 移除")).toBeVisible();
+    await expect(full("格式")).toHaveAttribute("aria-pressed", "false");
+    await full("格式").click();
+    await expect(full("格式")).toHaveAttribute("aria-pressed", "true");
+    await expect(full("细节")).toHaveAttribute("aria-pressed", "false");
+    await expect(send).toBeDisabled();
+    expect(await calls("external_session_prompt")).toEqual([]);
+    expect(await calls("blob_lease_release")).toEqual([]);
+    await full("细节").click();
+    await expect(button("移除失效选项")).toHaveCount(0);
+    await send.click();
+    await expect(page.getByRole("alert")).toContainText("拒绝接管");
+    await expect(text).toHaveValue("  continue  ");
+    await expect(send).toBeDisabled();
+    await expect(full("细节")).toHaveAttribute("aria-pressed", "true");
+    expect(await calls("harness_config_list")).toHaveLength(3);
+    expect(await calls("external_session_prompt")).toEqual([expect.objectContaining({
+      text: "  continue  ", attachmentBlobIds: [expect.any(String)], turnOptions: { detail: "full" },
+    })]);
+    await button("需重新选择 · draft.txt · 移除").click();
+    await expect(send).toBeEnabled();
+    await button("返回列表").click();
+    expect(await calls("blob_lease_release")).toEqual([]);
+    expect(await calls("external_session_prompt")).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
   for (const send of [false, true]) test("VEXT-003 正文与跟随 " + send, async ({ page }) => {
     const { button, browse, pick, calls, errors } = await candidate(page);
     await browse();
@@ -168,6 +219,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(page.locator(".chat-resume-hint")).toBeVisible();
     const result = await calls("external_session_prompt");
     expect(result).toHaveLength(1);
+    expect(await calls("harness_config_list")).toHaveLength(1);
     expect(result[0]?.text).toBe(send ? "continue" : null);
     expect(result[0]?.attachmentBlobIds).toHaveLength(send ? 1 : 0);
     expect(result[0]).not.toHaveProperty("effort");

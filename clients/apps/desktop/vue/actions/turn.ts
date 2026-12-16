@@ -5,7 +5,7 @@ import { revisionActions } from "./revision";
 import { reviewTarget, type ReviewForm } from "../shared/native-review";
 import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
-import { draft, type SavedDraft } from "../models/draft";
+import { attachmentWarning, draft, type SavedDraft } from "../models/draft";
 import { nativeSettings } from "./native-settings";
 import { canResume, type DirectoryNode, type SessionRow, type Selection } from "../shared/directory";
 import { relativeFile } from "../shared/review";
@@ -61,7 +61,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     try {
       const blobId = await api.upload(file);
       if (state.disposed) return release(blobId);
-      state.attachments = [...state.attachments, { blobId, name: file.name, image, file }];
+      state.attachments = [...state.attachments, { blobId, name: file.name, image, file, lease: "temporary" }];
     } catch {
       if (!state.disposed) state.notice = "附件上传失败，请重新选择。";
     } finally { state.uploading--; }
@@ -71,7 +71,8 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     if (!visible || !ready() || state.uploading) return false;
     if (!state.filled) return state.row.isRunning;
     const gates = feed.model.index.gates;
-    if (state.full) state.notice = "已有 3 条消息排队，请稍后提交。";
+    if (state.needsReselection) state.notice = attachmentWarning;
+    else if (state.full) state.notice = "已有 3 条消息排队，请稍后提交。";
     else if (state.attachments.some(a => a.image) && !state.row.images) state.notice = "请先移除不支持的图片。";
     else if (!state.row.isRunning && (state.row.pendingApprovals || gates.pendingApprovals.length ||
         gates.pendingElicitations.length)) state.notice = "请先处理待审批或待回答事项。";
@@ -200,15 +201,17 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       ...(selected && Object.keys(selected.values).length ? { turnOptions: selected.values } : {}),
       ...(state.effort && state.row.options?.efforts.includes(state.effort) ? { effort: state.effort } : {}),
     } : null);
-    if (state.disposed) {
-      if (result === "rejected") attachmentBlobIds.forEach(release);
-      return;
-    }
+    if (state.disposed) return;
     state.pending = false;
     dispatched = stopping = false;
     if (send && result !== "rejected") native.clear("turn");
     if (result === "rejected") {
       state.notice = notice || "宿主拒绝了操作，请核对会话状态。";
+      // 拒绝可能晚于认领。保留本地文件供核对，旧标识不能再用于提交或释放。
+      if (attachmentBlobIds.length) {
+        state.attachments = state.attachments.map(a => ({ ...a, lease: "unconfirmed" }));
+        state.notice += " " + attachmentWarning;
+      }
     } else if (result === "unknown") {
       state.uncertain = true;
       state.notice = send ? (notice ? notice + " " : "") + uncertain : "停止结果未知，请先核对会话记录。";
@@ -283,7 +286,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       const suffix = start === null ? "" : ":L" + start + (end === start ? "" : "-L" + end);
       cancelRefill();
       state.references = [...new Set([...state.references, path + suffix])];
-      if (question.trim()) state.text += (state.text ? "\n" : "") + question.trim();
+      if (question.trim()) state.text += (state.text ? "\n" : "") + question;
       return true;
     },
     mention(path: string, text: string) {
@@ -296,20 +299,29 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       if (!state.draftLocked) state.references = state.references.filter(p => p !== path);
     },
     remove(blobId: string) {
-      if (state.draftLocked || !state.attachments.some(a => a.blobId === blobId)) return;
+      const item = state.attachments.find(a => a.blobId === blobId);
+      if (state.draftLocked || !item) return;
       state.attachments = state.attachments.filter(a => a.blobId !== blobId);
-      release(blobId);
+      if (item.lease === "temporary") release(blobId);
+      else if (!state.needsReselection) state.notice = "";
     },
     clearRevision() { if (!state.draftLocked) state.revisionText = ""; },
     checked() { state.uncertain = false; state.notice = ""; },
     dispose(): SavedDraft {
       cancelRefill();
       state.disposed = true;
-      if (!dispatched) state.attachments.forEach(a => release(a.blobId));
+      if (!dispatched) for (const a of state.attachments) {
+        if (a.lease === "temporary") release(a.blobId);
+      }
       const unknown = state.reverting || reviewing || stopping || dispatched || state.uncertain;
-      return { revisionText: state.revisionText, text: state.text, references: state.references, uncertain: unknown,
+      const saved = { revisionText: state.revisionText, text: state.text, references: state.references, uncertain: unknown,
         notice: unknown ? uncertain : native.pending ? "连接已变更，请重新选择扩展选项和附件。" :
           state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
+      state.attachments = [];
+      state.effort = "";
+      native.clear("session");
+      native.clear("turn");
+      return saved;
     },
   };
 }

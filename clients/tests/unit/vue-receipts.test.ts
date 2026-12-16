@@ -8,10 +8,16 @@ const images = [
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AP8BAQEAYIcStQAAAABJRU5ErkJggg==",
 ].map((data, i) => new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], i ? "a.png" : "z.png", { type: "image/png" }));
 
-// 与节点 formal.rs 对照。登记失败会返回通用 internal_unavailable，客户端没有认领时点。
+// 与节点 formal.rs、driver_model_permission_switch 对照。拒绝回执没有附件认领时点。
 it.each([
   ["ok", "成功对照"],
   ["capability_unsupported", "提交提示词失败"],
+  ["capability_unsupported", "private-marker"],
+  ["unauthorized", "private-marker"],
+  ["invalid_request", "private-marker"],
+  ["harness_auth_required", "private-marker"],
+  ["harness_tos_restricted", "private-marker"],
+  ["harness_quota_exhausted", "private-marker"],
   ["internal_unavailable", "提交提示词失败"],
   ["internal_unavailable", "private-marker"],
   ["receipt_unavailable", "原操作结果不可用，请核实状态，勿自动重发"],
@@ -43,14 +49,21 @@ it.each([
     expect(f.state.notice).not.toMatch(/private-marker|已释放|自动清理|自动释放|已认领|未认领/);
     if (!accepted) expect(f.state.notice).not.toMatch(/已交付|已发送/);
     expect(f.commands("blob_lease_release")).toEqual([]);
-    const rejected = category === "capability_unsupported";
+    const rejected = !accepted && !["internal_unavailable", "receipt_unavailable"].includes(category);
     if (accepted) {
       expect(f.state.uncertain).toBe(false);
       expect(f.state.attachments).toEqual([]);
     } else if (rejected) {
       expect(f.state.uncertain).toBe(false);
-      expect(f.state.notice).toContain("失败");
+      expect(f.state.notice).toContain(message === "提交提示词失败" ? "失败" : "拒绝");
+      expect(f.state.notice).toContain("核对");
+      expect(f.state.notice).toContain("重新选择");
       expect(f.state.attachments.map(a => a.blobId)).toEqual(ids);
+      expect(f.state.attachments.map(a => a.lease)).toEqual(["unconfirmed", "unconfirmed"]);
+      expect(f.state.attachments.map(a => a.file)).toEqual(images);
+      const retry = f.turn.submit();
+      expect(f.commands("session_prompt")).toEqual([request]);
+      await retry;
     } else {
       expect(f.state.uncertain).toBe(true);
       expect(f.state.notice).toContain("核对");
@@ -61,12 +74,77 @@ it.each([
       expect(f.state.attachments).toEqual([]);
     }
     for (const id of ids) f.turn.remove(id);
+    expect(f.state.attachments).toEqual([]);
     f.turns.dispose();
-    const releases = f.commands("blob_lease_release");
-    expect(releases.map(command => command.command.payload)).toEqual(rejected ? ids.map(blobId => ({ blobId })) : []);
-    releases.forEach((_, i) => f.reply("blob_lease_release", { accepted: true }, false, i));
+    expect(f.commands("blob_lease_release")).toEqual([]);
     expect(f.commands("session_prompt")).toEqual([request]);
     expect(uploaded).toBe(2);
+  } finally { f.finish(); }
+});
+
+it.each(["remove", "dispose", "late", "replace"])("VPRM-004 已派发拒绝后仅新选附件有临时租约 %s", async mode => {
+  let count = 0;
+  const f = await fixture(async () => "file-" + ++count);
+  try {
+    f.update({ isRunning: true, capabilities: { optionDescriptors: [
+      { key: "tag", scope: "turn", label: "标签", choices: [] },
+    ] } });
+    f.turn.pickOption("turn", { tag: "explicit" });
+    f.turn.edit("  draft  ");
+    const file = new File(["a"], "same.txt");
+    await f.turn.attach(file);
+    const first = f.turn.submit();
+    if (mode === "late") f.turns.dispose();
+    f.reply("session_prompt", {}, true);
+    await first;
+    if (mode !== "late") {
+      expect(f.state.text).toBe("  draft  ");
+      expect(f.state.turnOptions).toEqual({ tag: "explicit" });
+      await f.turn.attach(file);
+      expect(f.state.attachments.map(a => a.lease)).toEqual(["unconfirmed", "temporary"]);
+      const retry = f.turn.submit();
+      expect(f.commands("session_prompt")).toHaveLength(1);
+      await retry;
+      if (mode === "remove") f.turns.releaseDrafts("R");
+      if (mode === "replace") {
+        f.turn.remove("file-1");
+        const next = f.turn.submit();
+        expect(f.commands("session_prompt")[1]?.command.payload).toEqual({
+          sessionId: "s", text: "  draft  ", attachmentBlobIds: ["file-2"], turnOptions: { tag: "explicit" },
+        });
+        f.reply("session_prompt", { sessionId: "s", runId: "accepted" });
+        await next;
+        expect(f.state.turnOptions).toEqual({});
+      }
+    }
+    f.turns.dispose();
+    expect(f.state.attachments).toEqual([]);
+    expect(f.state.turnOptions).toEqual({});
+    const releases = f.commands("blob_lease_release").map(c => c.command.payload);
+    expect(releases).toEqual(["remove", "dispose"].includes(mode) ? [{ blobId: "file-2" }] : []);
+    if (releases.length) f.reply("blob_lease_release", { accepted: true });
+  } finally { f.finish(); }
+});
+
+it("VPRM-003/004 满队列时仍可移除未派发附件，未受影响的附件可继续提交", async () => {
+  let count = 0;
+  const f = await fixture(async () => "file-" + ++count);
+  try {
+    f.turn.edit("queue");
+    for (const name of ["first", "second"]) await f.turn.attach(new File(["x"], name));
+    f.update({ isRunning: true, queuedInputs: 3 });
+    await f.turn.submit();
+    expect(f.commands("session_prompt")).toHaveLength(0);
+    expect(f.state.attachments.map(a => a.lease)).toEqual(["temporary", "temporary"]);
+    f.turn.remove("file-1");
+    expect(f.commands("blob_lease_release").map(c => c.command.payload)).toEqual([{ blobId: "file-1" }]);
+    f.reply("blob_lease_release", { accepted: true });
+    f.update({ isRunning: true, queuedInputs: 2 });
+    const submit = f.turn.submit();
+    expect(f.commands("session_prompt")[0]?.command.payload).toMatchObject({ attachmentBlobIds: ["file-2"] });
+    f.reply("session_prompt", { sessionId: "s", runId: "queued" });
+    await submit;
+    expect(f.commands("blob_lease_release")).toHaveLength(1);
   } finally { f.finish(); }
 });
 

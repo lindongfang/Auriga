@@ -20,5 +20,5 @@ export function compose(text: string, references: readonly string[], paths: read
       return space;
     });
   const header = refs.size ? "[引用工作区文件: " + [...refs].map(path => "@" + path).join(", ") + "]" : "";
-  return header ? [header, body.trim()].filter(Boolean).join("\n\n") : body;
+  return header ? [header, body].filter(Boolean).join("\n\n") : body;
 }

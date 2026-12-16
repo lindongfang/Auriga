@@ -106,7 +106,7 @@ function paste(event: ClipboardEvent) {
         <template v-if="s.preview">
           <div v-if="s.attachments.length || s.uploading" class="buttons attach-row">
             <button v-for="a in s.attachments" :key="a.blobId" class="att-chip" :disabled="s.locked" @click="actions.remove(a.blobId)">
-              {{ a.name }} · 移除
+              {{ a.lease === 'unconfirmed' ? '需重新选择 · ' : '' }}{{ a.name }} · 移除
             </button>
             <small v-if="s.uploading">正在上传…</small>
           </div>
@@ -116,8 +116,9 @@ function paste(event: ClipboardEvent) {
           <details v-if="hasOptions(s.driver?.options?.descriptors, 'turn') || Object.keys(s.turnOptions).length"
                    class="adopt-options">
             <summary>单轮选项</summary>
-            <NativeOptions v-model="s.turnOptions" scope="turn" label="单轮选项" :disabled="s.locked"
-                           :descriptors="s.driver?.options?.descriptors" />
+            <NativeOptions :model-value="s.turnOptions" scope="turn" label="单轮选项" :disabled="s.locked"
+                           :descriptors="s.driver?.options?.descriptors" :invalidated="s.invalidated"
+                           @update:model-value="actions.pickOption" />
           </details>
           <div class="buttons adopt-tools">
             <input ref="picker" type="file" multiple hidden aria-label="选择接管附件"
@@ -130,7 +131,8 @@ function paste(event: ClipboardEvent) {
             <div class="adopt-submit">
               <button class="btn-secondary" :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort || !!Object.keys(s.turnOptions).length"
                       @click="actions.adopt(false)">登记并接管</button>
-              <button class="btn-primary" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
+              <button class="btn-primary" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim() ||
+                s.needsReselection || !!s.invalidated.size" @click="actions.adopt(true)">发送并接管</button>
             </div>
           </div>
         </template>

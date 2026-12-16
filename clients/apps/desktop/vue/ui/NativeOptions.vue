@@ -10,11 +10,12 @@ const props = defineProps<{
   descriptors?: readonly NativeOption[] | undefined;
   scope: OptionScope;
   modelValue: Readonly<OptionValues>;
+  invalidated?: ReadonlySet<string>;
   observed?: Readonly<OptionValues> | undefined;
   disabled: boolean;
   label: string;
 }>();
-const emit = defineEmits<{ "update:modelValue": [values: OptionValues] }>();
+const emit = defineEmits<{ "update:modelValue": [values: OptionValues, selectedKey?: string] }>();
 const id = useId();
 const issue = computed(() => optionIssue(props.descriptors, props.scope));
 const options = computed(() => scopedOptions(props.descriptors, props.scope));
@@ -39,11 +40,11 @@ function remove(keys: ReadonlySet<string>) {
 function choose(option: NativeOption, value: string) {
   if (props.disabled) return;
   if (!value) return remove(new Set([option.key]));
-  emit("update:modelValue", { ...props.modelValue, [option.key]: value });
+  emit("update:modelValue", { ...props.modelValue, [option.key]: value }, option.key);
 }
 
 const fields = computed(() => options.value.map((option, index) => {
-  const selected = computed(() => read(option, props.modelValue));
+  const selected = computed(() => props.invalidated?.has(option.key) ? undefined : read(option, props.modelValue));
   // 只有本次输入、且仍由外层持有的无效草稿可回显纠正。声明变化后不会回显旧值。
   let typed = "";
   return {

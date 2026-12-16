@@ -10,7 +10,9 @@ export function externalState() {
     selected: undefined as NativeRow | undefined, preview: null as null | {
       items: readonly { kind: string; text: string }[]; truncated: boolean;
     },
-    text: "", effort: "", turnOptions: {} as OptionValues, attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
+    text: "", effort: "", turnOptions: {} as OptionValues, invalidated: new Set<string>(),
+    attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
+    get needsReselection(): boolean { return this.attachments.some(a => a.lease !== "temporary"); },
     get locked(): boolean { return this.pending || this.uncertain || !this.preview; },
   });
 }

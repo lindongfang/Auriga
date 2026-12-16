@@ -349,6 +349,10 @@ mode: required
 - 6.5 接续 `cd8bba22` 的连接与选区隔离，按 SQA-R1-01 至 03、T7-01、02 校验主子域带缺口拆轮、完轮双位置、固定补齐、换代与零轮。已有缺口重复暂停曾使并行子页失效，`fix-history/red-overlap-*.log` 单独复现，显式浏览同一缺口不重复中断。超过换代预算后等用户重读。无重放，未改后端。
 - `fix-history/` 保留各阶段失败与开发复核。`wp7-history-stage-{types,unit}.log` 暂存快照测试类型通过，5 文件 178/178。`wp7-prb-{history,resets,recovery}-dev1.log` 原反例共 24/24。`wp7-host-gen-r1-a.log` 真实 HeadlessHost、受控驱动，两内核断线与换代 4/4。挂起旧页时，新代按零位订阅，控制端只写一次全新输入，释放旧页后内容不回退。订阅计数为断线 3、换代 4。
 
+- 6.7 接续 `32e1fab1`。T7-04、SQA-R1-07、09 只改客户端。业务拒绝后缺乏租约时点的旧附件可见且不可再提交或释放，未派发的暂存仍可释放。外部接管仅为显式扩展键复核声明，逐键重选或清除。预检中的预览关闭释放原连接暂存，不能锁住新预览。提及只提取匹配的路径，保留分隔空格、缩进和尾部换行，选区追问仅用 trim 判空。
+- `fix-lease/` 8 个入库文件 221/221，最终再核对外部与回执 70+20。`wp7-text-r1-red1.log` 输入 6 败，`wp7-text-r1-green1.log` 隔离复测 47/47。`wp7-host-text-r1-a.log` 真实节点加受控驱动，两内核 8/8，纯文本 30 字节、选择与手输各 62、行引用 68，界面、出站与驱动摘要相符。未使用真实用户正文、付费推理或额外预热。
+- `wp7-{types,static,build-vue}-r1-a.log` 中间版接管的可选回执类型收窄失败，改为先判拒绝和未知再用成功回执，`wp7-{static,build-vue}-r1-b.log` 构建与静态 26/26。`wp7-prb-*-dev1.log` 原 7 组共 57/57（含先后阶段）。`wp7-r1-product-unit-a.log` 合并后 71 文件 1081/1081。全量与独立复核另列。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

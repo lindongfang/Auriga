@@ -116,6 +116,16 @@ function sameMeaning(original: NativeOption, current: NativeOption | undefined) 
   return current.choices.every(choice => values.has(choice.value));
 }
 
+export function changedOptionKeys(descriptors: Descriptors, latest: Descriptors, scope: OptionScope,
+  explicit: Readonly<OptionValues>) {
+  const original = inspect(descriptors, scope).available;
+  const current = inspect(latest, scope).available;
+  return new Set(Object.keys(explicit).filter(key => {
+    const option = original.get(key);
+    return !option || !sameMeaning(option, current.get(key));
+  }));
+}
+
 function reject(error: string) {
   return { values: {}, error };
 }
