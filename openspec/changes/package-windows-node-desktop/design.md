@@ -90,6 +90,14 @@
 
 正式 Windows [桌面入口](../../../clients/apps/desktop/src-tauri/src/bin/auri_desktop.rs)使用图形子系统，初次附着失败发生在 Tauri 建窗前。现有标准错误无法证明快捷方式用户看见原因。按[桌面长期规格](../../specs/desktop-shell/spec.md)先在独立根持锁无端点、错误身份和协议不兼容三条路径取失败对照。用平台包已有 Windows 接口提供[原生提示](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxw)。普通图形启动时显示一次固定的操作提示，说明无法附着本机节点、应检查节点状态及版本。不得拼入用户路径、会话、服务端错误或其他未受信正文。关闭提示后进程失败退出。冒烟自动退出模式仍以失败状态和脱敏诊断供自动化判断。仅首次附着失败走此提示，已附着后的失联仍走原事件。实测无终端快捷方式和实际可见文本、退出、无第二个节点、无嵌入回退与不删锁。不得从返回值、标准错误或浏览器推定原生提示已验证。
 
+### 集成 R1 修订取舍
+
+- T01、S01。受管两入口持有映像读句柄期间，同时要求维护目录和本用户产品族维护登记都不存在。只读检测登记是否存在，读取失败同样拒绝，不解释完成方向。资格与实体仍由原包确认。删共同目录后、登记更新前及删登记失败分别用两种完成方向取证。
+- T02、T06。首次登记失败只在刚建立的键句柄仍有效、无任何子项和值时补偿。已写匹配项交配对回滚，归属不清或实体异常保留现场。依据[提交操作失败时的回滚](https://learn.microsoft.com/en-us/windows/win32/msi/commit-custom-actions)及[注册表写入的可见性](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)，写入提交方向后刷盘或读回失败，只有安装器的同轮外层回滚可在所有待删标识完整、尚无删除意图且原版完整还原后改记回滚。新进程接手不得变更方向。
+- T04、T07、S07。恢复入口分别拒绝[普通子安装](https://learn.microsoft.com/en-us/windows/win32/msi/parentproductcode)和[升级移除的内层](https://learn.microsoft.com/en-us/windows/win32/msi/upgradingproductcode)。无线程令牌时核实当前用户并按[系统目录接口](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath)查询当前用户路径。预检阶段只对已知文件的确定占用发专用提示，未达检查或无法判断不得据通用拒绝算命中。
+- T03、S04、S06。启动观察独立于产品时限。异常退出、取消和核实失败仍按本轮受管身份分别回收窗口与节点，不依赖原失败断言再次通过。仅测试支持核实进程号及系统创建标识。Windows 用 FILETIME，Linux 用 [stat 第 22 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)，macOS 用 [proc_bsdinfo 创建时间](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h)。标识不足不判连续。
+- T05、S02、S03、S05、S08、S09。观察器单独指定并验证运行时，不修改待测程序环境。普通窗口分首次配置列表、实际请求、关窗、重开、停机与主动恢复，分别检查两份驱动所有方法、工作目录和非敏感环境差异。核对工作台实际模型和未改项零覆写。终态以获准的实时订阅和同回合实收为据，离线账仅作交叉核对。缺真人批准时普通远程订阅保持未执行，受控组另记。不为观察增加产品开关、信任路径或权限。
+
 ## 出站启动参数与线缆 JSON 对照表
 
 按[驱动一致性指南](../../../testing/guides/driver-conformance.md)比较开发构建与已安装组合。实际正文和标识只在隔离测试中逐项核对。应用参数与驱动参数分开。逐项核实观测态（Observed）与显式覆写态（Override）隔离，建会话和常规回合的未改项只能省略或为 `null`。恢复时只更新观测态。

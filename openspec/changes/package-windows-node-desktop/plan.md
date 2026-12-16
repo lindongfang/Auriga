@@ -59,7 +59,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 package_tech_next、package_spec_next，R2 package_pre_r2_tech、package_pre_r2_spec | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 发行来源、身份、占用、原生附着与真实安装证据 | 结构和两视角独立审查通过，问题全部关闭 | passed | `pre-code pre-c` 原轮九项均经提出者关闭，R2 两位全新复审者分别通过，详见下方记录 |
-| 集成交付门禁 | package_tech_relay、package_spec_next | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | pending | 待干净受测提交 |
+| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d` 独立验收与双视角审查均阻断，见集成 R1。 |
 
 ## Main E2E
 
@@ -98,6 +98,25 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 | NPKG-PRE-S03 | 编码前 R1 Spec/QA `package_spec_next` | major | pre-code pre-a | 007、010。缺普通程序和实装共享 Codex 的实收、恢复及两份外置夹具在无开发运行库机器上的加载条件。 | pre-code pre-b | closed | 原提出者核实 001、007、010 核实两份独立程序、共享实收、定向取消与恢复不回填。 |
 | NPKG-PRE-S04 | 编码前 R1 Spec/QA `package_spec_next` | minor | pre-code pre-a | 001。原步骤在桌面目录调用根包的 build:web，工作目录不正确。 | pre-code pre-b | closed | 原提出者核实 001 明确在受测源码副本的仓库根构建前端，隔离桌面输出。 |
 | NPKG-PRE-S05 | 编码前 R1 Spec/QA `package_spec_next` | major | pre-code pre-b | 009、011、012。已有事务提交或回滚后，清理失败或在清理前中断，后续启动与维护可能被永久拒绝。 | pre-code pre-c | closed | 原提出者核实 pre-c 仅由原包在新外层执行序列比对登记与实体，拒绝在途、未知、冲突和错误包。四组现场均须证明恢复前拒绝与恢复后附着。 |
+| NPKG-T01 | 集成 R1 `package_tech_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 删根后恢复登记未清时两程序可提前启动，复核两方向的末步故障和接手。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T02 | 集成 R1 `package_tech_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 首次写值失败留下空登记，核对创建者补偿、写后失败与外来状态。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T03 | 集成 R1 `package_tech_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 桌面测试无界等待，断言失败可漏停节点，核实本轮进程、端点和锁。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T04 | 集成 R1 `package_tech_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 恢复入口仅排除升级移除内层，还须拒绝普通子安装和未知状态。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T05 | 集成 R1 `package_tech_relay` | minor | `9651f83db55f666c07c4a3c231786b4fabd21291` | 重开核对漏掉无会话号的进程或探测，分段核对完整记录。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T06 | 集成 R1 `package_tech_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 外层写提交方向后刷盘或回读失败，真实回滚不能更正登记。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-T07 | 集成 R1 `package_tech_relay` | minor | `9651f83db55f666c07c4a3c231786b4fabd21291` | 当前用户进程令牌不满足显式传给系统目录接口的权限要求。 | 待修复 | open | `pkg_tech_resume` 已核实原问题，待增量复验。 |
+| NPKG-S01 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 清理末步残留时双入口未拒绝，复核与 T01 同源的两种中断位置。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S02 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 核对两驱动的所有启动与探测增量，补额外进程和列表请求反例。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S03 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 恢复模型只取发送方记录，缺少工作台实际接收与会话隔离证明。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S04 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 冒烟和窗口异常路径未保证限时回收，停止前可能重复失败断言。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S05 | 集成 R1 `package_spec_next` | blocker | `9651f83db55f666c07c4a3c231786b4fabd21291` | 干净系统观察器依赖全局 node，缺少绝对路径与摘要核实。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S06 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | Unix 只比较进程号或用记录时间代替实际创建时间。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S07 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 仅凭通用维护拒绝即判命中占用，须区分预检、未知及确证冲突。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S08 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 工作目录只查字段名，缺探测、共享守护、建态和环境差异实收。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-S09 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 两会话的取消与正常终态仅凭发送方和离线合并计数，缺实时判别。 | 待修复 | open | `pkg_spec_resume` 已核实原问题，待增量复验。 |
+| NPKG-Q01 | 集成 R1 `package_tester_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | DAEM-005 同根纯英文 264、282 字节均在创建工作进程时报 267。 | 待修复 | open | `pkg_test_resume` 已核实原问题，待增量复验。 |
+| NPKG-Q02 | 集成 R1 `package_tester_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 全历史脱敏检查仍有 20 个原有命中，增量为零。 | 待修复 | open | `pkg_test_resume` 已核实原问题，待增量复验。 |
+| NPKG-Q03 | 集成 R1 `pkg_test_resume` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 完整 Rust 检查在工作区三项时限测试中失败。 | 待修复 | open | `pkg_test_resume` 已核实原问题，待增量复验。 |
 
 ## Verification Results
 
@@ -270,3 +289,22 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| NPKG-001 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T isolated-source、graphs、fetch、arch、doc、consumers、outside、drivers、fixture。12 包依赖方向，三项静态门禁 18+7+19，文档测试 1+25，六组消费者，工作区外本机和远程例程，两件 x64 外置程序编译、导入和夹具检查通过。R pack-a-build、pack-b-build 有节点摘要，均止于桌面构建。缺无图形系统、完整普通桌面与嵌入对照、两包清单和实际装载比对。长目录失败归 005。 |
+| NPKG-002 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | R pv2-all-a-embedded-lifecycle 4 项通过，R full-a-pv4-rust 有部分 HINTG-015 单测。T perf-build 的 m3、m4 仅编译。缺无头正式组合、完整准入及分帧与停机时序、三组测量和 DAEM-006 正式五轮。005 的测试进程不计普通节点。 |
+| NPKG-003 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T outside 与 T npkg_003_004_standalone_remote_receives_authorized_frames。受控宿主下外部远程 1 项命中，五个进程分别收到撤权、提醒设备撤权、重配、热关闭及停机结果。R pv2-all-a 中 m4 为 11 项、m5 常规 10 项通过。缺普通节点本机实连、非交互拒绝、真实终端开启审批和后续普通节点链路。 |
+| NPKG-004 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T client-native、client-local、client-remote 各 21+1、14+1、8+1 项通过。上项外部回环及 R pv2-all-a 中 CLTR-007 本机和远程、DREG-012 已命中。driver-model-permission-switch 记录了 HINTG-008、015、DREG-005 等单项通过，123 项整组中断，缺结束汇总。正式桌面、远程实机、7/8 序号及迟到回执全链未齐。 |
+| NPKG-005 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | failed | NPKG-Q01。两种构建原 DAEM-005 在 264、282 字节纯英文根均失败。T storage 63 项通过。T release-storage_integration 2 项，T release-headless_session_loop 独立短工作区 1 项通过。R pv2-all-a 中存储 14、备份 11、展示 21、只读扩展 20 项通过。完整原链、TSREF-007、普通发行节点及人工恢复未齐。 |
+| NPKG-006 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | failed | NPKG-Q02、Q03。R full-a-start-* 单变更 13 例、全仓 376/376 场景结构和 build:rust 通过。R full-a-last-pv4-web 的单测 206，Chromium 与 WebKit 各 58，均命中 smoke 1、workbench 19、recovery 7、composer 5 及 WKBN-036、037、DREG-012。R supply-a-* 依赖检查与两项 npm 审计通过。全历史检查与 check:rust 退出非零，协议和全量后段未齐。 |
+| NPKG-007 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T fixture 双夹具驱动检查、R pv2-all-a-read-only-extensions 中 DREG-005 零连接分支通过。缺正式桌面三组五轮、真实窗口、关窗重开、活跃及待审批、共享双会话定向取消和恢复。 |
+| NPKG-008 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | 浏览器中有重连回归。缺正式程序默认超时、迟到握手、身份与版本拒绝、原生提示、意外断线重连和锁对照。 |
+| NPKG-009 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | R pack-a-build、pack-b-build 均无成包完成、校验退出或正式包摘要。两次组包、包表、嵌入载荷和错误输入反例均缺完整结果。 |
+| NPKG-010 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | 无合格包及获准的可还原实机。未验新装、入口、实装双进程与两驱动、失败提示。 |
+| NPKG-011 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T synthetic 为合成检查。未实测两种启动次序、实际占用、升级修复卸载拒绝、任务连续和恢复入口。 |
+| NPKG-012 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | 未实测早晚事务故障、实际回滚与重启、成功升级、降级阻断和两方向各两种清理故障。 |
+| NPKG-013 | pkg_test_resume | `9651f83db55f666c07c4a3c231786b4fabd21291` | not-run | T npkg_013_original_device_reads_persisted_session_after_restart 在受控宿主命中 1 项，原设备、历史、分段读取 206 和撤权通过。缺真实卸载、保留数据、原包重装及入口实连。 |
+
+### 集成 R1 中断点
+
+受测提交 `9651f83db55f666c07c4a3c231786b4fabd21291`，相对 `2f4aa438` 的 92 件变动。原轮独立 tester `package_tester_relay`、Tech/Sec `package_tech_relay`、Spec/QA `package_spec_next` 在中断后无法恢复。依次由 `pkg_test_resume`、`pkg_tech_resume`、`pkg_spec_resume` 接替，分别复核原触发条件、实现及同轮证据，不继承签字。保留原轮次和上述五领域。依据 `testing/runs/package-windows-node-desktop/tester-R1-resume-{summary,issues}.md` 及其逐项引用。表中 T 为 `tester-R1-`，R 为 `r1-`，文件省略 .txt。Windows 005、006 失败，其他 11 项不完整。Linux 和 macOS 001 至 008 原生均未执行，009 至 013 仅适用 Windows。两套成包均停在桌面构建，未取得有效候选。补记原版 `pre8-{locked,other,version}-a.txt` 三项建窗前均无提示，受测版仍需逐项对照。
+
+两位审查者按同一受测提交核对上述记录，独立结论均为 `blocked`。T01、S01，T03、S04，T05、S02 分别同源，保留独立编号和等级。Q01 的 267 来自失败后的工作目录对照。Q02 沿用 HINTG-Q04 的原门槛。Q03 用同版原程序按原时限串行复测三项均通过，见 `r1-workspace-recheck.txt`，尚欠完整重跑。未将负载推断为根因。先完成 R1 修复与原轮复核，再按规则安排一次全新 R2。任何必验项未通过均不放行，4.1 至 4.5 保持未勾选。
