@@ -117,6 +117,87 @@ for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权�
   expect(errors).toEqual([]);
 });
 
+for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上滚中断跟随，" + input + "完成授权", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  const { button, errors, probe } = await layout(page);
+  await button("Test s").click();
+  const reader = page.getByLabel("消息时间线");
+  const latest = button("回到最新");
+  const action = button("完成授权").first();
+  const measure = () => action.evaluate(el => {
+    const reader = el.closest<HTMLElement>(".reader")!;
+    const bounds = reader.getBoundingClientRect();
+    const target = el.getBoundingClientRect();
+    const bar = document.querySelector(".latest")?.getBoundingClientRect();
+    const left = Math.max(0, bounds.left + reader.clientLeft);
+    const top = Math.max(0, bounds.top + reader.clientTop);
+    const right = Math.min(innerWidth, bounds.left + reader.clientLeft + reader.clientWidth);
+    const bottom = Math.min(innerHeight, bounds.top + reader.clientTop + reader.clientHeight);
+    const x = target.left + target.width / 2, y = target.top + target.height / 2;
+    const overlap = bar ? Math.max(0, Math.min(right, target.right, bar.right) - Math.max(left, target.left, bar.left))
+      * Math.max(0, Math.min(bottom, target.bottom, bar.bottom) - Math.max(top, target.top, bar.top)) : 0;
+    return {
+      x, y, bottom, delta: Math.round(y - bottom + 24), scroll: reader.scrollTop,
+      remaining: reader.scrollHeight - reader.clientHeight - reader.scrollTop,
+      gap: bar ? bar.top - bottom : null, overlap, hit: el.contains(document.elementFromPoint(x, y)),
+      fullyVisible: target.top >= top && target.bottom <= bottom && target.left >= left && target.right <= right,
+    };
+  });
+
+  await expect(action).toBeEnabled();
+  await expect.poll(async () => (await measure()).remaining).toBeLessThan(2);
+  await expect(latest).toHaveCount(0);
+  await reader.focus();
+  await reader.hover();
+  const initial = await measure();
+  expect(initial.delta).toBeLessThan(0);
+  // 沿用 V04 滚前底边内 24px 的目标。首滚后保留实测截面，不点击视区外的旧中心。
+  await page.mouse.wheel(0, initial.delta);
+  await expect(latest).toBeVisible();
+  await expect.poll(async () => Math.abs((await measure()).scroll - initial.scroll - initial.delta)).toBeLessThan(2);
+  await expect(reader).toBeFocused();
+  const paused = await measure();
+  expect(paused.gap).toBeGreaterThanOrEqual(0);
+  expect(paused.overlap).toBe(0);
+  expect(paused.remaining).toBeGreaterThan(28);
+  expect(await probe()).toEqual([]);
+
+  if (input === "键盘") {
+    // 本组依次为一项审批、两个表单和首个网页授权。定位后用 Tab 进入卡片。
+    for (let i = 0; i < 4; i++) await button("定位待办").press("Enter");
+    await expect(reader.locator(".decision").filter({ has: button("完成授权") }).first()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(button("打开系统浏览器").first()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(action).toBeFocused();
+    await expect.poll(async () => (await measure()).fullyVisible).toBe(true);
+  } else {
+    const delta = (await measure()).delta;
+    if (delta) await page.mouse.wheel(0, delta);
+    await expect.poll(async () => Math.abs((await measure()).delta)).toBeLessThan(2);
+  }
+  const aligned = await measure();
+  await test.info().attach("VI-021 阅读区与按钮", {
+    body: JSON.stringify({ initial, paused, aligned }), contentType: "application/json",
+  });
+  expect(aligned).toMatchObject({ fullyVisible: true, hit: true, overlap: 0 });
+  expect(aligned.gap).toBeGreaterThanOrEqual(0);
+  expect(await probe()).toEqual([]);
+  if (input === "键盘") {
+    await expect(action).toBeFocused();
+    await page.keyboard.press("Enter");
+  } else {
+    await page.mouse.click(aligned.x, aligned.y);
+  }
+  await expect(action).toBeDisabled();
+  await expect(page.getByText("已受理，等待更新或重新读取会话。", { exact: true })).toBeVisible();
+  await expect(latest).toBeVisible();
+  expect((await measure()).remaining).toBeGreaterThan(28);
+  expect(await probe()).toEqual([{ node: "L", action: "elicitation_respond",
+    payload: { sessionId: "s", elicitationId: "web", decision: { kind: "url_auth_completed" } } }]);
+  expect(errors).toEqual([]);
+});
+
 test("VPRD-002 VI-007 分隔条调宽后缩窗，Esc 关闭任务抽屉并还焦", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { button, stage, errors } = await openAgentSession(page, "daylight", false, [], {
