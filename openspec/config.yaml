@@ -7,7 +7,9 @@ context: |
 
   # Workflow Mode & Commands
   全仓统一采用 `spec-driven`（6 产物：`proposal.md`、`specs/`、`design.md`、`tests.md`、`plan.md`、`tasks.md`）。尚未排期开工的远期规划变更在 `.openspec.yaml` 标记 `x-deferred: true`，仅生成前 3 份产物并保持冻结；获准开工时先移除 `x-deferred: true`，补齐后 3 份产物并过编码前门禁后再编码。不在归档前单独运行 `openspec-sync-specs`。
-  检查命令：全仓规范校验 `npm run check:spec`；单变更校验 `node testing/suites/verify-suite.mjs --change <name>`（远期冻结变更附加 `--deferred`）；完整工程检查 `npm run check` 与 `npm run build:rust`。默认主分支 `main`（功能分支 PR squash 合并，提交词表遵循 `commitlint.config.mjs`）。
+  全仓规范校验用 `npm run check:spec`，单变更校验用 `node testing/suites/verify-suite.mjs --change <name>`（远期冻结变更附加 `--deferred`），完整工程检查用 `npm run check` 与 `npm run build:rust`。提交词表遵循 `commitlint.config.mjs`。
+  阶段性保存与正式交付分开。经用户授权，可在验收或归档前将已核对的提交推送到指定功能分支。仅推送时无需创建 PR。需要协作或提前运行 CI 时，获准后可创建草稿 PR，列明已验证范围、失败项及未验证项。
+  推送或草稿 PR 不改变任务、门禁和归档状态。创建非草稿 PR 或将草稿转为就绪前，须完成本次拟交付变更适用的独立验收、审查与归档。获准合入后，须等当前提交的必需 CI 检查和分支保护要求全部满足，再通过 PR squash 合入 `main`。
 
 # 项目级产物补充规则（与 schema.yaml 基础章节指令正交追加，不重复罗列章节模板）。
 rules:
@@ -51,4 +53,4 @@ operations:
     guidance:
       - '严禁对带 `x-deferred: true` 的远期变更执行 `archive` 或 `sync-specs`，且严禁直接裸跑 `openspec archive` CLI 命令。仅限全部 tracked 任务完成、集成门禁通过且阻断问题闭环的活跃变更归档。'
       - '归档在同一本地提交内按原子四步执行：① 常规变更将增量 specs 同步合并至 `openspec/specs/<capability>/spec.md`（保留 `# <capability> Specification`、`## Purpose`、`## Requirements` 结构，不留增量头或断链；`retire_capabilities: true` 移除某能力最后需求时删除该规格文件；`skip_specs: true` 跳过此步）；② 将变更目录移至 `openspec/changes/archive/YYYY-MM-DD-<name>/`，将变更内指向外部的相对链接补齐一层 `../`，并同步更新 `docs/` 引用（仅当项目定位、主要能力大类、开发命令或顶层目录变化时更新 `README.md`，避免堆砌里程碑与实现明细）；③ 常规变更按单一主归属能力将新增/修订 `### <ID>` 正文合入主能力 `testing/suites/<capability>/tests.md` 并按归档目录日期升序追加 `Source definitions: openspec/changes/archive/YYYY-MM-DD-<name>/tests.md`，同步更新 `Stable IDs` 与受影响套件四列 `## 需求关联` 表以 100% 覆盖长期规格场景（跨能力共用用例仅在主套件定义正文与 `Source definitions`，关联套件仅在 `## 需求关联` 按 ID 引用；同步清理 `REMOVED` 映射与无引用废弃用例，`retire_capabilities: true` 退役能力前先迁移仍被引用的共用用例主归属再删套件目录；`skip_specs: true` 无长期套件改动时跳过）；④ 运行 `npm run check:spec` 与适用检查确保全绿。'
-      - '归档在 PR 前完成（本地功能分支提交，经 PR squash 合并至 `main`）；零产品/测试代码改动的纯归档提交直接沿用受测集成 `commit SHA` 的验收与检视结论。'
+      - '在本地功能分支完成归档提交。仅纯归档提交可沿用受测集成版本的验收与检视结论，须核对产品代码、测试代码和构建配置均未改变。'
