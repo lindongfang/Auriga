@@ -15,6 +15,7 @@ import {
 } from "../apps/desktop/dist/main.js";
 
 test("aligns desktop blob scheme, safe integer cap, and Hello handshake with contract constants", () => {
+  assert.equal(PROTOCOL_VERSION, 1);
   assert.equal(DESKTOP_BLOB_SCHEME, BLOB_URI_SCHEME);
   assert.equal(DESKTOP_BLOB_SCHEME, "auriga-blob");
   assert.equal(BLOB_HTTP_PREFIX, "/api/access/v1/blobs");

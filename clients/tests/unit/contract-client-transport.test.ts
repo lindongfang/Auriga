@@ -809,3 +809,35 @@ it("IMB-028 文件清单可用性只接受布尔值或缺省", async () => {
   }
   transport.dispose();
 });
+
+it("IVS-010 页面前缀隔离旧流和迟到退订并保留首帧发送结果", async () => {
+  const mock = createMockChannel({ preAuthorizedWelcome: async () => createWelcome() });
+  const events: string[] = [];
+  const subscribe = async (prefix: string) => {
+    const client = new FrameSessionTransport({ ...mock.channel, subscriptionPrefix: prefix });
+    await client.handshake(createHello());
+    let initial: Promise<void> | undefined;
+    const stop = client.subscribeStream<TimelineDelta>("s-1", {
+      onFrame: () => events.push(prefix),
+      onClose: () => events.push(prefix + "closed"),
+      onSubscribeSend: sent => { initial = sent; },
+    });
+    expect(initial).toBeDefined();
+    await initial;
+    return { client, stop };
+  };
+  const old = await subscribe("page1-");
+  const current = await subscribe("page2-");
+  const frames = mock.sentFrames.filter(f => f.type === "subscribe");
+  expect(frames.map(f => f.subscriptionId)).toEqual(["page1-stream-1", "page2-stream-1"]);
+  old.stop();
+  await Promise.resolve();
+  expect(mock.sentFrames.at(-1)).toMatchObject({ type: "unsubscribe", subscriptionId: "page1-stream-1" });
+  mock.emitFrame({ type: "subscription_closed", subscriptionId: "page1-stream-1", reason: "stream_ended" });
+  expect(events).toEqual([]);
+  mock.emitFrame({ type: "subscription_closed", subscriptionId: "page2-stream-1", reason: "stream_ended" });
+  expect(events).toEqual(["page2-closed"]);
+  current.stop();
+  old.client.dispose();
+  current.client.dispose();
+});

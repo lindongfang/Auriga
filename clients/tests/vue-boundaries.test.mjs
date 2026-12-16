@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
 import process from "node:process";
-import { readdirSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { ESLint } from "eslint";
+import { CLIENTS_ROOT, displayPath, listSourceFiles } from "./support/source-scan.mjs";
 import { inspectSources } from "./support/vue-boundaries.mjs";
 
-const root = "apps/desktop";
+const root = join(CLIENTS_ROOT, "apps/desktop");
 test("scan Vue and shared sources", () => {
   const files = new Map();
-  for (const dir of ["vue", "markdown", "code"]) {
-    for (const name of readdirSync(join(root, dir), { recursive: true })) {
-      if (/\.(?:[cm]?[jt]sx?|css|vue)$/.test(name))
-        files.set(dir + "/" + name.replaceAll("\\", "/"), readFileSync(join(root, dir, name), "utf8"));
+  for (const dir of ["vue", "markdown", "code", "preview"]) {
+    for (const file of listSourceFiles(join(root, dir))) {
+      if (!file.endsWith(".html")) files.set(displayPath(file, root), readFileSync(file, "utf8"));
     }
   }
-  assert.ok(files.has("vue/App.vue"));
+  for (const file of ["vue/App.vue", "vue/main.ts", "vue/ui/theme.css", "markdown/parser.ts",
+    "code/density.ts", "code/diff-engine.ts", "preview/bridge.ts"]) assert.ok(files.has(file), file);
   assert.deepEqual(inspectSources(files), []);
 });
 
@@ -38,10 +39,12 @@ test("SFC blocks, scripts and styles report the offending line", () => {
     '<script setup lang="ts">watch(local, update)</script>\n<style>p{color:var(--text)}</style>\n<style scoped>p{margin:0}</style>';
   const check = (source) => inspectSources(new Map([[file, source]]));
   assert.deepEqual(check(valid), []);
+  assert.ok(check('<template>\n<p :key="row.kind === "item"" />\n</template>').includes(file + ":2 parse"));
   assert.ok(check(valid.replace("<p>", '<p :inner-h-t-m-l.camel="value">')).includes(file + ":1 innerHTML compiled binding"));
   assert.deepEqual(inspectSources(new Map([["vue/ui/x.css", "/* color:#abc */"]])), []);
   for (const [before, after, reason] of [
     ["<p>", '<p v-html="value">', "1 v-html"], ["<p>", '<p :innerHTML="value">', "1 innerHTML"],
+    ["<p>", "<p><svg><path /></svg>", "1 icon"],
     ["export default {}", "x.innerHTML=y", "2 innerHTML"], ["watch(local, update)", "x.outerHTML=y", "3 outerHTML"],
     ["update)", "update, {deep:true})", "3 deep watch"], ["update)", "()=>dispatch())", "3 watch command"],
     ["var(--text)", "#abc", "4 style"], ["margin:0", "z-index:3", "5 style"], ["p{margin", ":deep(p){margin", "5 style"],
@@ -49,6 +52,7 @@ test("SFC blocks, scripts and styles report the offending line", () => {
   for (const [file, source, reason] of [
     ["vue/ui/a.css", "p{color:#abc}", "style"], ["vue/models/a.ts", "watch(x,()=>invoke())", "watch command"],
     ["vue/ui/a.css", "p{color:red}", "style"],
+    ["vue/ui/a.css", "p{backdrop-filter:blur(4px)}", "blur"],
     ["vue/models/a.ts", "import {watch as observe} from 'vue'; observe(x,f,{deep:true})", "deep watch"],
     ["vue/models/a.ts", "el.innerHTML=x", "innerHTML"], ["vue/models/a.ts", "watch(x,f,{deep:true})", "deep watch"],
   ]) assert.deepEqual(inspectSources(new Map([[file, source]])), [file + ":1 " + reason]);
@@ -66,6 +70,9 @@ test("template expressions use the same import boundaries and original lines", (
   assert.deepEqual(click("'@/backend/api'"), [file + ":3 layer backend"]);
   assert.deepEqual(click("name"), [file + ":3 dynamic"]);
   assert.deepEqual(check(':inner-h-t-m-l.camel="value"'), [file + ":3 innerHTML compiled binding"]);
+  assert.deepEqual(check(':disabled="driver.id === other.id"'), []);
+  assert.deepEqual(check(':disabled="driver.id === \'agy\'"'), [file + ":3 vendor capability"]);
+  assert.deepEqual(check(':disabled="row.harnessId === \'codex\'"'), [file + ":3 vendor capability"]);
 });
 
 test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () => {
@@ -90,6 +97,7 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["shell/index.ts", "import {useSessions} from '@/models/sessions'", "private model"],
     ["features/a/index.ts", "import {DialogRoot} from 'reka-ui'", "ui primitive"],
     ["features/a/index.ts", "import('@tauri-apps/api/core')", "host"],
+    ["features/a/index.ts", "window.__TAURI_INTERNALS__.invoke('read')", "raw host"],
     ["actions/index.ts", "import {command} from '@/backend/api'", "raw port"],
     ["actions/index.ts", "import * as api from '@/backend/api'; api.command()", "raw port"],
     ["actions/index.ts", "import('@/backend/api').then(api=>api.command())", "raw port"],
@@ -106,6 +114,17 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["ui/base.css", "@import '../../src/style.css'", "framework"],
     ["main.ts", "import(name)", "dynamic"], ["main.ts", "import('@/dev/mock-transport')", "preview"],
     ["main.ts", "import 'solid-js'", "framework"],
+    ["main.ts", "export * from '@/../src/state'", "framework"],
+    ["main.ts", "export type { Probe } from '@/../preview/bridge'", "preview"],
+    ["main.ts", "import('../preview/bridge?raw')", "preview"],
+    ["main.ts", "import.meta.glob('../preview/*.ts')", "dynamic"],
+    ["main.ts", "import('../src-tauri/gen/file.ts')", "native"],
+    ["ui/base.css", "@import url('@/../../desktop/preview/styles.css')", "preview"],
+    ["ui/base.css", "p{background:url('../../src/logo.svg')}", "framework"],
+    ["models/index.ts", "const canReview = ['codex', 'agy'].includes(driver)", "vendor capability"],
+    ["models/index.ts", "const canSend = session.model.startsWith('gpt')", "vendor capability"],
+    ["../preview/bridge.ts", "import { invoke } from '@tauri-apps/api/core'", "preview dependency"],
+    ["../preview/bridge.ts", "window.__TAURI_INTERNALS__.invoke('read')", "__TAURI"],
     ["../src/state.ts", "import '../vue/dev/main'", "framework"],
   ]) {
     const path = name.startsWith("../") ? name.slice(3) : "vue/" + name;
@@ -114,17 +133,30 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
   }
 });
 
-test("real ESLint and vue-tsc reject unsafe and ill-typed templates", async () => {
-  const dir = mkdtempSync(join(root, "vue/probe-"));
+test("IVS-003 ESLint and vue-tsc reject errors in templates and both script blocks", async () => {
+  const [result] = await new ESLint({ cwd: CLIENTS_ROOT }).lintText('<template><p v-html="html" /></template>', {
+    filePath: join(root, "vue/ProbeSample.vue"),
+  });
+  assert.ok(result.messages.some((m) => m.ruleId === "vue/no-v-html" && m.line === 1));
+  // 隔离负例，避免与源码扫描及并行的全工程类型检查相互污染。
+  const dir = mkdtempSync(join(CLIENTS_ROOT, "node_modules/.auriga-vue-probe-"));
   try {
     const file = join(dir, "ProbeSample.vue");
-    const [result] = await new ESLint().lintText('<template><p v-html="html" /></template>', { filePath: file });
-    assert.ok(result.messages.some((m) => m.ruleId === "vue/no-v-html" && m.line === 1));
+    const config = join(dir, "tsconfig.json");
+    writeFileSync(config, JSON.stringify({
+      extends: join(root, "tsconfig.vue.json"), include: [], files: ["ProbeSample.vue", "ValidSample.vue"],
+    }));
+    writeFileSync(join(dir, "ValidSample.vue"), '<template><p>{{ label }}</p></template>\n' +
+      '<script lang="ts">export const title: string = "safe"</script>\n' +
+      '<script setup lang="ts">const label: string = title</script>');
     writeFileSync(file, '<template><button :disabled="123"></button><button @click="click($event)">{{ missing }}</button></template>\n' +
-      '<script setup lang="ts">const click = (n: number) => n</script>');
-    const check = spawnSync(process.execPath, ["node_modules/vue-tsc/bin/vue-tsc.js", "--pretty", "false", "-p",
-      join(root, "tsconfig.vue.json")], { encoding: "utf8", timeout: 60000 });
+      '<script lang="ts">export const title: string = 123</script>\n' +
+      '<script setup lang="ts">const click = (n: number) => n; const label: boolean = title</script>');
+    const check = spawnSync(process.execPath, [join(CLIENTS_ROOT, "node_modules/vue-tsc/bin/vue-tsc.js"),
+      "--pretty", "false", "-p", config], { encoding: "utf8", timeout: 60000 });
     assert.equal(check.status, 2, check.stdout + check.stderr);
+    assert.doesNotMatch(check.stdout, /ValidSample\.vue/);
+    for (const line of [2, 3]) assert.match(check.stdout, new RegExp("ProbeSample.vue\\(" + line + ",.*TS2322"));
     for (const reason of ["Booleanish", "PointerEvent", "missing"]) {
       assert.match(check.stdout, new RegExp("ProbeSample.vue\\(1,.*" + reason));
     }

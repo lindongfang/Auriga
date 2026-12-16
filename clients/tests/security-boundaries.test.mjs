@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
+import ts from "typescript";
 
 import {
   FORBIDDEN_HARDCODED_MODELS,
@@ -10,6 +11,7 @@ import {
   FORBIDDEN_TAURI_MARKERS,
   declaredDependencies,
   displayPath,
+  extractModuleSpecifiers,
   findViolations,
   findWorkbenchLayerViolations,
   isDesktopPreviewOrMockFixture,
@@ -21,12 +23,17 @@ const CONTRACT_PKG = "@auriga/contract-client";
 const DESKTOP_APP = "@auriga/desktop-workbench";
 const workspaces = loadWorkspaces();
 
-/** 扫描一组工作区包的 `src/`，返回 `路径:行号 规则` 形式的违规列表。 */
+function sources(ws) {
+  if (ws.name === CONTRACT_PKG) return listSourceFiles(join(ws.dir, "src"));
+  const roots = ["src", "vue", "code", "markdown", "preview"];
+  return [join(ws.dir, "index.html"), ...roots.flatMap(folder => listSourceFiles(join(ws.dir, folder)))];
+}
+
 function scanWorkspaces(names, rules) {
   const violations = [];
   for (const name of names) {
     const ws = workspaces.get(name);
-    for (const file of listSourceFiles(join(ws.dir, "src"))) {
+    for (const file of sources(ws)) {
       for (const hit of findViolations(readFileSync(file, "utf8"), rules, file)) {
         violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);
       }
@@ -85,6 +92,20 @@ test("扫描器自检：能识别 Tauri 耦合与桌面工作台内部反向分�
     'import type { ThemeScheme } from "../../styles/theme.js";',
   );
   assert.equal(validTimelineImport.length, 0);
+  for (const [path, code, detail] of [
+    ["workbench/item.ts", "export { Item } from '../../vue/App.vue'", "不得越出"],
+    ["workbench/item.ts", "import('@/features/status')", "跨入口"],
+    ["workbench/item.ts", "import(target)", "无法静态解析"],
+    ["workbench/item.ts", "type T = typeof import('vue')", "跨入口"],
+    ["styles/item.css", "@import '../../vue/ui/theme.css';", "不得越出"],
+    ["styles/item.css", "@import '../workbench/app.css';", "禁止反向"],
+    ["components/item.ts", "const canReview = driver === 'codex'", "推断能力"],
+  ]) {
+    const errors = findWorkbenchLayerViolations(fakeSrc, join(fakeSrc, path), "\n" + code);
+    assert.equal(errors.length, 1, path);
+    assert.equal(errors[0].line, 2);
+    assert.ok(errors[0].detail.includes(detail), path + " " + errors[0].detail);
+  }
 });
 
 test("前端工作区精确收敛为 contract-client 与 desktop-workbench 两包结构", () => {
@@ -107,7 +128,7 @@ test("桌面工作台禁止使用原生 <select> 控件", () => {
   assert.deepEqual(violations, [], `发现原生 <select>：\n${violations.join("\n")}`);
 });
 
-test("ESLint SolidJS 规则负向自检：拦截 innerHTML 与 props 解构", async () => {
+test("ESLint SolidJS 规则负向自检：拦截 innerHTML、props 解构、响应式丢失与直接 map", async () => {
   const { ESLint } = await import("eslint");
   const eslint = new ESLint({ cwd: join(import.meta.dirname, "..") });
   const results = await eslint.lintText(
@@ -115,31 +136,71 @@ test("ESLint SolidJS 规则负向自检：拦截 innerHTML 与 props 解构", as
       "export function Bad({ label }: { label: string }) {",
       '  return <div innerHTML={label} />;',
       "}",
+      "export function BadList(props: { title: string; rows: string[] }) {",
+      "  const title = props.title;",
+      "  return <div>{title}{props.rows.map(row => <span>{row}</span>)}</div>;",
+      "}",
     ].join("\n"),
     { filePath: join(workspaces.get(DESKTOP_APP).dir, "src", "components", "__bad_sample__.tsx") },
   );
   const ruleIds = new Set(results.flatMap((r) => r.messages.map((m) => m.ruleId)));
   assert.ok(ruleIds.has("solid/no-destructure"), `应拦截 props 解构，实际规则：${[...ruleIds]}`);
   assert.ok(ruleIds.has("solid/no-innerhtml"), `应拦截 innerHTML，实际规则：${[...ruleIds]}`);
+  for (const [rule, line] of [["solid/no-destructure", 1], ["solid/no-innerhtml", 2],
+    ["solid/reactivity", 5], ["solid/prefer-for", 6]]) {
+    assert.ok(results[0].messages.some(m => m.ruleId === rule && m.severity === 2 && m.line === line), rule);
+  }
 });
+
+function contractImports(root, file, text) {
+  return extractModuleSpecifiers(text, file).filter(({ specifier }) =>
+    !specifier?.startsWith(".") || relative(root, resolve(dirname(file), specifier)).startsWith(".."));
+}
 
 test("纯协议内核包 (@auriga/contract-client) 保持零 Tauri 与零 DOM 编译库绑定", () => {
   const contractWs = workspaces.get(CONTRACT_PKG);
   const manifestViolations = declaredDependencies(contractWs.pkg)
-    .filter((dep) => dep.startsWith("@tauri-apps/"))
+    .filter((dep) => /^(?:@tauri-apps\/|vue$|@vue\/|pinia$|reka-ui$|solid-js$|@kobalte\/)/.test(dep))
     .map((dep) => `${CONTRACT_PKG} -> ${dep}`);
-  assert.deepEqual(manifestViolations, [], `纯协议包引入了 Tauri：\n${manifestViolations.join("\n")}`);
+  assert.deepEqual(manifestViolations, []);
 
   const sourceViolations = scanWorkspaces([CONTRACT_PKG], FORBIDDEN_TAURI_MARKERS);
   assert.deepEqual(sourceViolations, [], `纯协议包源码耦合 Tauri：\n${sourceViolations.join("\n")}`);
 
   const tsconfig = JSON.parse(readFileSync(join(contractWs.dir, "tsconfig.json"), "utf8"));
   const libs = (tsconfig.compilerOptions?.lib ?? []).map((x) => String(x).toUpperCase());
+  assert.deepEqual(libs, ["ES2023"]);
   assert.ok(libs.length > 0, "@auriga/contract-client 必须显式声明 compilerOptions.lib 以隔离默认 DOM 库");
   assert.ok(
     !libs.some((lib) => lib.includes("DOM")),
     `@auriga/contract-client 的 compilerOptions.lib 不得包含 DOM：${libs.join(", ")}`,
   );
+  const root = join(contractWs.dir, "src");
+  for (const file of sources(contractWs))
+    assert.deepEqual(contractImports(root, file, readFileSync(file, "utf8")), [], displayPath(file));
+  const probe = join(root, "probe.ts");
+  for (const path of ["vue", "@tauri-apps/api/core", "../../../apps/desktop/vue/main"]) {
+    assert.deepEqual(contractImports(root, probe, "\nexport * from '" + path + "'"), [{ specifier: path, line: 2 }]);
+  }
+  assert.deepEqual(contractImports(root, probe, "import type { HelloFrame } from './index.js'"), []);
+});
+
+test("IVS-003 以真实协议包编译选项拒绝 DOM 类型和浏览器全局对象", () => {
+  const ws = workspaces.get(CONTRACT_PKG);
+  const { options } = ts.getParsedCommandLineOfConfigFile(join(ws.dir, "tsconfig.json"), {}, ts.sys);
+  const probe = join(ws.dir, "src/Probe.ts");
+  const host = ts.createCompilerHost(options);
+  const read = host.readFile;
+  host.readFile = (file) => resolve(file) === probe
+    ? "export const ok: number = 42;\nexport const body = document.body;\nexport type Element = HTMLElement;"
+    : read(file);
+  const program = ts.createProgram([probe], options, host);
+  const source = program.getSourceFile(probe);
+  assert.ok(source);
+  const errors = program.getSemanticDiagnostics(source).map(error => [
+    source.getLineAndCharacterOfPosition(error.start).line + 1, error.code,
+  ]);
+  assert.deepEqual(errors, [[2, 2584], [3, 2304]]);
 });
 
 test("桌面工作台 (@auriga/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
@@ -225,8 +286,10 @@ test("前端生产源码禁止硬编码具体厂商模型名候选列表", () =>
 
   for (const name of [CONTRACT_PKG, DESKTOP_APP]) {
     const ws = workspaces.get(name);
-    for (const file of listSourceFiles(join(ws.dir, "src"))) {
-      if (name === DESKTOP_APP && isDesktopPreviewOrMockFixture(file)) continue;
+    for (const file of sources(ws)) {
+      const path = displayPath(file, ws.dir);
+      if (name === DESKTOP_APP && (path.startsWith("preview/") ||
+          (path.startsWith("src/") && isDesktopPreviewOrMockFixture(file)))) continue;
       scannedCount += 1;
       for (const hit of findViolations(readFileSync(file, "utf8"), FORBIDDEN_HARDCODED_MODELS, file)) {
         violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);

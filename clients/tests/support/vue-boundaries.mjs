@@ -1,8 +1,11 @@
-import { dirname, posix } from "node:path";
+import { posix } from "node:path";
 import { compileTemplate, parse } from "vue/compiler-sfc";
 import postcss from "postcss";
 import ts from "typescript";
-import { FORBIDDEN_HTML_SINKS, FORBIDDEN_NATIVE_SELECT, findViolations } from "./source-scan.mjs";
+import {
+  FORBIDDEN_HTML_SINKS, FORBIDDEN_NATIVE_SELECT, FORBIDDEN_TAURI_MARKERS,
+  branchesOnVendor, cssReferences, findViolations, moduleReference,
+} from "./source-scan.mjs";
 
 const allowed = {
   app: ["runtime", "shell", "features", "actions", "models", "ui", "shared", "backend", "services"],
@@ -23,6 +26,15 @@ const layer = (path) => path.startsWith("vue/app/runtime/") ? "runtime"
   : path.split("/")[1]?.replace(/^(main.ts|App.vue)$/, "app");
 
 function checkEdge(file, spec, symbols, files, ports, report) {
+  if (!spec) {
+    report("dynamic");
+    return;
+  }
+  if (file.startsWith("preview/")) {
+    const local = spec.startsWith(".") && posix.join(posix.dirname(file), spec.replaceAll("\\", "/")).startsWith("preview/");
+    if (spec !== "@auriga/contract-client" && !local) report("preview dependency");
+    return;
+  }
   if (file === "code/density.ts") {
     if (spec !== "@auriga/contract-client" || !symbols.length ||
         symbols.some(s => !s.type && s.name !== "buildRenderBlocks")) report("density dependency");
@@ -39,13 +51,17 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     report("markdown dependency");
     return;
   }
-  if (file.startsWith("src/")) report("framework");
   const from = layer(file);
-  if (/^(solid-js|@kobalte\/)/.test(spec)) {
+  if (file.startsWith("src/")) {
+    if (/^(?:vue|@vue\/|@\/|pinia|reka-ui)/.test(spec) ||
+        (spec.startsWith(".") && !posix.join(posix.dirname(file), spec).startsWith("src/"))) report("framework");
+    return;
+  }
+  if (/^(?:solid-js|@kobalte\/|@solid-primitives\/|vite-plugin-solid)/.test(spec)) {
     report("framework");
     return;
   }
-  if (/^(vue|@vue\/|@lucide\/|pinia)/.test(spec)) {
+  if (/^(?:vue|pinia)(?:\/|$)|^@vue\//.test(spec)) {
     if (["backend", "actions", "services", "shared", "runtime"].includes(from)) report("framework");
     return;
   }
@@ -54,7 +70,6 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     return;
   }
   if (spec.startsWith("@auriga/contract-client")) {
-
     if (spec !== "@auriga/contract-client" || (from !== "backend" &&
       (from !== "models" || !symbols.length || symbols.some(({ name, type }) =>
         !projections.has(name) && !(type && exportsOfContract.has(name)))))) report("contract");
@@ -66,8 +81,12 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     report("ui primitive");
     return;
   }
-  const path = spec.startsWith("@/") ? "vue/" + spec.slice(2)
-    : posix.normalize(posix.join(dirname(file).replaceAll("\\", "/"), spec));
+  const clean = spec.replaceAll("\\", "/").split(/[?#]/)[0];
+  const path = posix.normalize(clean.startsWith("@/") ? "vue/" + clean.slice(2)
+    : clean.startsWith("/") ? "vue" + clean : posix.join(posix.dirname(file), clean));
+  if (/^src\//.test(path)) return report("framework");
+  if (/(?:^|\/)src-tauri\//.test(path)) return report("native");
+  if (/(?:^|\/)(?:preview|dev|fixtures|__tests__|mock-transport)(?:\/|\.)/.test(path)) return report("preview");
   const base = path.replace(/\.js$/, "");
   const target = [path, base + ".ts", base + ".tsx", base + ".vue", base + "/index.ts", base + "/index.tsx"]
     .find((candidate) => files.has(candidate));
@@ -78,12 +97,10 @@ function checkEdge(file, spec, symbols, files, ports, report) {
   if (/^markdown\/(parser|highlight)\.ts$/.test(target)) return target;
   if (target === "code/density.ts" && file.startsWith("vue/features/timeline/")) return target;
   if (target === "code/diff-engine.ts" && (file.startsWith("vue/features/") || from === "models")) return target;
-  if (target.startsWith("src/")) report("framework");
 
   const to = layer(target);
   if (["shell", "features"].includes(from) && to === "models" && target !== "vue/models/index.ts")
     report("private model");
-  if (/\/(dev|fixtures|__tests__|mock-transport)(\/|\.)/.test(target)) report("preview");
   if (from !== to && !allowed[from]?.includes(to)) report("layer " + to);
   if (from === "actions" && ["backend", "services"].includes(to) &&
       (!/^vue\/(backend\/api|services\/platform)\/index\.ts$/.test(target) ||
@@ -107,15 +124,14 @@ export function inspectSources(files, ports = new Map([["vue/backend/api/index.t
       }
       if (kind === "style") {
         const css = postcss.parse(text, { from: file });
-        css.walkAtRules("import", (rule) => {
-          const spec = rule.params.match(/^(?:url\()?["']?([^"')\s]+)/)?.[1];
-          if (spec) edge(spec, [], rule.source.start.line);
-        });
-        if (!file.startsWith("vue/") || file === "vue/ui/theme.css") return;
+        for (const { specifier, line } of cssReferences(css)) edge(specifier, [], line);
+        if (!file.startsWith("vue/")) return;
         css.walkRules((rule) => {
           if (/:deep\(|::v-deep/.test(rule.selector)) report("style", rule.source.start.line);
         });
         css.walkDecls(({ prop, value, source }) => {
+          if (/backdrop-filter$/i.test(prop) && /\bblur\(/i.test(value)) report("blur", source.start.line);
+          if (file === "vue/ui/theme.css") return;
           const color = /^(?:color|background(?:-color)?|.*-color|fill|stroke)$/i.test(prop);
           if (/#[a-f\d]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/i.test(value) ||
               (color && !/^(?:var\(|currentColor$|transparent$|inherit$|none$)/i.test(value)) ||
@@ -124,12 +140,18 @@ export function inspectSources(files, ports = new Map([["vue/backend/api/index.t
         return;
       }
       const rules = [...FORBIDDEN_HTML_SINKS, ...FORBIDDEN_NATIVE_SELECT, { name: "v-html", re: /\bv-html\b/i }];
+      if (file.startsWith("preview/")) rules.push(...FORBIDDEN_TAURI_MARKERS);
+      else if (file.startsWith("vue/") && file !== "vue/services/window.ts" && layer(file) !== "backend")
+        rules.push({ name: "raw host", re: /__TAURI/ });
       for (const { line, rule } of findViolations(text, rules, file)) report(rule, line);
       if (kind === "template") {
         const compiled = compileTemplate({ source: text, filename: file, id: "scan" });
-        if (compiled.errors.length) report("template parse");
+        if (compiled.errors.length) report("template parse", compiled.errors[0].loc?.start.line ?? 1);
         const bindings = new Map();
         function visitTemplate(node) {
+          // 业务区可以画动态进度环，通用图标路径统一由 ui 提供。
+          if (["path", "use", "polyline"].includes(node.tag) && !file.startsWith("vue/ui/"))
+            report("icon", node.loc.start.line - start + 1);
           for (const prop of node.props || []) {
             if (prop.arg?.isStatic) {
               const name = prop.arg.content.replace(/-(\w)/g, (_, c) => c.toUpperCase());
@@ -158,27 +180,13 @@ export function inspectSources(files, ports = new Map([["vue/backend/api/index.t
       }
       function visit(node) {
         const line = () => ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-          const clause = node.importClause || node;
-          const bindings = clause.namedBindings || node.exportClause;
-          const symbols = (bindings?.elements || []).map((item) => ({
-            name: (item.propertyName || item.name).text, type: item.isTypeOnly || clause.isTypeOnly,
-          }));
-          if (clause.name) symbols.push({ name: "default" });
-          if (node.moduleSpecifier) edge(node.moduleSpecifier.text, symbols, line());
-          if (file === "vue/backend/api/index.ts" && ts.isExportDeclaration(node) &&
-              (!symbols.length || symbols.some(({ name }) => /command|invoke|transport/i.test(name)))) report("raw port", line());
-        }
-        if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-          edge(node.argument.literal.text, [], line());
-        }
+        const ref = moduleReference(node);
+        if (ref) edge(ref.specifier, ref.symbols, line());
+        if (file === "vue/backend/api/index.ts" && ts.isExportDeclaration(node) &&
+            (!ref?.symbols.length || ref.symbols.some(({ name }) => /command|invoke|transport/i.test(name)))) report("raw port", line());
+        if (file.startsWith("vue/") && branchesOnVendor(node)) report("vendor capability", line());
         if (ts.isCallExpression(node)) {
           const fn = node.expression.getText();
-          if (fn === "import" || fn === "require") {
-            const arg = node.arguments[0];
-            if (arg && ts.isStringLiteralLike(arg)) edge(arg.text, [], line());
-            else if (file.startsWith("vue/")) report("dynamic", line());
-          }
           if (file.startsWith("vue/") && watchers.has(fn.split(".").at(-1))) {
             if (/deep\s*:\s*(true|\d+)/.test(node.getText())) report("deep watch", line());
             if (/\b(?:dispatch|invoke|sendCommand|command)\s*\(/.test(node.getText())) report("watch command", line());
@@ -190,7 +198,7 @@ export function inspectSources(files, ports = new Map([["vue/backend/api/index.t
     }
     if (file.endsWith(".vue")) {
       const { descriptor, errors } = parse(source, { filename: file });
-      if (errors.length) problems.push(file + ":1 parse");
+      if (errors.length) problems.push(file + ":" + (errors[0].loc?.start.line ?? 1) + " parse");
       for (const part of [descriptor.script, descriptor.scriptSetup, descriptor.template, ...descriptor.styles]) {
         if (!part) continue;
         if (part.src) problems.push(file + ":" + part.loc.start.line + " external block");

@@ -121,7 +121,7 @@ export function resetSessionGeneration(
   };
 }
 
-function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
   if (a.anchorSeq !== b.anchorSeq) {
     return a.anchorSeq - b.anchorSeq;
   }
@@ -213,7 +213,7 @@ export function applyHistoryPage(
   const updateCursorTurn = options?.updateCursorTurn ?? true;
 
   if (subId !== null) {
-    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+    const existingSub: SubagentTimelineState = (Object.hasOwn(base.subagentTimelines, subId) ? base.subagentTimelines[subId] : undefined) ?? {
       subagentSessionId: subId,
       items: [],
       nextCursorTurn: null,
@@ -345,14 +345,14 @@ export function projectLiveText(current: ProjectedTimelineItem, frame: CursorStr
   return { text, details };
 }
 
-function mergeDeltaIntoList(
-  items: readonly ProjectedTimelineItem[],
+/** 已按作用域、锚点与条目键定位。全量投影和增量索引共用相同的字段合并规则。 */
+export function mergeProjectedItem(
+  current: ProjectedTimelineItem | undefined,
   frame: CursorStreamFrame<TimelineDelta>,
-): ProjectedTimelineItem[] {
+): ProjectedTimelineItem {
   const { delta, stamp, mergeMode } = frame;
-  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
-  if (idx === -1) {
-    const created: ProjectedTimelineItem = {
+  if (!current) {
+    return {
       display: delta.display,
       itemKey: delta.itemKey,
       anchorSeq: stamp.anchorSeq,
@@ -374,15 +374,9 @@ function mergeDeltaIntoList(
       elicitationCard: delta.elicitationCard ?? null,
       diagnosticNotice: delta.diagnosticNotice ?? null,
     };
-    return [...items, created].sort(compareProjectedItems);
   }
-
-  const current = items[idx];
-  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
-    return [...items];
-  }
-
-  const updated: ProjectedTimelineItem = {
+  if (stamp.eventSeq <= current.lastItemEventSeq) return current;
+  return {
     display: delta.display ?? current.display,
     itemKey: current.itemKey,
     anchorSeq: current.anchorSeq,
@@ -411,7 +405,18 @@ function mergeDeltaIntoList(
     diagnosticNotice:
       delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
+}
 
+function mergeDeltaIntoList(
+  items: readonly ProjectedTimelineItem[],
+  frame: CursorStreamFrame<TimelineDelta>,
+): ProjectedTimelineItem[] {
+  const { delta, stamp } = frame;
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
+  const updated = mergeProjectedItem(items[idx], frame);
+  if (idx === -1) {
+    return [...items, updated].sort(compareProjectedItems);
+  }
   const next = [...items];
   next[idx] = updated;
   return next;
@@ -443,7 +448,7 @@ export function applyStreamDelta(
   const subId = frame.delta.subagentSessionId ?? null;
 
   if (subId !== null) {
-    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+    const existingSub: SubagentTimelineState = (Object.hasOwn(base.subagentTimelines, subId) ? base.subagentTimelines[subId] : undefined) ?? {
       subagentSessionId: subId,
       items: [],
       nextCursorTurn: null,
@@ -1106,7 +1111,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = {};
+  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1114,7 +1119,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = {};
+  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

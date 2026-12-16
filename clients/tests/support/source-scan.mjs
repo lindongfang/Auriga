@@ -1,22 +1,17 @@
-/**
- * 前端工作区源码静态扫描工具（零第三方依赖）。
- *
- * 在引入 ESLint 与 eslint-plugin-solid 之前，承担跨端安全红线与分层边界的可执行门禁：
- * 原始 HTML 注入拦截、纯协议内核零 Tauri/DOM 耦合、工作区包单向依赖与桌面工作台内部三层单向导入校验。
- */
-
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import postcss from "postcss";
+import ts from "typescript";
 
 /** 前端工作区根目录（`clients/`）。 */
 export const CLIENTS_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** 纳入扫描的源码扩展名。 */
-const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|html)$/;
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]sx?|html|vue|css)$/;
 
 /** 扫描时跳过的目录名。 */
-const SKIPPED_DIRS = new Set(["node_modules", "dist", ".turbo", "coverage"]);
+const SKIPPED_DIRS = new Set(["node_modules", "dist", ".turbo", "coverage", "src-tauri"]);
 
 /**
  * 会把字符串按 HTML 解析并注入 DOM 的危险接口。
@@ -39,9 +34,9 @@ export const FORBIDDEN_TAURI_MARKERS = Object.freeze([
   { name: "__TAURI__ / __TAURI_INTERNALS__", re: /__TAURI/ },
 ]);
 
-/** 桌面工作台禁止使用的原生分裂外观表单控件（统一改用 `@kobalte/core` 无样式原语）。 */
+/** 两个入口都使用受控控件。 */
 export const FORBIDDEN_NATIVE_SELECT = Object.freeze([
-  { name: "native <select>", re: /<select(?:\s|>)/i },
+  { name: "native <select>", re: /<select(?:\s|\/?>)/i },
 ]);
 
 /** 前端生产代码禁止硬编码具体厂商模型名候选列表（严禁充当冷态兜底名单）。 */
@@ -141,20 +136,75 @@ export function findViolations(source, rules, filePath = "file.ts") {
   return hits;
 }
 
-/** 提取 JS/TS 源码（去注释后）中所有静态与动态模块导入说明符及行号。 */
-export function extractModuleSpecifiers(source) {
-  const cleaned = stripJsComments(source);
-  const specs = [];
-  const patterns = [
-    /\b(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["']([^"']+)["']/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const re of patterns) {
-    for (const match of cleaned.matchAll(re)) {
-      const line = cleaned.slice(0, match.index).split("\n").length;
-      specs.push({ specifier: match[1], line });
-    }
+/** 两套入口共用语法树，转导出和类型导入同样受限。不能静态确定的目标以 null 表示。 */
+export function moduleReference(node) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    if (!node.moduleSpecifier) return;
+    const clause = node.importClause ?? node;
+    const bindings = clause.namedBindings ?? node.exportClause;
+    const symbols = (bindings?.elements ?? []).map((item) => ({
+      name: (item.propertyName ?? item.name).text, type: item.isTypeOnly || clause.isTypeOnly,
+    }));
+    if (clause.name) symbols.push({ name: "default" });
+    return { specifier: node.moduleSpecifier.text, symbols };
   }
+  let arg;
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) arg = node.argument.literal;
+  else if (ts.isExternalModuleReference(node)) arg = node.expression;
+  else if (ts.isCallExpression(node)) {
+    const fn = node.expression.getText();
+    if (fn === "import.meta.glob") return { specifier: null };
+    if (fn !== "import" && fn !== "require") return;
+    arg = node.arguments[0];
+  } else if (ts.isNewExpression(node) && node.expression.getText() === "URL" &&
+             node.arguments?.[1]?.getText() === "import.meta.url") arg = node.arguments[0];
+  else return;
+  return { specifier: arg && ts.isStringLiteralLike(arg) ? arg.text : null, symbols: [] };
+}
+
+/** 能力来自声明。允许驱动标识彼此比较及只用于文案、图标的品牌名。 */
+export function branchesOnVendor(node) {
+  const identity = (expr) => (ts.isIdentifier(expr) || ts.isPropertyAccessExpression(expr)) &&
+    /(?:^|\.)(?:harness|driver|vendor|provider|model)(?:\??\.?(?:id|name))?$/i.test(expr.getText());
+  if (ts.isBinaryExpression(node) && /^(?:===?|!==?)$/.test(node.operatorToken.getText())) {
+    return (identity(node.left) && ts.isStringLiteralLike(node.right) && !!node.right.text) ||
+      (identity(node.right) && ts.isStringLiteralLike(node.left) && !!node.left.text);
+  }
+  if (ts.isCaseClause(node) && ts.isStringLiteralLike(node.expression)) return identity(node.parent.parent.expression);
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  const { expression, name } = node.expression;
+  const arg = node.arguments[0];
+  if (!arg) return false;
+  return (identity(expression) && /^(?:startsWith|endsWith|includes)$/.test(name.text) && ts.isStringLiteralLike(arg)) ||
+    (name.text === "includes" && ts.isArrayLiteralExpression(expression) &&
+      expression.elements.some(ts.isStringLiteralLike) && identity(arg));
+}
+
+export function cssReferences(css) {
+  const specs = [];
+  css.walkAtRules(/^import$/i, (rule) => {
+    const specifier = rule.params.match(/^(?:url\(\s*)?["']?([^"')\s]+)/i)?.[1];
+    specs.push({ specifier: specifier ?? null, line: rule.source.start.line });
+  });
+  css.walkDecls((decl) => {
+    for (const match of decl.value.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) {
+      if (!/^(?:data:|#)/.test(match[1])) specs.push({ specifier: match[1], line: decl.source.start.line });
+    }
+  });
+  return specs;
+}
+
+export function extractModuleSpecifiers(source, filePath = "file.ts", onVendor) {
+  if (filePath.endsWith(".css")) return cssReferences(postcss.parse(source, { from: filePath }));
+  const ast = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+  const specs = [];
+  function visit(node) {
+    const ref = moduleReference(node);
+    if (ref) specs.push({ specifier: ref.specifier, line: ast.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+    if (onVendor && branchesOnVendor(node)) onVendor(ast.getLineAndCharacterOfPosition(node.getStart()).line + 1);
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
   return specs;
 }
 
@@ -179,8 +229,18 @@ export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
   const fromRel = relative(srcRoot, filePath);
   const fromLayer = classifyWorkbenchLayer(fromRel);
   const violations = [];
-  for (const { specifier, line } of extractModuleSpecifiers(source)) {
-    if (!specifier.startsWith(".")) continue;
+  const onVendor = isDesktopPreviewOrMockFixture(filePath) ? undefined :
+    line => violations.push({ line, detail: "禁止按厂商或模型推断能力" });
+  for (const { specifier, line } of extractModuleSpecifiers(source, filePath, onVendor)) {
+    if (!specifier) {
+      violations.push({ line, detail: "禁止无法静态解析的导入" });
+      continue;
+    }
+    if (!specifier.startsWith(".")) {
+      if (!/^(?:solid-js|@kobalte\/core|@tauri-apps\/api)(?:\/|$)/.test(specifier) && specifier !== "@auriga/contract-client")
+        violations.push({ line, detail: "禁止跨入口或未知别名导入 " + specifier });
+      continue;
+    }
     const targetAbs = resolve(dirname(filePath), specifier);
     const targetRel = relative(srcRoot, targetAbs);
     if (targetRel.startsWith("..")) {
