@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionCreatedResult, TimelineGenerationToken } from "@auriga/contract-client";
 
 async function setup(page: Page) {
   const errors: string[] = [];
@@ -12,6 +13,7 @@ async function setup(page: Page) {
       connectionGeneration: 1, acceptedFeatures: [] };
     const calls: { action: string; node: string; payload: object }[] = [];
     const added = new Map<string, string[]>();
+    const sessions = new Map<string, object[]>();
     let release: (() => void) | undefined;
     let refreshError = false;
     Object.assign(window, {
@@ -29,7 +31,7 @@ async function setup(page: Page) {
         },
         async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: {
-            path: string | null; name: string; parentPath: string } } } }) {
+            path: string | null; name: string; parentPath: string; workspacePath: string; harnessId: string } } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
             return args.handler;
@@ -48,7 +50,13 @@ async function setup(page: Page) {
           const join = (p: string, n: string) => p + (p.endsWith(sep) ? "" : sep) + n;
           let error = "";
           let data: object = {};
-          if (action === "session_list") data = { sessions: [] };
+          if (action === "session_list") data = { sessions: sessions.get(node) ?? [] };
+          if (action === "session_create") {
+            const receipt = { sessionId: "new-" + f.requestId, generation: "new" as TimelineGenerationToken } satisfies SessionCreatedResult;
+            sessions.set(node, [...(sessions.get(node) ?? []), { ...receipt, harnessId: payload.harnessId,
+              workspacePath: payload.workspacePath, archived: false, isRunning: false, title: null }]);
+            data = receipt;
+          }
           if (action === "harness_config_list") data = { harnesses: [{ harnessId: "custom", enabled: true }] };
           if (action === "host_create_directory") {
             if (name === "exists") error = "当前目录下已存在同名文件或文件夹";
@@ -83,7 +91,7 @@ async function setup(page: Page) {
   });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const probe = (key: string) => page.evaluate(k => (window as Window & { folderProbe(key: string): object[] }).folderProbe(k), key);
+  const probe = (key: string) => page.evaluate(k => (window as Window & { folderProbe?(key: string): object[] }).folderProbe!(k), key);
   const pop = page.locator(".node-popover");
   const openNodes = async () => {
     if (!(await pop.isVisible())) await button("切换节点").click();

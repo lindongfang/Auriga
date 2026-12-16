@@ -8,6 +8,7 @@ import {
   FrameSessionTransport,
   PROTOCOL_VERSION,
   type ClientFrame,
+  type HarnessCapabilities,
   type HelloFrame,
   type RawFrameChannel,
   type ServerFrame,
@@ -18,6 +19,26 @@ import {
 } from "@auriga/contract-client";
 
 const TEST_GEN = "gen-1" as TimelineGenerationToken;
+const capabilities: HarnessCapabilities = {
+  driverTrack: "unknown",
+  supportsEffort: false,
+  supportedEfforts: [],
+  supportsSteer: false,
+  supportsFork: false,
+  supportsRevert: false,
+  supportsReview: false,
+  supportsStructuredDiff: false,
+  supportsUsageTelemetry: false,
+  models: [],
+  permissionModes: [],
+  supportsInteractiveApproval: false,
+  supportsElicitation: false,
+  supportsNativeResume: false,
+  supportsExternalSessions: false,
+  supportsExternalPreview: false,
+  supportsImageAttachments: false,
+  optionDescriptors: [],
+};
 
 function createHello(): HelloFrame {
   return {
@@ -234,7 +255,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       state: { topic: "sessions_summary", snapshot: [{
         sessionId, workspacePath: "/repo", harnessId: "codex", title: "丙", model: "current",
         generation: TEST_GEN, isRunning: true, pendingApprovals: 0, queuedInputs: 0, archived: false,
-        idleWarning,
+        idleWarning, isWorktree: false, worktreeCleaned: false, capabilities,
       }] },
     });
     for (const [requestId, action] of [["config", "session_config_update"], ["rename", "session_rename"]] as const) {
@@ -292,6 +313,9 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: false,
+      isWorktree: false,
+      worktreeCleaned: false,
+      capabilities,
     };
 
     mock.emitFrame({
@@ -472,13 +496,12 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
           data: {
             deviceId: "dev-2",
             role: "notifier",
-            revoked: false,
             authGeneration: 1,
           },
         },
       },
     });
-    await expect(approveReq).resolves.toMatchObject({
+    await expect(approveReq).resolves.toEqual({
       deviceId: "dev-2",
       role: "notifier",
       authGeneration: 1,
@@ -649,6 +672,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
                 enabled: true,
                 customProgram: null,
                 detectedProgram: "/usr/local/bin/agy",
+                capabilities,
               },
             ],
           },
@@ -677,6 +701,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             customProgram: "/opt/google/agy",
             detectedProgram: null,
             defaultPermissionMode: "ask",
+            capabilities,
           },
         },
       },

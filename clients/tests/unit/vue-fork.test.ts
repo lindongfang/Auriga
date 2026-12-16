@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { SessionCreatedResult, SessionForkedResult, TimelineGenerationToken } from "@auriga/contract-client";
 import { setup, row, values, tick } from "../support/session-bridge";
 import { worktree, managedPath, canFork } from "../../apps/desktop/vue/shared/worktree";
 
@@ -7,7 +8,8 @@ const source = { ...row, workspacePath: "/sample", harnessId: "custom", capabili
 const drivers = { harnesses: ["custom", "other"].map(harnessId => ({ harnessId, enabled: true })) };
 const form = { ...values, branch: " feat/team " };
 const tree = { useWorktree: true, newBranch: "feat/team", baseBranch: null };
-const ack = { sourceSessionId: "s", forkedSessionId: "fork", generation: "new" };
+const ack = { sourceSessionId: "s", forkedSessionId: "fork",
+  generation: "new" as TimelineGenerationToken } satisfies SessionForkedResult;
 const next = { ...source, sessionId: "fork", generation: "new" };
 
 async function start(native = true) {
@@ -31,7 +33,7 @@ it.each(["native", "different", "unsupported"])("VFRK-001 正确分流和来源�
   expect(f.commands().filter(c => c.command.action === action)).toHaveLength(1);
   expect(f.commands().at(-1)?.command.payload).toEqual(mode === "native" ? { ...tree, sessionId: "s" } :
     { ...tree, workspacePath: "/sample", harnessId: driver, title: "Name" });
-  f.reply(action, mode === "native" ? ack : { sessionId: "fork", generation: "new" });
+  f.reply(action, mode === "native" ? ack : { sessionId: "fork", generation: ack.generation } satisfies SessionCreatedResult);
   await tick();
   f.reply("session_list", { sessions: [source, { ...next, harnessId: driver }] });
   await pending;
@@ -39,7 +41,7 @@ it.each(["native", "different", "unsupported"])("VFRK-001 正确分流和来源�
   f.dispose();
 });
 
-it.each(["disabled", "capability", "rejected", "source", "same", "missing", "generation", "disconnect"])(
+it.each(["disabled", "capability", "rejected", "source", "same", "blank", "same-generation", "missing", "generation", "disconnect"])(
   "VFRK-001 状态变化与错误回执 %s", async issue => {
     const f = await start();
     const pending = f.actions.submit(form);
@@ -50,7 +52,8 @@ it.each(["disabled", "capability", "rejected", "source", "same", "missing", "gen
     if (sent) {
       if (issue === "disconnect") f.switchConnection();
       else f.reply("session_fork", { ...ack, ...(issue === "source" && { sourceSessionId: "bad" }),
-        ...(issue === "same" && { forkedSessionId: "s" }) }, issue === "rejected");
+        ...(issue === "same" && { forkedSessionId: "s" }), ...(issue === "blank" && { generation: "" }),
+        ...(issue === "same-generation" && { generation: source.generation }) }, issue === "rejected");
       await tick();
       if (issue === "missing" || issue === "generation") {
         f.reply("session_list", { sessions: issue === "missing" ? [source] : [source, { ...next, generation: "other" }] });

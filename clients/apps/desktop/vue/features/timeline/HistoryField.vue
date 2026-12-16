@@ -62,9 +62,11 @@ async function load(mode: Mode) {
       const result = await session.move(mode === "previous" ? "previous" : "next", signal);
       if (signal.aborted) return;
       // 换窗前后保持仍在窗口内的文本位置，避免前插或回收导致阅读位置跳动。
-      const anchor = mode === "previous" ? body.value?.firstElementChild : body.value?.lastElementChild;
+      const anchor = mode === "all" ? undefined :
+        mode === "previous" ? body.value?.firstElementChild : body.value?.lastElementChild;
       const before = anchor?.getBoundingClientRect().top;
       view.value = result;
+      if (mode === "all" && result.pages.at(-1)?.more) continue;
       await nextTick();
       if (signal.aborted) return;
       const el = body.value;
@@ -73,7 +75,7 @@ async function load(mode: Mode) {
         else if (before != null && anchor?.isConnected) el.scrollTop += anchor.getBoundingClientRect().top - before;
         lastTop = el.scrollTop;
       }
-      if (mode !== "all" || !result.pages.at(-1)?.more) break;
+      break;
     } while (!signal.aborted);
   } catch (failure) {
     if (signal.aborted) return;
@@ -164,6 +166,7 @@ button:focus-visible, pre:focus-visible {
   button { min-height: var(--control-height); }
 }
 pre {
+  contain: inline-size;
   min-width: 0;
   min-height: 0;
   max-height: min(32vh, 18rem);
@@ -178,6 +181,7 @@ pre {
   font: 12px/1.55 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  word-break: break-all;
   user-select: text;
 }
 </style>

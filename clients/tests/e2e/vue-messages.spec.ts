@@ -212,7 +212,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
       const calls = (await probe()).calls;
       const start = calls.findIndex(c => c.action === "session_revert");
       expect(calls.slice(start).map(c => c.action)).toEqual(["session_revert", "session_history_page",
-        "session_subagents_list", "session_list", "session_prompt"]);
+        "session_subagents_list", "session_list", "session_subagents_list", "session_prompt"]);
       expect(calls[start]?.payload).toEqual({ sessionId: "s", beforeTurnIndex: 2 });
       expect(calls.at(-1)?.payload).toEqual({ sessionId: "s", text: "edited", attachmentBlobIds: [] });
     }

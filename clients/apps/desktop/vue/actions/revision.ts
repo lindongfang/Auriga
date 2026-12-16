@@ -55,10 +55,28 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         target.model.index.read(null, original.itemKey, original.anchorSeq).item !== original) return false;
     const ticket = selection;
     const active = () => ticket === selection && !state.disposed && api.valid() && visible() === target && !target.disposed;
-    const effort = state.effort;
+    const effort = state.effort && state.row.options?.efforts.includes(state.effort) ? state.effort : "";
+    const prepared = api.prepareRevision(id, text, effort);
     state.revisionText = text;
+    if (!prepared) {
+      state.notice = "完整请求超过 256 KiB，未回退，也未发送。已保留编辑正文。";
+      return false;
+    }
+    let confirmed: string | undefined;
+    let dispatched = false;
     state.reverting = state.pending = true;
     state.notice = "正在回退对话…";
+    function unsent(message: string) {
+      if (state.disposed) return;
+      if (confirmed && !dispatched && active() && state.row.generation === confirmed &&
+          !state.text && !state.filled && !state.uploading) {
+        state.text = text;
+        state.revisionText = "";
+        state.refillCount++;
+      }
+      state.notice = message;
+      state.uncertain = true;
+    }
     function unknown(message: string) {
       state.notice = message;
       state.uncertain = true;
@@ -79,6 +97,7 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
         return true;
       }
       const next = ack.generation;
+      confirmed = next;
       const compatible = (value: string | null) => !value || value === generation || value === next;
       if (!compatible(state.row.generation) || !compatible(target.model.index.generation)) {
         unknown("会话版本再次变化，未重新发送，请核对历史。");
@@ -86,20 +105,45 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
       }
       // 新历史接替旧订阅。避免摘要先到时，旧跟随缓存误将正在重读的目标释放。
       if (feeds.get(id) === target) feeds.delete(id);
+      state.refreshingRevision = true;
       state.notice = "回退已确认，正在核对历史…";
       const loading = target.load(false, next);
       const index = target.model.index;
       await Promise.all([loading, api.refresh()]);
       if (state.disposed) return true;
-      if (!active() || index !== target.model.index || state.row.generation !== next || blocked(target) ||
-          target.model.history?.mainItems.some(item => item.turnIndex >= original.turnIndex)) {
-        unknown("回退已确认，历史或会话状态已变化，未重新发送，请核对。");
+      const matches = () => active() && target.model.index === index && state.row.generation === next &&
+        index.generation === next && !blocked(target) &&
+        !target.model.history?.mainItems.some(item => item.turnIndex >= original.turnIndex);
+      if (!matches()) {
+        unsent("回退已确认，历史或会话状态已变化，未重新发送，请核对。");
         return true;
       }
       target.row = state.row;
+      state.notice = "正在确认新会话订阅…";
+      const version = index.version;
+      follow();
+      const sent = target.initialSend();
+      const subscribed = () => matches() && target.following && target.initialSend() === sent &&
+        target.model.mode === "following" && index.version === version && feeds.get(id) === target;
+      if (!sent) {
+        unsent("回退已完成，订阅未建立，未重新发送。");
+        return true;
+      }
+      await sent;
+      if (!subscribed()) {
+        unsent("回退已完成，订阅已变化，未重新发送。");
+        return true;
+      }
+      // 协议没有订阅成功回执。宿主在同一连接按顺序处理订阅和下一次查询。
+      const side = await api.children(id, next);
+      if (!subscribed() || side.sessionId !== id || side.generation !== next || !Array.isArray(side.subagents)) {
+        unsent("回退已完成，未能确认新订阅或子会话版本，未重新发送。");
+        return true;
+      }
+      state.refreshingRevision = false;
       state.notice = "回退已确认，正在重新发送…";
-      const { result } = await api.submit(id, { text, attachmentBlobIds: [],
-        ...(effort && state.row.options?.efforts.includes(effort) ? { effort } : {}) });
+      dispatched = true;
+      const { result } = await prepared(state.row.options?.efforts);
       if (state.disposed) return true;
       if (result === "rejected") state.notice = "回退已完成，重新发送被拒绝。";
       else if (result !== "accepted" || !active() || state.row.generation !== next) {
@@ -107,12 +151,12 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
       } else {
         state.revisionText = "";
         state.notice = "";
-        follow();
       }
     } catch {
-      if (!state.disposed) unknown("操作未能完整核实，请先核对会话历史。");
+      if (confirmed && !dispatched) unsent("回退已完成，刷新或订阅失败，未重新发送。");
+      else if (!state.disposed) unknown("操作未能完整核实，请先核对会话历史。");
     } finally {
-      state.reverting = state.pending = false;
+      state.refreshingRevision = state.reverting = state.pending = false;
     }
     return true;
   }

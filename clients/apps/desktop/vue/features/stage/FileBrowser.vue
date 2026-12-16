@@ -7,7 +7,7 @@ import { computeDiffStatBlocks, parseLineRefSpec } from "../../../code/diff-engi
 import { diffStats } from "../../shared/cards";
 import { commandFile } from "../../shared/commands";
 import { relativeFile } from "../../shared/review";
-import { readDocument, type CodeDocument, type Entry, type Snapshot } from "./files";
+import { readDocument, workspaceLists, type CodeDocument, type Entry, type Snapshot } from "./files";
 import CodeReview from "./CodeReview.vue";
 import FileTreeNodes, { type ChangeTone, type TreeDirNode, type TreeFileNode, type TreeNode } from "./FileTreeNodes.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
@@ -35,7 +35,9 @@ const query = ref("");
 const fileFilter = ref<"all" | "changed">("all");
 const collapsedDirs = ref<Record<string, boolean>>({});
 const limit = ref(120);
-const truncated = ref(false);
+const lists = workspaceLists(props.actions.review.files, props.session);
+const listNote = ref("");
+const noChanges = ref(false);
 const listError = ref("");
 const warning = ref("");
 const opened = shallowRef<Entry>();
@@ -65,14 +67,15 @@ function entryTone(entry: Entry): ChangeTone {
   if (entry.changeKind === "added") return "added";
   if (entry.changeKind === "deleted") return "deleted";
   if (entry.changeKind === "modified") return "modified";
-  return "clean";
+  return entry.changeKind == null ? "clean" : "unknown";
 }
 
-function entryCounts(entry: Entry): { additions: number; deletions: number } {
-  if ("snapshot" in entry) return { additions: 0, deletions: 0 };
+function entryCounts(entry: Entry) {
+  if ("snapshot" in entry) return { additions: null, deletions: null };
+  const count = (n: number | null | undefined) => n != null && Number.isSafeInteger(n) && n >= 0 ? n : null;
   return {
-    additions: typeof entry.additions === "number" && entry.additions > 0 ? entry.additions : 0,
-    deletions: typeof entry.deletions === "number" && entry.deletions > 0 ? entry.deletions : 0,
+    additions: count(entry.additions),
+    deletions: count(entry.deletions),
   };
 }
 
@@ -93,10 +96,7 @@ function parsePatchLines(preview?: string | null) {
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return rows.value.filter(entry => {
-    if (!props.history && fileFilter.value === "changed" && entryTone(entry) === "clean") return false;
-    return !q || entry.path.toLowerCase().includes(q);
-  });
+  return rows.value.filter(entry => !q || entry.path.toLowerCase().includes(q));
 });
 
 interface MutableDir {
@@ -253,28 +253,38 @@ function cancel() {
 }
 onBeforeUnmount(() => {
   disposed = true;
+  lists.clear();
   clearTimeout(copyTimer);
   cancel();
 });
 
-async function loadWorkspaceFiles(initialOpen = false) {
+function selectFilter(filter: "all" | "changed") {
+  if (fileFilter.value === filter) return;
+  fileFilter.value = filter;
+  void loadWorkspaceFiles();
+}
+
+async function loadWorkspaceFiles(initialOpen = false, refresh = false) {
   if (props.history) return;
+  const filter = fileFilter.value;
   isLoading.value = true;
-  listError.value = "";
-  try {
-    const result = await props.actions.review.files(props.session);
-    if (disposed) return;
-    rows.value = result.files.filter(file => relativeFile(file.path));
-    truncated.value = result.truncated;
-    if (initialOpen && (requested || exact)) {
-      const entry = rows.value.find(file => file.path === (exact ?? requested?.path) && (!exact || commandFile(file)));
-      if (entry) void open(entry);
-      else listError.value = "引用文件不在当前清单中";
-    }
-  } catch {
-    if (!disposed) listError.value = "文件清单读取失败";
-  } finally {
-    if (!disposed) isLoading.value = false;
+  rows.value = [];
+  listError.value = listNote.value = "";
+  noChanges.value = false;
+  const result = await lists.load(filter === "changed", refresh);
+  if (disposed || !result || filter !== fileFilter.value) return;
+  isLoading.value = false;
+  if ("error" in result) {
+    listError.value = result.error;
+    return;
+  }
+  rows.value = result.files;
+  listNote.value = result.note;
+  noChanges.value = result.empty;
+  if (initialOpen && (requested || exact)) {
+    const entry = rows.value.find(file => file.path === (exact ?? requested?.path) && (!exact || commandFile(file)));
+    if (entry) void open(entry);
+    else listError.value = "引用文件不在当前清单中";
   }
 }
 
@@ -373,16 +383,16 @@ function splitPath(path: string) {
       <div v-if="!opened" class="stage-filter-bar">
         <div class="stage-filter-tabs" role="tablist" aria-label="文件筛选">
           <button type="button" role="tab" class="stage-filter-btn" :class="{ active: fileFilter === 'all' }"
-                  :aria-selected="fileFilter === 'all'" @click="fileFilter = 'all'">全部</button>
+                  :aria-selected="fileFilter === 'all'" @click="selectFilter('all')">全部</button>
           <button type="button" role="tab" class="stage-filter-btn" :class="{ active: fileFilter === 'changed' }"
-                  :aria-selected="fileFilter === 'changed'" @click="fileFilter = 'changed'">变更</button>
+                  :aria-selected="fileFilter === 'changed'" @click="selectFilter('changed')">变更</button>
           <button v-if="blocked !== null && blocked !== undefined" type="button" class="stage-filter-btn"
                   aria-label="启动代码审查" :disabled="!!blocked" :title="blocked || '发起原生代码审查'"
                   @click="$emit('review', $event.currentTarget)">代码审查</button>
         </div>
 
         <button type="button" class="stage-refresh-btn" aria-label="刷新文件清单" title="刷新文件清单"
-                :disabled="isLoading" @click="loadWorkspaceFiles(false)">
+                :disabled="isLoading" @click="loadWorkspaceFiles(false, true)">
           <WorkbenchIcon name="refresh" :size="13" />
         </button>
       </div>
@@ -427,12 +437,15 @@ function splitPath(path: string) {
       </div>
     </template>
 
-    <p v-if="!opened && truncated" class="stage-scope-note">清单已截断，请使用搜索缩小范围</p>
+    <p v-if="!opened && listNote" class="stage-scope-note" role="status">{{ listNote }}</p>
+    <p v-if="!opened && fileFilter === 'changed' && noChanges && !query.trim()" class="stage-scope-note">
+      当前工作区暂无变更文件
+    </p>
     <p v-if="listError" class="list-alert" role="alert">{{ listError }}</p>
     <p v-if="isLoading" class="list-hint">正在读取清单…</p>
-    <div v-else-if="!opened && !filtered.length && !(fileFilter === 'changed' && hasSessionDiffs && !query.trim()) && !listError" class="file-empty-card">
+    <div v-else-if="!opened && !filtered.length && (fileFilter === 'all' || query.trim()) && !listError" class="file-empty-card">
       <WorkbenchIcon name="folder" :size="20" class="empty-ico" />
-      <span>{{ fileFilter === "changed" && !query ? "暂无变更文件" : "没有匹配的文件" }}</span>
+      <span>没有匹配的文件</span>
     </div>
 
     <div v-if="filtered.length || (!history && !opened && fileFilter === 'changed' && hasSessionDiffs && !query.trim())"
@@ -455,7 +468,7 @@ function splitPath(path: string) {
         <button v-if="filtered.length > limit" type="button" class="more-files" @click="limit += 120">更多文件</button>
 
         <div v-if="!history && fileFilter === 'changed' && hasSessionDiffs && !query.trim()" class="session-diffs-wrap">
-          <div v-if="filtered.length" class="stage-group-label">会话补丁快照</div>
+          <div class="stage-group-label">会话补丁快照</div>
           <div v-for="row in diffs" :key="rowKey(row)" class="diff-group">
             <details v-for="(file, i) in row.fileDiff?.files" :key="i" class="diff-item">
               <summary>

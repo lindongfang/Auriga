@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken } from "@auriga/contract-client";
 
 async function candidate(page: Page) {
   const errors: string[] = [];
@@ -13,7 +14,9 @@ async function candidate(page: Page) {
     const capabilities = { models: ["base", "extra"], defaultModel: "base", defaultPermissionMode: "ask", supportsEffort: true, supportedEfforts: ["deep"],
       permissionModes: [{ id: "all", label: "完整", dangerous: true }, { id: "ask", label: "询问", dangerous: false }] };
     const initial = { capabilities, model: "extra", permissionMode: "ask", isRunning: false, sessionId: "s", generation: "g", title: "测试对话", archived: false };
-    const rows = [initial, { ...initial, title: "其他会话", sessionId: "b" }];
+    const original = [{ ...initial }, { ...initial, title: "其他会话", sessionId: "b" }];
+    const remoteRows = original.map(row => ({ ...row }));
+    const created = new Map<string, object[]>();
     const commands: object[] = [];
     let hold = false;
     let release: (() => void) | undefined;
@@ -29,7 +32,7 @@ async function candidate(page: Page) {
         },
         async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: typeof initial & {
-            cursorTurn: number | null; includeArchived: boolean } } } }) {
+            cursorTurn: number | null; includeArchived: boolean; harnessId: string; workspacePath: string } } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
             return args.handler;
@@ -47,17 +50,24 @@ async function candidate(page: Page) {
               outcome: { status: "err", category: "unauthorized", message: "secret-marker" } });
             return;
           }
+          const rows = args.nodeId ? remoteRows : original;
           const row = rows.find(r => r.sessionId === id);
-          const data = action === "session_list" ? { sessions: rows }
+          if (action === "session_config_update") Object.assign(row!, payload);
+          const node = args.nodeId ?? "L";
+          const receipt = { sessionId: "new-" + f.requestId, generation: "new" as TimelineGenerationToken } satisfies SessionCreatedResult;
+          if (action === "session_create") created.set(node, [...(created.get(node) ?? []), { ...receipt, title: payload.title,
+            harnessId: payload.harnessId, workspacePath: payload.workspacePath, isRunning: false, archived: false }]);
+          const data = action === "session_list" ? { sessions: [...rows, ...(created.get(node) ?? [])] }
             : action === "harness_config_list" ? { harnesses: [{ enabled: false, harnessId: "off" },
               { harnessId: "custom", enabled: true, capabilities: args.nodeId ? { ...capabilities, models: ["remote"] } : capabilities },
               { harnessId: "other", enabled: true }] }
-            : action === "session_config_update" ? Object.assign(row!, payload)
+            : action === "session_config_update" ? { sessionId: id } satisfies SessionMutationAck
+            : action === "session_create" ? receipt
             : action === "session_history_page" ? { sessionId: id, generation: null, items: [],
               boundarySeq: 0, persistedWatermarkSeq: 0, nextCursorTurn: null, nextContinuation: null,
               firstTurn: null, lastTurn: null, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId: id, generation: null, subagents: [] }
-            : action === "session_prompt" ? { sessionId: id, runId: "run" } : { sessionId: "new" };
+            : action === "session_prompt" ? { sessionId: id, runId: "run" } : {};
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
           if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
@@ -74,7 +84,7 @@ async function candidate(page: Page) {
     await pop.getByRole("region", { name, exact: true }).getByRole("button", { name, exact: true }).click();
   };
   const commands = (action: string) => page.evaluate(key =>
-    (window as Window & { configCommands: { node: string; action: string; payload: object }[] }).configCommands
+    (window as Window & { configCommands?: { node: string; action: string; payload: object }[] }).configCommands!
       .filter(c => c.action === key).map(c => ({ node: c.node, ...c.payload })), action);
   return { enter, button, commands, errors };
 }
@@ -152,7 +162,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await enter("本机");
     await button("测试对话").click();
     await page.getByLabel("消息正文").fill("draft");
-    await page.evaluate(() => (window as Window & { holdConfig(): void }).holdConfig());
+    await page.evaluate(() => (window as Window & { holdConfig?(): void }).holdConfig!());
     await button("模型 · extra").click();
     await button("base").click();
     await expect(button("权限模式 · 询问")).toBeDisabled();
@@ -160,7 +170,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("返回列表").click();
     await button("其他会话").click();
     await expect(button("模型 · extra")).toBeVisible();
-    await page.evaluate(() => (window as Window & { releaseConfig(): void }).releaseConfig());
+    await page.evaluate(() => (window as Window & { releaseConfig?(): void }).releaseConfig!());
     await expect(page.locator("body")).not.toContainText("配置未获批准");
     await button("返回列表").click();
     await button("测试对话").click();

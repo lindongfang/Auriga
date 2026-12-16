@@ -562,6 +562,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t1",
         anchorSeq: 1,
         lastItemEventSeq: 1,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -581,6 +583,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t2",
         anchorSeq: 2,
         lastItemEventSeq: 2,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -600,6 +604,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t3",
         anchorSeq: 3,
         lastItemEventSeq: 3,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -619,6 +625,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t4",
         anchorSeq: 4,
         lastItemEventSeq: 4,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -638,6 +646,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t5",
         anchorSeq: 5,
         lastItemEventSeq: 5,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -699,6 +709,13 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
       sessionId: "sess-1",
       generation: GEN1,
       persistedWatermarkSeq: 5,
+      boundarySeq: 5,
+      hasWriteGap: false,
+      firstTurn: 1,
+      lastTurn: 2,
+      firstTurnComplete: true,
+      lastTurnComplete: true,
+      nextContinuation: null,
       subagentSessionId: null,
       items: [
         {
@@ -726,7 +743,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
       ],
       nextCursorTurn: null,
     };
-    state = applyHistoryPage(state, hist, true);
+    state = applyHistoryPage(state, hist, { updateCursorTurn: true });
     expect(state.mainItems.find((i) => i.itemKey === "hist-cancelled")?.promptStatus).toBe(
       "cancelled_queued",
     );

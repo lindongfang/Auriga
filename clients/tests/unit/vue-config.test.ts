@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken } from "@auriga/contract-client";
 import { setup, row, side, history, tick, values } from "../support/session-bridge";
 import { windowTurns } from "../../apps/desktop/vue/actions/turn";
 import { createFeed } from "../../apps/desktop/vue/actions/streams";
@@ -22,10 +23,13 @@ it.each([{}, { model: "base", permissionMode: "ask" }, { model: "next" }, { mode
     await tick();
     expect(f.commands().at(-1)?.command.payload).toEqual({ workspacePath: "/sample", harnessId: "custom", title: "Name",
       ...("model" in choice && choice.model === "next" ? choice : {}) });
-    f.reply("session_create", { sessionId: "new" });
+    const receipt = { sessionId: "new", generation: "g2" as TimelineGenerationToken } satisfies SessionCreatedResult;
+    f.reply("session_create", receipt);
     await tick();
-    f.reply("session_list", { sessions: [] });
+    f.reply("session_list", { sessions: [{ ...row, ...receipt, harnessId: values.driver }] });
     await pending;
+    expect(f.s.feedback).toBe("会话已创建");
+    expect(f.node().sessions[0]?.options).toBeUndefined();
     f.dispose();
   });
 
@@ -55,7 +59,7 @@ async function fixture(empty = false) {
   f.reply("session_subagents_list", empty ? { ...side, generation: null, subagents: [] } : side);
   await pending;
   function finish() {
-    expect(f.commands().some(c => c.command.action === "session_prewarm")).toBe(false);
+    expect(f.commands().map(c => c.command.action)).not.toContain("session_prewarm");
     turns.dispose();
     feed.dispose();
     f.actions.dispose();
@@ -105,7 +109,8 @@ it.each(["mismatch", "rejected", "revoked", "generation", "success"])("VCFG-002 
     f.sync();
   }
   if (mode === "generation") { f.push([{ ...active, generation: "g2" }]); f.sync(); }
-  f.reply("session_config_update", { ...active, sessionId: mode === "mismatch" ? "other" : "s" }, mode === "rejected");
+  f.reply("session_config_update", { sessionId: mode === "mismatch" ? "other" : "s" } satisfies SessionMutationAck,
+    mode === "rejected");
   await tick();
   expect(f.commands().filter(c => c.command.action === "session_list")).toHaveLength(mode === "success" ? 2 : 1);
   if (mode === "success") f.reply("session_list", { sessions: [active] });

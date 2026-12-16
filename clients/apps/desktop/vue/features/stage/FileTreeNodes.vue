@@ -2,7 +2,7 @@
 import type { Entry } from "./files";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
 
-export type ChangeTone = "added" | "modified" | "deleted" | "clean";
+export type ChangeTone = "added" | "modified" | "deleted" | "unknown" | "clean";
 
 export interface TreeFileNode {
   kind: "file";
@@ -10,8 +10,8 @@ export interface TreeFileNode {
   path: string;
   entry: Entry;
   tone: ChangeTone;
-  additions: number;
-  deletions: number;
+  additions: number | null;
+  deletions: number | null;
 }
 
 export interface TreeDirNode {
@@ -95,9 +95,10 @@ function splitPath(path: string) {
           </template>
           <span v-else class="ft-name">{{ node.name }}</span>
         </span>
-        <span v-if="node.additions > 0 || node.deletions > 0" class="ft-file-tail mono" aria-hidden="true">
-          <span v-if="node.additions > 0" class="tail-add">+{{ node.additions }}</span>
-          <span v-if="node.deletions > 0" class="tail-del">-{{ node.deletions }}</span>
+        <span v-if="node.tone === 'unknown'" class="ft-file-tail">变更类型未知</span>
+        <span v-if="(node.additions ?? 0) > 0 || (node.deletions ?? 0) > 0" class="ft-file-tail mono" aria-hidden="true">
+          <span v-if="node.additions != null && node.additions > 0" class="tail-add">+{{ node.additions }}</span>
+          <span v-if="node.deletions != null && node.deletions > 0" class="tail-del">-{{ node.deletions }}</span>
         </span>
       </button>
       <button v-if="canQuote(node.entry)" type="button" class="tree-at-btn"

@@ -1,8 +1,16 @@
 import { expect } from "vitest";
-import type { ClientFrame, SessionSubagentsListResult, TimelineGenerationToken } from "@auriga/contract-client";
+import type { ClientFrame, SubscriptionTarget, SessionSubagentsListResult, TimelineGenerationToken } from "@auriga/contract-client";
 import { sessionActions } from "../../apps/desktop/vue/actions/management";
 import { startDirectory } from "../../apps/desktop/vue/app/runtime/directory";
 import type { DirectoryBridge } from "../../apps/desktop/vue/backend/desktop";
+
+type StreamFrame = Extract<ClientFrame, { type: "subscribe" }> & {
+  target: Extract<SubscriptionTarget, { kind: "cursor_stream" }>;
+};
+
+export function isStream(frame: ClientFrame): frame is StreamFrame {
+  return frame.type === "subscribe" && frame.target.kind === "cursor_stream";
+}
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const row = { sessionId: "s", generation: "g", isRunning: false, title: "same" };
@@ -64,7 +72,7 @@ async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"
       : { status: "ok", response: { action, data } } });
   }
   let revision = 0;
-  function push(rows: typeof row[]) {
+  function push<T extends typeof row>(rows: readonly T[]) {
     const watch = frames.filter(x => x.id === id && x.frame.type === "subscribe" && x.frame.target.kind === "watch").at(-1)!.frame;
     if (watch.type !== "subscribe") throw new Error("no watch");
     deliver({ type: "watch_update", subscriptionId: watch.subscriptionId, revision: ++revision,
@@ -86,7 +94,7 @@ async function setup(remote = false, stage?: NonNullable<DirectoryBridge["stage"
     actions.dispose();
     fire("remote-node-state", { ...snapshot, connectionGeneration: 2 });
   }
-  return { actions, directory, frames, fire, handlers, deliver, snapshot, s: actions.state, commands, reply, push, node, dispose, switchConnection };
+  return { bridge, actions, directory, frames, fire, handlers, deliver, snapshot, s: actions.state, commands, reply, push, node, dispose, switchConnection };
 }
 
 export { setup, history, row, side, values, second, tick };

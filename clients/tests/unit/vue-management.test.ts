@@ -1,5 +1,98 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken } from "@auriga/contract-client";
+import { sessionActions } from "../../apps/desktop/vue/actions/management";
 import { setup, history, row, side, values, second, tick } from "../support/session-bridge";
+
+const created = { sessionId: "created", generation: "new" as TimelineGenerationToken } satisfies SessionCreatedResult;
+const added = { ...row, ...created, harnessId: values.driver, workspacePath: "/resolved" };
+
+async function creating() {
+  const f = await setup(true);
+  const remember = vi.fn();
+  const actions = sessionActions("R", f.directory.sessions("R", f.node().epoch)!,
+    () => f.node().sessions, undefined, undefined, remember);
+  const opened = actions.edit("create");
+  f.reply("harness_config_list", { harnesses: [{ enabled: true, harnessId: values.driver }] });
+  await opened;
+  const pending = actions.submit(values);
+  const commands = (action: string) => f.commands().filter(command => command.command.action === action);
+  const done = () => { actions.dispose(); f.dispose(); };
+  return { ...f, pending, remember, state: actions.state, done, commands };
+}
+
+it.each(["blank-id", "existing", "no-generation", "blank-generation", "wrong-generation", "wrong-driver",
+  "missing", "refresh-failed", "denied", "unavailable", "disconnect"])(
+  "IVW-003 创建未核实不记路径、不重发 %s", async issue => {
+    const f = await creating();
+    const request = f.commands("session_create")[0]!;
+    if (issue === "disconnect") f.switchConnection();
+    if (issue === "denied" || issue === "unavailable") {
+      f.deliver({ type: "command_result", requestId: request.requestId, outcome: { status: "err",
+        category: issue === "denied" ? "unauthorized" : "receipt_unavailable", message: "private-marker" } });
+    } else {
+      const bad: Record<string, object> = {
+        "blank-id": { sessionId: " " }, existing: { sessionId: "s" }, "no-generation": { generation: undefined },
+        "blank-generation": { generation: "  " },
+      };
+      f.reply("session_create", { ...created, ...bad[issue] });
+    }
+    await tick();
+    if (f.commands("session_list").length > 1) {
+      const next = { ...added, generation: issue === "wrong-generation" ? "later" : created.generation,
+        harnessId: issue === "wrong-driver" ? "other" : values.driver };
+      f.reply("session_list", { sessions: issue === "missing" ? [row] : [row, next] }, issue === "refresh-failed");
+    }
+    await f.pending;
+    expect(f.remember).not.toHaveBeenCalled();
+    expect(f.state.feedback).toBe("");
+    expect(f.state.warning).not.toContain("private-marker");
+    if (issue !== "disconnect") expect(f.state.warning).toContain(issue === "denied" ? "拒绝" : "核对");
+    if (issue === "unavailable") expect(f.state.warning).toContain("未知");
+    expect(f.commands("session_create")).toHaveLength(1);
+    f.done();
+  });
+
+it.each(["query", "watch", "newer-generation", "during-confirm"])("IVW-003 创建后只信同代授权摘要与提交路径 %s", async source => {
+  const f = await creating();
+  const next = { ...added, title: "可信标题", generation: source === "newer-generation" ? "later" : "new" };
+  if (source !== "query") f.push([row, next]);
+  f.reply("session_create", created);
+  if (source === "during-confirm") queueMicrotask(() => f.push([row, { ...next, generation: "later" }]));
+  await tick();
+  if (f.commands("session_list").length > 1)
+    f.reply("session_list", { sessions: [row, source === "query" ? next : { ...added, title: "旧标题" }] });
+  await f.pending;
+  if (source === "newer-generation" || source === "during-confirm") {
+    expect(f.remember).not.toHaveBeenCalled();
+    expect(f.state.feedback).toBe("");
+  } else {
+    expect(f.remember).toHaveBeenCalledExactlyOnceWith("R", values.path);
+    expect(f.state.feedback).toContain("已创建");
+  }
+  const summary = f.node().sessions.find(r => r.sessionId === created.sessionId);
+  expect(summary?.title).toBe("可信标题");
+  expect(summary?.options).toBeUndefined();
+  f.done();
+});
+
+it.each(["mismatch", "newer-generation", "newer-title", "missing"])(
+  "IVW-003 改名只确认原目标，晚到回执不能覆盖授权快照 %s", async issue => {
+    const f = await setup(true);
+    await f.actions.edit("rename", "", f.node().sessions[0]);
+    const pending = f.actions.submit(values);
+    const latest = { ...row, generation: issue === "newer-generation" ? "later" : "g", title: "更新的标题" };
+    f.push(issue === "missing" ? [second] : [latest]);
+    f.actions.reconcile();
+    f.reply("session_rename", { sessionId: issue === "mismatch" ? "other" : row.sessionId } satisfies SessionMutationAck);
+    await tick();
+    if (f.commands().filter(c => c.command.action === "session_list").length > 1)
+      f.reply("session_list", { sessions: [row] });
+    await pending;
+    expect(f.node().sessions[0]?.title).toBe(issue === "missing" ? second.title : latest.title);
+    expect(f.s.feedback).toBe(issue === "newer-title" ? "会话已重命名" : "");
+    expect(f.commands().filter(c => c.command.action === "session_rename")).toHaveLength(1);
+    f.dispose();
+  });
 
 it.each([true, false])("VSMS-001 按节点取配置，纯净建会话 %s", async remote => {
   const f = await setup(remote);
@@ -16,12 +109,12 @@ it.each([true, false])("VSMS-001 按节点取配置，纯净建会话 %s", async
   await a.submit(values);
   expect(f.commands().map(c => c.command.action)).toEqual(["session_list", "harness_config_list", "session_create"]);
   expect(f.commands().at(-1)?.command.payload).toEqual({ workspacePath: "/sample", harnessId: "custom", title: title || null });
-  f.reply("session_create", { sessionId: "created" });
+  f.reply("session_create", created);
   await tick();
-  f.push([second]);
+  f.push([second, added]);
   f.reply("session_list", { sessions: [row] });
   await pending;
-  expect(f.node().sessions).toEqual([second]);
+  expect(f.node().sessions).toMatchObject([second, added]);
   f.dispose();
 });
 
@@ -48,9 +141,10 @@ it.each(["rename", "archive", "restore", "delete"] as const)("VSMS-002 确认和
   expect(commands).toHaveLength(1);
   expect(commands[0]?.command.payload).toEqual(kind === "rename" ? { sessionId: "s", title: "Name" } :
     { sessionId: "s", cleanupWorktree: false, ...(kind === "delete" ? {} : { archived: kind === "archive" }) });
-  f.reply(action, { sessionId: "s", deleted: true, archived: kind === "archive" });
+  f.reply(action, kind === "rename" ? { sessionId: "s" } satisfies SessionMutationAck :
+    { sessionId: "s", deleted: true, archived: kind === "archive" });
   await tick();
-  f.reply("session_list", { sessions: [] });
+  f.reply("session_list", { sessions: kind === "rename" ? [{ ...row, title: "Name" }] : [] });
   await pending;
   expect(f.s.selected).toBeNull();
   f.dispose();
@@ -74,7 +168,7 @@ it("VSMS-003 写入拒绝及换代，旧确认不能重放", async () => {
   const pending = f.actions.submit(values);
   f.reply("session_rename", {}, true);
   await pending;
-  expect(f.s.warning).toContain("未获确认");
+  expect(f.s.warning).toContain("拒绝");
   expect(f.s.warning).not.toContain("private-marker");
   await f.actions.edit("delete");
   f.switchConnection();

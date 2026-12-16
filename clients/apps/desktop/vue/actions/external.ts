@@ -22,7 +22,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
 
   function release(id: string, ticket: number) {
     void api.release(id).catch(() => {
-      if (current(ticket)) state.notice = "未确认附件释放，临时附件将到期清理。";
+      if (current(ticket)) state.notice = "附件释放未确认，请核对原节点状态。";
     });
   }
   function close() {

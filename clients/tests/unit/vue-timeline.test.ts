@@ -1,3 +1,4 @@
+import { isStream } from "../support/session-bridge";
 import { expect, it } from "vitest";
 import { TimelineIndex } from "@auriga/contract-client";
 import { parseMarkdownDocument, streamingMarkdown } from "../../apps/desktop/markdown/parser";
@@ -70,7 +71,7 @@ const delta = (n: number, key = 5, gen = "g", replace = false) => ({
 async function fixture() {
   const f = await setup(true);
   const streams = () => f.frames.filter(x => x.id === "R").map(x => x.frame)
-    .filter(x => x.type === "subscribe" && x.target.kind === "cursor_stream");
+    .filter(isStream);
   const send = (type: string, data: object, i = -1) => f.deliver({ type, subscriptionId: streams().at(i)!.subscriptionId, ...data });
   const first = async (n = 5, auto = true) => {
     const item = { ...row, generation: "summary", isRunning: auto };
@@ -102,7 +103,7 @@ it("VTLM-002 实际游标、旧分页、局部应用、后台隔离和停止", a
   expect(index.read(null, "key5").item?.text).toBe("!");
   f.actions.toggle();
   f.actions.toggle();
-  expect(f.streams()[1]?.target.resumeCursor.lastEventSeq).toBe(12);
+  expect(f.streams()[1]?.target.resumeCursor?.lastEventSeq).toBe(12);
   void f.actions.read(second);
   f.send("stream_delta", { frame: delta(13) });
   expect(f.s.timeline!.index).not.toBe(index);
@@ -155,7 +156,7 @@ it.each(["disconnect", "missing", "restricted", "deleted", "stop"])("VTLM-003 �
     f.reply("session_history_page", page(1, 8));
     f.reply("session_subagents_list", side);
     await tick();
-    expect(f.streams()[1]?.target.resumeCursor.lastEventSeq).toBe(8);
+    expect(f.streams()[1]?.target.resumeCursor?.lastEventSeq).toBe(8);
     f.send("stream_delta", { frame: delta(10) }, 0);
     expect(sync()!.get("s")!.model.index.read(null, "key5").item?.text).toBe("5");
   } else expect(f.commands().filter(c => c.command.action === "session_history_page")).toHaveLength(1);
@@ -410,7 +411,7 @@ it("冷历史会话落盘代际与控制面启动占位代际不同时仍绑定�
   expect(feed.model.displayGeneration).toBe("tg1_boot2_0");
   feed.start();
   const sub = f.frames.filter(x => x.id === "R").map(x => x.frame)
-    .findLast(x => x.type === "subscribe" && x.target.kind === "cursor_stream")!;
+    .findLast(isStream)!;
   expect(sub.target.resumeCursor).toEqual({ generation: "tg1_boot1_1", lastEventSeq: 3 });
   f.deliver({ type: "stream_delta", subscriptionId: sub.subscriptionId, frame: delta(4, 3, "tg1_boot1_1") });
   expect(feed.model.displayGeneration).toBe("tg1_boot1_1");
@@ -506,7 +507,7 @@ it.each(["ok", "seam", "bound", "repeat", "gap", "missing", "side"])(
     }
     await loading;
     if (issue === "ok") {
-      expect(f.streams()[0]?.target.resumeCursor.lastEventSeq).toBe(5);
+      expect(f.streams()[0]?.target.resumeCursor?.lastEventSeq).toBe(5);
       expect(f.s.history?.mainItems.map(item => [item.itemKey, item.anchorSeq])).toEqual([["key4", 3], ["key4", 4]]);
       expect(f.s.history?.mainNextCursorTurn).toBe(3);
     } else {
@@ -567,7 +568,7 @@ it.each([3, 4, 7])("IVW-008 主子合计 %i 页，冻结展开域并统一发布
   await tick();
   expect(versions).toHaveLength(2);
   expect(index.range("x", 0, total).total).toBe(total - 2);
-  expect(f.streams()[1]?.target.resumeCursor.lastEventSeq).toBe(18);
+  expect(f.streams()[1]?.target.resumeCursor?.lastEventSeq).toBe(18);
   for (const n of [18, 19, 19]) f.send("stream_delta", { frame: delta(n, 5) });
   expect(index.read(null, "key5", 5).item?.text).toBe("5!");
   expect(index.snapshot().lastEventSeq).toBe(19);

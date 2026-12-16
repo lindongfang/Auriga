@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken } from "@auriga/contract-client";
 
 async function candidate(page: Page) {
   const errors: string[] = [];
@@ -11,7 +12,7 @@ async function candidate(page: Page) {
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
     const initial = { sessionId: "s", generation: "g", title: "测试对话", archived: false };
-    let rows = [initial];
+    let rows: (typeof initial & { harnessId?: string; workspacePath?: string })[] = [initial];
     const commands: string[] = [];
     let fault = "";
     const deferred: ((reject: boolean) => void)[] = [];
@@ -25,7 +26,7 @@ async function candidate(page: Page) {
         },
         async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: typeof initial & {
-            cursorTurn: number | null; includeArchived: boolean } } } }) {
+            cursorTurn: number | null; includeArchived: boolean; harnessId: string; workspacePath: string } } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
             return args.handler;
@@ -43,12 +44,16 @@ async function candidate(page: Page) {
             case "session_list": data = { sessions: rows.filter(r => !r.archived || payload.includeArchived) }; break;
             case "harness_config_list":
               data = { harnesses: [{ enabled: false, harnessId: "off" }, { enabled: true, harnessId: "Custom" }] }; break;
-            case "session_create":
-              rows.push({ ...initial, sessionId: "created", title: payload.title });
-              data = { sessionId: "created" }; break;
+            case "session_create": {
+              const receipt = { sessionId: "created", generation: "g" as TimelineGenerationToken } satisfies SessionCreatedResult;
+              rows.push({ ...initial, ...receipt, title: payload.title,
+                harnessId: payload.harnessId, workspacePath: payload.workspacePath });
+              data = receipt;
+              break;
+            }
             case "session_rename":
               if (fault !== "write") rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
-              data = payload; break;
+              data = { sessionId: payload.sessionId } satisfies SessionMutationAck; break;
             case "session_archive":
               rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, archived: payload.archived } : r);
               data = payload; break;

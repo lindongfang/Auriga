@@ -224,6 +224,23 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
     if (kind === "rename" && !title) return;
     state.submitting = true;
     let feedback = "操作已完成";
+    let dispatched = false;
+    let acknowledged = false;
+    async function checkCreationReceipt(id: string, generation: string, existing: ReadonlySet<string>) {
+      if (typeof id !== "string" || !id.trim() || existing.has(id) ||
+          typeof generation !== "string" || !generation.trim() || generation === target?.generation)
+        throw new Error("创建回执不匹配");
+      acknowledged = true;
+      // 摘要可能先于创建回执到达，已经出现的目标不能被后续旧查询覆盖。
+      if (!activeRows().some(row => row.sessionId === id)) await api.refresh();
+    }
+    function createdTarget(id: string, generation: string) {
+      const matches = activeRows().filter(row => row.sessionId === id);
+      const next = matches[0];
+      if (matches.length !== 1 || !next || next.generation !== generation || next.harnessId !== values.driver)
+        throw new Error("新会话摘要未确认");
+      return next;
+    }
     try {
       if (cleanup && target) {
         if (!state.archived) await api.refresh();
@@ -245,25 +262,20 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         if (typeof checked === "string") return fail(checked);
         const before = new Set(activeRows().map(row => row.sessionId));
         const native = nativeFork(live, values.driver);
+        dispatched = true;
         const result = native
           ? await api.fork(live.sessionId, checked)
           : await api.create(path, values.driver, title || null, {}, checked);
         if (disposed || !api.valid() || state.editor !== editor) return;
+        if (native !== ("forkedSessionId" in result) ||
+            ("forkedSessionId" in result && result.sourceSessionId !== target.sessionId))
+          throw new Error("派生来源未确认");
         const id = "forkedSessionId" in result ? result.forkedSessionId : result.sessionId;
-        if (native !== ("forkedSessionId" in result) || ("forkedSessionId" in result && result.sourceSessionId !== target.sessionId) ||
-            !id?.trim() || before.has(id) || !result.generation?.trim() || result.generation === target.generation) {
-          throw new Error("未确认独立会话");
-        }
-        await api.refresh();
+        await checkCreationReceipt(id, result.generation, before);
         if (disposed || !api.valid() || state.editor !== editor) return;
-        if (!sameTarget(target)) return stale();
-        const next = activeRows().find(row => row.sessionId === id && row.generation === result.generation &&
-          row.harnessId === values.driver);
+        const next = createdTarget(id, result.generation);
+        if (!sameTarget(target)) throw new Error("派生目标已变化");
         state.editor = null;
-        if (!next) {
-          state.warning = "已收到派生回执，列表尚未确认目标，请刷新核对。";
-          return;
-        }
         state.submitting = false;
         state.warning = "";
         state.navigation++;
@@ -302,15 +314,28 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           tree = checked;
         }
         const path = values.path.trim();
-        await api.create(path, values.driver, title || null, choice, tree);
+        const before = new Set(activeRows().map(row => row.sessionId));
+        dispatched = true;
+        const result = await api.create(path, values.driver, title || null, choice, tree);
         if (disposed || !api.valid() || state.editor !== editor) return;
+        await checkCreationReceipt(result.sessionId, result.generation, before);
+        if (disposed || !api.valid() || state.editor !== editor) return;
+        createdTarget(result.sessionId, result.generation);
         remember?.(nodeId, path);
         feedback = "会话已创建";
       } else if (target) {
         const id = target.sessionId;
         if (kind === "rename") {
+          if (typeof id !== "string" || !id.trim()) return stale();
+          const before = activeRows();
+          dispatched = true;
           const result = await api.rename(id, title);
+          if (disposed || !api.valid()) return;
           if (result.sessionId !== id) throw new Error("会话不匹配");
+          acknowledged = true;
+          if (before === activeRows()) await api.refresh();
+          if (disposed || !api.valid()) return;
+          if (!sameTarget(target) || state.editor !== editor) throw new Error("会话已变化");
           feedback = "会话已重命名";
         } else if (kind === "delete") {
           const result = await api.remove(id, cleanup);
@@ -323,10 +348,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           feedback = result.archived ? "会话已归档" : "会话已恢复";
         }
       }
-    } catch {
+    } catch (error) {
       if (!disposed) {
         state.editor = null;
-        state.warning = "操作未获确认，请先刷新列表核对结果。";
+        if (acknowledged) state.warning = "已收到操作回执，列表尚未确认目标，请刷新原节点核对。";
+        else if (dispatched) state.warning = api.rejected(error) ?
+          "宿主拒绝了操作，请核对原节点。" : "操作结果未知，请先刷新原节点列表核对。";
+        else state.warning = "操作未获确认，请先刷新列表核对结果。";
       }
       return;
     } finally {
@@ -338,6 +366,13 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       feeds.delete(target.sessionId);
     }
     state.feedback = feedback;
+    if (kind === "create" || kind === "rename") {
+      clear();
+      state.archived = false;
+      state.archives = [];
+      state.warning = "";
+      return;
+    }
     await list(state.archived && kind === "delete");
   }
 

@@ -44,7 +44,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
 
   function release(blobId: string) {
     void api.release(blobId).catch(() => {
-      if (!state.disposed) state.notice = "未确认附件释放，临时附件将到期清理。";
+      if (!state.disposed) state.notice = "附件释放未确认，请核对原节点状态。";
     });
   }
 
@@ -177,7 +177,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     dispatched = send;
     stopping = !send;
     const { result, notice } = await api.submit(id, send ? {
-      text: text.trim() ? text : "已附加 " + attachmentBlobIds.length + " 个附件",
+      text: text.trim() ? text : state.attachmentSummary,
       attachmentBlobIds,
       ...(state.effort && state.row.options?.efforts.includes(state.effort) ? { effort: state.effort } : {}),
     } : null);
@@ -265,10 +265,10 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     },
     unbind() { cancelRefill(); binding++; visible = false; revision.leave(); },
     edit(text: string) {
-      if (state.draftLocked) return;
+      if (state.textLocked) return;
       cancelRefill();
       state.text = text;
-      state.notice = "";
+      if (!state.reverting) state.notice = "";
     },
     cite(path: string, start: number | null, end: number | null, question: string) {
       if (!visible || !ready() || !relativeFile(path)) return false;

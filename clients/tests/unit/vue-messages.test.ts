@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { fixture } from "../support/turn";
-import { row, second, tick } from "../support/session-bridge";
+import type { ClientFrame } from "@auriga/contract-client";
+import { isStream, row, second, tick } from "../support/session-bridge";
 import { editable, messageTime } from "../../apps/desktop/vue/shared/messages";
 
 const supports = { supportsRevert: true, supportsEffort: true, supportedEfforts: ["deep"] };
@@ -103,11 +104,15 @@ it("VMSG-003 先收到在线重置，迟到旧读取不覆盖重发", async () =
   f.reply("session_history_page", page("new"));
   f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
   await tick();
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  expect(f.commands("session_subagents_list")).toHaveLength(5);
+  f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+  await tick();
   expect(f.commands("session_prompt")).toHaveLength(1);
   f.reply("session_prompt", { sessionId: "s", runId: "run" });
   await done;
   f.reply("session_history_page", page("g"), false, -2);
-  f.reply("session_subagents_list", { sessionId: "s", generation: "g", subagents: [] }, false, -2);
+  f.reply("session_subagents_list", { sessionId: "s", generation: "g", subagents: [] }, false, -3);
   await tick();
   expect(f.feed.model.index.generation).toBe("new");
   expect(f.feed.model.index.range(null, 0, 10).items.map(item => item.text)).toEqual(["retained"]);
@@ -139,6 +144,12 @@ for (const test of ["ok", "unset", "changed", "busy", "mismatch", "gap", "fail",
     f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
     await tick();
     const dispatch = ["ok", "unset", "changed", "reject", "unknown"].includes(test);
+    expect(f.commands("session_prompt")).toHaveLength(0);
+    if (dispatch) {
+      expect(f.commands("session_subagents_list")).toHaveLength(4);
+      f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+      await tick();
+    }
     expect(f.commands("session_prompt").map(c => c.command.payload)).toEqual(dispatch ? [{
       sessionId: "s", text: "edit", attachmentBlobIds: [], ...(["changed", "unset"].includes(test) ? {} : { effort: "deep" }),
     }] : []);
@@ -152,3 +163,120 @@ for (const test of ["ok", "unset", "changed", "busy", "mismatch", "gap", "fail",
     f.finish();
   });
 }
+
+function promptLength(text: string) {
+  return new TextEncoder().encode(JSON.stringify({
+    type: "command", requestId: "0".repeat(36), command: { action: "session_prompt", payload: {
+      sessionId: "s", text, attachmentBlobIds: [], effort: "deep",
+    } },
+  })).length;
+}
+
+it.each([262143, 262144, 262145])("IVW-010 使用实际请求号预检完整 UTF-8 帧 %i 字节", async bytes => {
+  const f = await setup();
+  const base = '  中文"\\\n ';
+  const text = base + "a".repeat(bytes - promptLength(base)) + " ";
+  const input = text.slice(0, -2) + " ";
+  expect(promptLength(input)).toBe(bytes);
+  f.turn.effort("deep");
+  const result = f.turn.revision.send(f.original, "g", input);
+  if (bytes > 262144) {
+    expect(f.commands("session_revert")).toHaveLength(0);
+    expect(f.commands("session_prompt")).toHaveLength(0);
+    expect(f.state.revisionText === input).toBe(true);
+    expect(f.state.notice).toContain("未回退");
+    await result;
+    f.finish();
+    return;
+  }
+  f.reply("session_revert", reply);
+  await tick();
+  f.reply("session_list", { sessions: [{ ...row, generation: "new", capabilities: supports }] });
+  await tick();
+  f.sync();
+  f.reply("session_history_page", page("new"));
+  f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+  await tick();
+  expect(f.commands("session_prompt")).toHaveLength(0);
+  f.reply("session_subagents_list", { sessionId: "s", generation: "new", subagents: [] });
+  await tick();
+  const sent = f.commands("session_prompt");
+  expect(sent).toHaveLength(1);
+  expect(new TextEncoder().encode(JSON.stringify(sent[0])).length).toBe(bytes);
+  const { command } = sent[0]!;
+  expect(command.action === "session_prompt" && command.payload.text === input).toBe(true);
+  f.reply("session_prompt", { sessionId: "s", runId: "run" });
+  await result;
+  f.finish();
+});
+
+it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "invalid", "cut", "empty-generation"])(
+  "IVW-010 第零轮完整空页与订阅次序 %s", async issue => {
+    const f = await setup();
+    const ready = f.feed.load(false);
+    const root = { ...page("g"), firstTurn: 0, lastTurn: 0,
+      items: [{ ...page("g").items[1]!, turnIndex: 0 }] };
+    f.reply("session_history_page", root);
+    const side = { sessionId: "s", generation: "new", subagents: [] };
+    f.reply("session_subagents_list", { ...side, generation: "g" });
+    await ready;
+    const original = f.feed.model.index.read(null, "a", 2).item!;
+    const send = f.bridge.send;
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const waiting = new Promise<void>((done, reject) => { release = done; fail = reject; });
+    f.bridge.send = async (nodeId: string | null, frame: ClientFrame, generation?: number) => {
+      if (nodeId === null) await send(null, frame);
+      else if (generation !== undefined) await send(nodeId, frame, generation);
+      else throw Error("远端帧缺少代次");
+      if (frame.type === "subscribe" && frame.target.kind === "cursor_stream") await waiting;
+    };
+    const done = f.turn.revision.send(original, "g", "  编辑  ");
+    expect(f.commands("session_revert")[0]?.command.payload).toMatchObject({ beforeTurnIndex: 0 });
+    f.reply("session_revert", { ...reply, revertedToTurnIndex: 0 });
+    await tick();
+    f.reply("session_list", { sessions: [{ ...row, generation: "new", capabilities: supports }] });
+    await tick();
+    f.sync();
+    const sides = f.commands("session_subagents_list").length;
+    f.reply("session_history_page", { ...page("new"), firstTurn: null, lastTurn: null,
+      generation: issue === "empty-generation" ? null : "new",
+      firstTurnComplete: issue !== "cut", boundarySeq: 0, persistedWatermarkSeq: 0, items: [] });
+    f.reply("session_subagents_list", side);
+    await tick();
+    expect(f.commands("session_prompt")).toHaveLength(0);
+    expect(f.commands("session_subagents_list")).toHaveLength(sides);
+    const sub = f.frames.map(x => x.frame).findLast(isStream);
+    if (!["cut", "empty-generation"].includes(issue)) {
+      expect(sub?.target.resumeCursor).toEqual({ generation: "new", lastEventSeq: 0 });
+      if (issue === "new-draft") {
+        f.turn.edit("刷新期间的新稿");
+        await f.turn.submit();
+        expect(f.state.text).toBe("刷新期间的新稿");
+        expect(f.commands("session_prompt")).toHaveLength(0);
+      }
+      if (issue === "failed") fail(new Error("private-marker"));
+      else release();
+      await tick();
+      if (issue !== "failed") {
+        expect(f.commands("session_subagents_list")).toHaveLength(sides + 1);
+        if (issue === "closed" || issue === "denied") {
+          f.deliver({ type: issue === "denied" ? "subscription_rejected" : "subscription_closed",
+            subscriptionId: sub!.subscriptionId, reason: "unknown", category: "unauthorized", message: "private-marker" });
+        }
+        if (issue === "busy") f.update({ generation: "new", isRunning: true, capabilities: supports });
+        f.reply("session_subagents_list", { ...side, generation: issue === "stale" ? "old" : "new" }, issue === "invalid");
+        await tick();
+      }
+    } else expect(sub).toBeUndefined();
+    const ok = ["ok", "new-draft"].includes(issue);
+    expect(f.commands("session_prompt")).toHaveLength(ok ? 1 : 0);
+    if (ok) f.reply("session_prompt", { sessionId: "s", runId: "run" });
+    await done;
+    if (issue === "new-draft") expect(f.state.text).toBe("刷新期间的新稿");
+    if (!ok) {
+      expect([f.state.text, f.state.revisionText]).toContain("  编辑  ");
+      expect(f.state.notice).not.toContain("private-marker");
+    }
+    f.finish();
+  });

@@ -7,14 +7,16 @@ export interface SavedDraft { revisionText?: string; text: string; references: s
 
 export function draft(row: SessionRow, saved?: SavedDraft) {
   return shallowReactive({
-    refillCount: 0, revisionText: saved?.revisionText ?? "", reverting: false,
+    refreshingRevision: false, refillCount: 0, revisionText: saved?.revisionText ?? "", reverting: false,
     row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
     attachments: [] as DraftAttachment[], uploading: 0, pending: false, disposed: false,
     paths: null as string[] | null, truncated: false, loading: false,
     uncertain: saved?.uncertain ?? false, notice: saved?.notice ?? "",
+    get attachmentSummary(): string { return this.attachments.length ? "已附加 " + this.attachments.length + " 个附件" : ""; },
     get filled(): boolean { return !!(this.text.trim() || this.attachments.length || this.references.length); },
     get full(): boolean { return (this.row.queuedInputs ?? 0) >= 3; },
     get draftLocked(): boolean { return this.pending || this.disposed || this.uncertain; },
+    get textLocked(): boolean { return this.draftLocked && !this.refreshingRevision; },
     get locked(): boolean { return this.configuring || this.draftLocked; },
   });
 }

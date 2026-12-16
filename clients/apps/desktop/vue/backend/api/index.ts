@@ -3,11 +3,11 @@ import type { TreeRequest } from "../../shared/worktree";
 import type { NativeRow } from "../../shared/external";
 import { readTextBlob, toolPages } from "../blob";
 import { relativeFile } from "../../shared/review";
-import { ContractCommandError, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
+import { ContractCommandError, MAX_CONTROL_FRAME_BYTES, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
 import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
-  MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
+  ClientFrame, MultiNodeSessionManager, SessionPromptParams, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
   PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire, HistoryDetailParams,
 } from "@auriga/contract-client";
 
@@ -18,6 +18,15 @@ function options(c: SessionSummary["capabilities"], permission?: string | null):
     efforts: c.supportsEffort ? c.supportedEfforts ?? [] : [],
     defaultModel: c.defaultModel || null, defaultPermission: permission || c.defaultPermissionMode || null,
   };
+}
+
+type PromptResult = { result: "accepted" | "rejected" | "unknown"; notice?: string };
+
+function rejected(error: unknown) {
+  return error instanceof ContractCommandError && [
+    "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
+    "harness_tos_restricted", "harness_quota_exhausted",
+  ].includes(error.category);
 }
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
@@ -31,13 +40,28 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     try {
       return await run() && valid() ? "accepted" as const : "unknown" as const;
     } catch (error) {
-      return error instanceof ContractCommandError &&
-        ["invalid_request", "unauthorized", "capability_unsupported"].includes(error.category)
-        ? "rejected" as const : "unknown" as const;
+      return rejected(error) ? "rejected" as const : "unknown" as const;
+    }
+  }
+
+  async function dispatch(requestId: string, sessionId: string, payload: SessionPromptParams | null): Promise<PromptResult> {
+    try {
+      if (payload) {
+        const ack = await manager.sendCommand(nodeId, requestId, "session_prompt", payload);
+        if (ack.sessionId !== sessionId || typeof ack.runId !== "string" || !ack.runId.trim()) return { result: "unknown" };
+      } else {
+        const ack = await manager.sendCommand(nodeId, requestId, "session_cancel", { sessionId });
+        if (ack.accepted !== true) return { result: ack.accepted === false ? "rejected" : "unknown" };
+      }
+      return { result: valid() ? "accepted" : "unknown" };
+    } catch (error) {
+      return { result: rejected(error) ? "rejected" : "unknown",
+        notice: payload && error instanceof ContractCommandError ? promptNotice(error) : "" };
     }
   }
 
   return {
+    rejected,
     toolPages: (resource: string, signal: AbortSignal) => toolPages(nodeId, resource, signal),
     refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
     async revert(sessionId: string, beforeTurnIndex: number, previous: string) {
@@ -129,27 +153,25 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         return ack.sessionId === sessionId;
       });
     },
-    async submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null):
-      Promise<{ result: "accepted" | "rejected" | "unknown"; notice?: string }> {
-      try {
-        if (content) {
-          const result = await manager.sendCommand(nodeId, id(), "session_prompt", { sessionId, ...content });
-          if (result.sessionId !== sessionId || !result.runId) return { result: "unknown" };
-        } else {
-          const result = await manager.sendCommand(nodeId, id(), "session_cancel", { sessionId });
-          if (result.accepted !== true) return { result: result.accepted === false ? "rejected" : "unknown" };
-        }
-        return { result: "accepted" };
-      } catch (error) {
-        // 错配响应也可能由本地传输层归为协议不兼容，无法据此判定宿主拒绝。
-        if (!(error instanceof ContractCommandError)) return { result: "unknown" };
-        const rejected = [
-          "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
-          "harness_tos_restricted", "harness_quota_exhausted",
-        ].includes(error.category);
-        const notice = content ? promptNotice(error) : "";
-        return { result: rejected ? "rejected" : "unknown", notice };
-      }
+    submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null) {
+      return dispatch(id(), sessionId, content ? { sessionId, ...content } : null);
+    },
+    prepareRevision(sessionId: string, text: string, effort: string) {
+      const requestId = id();
+      const base: SessionPromptParams = { sessionId, text, attachmentBlobIds: [] };
+      // 显式档位可能在回退后失效。两个合法载荷使用同一请求号预检，最终仅发其一。
+      const selected = effort ? { ...base, effort } : base;
+      const fits = (payload: SessionPromptParams) => {
+        const frame: ClientFrame = { type: "command", requestId, command: { action: "session_prompt", payload } };
+        return new TextEncoder().encode(JSON.stringify(frame)).length <= MAX_CONTROL_FRAME_BYTES;
+      };
+      if (!fits(selected) || (selected !== base && !fits(base))) return null;
+      let sent = false;
+      return (efforts: readonly string[] | undefined) => {
+        if (sent || !valid()) throw new Error("原请求已失效");
+        sent = true;
+        return dispatch(requestId, sessionId, effort && efforts?.includes(effort) ? selected : base);
+      };
     },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
       "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onGap" | "onRecoveryProgress" | "onRecovered" | "onError" | "onClose">) {

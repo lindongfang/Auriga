@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { SessionCreatedResult, SessionForkedResult, TimelineGenerationToken } from "@auriga/contract-client";
 
 async function setup(page: Page) {
   const errors: string[] = [];
@@ -51,8 +52,9 @@ async function setup(page: Page) {
             case "session_create":
               rows.push({ ...source, sessionId: rows.length === 1 ? "b" : "c", generation: "new", title: rows.length === 1 ? "Beta" : "Gamma", gitBranch: payload.newBranch,
                 harnessId: payload.harnessId || "first", worktreePath: "/managed/beta" });
-              data = action === "session_fork" ? { sourceSessionId: "a", forkedSessionId: "b", generation: "new" }
-                : { sessionId: rows.at(-1)!.sessionId, generation: "new" };
+              data = action === "session_fork" ? { sourceSessionId: sessionId, forkedSessionId: rows.at(-1)!.sessionId,
+                generation: "new" as TimelineGenerationToken } satisfies SessionForkedResult
+                : { sessionId: rows.at(-1)!.sessionId, generation: "new" as TimelineGenerationToken } satisfies SessionCreatedResult;
               break;
             case "session_archive":
               rows = rows.map(r => ({ ...r, archived: payload.archived }));
@@ -72,8 +74,8 @@ async function setup(page: Page) {
   await button("切换节点").click();
   await page.locator(".node-popover").getByRole("region", { name: "远端", exact: true }).getByRole("button", { name: "远端", exact: true }).click();
   const calls = (action: string) => page.evaluate(name => (window as Window & {
-    calls: { action: string; payload: object }[];
-  }).calls.filter(c => c.action === name).map(c => c.payload), action);
+    calls?: { action: string; payload: object }[];
+  }).calls!.filter(c => c.action === name).map(c => c.payload), action);
   const check = async () => {
     expect(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('[role="dialog"]')]
       .every(el => el.scrollWidth <= el.clientWidth) && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
@@ -181,7 +183,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await button("工作区详情").click();
     await button("派生会话").click();
     await page.getByLabel("新分支").fill("fork/new");
-    await page.evaluate(() => (window as Window & { revoke(): void }).revoke());
+    await page.evaluate(() => (window as Window & { revoke?(): void }).revoke!());
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "远端" })).toContainText("无会话读取权限");
     expect(await calls("session_fork")).toEqual([]);

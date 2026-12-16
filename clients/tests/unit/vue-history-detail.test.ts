@@ -30,7 +30,7 @@ function fixture(text: string, pageSize = size) {
     expect(request.aborted).toBe(false);
     offsets.push(offset);
     const end = Math.min(offset + pageSize, bytes.length);
-    const dataBase64 = Buffer.from(bytes.slice(offset, end)).toString("base64");
+    const dataBase64 = btoa(String.fromCharCode(...bytes.slice(offset, end)));
     return { dataBase64, status: offset ? "complete" : "available", ...(end < bytes.length && { nextOffset: end }) };
   };
   return { bytes, item, reference: item.details![0]!, offsets, read };
@@ -153,7 +153,7 @@ describe("IVW-007 非法片段、失效与重试", () => {
   const bad: [string, Partial<HistoryDetailResult>, number | null][] = [
     ["无效字符", { dataBase64: "%%" }, null], ["非规范填充", { dataBase64: "YR==" }, 1],
     ["空白", { dataBase64: "Y Q==" }, 1], ["缺少填充", { dataBase64: "YQ" }, 1],
-    ["段过长", { dataBase64: Buffer.alloc(size + 1).toString("base64") }, size + 1],
+    ["段过长", { dataBase64: btoa("\0".repeat(size + 1)) }, size + 1],
     ["末段不完整", { dataBase64: "8J8=" }, 2], ["正文损坏", { dataBase64: "/w==" }, 1],
     ["不推进", { nextOffset: 0 }, 1], ["偏移跳跃", { nextOffset: 2 }, 3],
     ["空续段", { dataBase64: "", nextOffset: 0 }, null], ["提前完成", {}, 2],
