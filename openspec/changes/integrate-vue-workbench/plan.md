@@ -21,7 +21,8 @@
 | WP4 | 批 3，会话全链路、R-01 与 R-02 | WP3 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、testing/guides | 实际装配、恢复和重发保护、驱动与生命周期回归 | PV3、PV4、PV5、PV7 |
 | WP5 | 批 4，协作、设置、身份、附件、四档 | WP4 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、docs/plans/frontend-refactor | 功能对照与异常处理证据 | PV3、PV5、PV6、PV7 |
 | WP6 | 批 5，候选、双进程与交付回退 | WP5 | coder | 测试与文档、必要时 testing/ci/windows 的隔离候选路径 | 候选复现方法、打包及回退证据、干净受测提交 | PV1 至 PV8 |
-| WP7 | 同一版本的集成核验及切换判定 | WP6 | tester、reviewer、lead | tester 与 reviewer 仅写忽略的各自报告，由 lead 更新 plan.md 和 tasks.md | 逐例状态、检视问题与门禁结论 | PV1 至 PV8 |
+| WP8 | 批 5 追加 BR-02，附属 SC4 | WP4、WP5 | lead、coder | crates/node、crates/transcript-store 的临时租约及相关测试，见 EX-04 | 重叠与迟到操作隔离、授权继承、交付与回收证据 | PV1、PV4、PV5、PV7、PV8 |
+| WP7 | 同一版本的集成核验及切换判定 | WP6、WP8 | tester、reviewer、lead | tester 与 reviewer 仅写忽略的各自报告，由 lead 更新 plan.md 和 tasks.md | 逐例状态、检视问题与门禁结论 | PV1 至 PV8 |
 
 ## Merge Order
 
@@ -33,6 +34,7 @@
 | 4 | WP4 | 会话与连接是工作台数据归属依据 | 真实壳、订阅、驱动、负例 |
 | 5 | WP5 | 补全各域并比对原交互 | 双内核、授权边界、详情、视觉与资源 |
 | 6 | WP6 | 固定可辨认的完整候选 | 工程全量及独立程序、包、回退 |
+| 6a | WP8 | 补充用户授权的后端缺陷修复，与前端长测互不依赖，最终组包使用修后版本 | IVW-018、节点并发、旁路、正式引用、停机及重开 |
 | 7 | WP7 | 所有独立证据绑定同一提交 | 复核差异与必验结果，未通过时禁止切换和归档 |
 
 ## Project Verify
@@ -44,7 +46,7 @@
 | PV1 | `git status --short`、`git diff --check`、`git diff --stat d194c78e`、`node testing/suites/verify-suite.mjs --change integrate-vue-workbench`、`npm run check:spec` | IVS-001、所有场景及旧新映射，三方依据、流程和套件校验通过，逐批审查后端、权限和生成物差异 |
 | PV2 | 根和 clients 各 `npm ci`、在线 `npm audit`，根 `npm run check:supply:rust`、CI 同版 Gitleaks 全历史与增量脱敏检查 | IVS-005 至 007，核验锁、准入、原生最小权限和敏感信息。全历史与本次新增分别记录 |
 | PV3 | `npm run build:web`、`npm --prefix clients run build:preview`、`npm --prefix clients run build:vue`、`npm run check:web`，另核对逆序构建 | IVS-002 至 005、全部旧新前端 L1 至 L5 与适用 L6。两套类型、有效反例、单元、Chromium 与 WebKit、产物隔离均通过，原生和实测另验 |
-| PV4 | `cargo check --workspace --locked`、`npm run check:rust`、`node testing/ci/client-consumers.mjs`，按 CI 运行节点及驱动消费者 | IVW-001 至 018、共享协议、生成物、边界与控制面实收。三平台工作区编译与合同全绿，原 Rust、协议、Tauri 差异逐项复核 |
+| PV4 | `cargo check --workspace --locked`、`npm run check:rust`、`node testing/ci/client-consumers.mjs`，按 CI 运行节点及驱动消费者 | IVW-001 至 018、IVL-001 至 005、共享协议、生成物、边界与控制面实收。三平台工作区编译与合同全绿，原 Rust、协议、Tauri 差异逐项复核 |
 | PV5 | 依[工作台指南](../../../testing/guides/vue-workbench.md)用候选壳及独立节点操作真实入口，补做原生驱动记录 | IVS-008 至 012、IVW-001 至 018、023 与所有关联 Vue 行为用例。合成可控驱动和已授权真实 Codex、标准 ACP 分列，核对下行启动及原生报文、零覆写、无注入、缓存隔离、重连、十次刷新及清理 |
 | PV6 | `npm --prefix clients run bench:timeline`、`bench:workbench`、`bench:soak`（后二者同目录同前缀），原生三平台另测 | IVW-019 至 022、IVS-009 与时间线、主题、协作和性能场景。VPRD-002 对照 `fc0232cf` 的 `docs/plans/frontend-integration-prep/inventory-and-matrix.md` V01 至 V16，同数据、主题、缩放、视口与内核留图对比并记录差异与依据。逐内核核对四档、更新量、无全量排序、P95 和回收趋势。按[运行基线](../../../docs/architecture/operations.md#3-性能与资源质量基线)判定冷启动 1.5 s、附着 300 ms、节点 500 ms。保留 DESK-003 原五轮中位数，同时按 NPKG-002 独立预热后五新根逐轮计至管理状态实收，NPKG-007 分旧生产与候选、新根及已有根逐轮核页面真实可交互与活节点附着，超限单列。未定预算无通过结论 |
 | PV7 | [Windows 单包指南](../../../testing/guides/windows-node-desktop.md)的 `npm run package:windows` 与 `npm run check:package:windows`，以独立可信摘要回读 | IVS-008 至 016、IVW-023。两次独立构建、普通与候选可区分、真实隔离机安装和维护。实际配对、无头与双进程、同数据根旧→候选→旧→再升级逐项复核 |
@@ -56,10 +58,10 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | passed | R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
-| 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
-| 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 逐例证据和有效存量回归 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
+| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | 原范围 passed。BR-02 追加范围待复核。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | pending | 原范围 passed。BR-02 追加范围待复核。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
+| 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
 ## Main E2E
 
@@ -89,7 +91,7 @@ mode: required
 | VI-012 | 仅校验应用类型无法发现测试夹具依赖的旧全局声明、CSS 类型和 Node 类型缺失 | `wp4-types-5.log`、`wp4-static-5.log`。扩展测试类型检查，新增开发期声明包，线上双审计 0 项 |
 | VI-013 | 原版与候选正常历史的 VI-007 已修复。历史未就绪时窄窗挂载备用面板缺少初始焦点，按 Esc 无效。旧封装还缺 P-05 文件清单截断标记 | Vue 候选配对视觉报告。补挂起与失败两种回归，按实际字段补正普通测试数据 |
 | VI-014 | 子代理面板激活时，万行主时间线的 100 次正文更新会触发 8000 次范围读取，首次挂载重复建表 | 轮次投影按复合定位订阅，正常同场景只读 100 个变化行，初订仅构建一次。见 `agent-turns-{red,green,eslint}.log`，待工作台实测 |
-| VI-015 | **正式切换阻断，用户已裁决保留原后端，BR-02 另案。** 同一主体的连接数归零后，新连接在旧清理前已经成功暂存，新租约和文件仍被旧清理一起删除。影响重连后的附件认领 | IVW-018 未通过。`wp6-lease-3.log` 的 DREG-005 固定先后，`survived=false file=false`。HINTG-008 等待 EOF 的串行对照存活。旧测试只判文件与记录一致，退出 0 不代表满足本次标准。实际写入与清理同时重叠、迟到释放仍未验。后续在节点与存储明确租约交接后复跑三组，不改前端重发与清理规则 |
+| VI-015 | **本轮已授权修复，WP8 修后必须复验。尚未解除正式切换阻断。** 同一主体的连接数归零后，新连接在旧清理前已经成功暂存，新租约和文件仍被旧清理一起删除。影响重连后的附件认领 | IVW-018 未通过。`wp6-lease-3.log` 的 DREG-005 固定先后，`survived=false file=false`。HINTG-008 等待 EOF 的串行对照存活。旧测试只判文件与记录一致，退出 0 不代表满足本次标准。实际写入与清理同时重叠、迟到释放仍未验。更新授权后按 EX-04 检查三序、连续重连、迟到操作和跨主体保护。先前失败不以修复提交自动关闭 |
 | VI-016 | Windows 独立节点新根逐轮（关联 BR 启动基线）与普通窗口逐轮超限，两个入口都出现 | `wp6-node-{legacy,vue}-{1,2}.log`、`wp6-window-{legacy,vue}-1.jsonl`。指定阈值原样，汇总见下。产品无启动优化，保留完整样本交独立性能专项 |
 | VI-017 | 普通窗口无公开的精确握手耗时，现有 DESK-003 在自动退出条件下另行测量 | 两套窗口不注入调试参数。普通窗口不以首次回调或窗口出现上界代签握手。macOS、Linux 原生未验 |
 | VI-018 | 原生 `wp6-Latency-2.log`。历史与侧表约 33 ms 到达，最后一条正文实际在阅读区下方 521 px，五秒仍未可见。静态快照初始没有定位到尾部，卸载组件也丢失滚动锚点 | `77b8441e` 限 Vue 阅读区。`wp6-host-view-before2.log` Chromium 三例失败（末轮超出 587.78 px，前插后切回偏移 320.125 px，跟随切回锚点不可见），修复后同组 `wp6-host-view-after1.log` 双核 6/6，位置偏移容差 1 px。两个新单元、类型和专项 ESLint 通过。原生首屏复核 47.2 ms |
@@ -100,8 +102,10 @@ mode: required
 | VI-023 | Gitleaks 8.30.1 将合成用量行的 `itemKey` 当作通用 API 密钥。迁入提交 `fb30c0c7` 对应 `vue-density-contract.test.ts` 第 265 行，`fc0232cf` 中同一行和断言完全相同，后续移至第 289 行。该常量仅构造 `turn_usage` 测试行并核对其不出现在四档展示，无身份或授权用途 | `wp6-f4-scan-{delta,all,class,file,file2}.log`。替换为直接表达行用途的测试标识，保留全部断言，文件复查 0 告警，`wp6-f4-density.log` 6/6。既往 20 项之外，本次提交历史仍新增 1 项告警，增量历史与全历史均失败。未改规则、白名单或历史，须另按 BR-07 核验，当前文件结果不抵扣历史扫描 |
 | VI-024 | `wp6-final-web1-full.log` 的 VSMS-007 宽窄两窗、两内核共 4 项失败。`77b8441e` 使快照先显示末轮，旧测试取了视区外第 10 条的坐标。`wp6-sms007-diagnose.log` 记录点击事件触发前浏览器自动把滚动量从 616 或 1453 改为 0 | 补真实滚轮和按钮、首尾条目可见性检查，在第 10 条可见后再按原有 2 px 限制测量前插。`wp6-sms007-verify1.log` 4/4，`wp6-sms007-verify2.log` 管理整组 14/14，类型和 ESLint 通过。没有改变阅读组件、跳过样本或放大容差 |
 | VI-025 | `wp6-Lifecycle-2.log` 最小化后 `MainWindowHandle` 重新枚举到另一句柄，错误清理未能有序完成，已核实本次测试无残留进程 | `wp6-Lifecycle-3.log` 绑定原进程对象、进程号、窗口句柄与创建线程，离屏时只读原窗口状态。最小化时 `mainMatch=False`，原窗口 `IsIconic=True`，自动化身份仍完全一致。恢复后再次严查主窗口及位置，失败也先按原身份恢复窗口。真实三键和有序退出通过，仅改测试 |
+| VI-026 | 无登录的 Codex CLI 0.172.0 在共享能力探针 `real_capability_cache_matrix` 未取得有效模型列表，退出 101。不能证明真实缓存隔离通过 | `wp6-real1-real_capability_cache_matrix.json`，首次未存失败阶段，`wp6-real2-real_capability_cache_matrix.json` 仅提取固定错误类别，定位至 `missing negotiated capabilities`。在缓存计数前即返回，不据此推断缓存有错。保留受控对照，待隔离授权环境补验，不读取用户配置、注入模型或额外预热 |
+| VI-027 | `wp6-soak1.log` 完成后外层摘录命令的正则转义错误，外层退出 1，未保留内部 pwsh 退出码 | 重新只读解析原始日志，4 个通过、两核各 31 点、WebKit 31 个进程样本齐全，无测试脚本异常。将原始测试结果和外层返回值分列，独立验收仍由测试者另执行 |
 
-Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储和权限。原生程序使用真实候选构建，默认入口不变。
+已实施的 Rust 产品代码为 EX-02，BR-02 在 EX-04 单独登记。未修改 Tauri 壳、协议、工作区、存储和权限。原生程序使用真实候选构建，默认入口不变。
 
 ### EX-01 Windows 测试包选择候选（实施前记录）
 
@@ -129,11 +133,20 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 
 验证结果见 `wp6-lease-{3,fmt,clippy1,web1}.log`。完整命令按 `cargo test --locked -p auriga-node --test driver_model_permission_switch -- ivw_017_ dbnd_007_ hintg_008_owner_eof_precedes_reconnect_after_cleanup dreg_005_reconnecting_before_cleanup_returns_is_separate --test-threads=1 --nocapture` 筛选，其中本轮 DBND-007 定向执行四组。两项新增测试覆盖两类已有会话认领前拒绝、认领后登记失败、成功与回执丢失、首次登记失败及队列对照。认领后登记失败两组重开仍各保留两项正式引用，均零实发、零新增消息。首次登记执行补偿，队列保留已接纳记录与取消。含原回归共 8/8、格式与定向 Clippy 通过。两条客户端路径各补五个双图片断言，含文本对照共 40/40。IVW-018 单独判失败，见 VI-015。
 
+### EX-04 同主体重连误删临时附件（BR-02，实施前记录）
+
+- **授权与复现**　用户在 2026-12-16 追加授权，仅处理本缺陷及其直接同源路径。`46d1d668` 保存的原裁决由此取代。`wp6-lease-3.log` 中 DREG-005 已在旧通道未退出、清理仍排队时完成新暂存。放行后行和文件同时消失。旧测试只核对两者一致。先把新图存活、可认领、只交付一次和重开保留改为硬断言，以未修的实现重跑保留失败。
+- **根因**　`3be20591` 的 `ingress/session.rs` 最后注销仅交出 `client_id`，`app/workspace.rs` 在阻塞线程池排队，`transcript-store/src/store.rs` 到单写线程实际执行时才按该主体搜索和删除全部临时项。内存端口也按主体扫描。登记晚于欢迎帧，授权二次复核失败还丢弃最后注销结果。旁路在读正文后才暂存，命令可在断开后继续。单独修复批删不足以隔离迟到上传、显式释放与认领。
+- **替代与边界**　客户端看不到旧写入任务和事务提交点，同一主体可有多个独立调用方。等待 EOF、固定等待、补传或重发不能覆盖所有入口。二次查活跃数会漏收且仍有时序窗口，按时间戳无法处理同毫秒、时钟回拨和迟到写。禁止以关闭清理、改变身份字段、全局排队或更改 SQL 结构规避问题。
+- **最小范围**　按 [设计](design.md#同主体重连时的临时附件交接)，仅 `crates/node` 的接入、应用、临时附件端口和相关认领上下文、`crates/transcript-store` 的写入与清理及二者测试。现有原始身份、信任账本、首帧准入、协议及生成物、双库结构、权限、运行时进程、驱动参数和缓存不变。不改 Vue 重连时机或 Tauri。
+- **风险与验证**　登记和锁顺序、滞后操作混用新旧租约、旧行兼容、重复释放、内存滞留、原子提交和宿主停机是主要风险。用 IVW-018 及 IVL-001 至 005核对实际交叠、反向顺序与重开，用 SESS-010、TRNS-007、DAEM-009、DBND-007、HINTG-008/015、DREG-005、IVW-017、远程预检、本机旁路和停机回归覆盖直接上下游。格式、Clippy、受影响编译、相关单元与集成测试、依赖边界、普通双进程和候选制品按修后版本验证。沿用未受影响的既有前端自测。
+- **回退**　独立提交修复。需要回退时用反向提交重建同版程序对，保留正式和临时数据、协议、原目录与所有证据。无需数据库迁移。回退即恢复 VI-015 阻断，不能依靠补发弥补附件丢失。
+
 ## Handoff
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。下一步复跑 VI-024 后的整套前端、独立节点与双核长测、两类 MSI 构建和回读，随后固定独立验收版本。用户已明确本次不修改 BR-02，见 VI-015，保留 SolidJS，其他候选验证继续。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 原范围编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。VI-024 后两入口回归均通过。2026-12-17 本地时间继续前端长测，同时按最新授权补 WP8。先双校验及独立复核变更部分，再执行 Red Check 和修复。以修后版构建两类 MSI 并回读，随后固定独立验收版本。见 VI-015，保留 SolidJS。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
@@ -142,7 +155,7 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 | 2 | 索引与协议已接入，已核对同条件性能 | `1276e28c` 内核与隔离，`77b8441e` 阅读位置，`d0965fdf`、`wp3-rows2.log` 同名行窗口、待办与协作区六项 | 无，共享 TypeScript 客户端适配 |
 | 3 | 恢复与编辑已接入，Windows 实测主链，待补真实驱动与重连 | `99b0850c`、`fa739884`、`02297e9e`、`3cbdb200`、`6c0e1f70`、`6812505f` | `3a538731` EX-02，跨进程审批序号重复，R-01 不移植，R-02 取证后未改原生 |
 | 4 | 已接入清单、远端首选与窄窗修复，待全量及独立验收 | `932b1bb0`、`11dff9dc`、`9b17d3d4`、`1ac904f6`，VI-006 至 009 双核专项复核通过 | 无，Vue 与验证资产 |
-| 5 | 进行中，Windows 二进制、回退与生命周期已实测 | `wp6-candidate4.json`，`898e219c` 候选打包入口，`46d1d668` 附件测试和 BR-02 裁决，待组包与独立验收 | 无生产后端改动，EX-01 仅打包显式选项，EX-03 仅节点测试 |
+| 5 | 进行中，Windows 二进制、回退与生命周期已实测 | `wp6-candidate4.json`，`898e219c` 候选打包入口，`46d1d668` 附件测试与原裁决记录，下一步 WP8 和修后组包 | EX-01 仅打包显式选项，EX-03 仅节点测试。EX-04 已授权并登记，待修复 |
 | 6 | VI-015 阻断切换，保留旧生产 | 依赖候选通过，未清退 | 无 |
 
 ## Findings
@@ -217,6 +230,10 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 - PV4 `d10df356` 的 Windows MSVC x64。独立 `target-final` 使用 CI 的 `windows-owner.ps1`、rust-lld、调试符号与增量关闭。`wp6-final-rust1-{fetch,cli,consumers,check,build,proto,full}.log` 对应锁定拉取、仅节点、仓外客户端 6/6、整个工作区检查、`npm run build:rust`、协议库 45/45 和 `npm run check:rust` 均退出 0。后者包含旧页面、格式、全特性 Clippy 和各层测试。`wp6-final-rust1-totals.json` 汇总 89 条标准结果，2,180 次通过、50 次忽略、无失败，按目标及用例名去重 1,392 项通过、46 项忽略，另 3 个自带运行器的程序 34 项通过。单独运行的协议库不累加，忽略项与 IVW-018 业务失败不计通过。运行后段仅编辑 ACP 测试脚本与测试指南，未修改 Rust、网页、构建和锁文件。
 - PV2 `audit-wp6-done-{clients,root}.json` 实时审计均 0 项，`wp6-done-supply.log` 的 cargo-deny 四项全通过。`wp6-d1-scan.json` 逐个核对 `d194c78e` 的提交、规则、文件、行号，17 项通用密钥和 3 项私钥分类均在整合历史中。`wp6-final-scan-{delta,all}.log` 记录 `d10df356` 增量 1、全历史 21，两者退出 1，见 VI-023。`wp6-done-isolated.log` 组包选择、延迟、合成粘贴的脚本回归 10/10。
 - PV5 `wp6-Acp-5.log` 普通 Windows 候选 `wp6-pair-cli4.json` 和独立受控 ACP。保留原 6 轮并在同一会话恢复后新增一次审批。两进程各自使用请求号 9001，第一次选择数字 42，再选字符串 `allow_once`，逐帧实收、选项类型、两张不同编号的卡和两条对应审计均相符。合计 2 个探测进程、7 个提示、3 次显式设置、2 次裁决、1 次中断、1 次恢复，重启查看历史不唤醒，结束时 4 个驱动进程均退出。EX-02 的双轨跨重启验证完成。只扩测试与指南，未改后端。
+- `3be20591` 的 `wp6-final-web2-{full,preview,vue,iso}.log` 已依次通过 `check:web`、两项构建和逆序隔离。静态 26/26，69 个文件 936/936，构建隔离两次各 3/3，旧生产 116/116，Vue 502/502。Chromium 和 WebKit 各含旧 58、Vue 251，VSMS-007 的四处已复验。`wp6-final-web2-anchors.json` 仅索引行号。Vue 入口主脚本 636.70 kB，保留分块提示。`wp6-source-compare1.json` 对照源端 115 个 Vue 文件，69 项相同，46 项适配，未缺文件，新增 14 项。旧生产源码 124/124 未改。两端 `clients/tests` 原有 88 和 48 条路径均在。
+- `wp6-extra1-{desk002,plat104,plat111,wgit,two-nodes,retain}.log` 追加运行的默认忽略项均命中一例且通过。涵盖前台节点断连、进程交接、句柄与内存、真实 Git 截止、双宿主签名恢复 TSREF-007 和受控 NPKG-013。末项是外部独立客户端，同一设备身份与历史，范围 206，撤权成功。没有操作安装服务或真实授权设备。
+- PV5 `wp6-real1-*.json` 复用本次 Cargo 构建的真实节点测试程序，使用新建空用户目录、关闭登录及推理。Codex CLI 0.172.0 的 ACP-038 生命周期通过，缓存测试失败见 VI-026。agy 1.5.25 的 ACP-044、`real_acp_new_fields`、`real_acp_matrix`、`real_acp_session_modes`、`agy_empty` 各命中一例并通过诊断。新建和恢复各四个模式。直接 Resume、Load 与宿主三组关闭前均为 plan，同一原生 ID 恢复均为 default，实际原生值匹配，不得视为设置保持或真实推理成功。
+- PV6 `wp6-soak1.log` 运行 5.9 分钟，IVW-022 Chromium 159.0.8154.6、WebKit 27.2 各 30 区间加起点。分别完成 662、508 个循环，读取历史页 6,630、5,090，最大漂移均 0 px，规定重测后旧样本存活均为 0，各释放 21 份历史，Playwright 4/4。Chromium 回收后堆从 11,749 到 13,183 KiB（最高 13,275）。WebKit 未提供堆，网页进程专用内存从 505,944 到 532,504 KiB，区间 436,012 至 834,396。见 VI-027，不推定未设的内存预算。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
