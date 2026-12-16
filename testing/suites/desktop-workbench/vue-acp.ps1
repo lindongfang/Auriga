@@ -190,6 +190,20 @@ function Test-VueAcp {
       Send-AcpPrompt '  ACP resumed  ' 'ACP resumed'
       $null=Find-Control '权限模式 · Plan Mode' 'Button'
       Assert-AcpObservation 'acp-resumed' 4 1 6
+
+      # 同一会话恢复后，新驱动再次使用数字请求号 9001。特意改选另一项，检查旧卡和旧审计未被覆盖。
+      $script:step='acp-resumed-approval'
+      Set-Field '消息正文' '[PERM_ASK] ACP after restart'
+      Assert-Field '消息正文' '[PERM_ASK] ACP after restart'
+      Press-Button '发送'
+      $null=Find-Control 'Allow Once' 'Button'
+      Assert-AcpObservation 'acp-repeated-request-number' 4 1 7
+      Assert-Driver
+      Press-Button 'Allow Once'
+      $null=Find-Marker 'perm-selected:str:allow_once'
+      $null=Find-Marker '已裁决 · Allow Once'
+      Wait-Editable
+      Assert-AcpObservation 'acp-resumed-approved' 4 1 7
     }
     default { throw 'unknown ACP phase' }
   }
@@ -208,7 +222,7 @@ function Invoke-VueAcpSequence {
     Assert-PlainPath $script:wire
     $priorWire=(Get-FileHash -LiteralPath $script:wire).Hash
     Invoke-Phase acp-resume Candidate
-    Assert-AcpObservation 'acp-final-exit' 4 0 6
+    Assert-AcpObservation 'acp-final-exit' 4 0 7
     $result=Invoke-State acp @('acp')
     Write-Host "PASS ACP probes=$($result.probes) prompts=$($result.prompts) settings=$($result.settings) approvals=$($result.approvals) cancellations=$($result.cancellations) resumes=$($result.resumes)"
   } finally {

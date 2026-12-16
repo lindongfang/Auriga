@@ -7,7 +7,7 @@ import { testFile } from "./vue-upgrade-state.mjs";
 
 const texts = [
   '  ACP first "原文"  ', ' ACP second \\sample ', "[PERM_ASK] ACP approval",
-  " ACP queued ", "[SLOW_CANCEL] ACP stop", "  ACP resumed  ",
+  " ACP queued ", "[SLOW_CANCEL] ACP stop", "  ACP resumed  ", "[PERM_ASK] ACP after restart",
 ];
 
 function windows(path) {
@@ -20,7 +20,10 @@ function parseInput(line) {
   const raw = line.slice(tab + 1);
   const frame = JSON.parse(raw);
   // 选择回复使用原始 JSON 数字。禁止把数字变为同显示值的字符串或别的词法形式。
-  if (frame.result) assert.ok(raw.includes('"optionId":42}'));
+  if (frame.result) {
+    const literal = frame.result.outcome.optionId === "allow_once" ? '"allow_once"' : "42";
+    assert.ok(raw.includes('"optionId":' + literal + "}"));
+  }
   return { pid: Number(line.slice(0, tab)), frame };
 }
 
@@ -83,6 +86,9 @@ export function verifyAcpWire(root, lines, events, counts, mode, trace = {}) {
   connect(3);
   session("session/resume");
   prompt(5);
+  prompt(6);
+  expected.push({ pid, frame: { jsonrpc: "2.0", id: 9001,
+    result: { outcome: { outcome: "selected", optionId: "allow_once" } } } });
   assert.equal(wire.length, expected.length);
   for (const [i, frame] of expected.entries()) {
     trace.frame = i + 1;
@@ -96,7 +102,7 @@ export function verifyAcpWire(root, lines, events, counts, mode, trace = {}) {
   assert.deepEqual(counts, [
     "initialize", "initialize", "initialize", "wire_new", "session_new", ...pair, ...pair, ...pair,
     "perm_decision:selected:num:42", ...pair, ...pair, "wire_cancel", "slow_cancel_received",
-    "initialize", "session_resume", ...pair,
+    "initialize", "session_resume", ...pair, ...pair, "perm_decision:selected:str:allow_once",
   ]);
   return native;
 }
@@ -134,7 +140,8 @@ export function verifyAcpState(control, transcript, native, trace = {}) {
   assert.deepEqual(turns.map(row => JSON.parse(row.payload_json).textDelta), texts);
   assert.equal(new Set(rows.map(row => row.turn_index)).size, texts.length);
   const ack = "ack:safe-chunk-1 safe-chunk-2";
-  const responses = [ack, ack, "perm-before perm-selected:num:42", ack, "started-work ", ack];
+  const responses = [ack, ack, "perm-before perm-selected:num:42", ack, "started-work ", ack,
+    "perm-before perm-selected:str:allow_once"];
   for (const [i, prompt] of turns.entries()) {
     trace.turn = i + 1;
     const assistant = messages.filter(({ row }) => row.turn_index === prompt.turn_index);
@@ -153,16 +160,22 @@ export function verifyAcpState(control, transcript, native, trace = {}) {
     assert.equal(assistant.map(({ item }) => item.textDelta ?? "").join(""), responses[i]);
   }
   trace.turn = 0;
-  assert.equal(cards.length, 1);
-  assert.equal(cards[0].turn_index, turns[2].turn_index);
-  const card = JSON.parse(cards[0].approval_card_json);
-  assert.equal(card.status, "approved");
-  assert.equal(card.options.find(item => item.optionId === card.selectedOptionId)?.label, "Allow Numeric 42");
+  assert.deepEqual(cards.map(row => row.turn_index), [turns[2].turn_index, turns[6].turn_index]);
   const audit = control.prepare("SELECT session_id, approval_id, decision, selected_option_id FROM approval_audit").all();
   trace.audits = audit.length;
-  assert.equal(audit.length, 1);
-  assert.ok(audit[0].session_id === session.session_id && audit[0].approval_id === card.approvalId &&
-    audit[0].decision === "selected" && audit[0].selected_option_id === card.selectedOptionId);
+  assert.equal(audit.length, 2);
+  const ids = new Set();
+  for (const [i, row] of cards.entries()) {
+    const card = JSON.parse(row.approval_card_json);
+    assert.equal(card.status, "approved");
+    assert.equal(card.options.find(item => item.optionId === card.selectedOptionId)?.label,
+      ["Allow Numeric 42", "Allow Once"][i]);
+    assert.ok(card.approvalId && !ids.has(card.approvalId));
+    ids.add(card.approvalId);
+    const record = audit.find(item => item.approval_id === card.approvalId);
+    assert.ok(record && record.session_id === session.session_id &&
+      record.decision === "selected" && record.selected_option_id === card.selectedOptionId);
+  }
   return { probes: 2, prompts: turns.length, settings: 3, approvals: audit.length, cancellations: 1, resumes: 1 };
 }
 

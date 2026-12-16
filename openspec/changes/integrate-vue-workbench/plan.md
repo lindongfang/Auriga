@@ -133,7 +133,7 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。当前核对扩展选项后的普通候选、性能、组包与最终全量回归，随后固定独立验收版本。用户已明确本次不修改 BR-02，见 VI-015，保留 SolidJS，其他候选验证继续。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。WP3/4 已完成首轮适配及单元验证，WP5 已进行视觉与双内核专项对照，WP6 已验证 Windows 候选和独立进程。R-02 交叠与连续传输验证完成，尚无原生修改依据。Windows 全量 Rust 回归通过。下一步复跑 VI-024 后的整套前端、独立节点与双核长测、两类 MSI 构建和回读，随后固定独立验收版本。用户已明确本次不修改 BR-02，见 VI-015，保留 SolidJS，其他候选验证继续。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
@@ -214,6 +214,9 @@ Rust 产品代码仅 EX-02。未修改 Tauri 壳、协议、工作区、存储�
 - PV1 至 PV3 `fc8034a1` 干净检出对应工作树，避免改共享 Git 钩子，以 `HUSKY=0` 在根与 clients 两层分别 `npm ci --prefer-offline --no-audit`（`wp6-ci1-*.log`，129 与 304 包）。锁无差异，在线审计另行执行。`wp6-final1-{suite,spec}.log` 145 例映射与全库结构均通过。`wp6-final-web1-full.log` 静态 26/26、单元 936/936、构建隔离 3/3、SolidJS 双核 116/116。Vue 498/502，退出非零。问题详 VI-024。`wp6-final-web1-{preview,vue,iso}.log` 另行构建和隔离校验通过。
 - `wp6-origin2.log` 重新只读核对，三方远端仍为冻结版本，未推送整合分支。`wp6-Loop-5.log`、`wp6-RestartApproval-3.log` 使用 `wp6-pair-cli4.json`，实测真实窗口和节点，受控 Codex 小文件与大文件读取、任务、审批、停止跟随、重开与中断、重启裁决均通过。
 - IVS-011 Windows 缩放 150% 的 `Lifecycle -WindowButtons`，普通及最大化均为 153 物理像素（102 CSS 像素），距文档右边和上边各 0，三个操作区排列、最大化、还原、最小化和复位成功。工作台关闭按钮两次均出现唯一确认，取消保留待办，确认后重附着同一节点与驱动，随后明确停机、重连、冷读。系统关闭见 `wp6-Lifecycle-1.log`。系统拖动、平台输入法、真实剪贴板、原生选择器和其他操作系统另列未验。
+- PV4 `d10df356` 的 Windows MSVC x64。独立 `target-final` 使用 CI 的 `windows-owner.ps1`、rust-lld、调试符号与增量关闭。`wp6-final-rust1-{fetch,cli,consumers,check,build,proto,full}.log` 对应锁定拉取、仅节点、仓外客户端 6/6、整个工作区检查、`npm run build:rust`、协议库 45/45 和 `npm run check:rust` 均退出 0。后者包含旧页面、格式、全特性 Clippy 和各层测试。`wp6-final-rust1-totals.json` 汇总 89 条标准结果，2,180 次通过、50 次忽略、无失败，按目标及用例名去重 1,392 项通过、46 项忽略，另 3 个自带运行器的程序 34 项通过。单独运行的协议库不累加，忽略项与 IVW-018 业务失败不计通过。运行后段仅编辑 ACP 测试脚本与测试指南，未修改 Rust、网页、构建和锁文件。
+- PV2 `audit-wp6-done-{clients,root}.json` 实时审计均 0 项，`wp6-done-supply.log` 的 cargo-deny 四项全通过。`wp6-d1-scan.json` 逐个核对 `d194c78e` 的提交、规则、文件、行号，17 项通用密钥和 3 项私钥分类均在整合历史中。`wp6-final-scan-{delta,all}.log` 记录 `d10df356` 增量 1、全历史 21，两者退出 1，见 VI-023。`wp6-done-isolated.log` 组包选择、延迟、合成粘贴的脚本回归 10/10。
+- PV5 `wp6-Acp-5.log` 普通 Windows 候选 `wp6-pair-cli4.json` 和独立受控 ACP。保留原 6 轮并在同一会话恢复后新增一次审批。两进程各自使用请求号 9001，第一次选择数字 42，再选字符串 `allow_once`，逐帧实收、选项类型、两张不同编号的卡和两条对应审计均相符。合计 2 个探测进程、7 个提示、3 次显式设置、2 次裁决、1 次中断、1 次恢复，重启查看历史不唤醒，结束时 4 个驱动进程均退出。EX-02 的双轨跨重启验证完成。只扩测试与指南，未改后端。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
