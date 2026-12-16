@@ -140,6 +140,7 @@ for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上�
       x, y, bottom, delta: Math.round(y - bottom + 24), scroll: reader.scrollTop,
       remaining: reader.scrollHeight - reader.clientHeight - reader.scrollTop,
       gap: bar ? bar.top - bottom : null, overlap, hit: el.contains(document.elementFromPoint(x, y)),
+      separate: !bar || target.right <= bar.left || bar.right <= target.left || target.bottom <= bar.top || bar.bottom <= target.top,
       fullyVisible: target.top >= top && target.bottom <= bottom && target.left >= left && target.right <= right,
     };
   });
@@ -151,13 +152,20 @@ for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上�
   await reader.hover();
   const initial = await measure();
   expect(initial.delta).toBeLessThan(0);
-  // 沿用 V04 滚前底边内 24px 的目标。首滚后保留实测截面，不点击视区外的旧中心。
+  // 按首滚前底边计算一次滚距。停止跟随时目标不能移出阅读区或落到浮条后面。
   await page.mouse.wheel(0, initial.delta);
   await expect(latest).toBeVisible();
   await expect.poll(async () => Math.abs((await measure()).scroll - initial.scroll - initial.delta)).toBeLessThan(2);
   await expect(reader).toBeFocused();
   const paused = await measure();
+  expect(paused.bottom).toBe(initial.bottom);
+  expect(paused).toMatchObject({ fullyVisible: true, hit: true, separate: true });
+  expect(Math.abs(paused.delta)).toBeLessThan(2);
   expect(paused.gap).toBeGreaterThanOrEqual(0);
+  // 按钮中心仍可见时，下半部即使被裁剪，指针也不能误触回到底部。
+  const halfButton = await action.evaluate(el => el.getBoundingClientRect().height / 2);
+  expect(halfButton).toBeGreaterThan(0);
+  expect(paused.gap).toBeGreaterThanOrEqual(halfButton);
   expect(paused.overlap).toBe(0);
   expect(paused.remaining).toBeGreaterThan(28);
   expect(await probe()).toEqual([]);
@@ -172,8 +180,7 @@ for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上�
     await expect(action).toBeFocused();
     await expect.poll(async () => (await measure()).fullyVisible).toBe(true);
   } else {
-    const delta = (await measure()).delta;
-    if (delta) await page.mouse.wheel(0, delta);
+    expect((await measure()).scroll).toBe(paused.scroll);
     await expect.poll(async () => Math.abs((await measure()).delta)).toBeLessThan(2);
   }
   const aligned = await measure();

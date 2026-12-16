@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="reader-stage">
-      <div ref="box" class="reader" :class="{ 'reserve-latest': showLatest && targets.length }"
+      <div ref="box" class="reader" :class="{ 'reserve-latest': targets.length }"
            tabindex="0" aria-label="消息时间线" @scroll="scroll">
         <div ref="content" class="timeline-inner">
           <div v-if="bound.state.start || (timeline.history && (timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation))"
@@ -613,10 +613,11 @@ onBeforeUnmount(() => {
   outline: none;
 }
 
-/* 待办可操作时，把底部留白移到滚动区外。保留总滚距，浮条不再盖住按钮。 */
+/* 有待办就把底部留白移到滚动区外，首次上滚显示浮条时不再缩短阅读区。 */
 .reader.reserve-latest {
-  margin-bottom: 40px;
-  padding-bottom: 4px;
+  /* 浮条含悬停位移占 39px。下缘仅露出半个待办按钮时，另一半也不会点到浮条。 */
+  margin-bottom: calc(40px + var(--control-height) / 2);
+  padding-bottom: 0;
 }
 
 @container conversation (max-width: 420px) {
