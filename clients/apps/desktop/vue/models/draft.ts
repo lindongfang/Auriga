@@ -1,3 +1,4 @@
+import type { OptionValues } from "../shared/native-options";
 import { shallowReactive } from "vue";
 import type { SessionRow } from "../shared/directory";
 
@@ -8,6 +9,7 @@ export interface SavedDraft { revisionText?: string; text: string; references: s
 export function draft(row: SessionRow, saved?: SavedDraft) {
   return shallowReactive({
     refreshingRevision: false, refillCount: 0, revisionText: saved?.revisionText ?? "", reverting: false,
+    sessionOptions: {} as OptionValues, turnOptions: {} as OptionValues,
     row, effort: "", configuring: false, text: saved?.text ?? "", references: saved?.references ?? [],
     attachments: [] as DraftAttachment[], uploading: 0, pending: false, disposed: false,
     paths: null as string[] | null, truncated: false, loading: false,

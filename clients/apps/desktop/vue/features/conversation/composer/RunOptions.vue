@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { hasOptions } from "../../../shared/native-options";
 import type { RunOptions } from "../../../shared/directory";
 import WorkbenchIcon from "../../../ui/WorkbenchIcon.vue";
 
@@ -19,7 +20,7 @@ const selected = computed(() => props.options.permissions.find(item => item.id =
 </script>
 
 <template>
-  <details v-if="options.models.length || model || options.permissions.length || mode || (!creating && options.efforts.length)"
+  <details v-if="options.models.length || model || options.permissions.length || mode || (!creating && options.efforts.length) || hasOptions(options.descriptors, 'session')"
            class="run-opts" :class="{ 'is-creating': creating, 'is-danger': selected?.dangerous }">
     <summary>
       <span class="seg-chip">
@@ -82,6 +83,7 @@ const selected = computed(() => props.options.permissions.find(item => item.id =
           </button>
         </div>
       </fieldset>
+      <slot />
     </div>
   </details>
 </template>

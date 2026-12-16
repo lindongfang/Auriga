@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PromptOptions from "./PromptOptions.vue";
 import { computed, nextTick, ref, watch, watchPostEffect } from "vue";
 import ComposerSelect from "./ComposerSelect.vue";
 import AttachmentPreview from "./AttachmentPreview.vue";
@@ -178,6 +179,7 @@ function paste(event: ClipboardEvent) {
         <button class="clear-rev" :disabled="s.draftLocked" @click="turn.clearRevision">清除这份副本</button>
       </details>
 
+      <PromptOptions :turn="turn" :ready="ready" />
       <textarea ref="input" class="composer-input" rows="1" aria-label="消息正文" :placeholder="s.attachmentSummary && !s.references.length ? '将发送「' + s.attachmentSummary + '」' : '输入消息，@ 引用文件'"
                 :value="s.text"
                 :readonly="s.textLocked" @input="turn.edit(input!.value); search()" @click="search" @paste="paste"

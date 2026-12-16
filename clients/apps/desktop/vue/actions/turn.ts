@@ -6,7 +6,8 @@ import { reviewTarget, type ReviewForm } from "../shared/native-review";
 import { checkAttachment } from "../shared/external";
 import type { SessionApi } from "../backend/api";
 import { draft, type SavedDraft } from "../models/draft";
-import type { DirectoryNode, SessionRow } from "../shared/directory";
+import { nativeSettings } from "./native-settings";
+import type { DirectoryNode, SessionRow, Selection } from "../shared/directory";
 import { relativeFile } from "../shared/review";
 import { candidates, compose } from "../shared/references";
 import { createFeed, type Feed } from "./streams";
@@ -17,6 +18,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   saved?: SavedDraft) {
   const id = row.sessionId;
   const state = draft(row, saved);
+  const native = nativeSettings(state);
   let feed: Feed;
   let visible = false;
   let binding = 0;
@@ -138,15 +140,29 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   }
 
   async function configure(field: "model" | "permissionMode", value: string) {
-    const { options, generation } = state.row;
+    const { options } = state.row;
     if (!options || !configurable() || !value || state.row[field] === value) return;
     if (field === "model" ? !options.models.includes(value) : !options.permissions.some(p => p.id === value)) return;
+    return applyConfiguration(field === "model" ? { model: value } : { permissionMode: value });
+  }
+
+  function configureNative() {
+    if (!visible || !configurable()) return;
+    const prepared = native.prepare("session");
+    if (prepared.error) { state.notice = prepared.error; return; }
+    if (!Object.keys(prepared.values).length) return;
+    return applyConfiguration({ sessionOptions: prepared.values });
+  }
+
+  async function applyConfiguration(change: Selection) {
+    const generation = state.row.generation;
     const active = () => !state.disposed && api.valid() && state.row.generation === generation;
     state.configuring = true;
     state.notice = "";
     try {
-      const result = await api.configure(id, field === "model" ? { model: value } : { permissionMode: value });
+      const result = await api.configure(id, change);
       if (!active()) return;
+      if (change.sessionOptions && result !== "rejected") native.clear("session");
       if (result === "accepted") await api.refresh();
       else state.notice = result === "rejected" ? "配置未获批准，请核对会话状态。" : "配置结果未知，请刷新列表核对。";
     } catch {
@@ -170,6 +186,8 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       state.pending = false;
       if (original !== binding || generation !== state.row.generation || !check()) return;
     }
+    const selected = send ? native.prepare("turn") : undefined;
+    if (selected?.error) { state.notice = selected.error; return; }
     const text = compose(state.text, state.references, state.paths ?? [], state.truncated);
     // 普通 session_prompt 要求非空正文。外部接管不走此路径。
     const attachmentBlobIds = send ? state.attachments.map(a => a.blobId) : [];
@@ -179,6 +197,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     const { result, notice } = await api.submit(id, send ? {
       text: text.trim() ? text : state.attachmentSummary,
       attachmentBlobIds,
+      ...(selected && Object.keys(selected.values).length ? { turnOptions: selected.values } : {}),
       ...(state.effort && state.row.options?.efforts.includes(state.effort) ? { effort: state.effort } : {}),
     } : null);
     if (state.disposed) {
@@ -187,6 +206,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
     }
     state.pending = false;
     dispatched = stopping = false;
+    if (send && result !== "rejected") native.clear("turn");
     if (result === "rejected") {
       state.notice = notice || "宿主拒绝了操作，请核对会话状态。";
     } else if (result === "unknown") {
@@ -237,7 +257,7 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
   }
 
   const revision = revisionActions(state, api, () => visible ? feed : undefined, feeds, follow);
-  return { state, revision, canRefill, refill, canInterrupt, submit, files, attach, configure, configurable, review, reviewBlock,
+  return { state, revision, configureNative, pickOption: native.pick, resetOptions: native.reset, canRefill, refill, canInterrupt, submit, files, attach, configure, configurable, review, reviewBlock,
     effort(value: string) {
       if (ready() && (!value || state.row.options?.efforts.includes(value))) state.effort = value;
     },
@@ -288,7 +308,8 @@ function createTurn(nodeId: string, row: SessionRow, api: SessionApi, feeds: Map
       if (!dispatched) state.attachments.forEach(a => release(a.blobId));
       const unknown = state.reverting || reviewing || stopping || dispatched || state.uncertain;
       return { revisionText: state.revisionText, text: state.text, references: state.references, uncertain: unknown,
-        notice: unknown ? uncertain : state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
+        notice: unknown ? uncertain : native.pending ? "连接已变更，请重新选择扩展选项和附件。" :
+          state.attachments.length || state.uploading ? "连接已变更，请重新选择附件。" : "" };
     },
   };
 }
@@ -323,7 +344,10 @@ export function windowTurns() {
     for (const [key, turn] of turns) {
       const row = rows.get(key);
       if (row) {
-        if (row.generation !== turn.state.row.generation) turn.invalidateFiles();
+        if (row.generation !== turn.state.row.generation || row.harnessId !== turn.state.row.harnessId) {
+          turn.invalidateFiles();
+          turn.resetOptions();
+        }
         if (row.generation !== turn.state.row.generation || !row.options?.efforts.includes(turn.state.effort)) {
           turn.state.effort = "";
         }

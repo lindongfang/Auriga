@@ -4,6 +4,7 @@ import type { NativeRow } from "../../shared/external";
 import { readTextBlob, toolPages } from "../blob";
 import { relativeFile } from "../../shared/review";
 import { ContractCommandError, MAX_CONTROL_FRAME_BYTES, WORKSPACE_READ_FILE_MAX_BYTES as limit } from "@auriga/contract-client";
+import type { OptionValues } from "../../shared/native-options";
 import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
@@ -14,6 +15,8 @@ import type {
 function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
   if (!c) return;
   return {
+    ...(c.optionDescriptors != null && (!Array.isArray(c.optionDescriptors) || c.optionDescriptors.length > 0)
+      && { descriptors: c.optionDescriptors }),
     models: c.models ?? [], permissions: c.permissionModes ?? [],
     efforts: c.supportsEffort ? c.supportedEfforts ?? [] : [],
     defaultModel: c.defaultModel || null, defaultPermission: permission || c.defaultPermissionMode || null,
@@ -153,7 +156,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         return ack.sessionId === sessionId;
       });
     },
-    submit(sessionId: string, content: { effort?: string; text: string; attachmentBlobIds: string[] } | null) {
+    submit(sessionId: string, content: { effort?: string; turnOptions?: OptionValues; text: string; attachmentBlobIds: string[] } | null) {
       return dispatch(id(), sessionId, content ? { sessionId, ...content } : null);
     },
     prepareRevision(sessionId: string, text: string, effort: string) {
@@ -214,11 +217,12 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       }
     },
     async adopt({ workspacePath, harnessId, nativeSessionId, title }: NativeRow,
-      text: string | null, attachmentBlobIds: string[], effort: string) {
+      text: string | null, attachmentBlobIds: string[], effort: string, turnOptions?: OptionValues) {
       try {
         return await manager.sendCommand(nodeId, id(), "external_session_prompt", {
           workspacePath, harnessId, nativeSessionId, title: title ?? null, text, attachmentBlobIds,
           ...(effort ? { effort } : {}),
+          ...(text !== null && turnOptions && Object.keys(turnOptions).length ? { turnOptions } : {}),
         });
       } catch (error) {
         if (error instanceof ContractCommandError && ["unauthorized", "invalid_request", "capability_unsupported"]
@@ -286,8 +290,9 @@ function promptNotice(error: ContractCommandError) {
   return known.find(text => text === error.publicMessage) ?? "";
 }
 
-export function summary({ idleWarning, sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode }: SessionSummary) {
+export function summary({ idleWarning, sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, capabilities, model, permissionMode, sessionOptions }: SessionSummary) {
   return { sessionId, isWorktree, worktreePath, worktreeCleaned, gitBranch, workspacePath, harnessId, title, isRunning, generation, queuedInputs, pendingApprovals, model, permissionMode,
+    ...(sessionOptions && { sessionOptions }),
     ...(isRunning && idleWarning && { idleSecs: idleWarning.idleSecs }),
     ...(capabilities?.supportsNativeResume === true && { supportsNativeResume: true }),
     ...(capabilities?.supportsRevert === true && { supportsRevert: true }),

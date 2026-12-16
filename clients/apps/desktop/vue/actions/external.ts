@@ -1,3 +1,4 @@
+import { prepareOptions } from "../shared/native-options";
 import type { SessionApi } from "../backend/api";
 import type { Generation } from "../models/timeline";
 import { externalState } from "../models/external";
@@ -30,7 +31,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     version++;
     cursors.clear();
     Object.assign(state, { directory: "", drivers: [], driver: undefined, rows: [], cursor: null,
-      loading: false, notice: "", selected: undefined, preview: null, text: "", effort: "",
+      loading: false, notice: "", selected: undefined, preview: null, text: "", effort: "", turnOptions: {},
       attachments: [], uploading: 0, pending: false, uncertain: false, needsCheck: false });
   }
 
@@ -122,11 +123,20 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
   async function adopt(send: boolean) {
     const target = state.selected;
     if (!target || state.locked || state.uploading || !current(version) || !available(state.directory)) return;
+    if (!send && Object.keys(state.turnOptions).length) {
+      state.notice = "请先清除单轮选项，或发送并接管";
+      return;
+    }
     if (send ? !state.text.trim() : state.text.length || state.attachments.length || state.effort) {
       state.notice = send ? "请补充消息正文后再接管" : "请先清空草稿和附件，或发送并接管";
       return;
     }
-    if (state.effort && !state.driver?.options?.efforts.includes(state.effort)) return;
+    if (target.harnessId !== state.driver?.id || (state.effort && !state.driver.options?.efforts.includes(state.effort))) {
+      state.notice = "驱动能力已变化，请重新选择后再接管";
+      return;
+    }
+    const selected = prepareOptions(state.driver.options?.descriptors, "turn", state.turnOptions, true);
+    if (selected.error) { state.notice = selected.error; return; }
     const operation = key(target);
     if (unknown.has(operation)) { state.needsCheck = true; return; }
     if (inFlight.has(operation) || adopted.has(operation)) {
@@ -139,7 +149,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     state.pending = true;
     state.notice = "";
     try {
-      const result = await api.adopt(target, send ? state.text : null, ids, state.effort);
+      const result = await api.adopt(target, send ? state.text : null, ids, state.effort, send ? selected.values : undefined);
       if (!result) {
         if (current(ticket)) state.notice = "宿主拒绝接管，请检查权限与驱动支持";
         else ids.forEach(id => release(id, ticket));
@@ -149,6 +159,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
       adopted.set(operation, result.sessionId);
       if (!current(ticket)) return;
       state.attachments = [];
+      state.turnOptions = {};
       state.uncertain = true;
       state.notice = "已接管，请刷新列表核对会话";
       try {
@@ -159,6 +170,7 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
       unknown.add(operation);
       if (!current(ticket)) return;
       state.attachments = [];
+      state.turnOptions = {};
       state.uncertain = true;
       state.needsCheck = true;
       state.notice = warning;

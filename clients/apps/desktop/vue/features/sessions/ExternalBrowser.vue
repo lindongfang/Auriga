@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import type { Management } from "../../actions/management";
+import { hasOptions } from "../../shared/native-options";
+import NativeOptions from "../../ui/NativeOptions.vue";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
 import ModalFrame from "../../ui/ModalFrame.vue";
 
@@ -111,6 +113,12 @@ function paste(event: ClipboardEvent) {
           <textarea v-model="s.text" class="adopt-input" rows="2" aria-label="接管消息正文" placeholder="输入消息后发送并接管"
                     :disabled="s.locked" @paste="paste" />
           <p v-if="s.attachments.length && !s.text.trim()" class="adopt-hint">请补充消息正文后再接管</p>
+          <details v-if="hasOptions(s.driver?.options?.descriptors, 'turn') || Object.keys(s.turnOptions).length"
+                   class="adopt-options">
+            <summary>单轮选项</summary>
+            <NativeOptions v-model="s.turnOptions" scope="turn" label="单轮选项" :disabled="s.locked"
+                           :descriptors="s.driver?.options?.descriptors" />
+          </details>
           <div class="buttons adopt-tools">
             <input ref="picker" type="file" multiple hidden aria-label="选择接管附件"
                    @change="add(picker?.files); picker!.value = ''" />
@@ -120,7 +128,7 @@ function paste(event: ClipboardEvent) {
               推理 · {{ effort }}
             </button>
             <div class="adopt-submit">
-              <button class="btn-secondary" :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort"
+              <button class="btn-secondary" :disabled="s.locked || s.needsCheck || !!s.uploading || !!s.text || !!s.attachments.length || !!s.effort || !!Object.keys(s.turnOptions).length"
                       @click="actions.adopt(false)">登记并接管</button>
               <button class="btn-primary" :disabled="s.locked || s.needsCheck || !!s.uploading || !s.text.trim()" @click="actions.adopt(true)">发送并接管</button>
             </div>
@@ -146,6 +154,17 @@ function paste(event: ClipboardEvent) {
   border: 1px solid var(--border-hairline);
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.adopt-options {
+  max-height: min(22vh, 180px);
+  overflow-y: auto;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.adopt-options summary {
+  cursor: pointer;
+  padding-block: 6px;
 }
 
 .buttons {

@@ -1,13 +1,16 @@
+import type { NativeOption, OptionValues } from "./native-options";
+
 export type DirectoryStatus = "connecting" | "disconnected" | "restricted" | "loading" | "ready" | "failed";
 
 export interface RunOptions {
+  readonly descriptors?: readonly NativeOption[];
   models: readonly string[];
   permissions: readonly { id: string; label: string; dangerous: boolean; description?: string | null | undefined }[];
   efforts: readonly string[];
   defaultModel: string | null;
   defaultPermission: string | null;
 }
-export interface Selection { model?: string; permissionMode?: string }
+export interface Selection { model?: string; permissionMode?: string; sessionOptions?: OptionValues }
 
 export interface DirectoryNode {
   readonly epoch: string;
@@ -45,6 +48,7 @@ export interface DirectoryNode {
     readonly worktreeCleaned?: boolean;
     readonly supportsReview?: boolean;
     readonly options?: RunOptions | undefined;
+    readonly sessionOptions?: Readonly<OptionValues> | undefined;
     readonly model?: string | null | undefined;
     readonly permissionMode?: string | null | undefined;
   }[];

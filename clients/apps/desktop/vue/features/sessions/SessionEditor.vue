@@ -3,6 +3,8 @@ import { usePreferences, useSessionDefaults } from "../../models";
 import { computed, ref, watch } from "vue";
 import type { Management } from "../../actions/management";
 import { managedPath, nativeFork, worktree } from "../../shared/worktree";
+import type { OptionValues } from "../../shared/native-options";
+import NativeOptions from "../../ui/NativeOptions.vue";
 import type { DirectoryNode } from "../../shared/directory";
 import FolderPicker from "./FolderPicker.vue";
 import HarnessIcon from "../../ui/HarnessIcon.vue";
@@ -22,7 +24,7 @@ const fork = kind === "fork";
 const creating = fork || kind === "create";
 const form = ref({
   title: fork ? "" : target?.title ?? "", path: target?.workspacePath ?? directory,
-  driver: "", model: "", permissionMode: "", isolated: fork || (kind === "create" && useSessionDefaults().enabled(props.node)), branch: "",
+  driver: "", model: "", permissionMode: "", sessionOptions: {} as OptionValues, isolated: fork || (kind === "create" && useSessionDefaults().enabled(props.node)), branch: "",
   base: fork ? target?.gitBranch ?? "" : "", cleanup: false,
 });
 watch(() => s.editor?.drivers, drivers => {
@@ -39,7 +41,7 @@ const treeError = computed(() => {
   return typeof result === "string" ? result : "";
 });
 function selectDriver(driver: string) {
-  if (form.value.driver !== driver) Object.assign(form.value, { driver, model: "", permissionMode: "" });
+  if (form.value.driver !== driver) Object.assign(form.value, { driver, model: "", permissionMode: "", sessionOptions: {} });
 }
 </script>
 
@@ -82,7 +84,10 @@ function selectDriver(driver: string) {
         <p v-if="fork && form.driver" class="ui-status" role="status">{{ native ? "原生派生，继承当前会话历史" : "新建空白会话，不继承历史" }}，使用独立工作树。</p>
 
         <RunOptions v-if="!fork && options" :key="form.driver" creating :options="options" :disabled="s.submitting"
-                    :model="form.model" :permission="form.permissionMode" @change="(key, value) => form[key] = value" />
+                    :model="form.model" :permission="form.permissionMode" @change="(key, value) => form[key] = value">
+          <NativeOptions v-model="form.sessionOptions" :descriptors="options.descriptors"
+                         scope="session" label="会话选项" :disabled="s.submitting" />
+        </RunOptions>
 
         <label v-if="!fork" class="check-row"><input v-model="form.isolated" type="checkbox" :disabled="s.submitting" /> 使用独立工作树</label>
 

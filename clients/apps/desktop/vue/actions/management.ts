@@ -1,3 +1,4 @@
+import { prepareOptions } from "../shared/native-options";
 import { detailAccess } from "./detail-access";
 import { toolDisplay, type Message } from "../models";
 import { canFork, managedPath, nativeFork, worktree, type TreeRequest } from "../shared/worktree";
@@ -284,13 +285,20 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
         return;
       } else if (kind === "create") {
         const choice: Selection = {};
-        if (values.model || values.permissionMode) {
+        const hasOptions = Object.keys(values.sessionOptions ?? {}).length > 0;
+        if (values.model || values.permissionMode || hasOptions) {
           const shown = editor.drivers?.find(d => d.id === values.driver)?.options;
+          const request = { ...values.sessionOptions };
+          const initial = prepareOptions(shown?.descriptors, "session", request, true);
+          if (initial.error) return fail(initial.error);
           const permission = shown?.permissions.find(p => p.id === values.permissionMode);
           if ((values.model && !shown?.models.includes(values.model)) || (values.permissionMode && !permission)) return;
           const latest = (await api.drivers()).find(d => d.id === values.driver);
           if (disposed || state.editor !== editor || !api.valid()) return;
           const options = latest?.options;
+          const prepared = prepareOptions(shown?.descriptors, "session", request, true, options?.descriptors ?? []);
+          if (prepared.error) return fail(prepared.error);
+          if (Object.keys(prepared.values).length) choice.sessionOptions = prepared.values;
           if (!options || (values.model && !options.models.includes(values.model)) ||
               (values.permissionMode && !options.permissions.some(p => p.id === values.permissionMode &&
                 p.dangerous === permission?.dangerous && p.label === permission.label))) {
@@ -304,7 +312,7 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
           }
         }
         if (tree) {
-          if (!values.model && !values.permissionMode) {
+          if (!values.model && !values.permissionMode && !hasOptions) {
             const drivers = await api.drivers();
             if (disposed || state.editor !== editor || !api.valid()) return;
             if (!drivers.some(d => d.id === values.driver)) return stale();

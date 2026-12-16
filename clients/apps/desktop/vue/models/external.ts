@@ -1,3 +1,4 @@
+import type { OptionValues } from "../shared/native-options";
 import { shallowReactive } from "vue";
 import type { Driver, NativeRow } from "../shared/external";
 import type { Attachment } from "./draft";
@@ -9,7 +10,7 @@ export function externalState() {
     selected: undefined as NativeRow | undefined, preview: null as null | {
       items: readonly { kind: string; text: string }[]; truncated: boolean;
     },
-    text: "", effort: "", attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
+    text: "", effort: "", turnOptions: {} as OptionValues, attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
     get locked(): boolean { return this.pending || this.uncertain || !this.preview; },
   });
 }

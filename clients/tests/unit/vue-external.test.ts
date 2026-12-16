@@ -319,3 +319,45 @@ it.each(["ok", "exit", "refresh", "row", "first", "id", "driver", "directory", "
     expect(f.payloads("external_session_prompt")).toHaveLength(1);
     f.dispose(true);
   });
+
+it.each(["missing", "scope", "changed", "default", "unknown", "rejected"])(
+  "IVW-013 外部接管仅随显式输入发送单轮选项 %s", async mode => {
+    const f = await fixture();
+    await f.preview();
+    const options = f.state.driver!.options!;
+    const descriptor = { key: "format", label: "格式", defaultValue: "plain",
+      choices: [{ value: "plain", label: "普通" }, { value: "special", label: "特殊" }] };
+    f.state.driver = { ...f.state.driver!, options: { ...options, descriptors: mode === "missing" ? [] :
+      [{ ...descriptor, scope: mode === "scope" ? "session" : "turn" }] } };
+    const turnOptions = { format: mode === "default" ? "plain" : "special" };
+    f.state.turnOptions = turnOptions;
+    const sent = () => f.payloads("external_session_prompt");
+    await f.ext.adopt(false);
+    expect(sent()).toEqual([]);
+    expect(f.state.notice).toContain("单轮选项");
+    f.state.text = "continue";
+    const request = f.ext.adopt(true);
+    if (mode === "missing" || mode === "scope") {
+      expect(sent()).toEqual([]);
+      expect(f.state.notice).toContain("选项");
+    } else {
+      expect(sent()).toEqual([{ ...native, text: "continue", attachmentBlobIds: [],
+        ...(mode === "default" ? {} : { turnOptions }) }]);
+      f.reply("external_session_prompt", mode === "unknown" ? {} :
+        { generation: "g", sessionId: "adopted", runId: "adopted-run", newlyRegistered: true }, mode === "rejected");
+      if (mode === "changed" || mode === "default") {
+        await tick();
+        f.reply("session_list", { sessions: [base, adopted] });
+        await tick();
+        replyOpened(f);
+      }
+    }
+    await request;
+    expect(f.state.turnOptions).toEqual(["missing", "scope", "rejected"].includes(mode) ? turnOptions : {});
+    if (mode === "unknown") {
+      await f.ext.adopt(true);
+      expect(f.state.needsCheck).toBe(true);
+      expect(sent()).toHaveLength(1);
+    }
+    f.dispose(true);
+  });
