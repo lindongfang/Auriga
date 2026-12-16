@@ -18,7 +18,7 @@ async function candidate(page: Page, theme = "daylight") {
 
 test("VAGT-001 切换子代理不接纳迟到的旧页", async ({ page }) => {
   const { button, probe, stage, errors } = await candidate(page);
-  await button("加载更早消息").click();
+  await button("加载后续消息").click();
   await expect(stage).toContainText("正在读取");
   await stage.locator("h3").focus();
   await probe("fail");
@@ -33,10 +33,10 @@ test("VAGT-001 切换子代理不接纳迟到的旧页", async ({ page }) => {
   await page.keyboard.press("[");
   await expect(stage).toContainText("child-marker");
   await stage.getByRole("button", { name: /显示更早记录/ }).click();
-  await expect(stage).not.toContainText("earlier");
-  await button("加载更早消息").click();
-  await expect(stage).toContainText("earlier");
-  await expect(button("加载更早消息")).toHaveCount(0);
+  await expect(stage).not.toContainText("later-only");
+  await button("加载后续消息").click();
+  await expect(stage).toContainText("later-only");
+  await expect(button("加载后续消息")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -63,7 +63,7 @@ test("VAGT-002 四档过滤、只读待办与复制范围", async ({ page }) => 
   await button("复制已载入对话").click();
   const { copied, calls } = await probe();
   expect(copied).toContain("intermediate");
-  expect(copied).not.toMatch(/root-only|other-only|earlier/);
+  expect(copied).not.toMatch(/root-only|other-only|later-only/);
   expect(calls.every(c => /^session_(history_page|subagents_list|list)\//.test(c))).toBe(true);
   expect(errors).toEqual([]);
 });

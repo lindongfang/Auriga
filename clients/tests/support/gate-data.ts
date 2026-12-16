@@ -14,7 +14,8 @@ export function gateItems() {
       rawJson: "{}", optionIdRawJson: JSON.stringify("id " + i),
     })) };
   const item = (key: string, n: number, kind = "elicitation_card", text = "") => ({
-    itemKey: key, kind, text, turnIndex: 1, stamp: { generation: "g", eventSeq: n, anchorSeq: n },
+    itemKey: key, kind, text, turnIndex: 1, isComplete: true, mergeMode: "replace",
+    stamp: { generation: "g", eventSeq: n, anchorSeq: n },
   });
   return [
     { ...item("a", 1, "approval_card", "echo demo"), approvalCard: approval },
@@ -29,5 +30,5 @@ export function gateItems() {
     { ...item("conflict", 9), elicitationCard: { ...form, elicitationId: "conflict", urlAuth: url.urlAuth } },
     { ...item("diag", 10, "diagnostic_notice", "private-marker"), diagnosticNotice: { noticeId: "d",
       kind: "unsupported_reverse_request", summary: "<img onerror=alert(1)>" + "x".repeat(220) } },
-  ];
+  ] as const;
 }

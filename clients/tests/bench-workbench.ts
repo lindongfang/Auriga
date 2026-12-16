@@ -14,7 +14,8 @@ test("Vue workbench workload", async ({ page, browser }) => {
   await page.addInitScript(install);
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const counts = () => page.evaluate(() => [window.bench.active(), window.bench.histories, window.bench.follows]);
+  const counts = () => page.evaluate(() => [window.bench.active(), window.bench.histories,
+    window.bench.follows, window.bench.historyPages]);
   async function visit(i: number, warm: boolean) {
     return button("Bench" + i).evaluate(async (el, marker) => {
       const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -31,7 +32,7 @@ test("Vue workbench workload", async ({ page, browser }) => {
   }
   const cold = [], warm = [];
   for (let i = 0; i < 20; i++) cold.push(await visit(i, false));
-  expect(await counts()).toEqual([20, 20, 20]);
+  expect(await counts()).toEqual([20, 20, 20, 200]);
   const run = await page.getByLabel("消息正文", { exact: true }).evaluate(async el => {
     const input = el as HTMLTextAreaElement;
     input.focus();
@@ -76,14 +77,14 @@ test("Vue workbench workload", async ({ page, browser }) => {
     const steps = await page.locator(".reader article").last().textContent();
     expect(steps?.match(/s\d+-step-\d+/g)).toEqual(Array.from({ length: 100 }, (_, n) => "s" + i + "-step-" + (n + 1)));
   }
-  expect(await counts()).toEqual([20, 20, 20]);
+  expect(await counts()).toEqual([20, 20, 20, 200]);
   for (let i = 0; i < 20; i++) {
     await button("Bench" + i).click();
     await button("工作区详情").click();
     await button("停止跟随").click();
     await page.keyboard.press("Escape");
   }
-  expect(await counts()).toEqual([0, 20, 20]);
+  expect(await counts()).toEqual([0, 20, 20, 200]);
   expect(errors).toEqual([]);
   console.log(JSON.stringify({ version: browser.version(), cold: stats(cold), warm: stats(warm),
     input: stats(run.inputs), frame: stats(run.intervals), batches: run.batches, elapsed: run.elapsed }));
@@ -176,10 +177,11 @@ test("Vue history prepend and scroll", async ({ page, browser }) => {
       intervals.push(now - last);
       last = now;
     }
-    return { drift, elapsed, intervals, distance, requests: window.bench.histories };
+    return { drift, elapsed, intervals, distance, requests: window.bench.histories, historyPages: window.bench.historyPages };
   });
   await expect(rows.first()).toContainText("row-0");
   expect(sample.requests).toBe(2);
+  expect(sample.historyPages).toBe(2);
   expect(sample.distance).toBeGreaterThan(0);
   console.log(JSON.stringify({ version: browser.version(), ...sample, intervals: stats(sample.intervals) }));
   expect(Math.abs(sample.drift)).toBeLessThanOrEqual(1);

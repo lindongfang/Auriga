@@ -1,13 +1,7 @@
 import type { SessionApi } from "../backend/api";
 import { timeline, freshIndex, feedMap, type Generation } from "../models/timeline";
 import type { DirectoryNode, SessionRow } from "../shared/directory";
-
-type Page = Awaited<ReturnType<SessionApi["history"]>>;
-
-function matches(page: Page, id: string, generation: Generation) {
-  return page.sessionId === id && page.subagentSessionId == null &&
-    page.generation === generation && page.items.every(item => item.stamp.generation === generation);
-}
+import { combinedPage, historyChain } from "./history-chain";
 
 export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
   const id = row.sessionId;
@@ -16,7 +10,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
   let disposed = false;
   let epoch = 0;
   let pageVersion = 0;
-  let unsubscribe: (() => void) | undefined;
+  let subscription: ReturnType<SessionApi["follow"]> | undefined;
   let resetCount = 0;
   let resume: { generation: NonNullable<Generation>; lastEventSeq: number } | null = null;
 
@@ -24,8 +18,9 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     epoch++;
     pageVersion++;
     following = false;
-    unsubscribe?.();
-    unsubscribe = undefined;
+    subscription?.stop();
+    subscription = undefined;
+    model.childEpoch++;
     model.reading = false;
     model.mode = "snapshot";
   }
@@ -40,20 +35,35 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     if (!snapshot || disposed || !following) return;
     const version = ++epoch;
     const valid = () => !disposed && version === epoch;
-    let targetSeq = 0;
-    let applied = 0;
-    let scopes: string[] = [];
-    let lagGeneration: Generation = null;
+    const index = model.index;
+    let lag: { scopes: string[]; summary: string | null } | undefined;
     model.mode = "following";
     try {
-      const cancel = api.follow(id, {
+      const handle = api.follow(id, {
         initialCursor: resume,
-        getExpandedSubagentIds: () => scopes,
-        onDelta(frame) {
+        getExpandedSubagentIds() {
+          if (!valid()) return [];
+          if (!lag) {
+            lag = { scopes: [...model.expandedScopes], summary: row.generation };
+            pageVersion++;
+            model.reading = false;
+            model.mode = "recovering";
+            model.recoveryBatches = 0;
+            model.childEpoch++;
+          }
+          return lag.scopes;
+        },
+        async onRecoveryProgress() {
           if (!valid()) return;
+          model.recoveryBatches++;
+          await new Promise(resolve => setTimeout(resolve, 0));
+        },
+        onDelta(frame) {
+          if (!valid() || !api.valid() || frame.streamId !== id ||
+              (index.generation !== null && index.generation !== frame.stamp.generation)) return;
           resetCount = 0;
-          if (model.summaryFor !== null && model.summaryFor !== frame.stamp.generation) model.summaryFor = null;
-          model.index.apply(frame);
+          if (model.summaryFor !== frame.stamp.generation) model.summaryFor = null;
+          index.apply(frame);
           resume = { generation: frame.stamp.generation, lastEventSeq: frame.stamp.eventSeq };
         },
         onReset(generation) {
@@ -66,68 +76,31 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
             model.index = freshIndex(nodeId, id);
             return;
           }
-          void load(true, generation);
+          return load(true, generation);
         },
-        onLagged(notice, local) {
-          if (!valid()) return;
-          pageVersion++;
-          model.reading = false;
-          model.mode = "recovering";
-          model.childEpoch++;
-          // 同时覆盖已打开的子页和仅由实时流创建的子作用域。
-          scopes = Object.keys(model.index.snapshot().subagentTimelines);
-          targetSeq = notice.watermarkEventSeq;
-          lagGeneration = notice.generation;
-          applied = local;
-        },
+        onGap() { if (valid()) interrupt(true); },
         onRecovered(result) {
           if (!valid()) return;
-          const pages = result.pagesChronological;
-          const side = result.subagentIndexResult;
-          const gen = result.generation;
-          const starts = pages.flatMap(page => page.items.map(item => item.stamp.eventSeq));
-          if (gen !== lagGeneration || (snapshot.generation && snapshot.generation !== gen) ||
-              !side || side.sessionId !== id || side.generation !== gen ||
-              !pages.length || pages.some(page => !matches(page, id, gen)) ||
-              result.hasWriteGap || result.resumeEventSeq < targetSeq ||
-              (applied < targetSeq && !starts.some(n => n <= applied + 1))) {
+          if (!lag || !api.valid() || model.index !== index || row.generation !== lag.summary ||
+              (resume && resume.generation !== result.generation) || !index.recover(result, lag.scopes)) {
             interrupt(true);
             return;
           }
-          const index = model.index;
-          // 传输层从每个子会话的首轮正向补一页。仍有下一页时无法证明待办已同步。
-          const children = result.subagentPages;
-          if (children.length !== scopes.length || children.some((page, i) => {
-            const scope = scopes[i];
-            if (!scope || page.sessionId !== id || page.subagentSessionId !== scope ||
-                page.generation !== gen || page.hasWriteGap || page.nextCursorTurn != null ||
-                !(page.persistedWatermarkSeq >= result.resumeEventSeq) ||
-                page.items.some(item => item.stamp.generation !== gen || item.subagentSessionId !== scope)) return true;
-            const versions = new Map(page.items.map(item => [item.itemKey, item.stamp.eventSeq]));
-            return [...index.gates.pendingApprovals, ...index.gates.pendingElicitations].some(gate =>
-              gate.subagentSessionId === scope && (versions.get(gate.itemKey) ?? -1) < gate.lastItemEventSeq);
-          })) return interrupt(true);
-          for (const page of children) {
-            const scope = page.subagentSessionId!;
-            if (!index.complete(index.begin({ kind: "history", scope }), page)) return interrupt(true);
-          }
-          for (const page of pages) {
-            if (!index.complete(index.begin({ kind: "history", scope: null }), page, false)) {
-              interrupt(true);
-              return;
-            }
-          }
-          if (!index.complete(index.begin({ kind: "subagents" }), side)) return interrupt(true);
+          lag = undefined;
           model.summaryFor = null;
           model.history = index.snapshot();
-          resume = { generation: gen, lastEventSeq: result.resumeEventSeq };
+          resume = { generation: result.generation, lastEventSeq: result.resumeEventSeq };
           model.mode = "following";
         },
         onClose() { if (valid()) interrupt(); },
-        onError() { if (valid()) interrupt(); },
+        onError(error) {
+          if (!valid()) return;
+          if (error.message.includes("等待历史提交超时")) model.recoveryNotice = "等待历史提交超时，订阅未恢复，请重新读取。";
+          interrupt();
+        },
       });
-      if (valid()) unsubscribe = cancel;
-      else cancel();
+      if (valid()) subscription = handle;
+      else handle.stop();
     } catch {
       if (valid()) interrupt();
     }
@@ -138,31 +111,34 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     stop();
     following = live;
     const version = epoch;
-    model.summaryFor = null;
     const requestedFor = row.generation;
+    const active = () => version === epoch && api.valid() &&
+      (row.generation === requestedFor || (generation !== null && row.generation === generation));
+    model.summaryFor = null;
     model.index = freshIndex(nodeId, id);
     model.history = null;
     model.readError = false;
     model.reading = true;
+    model.recoveryNotice = "";
+    model.recoveryBatches = 0;
     model.mode = live ? "recovering" : "snapshot";
+    resume = null;
     try {
-      const [page, side] = await Promise.all([api.history(id, generation, null), api.children(id, generation)]);
+      const [pages, side] = await Promise.all([
+        historyChain(api, id, generation, null, null, null, active), api.children(id, generation),
+      ]);
       if (version !== epoch) return;
-      const expected = generation ?? page.generation ?? null;
-      const empty = !expected && !page.items.length && !side.subagents.length && page.nextCursorTurn == null;
+      const page = pages[0]!;
+      const expected = page.generation ?? null;
       const index = model.index;
-      if (page.sessionId !== id || page.subagentSessionId != null || side.sessionId !== id ||
-          (side.generation ?? null) !== expected || (!empty && (!expected || !matches(page, id, expected))) ||
-          !index.complete(index.begin({ kind: "history", scope: null }), page) ||
-          !index.complete(index.begin({ kind: "subagents" }), side)) throw new Error("历史不一致");
-      // 冷历史会话与空会话的控制面摘要代际可能为当前宿主启动期占位符，与 transcript 落盘代际不同；
-      // 初次按当前摘要读取（generation === null）成功时绑定发起读取时的摘要代际，直至实时流接管或摘要换代。
-      if (generation === null && (!empty || (!page.hasWriteGap && page.persistedWatermarkSeq === 0))) {
-        model.summaryFor = requestedFor;
-      }
+      if (!active() || (!expected && side.subagents.length !== 0) ||
+          !index.initialize(pages, side)) throw new Error("历史不一致");
+      // 冷态摘要可能使用本次启动期占位代际。它仅绑定本次读取，不能用于流游标。
+      if (generation === null) model.summaryFor = requestedFor;
       model.history = index.snapshot();
-      resume = expected ? { generation: expected, lastEventSeq: page.persistedWatermarkSeq } : null;
       model.reading = false;
+      if (model.history.hasWriteGap) return interrupt(true);
+      resume = expected ? { generation: expected, lastEventSeq: model.history.lastEventSeq } : null;
       if (live) subscribe();
     } catch {
       if (version !== epoch) return;
@@ -174,17 +150,24 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
 
   async function earlier() {
     const prior = model.history;
-    if (disposed || model.reading || model.mode === "recovering" || !prior || prior.mainNextCursorTurn === null) return;
+    if (disposed || model.reading || !["snapshot", "following"].includes(model.mode) || !prior ||
+        (prior.mainNextCursorTurn === null && !prior.mainNextContinuation)) return;
     const ticket = ++pageVersion;
     const index = model.index;
+    const summary = row.generation;
+    const active = () => ticket === pageVersion && api.valid() && summary === row.generation &&
+      model.index === index && index.generation === prior.generation;
     model.reading = true;
     model.readError = false;
     try {
-      const page = await api.history(id, prior.generation, prior.mainNextCursorTurn);
+      const pages = await historyChain(api, id, prior.generation, null, prior.mainNextCursorTurn,
+        prior.mainNextContinuation, active);
       if (ticket !== pageVersion) return;
-      if (!matches(page, id, prior.generation) || page.nextCursorTurn === prior.mainNextCursorTurn ||
-          !index.complete(index.begin({ kind: "history", scope: null }), page)) throw new Error("历史不一致");
+      if (!active() || !index.complete(index.begin({ kind: "history", scope: null }), combinedPage(pages), true, true)) {
+        throw new Error("历史不一致");
+      }
       model.history = index.snapshot();
+      if (model.history.hasWriteGap) interrupt(true);
     } catch {
       if (ticket === pageVersion) model.readError = true;
     } finally {
@@ -193,12 +176,16 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
   }
 
   return { model, earlier, stop, load,
+    initialSend() { return subscription?.initialSend(); },
     get row() { return row; },
-    set row(current: SessionRow) { row = current; },
+    set row(current: SessionRow) {
+      if (row.generation !== current.generation && model.mode === "recovering" && model.history) interrupt();
+      row = current;
+    },
     get following() { return following; },
     get disposed() { return disposed; },
     start() {
-      if (disposed || following || !model.history) return;
+      if (disposed || following || !model.history || model.history.hasWriteGap || model.readError) return;
       following = true;
       resetCount = 0;
       subscribe();

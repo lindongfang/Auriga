@@ -128,11 +128,18 @@ function select(item: Agent, origin?: EventTarget | null) {
   void nextTick(() => title.value?.focus());
 }
 
-watch(scope, id => {
+watch([() => props.timeline, scope], ([timeline, id], _, cleanup) => {
   cancel();
   failed.value = false;
-  if (id && !history.value?.hasLoadedHistory) void load();
+  if (!id) return;
+  timeline.expandedScopes.add(id);
+  cleanup(() => timeline.expandedScopes.delete(id));
+  if (!history.value?.hasLoadedHistory) void load();
 }, { flush: "sync" });
+watch(() => props.timeline.mode, mode => {
+  if (mode === "recovering") cancel();
+  if (mode === "following" && scope.value && !history.value?.hasLoadedHistory) void load();
+});
 
 function escape() {
   if (direct.value) { emit("close"); return true; }
@@ -260,8 +267,8 @@ function statusLabel(status?: string) {
         <p v-if="history?.hasWriteGap" class="agent-alert" role="alert">子代理历史存在写入缺口</p>
         <p v-if="failed" class="agent-alert" role="alert">子代理历史读取失败</p>
         <p v-if="busy" class="agent-status" role="status">正在读取子代理历史…</p>
-        <button v-else-if="failed || history?.nextCursorTurn != null" type="button" class="load-btn" @click="load">
-          {{ failed ? "重试" : "加载更早消息" }}
+        <button v-else-if="failed || history?.nextCursorTurn != null || history?.nextContinuation" type="button" class="load-btn" @click="load">
+          {{ failed ? "重试" : "加载后续消息" }}
         </button>
         <ChildTimeline :read-tool="actions.review.toolOutput" :key="agent.subagentSessionId" :timeline="timeline" :scope="agent.subagentSessionId"
                        @file="(event, files, i) => emit('file', event, files, i)" />

@@ -9,10 +9,11 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (payload: object) => callbacks.get(listeners.get("auriga://server-frame")!)!({ payload });
-    const a = { delegationId: "id-a", subagentSessionId: "child-a", title: "Research", status: "running", parentAnchorSeq: 1 };
-    const b = { ...a, delegationId: "id-b", subagentSessionId: "child-b", title: "Review", status: "completed" };
+    const a = { delegationId: "id-a", subagentSessionId: "child-a", title: "Research", status: "running",
+      parentSessionId: "root", parentTurnIndex: 1, parentAnchorSeq: 1, hasHistory: true };
+    const b = { delegationId: "id-b", subagentSessionId: "child-b", parentSessionId: "root", title: "Review", status: "completed" };
     const calls: string[] = [];
-    let seq = 30, delay = false;
+    let delay = false;
     let stream = "", copied = "", fail = false;
     let release: (() => void) | undefined;
     const stamp = (n: number) => ({ generation: "g", eventSeq: n, anchorSeq: n });
@@ -38,6 +39,18 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
       ...child.slice(85, 89), { kind: "reasoning_block", text: "thought" },
       ...Array.from({ length: 22 }, (_, i) => ({ kind: "user_prompt", text: "tail-" + i })),
     ];
+    const root = scenario?.root ?? (rich ? main : [{ kind: "user_prompt", text: "root-only" }, ...cards]);
+    const children: Record<string, object[]> = scenario?.children ?? {
+      "child-a": child, "child-b": [{ kind: "assistant_message", text: "other-only" }],
+    };
+    // 父子共享根事件序列。根项从 3 开始，与 cardUpdate 复用的锚点相同。
+    let seq = root.length + 2;
+    const anchors = new Map<string, number>();
+    for (const [scope, rows] of Object.entries(children)) {
+      if (scope === "child-b") continue;
+      anchors.set(scope, seq + 1);
+      seq += rows.length + Number(scope === "child-a");
+    }
     if (rich) {
       Object.defineProperty(window, "sessionStorage", { get() { calls.push("sessionStorage"); return undefined; } });
     }
@@ -53,10 +66,13 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
         if (mode === "delay") delay = true;
         if (mode === "fail") fail = true;
         if (mode === "release") release?.();
-        if (mode === "delegate") emit({ type: "stream_delta", subscriptionId: stream, frame: {
-          streamId: "root", stamp: stamp(30), mergeMode: "replace", delta: { itemKey: "agent-b",
-            kind: "subagent_delegation", delegation: b, isComplete: true, textDelta: "", turnIndex: 1 },
-        } });
+        if (mode === "delegate") {
+          emit({ type: "stream_delta", subscriptionId: stream, frame: {
+            streamId: "root", stamp: stamp(++seq), mergeMode: "replace", delta: { itemKey: "agent-b",
+              kind: "subagent_delegation", delegation: b, isComplete: true, textDelta: "", turnIndex: 2 },
+          } });
+          anchors.set("child-b", ++seq);
+        }
         return { calls, copied };
       },
       isTauri: true,
@@ -68,7 +84,8 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
         },
         async invoke(cmd: string, args: { event: string; handler: number;
           frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
-            command: { action: string; payload: { sessionId: string; subagentSessionId?: string; cursorTurn?: number } } } }) {
+            command: { action: string; payload: { sessionId: string; subagentSessionId?: string; cursorTurn?: number;
+              direction: string; generation?: string } } } }) {
           if (cmd === "plugin:event|listen") {
             listeners.set(args.event, args.handler);
             return args.handler;
@@ -83,16 +100,25 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
           const { action, payload } = f.command;
           const { sessionId, subagentSessionId: scope, cursorTurn } = payload;
           calls.push(action + "/" + (scope ?? ""));
-          const body = scenario ? (scope ? scenario.children[scope] ?? [] : scenario.root) : !scope && rich ? main : !scope ? [{ kind: "user_prompt", text: "root-only" }, ...cards]
-            : scope === "child-b" ? [{ kind: "assistant_message", text: "other-only" }]
-            : cursorTurn ? [{ kind: "user_prompt", text: "earlier" }] : child;
-          const items = body.map((row, i) => ({ stamp: stamp(cursorTurn ? 1 : i + 3), itemKey: cursorTurn ? "before" : (scenario && scope ? scope : "k") + i,
-            text: "", isComplete: true, turnIndex: 2, subagentSessionId: scope, ...row }));
+          if (action === "session_history_page" && (sessionId !== "root" ||
+              payload.direction !== (scope ? "forward_from_first" : "backward_from_latest") ||
+              (scope && payload.generation !== "g") || (cursorTurn != null && (scope !== "child-a" || cursorTurn !== 10)))) {
+            throw Error("Unexpected history request");
+          }
+          const later = cursorTurn === 10;
+          const body = later ? [{ kind: "user_prompt", text: "later-only" }] : scope ? children[scope]! : root;
+          const start = scope ? anchors.get(scope)! + (later ? child.length : 0) : 3;
+          const items = body.map((row, i) => ({ stamp: stamp(start + i), itemKey: later ? "later" : (scope ?? "k") + i,
+            text: "", isComplete: true, mergeMode: "replace", subagentSessionId: scope,
+            turnIndex: later ? 10 : scope === "child-a" ? Math.min(i, 9) : 2, ...row }));
           const data = action === "session_list" ? { sessions: [
             { sessionId: "root", title: "Atlas", generation: "g", isRunning: true }] }
             : action === "session_history_page" ? { sessionId, generation: "g", subagentSessionId: scope, items,
-              nextCursorTurn: !cursorTurn && scope === "child-a" ? 1 : null, persistedWatermarkSeq: 20, hasWriteGap: scope === "child-b" }
-            : { sessionId, generation: "g", subagents: scenario?.agents ?? [a, { ...a, delegationId: "no", subagentSessionId: "" }] };
+              nextCursorTurn: !later && scope === "child-a" ? 10 : null, nextContinuation: null,
+              firstTurn: items[0]?.turnIndex ?? null, lastTurn: items.at(-1)?.turnIndex ?? null,
+              firstTurnComplete: true, lastTurnComplete: true, boundarySeq: seq, persistedWatermarkSeq: seq, hasWriteGap: scope === "child-b" }
+            : { sessionId, generation: "g", subagents: scenario?.agents ?? [a,
+              { ...a, delegationId: "no", subagentSessionId: "", parentAnchorSeq: 2, hasHistory: false }] };
           const reply = () => emit({ type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action, data } } });
           if (scope && fail) {

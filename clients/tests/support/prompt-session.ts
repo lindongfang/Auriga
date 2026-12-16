@@ -11,7 +11,7 @@ export async function open(page: Page, review = false, context = false) {
     const uploads: string[] = [];
     let watch = "", stream = "", revision = 0;
     const items = context ? ["cancelled_queued", "queued"].map((promptStatus, i) => ({
-      kind: "user_prompt", turnIndex: i + 1, itemKey: "p" + i, promptStatus, isComplete: true,
+      kind: "user_prompt", turnIndex: i + 1, itemKey: "p" + i, promptStatus, mergeMode: "replace", isComplete: true,
       text: i ? "queued" : " first\nsecond ", attachments: [{ name: "old.txt" }],
       stamp: { generation: "g", anchorSeq: i + 1, eventSeq: i + 1 },
     })) : [];
@@ -123,9 +123,11 @@ export async function open(page: Page, review = false, context = false) {
           if (action === "session_review") { ack = f.requestId; return; }
           const data = action === "session_list" ? { sessions: [row] }
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "test", enabled: true }] }
-            : action === "session_history_page" ? { sessionId: "s", generation: "g", items,
-              persistedWatermarkSeq: items.length, nextCursorTurn: null, hasWriteGap: false }
-            : action === "session_subagents_list" ? { sessionId: "s", generation: "g", subagents: [] }
+            : action === "session_history_page" ? { sessionId: "s", generation: context ? "g" : null, items,
+              boundarySeq: items.length, persistedWatermarkSeq: items.length, nextCursorTurn: null, nextContinuation: null,
+              firstTurn: items[0]?.turnIndex ?? null, lastTurn: items.at(-1)?.turnIndex ?? null,
+              firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false }
+            : action === "session_subagents_list" ? { sessionId: "s", generation: context ? "g" : null, subagents: [] }
             : action === "workspace_files_list" ? { sessionId: "s", files: [{ path: "folder/" + "a".repeat(130) + ".ts" }] }
             : action === "session_prompt" ? { sessionId: "s", runId: "run" } : { accepted: true };
           deliver({ type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } });

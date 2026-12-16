@@ -23,7 +23,7 @@ async function candidate(page: Page) {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: typeof initial & {
             cursorTurn: number | null; includeArchived: boolean } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -56,15 +56,20 @@ async function candidate(page: Page) {
               rows = rows.filter(r => r.sessionId !== payload.sessionId);
               data = { sessionId: payload.sessionId, deleted: true }; break;
             case "session_subagents_list":
-              data = { sessionId: payload.sessionId, generation: "g", subagents: [{ delegationId: "a" }] }; break;
+              data = { sessionId: payload.sessionId, generation: "g", subagents: [{ delegationId: "a",
+                subagentSessionId: "child-a", parentSessionId: payload.sessionId, parentTurnIndex: 12,
+                parentAnchorSeq: 13, title: "A", status: "completed", hasHistory: false }] }; break;
             case "session_history_page": {
               failed = fault === "fail";
-              const first = payload.cursorTurn === null;
-              data = { sessionId: payload.sessionId, generation: "g", persistedWatermarkSeq: 20,
+              const first = payload.cursorTurn == null;
+              data = { sessionId: payload.sessionId, generation: "g", boundarySeq: 20, persistedWatermarkSeq: 20,
+                firstTurn: first ? 10 : 0, lastTurn: first ? 19 : 9,
+                firstTurnComplete: true, lastTurnComplete: true, nextContinuation: null,
                 hasWriteGap: fault === "gap", nextCursorTurn: first ? 9 : null,
                 items: Array.from({ length: 10 }, (_, i) => {
                   const n = first ? i + 10 : i;
                   return { itemKey: String(n), turnIndex: n, kind: i === 2 ? "tool_call" : "user_prompt",
+                    mergeMode: "replace", isComplete: true,
                     text: i === 2 ? "" : (args.nodeId ?? "L") + n + "<img src=x>" + "X".repeat(120),
                     stamp: { anchorSeq: n + 1, eventSeq: n + 1, generation: "g" } };
                 }) };
@@ -76,7 +81,7 @@ async function candidate(page: Page) {
             const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject
               ? { status: "err", message: "test", category: "internal_unavailable" }
               : { status: "ok", response: { action, data } } };
-            if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+            if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
             else emit("server-frame", frame);
           };
           if ((fault === "hold" && ["session_history_page", "session_create"].includes(action)) ||

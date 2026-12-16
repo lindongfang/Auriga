@@ -34,8 +34,8 @@ export async function setup(page: Page, extraRemote = false) {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         transformCallback(fn: (e: unknown) => void) { handlers.set(handlers.size + 1, fn); return handlers.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
-          frame: { type: string; requestId: string; command: { action: string; payload: object } } }) {
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
+          frame: { type: string; requestId: string; command: { action: string; payload: { sessionId: string } } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
           if (cmd === "plugin:event|unlisten") return;
           if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner",
@@ -45,17 +45,18 @@ export async function setup(page: Page, extraRemote = false) {
           const f = args.frame;
           if (f.type !== "command") return;
           calls.push({ node: args.nodeId ?? "L", ...f.command });
-          const { action } = f.command;
+          const { action, payload } = f.command;
           if (action === "session_create" && creation === "fail") throw Error("private-marker");
           if (action === "session_create" && creation === "hold") await new Promise<void>(resolve => { finish = resolve; });
           const data = action === "session_list" ? { sessions: [source] }
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "first", enabled: true }] }
-            : action === "session_history_page" ? { sessionId: "a", generation: "g", nextCursorTurn: null,
-              persistedWatermarkSeq: 0, hasWriteGap: false, items: [] }
-            : action === "session_subagents_list" ? { sessionId: "a", generation: "g", subagents: [] }
+            : action === "session_history_page" ? { sessionId: payload.sessionId, generation: null, nextCursorTurn: null,
+              boundarySeq: 0, persistedWatermarkSeq: 0, hasWriteGap: false, items: [], nextContinuation: null,
+              firstTurn: null, lastTurn: null, firstTurnComplete: true, lastTurnComplete: true }
+            : action === "session_subagents_list" ? { sessionId: payload.sessionId, generation: null, subagents: [] }
             : { sessionId: "new", generation: "new", workspacePath: "/returned" };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },

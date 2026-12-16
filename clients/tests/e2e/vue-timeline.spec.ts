@@ -11,7 +11,7 @@ async function open(page: Page, large = false) {
     const remote = { nodeId: "R", label: "远程", connectionGeneration: 1, status: "connected",
       grantedScope: "remote_client", acceptedFeatures: [] };
     const rows = ["A", "B"].map(id => ({ sessionId: id, generation: "g", title: id, isRunning: id === "A" }));
-    const streams = new Map<string, string>();
+    const streams = new Map<string, { subscriptionId: string; connectionGeneration: number }>();
     const calls: string[] = [];
     let seq = 200;
     let copied = "";
@@ -21,8 +21,10 @@ async function open(page: Page, large = false) {
     const md = "# Title\r\n\r\n- **bold**\n- *italic*\n\n> quote\n\nA|B\n---|---\na|b\n\n" +
       "<img src=x onerror=alert(1)> <script>throw Error()</script> [safe](https://example.org) http://example.org\n" +
       "[js](javascript:bad) [data](data:bad) [vb](vbscript:bad) [file](file:bad) `inline`\n\n```ts\nconst n = 1;";
+    // 长历史首屏为最近十轮，每轮 11 项。更早的第 0 轮有 30 项。
+    const turn = (n: number) => big ? Math.max(0, Math.ceil((n - 30) / 11)) : n;
     const item = (n: number, text: string, kind = "assistant_message") => ({
-      itemKey: "k" + n, kind, text, turnIndex: n, isComplete: false,
+      itemKey: "k" + n, kind, text, turnIndex: turn(n), mergeMode: "replace", isComplete: false,
       stamp: { generation: "g", eventSeq: n, anchorSeq: n },
     });
     function history(id: string, older: boolean) {
@@ -36,10 +38,13 @@ async function open(page: Page, large = false) {
         { ...item(4, "", "approval_card"), approvalCard: { approvalId: "p", toolName: "tool", status: "pending" } },
         { ...item(5, "", "elicitation_card"), elicitationCard: { elicitationId: "q", questions: [{}], status: "pending" } },
       ] : [item(1, "B-only")];
-      return { sessionId: id, generation: "g", items, persistedWatermarkSeq: seq, hasWriteGap: false,
-        nextCursorTurn: big && !older ? 31 : null };
+      return { sessionId: id, generation: "g", items, boundarySeq: seq, persistedWatermarkSeq: seq, hasWriteGap: false,
+        firstTurn: items[0]!.turnIndex, lastTurn: items.at(-1)!.turnIndex, firstTurnComplete: true, lastTurnComplete: true,
+        nextCursorTurn: big && !older ? 0 : null, nextContinuation: null };
     }
-    function deliver(frame: object) { emit("remote-server-frame", { nodeId: "R", frame }); }
+    function deliver(frame: object, connectionGeneration: number) {
+      emit("remote-server-frame", { nodeId: "R", connectionGeneration, frame });
+    }
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
       async writeText(text: string) { if (reject) throw Error(); copied = text; },
     } });
@@ -51,7 +56,7 @@ async function open(page: Page, large = false) {
           handlers.set(handlers.size + 1, handler);
           return handlers.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number;
+        async invoke(cmd: string, args: { event: string; handler: number; connectionGeneration: number;
           frame: { type: string; subscriptionId: string; target: { kind: string; streamId: string };
             command: { action: string; payload: { sessionId: string; cursorTurn: number | null } }; requestId: string } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
@@ -61,7 +66,7 @@ async function open(page: Page, large = false) {
           const f = args.frame;
           if (f.type === "subscribe") {
             if (f.target.kind === "cursor_stream") {
-              streams.set(f.target.streamId, f.subscriptionId);
+              streams.set(f.target.streamId, { subscriptionId: f.subscriptionId, connectionGeneration: args.connectionGeneration });
               calls.push("follow-" + f.target.streamId);
             }
             return;
@@ -71,9 +76,9 @@ async function open(page: Page, large = false) {
           calls.push(action);
           const data = action === "session_list" ? { sessions: rows }
             : action === "session_subagents_list" ? { sessionId: payload.sessionId, generation: "g", subagents: [] }
-            : history(payload.sessionId, payload.cursorTurn !== null);
+            : history(payload.sessionId, payload.cursorTurn != null);
           const reply = () => deliver({ type: "command_result", requestId: f.requestId,
-            outcome: { status: "ok", response: { action, data } } });
+            outcome: { status: "ok", response: { action, data } } }, args.connectionGeneration);
           if (delayed && action === "session_list") resume = reply;
           else reply();
         },
@@ -86,9 +91,9 @@ async function open(page: Page, large = false) {
           emit("remote-node-state", { ...remote, connectionGeneration: 2 });
         }
         if (mode === "ready") { delayed = false; resume!(); }
-        if (mode === "append" || mode === "replace") deliver({ type: "stream_delta", subscriptionId: streams.get("A"),
+        if (mode === "append" || mode === "replace") deliver({ type: "stream_delta", subscriptionId: streams.get("A")?.subscriptionId,
           frame: { streamId: "A", mergeMode: mode, stamp: { generation: "g", eventSeq: ++seq, anchorSeq: key },
-            delta: { itemKey: "k" + key, kind: "assistant_message", textDelta: text, isComplete: false, turnIndex: key } } });
+            delta: { itemKey: "k" + key, kind: "assistant_message", textDelta: text, isComplete: false, turnIndex: turn(key) } } }, streams.get("A")!.connectionGeneration);
         return { calls, copied };
       },
     });

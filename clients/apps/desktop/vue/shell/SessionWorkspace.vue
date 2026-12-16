@@ -929,11 +929,14 @@ const chatStatusDot = computed(() => {
               </button>
             </div>
             <div v-else-if="s.timeline.mode === 'gap' || s.timeline.mode === 'interrupted'" class="banner-alert is-action-banner" role="alert">
-              <span>时间线同步中断，内容可能不完整，请重新读取。</span>
+              <span>{{ s.timeline.recoveryNotice || "时间线同步中断，内容可能不完整，请重新读取。" }}</span>
               <button type="button" class="banner-reload-btn" :disabled="actions.turn?.state.reverting" @click="actions.reload">
                 <WorkbenchIcon name="refresh" :size="11.5" /><span>重新读取</span>
               </button>
             </div>
+            <p v-else-if="s.timeline.mode === 'recovering' && s.timeline.recoveryBatches" class="banner-alert" role="status">
+              正在补齐历史，已读取 {{ s.timeline.recoveryBatches * 3 }} 页，尚未恢复订阅。
+            </p>
             <p v-if="s.history?.hasWriteGap" class="banner-alert" role="alert">历史存在写入缺口，部分内容可能缺失。</p>
             <p v-if="actions.turn && s.selected.isRunning && s.selected.idleSecs != null" class="idle" role="status">
               <span class="idle-left"><WorkbenchIcon name="clock" :size="13" /><span>已 {{ s.selected.idleSecs }} 秒无响应</span></span>

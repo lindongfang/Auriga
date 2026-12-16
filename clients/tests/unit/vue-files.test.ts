@@ -19,7 +19,8 @@ it("VFIL-003 非法引用、切换会话和撤权后保留原草稿", async () =
   const read = async (id: string) => {
     const pending = actions.read(f.node().sessions.find(r => r.sessionId === id)!);
     f.reply("session_history_page", { ...history(), sessionId: id });
-    f.reply("session_subagents_list", { ...side, sessionId: id });
+    f.reply("session_subagents_list", { ...side, sessionId: id,
+      subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: id })) });
     await pending;
     return actions.turn!;
   };

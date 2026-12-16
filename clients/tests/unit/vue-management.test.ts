@@ -59,7 +59,7 @@ it.each(["rename", "archive", "restore", "delete"] as const)("VSMS-002 确认和
 it("VSMS-005 无持久快照的新会话返回空历史", async () => {
   const f = await setup();
   const pending = f.actions.read(row);
-  f.reply("session_history_page", { ...history("empty", null), generation: null, items: [] });
+  f.reply("session_history_page", history("empty", null));
   f.reply("session_subagents_list", { ...side, generation: null, subagents: [] });
   await pending;
   expect(f.s.history?.mainItems).toEqual([]);
@@ -110,7 +110,9 @@ it("VSMS-004 冷会话摘要与持久快照分代，重叠页、结构化投影�
   expect(f.s.history?.generation).toBe("g");
   const earlier = f.actions.read(cold, true);
   await f.actions.read(cold, true);
-  f.reply("session_history_page", { ...history("first", null), items: [...history("first").items, ...history().items] });
+  const older = history("first", null);
+  const latest = history();
+  f.reply("session_history_page", { ...older, lastTurn: latest.lastTurn, items: [...older.items, ...latest.items] });
   await earlier;
   await f.actions.read(cold, true);
   expect(f.commands().slice(1).map(c => c.command.action)).toEqual(["session_history_page", "session_subagents_list", "session_history_page"]);
@@ -151,7 +153,8 @@ it("VSMS-005 旧页和已移除的详情失效", async () => {
   const old = f.actions.read(row);
   const fresh = f.actions.read(second);
   f.reply("session_history_page", { ...history(), sessionId: "b" });
-  f.reply("session_subagents_list", { ...side, sessionId: "b" });
+  f.reply("session_subagents_list", { ...side, sessionId: "b",
+    subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: "b" })) });
   await fresh;
   f.reply("session_history_page", history(), false, 0);
   f.reply("session_subagents_list", side, false, 0);

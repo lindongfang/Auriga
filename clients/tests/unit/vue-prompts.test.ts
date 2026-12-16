@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { TimelineGenerationToken } from "@auriga/contract-client";
 import { row, second, side, history, tick } from "../support/session-bridge";
 import { createFeed } from "../../apps/desktop/vue/actions/streams";
 import { fixture } from "../support/turn";
@@ -7,9 +8,10 @@ const file = new File(["hello"], "doc.txt");
 const ok = { sessionId: "s", runId: "accepted" };
 
 async function nextHistory(f: Awaited<ReturnType<typeof fixture>>) {
-  const loading = f.feed.load(false, "new");
-  f.reply("session_history_page", { ...history(), items: [], generation: "new", nextCursorTurn: null });
-  f.reply("session_subagents_list", { ...side, generation: "new", subagents: [] });
+  const generation = "new" as TimelineGenerationToken;
+  const loading = f.feed.load(false, generation);
+  f.reply("session_history_page", { ...history("empty", null), generation, boundarySeq: 11, persistedWatermarkSeq: 11 });
+  f.reply("session_subagents_list", { ...side, generation, subagents: [] });
   await loading;
   expect(f.feed.model.displayGeneration).toBe("new");
 }

@@ -2,8 +2,9 @@ import type {
   CursorStreamFrame, SessionHistoryPageResult, SessionSubagentsListResult,
   TimelineDelta, TimelineGenerationToken,
 } from "./generated/contract.js";
+import type { RecoverLaggedStreamResult } from "./recovery.js";
 import {
-  applyHistoryPage, applySubagentsList, collectSessionTreePendingGates,
+  applyInitialHistory, applyHistoryPage, applySubagentsList, collectSessionTreePendingGates,
   compareProjectedItems, createEmptySessionTimeline, mergeProjectedItem,
   type ProjectedTimelineItem as Row, type SessionTimelineState, type SessionTreePendingGates,
   type SubagentTimelineState,
@@ -268,7 +269,65 @@ export class TimelineIndex {
     return ticket;
   }
 
-  complete(ticket: Ticket, page: SessionHistoryPageResult | SessionSubagentsListResult, updateCursorTurn = true) {
+  /** 只有完整首屏提交可以初始化主游标。读到写缺口的投影仅供查阅。 */
+  initialize(pages: readonly SessionHistoryPageResult[], side: SessionSubagentsListResult) {
+    this.assertWritable();
+    const first = pages[0];
+    if (!first || first.sessionId !== this.base.sessionId || side.sessionId !== first.sessionId ||
+        (side.generation ?? null) !== (first.generation ?? null) ||
+        (this.generation !== null && first.generation !== this.generation)) return false;
+    const next = first.hasWriteGap
+      ? applyHistoryPage(this.snapshot(), first, { historicalOnly: true })
+      : applyInitialHistory(this.snapshot(), pages);
+    if (!next) return false;
+    this.requests = new WeakMap();
+    this.replace(applySubagentsList(next, side));
+    return true;
+  }
+
+  /** 恢复协调器已验证页链和范围。主子域全部暂存完成后仅发布一次。 */
+  recover(result: Extract<RecoverLaggedStreamResult, { outcome: "recovered" }>, expanded: readonly string[]) {
+    this.assertWritable();
+    const { generation, resumeEventSeq, subagentIndexResult: side } = result;
+    if (result.hasWriteGap || (this.generation !== null && generation !== this.generation) ||
+        !Number.isSafeInteger(resumeEventSeq) || resumeEventSeq < this.base.lastEventSeq ||
+        (!!expanded.length !== !!side) ||
+        (side && (side.sessionId !== this.base.sessionId || side.generation !== generation))) return false;
+    const groups = new Map<Scope, SessionHistoryPageResult[]>([ [null, []] ]);
+    for (const id of expanded) groups.set(id, []);
+    for (const page of [...result.pagesChronological, ...result.subagentPages]) {
+      const scope = page.subagentSessionId ?? null;
+      const group = groups.get(scope);
+      if (!group || page.generation !== generation || page.sessionId !== this.base.sessionId ||
+          page.hasWriteGap || page.boundarySeq !== resumeEventSeq) return false;
+      group.push(page);
+    }
+    let next = this.snapshot();
+    for (const [scope, pages] of groups) {
+      const first = pages[0];
+      if (!first) return false;
+      const items = pages.flatMap(p => p.items);
+      // 不能用旧快照覆盖当前待决卡的终态或把它当作已恢复。
+      for (const item of items) {
+        const row = this.lists.get(scope)?.read(item.itemKey, item.stamp.anchorSeq);
+        if (row && item.stamp.eventSeq < row.lastItemEventSeq) return false;
+      }
+      next = applyHistoryPage(next, { ...first, items }, { updateCursorTurn: false, historicalOnly: true });
+    }
+    if (side) next = applySubagentsList(next, side);
+    const subagentTimelines = { ...next.subagentTimelines };
+    for (const [id, sub] of Object.entries(subagentTimelines)) {
+      if (!groups.has(id)) subagentTimelines[id] = {
+        ...sub, hasLoadedHistory: false, nextCursorTurn: null, nextContinuation: null,
+      };
+    }
+    this.requests = new WeakMap();
+    this.replace({ ...next, subagentTimelines, generation, lastEventSeq: resumeEventSeq });
+    return true;
+  }
+
+  complete(ticket: Ticket, page: SessionHistoryPageResult | SessionSubagentsListResult, updateCursorTurn = true,
+    historicalOnly = false) {
     this.assertWritable();
     const request = this.requests.get(ticket);
     if (!request) return false;
@@ -278,7 +337,7 @@ export class TimelineIndex {
     if ("items" in page) {
       if (request.kind !== "history" || request.scope !== (page.subagentSessionId ?? null)) return false;
       this.costs.fullReads++;
-      this.replace(applyHistoryPage(this.materialize(false), page, { updateCursorTurn }));
+      this.replace(applyHistoryPage(this.materialize(false), page, { updateCursorTurn, historicalOnly }));
     } else {
       if (request.kind !== "subagents") return false;
       this.replace(applySubagentsList(this.snapshot(), page));

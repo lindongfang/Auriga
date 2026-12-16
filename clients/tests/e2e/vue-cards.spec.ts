@@ -10,7 +10,7 @@ const diff = (label: string) => ({ kind: "file_diff", fileDiff: { files: [
   { ...patch("first"), path: "first.ts" }, patch(label), { ...patch(""), preview: "", truncated: true, path: "empty.ts" },
 ] } });
 const agent = (id: string, parent = "root") => ({ title: "Same", status: "running", parentSessionId: parent,
-  subagentSessionId: id, delegationId: "d-" + id, parentAnchorSeq: 1 });
+  subagentSessionId: id, delegationId: "d-" + id });
 const delegate = (id: string) => ({ kind: "subagent_delegation", delegation: agent(id) });
 const approval = { ...gateItems()[1]!.approvalCard!, subagentSessionId: "a" };
 const question = { ...gateItems()[2]!.elicitationCard!, subagentSessionId: "nested" };
@@ -21,7 +21,11 @@ async function setup(page: Page) {
   const f = await openAgentSession(page, "daylight", false, [], {
     root: [plan("Earlier", ["completed"]), plan("Current", ["completed", "in_progress", "pending"]),
       diff("past"), diff("present"), delegate("a"), delegate("sibling"), gate(), ask(), delegate("")],
-    agents: [agent("a"), agent("sibling"), agent("nested", "a")],
+    agents: [
+      { ...agent("a"), parentAnchorSeq: 7, parentTurnIndex: 2, hasHistory: true },
+      { ...agent("sibling"), parentAnchorSeq: 8, parentTurnIndex: 2, hasHistory: false },
+      { ...agent("nested", "a"), parentAnchorSeq: 12, parentTurnIndex: 2, hasHistory: true },
+    ],
     children: { a: [plan("Child", ["pending", "pending"]), diff("child-only")],
       nested: [{ kind: "user_prompt", text: "nested-only" }] },
   });

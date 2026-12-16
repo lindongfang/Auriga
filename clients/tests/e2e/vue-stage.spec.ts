@@ -24,7 +24,7 @@ async function candidate(page: Page) {
       { kind: "plan_checklist", planChecklist: plan("current") },
       { kind: "file_diff", fileDiff: { files: [{ path: "test.ts", preview: "+ note", truncated: true }] } },
       { kind: "user_prompt", text: "<img src=x>stage-marker" },
-    ].map((row, i) => ({ itemKey: "k" + i, turnIndex: 1, text: "", ...row,
+    ].map((row, i) => ({ itemKey: "k" + i, turnIndex: 1, text: "", mergeMode: "replace", isComplete: true, ...row,
       stamp: { anchorSeq: i + 1, eventSeq: i + 1, generation: "g" } }));
     const deliver = (frame: object) => emit("server-frame", frame);
     Object.assign(window, {
@@ -54,7 +54,7 @@ async function candidate(page: Page) {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
             command: { action: string; payload: { sessionId: string } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -77,25 +77,27 @@ async function candidate(page: Page) {
           calls.push(action);
           const sessionId = payload.sessionId;
           const gen = sessionId === "a" ? generation : (sessionId === "c" ? "tg1_boot1_1" : null);
+          const boundarySeq = sessionId === "a" ? seq : (sessionId === "c" ? 1 : 0);
           const coldItems = [{ itemKey: "ck1", turnIndex: 1, text: "", kind: "plan_checklist",
-            planChecklist: plan("cold-task"),
+            mergeMode: "replace", isComplete: true, planChecklist: plan("cold-task"),
             stamp: { anchorSeq: 1, eventSeq: 1, generation: "tg1_boot1_1" } }];
           const current = generation === "g" ? items : [
             { itemKey: "k1", text: "", kind: "plan_checklist", planChecklist: plan("replacement"),
-              turnIndex: 1, stamp: { anchorSeq: 2, eventSeq: 2, generation } },
+              turnIndex: 1, mergeMode: "replace", isComplete: true, stamp: { anchorSeq: 2, eventSeq: 2, generation } },
             { itemKey: "k3", text: "fresh-message", kind: "user_prompt",
-              turnIndex: 1, stamp: { anchorSeq: 4, eventSeq: 4, generation } },
+              turnIndex: 1, mergeMode: "replace", isComplete: true, stamp: { anchorSeq: 4, eventSeq: 4, generation } },
           ];
           const data = action === "session_list" ? { sessions: rows }
             : action === "workspace_files_list" ? { sessionId, files: [], truncated: false }
             : action === "session_history_page" ? { sessionId, generation: gen,
               items: sessionId === "a" ? current : (sessionId === "c" ? coldItems : []),
-              persistedWatermarkSeq: sessionId === "a" ? seq : (sessionId === "c" ? 1 : 0),
-              nextCursorTurn: null, hasWriteGap: false }
+              boundarySeq, persistedWatermarkSeq: boundarySeq, firstTurn: gen ? 1 : null, lastTurn: gen ? 1 : null,
+              firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, nextContinuation: null, hasWriteGap: false }
             : { sessionId, generation: gen, subagents: sessionId === "a" && generation === "g" ? [
-              { delegationId: "child", title: "Research", status: "running", parentAnchorSeq: 1 }] : [] };
+              { delegationId: "child", subagentSessionId: "research", parentSessionId: sessionId, parentTurnIndex: 1,
+                title: "Research", status: "running", parentAnchorSeq: 1, hasHistory: false }] : [] };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else deliver(frame);
         },
       },

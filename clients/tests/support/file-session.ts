@@ -55,7 +55,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
             command: { action: string; payload: { sessionId: string; path: string; includeBase: boolean; includeArchived?: boolean } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -75,17 +75,20 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
           const node = args.nodeId ?? "L";
           targets.push([node, action, sessionId, path].join("/"));
           const deliver = (frame: object) => args.nodeId
-            ? emit("remote-server-frame", { nodeId: node, frame }) : emit("server-frame", frame);
+            ? emit("remote-server-frame", { nodeId: node, connectionGeneration: args.connectionGeneration, frame }) : emit("server-frame", frame);
           const data = action === "session_list" ? { sessions: payload.includeArchived
             ? [{ ...row, archived: true, title: node === "R" ? "Remote archive" : "Stored", sessionId: "arch", gitBranch: "archived/demo", isRunning: false },
                ...(rich ? [{ ...row, title: "Stale", archived: true }] : [])]
             : [node === "R" ? { ...row, gitBranch: "remote/feat", isRunning: false } : row, { ...row, title: "Other", sessionId: "b" }] }
             : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: prompts.length + 1,
+              boundarySeq: prompts.length + 1, firstTurn: 1, lastTurn: prompts.length + 1,
+              firstTurnComplete: true, lastTurnComplete: true, nextContinuation: null,
               nextCursorTurn: null, hasWriteGap: false, items: [{ itemKey: "diff", kind: "file_diff", text: "",
-                turnIndex: 1, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
+                turnIndex: 1, mergeMode: "replace", isComplete: true, stamp: { generation: "g", eventSeq: 1, anchorSeq: 1 },
                 fileDiff: { files: [{ path: "src/a.ts", preview: "", kind: "update", truncated: true, diffBlobId: "df" }] } },
                 ...prompts.map((text, i) => ({ itemKey: "p" + i, kind: text.startsWith("[Build]") ? "tool_call" : text.startsWith("@assistant.") ? "assistant_message" : "user_prompt",
-                  text, turnIndex: i + 2, isComplete: true, stamp: { generation: "g", eventSeq: i + 2, anchorSeq: i + 2 } }))] }
+                  text, turnIndex: i + 2, mergeMode: "replace", isComplete: true,
+                  stamp: { generation: "g", eventSeq: i + 2, anchorSeq: i + 2 } }))] }
             : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
             : action === "workspace_files_list" ? { sessionId, files: rich && sessionId === "b" ? [{ path: "only-b.ts" }] : files, truncated: true }
             : { sessionId, path, isBinary: path === "binary", exceedsSizeLimit: path === "large",

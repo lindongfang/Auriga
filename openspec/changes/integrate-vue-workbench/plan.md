@@ -128,7 +128,8 @@ mode: required
 - 原后端实测使用隔离临时用户目录和合成工程。Codex CLI 0.172.0 的 ACP-038 生命周期、agy 的 ACP-044 initialize、real_acp_new_fields 和 real_acp_matrix 空会话分别退出 0（`base-codex-lifecycle.json`、`base-agy-*.json`）。关闭测试登录及推理开关，不能证明真实回合、个人授权、恢复或桌面 UI。
 - WP2 从 Vue 定向迁入 199 个视图、辅助和测试文件，保留同名旧测试。`npm ci --prefix clients --offline` 成功，锁新增 97 个条目，未改变原已解析的包版本。未引入无消费者的 @lucide/vue。两层在线审计、运行许可与摘要检查通过。原 ESLint 9.39.5 有弃用提示。旧生产构建、原 206 个单元与迁入时 ESLint 通过，双内核清单 116 和 432（只列举）。候选构建与类型尚未过，详见 VI-010 与 `wp2-*.log`。
 - WP2 预览双内核 4/4，含浏览与卸载。三种构建隔离和负例 3/3，边界、许可与布局等 26/26（`wp3-pre-ui.log`、`wp3-iso.log`、`wp3-iso-static2.log`）。这些检查不替代候选的严格类型检查。WP3 同名双锚主子域、按页退订与原传输及投影 61/61，共享包构建通过（`wp3-before-recovery.log`、`wp3-build-core.log`）。VAPP-003 复现特殊子会话名错误计数，修正计数表与子作用域读取后局部 28/28。`wp3-bench-cti.log` 无整表读、重建、排序与待办扫描，首轮延迟高于原观测，PV6 待同条件复测。
-- WP3 P-01 与远端通道改用真实的连接代次和精简回执，复核设备清单。新反例 4 项从失败转为通过，五组单测共 119/119（`remote-{order-red,order-green,combined}.log`）。真实授权设备与远端回归仍待验。
+- WP3 `777aa753` 的 P-01 与远端通道改用真实的连接代次和精简回执，复核设备清单。新反例 4 项从失败转为通过，五组单测共 119/119（`remote-{order-red,order-green,combined}.log`）。真实授权设备与远端回归仍待验。
+- WP3 普通首屏、展开子域、补齐与退订：首轮 `wp3-recovery-red.log` 42 处失败，其中持久化 22 误作已应用 10。修正后共享包、Vue 严格类型通过，投影与主子恢复 92/92（`wp3-recovery2.log`），增补 3/4/7 页、无效重建、缺口与跨页同键后单套 61/61（`wp3-recovery3.log`）。历史夹具迁移 11 套 211 项通过，20×10000 项按每页千项走真实索引，单帧至多 183427 字节。浏览器与原生另验。当前仍有未接入正文回填的两个已复现失败项。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |

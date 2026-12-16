@@ -6,12 +6,16 @@ import { editable, messageTime } from "../../apps/desktop/vue/shared/messages";
 const supports = { supportsRevert: true, supportsEffort: true, supportedEfforts: ["deep"] };
 const reply = { sessionId: "s", generation: "new", revertedToTurnIndex: 2, filesystemUnchanged: true };
 function page(generation: string, gap = false, pending = false) {
-  const item = { itemKey: "a", kind: "user_prompt", text: "input", turnIndex: 2, isComplete: true,
+  const prior = { itemKey: "prior", kind: "assistant_message", text: "retained", turnIndex: 1, isComplete: true, mergeMode: "replace",
     stamp: { generation, anchorSeq: 1, eventSeq: 1 } };
-  return { generation, sessionId: "s", nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: gap,
-    items: generation !== "g" ? [] : pending ? [item, { ...item, kind: "elicitation_card", itemKey: "q",
-      stamp: { generation, anchorSeq: 2, eventSeq: 2 },
-      elicitationCard: { elicitationId: "q", status: "pending", questions: [] } }] : [item] };
+  const item = { itemKey: "a", kind: "user_prompt", text: "input", turnIndex: 2, isComplete: true, mergeMode: "replace",
+    stamp: { generation, anchorSeq: 2, eventSeq: 2 } };
+  const question = { ...item, kind: "elicitation_card", itemKey: "q", stamp: { generation, anchorSeq: 3, eventSeq: 3 },
+    elicitationCard: { elicitationId: "q", status: "pending", questions: [] } };
+  const items = generation !== "g" ? [prior] : pending ? [prior, item, question] : [prior, item];
+  return { generation, sessionId: "s", nextCursorTurn: null, nextContinuation: null, items,
+    boundarySeq: items.length, persistedWatermarkSeq: items.length, hasWriteGap: gap,
+    firstTurn: 1, lastTurn: items.at(-1)!.turnIndex, firstTurnComplete: true, lastTurnComplete: true };
 }
 async function setup(gap = false, pending = false) {
   const f = await fixture();
@@ -106,6 +110,7 @@ it("VMSG-003 先收到在线重置，迟到旧读取不覆盖重发", async () =
   f.reply("session_subagents_list", { sessionId: "s", generation: "g", subagents: [] }, false, -2);
   await tick();
   expect(f.feed.model.index.generation).toBe("new");
+  expect(f.feed.model.index.range(null, 0, 10).items.map(item => item.text)).toEqual(["retained"]);
   expect(f.feed.following).toBe(true);
   f.finish();
 });

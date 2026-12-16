@@ -51,7 +51,7 @@ async function fixture(empty = false) {
   const feed = createFeed("R", f.node().sessions[0]!, api);
   const turn = sync()!(feed)!;
   const pending = feed.load(false);
-  f.reply("session_history_page", empty ? { ...history(), generation: null, items: [], nextCursorTurn: null, persistedWatermarkSeq: 0 } : history());
+  f.reply("session_history_page", empty ? history("empty", null) : history());
   f.reply("session_subagents_list", empty ? { ...side, generation: null, subagents: [] } : side);
   await pending;
   function finish() {

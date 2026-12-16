@@ -27,7 +27,7 @@ async function setup(page: Page) {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: {
             path: string | null; name: string; parentPath: string } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -72,7 +72,7 @@ async function setup(page: Page) {
           const reply = () => {
             const frame = { type: "command_result", requestId: f.requestId, outcome: error
               ? { status: "err", category: "invalid_request", message: error } : { status: "ok", response: { action, data } } };
-            if (args.nodeId) emit("remote-server-frame", { nodeId: node, frame });
+            if (args.nodeId) emit("remote-server-frame", { nodeId: node, connectionGeneration: args.connectionGeneration, frame });
             else emit("server-frame", frame);
           };
           if (path === "slow" || name === "delay") release = reply;

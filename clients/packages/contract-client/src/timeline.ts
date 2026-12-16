@@ -280,8 +280,9 @@ export function applyInitialHistory(
       seen.add(position);
     }
   }
-  let next = state;
-  for (const page of pages) next = applyHistoryPage(next, page, { historicalOnly: true });
+  // 接缝全部通过才合并，避免一个大轮被拆成多页后逐页复制和排序前缀。
+  const next = applyHistoryPage(state, { ...pages.at(-1)!, items: pages.flatMap(page => page.items) },
+    { historicalOnly: true });
   // 主首屏的边界包含离线期间的子事件。旧子页不能证明已覆盖该边界；
   // 保留投影，废弃旧页游标，由展开视图按需补读，不在此遍历发请求。
   const subagentTimelines = { ...next.subagentTimelines };

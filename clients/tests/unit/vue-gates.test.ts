@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { setup, row, side, history, second, tick } from "../support/session-bridge";
+import { setup, row, side, second, tick } from "../support/session-bridge";
 import { gateItems } from "../support/gate-data";
 import { approvalsFor } from "../../apps/desktop/vue/actions/approval";
 import { defaults } from "../../apps/desktop/vue/shared/questions";
@@ -9,15 +9,26 @@ const submit = { type: "answer" as const, choices: [["a"], ["c", "d"]], note: " 
 const approved = { sessionId: "s", approvalId: "same", applied: true };
 const answered = { sessionId: "s", elicitationId: "same", status: "submitted" };
 
+function gateSnapshot(sessionId: string, generation: string) {
+  const items = gateItems().filter(item => item.itemKey !== "b").map(item => ({ ...item, stamp: { ...item.stamp, generation } }));
+  return {
+    page: { sessionId, generation, items, boundarySeq: 10, persistedWatermarkSeq: 10, hasWriteGap: false,
+      nextCursorTurn: null, nextContinuation: null, firstTurn: 1, lastTurn: 1, firstTurnComplete: true, lastTurnComplete: true },
+    index: { sessionId, generation, subagents: side.subagents.map(entry => ({
+      ...entry, parentSessionId: sessionId, parentTurnIndex: 1, parentAnchorSeq: 2,
+    })) },
+  };
+}
+
 it.each(["summary", "stream"])("VGAT-001 实时换代错位 %s", async order => {
   const f = await setup(true);
   const running = { ...row, isRunning: true };
   f.push([running]);
   const start = f.actions.read(running);
   function respond(generation: string) {
-    const items = gateItems().filter(x => x.itemKey !== "b").map(x => ({ ...x, stamp: { ...x.stamp, generation } }));
-    f.reply("session_history_page", { ...history(), generation, items });
-    f.reply("session_subagents_list", { ...side, generation });
+    const { page, index } = gateSnapshot(running.sessionId, generation);
+    f.reply("session_history_page", page);
+    f.reply("session_subagents_list", index);
   }
   respond("g");
   await start;
@@ -63,9 +74,9 @@ async function fixture(remote = true) {
   const f = await setup(remote);
   async function open(target = row, generation = "g") {
     const task = f.actions.read(target);
-    const items = gateItems().filter(x => x.itemKey !== "b").map(item => ({ ...item, stamp: { ...item.stamp, generation } }));
-    f.reply("session_history_page", { ...history(), sessionId: target.sessionId, generation, items });
-    f.reply("session_subagents_list", { ...side, sessionId: target.sessionId, generation });
+    const { page, index } = gateSnapshot(target.sessionId, generation);
+    f.reply("session_history_page", page);
+    f.reply("session_subagents_list", index);
     await task;
     return { gate: f.actions.approvals!, item: (key: string) => f.s.timeline!.index.read(null, key).item! };
   }

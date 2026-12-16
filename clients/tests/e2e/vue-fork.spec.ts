@@ -21,7 +21,7 @@ async function setup(page: Page) {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         transformCallback(fn: (e: unknown) => void) { callbacks.set(callbacks.size + 1, fn); return callbacks.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: {
             sessionId: string; harnessId: string; includeArchived: boolean; archived: boolean; newBranch: string } } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
@@ -39,9 +39,11 @@ async function setup(page: Page) {
             case "session_list": data = { sessions: rows.filter(r => !r.archived || payload.includeArchived) }; break;
             case "harness_config_list": data = { harnesses: ["first", "other"].map(harnessId => ({ harnessId, enabled: true })) }; break;
             case "session_history_page":
-              data = { sessionId, generation, nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+              data = { sessionId, generation, nextCursorTurn: null, nextContinuation: null,
+                boundarySeq: 2, persistedWatermarkSeq: 2, hasWriteGap: false,
+                firstTurn: 1, lastTurn: 2, firstTurnComplete: true, lastTurnComplete: true,
                 items: [1, 2].map(n => ({ kind: "assistant_message", itemKey: "k" + n, text: "reply-" + sessionId + n,
-                  turnIndex: n, isComplete: n === 1, stamp: { generation, anchorSeq: n, eventSeq: n } })) };
+                  turnIndex: n, mergeMode: "replace", isComplete: n === 1, stamp: { generation, anchorSeq: n, eventSeq: n } })) };
               break;
             case "session_subagents_list": data = { sessionId, generation, subagents: [] }; break;
             case "workspace_files_list": data = { sessionId, files: [] }; break;
@@ -59,7 +61,7 @@ async function setup(page: Page) {
             case "session_delete_hard": rows = []; data = { sessionId, deleted: true }; break;
           }
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },

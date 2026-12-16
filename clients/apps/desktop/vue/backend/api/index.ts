@@ -8,7 +8,7 @@ import type { Selection, RunOptions } from "../../shared/directory";
 import type { DirectoryBridge } from "../desktop";
 import type {
   MultiNodeSessionManager, SessionSummary, TimelineGenerationToken, StreamWithRecoveryOptions,
-  PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire,
+  PermissionDecisionInput, ElicitationDecisionInput, ReviewTargetWire, HistoryDetailParams,
 } from "@auriga/contract-client";
 
 function options(c: SessionSummary["capabilities"], permission?: string | null): RunOptions | undefined {
@@ -109,8 +109,8 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       if (!valid() || (content == null && base == null)) throw new Error("文件不可用");
       return { content, base };
     },
-    async files(sessionId: string) {
-      const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly: false });
+    async files(sessionId: string, changedOnly = false) {
+      const result = await manager.sendCommand(nodeId, id(), "workspace_files_list", { sessionId, changedOnly });
       if (result.sessionId !== sessionId || !valid()) throw new Error("列表已失效");
       return result;
     },
@@ -152,11 +152,11 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
       }
     },
     follow(sessionId: string, handlers: Pick<StreamWithRecoveryOptions,
-      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onLagged" | "onRecovered" | "onError" | "onClose">) {
+      "initialCursor" | "getExpandedSubagentIds" | "onDelta" | "onReset" | "onGap" | "onRecoveryProgress" | "onRecovered" | "onError" | "onClose">) {
       if (!valid()) throw new Error("连接已变更");
       let stopped = false;
       const subscription = manager.subscribeStreamWithRecovery(nodeId, {
-        ...handlers, sessionId, includeSubagentIndex: true,
+        ...handlers, sessionId, maxPages: 3,
         // 节点释放传输时也会关闭流。此时由目录事件保留跟随意图，不当作服务端拒绝。
         onClose(reason) { if (valid() && !stopped) handlers.onClose?.(reason); },
         onError(error) { if (valid() && !stopped) handlers.onError?.(error); },
@@ -166,9 +166,9 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
         },
       });
       if (!subscription) throw new Error("连接不可用");
-      return () => {
-        stopped = true;
-        subscription.stop();
+      return {
+        stop() { stopped = true; subscription.stop(); },
+        initialSend: () => subscription.initialSend(),
       };
     },
     async archived() {
@@ -229,9 +229,19 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
     remove(sessionId: string, cleanupWorktree = false) {
       return manager.sendCommand(nodeId, id(), "session_delete_hard", { sessionId, cleanupWorktree });
     },
-    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null, subagentSessionId: string | null = null) {
+    async historyDetail(params: HistoryDetailParams, signal: AbortSignal) {
+      signal.throwIfAborted();
+      const result = await manager.sendCommand(nodeId, id(), "history_detail", params);
+      signal.throwIfAborted();
+      if (!valid()) throw new Error("连接已变更");
+      return result;
+    },
+    history(sessionId: string, generation: TimelineGenerationToken | null, cursorTurn: number | null,
+      subagentSessionId: string | null = null, continuation?: string | null) {
       return manager.sendCommand(nodeId, id(), "session_history_page", {
-        sessionId, generation, subagentSessionId, direction: "backward_from_latest", cursorTurn, turnsPerPage: 10,
+        sessionId, generation, subagentSessionId, turnsPerPage: 10,
+        direction: subagentSessionId === null ? "backward_from_latest" : "forward_from_first",
+        ...(continuation == null ? { cursorTurn } : { continuation }),
       });
     },
     children(sessionId: string, generation: TimelineGenerationToken | null) {

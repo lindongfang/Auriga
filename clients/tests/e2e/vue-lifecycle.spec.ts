@@ -26,7 +26,7 @@ async function fixture(page: Page, admin = false) {
       },
       __TAURI_INTERNALS__: {
         transformCallback(fn: (data: unknown) => void) { callbacks.set(callbacks.size + 1, fn); return callbacks.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; frame: { type: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number; frame: { type: string;
           requestId: string; command: { action: string }; subscriptionId: string; target: { topic: string } } }) {
           if (cmd === "plugin:event|listen") { listeners.set(args.event, args.handler); return args.handler; }
           if (cmd === "plugin:event|unlisten" || cmd === "desktop_probe_remote_connections") return;
@@ -49,7 +49,7 @@ async function fixture(page: Page, admin = false) {
           const data = action === "host_shutdown" ? { accepted: calls.filter(c => c === "L/host_shutdown").length === 2 } :
             { sessions: [{ sessionId: id, title: id + "会话" }] };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: id, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: id, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },

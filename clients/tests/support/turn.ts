@@ -18,7 +18,8 @@ export async function fixture(stage?: Parameters<typeof setup>[1]) {
     const turn = bind(feed)!;
     const ready = feed.load(false);
     f.reply("session_history_page", { ...history(), sessionId: key });
-    f.reply("session_subagents_list", { ...side, sessionId: key });
+    f.reply("session_subagents_list", { ...side, sessionId: key,
+      subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: key })) });
     return { feed, turn, ready };
   }
   const { turn, ready, feed } = open();

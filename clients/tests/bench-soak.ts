@@ -104,7 +104,7 @@ test("Vue long-running history and collection", async ({ page, browser, browserN
       const b = window.bench;
       const refs = b.retired.splice(0);
       return { sampled: refs.length, live: refs.filter(r => r.deref()).length,
-        bridge: b.bridge(), active: b.active(), histories: b.histories, follows: b.follows };
+        bridge: b.bridge(), active: b.active(), histories: b.histories, historyPages: b.historyPages, follows: b.follows };
     });
     const counters = await cdp?.send("Memory.getDOMCounters");
     console.log(JSON.stringify({ browserName, workerPid: process.pid, version: browser.version(), block, cycles,
@@ -114,6 +114,7 @@ test("Vue long-running history and collection", async ({ page, browser, browserN
     expect(sample.bridge).toEqual(bridge);
     expect(sample.active).toBe(1);
     expect(sample.histories).toBe(cycles + 1);
+    expect(sample.historyPages).toBe(10 * (cycles + 1));
     expect(sample.follows).toBe(cycles * 2 + 1);
     expect(sample.live).toBe(0);
     expect([...errors]).toEqual([]);
@@ -150,6 +151,7 @@ test("Vue history retains followed approvals and releases retired ones", async (
     await expect(page.locator(".reader article").last()).toContainText("s0-row-9999");
     expect(await collect()).toEqual([1, true, false]);
     expect(await page.evaluate(() => window.bench.histories)).toBe(i + 1);
+    expect(await page.evaluate(() => window.bench.historyPages)).toBe(10 * (i + 1));
   }
   await button("工作区详情").click();
   await button("停止跟随").click();

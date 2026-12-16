@@ -53,7 +53,9 @@ it("VTLM-001 流式围栏、稳定块、危险链接和失败回退", () => {
 });
 
 const page = (start: number, end: number, gen = "g", cursor: number | null = null) => ({
-  sessionId: "s", generation: gen, persistedWatermarkSeq: end, nextCursorTurn: cursor, hasWriteGap: false,
+  sessionId: "s", generation: gen, boundarySeq: end, persistedWatermarkSeq: end, nextCursorTurn: cursor, hasWriteGap: false,
+  firstTurn: end >= start ? start : null, lastTurn: end >= start ? end : null,
+  firstTurnComplete: true, lastTurnComplete: true, nextContinuation: null,
   items: Array.from({ length: end - start + 1 }, (_, i) => {
     const n = start + i;
     return { itemKey: "key" + n, kind: "assistant_message", turnIndex: n, text: String(n),
@@ -75,7 +77,7 @@ async function fixture() {
     f.push([item, second]);
     const loading = f.actions.read(item);
     expect(streams()).toHaveLength(0);
-    f.reply("session_history_page", page(1, n, "g", 1));
+    f.reply("session_history_page", { ...page(1, n, "g", 0), persistedWatermarkSeq: n + 12 });
     f.reply("session_subagents_list", side);
     await loading;
     return item;
@@ -93,8 +95,9 @@ it("VTLM-002 实际游标、旧分页、局部应用、后台隔离和停止", a
   for (const n of [10, 11, 11]) f.send("stream_delta", { frame: delta(n) });
   expect(index.read(null, "key5").item?.text).toBe("5!");
   const older = f.actions.read(item, true);
-  f.reply("session_history_page", { ...page(0, 0), persistedWatermarkSeq: 99 });
+  f.reply("session_history_page", { ...page(0, 0), boundarySeq: 97, persistedWatermarkSeq: 99 });
   await older;
+  expect(index.snapshot().lastEventSeq).toBe(11);
   f.send("stream_delta", { frame: delta(12, 5, "g", true) });
   expect(index.read(null, "key5").item?.text).toBe("!");
   f.actions.toggle();
@@ -162,33 +165,76 @@ it.each(["disconnect", "missing", "restricted", "deleted", "stop"])("VTLM-003 �
   expect(f.handlers.size).toBe(0);
 });
 
-it.each(["ok", "short", "gap", "wrong", "scope", "side", "fail", "disjoint", "dispose"])("VTLM-004 补齐 %s", async kind => {
+function recovery(boundarySeq = 15, expanded = false) {
+  return {
+    boundarySeq, persistedWatermarkSeq: boundarySeq + 4, recoveryId: "group",
+    requiredScopes: [
+      { subagentSessionId: null, requiredFromTurn: 6, requiredThroughTurn: boundarySeq },
+      ...(expanded ? [{ subagentSessionId: "x", requiredFromTurn: 1, requiredThroughTurn: 1 }] : []),
+    ],
+  };
+}
+
+it.each(["ok", "short", "gap", "wrong", "scope", "side", "fail", "disjoint", "dispose",
+  "drift", "range", "id", "token", "cursor", "order", "wait", "lower", "stop"])("VTLM-004 补齐 %s", async kind => {
   const f = await fixture();
   await f.first();
-  const index = f.s.timeline!.index;
+  const model = f.s.timeline!;
+  const index = model.index;
+  const expanded = kind === "side";
+  if (expanded) model.expandedScopes.add("x");
   f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 15 } });
   const count = f.commands().length;
+  const request = f.commands().at(-1)!;
+  expect(request.command.payload).toMatchObject({ direction: "backward_from_latest",
+    recoveryAfterSeq: 5, expandedScopes: expanded ? ["x"] : [], targetSeq: 15 });
+  expect(model.mode).toBe("recovering");
   if (kind === "dispose") f.actions.dispose();
-  f.reply("session_history_page", page(11, kind === "short" ? 14 : 15, "g", 11), kind === "fail");
+  if (kind === "stop") f.actions.toggle();
+  const group = recovery(15, expanded);
+  if (kind === "wait") {
+    f.deliver({ type: "command_result", requestId: request.requestId, outcome: {
+      status: "err", category: "internal_unavailable", message: "history_wait_timeout" } });
+  } else {
+    f.reply("session_history_page", { ...page(11, kind === "short" ? 14 : 15), ...group,
+      nextContinuation: "position" }, kind === "fail");
+  }
   await tick();
-  if (kind === "dispose") expect(f.commands()).toHaveLength(count);
-  else if (kind !== "fail") {
-    f.reply("session_history_page", { ...page(kind === "disjoint" ? 9 : 6, 10), persistedWatermarkSeq: 19,
-      hasWriteGap: kind === "gap",
-      sessionId: kind === "wrong" ? "other" : "s", subagentSessionId: kind === "scope" ? "child" : null });
+  if (["dispose", "fail", "short", "wait", "stop"].includes(kind)) {
+    expect(f.commands()).toHaveLength(count);
+    if (kind === "wait") expect(model.recoveryNotice).toContain("超时");
+  } else {
+    expect(f.commands().at(-1)?.command.payload).toMatchObject({ recoveryId: "group", continuation: "position" });
+    expect(f.commands().at(-1)?.command.payload).not.toHaveProperty("cursorTurn");
+    expect(index.snapshot().lastEventSeq).toBe(5);
+    const older = page(kind === "disjoint" ? 9 : 6, 10);
+    f.reply("session_history_page", { ...older, ...group,
+      ...(kind === "drift" && { boundarySeq: 16 }), ...(kind === "id" && { recoveryId: "other" }),
+      ...(kind === "range" && { requiredScopes: [] }), ...(kind === "order" && { items: older.items.reverse() }),
+      ...(kind === "lower" && { persistedWatermarkSeq: 14 }),
+      ...(kind === "token" && { nextContinuation: "position" }), ...(kind === "cursor" && { nextCursorTurn: 1 }),
+      hasWriteGap: kind === "gap", sessionId: kind === "wrong" ? "other" : "s",
+      subagentSessionId: kind === "scope" ? "child" : null });
     await tick();
-    f.reply("session_subagents_list", { ...side, generation: kind === "side" ? "wrong" : "g" });
-    await tick();
+    if (expanded) {
+      f.reply("session_history_page", { ...page(1, 1), ...group, subagentSessionId: "x",
+        items: page(1, 1).items.map(item => ({ ...item, subagentSessionId: "x" })) });
+      await tick();
+      f.reply("session_subagents_list", { ...side, generation: "wrong" });
+      await tick();
+    }
   }
   if (kind === "ok") {
     expect(f.streams()[1]?.target.resumeCursor).toEqual({ generation: "g", lastEventSeq: 15 });
+    expect(f.commands().filter(c => c.command.action === "session_subagents_list")).toHaveLength(1);
     f.send("stream_delta", { frame: delta(16, 15) });
     expect(index.read(null, "key15").item?.text).toBe("15!");
     expect(index.range(null, 0, 1).total).toBe(15);
+    expect(model.history?.mainNextCursorTurn).toBe(0);
   } else {
     expect(f.streams()).toHaveLength(1);
     expect(index.range(null, 0, 1).total).toBe(5);
-    if (kind !== "dispose") expect(["interrupted", "gap"]).toContain(f.s.timeline!.mode);
+    if (kind !== "dispose" && kind !== "stop") expect(["interrupted", "gap"]).toContain(model.mode);
   }
   f.dispose();
 });
@@ -201,28 +247,33 @@ it.each(["ok", "gap", "truncated", "omitted", "wrong", "stale", "watermark"])(
     const early = f.actions.review.child("y", new AbortController().signal);
     const gate = { itemKey: "gate", subagentSessionId: "x", kind: "approval_card", turnIndex: 1,
       text: "", approvalCard: { status: "pending", approvalId: "id", options: [{ optionId: "yes" }] } };
+    model.expandedScopes.add("x");
     const pending = f.actions.review.child("x", new AbortController().signal);
-    f.reply("session_history_page", { ...page(1, 5), subagentSessionId: "x",
+    f.reply("session_history_page", { ...page(1, 1), boundarySeq: 5, persistedWatermarkSeq: 5, subagentSessionId: "x",
       items: [{ ...gate, stamp: { generation: "g", eventSeq: 4, anchorSeq: 4 } }] });
     expect(await pending).toBe(true);
     expect(model.index.gates.pendingApprovals).toHaveLength(1);
     f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 10 } });
-    f.reply("session_history_page", page(6, 10));
+    const group = recovery(10, true);
+    f.reply("session_history_page", { ...page(6, 10), ...group });
     await tick();
-    f.reply("session_subagents_list", side);
-    await tick();
-    expect(f.commands().at(-1)?.command.payload).toMatchObject({ subagentSessionId: "x", direction: "forward_from_first" });
-    f.reply("session_history_page", { ...page(1, 10), subagentSessionId: "x", hasWriteGap: issue === "gap",
+    expect(f.commands().at(-1)?.command.payload).toMatchObject({ subagentSessionId: "x",
+      recoveryId: "group", direction: "forward_from_first" });
+    f.reply("session_history_page", { ...page(1, 1), ...group, subagentSessionId: "x", hasWriteGap: issue === "gap",
       nextCursorTurn: issue === "truncated" ? 3 : null, persistedWatermarkSeq: issue === "watermark" ? 8 : 10,
       items: issue === "omitted" ? [] : [{ ...gate, approvalCard: { ...gate.approvalCard, status: "approved" },
         subagentSessionId: issue === "wrong" ? "y" : "x",
         stamp: { generation: "g", eventSeq: issue === "stale" ? 3 : 8, anchorSeq: 4 } }] });
     await tick();
-    f.reply("session_history_page", { ...page(1, 5), subagentSessionId: "y", items: [] }, false, 1);
+    if (f.commands().at(-1)?.command.action === "session_subagents_list") {
+      f.reply("session_subagents_list", side);
+      await tick();
+    }
+    f.reply("session_history_page", { ...page(1, 0), subagentSessionId: "y", items: [] }, false, 1);
     expect(await early).toBe(false);
     expect(model.mode).toBe(issue === "ok" ? "following" : "gap");
     expect(f.streams()).toHaveLength(issue === "ok" ? 2 : 1);
-    if (issue === "ok") expect(model.index.gates.pendingApprovals).toHaveLength(0);
+    expect(model.index.gates.pendingApprovals).toHaveLength(issue === "ok" ? 0 : 1);
     expect(model.history?.subagentTimelines.y).toBeUndefined();
     f.dispose();
   });
@@ -316,7 +367,11 @@ it("持续跟随时空历史只绑定本次读取的摘要代际", async () => {
   streams.sync(f.node(), api);
   complete();
   await next;
-  expect(feed.model.displayGeneration).toBe("g2");
+  expect(feed.model.displayGeneration).toBeNull();
+  expect(feed.model.history).toBeNull();
+  expect(feed.model.readError).toBe(true);
+  expect(feed.model.mode).toBe("interrupted");
+  expect(f.frames.filter(x => x.frame.type === "subscribe" && x.frame.target.kind === "cursor_stream")).toHaveLength(1);
   expect(feed.model.index.generation).toBeNull();
   streams.dispose();
   f.dispose();
@@ -427,3 +482,123 @@ it("VTLM-006 同一作用域内的同名行按锚点独立复用和刷新", () =
   expect(window.state.cells.map(c => c.item.value.text)).toEqual(["Aa", "Bb", "C"]);
   window.dispose();
 });
+
+it.each(["ok", "seam", "bound", "repeat", "gap", "missing", "side"])(
+  "IVW-008 首轮被截断时完整拼合后才提交并订阅 %s", async issue => {
+    const f = await fixture();
+    const loading = f.actions.read({ ...row, isRunning: true });
+    const first = { ...page(4, 4), boundarySeq: 5, persistedWatermarkSeq: 12, firstTurnComplete: false,
+      nextContinuation: issue === "missing" ? null : "pos", hasWriteGap: issue === "gap" };
+    f.reply("session_history_page", first);
+    f.reply("session_subagents_list", { ...side, generation: issue === "side" ? "other" : "g" });
+    await tick();
+    expect(f.streams()).toHaveLength(0);
+    if (issue !== "missing" && issue !== "gap") {
+      const request = f.commands().at(-1)!.command.payload;
+      expect(request).toMatchObject({ generation: "g", continuation: "pos", direction: "backward_from_latest" });
+      expect(request).not.toHaveProperty("cursorTurn");
+      expect(f.s.timeline?.history).toBeNull();
+      f.reply("session_history_page", { ...page(3, 3), boundarySeq: issue === "bound" ? 6 : 5,
+        persistedWatermarkSeq: 12, firstTurn: 4, lastTurn: 4, lastTurnComplete: false, nextCursorTurn: 3,
+        items: page(issue === "seam" ? 4 : 3, issue === "seam" ? 4 : 3).items.map(item => ({
+          ...item, turnIndex: 4, itemKey: "key4",
+        })), nextContinuation: issue === "repeat" ? "pos" : null });
+    }
+    await loading;
+    if (issue === "ok") {
+      expect(f.streams()[0]?.target.resumeCursor.lastEventSeq).toBe(5);
+      expect(f.s.history?.mainItems.map(item => [item.itemKey, item.anchorSeq])).toEqual([["key4", 3], ["key4", 4]]);
+      expect(f.s.history?.mainNextCursorTurn).toBe(3);
+    } else {
+      expect(f.streams()).toHaveLength(0);
+      if (issue === "gap") {
+        expect(f.s.history?.hasWriteGap).toBe(true);
+        expect(f.s.history?.lastEventSeq).toBe(0);
+        expect(f.s.timeline?.mode).toBe("gap");
+      } else expect(f.s.history).toBeNull();
+    }
+    f.dispose();
+  });
+
+it.each([3, 4, 7])("IVW-008 主子合计 %i 页，冻结展开域并统一发布后再从共同边界续订", async total => {
+  const f = await fixture();
+  await f.first(4);
+  const model = f.s.timeline!;
+  const index = model.index;
+  const versions: number[] = [];
+  const stop = index.subscribe(event => versions.push(event.version));
+  model.expandedScopes.add("x").add("y");
+  const requiredScopes = [
+    { subagentSessionId: null, requiredFromTurn: 5, requiredThroughTurn: 5 },
+    { subagentSessionId: "x", requiredFromTurn: 1, requiredThroughTurn: 1 },
+    { subagentSessionId: "y", requiredFromTurn: null, requiredThroughTurn: null },
+  ];
+  const group = { boundarySeq: 18, persistedWatermarkSeq: 22, recoveryId: "group", requiredScopes };
+  f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 15 } });
+  expect(f.commands().at(-1)?.command.payload).toMatchObject({
+    recoveryAfterSeq: 4, targetSeq: 15, expandedScopes: ["x", "y"],
+  });
+  model.expandedScopes.delete("x");
+  f.reply("session_history_page", { ...page(5, 5), ...group });
+  await tick();
+  for (let i = 0; i < total - 2; i++) {
+    expect(f.commands().at(-1)?.command.payload).toMatchObject({ recoveryId: "group",
+      direction: "forward_from_first", subagentSessionId: "x", ...(i && { continuation: "next" + i }) });
+    const n = i + 6;
+    f.reply("session_history_page", { ...page(1, 1), ...group, subagentSessionId: "x",
+      firstTurnComplete: i === 0, lastTurnComplete: i === total - 3,
+      nextContinuation: i === total - 3 ? null : "next" + (i + 1),
+      items: page(n, n).items.map(item => ({ ...item, itemKey: "same", subagentSessionId: "x", turnIndex: 1 })) });
+    await tick();
+    if ((i + 2) % 3 === 0) {
+      expect(model.recoveryBatches).toBe((i + 2) / 3);
+      expect(model.mode).toBe("recovering");
+      await tick();
+    }
+    expect(versions).toHaveLength(1);
+    expect(index.snapshot().lastEventSeq).toBe(4);
+  }
+  expect(f.commands().at(-1)?.command.payload).toMatchObject({ subagentSessionId: "y", recoveryId: "group" });
+  f.reply("session_history_page", { ...page(1, 0), ...group, subagentSessionId: "y" });
+  await tick();
+  expect(f.commands().at(-1)?.command.action).toBe("session_subagents_list");
+  expect(versions).toHaveLength(1);
+  f.reply("session_subagents_list", side);
+  await tick();
+  expect(versions).toHaveLength(2);
+  expect(index.range("x", 0, total).total).toBe(total - 2);
+  expect(f.streams()[1]?.target.resumeCursor.lastEventSeq).toBe(18);
+  for (const n of [18, 19, 19]) f.send("stream_delta", { frame: delta(n, 5) });
+  expect(index.read(null, "key5", 5).item?.text).toBe("5!");
+  expect(index.snapshot().lastEventSeq).toBe(19);
+  stop();
+  f.dispose();
+});
+
+it.each(["history_position_invalid", "history_restart_required"])(
+  "IVW-009 %s 只从原位置重建一次并保留冻结域", async message => {
+    const f = await fixture();
+    await f.first();
+    f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 15 } });
+    const error = () => f.deliver({ type: "command_result", requestId: f.commands().at(-1)!.requestId, outcome: {
+      status: "err", category: message === "history_position_invalid" ? "invalid_request" : "internal_unavailable", message,
+    } });
+    const original = f.commands().at(-1)!.command.payload;
+    f.s.timeline!.expandedScopes.add("later");
+    error();
+    await tick();
+    if (message === "history_restart_required") {
+      expect(f.commands().at(-1)?.command.payload).toMatchObject({ generation: null, turnsPerPage: 1 });
+      f.reply("session_history_page", page(15, 15));
+      await tick();
+    }
+    expect(f.commands().at(-1)!.command.payload).toEqual(original);
+    const count = f.commands().length;
+    error();
+    await tick();
+    expect(f.commands()).toHaveLength(count);
+    expect(f.streams()).toHaveLength(1);
+    expect(f.s.timeline?.mode).toBe("interrupted");
+    expect(f.s.timeline?.index.snapshot().lastEventSeq).toBe(5);
+    f.dispose();
+  });

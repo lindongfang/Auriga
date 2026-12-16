@@ -13,16 +13,16 @@ async function open(page: Page) {
     const commands: object[] = [];
     const streams = new Map<string, string>();
     let seq = 10;
-    const deliver = (node: string, frame: object) => {
+    const deliver = (node: string, frame: object, connectionGeneration?: number) => {
       const local = node === "L";
       handlers.get(events.get(local ? "auriga://server-frame" : "auriga://remote-server-frame")!)!(
-        { payload: local ? frame : { nodeId: node, frame } });
+        { payload: local ? frame : { nodeId: node, connectionGeneration, frame } });
     };
     Object.assign(window, {
       isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         transformCallback(fn: (data: unknown) => void) { handlers.set(handlers.size + 1, fn); return handlers.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; target: { kind: string; streamId: string }; subscriptionId: string; requestId: string;
             command: { action: string; payload: { sessionId: string; elicitationId: string; approvalId: string;
               decision?: { kind: string } } } } }) {
@@ -42,15 +42,17 @@ async function open(page: Page) {
             commands.push({ node, action, payload });
           const data = action === "session_list" ? { sessions: ["s", "t"].map(id =>
             ({ sessionId: id, generation: "g", title: "Test " + id, isRunning: id === "s" })) }
-            : action === "session_history_page" ? { sessionId, generation: "g",
+            : action === "session_history_page" ? { sessionId, generation: sessionId === "s" ? "g" : null,
               items: sessionId === "s" ? items.filter(i => i.itemKey !== "b") : [],
-              persistedWatermarkSeq: 10, nextCursorTurn: null, hasWriteGap: false }
-            : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
+              boundarySeq: sessionId === "s" ? 10 : 0, persistedWatermarkSeq: sessionId === "s" ? 10 : 0,
+              firstTurn: sessionId === "s" ? 1 : null, lastTurn: sessionId === "s" ? 1 : null,
+              firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, nextContinuation: null, hasWriteGap: false }
+            : action === "session_subagents_list" ? { sessionId, generation: sessionId === "s" ? "g" : null, subagents: [] }
             : action === "approval_decide" ? { sessionId, approvalId, applied: true }
             : action === "elicitation_open_url" ? { sessionId, elicitationId, opened: true }
             : { sessionId, elicitationId, status: payload.decision?.kind === "cancelled" ? "cancelled" : "submitted" };
           deliver(node, { type: "command_result", requestId: f.requestId,
-            outcome: { status: "ok", response: { action, data } } });
+            outcome: { status: "ok", response: { action, data } } }, args.connectionGeneration);
         },
       },
       gates(key: string, change: object) {

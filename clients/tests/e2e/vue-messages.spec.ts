@@ -10,19 +10,22 @@ async function setup(page: Page) {
     const emit = (name: string, payload: unknown) => handlers.get(events.get("auriga://" + name)!)!({ payload });
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
-    const send = (frame: object) => emit("remote-server-frame", { nodeId: "R", frame });
+    const send = (frame: object, connectionGeneration?: number) => emit("remote-server-frame", { nodeId: "R", connectionGeneration, frame });
     const calls: { action: string; payload: { sessionId?: string }; node: string }[] = [];
     const row = { sessionId: "s", generation: "g", title: "Atlas", model: "model-a", isRunning: false,
       capabilities: { supportsRevert: true } };
     const second = { ...row, title: "Other", sessionId: "b", model: null, capabilities: {} };
+    const prior = (generation: string) => ({ itemKey: "prior", kind: "assistant_message", text: "retained", turnIndex: 1,
+      isComplete: true, mergeMode: "replace", stamp: { generation, anchorSeq: 1, eventSeq: 1 } });
     const items = ["user_prompt", "assistant_message", "user_prompt", "assistant_message"].map((kind, i) => ({
-      itemKey: "item" + i, turnIndex: 2 + Math.floor(i / 2), kind, isComplete: i !== 3,
+      itemKey: "item" + i, turnIndex: 2 + Math.floor(i / 2), kind, isComplete: i !== 3, mergeMode: "replace",
       text: ["original\n**text**", "**answer**\nnext", "cancelled", "stream"][i],
-      stamp: { generation: "g", anchorSeq: i + 1, eventSeq: i + 1 },
+      stamp: { generation: "g", anchorSeq: i + 2, eventSeq: i + 2 },
       createdAtMs: i < 2 ? new Date(2026, 0, 3, 4, 5).getTime() : null,
       promptStatus: i === 2 ? "cancelled_queued" : null,
     }));
-    let watch = "", revision = 0, copied = "", deny = false, failed = false;
+    let watch: { subscriptionId: string; connectionGeneration: number | undefined };
+    let revision = 0, copied = "", deny = false, failed = false;
     let release: (() => void) | undefined;
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => {
       if (deny) throw Error("private-marker");
@@ -35,17 +38,17 @@ async function setup(page: Page) {
         if (mode === "release") release?.();
         if (mode === "revoke") emit("remote-node-state", { ...remote, connectionGeneration: 2, grantedScope: "remote_notifier" });
         if (["running", "queue", "approval", "absent", "idle"].includes(mode)) send({
-          type: "watch_update", subscriptionId: watch, revision: ++revision,
+          type: "watch_update", subscriptionId: watch.subscriptionId, revision: ++revision,
           state: { topic: "sessions_summary", snapshot: [{ ...row, isRunning: mode === "running",
             queuedInputs: Number(mode === "queue"), pendingApprovals: Number(mode === "approval"),
             capabilities: { supportsRevert: mode !== "absent" } }, second] },
-        });
+        }, watch.connectionGeneration);
         return { calls: calls.filter(c => c.node === "R"), copied };
       },
       isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         transformCallback(fn: (data: unknown) => void) { handlers.set(handlers.size + 1, fn); return handlers.size; },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; target: { kind: string }; subscriptionId: string; requestId: string;
             command: { action: string; payload: { sessionId?: string; includeArchived?: boolean } } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
@@ -53,7 +56,8 @@ async function setup(page: Page) {
           if (cmd === "desktop_bootstrap_state") return { ...remote, nodeId: "L", grantedScope: "local_owner", connected: true };
           if (cmd === "desktop_remote_nodes_list") return [remote];
           const f = args.frame;
-          if (args.nodeId && f.type === "subscribe" && f.target.kind === "watch") watch = f.subscriptionId;
+          if (args.nodeId && f.type === "subscribe" && f.target.kind === "watch")
+            watch = { subscriptionId: f.subscriptionId, connectionGeneration: args.connectionGeneration };
           if (f.type !== "command") return;
           const { action, payload } = f.command;
           calls.push({ node: args.nodeId ?? "L", action, payload });
@@ -61,8 +65,11 @@ async function setup(page: Page) {
           const generation = sessionId === "s" && args.nodeId ? row.generation : "g";
           const data = action === "session_list" ? { sessions: payload.includeArchived
             ? [{ ...row, sessionId: "archive", title: "Stored", archived: true }] : [{ ...row }, second] }
-            : action === "session_history_page" ? { sessionId, generation, items: generation === "g" ? items : [],
-              persistedWatermarkSeq: generation === "g" ? 4 : 0, nextCursorTurn: null, hasWriteGap: false }
+            : action === "session_history_page" ? { sessionId, generation,
+              items: generation === "g" ? [prior(generation), ...items] : [prior(generation)],
+              boundarySeq: generation === "g" ? 5 : 1, persistedWatermarkSeq: generation === "g" ? 5 : 1,
+              firstTurn: 1, lastTurn: generation === "g" ? 3 : 1, firstTurnComplete: true, lastTurnComplete: true,
+              nextCursorTurn: null, nextContinuation: null, hasWriteGap: false }
             : action === "session_subagents_list" ? { sessionId, generation, subagents: [] }
             : action === "session_revert" ? { sessionId, generation: "next", revertedToTurnIndex: 2, filesystemUnchanged: true }
             : { sessionId, runId: "run" };
@@ -70,7 +77,7 @@ async function setup(page: Page) {
             const frame = { type: "command_result", requestId: f.requestId, outcome: failed && action === "session_prompt"
               ? { status: "err", category: "invalid_request", message: "private-marker" }
               : { status: "ok", response: { action, data } } };
-            if (args.nodeId) send(frame);
+            if (args.nodeId) send(frame, args.connectionGeneration);
             else emit("server-frame", frame);
           };
           if (action === "session_revert") release = () => { row.generation = "next"; reply(); };
@@ -115,27 +122,29 @@ async function setup(page: Page) {
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 }, hasTouch: width === 390 });
   test("VMSG-001 消息复制和元数据", async ({ page }) => {
-    const { button, probe, check } = await setup(page);
+    const { probe, check } = await setup(page);
     const rows = page.getByRole("article");
-    const user = rows.first();
-    const answer = rows.nth(1);
+    await expect(rows.first()).toContainText("retained");
+    const user = rows.nth(1);
+    const answer = rows.nth(2);
+    const copy = { name: "复制消息", exact: true };
     await expect(user.locator("time")).toHaveText("01-03 04:05");
     await expect(answer).toContainText("model-a");
     await expect(answer).not.toContainText("tokens");
-    await expect(rows.nth(2).locator("time")).toHaveCount(0);
-    await expect(rows.nth(3).locator(".actions")).toHaveCount(0);
+    await expect(rows.nth(3).locator("time")).toHaveCount(0);
+    await expect(rows.nth(4).locator(".actions")).toHaveCount(0);
     if (width === 1280) await user.hover();
     await expect(user.locator(".actions")).toHaveCSS("opacity", "1");
     expect((await probe()).copied).toBe("");
-    await button("复制消息").first().click();
+    await user.getByRole("button", copy).click();
     await expect(user.getByRole("status")).toHaveText("已复制");
     expect((await probe()).copied === "original\n**text**").toBe(true);
     await answer.focus();
     await expect(answer.locator(".actions")).toHaveCSS("opacity", "1");
-    await button("复制消息").nth(1).click();
+    await answer.getByRole("button", copy).click();
     expect((await probe()).copied === "**answer**\nnext").toBe(true);
     await probe("deny");
-    await button("复制消息").first().click();
+    await user.getByRole("button", copy).click();
     await expect(user.getByRole("status")).toContainText("复制失败");
     await check();
   });
@@ -198,6 +207,8 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
         await expect(page.getByLabel("保留的编辑正文")).toHaveValue("edited");
       }
       await expect(input).toHaveValue("draft");
+      await expect(page.getByRole("article")).toHaveCount(1);
+      await expect(page.getByRole("article")).toContainText("retained");
       const calls = (await probe()).calls;
       const start = calls.findIndex(c => c.action === "session_revert");
       expect(calls.slice(start).map(c => c.action)).toEqual(["session_revert", "session_history_page",

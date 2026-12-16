@@ -208,7 +208,8 @@ it.each(["ok", "exit", "refresh", "row", "first", "id", "driver", "directory", "
       if (["ok", "first", "leaveDuringRead"].includes(issue)) {
         if (issue === "leaveDuringRead") f.actions.back();
         f.reply("session_history_page", { ...history(), sessionId: "adopted", generation: issue === "first" ? "bad" : "g" });
-        f.reply("session_subagents_list", { ...side, sessionId: "adopted" });
+        f.reply("session_subagents_list", { ...side, sessionId: "adopted",
+          subagents: side.subagents.map(entry => ({ ...entry, parentSessionId: "adopted" })) });
       }
     }
     await adopt;

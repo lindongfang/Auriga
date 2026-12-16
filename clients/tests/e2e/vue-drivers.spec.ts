@@ -25,7 +25,7 @@ async function candidate(page: Page, admin = false, disconnect = "") {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; frame: { type: string; requestId: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number; frame: { type: string; requestId: string;
           command: { action: string; payload: { harnessId: string; enabled: boolean } } } }) {
           if (cmd === "plugin:event|listen") { events.set(args.event, args.handler); return args.handler; }
           if (cmd === "plugin:event|unlisten") return;
@@ -54,7 +54,7 @@ async function candidate(page: Page, admin = false, disconnect = "") {
             : action === "harness_config_remove" ? { harnessId: payload.harnessId, removed: true } : payload;
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
           const event = args.nodeId ? "remote-server-frame" : "server-frame";
-          callbacks.get(events.get("auriga://" + event)!)!({ payload: args.nodeId ? { nodeId: id, frame } : frame });
+          callbacks.get(events.get("auriga://" + event)!)!({ payload: args.nodeId ? { nodeId: id, connectionGeneration: args.connectionGeneration, frame } : frame });
         },
       },
     });

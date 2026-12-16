@@ -38,7 +38,7 @@ async function setup(page: Page, width = 1280) {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; subscriptionId: string; target: { kind: string }; requestId: string;
             command: { action: string; payload: { sessionId: string; workspacePath?: string; includeArchived?: boolean } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -54,19 +54,23 @@ async function setup(page: Page, width = 1280) {
           const { action, payload } = f.command;
           calls.push(action + "/" + (payload.workspacePath ?? payload.sessionId ?? ""));
           const { sessionId } = payload;
+          const generation = sessionId === "0-0" ? "g" : null;
           const data = action === "session_list" ? { sessions: payload.includeArchived
             ? [{ ...rows[3], archived: true, title: "Stored", sessionId: "arch" }] : rows }
             : action === "harness_config_list" ? { harnesses: [{ harnessId: "custom", enabled: true,
               capabilities: { supportsExternalSessions: true, supportsExternalPreview: true } }] }
-            : action === "session_subagents_list" ? { sessionId, generation: "g", subagents: [] }
-            : action === "session_history_page" ? { sessionId, generation: "g", persistedWatermarkSeq: 1,
-              nextCursorTurn: null, hasWriteGap: false, items: sessionId === "0-0" ? [{
+            : action === "session_subagents_list" ? { sessionId, generation, subagents: [] }
+            : action === "session_history_page" ? { sessionId, generation,
+              boundarySeq: generation ? 1 : 0, persistedWatermarkSeq: generation ? 1 : 0,
+              firstTurn: generation ? 1 : null, lastTurn: generation ? 1 : null, firstTurnComplete: true, lastTurnComplete: true,
+              nextCursorTurn: null, nextContinuation: null, hasWriteGap: false, items: generation ? [{
                 itemKey: "q", stamp: { generation: "g", anchorSeq: 1, eventSeq: 1 }, kind: "elicitation_card",
+                mergeMode: "replace", isComplete: true,
                 text: "", turnIndex: 1, elicitationCard: { elicitationId: "q", status: "pending", questions: [] },
               }] : [] }
             : { sessionId, files: [], sessions: [], truncated: false, nextCursor: null };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },

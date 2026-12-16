@@ -442,12 +442,12 @@ onBeforeUnmount(() => {
     <div class="reader-stage">
       <div ref="box" class="reader" tabindex="0" aria-label="消息时间线" @scroll="scroll">
         <div ref="content" class="timeline-inner">
-          <div v-if="bound.state.start || (timeline.history && timeline.history.mainNextCursorTurn !== null)"
+          <div v-if="bound.state.start || (timeline.history && (timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation))"
                class="timeline-history" :class="{ 'is-loading': timeline.reading }" role="status">
             <button v-if="bound.state.start" type="button" @click="jump(bound.state.start - WINDOW_SIZE)">
               <WorkbenchIcon name="chevron-up" :size="13" /><span>上一组消息</span>
             </button>
-            <button v-else-if="timeline.history && timeline.history.mainNextCursorTurn !== null" type="button"
+            <button v-else-if="timeline.history && (timeline.history.mainNextCursorTurn !== null || timeline.history.mainNextContinuation)" type="button"
                     :disabled="timeline.reading || timeline.mode === 'recovering'" @click="earlier">
               <WorkbenchIcon v-if="!timeline.reading" name="chevron-up" :size="13" />
               <span>{{ timeline.reading ? "正在加载历史消息…" : "加载更早消息" }}</span>

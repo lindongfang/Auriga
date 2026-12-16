@@ -27,7 +27,7 @@ async function candidate(page: Page) {
           callbacks.set(callbacks.size + 1, handler);
           return callbacks.size;
         },
-        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string;
+        async invoke(cmd: string, args: { event: string; handler: number; nodeId?: string; connectionGeneration?: number;
           frame: { type: string; requestId: string; command: { action: string; payload: typeof initial & {
             cursorTurn: number | null; includeArchived: boolean } } } }) {
           if (cmd === "plugin:event|listen") {
@@ -53,12 +53,13 @@ async function candidate(page: Page) {
               { harnessId: "custom", enabled: true, capabilities: args.nodeId ? { ...capabilities, models: ["remote"] } : capabilities },
               { harnessId: "other", enabled: true }] }
             : action === "session_config_update" ? Object.assign(row!, payload)
-            : action === "session_history_page" ? { sessionId: id, generation: "g", items: [],
-              persistedWatermarkSeq: 0, nextCursorTurn: null, hasWriteGap: false }
-            : action === "session_subagents_list" ? { sessionId: id, generation: "g", subagents: [] }
+            : action === "session_history_page" ? { sessionId: id, generation: null, items: [],
+              boundarySeq: 0, persistedWatermarkSeq: 0, nextCursorTurn: null, nextContinuation: null,
+              firstTurn: null, lastTurn: null, firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false }
+            : action === "session_subagents_list" ? { sessionId: id, generation: null, subagents: [] }
             : action === "session_prompt" ? { sessionId: id, runId: "run" } : { sessionId: "new" };
           const frame = { type: "command_result", requestId: f.requestId, outcome: { status: "ok", response: { action, data } } };
-          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, frame });
+          if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
           else emit("server-frame", frame);
         },
       },
