@@ -2,6 +2,8 @@
 
 以 `ad013b39` 的 [12 个 Rust 包](../../architecture/backend/overview.md#41-模块职责与依赖方向)为起点。先解决不同驱动共用一套接口时的路由、配置和能力差异，再用插件接入和两种运行形态验证边界。保留包划分，按可独立验证、可单独回退的调用路径安排改动。已有接口能满足要求的模块只补验证。
 
+2026-12-16 阶段交接见[整合候选基线](integration-baseline.md)和[遗留问题与环境验证](remaining-issues.md)。下文保留原实施顺序与验收要求。各批实际结果及独立结论由对应活动变更记录。
+
 ## 实施路线
 
 每批按[模块清单](#逐模块重构清单)选定调用路径，核对适用的[活动变更](../../../openspec/changes/)。没有对应变更时，按 [OpenSpec 流程](../../../openspec/config.yaml)准备本批变更，明确范围、接口兼容性、用例和回退方案，通过编码前门禁再实施。若要修改产品行为、授权或数据归属，先明确差异并取得确认。
@@ -74,7 +76,7 @@
 
 ### 构建与打包
 
-将 Windows 安装包作为独立交付项。当前 [Tauri 配置](../../../clients/apps/desktop/src-tauri/tauri.conf.json)关闭了打包。安装验证前先建立可复现的构建入口，记录工具版本、调用命令、输入程序、输出安装包与校验值。安装器选型在交付变更中确定。
+Windows 安装包独立交付。[Tauri 配置](../../../clients/apps/desktop/src-tauri/tauri.conf.json)关闭内置组包。第 8 批已建立[独立的当前用户 MSI 构建和回读入口](../../../testing/guides/windows-node-desktop.md)，记录工具版本、命令、输入程序与输出校验值。实装及维护仍须按[运行形态验收](#运行形态验收)和[第 8 批用例](../../../openspec/changes/package-windows-node-desktop/tests.md)核实。
 
 | 产物 | 构建与组装 | 切换条件 |
 |---|---|---|

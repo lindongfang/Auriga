@@ -30,7 +30,7 @@
 | 任务 | 优先阅读 | 何时扩读 |
 |---|---|---|
 | 调整存储职责 | [双库存储边界](architecture/backend/overview.md#双库存储边界)与 [ADR-0043](architecture/decisions.md#adr-0043-控制库与展示库独立存储边界) | 调整节点适配器查[存储边界验收](plans/backend-refactor/overview.md#存储边界验收) |
-| 推进后端重构 | [模块职责与依赖方向](architecture/backend/overview.md#41-模块职责与依赖方向)、[实施路线](plans/backend-refactor/overview.md#实施路线)与[逐模块重构清单](plans/backend-refactor/overview.md#逐模块重构清单)中本批涉及的部分 | 驱动改造查[首批交付](plans/backend-refactor/overview.md#首批交付)和[联合方案](plans/backend-refactor/harness-protocol-runtime.md#2-实施顺序)，插件联调查[接入验证](plans/backend-refactor/overview.md#插件接入验证)，复用历史用例查[关联归档](plans/backend-refactor/overview.md#关联归档与验证范围) |
+| 推进后端重构 | [模块职责与依赖方向](architecture/backend/overview.md#41-模块职责与依赖方向)、[实施路线](plans/backend-refactor/overview.md#实施路线)与[逐模块重构清单](plans/backend-refactor/overview.md#逐模块重构清单)中本批涉及的部分 | 转入 Vue 联调先读[整合基线](plans/backend-refactor/integration-baseline.md)与[遗留问题](plans/backend-refactor/remaining-issues.md)。驱动改造查[首批交付](plans/backend-refactor/overview.md#首批交付)和[联合方案](plans/backend-refactor/harness-protocol-runtime.md#2-实施顺序)，插件联调查[接入验证](plans/backend-refactor/overview.md#插件接入验证)，复用历史用例查[关联归档](plans/backend-refactor/overview.md#关联归档与验证范围) |
 | 设计插件或确定接入模块 | [四种接入方式](architecture/backend/overview.md#43-后端扩展边界)与[九类插件的职责分工](architecture/backend/overview.md#九类插件的职责分工) | 取舍见 [ADR-0045](architecture/decisions.md#adr-0045-插件接入与模块职责)。事件授权查[只读扩展规格](../openspec/specs/read-only-extensions/spec.md)，影响输入或驱动时查[缓存判据](architecture/backend/harness.md#插件的缓存影响判定) |
 | 开发后端功能 | [模块职责与依赖方向](architecture/backend/overview.md)与[后端编码规范](architecture/backend/coding.md) | 持久化时核对写入方与事务边界，涉及系统调用查[平台封装](architecture/backend/platform.md)，接入驱动查[驱动管控](architecture/backend/harness.md) |
 | 修改异步任务与资源管理 | [资源释放](architecture/backend/coding.md#所有权与资源释放)、[异步与并发](architecture/backend/coding.md#异步与并发)和[任务所有权与停机顺序](architecture/backend/platform.md#3-异步运行时任务所有权与确定性停机) | 跨模块移交资源时查[模块职责](architecture/backend/overview.md) |
@@ -101,6 +101,8 @@
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
 | [后端模块重构计划](plans/backend-refactor/overview.md) | 12 个 Rust 包的改动与验收、实施顺序、关联归档、插件接入、交付形态及跨资源故障验证 |
+| [后端整合候选基线](plans/backend-refactor/integration-baseline.md) | 第 0 至 8 批的实施、验证、受测版本、Vue 接入条件及限制 |
+| [后端遗留问题与环境验证](plans/backend-refactor/remaining-issues.md) | 跨批问题编号、影响、原始证据、建议处理阶段和环境缺口，问题签字保留在原活动变更 |
 | [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台资源复核、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
