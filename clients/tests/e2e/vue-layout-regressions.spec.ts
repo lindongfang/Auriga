@@ -77,6 +77,37 @@ async function layout(page: Page, holdLocal = false, history: "ready" | "failed"
   return { button, probe, errors };
 }
 
+test("VPRD-002 阅读区单独缩短时保持跟随与手动阅读位置", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const { button, errors, probe } = await layout(page);
+  await button("Test s").click();
+  const reader = page.getByLabel("消息时间线");
+  await expect(button("完成授权").first()).toBeEnabled();
+  const measure = () => reader.evaluate(async el => {
+    await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    return { height: el.clientHeight, top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop };
+  });
+  await expect.poll(async () => (await measure()).gap).toBeLessThan(2);
+  const initial = await measure();
+  expect(initial.top).toBeGreaterThan(180);
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await expect.poll(async () => (await measure()).height).toBeLessThan(initial.height);
+  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+  await reader.hover();
+  await page.mouse.wheel(0, -160);
+  await expect(button("回到最新")).toBeVisible();
+  const detached = await measure();
+  expect(detached.gap).toBeGreaterThan(100);
+  await page.setViewportSize({ width: 1024, height: 650 });
+  await expect.poll(async () => (await measure()).height).toBeLessThan(detached.height);
+  const resized = await measure();
+  expect(Math.abs(resized.top - detached.top)).toBeLessThan(2);
+  expect(resized.gap).toBeGreaterThan(detached.gap);
+  await expect(button("回到最新")).toBeVisible();
+  expect(await probe()).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权按钮 " + width, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 600 : 700 });
   const { button, errors, probe } = await layout(page);

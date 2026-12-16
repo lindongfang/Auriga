@@ -382,6 +382,8 @@ function earlier() {
 }
 onMounted(() => {
   observer = new ResizeObserver(() => { if (!updating) restore(); });
+  // 工具栏、输入区或窗口高度变化可以只改变视口，不改变消息内容高度。
+  if (box.value) observer.observe(box.value);
   if (content.value) observer.observe(content.value);
   restore();
 });

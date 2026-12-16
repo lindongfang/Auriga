@@ -339,6 +339,10 @@ mode: required
 - EX-05 只在 `crates/node/tests/m4_remote_gateway_and_tls` 增加合成 HTTPS 重配对回归。先由原设备收到正文准入，再在同一宿主同一设备换授权，核实旧响应 401 且无正文回显，无临时行、文件或引用。以原标识重新暂存，复用既有完整交接验证 4 项唯一认领、重复拒绝和两次受控下行实收。无新增后端产品改动。
 - Windows `wp7-ex05-https1.log` 的 `sideband::ivl_003_https_replace_same_device_authorization_before_body_commit` 精确 1 项、过滤 13 项。`wp7-ex05-group1.log` 全组 14/14，`wp7-ex05-fmt1.log`、`wp7-ex05-clippy1.log` 的工作区格式与该目标全部特性 Clippy 无告警。SQA-R1-05 交原 reviewer 验收后再关闭。
 
+- `05022782` 保存 EX-05。后续 6.5 至 6.8 是并行客户端修复，不改后端、原生壳或公开合同。以下为开发结果，独立复核前问题仍为 open。
+- 6.8 对照 VMSG-001、VPRD-002。当天不再省略本地月日。初开会话后的工具栏、窗口等可只改变阅读区高度，现同一观察器兼顾容器与内容，手动上滚仍按锚点。修前 `wp7-ui-r1-red2.log` 两内核共 4 败 2 过，底距 100 px，当天仅有时分。`red1` 启动命令的筛选表达式被误拆，未计用例。`05022782` 隔离客户端加本组及引用正文修复，`wp7-{vue,preview,tt,ui}-r1-green1.log` 两次构建、测试类型及两内核 44/44。
+- 原 R1-VIS-01 的静态回放脚本和原包摘要只读复制到 `lead-r1-fixed/`，开发联编的候选与旧摘要不同。`wp7-v04-{wall,moving}-r1-a.log` 在 Chromium 的两档宽度、三主题，各 6/6。首次和稳定底距均为 0，首次滚动后授权控件命中、重叠 0，每次单次送达。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

@@ -122,6 +122,9 @@ async function setup(page: Page) {
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 }, hasTouch: width === 390 });
   test("VMSG-001 消息复制和元数据", async ({ page }) => {
+    // 同一份本地时间戳，宽窗按当天核对，窄窗按次日核对。
+    const now = await page.evaluate(day => new Date(2026, 0, day, 12).getTime(), width === 1280 ? 3 : 4);
+    await page.clock.install({ time: now });
     const { probe, check } = await setup(page);
     const rows = page.getByRole("article");
     await expect(rows.first()).toContainText("retained");
@@ -129,6 +132,7 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     const answer = rows.nth(2);
     const copy = { name: "复制消息", exact: true };
     await expect(user.locator("time")).toHaveText("01-03 04:05");
+    await expect(answer.locator("time")).toHaveText("01-03 04:05");
     await expect(answer).toContainText("model-a");
     await expect(answer).not.toContainText("tokens");
     await expect(rows.nth(3).locator("time")).toHaveCount(0);
