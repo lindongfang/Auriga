@@ -59,7 +59,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | R1 package_tech_next、package_spec_next，R2 package_pre_r2_tech、package_pre_r2_spec | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 发行来源、身份、占用、原生附着与真实安装证据 | 结构和两视角独立审查通过，问题全部关闭 | passed | `pre-code pre-c` 原轮九项均经提出者关闭，R2 两位全新复审者分别通过，详见下方记录 |
-| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551` 独立验收与双视角审查均阻断，见集成 R1 至 R1c。 |
+| 集成交付门禁 | pkg_tech_resume、pkg_spec_resume | [Lens-Harness] [Lens-Platform] [Lens-Contract] [Lens-Security] [Lens-Frontend] 同版成包、实机新装、维护、回滚、活跃任务、用户数据 | 同版独立验收和审查通过，全部必验通过，问题闭环 | blocked | `9651f83d`、`837ac7a9`、`e7c99551`、`dcf3c0b7` 独立验收与双视角审查均阻断，见集成 R1 至 R1d。 |
 
 ## Main E2E
 
@@ -109,7 +109,7 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 | NPKG-S01 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 清理末步残留时双入口未拒绝，复核与 T01 同源的两种中断位置。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_spec_resume` R1b 核实。双入口私有登记与两方向末步失败对照通过。 |
 | NPKG-S02 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 核对两驱动的所有启动与探测增量，补额外进程和列表请求反例。 | `e7c99551ef71fbd196a7b88895e46b3f12047963` | closed | `pkg_spec_resume` R1c 核实分段核对及两份真实替身的八组空参和错参启动，均拒绝。收尾另见 T09。 |
 | NPKG-S03 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 恢复模型只取发送方记录，缺少工作台实际接收与会话隔离证明。 | `e7c99551ef71fbd196a7b88895e46b3f12047963` | closed | `pkg_spec_resume` R1c 核实普通工作台三场景 14 次实际选中值和 6 正 26 负。中断两轮另见 Q04。 |
-| NPKG-S04 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 冒烟和窗口异常路径未保证限时回收，停止前可能重复失败断言。 | 待修复 | open | `pkg_spec_resume` R1b 核实。终态后仍存活的替身漏报，Unix 脱组异常回收未闭环。R1c 已核脱组及持续保活，停机后延迟 650 毫秒释放输入仍漏报，与 T09 同修。 |
+| NPKG-S04 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 冒烟和窗口异常路径未保证限时回收，停止前可能重复失败断言。 | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | closed | `pkg_spec_resume` R1d 核实 R1c 脱组与本次持续、短时残留、异常和取消回收。换窗另列 S10。 |
 | NPKG-S05 | 集成 R1 `package_spec_next` | blocker | `9651f83db55f666c07c4a3c231786b4fabd21291` | 干净系统观察器依赖全局 node，缺少绝对路径与摘要核实。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_spec_resume` R1b 核实。无全局 node 且父子路径不变，显式核准运行时及 4 项拒绝通过。 |
 | NPKG-S06 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | Unix 只比较进程号或用记录时间代替实际创建时间。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_spec_resume` R1b 核实。系统创建标识、复用和缺失反例及交叉检查通过，Unix 原生未验。 |
 | NPKG-S07 | 集成 R1 `package_spec_next` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 仅凭通用维护拒绝即判命中占用，须区分预检、未知及确证冲突。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_spec_resume` R1b 核实。模型、真实独占句柄和报告误因拒绝通过，实装未验。 |
@@ -118,10 +118,12 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 | NPKG-Q01 | 集成 R1 `package_tester_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | DAEM-005 同根纯英文 264、282 字节均在创建工作进程时报 267。 | 待修复 | open | `pkg_test_resume` R1b 核实。纯英文同根原链两次 101，工作目录对照普通和扩展拼法均报 267。 |
 | NPKG-Q02 | 集成 R1 `package_tester_relay` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 全历史脱敏检查仍有 20 个原有命中，增量为零。 | 待修复 | open | `pkg_test_resume` R1b 核实。增量 48 个提交未命中，历史仍 20 项，退出 1。 |
 | NPKG-Q03 | 集成 R1 `pkg_test_resume` | major | `9651f83db55f666c07c4a3c231786b4fabd21291` | 完整 Rust 检查在工作区三项时限测试中失败。 | `837ac7a98c7dbd5c970be4ecbf6d90cdf2db694d` | closed | `pkg_test_resume` R1b 核实。按原命令和时限第二次全量退出 0，保留两次历史超时，不推断根因。 |
-| NPKG-T09 | 集成 R1c `pkg_tech_resume` | blocker | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 节点停机后已见替身存活，审计等其退出后误判成功。首次存活即失败，启动前和最终清理另查。 | 待修复 | open | tech-R1c-late-exit 与 tester-R1c-late，ACP 和 Codex 各两入口共四次误过。 |
-| NPKG-Q04 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 普通工作台重启后侧栏行未通过按钮判定，连续两次在恢复输入前中断。限时核实同窗当前标题及目标行。 | 待修复 | open | window-active、window-active-b 与 navigation-errors-b。后续成功不抵消中断。 |
+| NPKG-T09 | 集成 R1c `pkg_tech_resume` | blocker | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 节点停机后已见替身存活，审计等其退出后误判成功。首次存活即失败，启动前和最终清理另查。 | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | closed | `pkg_tech_resume` R1d 核实同版两驱动、两次停机、两入口八组均拒绝，保留首次失败、限制重启且核实退出。 |
+| NPKG-Q04 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 普通工作台重启后侧栏行未通过按钮判定，连续两次在恢复输入前中断。限时核实同窗当前标题及目标行。 | 待修复 | open | window-active、window-active-b 与 navigation-errors-b。后续成功不抵消中断。R1d 三轮普通恢复成功，S10、T10 的五项受控反例仍阻断。 |
 | NPKG-Q05 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 默认保护下新根初始化超 500 毫秒。按原入口分列首次、常规冷启动及在线附着。 | 待修复 | open | daem006 和 node-start 各 4/5 超时。保留 HINTG-Q01 和原限值。 |
-| NPKG-Q06 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 新根普通窗口首次可操作超 1500 毫秒。按同一时钟区分窗口与控件就绪。 | 待修复 | open | startup 第五轮 4149 毫秒。DESK-003 中位通过另列。 |
+| NPKG-Q06 | 集成 R1c `pkg_test_resume` | major | `e7c99551ef71fbd196a7b88895e46b3f12047963` | 新根普通窗口首次可操作超 1500 毫秒。按同一时钟区分窗口与控件就绪。 | 待修复 | open | startup 第五轮 4149 毫秒。DESK-003 中位通过另列。R1d 结果见分组验收，仍保留原失败及门槛。 |
+| NPKG-S10 | 集成 R1d `pkg_spec_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 读取后窗口身份改变仍可误判成功，后续计时或合成动作使用错误控件。查询返回、采信及操作前核实原窗口。 | 待修复 | open | spec-R1d-nav-first、last、actions 和 tech-R1d-readiness-identity。均为受控内存对照。 |
+| NPKG-T10 | 集成 R1d `pkg_tech_resume` | blocker | `dcf3c0b734dd5a284844ff14f8bb38761675848e` | 标题或控件查询越过七秒后仍接受或调用导航。重查与等待共用原截止，返回时和动作前核时。 | 待修复 | open | tech-R1d-nav-deadline、nav-probe 和 tester-R1d-nav-edge。 |
 
 ## Verification Results
 
@@ -410,3 +412,45 @@ PV3、PV5、PV6 跨工作包验证[安装互斥](design.md#安装事务期间的
 - T09、S04。检查点读取时保留逐件状态，停机后发现仍活跃或停机间隔有新增专用进程时拒绝并记住失败。同根拉起前、显式重连前及最终清理分别核对。异常回收继续用原句柄、映像、创建时间、作业和摘要。`r1d-stop-c` 在静态运行库两件替身上核实延迟 650 毫秒释放、最终清理、直接收尾时节点仍在线、重启前新增且已退出、持续保活、异根隔离、空参错参、异常和取消。预设故障如实报错，最终均核对退出。`r1d-cleanup-b` 超时、取消、身份错配与监听前卡住对照通过。
 - Q04。七秒内重新识别本轮进程、原窗口、标题和唯一按钮，导航最多一次。`r1d-nav-a` 受控判别 10 项通过。`r1d-window-active-a` 选错动态运行库测试副本，窗口检查正确拒绝。异常记录强制关窗和清理失败，`r1d-active-a-followup` 核实端点消失、锁已释放、已知节点和两件已记录驱动均不在场，未独立取得窗口身份。改用本轮另建的静态替身后，`r1d-window-active-{b,c,d}` 均完成 11 阶段及 4 次选中值，`shared-b` 与 `approval-b` 分别 11/7、7/3。每组通知与实际创建相符，均核实驱动退出。普通共享远程订阅未执行。
 - Q06。保留原起点及门槛，新增窗口、自动化根控件时间。`r1d-startup-a` 单轮诊断按主窗口、自动化控件树、“新建”可用及对话框出现顺序，新根 1069、1102、1335、1474 毫秒，同根停净后冷启动 516、517、663、809 毫秒，已有节点 354、357、524、726 毫秒。`r1d-recovery-a` 离线关闭及明确重连通过。Q05、Q06 仍保留独立失败。未改变产品、保护策略或验收阈值。
+
+### 集成 R1d 独立复核
+
+2026-12-16，干净提交 `dcf3c0b734dd5a284844ff14f8bb38761675848e`。相对 `e7c99551`，`r1d-main-a-inputs.txt` 逐一核对 1908 个跟踪对象，1895 件未变，13 件变化限 Windows 验收工具、指南与变更文档。产品、构建入口、锁及依赖未变。延续 R1c 的角色接替关系，原三方会话中断后不可恢复，由 `pkg_test_resume`、`pkg_tech_resume`、`pkg_spec_resume` 继续本轮独立核实，未继承签字。以下省略 `testing/runs/package-windows-node-desktop/`，独立测试证据简称省略 `tester-R1d-` 与 .txt。
+
+#### 停机和窗口对照
+
+- `late` 在两件真实替身的首次及恢复后停机，分别直查和直接进入最终清理。八组均在首次存活状态拒绝。四次直查用时 0 至 13 毫秒，650 毫秒时替身仍活，随后自行退出，再启与最终清理仍拒绝。直接清理四次用时 24 至 76 毫秒，均确认退出。`held`、`cleanup` 另核持续残留、停机间隔新启动、异常、取消与异根。
+- `window-active-{a,b,c}`、`window-shared`、`window-approval` 五场景共 51 个驱动检查点、22 次模型选中值匹配，均核实退出。原导航中断未复现。八组 `inject-*` 在关窗及重开时增加空参或错参替身，四组 ACP 由 2 增至 3、四组 Codex 由 1 增至 2，日志增量均为零。全部拒绝，作业最终无残留。见 `window-verify-b`，其中四组有强制关窗诊断。受控 `model` 的 16 正 48 负及 `nav` 的十项判别通过。
+- `nav-edge` 五项反例失败。最后一次查标题期间换窗仍调用一次导航，读取成功时换句柄或进程仍接受。查标题迟到约 7.14 秒后仍调用，导航后回读约 7.17 秒也能误过。`spec-R1d-nav-{first,last,actions}`、`tech-R1d-nav-{deadline,probe}` 与 `tech-R1d-readiness-identity` 另核取调用对象、中途退出、换窗后的计时和模拟停止、发送、授权。只读前检查身份、只在循环末检查时钟，导致失效或逾期的同步结果仍被使用。均为受控控件，不代表真实命令被发往其他窗口。
+
+#### 工程、发行及跨平台补验
+
+- `r1d-clean-a-{suite,spec,prod-codes}` 单变更 13 例、全仓 376 个场景映射、锁定依赖与十二包生产依赖图通过。`r1d-clean-{build-a,web-a}` 普通构建、静态 14 项、单元 206 项、Chromium 和 WebKit 各 58 例通过。`r1d-main-a-client-codes` 原生、本机、远程三种客户端各通过 21、14、8 项及每组一个文档例。`r1d-main-supply-a-codes` 依赖策略和两项 npm 审计通过。`r1d-main-a-gitleaks` 增量 52 个提交无命中，全史 669 次修订、工具计 660，13 个旧提交 20 条命中与原脱敏元数据一致，退出 1。
+- `r1d-pack-{a,b}-build`、`r1d-read`、`r1d-manifest.json`、`r1d-pe-proof.json`、`assembly-c`、`readback` 和 `pe-verify` 核两套独立发行组。各 1908 个源对象、三份锁及四份前端资源。每套各 15 份样本、27 个输入和 9 个表反例、11 个模拟事务与 10 个登记故障。共 30 个不同包号，各 18 张表。问题记录中的 `96427f1a…`、`5364d1a3…` 对应受信装配清单。普通 MSI 的 SHA-256 分别为 `07090e3d1346041ac8baaf632025861ec6415873c7c38b03b11a73ff26b2cccc`、`2e94c0b94a3448f17de4abb3d5628acd9ca6b0d6d6a199e3229e00a9c6f2973e`。节点、桌面各差 20 字节，仅时间戳及调试标识。检查库差 95 字节，另含包号和两件程序摘要。运行仅取 `r1d-pair` 核实的普通 A 组。未安装或发布。
+- `r1d-main-a-cross-codes`、`r1d-clean-mac-in-process-a`、`r1d-clean-linux-*` 覆盖两平台后端和桌面目标交叉检查及 Linux 全工作区 Clippy。在无外网、无共享目录的 QEMU Debian x64 内存环境以普通用户运行 DESK-018 通过。另建 Linux 普通发行节点，172 个实际编译产物记录，无图形、测试或嵌入特性，保留链接器弃用告警。`r1d-clean-linux-emulated-auri-a` 在无图形及开发工具的仿真客体执行，未配置系统密钥服务，未选备用策略时返回 1 并离线。仅在独立合成根显式启用测试用备用策略后，状态、双库、诊断、同根排他、异根隔离、停机与重启身份一致通过。以上不能替代原生或正式性能判据。
+
+#### 独立计时及逐例结论
+
+- `tester-R1d-{daem006,hintg015,hintg015-diagnostic,node-start,timing-review}` 与 `r1d-main-window-breakdown`。DAEM-006 首次初始化 1005.347、552.423、520.413、523.281、529.691 毫秒，均超过 500 毫秒，退出 101。默认硬件保护，空闲常驻 17,379,328 字节、处理器 0%。单独诊断增量第 95 百分位 3.037 毫秒、回收最高 585.594 毫秒。普通发行节点首次初始化 497.766、553.668、549.698、581.037、554.025 毫秒，四轮超限。同根常规冷启动 57.936 至 90.757 毫秒，中位 80.138。已有节点管理附着 15.671 至 16.518 毫秒，中位 15.844。没有新的分段证据足以说明 1005 毫秒单次偏慢的确切原因。沿用既有硬件阶段定位和跨机建议，保留原判据。
+- `desk003` 冷首屏、冷总时长和热握手中位分别 1048.201、1154.639、5.782 毫秒，通过原例。`startup` 普通窗口新根到“新建”可用 1349、1442、1336、1350、1408 毫秒。同根冷起 648 至 792 毫秒，热节点至可操作 527 至 852 毫秒。三组中位分别 1350、736、578 毫秒。新根主窗口 1065 至 1163 毫秒出现，取得自动化根控件另需 1 至 33 毫秒，“新建”可用另需 246 至 284 毫秒。本次未复现 R1c 第五轮的 4149 毫秒，但窗口身份问题仍可影响判定。未改门槛或优化产品。
+- `tester-R1d-{summary,issues}.md` 结论 blocked。清单 SHA-256 为 `97C4B6D8ABBDD992B37831DAF556F7F44DCBC477A7408E8F412B1D3199AA803C`。`r1d-main-tester-checks` 核对 56 份记录共 176314 字节，文件长度与摘要均相符。Windows 两项 passed、四项 failed、七项 not-run。Linux 和 macOS 原生 001 至 008 逐项 not-run，009 至 013 限 Windows。以下引用 R1c 的结论均限相同产品、配置和未受影响的路径。
+
+| 用例 | Windows | 复核依据及限制 |
+| --- | --- | --- |
+| NPKG-001 | not-run | assembly-c、engineering、scope 核双组和生产依赖。显式嵌入见 R1c 补遗。缺无图形工具和无开发环境实机。 |
+| NPKG-002 | failed | Q05。首次启动超时。R1c 普通节点双根、锁、十个根沿用，仿真不补原生。 |
+| NPKG-003 | not-run | 客户端三种入口均过。R1c 的本机管理及受控远端实连不补普通节点的真人审批。 |
+| NPKG-004 | not-run | R1c 受控实连、区间、重启、撤权和断线适用。缺获准普通远端连续、附件及共享实时订阅。 |
+| NPKG-005 | failed | Q01。R1c 双库、原链、单独工作程序和三批原测试者复核有效，同一长目录兼作工作区仍失败。 |
+| NPKG-006 | failed | Q02。历史 20 条未消除。`r1d-clean-rust-a`、regression 核 89 组 2176 次通过、50 次忽略。Q03 保持关闭。 |
+| NPKG-007 | failed | T09 八组拒绝，普通五组完成、六个终态。S10、T10 反例、Q04、Q06 及普通获准订阅缺口保留。 |
+| NPKG-008 | passed | Windows 只含 attach、recovery、held、cleanup 实测，默认预算及受控断帧和回调对照见 R1c 同一产品。未延伸为在途取消。 |
+| NPKG-009 | passed | 同版组包、读回与静态检查。两批各 15 份，未实装。 |
+| NPKG-010 | not-run | 缺可还原的干净 Windows 实机，未真实安装及验证安装入口。 |
+| NPKG-011 | not-run | 建模与占用对照不代替实装状态下的升级、修复或卸载。 |
+| NPKG-012 | not-run | 已读回故障包，缺实际中断、回滚、恢复接手及版本切换。 |
+| NPKG-013 | not-run | R1c 合成宿主重启有据，未验证卸载保留与重装识别。 |
+
+#### 同轮检视决定
+
+`tech-R1d-review.md`、`tech-R1d-recheck.txt` 和 `spec-R1d-final.md`、`spec-R1d-counts.txt`。两位原轮复核者分别核实上述五个审查领域及同版最终报告、56 份证据和原始样本。两方均阻断。各自关闭 T09、S04。Q03 维持关闭，Q01、Q02、Q04、Q05、Q06 仍 open。新问题 T10 和 S10 均为 blocker。依[本轮修订取舍](design.md#集成-r1d-修订取舍)继续修复验收脚本，集成任务 4.1 至 4.5 均保留，未进入 R2。
