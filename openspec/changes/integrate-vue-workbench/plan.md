@@ -56,8 +56,8 @@
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭，待 R2 |
-| 编码前门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | pending | R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭，待 R2 |
+| 编码前门禁 Tech/Sec | tech、tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 场景、退路、交付边界 | 双校验与覆盖独立通过，问题关闭 | passed | R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | 独立技术审查 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 | 集成交付门禁 Spec/QA | 独立规格审查 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] 逐例证据和有效存量回归 | 必验项全过、独立验收与审查通过、问题关闭 | pending | 未锁定受测提交 |
 
@@ -79,6 +79,8 @@ mode: required
 | VI-002 | 三平台、原生窗口、性能与十次刷新不能从 Windows 浏览器外推。关联 BR-02 至 06、08、09 | 先在本机分别执行 PV5 至 PV7，缺少的真实平台保留未验，R-02 按客户端证据裁决 |
 | VI-003 | 真实驱动、普通设备与实装需隔离授权与干净机器。关联 BR-01、11、12、15、16 | 先验证独立节点、受控驱动和程序回读。PV5、PV7 分开核实前提，不借用个人数据或凭据 |
 | VI-004 | BR-07 原有全历史扫描与本增量结论分开 | PV2 核验两种范围，仅记录规则、数量及覆盖，不输出命中正文 |
+| VI-005 | 仅测试目录的 pi-acp 0.0.36 在线审计报告两项 high，当前版本无兼容修复，未运行该适配器。无项目依赖变动 | 官方注册表完整性与版本匹配，见 `pi-{source,latest,audit}.json`。Pi 保留未验，其他真实标准 ACP 分开记录 |
+| VI-006 | 原版 `fc0232cf` 的回到最新浮条遮住网页授权操作。390×600 下 Chromium 和 WebKit 中点击中心均落在浮条 | 视觉专项在本机 `testing/ai-qa/artifacts/20261216-2015/baseline/` 留证，WP5 定向回归 VPRD-002，保留外观及阅读锚点 |
 
 默认 Rust 后端、原生壳、协议、工作区、存储、权限和打包行为均无变化。若有例外，先在这里记录可重现证据、根因、客户端边界、已排除选项、最小改动、兼容风险、验证和回退，单独提交后补结果。
 
@@ -86,11 +88,11 @@ mode: required
 
 - 本地 `codex/integrate-vue-workbench`，工作树 `C:\Users\jack\.codex\worktrees\integrate-vue-workbench\Auriga`。进度以本节、[任务](tasks.md)与 Git 历史共同恢复。原工作树原样保留。详细运行记录在本机 `testing/runs/integrate-vue-workbench/`，制品隔离目录 `D:\auri-vi-20261216`。不在仓库保存原始请求、凭据或会话数据。
 - 2026-12-16 核对本地与 origin 同名尖端一致，整合分支起点为后端 `d194c78e0c7833b77e5f92d00fa525caafc313b5`，Vue `fc0232cf11edccd4426a8fdd8d88170558a67bb4`，main `8e94db301fe05ffe6d02cb93ca17340f08b22fa1`。两功能分支共同基点 `d8839e46aae7a6dce413f770f66662cb1737d25e`。Vue 从旧记录 `09eeef4e` 至采用版本只更新索引和三份准备资料。六份原始准备资料可在 Vue 上述提交的 `docs/plans/frontend-integration-prep/` 追溯。
-- 当前在 WP1。`fa127a96` 双校验通过（`pre-fix-snapshot-*.log`），原 R1 复核均通过，交独立 R2。编码前门禁通过再启动 WP2。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
+- 编码前门禁已通过（`fa127a96`、`bca00730` 的 `pre-fix-snapshot-*.log` 和 `pre-r2-*.log`）。当前在 WP2，先按路径和包名区分旧入口与 Vue 迁入。恢复时先对照 `git status --short`、`git log --oneline d194c78e..HEAD`、门禁和本地日志，避免重复迁入。
 
 | 批次 | 范围与状态 | 本地提交与证据 | 后端变化及原因 |
 | --- | --- | --- | --- |
-| 0 | 基线已核对，R1 复核完成，待 R2 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
+| 0 | 基线已核对，编码前两轮通过 | `3de3d9b3` 定向吸收 #594，`394bff9c` 规划与用例，见下方基线记录 | 无，仅主干验收规则、文档和检查 |
 | 1 | 待实施，三套入口 | WP2 | 计划无 |
 | 2 | 待实施，共享客户端 | WP3 | 计划无 |
 | 3 | 待实施，会话与订阅 | WP4 | R-01 不移植，R-02 先取证 |
@@ -119,6 +121,7 @@ mode: required
 - `fc0232cf` 的独立网页构建退出 0，`ui-assets.json` 固定比较制品。按 `npm.cmd --prefix clients run test:e2e` 在该导出目录运行两内核 432 项全过（`ui-dual.log`）。原版 `bench:timeline` 三轮，100、1000、10000 条及 20×10000 条每次更新读取 P95（微秒）依次为 28.5、21.5、18.9、5.5，操作计数对照见 `ui-timeline.log`，不覆盖 DOM 或真机。根、原后端 clients、Vue clients 各自在线 `npm audit` 退出 0，均为 0 项，见 `audit-0-*.json`。合并后的依赖及安全结论待检。
 - 旧版 `d194c78e` 独立干净导出。两层安装、网页及两程序发布构建退出 0。`base-programs.json` 记录 `target-baseline/release` 的 SHA-256，`auri.exe` 为 `CEF5CC57A5A8282A88E52CEFE00632746817DA04154F06103CE0C79285B0E14A`，`auri-desktop.exe` 为 `70C6EB24E07B5B4F3A58FDCC58F298737F4BBB953AB6B58187B62EDBE8286F59`。在私有新根 `daemon start --foreground`、`status --json`、`stop` 的旧节点独立实测退出 0（`base-node-smoke.json`），不计时。无数据迁移，回退以匹配旧桌面与同版节点、隔离合成根通过前后读写为条件。
 - 规划 `394bff9c` 的两项结构检查退出 0（`pre1-{suite,spec}.log`，145 个增量用例）。`node testing/ci/client-consumers.mjs` 六种组合通过。2026-12-16 20:14 +08:00 在线 `npm run check:supply:rust` 退出 0（cargo-deny 0.22.3，四项均通过，`base-supply*.{txt,log}`，核验时效与锁变动后须重查）。Gitleaks 8.30.1 由官方 GitHub Release 资产记录和校验清单双重核对，2026-12-16 20:09 +08:00 核实，Windows x64 压缩包 SHA-256 `d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e`。原规则全遮蔽扫描 `d194c78e..394bff9c` 两提交退出 0，完整可达历史 677 个提交，工具报告扫描 668 个，20 条告警，退出 1（VI-004，`base-scan-*.log`）。不对历史命中自行分类。
+- 原后端实测使用隔离临时用户目录和合成工程。Codex CLI 0.172.0 的 ACP-038 生命周期、agy 的 ACP-044 initialize、real_acp_new_fields 和 real_acp_matrix 空会话分别退出 0（`base-codex-lifecycle.json`、`base-agy-*.json`）。关闭测试登录及推理开关，不能证明真实回合、个人授权、恢复或桌面 UI。
 - 尚未独立执行增量用例。未验证项包括 PV1 至 PV8 的最终受测版本与全部实机条件。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
