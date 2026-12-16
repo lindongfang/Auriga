@@ -128,6 +128,9 @@ export async function recoverLaggedStream(
           ? !page.lastTurnComplete || page.lastTurn !== range.requiredThroughTurn
           : !page.firstTurnComplete || page.firstTurn !== range.requiredFromTurn)) return gap();
       } else if (previous) {
+        // 固定恢复仍用令牌取页。宿主同时声明下一轮时，续页必须从该轮开始。
+        if (previous.nextCursorTurn != null &&
+            previous.nextCursorTurn !== (main ? page.lastTurn : page.firstTurn)) return gap();
         if (main && (!previous.firstTurnComplete || !page.lastTurnComplete) &&
             previous.firstTurn !== page.lastTurn) return gap();
         if (!main && (!previous.lastTurnComplete || !page.firstTurnComplete) &&
@@ -145,7 +148,8 @@ export async function recoverLaggedStream(
       target.push(page);
       continuation = page.nextContinuation ?? undefined;
       if (continuation) {
-        if (empty || seen.has(continuation)) return gap();
+        if (empty || seen.has(continuation) ||
+            (page.nextCursorTurn != null && !(main ? page.firstTurnComplete : page.lastTurnComplete))) return gap();
         seen.add(continuation);
         continue;
       }

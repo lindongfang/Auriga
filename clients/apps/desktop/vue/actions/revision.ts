@@ -107,7 +107,8 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
       if (feeds.get(id) === target) feeds.delete(id);
       state.refreshingRevision = true;
       state.notice = "回退已确认，正在核对历史…";
-      const loading = target.load(false, next);
+      const requireEmpty = original.turnIndex === 0;
+      const loading = target.load(false, next, { requireEmpty });
       const index = target.model.index;
       await Promise.all([loading, api.refresh()]);
       if (state.disposed) return true;
@@ -136,7 +137,8 @@ export function revisionActions(state: ReturnType<typeof draft>, api: SessionApi
       }
       // 协议没有订阅成功回执。宿主在同一连接按顺序处理订阅和下一次查询。
       const side = await api.children(id, next);
-      if (!subscribed() || side.sessionId !== id || side.generation !== next || !Array.isArray(side.subagents)) {
+      if (!subscribed() || side.sessionId !== id || side.generation !== next || !Array.isArray(side.subagents) ||
+          (requireEmpty && side.subagents.length !== 0)) {
         unsent("回退已完成，未能确认新订阅或子会话版本，未重新发送。");
         return true;
       }

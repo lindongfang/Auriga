@@ -203,6 +203,7 @@ test("TSREF-009 多字节字符与 JSON 转义按整帧预检", async ({ page, h
 });
 
 const recoveryCalls = host => host.calls.filter(c => c.action === "session_history_page" && c.payload.targetSeq != null);
+const freshInput = "fresh-turn-after-reset";
 const markers = page => timeline(page).getByRole("article").filter({ hasText: "marker-during" });
 const during = host => host.control.filter(frame =>
   frame.subscriptionId === "probe-during" && frame.frame?.delta?.textDelta === "marker-during");
@@ -278,7 +279,7 @@ async function deliverStale(page, host, mode, generation, { target, requestId })
     await host.emit("host-disconnected", { reason: "test offline" });
     await expect(button(page, "重新连接宿主")).toBeVisible();
   } else {
-    // 夹具独立执行控制回退，不计入页面的编辑命令。
+    // 夹具独立回退并在新代输入不同正文。页面不应再次派发任何写命令。
     host.signal("after");
     await expect.poll(() => running(host)).toBe(false);
     const change = await host.command("session_revert", { sessionId: host.session, beforeTurnIndex: 0 });
@@ -286,14 +287,40 @@ async function deliverStale(page, host, mode, generation, { target, requestId })
     expect(change.generation).not.toBe(generation);
     await expect.poll(() => host.summaries.at(-1)?.find(row => row.sessionId === host.session)?.generation)
       .toBe(change.generation);
-    await expect(page.getByText("选择会话查看历史快照", { exact: true })).toBeVisible();
+    await expect.poll(() => host.subscriptions).toBe(4);
+    await expect(timeline(page).getByText("暂无历史消息", { exact: true })).toBeVisible();
+    await expect(page.getByText("选择会话查看历史快照", { exact: true })).toHaveCount(0);
+    expect(host.pages.filter(p => p.generation === change.generation)).toEqual([
+      expect.objectContaining({ sessionId: host.session, boundarySeq: 0, persistedWatermarkSeq: 0,
+        firstTurnComplete: true, lastTurnComplete: true, hasWriteGap: false, items: [] }),
+    ]);
+    const reads = host.calls.filter(c => c.payload?.generation === change.generation);
+    expect(reads.map(c => c.action).sort()).toEqual(["session_history_page", "session_subagents_list"]);
+    const sub = host.events.filter(e => e.type === "subscribe").at(-1);
+    expect(sub.target.streamId).toBe(host.session);
+    expect(sub.target.resumeCursor).toEqual({ generation: change.generation, lastEventSeq: 0 });
+    expect(host.appliedAtSubscribe).toEqual([false, false, false, false]);
+    const ack = await host.command("session_prompt", { sessionId: host.session, text: freshInput, attachmentBlobIds: [] });
+    expect(ack.sessionId).toBe(host.session);
+    await expect.poll(() => running(host)).toBe(false);
+    await expect(timeline(page).getByText(freshInput, { exact: true })).toHaveCount(1);
+    await expect(timeline(page).getByText("accepted", { exact: true })).toHaveCount(1);
+    const received = host.events.filter(e => e.type === "stream_delta" && e.subscriptionId === sub.subscriptionId);
+    expect(received.every(e => e.frame.stamp.generation === change.generation)).toBe(true);
+    for (const expected of [freshInput, "accepted"]) {
+      expect(received.filter(e => e.frame.delta.textDelta === expected)).toHaveLength(1);
+    }
   }
   await expect(markers(page)).toHaveCount(0);
   await host.emit("server-frame", host.oldPage);
   await page.evaluate(() => new Promise(done =>
     globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(done))));
   await expect(markers(page)).toHaveCount(0);
-  expect(host.subscriptions).toBe(3);
+  if (mode === "generation") {
+    await expect(timeline(page).getByText(freshInput, { exact: true })).toHaveCount(1);
+    await expect(timeline(page).getByText("accepted", { exact: true })).toHaveCount(1);
+  } else await expect(button(page, "重新连接宿主")).toBeVisible();
+  expect(host.subscriptions).toBe(mode === "generation" ? 4 : 3);
 }
 
 async function verifyRecovered(page, host, generation, { target, requestId }, text) {
@@ -371,7 +398,7 @@ for (const [diff, mode] of [
       await expect(page.getByRole("dialog", { name: "工作区详情" })).toContainText("同步有缺口");
     }
 
-    if (mode !== "recover") {
+    if (mode !== "recover" && mode !== "generation") {
       host.signal("after");
       if (mode !== "disconnect") await expect.poll(() => running(host)).toBe(false);
       expect(host.subscriptions).toBe(3);
@@ -380,7 +407,8 @@ for (const [diff, mode] of [
     expect(recoveryCalls(host).length).toBe(1);
     expect(host.welcomes).toBe(3);
     expect(writes(host)).toEqual(["session_revert", "session_prompt"]);
-    expect(host.driver()).toEqual([digest(original), "revert", digest(text), ...(mode === "generation" ? ["revert"] : [])]);
+    expect(host.driver()).toEqual([digest(original), "revert", digest(text),
+      ...(mode === "generation" ? ["revert", digest(freshInput)] : [])]);
     globalThis.console.log(JSON.stringify({ mode, limit, candidateBytes: lag.candidateBytes, target: lag.target,
       pending: host.waiting, attemptsMs: host.historyAttempts ?? host.attempts, subscriptions: host.subscriptions,
       appliedBeforeSubscribe: host.appliedAtSubscribe.at(-1), detailReads: host.reads.length }));

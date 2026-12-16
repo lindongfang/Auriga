@@ -1627,6 +1627,47 @@ it("TSREF-003/004 主子各一万项中断后按位置继续，应用前不推�
   expect([...state.mainItems,...state.subagentTimelines.child!.items].filter(it=>it.text==="new").map(it=>it.anchorSeq)).toEqual([1,9001,10001,20000]);
 });
 
+it.each([
+  { declared: 0, start: 0, outcome: "recovered" },
+  { declared: null, start: 0, outcome: "recovered" },
+  { declared: 1, start: 0, outcome: "gap" },
+  { declared: 0, start: 1, outcome: "gap" },
+])("IVW-009 预算暂停后仍按令牌续读，复核声明的 $declared 轮和实际 $start 轮", async ({ declared, start, outcome }) => {
+  const calls: SessionHistoryPageParams[] = [];
+  let deliver!: (frame: ServerFrame) => void;
+  const transport = new FrameSessionTransport({
+    preAuthorizedWelcome: async () => welcome(),
+    onFrame(handler) { deliver = handler; return () => {}; },
+    async send(frame) {
+      if (frame.type !== "command" || frame.command.action !== "session_history_page") return;
+      calls.push(frame.command.payload);
+      const first = calls.length === 1;
+      const turns = first ? [2] : start === 0 ? [0] : [0, 1];
+      const data: SessionHistoryPageResult = {
+        sessionId: "sess-1", generation: GEN1, recoveryId: "fixed", boundarySeq: 8,
+        requiredScopes: [{ requiredFromTurn: 0, requiredThroughTurn: 2 }],
+        firstTurn: turns[0]!, lastTurn: turns.at(-1)!, firstTurnComplete: true, lastTurnComplete: true,
+        nextContinuation: first ? "opaque" : null, nextCursorTurn: first ? declared : null,
+        hasWriteGap: false, persistedWatermarkSeq: 10,
+        items: turns.map(turnIndex => makeHistItem(6 + turnIndex, 6 + turnIndex, "same", "item", { turnIndex })),
+      };
+      queueMicrotask(() => deliver({ type: "command_result", requestId: frame.requestId,
+        outcome: { status: "ok", response: { action: "session_history_page", data } } }));
+    },
+  });
+  await transport.handshake(hello());
+  const paused = await recoverLaggedStream({
+    transport, sessionId: "sess-1", localAppliedSeq: 5, maxPages: 1,
+    createRequestId: () => String(calls.length), notice: { generation: GEN1, watermarkEventSeq: 8 },
+  });
+  if (paused.outcome !== "paused") throw new Error(paused.outcome);
+  expect(calls).toHaveLength(1);
+  expect((await paused.resume()).outcome).toBe(outcome);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ recoveryId: "fixed", continuation: "opaque" });
+  expect(calls[1]).not.toHaveProperty("cursorTurn");
+});
+
 it("DQA-01 旧代重启错误通过无代际查询重新发现宿主当前代", async () => {
   const sent: ClientFrame[] = [];
   const listeners = new Set<(f: ServerFrame) => void>();

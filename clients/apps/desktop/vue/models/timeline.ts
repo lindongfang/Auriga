@@ -9,10 +9,21 @@ export type History = SessionTimelineState;
 export type Message = History["mainItems"][number];
 export type Generation = History["generation"];
 
+export interface HistorySeam {
+  readonly token: string;
+  readonly boundary: number;
+  readonly gap: boolean;
+  readonly complete: boolean;
+  readonly turn: number;
+  readonly anchor: number;
+  readonly seen: ReadonlySet<string>;
+}
+
 export function timeline(nodeId: string, sessionId: string) {
   return shallowReactive({
     index: new TimelineIndex(nodeId, sessionId),
     history: null as History | null,
+    historySeams: new Map<string | null, HistorySeam>(),
     summaryFor: null as string | null,
     get displayGeneration(): string | null { return this.summaryFor ?? this.index.generation; },
     childEpoch: 0,

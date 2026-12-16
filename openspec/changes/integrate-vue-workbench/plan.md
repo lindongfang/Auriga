@@ -346,6 +346,9 @@ mode: required
 - 6.6 在 `96b8ae1b` 上分别校验目录、跟随与草稿的失权处理，以及平台启动结束后的窗口生命周期。T7-03、05 和 SQA-R1-04、06 均只改客户端。归档、恢复及删除在同一连接区分预检失败、拒绝和未知，保留推送先于回执的成功与原生删除失败提示。换代或换目标后忽略旧结果。
 - `fix-identity/red-*.log` 保留失败。`complete-*.log` 入库 185/185，原失权 6/6、管理回执 4/4，另 6 项附件交 6.7。`wp7-auth-stage-{types,unit}.log` 按本次暂存区隔离核对类型和 103/103。`wp7-lateexternal-r1-a.log` 中间候选的窗口生命周期及外部接管两内核共 42/42，含卸载后迟到平台、正常启动和保留页。终版构建另查。
 
+- 6.5 接续 `cd8bba22` 的连接与选区隔离，按 SQA-R1-01 至 03、T7-01、02 校验主子域带缺口拆轮、完轮双位置、固定补齐、换代与零轮。已有缺口重复暂停曾使并行子页失效，`fix-history/red-overlap-*.log` 单独复现，显式浏览同一缺口不重复中断。超过换代预算后等用户重读。无重放，未改后端。
+- `fix-history/` 保留各阶段失败与开发复核。`wp7-history-stage-{types,unit}.log` 暂存快照测试类型通过，5 文件 178/178。`wp7-prb-{history,resets,recovery}-dev1.log` 原反例共 24/24。`wp7-host-gen-r1-a.log` 真实 HeadlessHost、受控驱动，两内核断线与换代 4/4。挂起旧页时，新代按零位订阅，控制端只写一次全新输入，释放旧页后内容不回退。订阅计数为断线 3、换代 4。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

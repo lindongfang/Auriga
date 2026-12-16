@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { fixture } from "../support/turn";
 import type { ClientFrame } from "@auriga/contract-client";
-import { isStream, row, second, tick } from "../support/session-bridge";
+import { isStream, row, second, side as childIndex, tick } from "../support/session-bridge";
 import { editable, messageTime } from "../../apps/desktop/vue/shared/messages";
 
 const supports = { supportsRevert: true, supportsEffort: true, supportedEfforts: ["deep"] };
@@ -210,7 +210,8 @@ it.each([262143, 262144, 262145])("IVW-010 使用实际请求号预检完整 UTF
   f.finish();
 });
 
-it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "invalid", "cut", "empty-generation"])(
+it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "invalid", "cut", "empty-generation",
+  "watermark", "boundary", "both", "child-before", "child-after", "child-both", "nonempty", "delta"])(
   "IVW-010 第零轮完整空页与订阅次序 %s", async issue => {
     const f = await setup();
     const ready = f.feed.load(false);
@@ -239,15 +240,20 @@ it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "inva
     await tick();
     f.sync();
     const sides = f.commands("session_subagents_list").length;
+    const before = issue === "child-before" || issue === "child-both";
+    const after = issue === "child-after" || issue === "child-both";
+    const boundary = ["boundary", "both"].includes(issue) ? 1 : 0;
+    const watermark = ["watermark", "both"].includes(issue) ? 1 : 0;
     f.reply("session_history_page", { ...page("new"), firstTurn: null, lastTurn: null,
       generation: issue === "empty-generation" ? null : "new",
-      firstTurnComplete: issue !== "cut", boundarySeq: 0, persistedWatermarkSeq: 0, items: [] });
-    f.reply("session_subagents_list", side);
+      firstTurnComplete: issue !== "cut", boundarySeq: boundary, persistedWatermarkSeq: watermark, items: [],
+      ...(issue === "nonempty" && page("new")) });
+    f.reply("session_subagents_list", before ? { ...side, subagents: childIndex.subagents } : side);
     await tick();
     expect(f.commands("session_prompt")).toHaveLength(0);
     expect(f.commands("session_subagents_list")).toHaveLength(sides);
     const sub = f.frames.map(x => x.frame).findLast(isStream);
-    if (!["cut", "empty-generation"].includes(issue)) {
+    if (!before && !["cut", "empty-generation", "nonempty", "watermark", "boundary", "both"].includes(issue)) {
       expect(sub?.target.resumeCursor).toEqual({ generation: "new", lastEventSeq: 0 });
       if (issue === "new-draft") {
         f.turn.edit("刷新期间的新稿");
@@ -265,7 +271,12 @@ it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "inva
             subscriptionId: sub!.subscriptionId, reason: "unknown", category: "unauthorized", message: "private-marker" });
         }
         if (issue === "busy") f.update({ generation: "new", isRunning: true, capabilities: supports });
-        f.reply("session_subagents_list", { ...side, generation: issue === "stale" ? "old" : "new" }, issue === "invalid");
+        if (issue === "delta") f.deliver({ type: "stream_delta", subscriptionId: sub!.subscriptionId, frame: {
+          streamId: "s", stamp: { generation: "new", eventSeq: 1, anchorSeq: 1 }, mergeMode: "replace",
+          delta: { itemKey: "concurrent", turnIndex: 0, kind: "assistant_message", textDelta: "one", isComplete: true },
+        } });
+        f.reply("session_subagents_list", { ...side, generation: issue === "stale" ? "old" : "new",
+          subagents: after ? childIndex.subagents : [] }, issue === "invalid");
         await tick();
       }
     } else expect(sub).toBeUndefined();
@@ -277,6 +288,8 @@ it.each(["ok", "new-draft", "denied", "closed", "failed", "stale", "busy", "inva
     if (!ok) {
       expect([f.state.text, f.state.revisionText]).toContain("  编辑  ");
       expect(f.state.notice).not.toContain("private-marker");
+      expect(f.state.notice).toContain("未重新发送");
     }
+    expect(f.commands("session_revert")).toHaveLength(1);
     f.finish();
   });

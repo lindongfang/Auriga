@@ -1,7 +1,11 @@
 import type { SessionApi } from "../backend/api";
 import { timeline, freshIndex, feedMap, type Generation } from "../models/timeline";
 import { canResume, type DirectoryNode, type SessionRow } from "../shared/directory";
-import { combinedPage, historyChain } from "./history-chain";
+import { combinedPage, historyChain, readableHistory, rememberSeam } from "./history-chain";
+
+function isGeneration(value: string | null): value is NonNullable<Generation> {
+  return typeof value === "string" && value.trim().length > 0;
+}
 
 export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
   const id = row.sessionId;
@@ -12,12 +16,14 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
   let pageVersion = 0;
   let subscription: ReturnType<SessionApi["follow"]> | undefined;
   let resetCount = 0;
+  let rebuilding: Generation = null;
   let resume: { generation: NonNullable<Generation>; lastEventSeq: number } | null = null;
 
   function stop() {
     epoch++;
     pageVersion++;
     following = false;
+    rebuilding = null;
     subscription?.stop();
     subscription = undefined;
     model.childEpoch++;
@@ -30,19 +36,38 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     model.mode = gap ? "gap" : "interrupted";
   }
 
+  function rebuild(generation: string | null) {
+    if (!isGeneration(generation) || ++resetCount > 2) {
+      interrupt();
+      resume = null;
+      model.summaryFor = null;
+      model.history = null;
+      model.historySeams.clear();
+      model.index = freshIndex(nodeId, id);
+      return;
+    }
+    return load(true, generation);
+  }
+
   function subscribe() {
     const snapshot = model.history;
     if (!snapshot || disposed || !following) return;
     const version = ++epoch;
     const valid = () => !disposed && version === epoch;
     const index = model.index;
+    const subscribedFor = row.generation;
     let lag: { scopes: string[]; summary: string | null } | undefined;
+    rebuilding = null;
     model.mode = "following";
     try {
       const handle = api.follow(id, {
         initialCursor: resume,
         getExpandedSubagentIds() {
           if (!valid()) return [];
+          if (row.generation !== subscribedFor && row.generation !== resume?.generation) {
+            void rebuild(row.generation);
+            return [];
+          }
           if (!lag) {
             lag = { scopes: [...model.expandedScopes], summary: row.generation };
             pageVersion++;
@@ -67,16 +92,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
           resume = { generation: frame.stamp.generation, lastEventSeq: frame.stamp.eventSeq };
         },
         onReset(generation) {
-          if (!valid()) return;
-          if (++resetCount > 2) {
-            interrupt();
-            resume = null;
-            model.summaryFor = null;
-            model.history = null;
-            model.index = freshIndex(nodeId, id);
-            return;
-          }
-          return load(true, generation);
+          if (valid()) return rebuild(generation);
         },
         onGap() { if (valid()) interrupt(true); },
         onRecovered(result) {
@@ -85,6 +101,9 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
               (resume && resume.generation !== result.generation) || !index.recover(result, lag.scopes)) {
             interrupt(true);
             return;
+          }
+          for (const scope of model.historySeams.keys()) {
+            if (scope !== null && !lag.scopes.includes(scope)) model.historySeams.delete(scope);
           }
           lag = undefined;
           model.summaryFor = null;
@@ -106,16 +125,19 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     }
   }
 
-  async function load(live: boolean, generation: Generation = null) {
+  async function load(live: boolean, generation: Generation = null, { requireEmpty = false } = {}) {
     if (disposed) return;
     stop();
     following = live;
+    if (generation === null) resetCount = 0;
+    if (live) rebuilding = generation;
     const version = epoch;
     const requestedFor = row.generation;
     const active = () => version === epoch && api.valid() &&
       (row.generation === requestedFor || (generation !== null && row.generation === generation));
     model.summaryFor = null;
     model.index = freshIndex(nodeId, id);
+    model.historySeams.clear();
     model.history = null;
     model.readError = false;
     model.reading = true;
@@ -131,10 +153,13 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
       const page = pages[0]!;
       const expected = page.generation ?? null;
       const index = model.index;
-      if (!active() || (!expected && side.subagents.length !== 0) ||
+      if (!active() || !Array.isArray(side.subagents) || (!expected && side.subagents.length !== 0) ||
+          (requireEmpty && (pages.length !== 1 || page.items.length !== 0 || page.boundarySeq !== 0 ||
+            page.persistedWatermarkSeq !== 0 || side.subagents.length !== 0)) ||
           !index.initialize(pages, side)) throw new Error("历史不一致");
       // 冷态摘要可能使用本次启动期占位代际。它仅绑定本次读取，不能用于流游标。
       if (generation === null) model.summaryFor = requestedFor;
+      rememberSeam(model, pages.at(-1)!);
       model.history = index.snapshot();
       model.reading = false;
       if (model.history.hasWriteGap) return interrupt(true);
@@ -150,8 +175,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
 
   async function earlier() {
     const prior = model.history;
-    const readable = ["snapshot", "following"].includes(model.mode) || (model.mode === "gap" && prior?.hasWriteGap);
-    if (disposed || model.reading || !readable || !prior ||
+    if (disposed || model.reading || !readableHistory(model) || !prior ||
         (prior.mainNextCursorTurn === null && !prior.mainNextContinuation)) return;
     const ticket = ++pageVersion;
     const index = model.index;
@@ -162,13 +186,14 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     model.readError = false;
     try {
       const pages = await historyChain(api, id, prior.generation, null, prior.mainNextCursorTurn,
-        prior.mainNextContinuation, active);
+        prior.mainNextContinuation, active, model.historySeams);
       if (ticket !== pageVersion) return;
       if (!active() || !index.complete(index.begin({ kind: "history", scope: null }), combinedPage(pages), true, true)) {
         throw new Error("历史不一致");
       }
+      rememberSeam(model, pages.at(-1)!);
       model.history = index.snapshot();
-      if (model.history.hasWriteGap) interrupt(true);
+      if (model.history.hasWriteGap && model.mode !== "gap") interrupt(true);
     } catch {
       if (ticket === pageVersion) model.readError = true;
     } finally {
@@ -180,8 +205,11 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
     initialSend() { return subscription?.initialSend(); },
     get row() { return row; },
     set row(current: SessionRow) {
-      if (row.generation !== current.generation && model.mode === "recovering" && model.history) interrupt();
+      const changed = row.generation !== current.generation;
       row = current;
+      // 滞后流已经退订，不能再等它发重置。与流重置共用重建预算和旧请求失效逻辑。
+      if (changed && following && model.mode === "recovering" &&
+          (model.history || (rebuilding && rebuilding !== current.generation))) void rebuild(current.generation);
     },
     get following() { return following; },
     get disposed() { return disposed; },
@@ -195,6 +223,7 @@ export function createFeed(nodeId: string, row: SessionRow, api: SessionApi) {
       disposed = true;
       stop();
       model.history = null;
+      model.historySeams.clear();
       model.index = freshIndex(nodeId, id);
     },
   };
