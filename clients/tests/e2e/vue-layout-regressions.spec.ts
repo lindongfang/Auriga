@@ -108,7 +108,7 @@ test("VPRD-002 阅读区单独缩短时保持跟随与手动阅读位置", async
   expect(errors).toEqual([]);
 });
 
-test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取消跟随", async ({ page }) => {
+test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取消跟随", async ({ page, browserName }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 800 });
   const { button, errors, probe } = await layout(page);
   await button("Test s").click();
@@ -119,36 +119,62 @@ test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取�
     const start = el.getBoundingClientRect().top;
     const first = [...el.querySelectorAll("article[aria-posinset]")].find(row => row.getBoundingClientRect().bottom > start);
     return { height: el.clientHeight, top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop,
-      anchor: first?.getAttribute("aria-posinset") };
+      anchor: first?.getAttribute("aria-posinset"), offset: first ? first.getBoundingClientRect().top - start : undefined };
   });
   await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
   const initial = await measure();
-  await reader.evaluate(el => { el.style.maxHeight = (el.clientHeight - 100) + "px"; });
-  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
-  expect((await measure()).height).toBe(initial.height - 100);
+  // 原生滚动与下一任务的先后不固定。每次都核对跟随，只有错过目标时序才继续改变高度。
+  type Movement = { height: number; top: number; gap: number };
+  const samples = browserName === "chromium" ? 4 : 1;
+  let late = false;
+  for (let sample = 1; sample <= samples && !late; sample++) {
+    await reader.evaluate((el, height) => { el.style.maxHeight = (height - 100) + "px"; }, initial.height);
+    await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+    expect((await measure()).height).toBe(initial.height - 100);
 
-  // 浏览器会在增高时收回越界滚距。在紧随布局的下一任务里再缩短，只改变视口，不合成滚动事件。
-  const expanded = await reader.evaluate((el, height) => new Promise<number>(resolve => {
-    const changes = new ResizeObserver(() => {
-      if (el.clientHeight !== height) return;
-      changes.disconnect();
-      const top = el.scrollTop;
-      const tasks = new MessageChannel();
-      tasks.port1.onmessage = () => {
-        tasks.port1.close();
-        tasks.port2.close();
-        el.style.maxHeight = (height - 75) + "px";
-        resolve(top);
+    // 只改变视口，不派发滚动事件。增高时浏览器会收回越界滚距，下一任务再缩短。
+    const expanded = await reader.evaluate((el, height) => new Promise<{ top: number; events: Movement[] }>(resolve => {
+      let top: number | undefined;
+      const events: Movement[] = [];
+      const record = (event: Event) => {
+        if (event.isTrusted && event.target === el) events.push({
+          height: el.clientHeight, top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+        });
       };
-      tasks.port2.postMessage(null);
+      const changes = new ResizeObserver(() => {
+        if (top !== undefined) {
+          if (el.clientHeight !== height - 75) return;
+          changes.disconnect();
+          el.removeEventListener("scroll", record, true);
+          resolve({ top, events });
+          return;
+        }
+        if (el.clientHeight !== height) return;
+        top = el.scrollTop;
+        el.addEventListener("scroll", record, { capture: true, passive: true });
+        const tasks = new MessageChannel();
+        tasks.port1.onmessage = () => {
+          tasks.port1.close();
+          tasks.port2.close();
+          el.style.maxHeight = (height - 75) + "px";
+        };
+        tasks.port2.postMessage(null);
+      });
+      changes.observe(el);
+      el.style.removeProperty("max-height");
+    }), initial.height);
+    expect(Math.abs(expanded.top - initial.top)).toBeLessThan(2);
+    late = expanded.events.some(event =>
+      event.height === initial.height - 75 && event.top === expanded.top && event.gap > 28);
+    await testInfo.attach("native-scroll-" + sample, {
+      body: JSON.stringify({ ...expanded, late }), contentType: "application/json",
     });
-    changes.observe(el);
-    el.style.removeProperty("max-height");
-  }), initial.height);
-  expect(Math.abs(expanded - initial.top)).toBeLessThan(2);
-  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
-  expect((await measure()).height).toBe(initial.height - 75);
-  await expect(button("回到最新")).toBeHidden();
+    await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+    expect((await measure()).height).toBe(initial.height - 75);
+    await expect(button("回到最新")).toBeHidden();
+  }
+  // WebKit 可以在不同阶段分发事件，只核对实际跟随行为，不声称复现。
+  if (browserName === "chromium") expect(late, "须观察到缩短后、重新跟随前的原生滚动").toBe(true);
 
   await reader.hover();
   await page.mouse.wheel(0, -170);
@@ -156,13 +182,21 @@ test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取�
   const manual = await measure();
   expect(manual.gap).toBeGreaterThan(100);
   expect(manual.anchor).toBeTruthy();
+  expect(manual.offset).toBeDefined();
   await reader.evaluate(el => { el.style.maxHeight = (el.clientHeight - 50) + "px"; });
   const shorter = await measure();
   expect(shorter.height).toBe(manual.height - 50);
   expect(Math.abs(shorter.top - manual.top)).toBeLessThan(2);
   expect(shorter.anchor).toBe(manual.anchor);
+  expect(Math.abs(shorter.offset! - manual.offset!)).toBeLessThan(2);
   expect(shorter.gap).toBeGreaterThan(manual.gap);
   await reader.evaluate(el => el.style.removeProperty("max-height"));
+  const restored = await measure();
+  await testInfo.attach("manual-anchor", { body: JSON.stringify({ manual, shorter, restored }), contentType: "application/json" });
+  expect(restored.height).toBe(initial.height);
+  expect(restored.anchor).toBe(manual.anchor);
+  expect(Math.abs(restored.offset! - manual.offset!)).toBeLessThan(2);
+  expect(Math.abs(restored.top - manual.top)).toBeLessThan(2);
   await expect(button("回到最新")).toBeVisible();
   await button("回到最新").click();
   await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
