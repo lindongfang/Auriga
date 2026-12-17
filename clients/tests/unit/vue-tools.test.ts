@@ -19,6 +19,12 @@ it("VTOOL-001 名称、预览与合同标识", () => {
   expect(view.summary.isTruncated).toBe(true);
 });
 
+it("VTOOL-001 有效尾连字符完整保留，额外路径不能生成读取入口", () => {
+  const resource = id + "-";
+  const view = toolDisplay("[Read] " + uri + "/more\n" + uri + "-\nhttp://auriga-blob.localhost/" + resource);
+  expect(view.resources).toEqual([resource]);
+});
+
 function pages(fetcher: typeof fetch) {
   vi.stubGlobal("navigator", { userAgent: "Windows" });
   vi.stubGlobal("fetch", fetcher);

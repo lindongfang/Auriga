@@ -703,6 +703,28 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
     expect(summary.totalLines).toBe(40);
   });
 
+  it("VTOOL-001 资源标识按协议字符集完整匹配，不截取非法长串或路径前缀", () => {
+    const start = "auriga-blob://localhost/";
+    const windows = "http://auriga-blob.localhost/";
+    const min = "a".repeat(15) + "-";
+    const max = "b".repeat(63) + "-";
+    const exact = "c".repeat(64);
+    for (const scheme of [start, windows]) {
+      expect(extractBlobReferences(scheme + min)).toEqual([min]);
+      expect(extractBlobReferences(scheme + max)).toEqual([max]);
+      expect(extractBlobReferences("(" + scheme + exact + ").")).toEqual([exact]);
+      expect(extractBlobReferences(scheme + min + "。")).toEqual([min]);
+      for (const suffix of ["-", "-d", "X", "_", ".txt", "/part", "\\part", "%20", "?next", "#part",
+        "+extra", "@extra", ":80", "&tail", "=more", "中"]) {
+        expect(extractBlobReferences(scheme + exact + suffix)).toEqual([]);
+      }
+      expect(extractBlobReferences("other-" + scheme + min)).toEqual([]);
+      expect(extractBlobReferences("链接：" + scheme + min + "， 继续")).toEqual([min]);
+      expect(extractBlobReferences("`" + scheme + exact + "`")).toEqual([exact]);
+    }
+    expect(extractBlobReferences(start + min + " " + windows + min + "\n" + start + max)).toEqual([min, max]);
+  });
+
   it("PROT-025 投影器透传 promptStatus：applyHistoryPage 与 applyStreamDelta（replace/append）", () => {
     let state = createEmptySessionTimeline("node-a", "sess-1", GEN1);
     const hist: SessionHistoryPageResult = {

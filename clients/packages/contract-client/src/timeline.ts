@@ -850,8 +850,9 @@ export function parseStructuredDiff(text: string): readonly StructuredDiffBlock[
   return blocks;
 }
 
+// 连字符属于标识。只在正文边界结束，不能把多余路径或非法后缀截成另一份资源。
 const VALID_BLOB_URI_RE =
-  /\b(?:auriga-blob:\/\/localhost|http:\/\/auriga-blob\.localhost)\/([a-z0-9-]{16,64})\b/g;
+  /(?:^|[^\w+./\\-])(?:auriga-blob:\/\/localhost|http:\/\/auriga-blob\.localhost)\/([a-z0-9-]{16,64})(?=$|[\s)\]}>"'`，。；：！？、）】》”’]|[.,:;!](?:\s|$))/g;
 
 /** 从文本中提取合法 `auriga-blob` 资源标识列表（去重并保持出现顺序）。 */
 export function extractBlobReferences(text: string): readonly string[] {

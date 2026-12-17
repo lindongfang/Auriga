@@ -58,6 +58,28 @@ async function setup(page: Page) {
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
 
+  test("VTOOL-001 从完整工具链接读取，不截断尾部连字符", async ({ page }) => {
+    const resource = id + "-";
+    const { button, errors } = await candidate(page, true, ["[Build] " + path + "/extra\n" + path + "-"]);
+    const requests: string[] = [];
+    await page.exposeFunction("recordToolRange", (url: string) => { requests.push(url); });
+    await page.evaluate(() => {
+      window.fetch = async input => {
+        const send = Reflect.get(window, "recordToolRange") as (url: string) => Promise<void>;
+        await send(String(input));
+        return new Response("range-complete", { headers: { "Content-Type": "text/plain" } });
+      };
+    });
+    await page.locator("summary").filter({ hasText: "Build" }).click();
+    await expect(button("加载输出 2")).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await button("加载输出 1").click();
+    await expect(page.getByLabel("分段输出")).toHaveText("range-complete");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.endsWith("/nodes/L/" + resource)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
   test("VTOOL-002 跨节点同名会话不复用输出", async ({ page }) => {
     const { button, errors } = await candidate(page, true, [tools[0]!]);
     await page.evaluate(() => {
