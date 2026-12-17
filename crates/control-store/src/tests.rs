@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 
+mod appr_005;
+
 pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
