@@ -1,10 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function candidate(page: Page, commands = false, prompts: string[] = []) {
+export async function candidate(page: Page, commands = false, prompts: string[] = [], fileText?: string) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", e => { if (e.type() === "error" || e.text().includes("file-marker")) errors.push(e.type()); });
-  await page.addInitScript(({ rich, prompts }: { rich: boolean; prompts: string[] }) => {
+  await page.addInitScript(({ rich, prompts, fileText }: { rich: boolean; prompts: string[]; fileText: string | undefined }) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (name: string, payload: unknown) => callbacks.get(listeners.get("auriga://" + name)!)!({ payload });
@@ -25,7 +25,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
     let copied = "";
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text: string) => { copied = text; } } });
     const base = Array.from({ length: 22 }, (_, i) => "row-" + (i + 1)).join("\n");
-    const content = base.replace("row-2\n", "file-marker<img src=x>\n").replace("row-19", "changed");
+    const content = fileText ?? base.replace("row-2\n", "file-marker<img src=x>\n").replace("row-19", "changed");
     const patch = "@@ -1 +1 @@\n-old\n+past\n";
     const nativeFetch = window.fetch;
     window.fetch = async (url, init) => {
@@ -106,7 +106,7 @@ export async function candidate(page: Page, commands = false, prompts: string[] 
         },
       },
     });
-  }, { rich: commands, prompts });
+  }, { rich: commands, prompts, fileText });
   await page.goto("http://127.0.0.1:4175");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Atlas").click();

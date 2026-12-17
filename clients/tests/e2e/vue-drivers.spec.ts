@@ -44,7 +44,12 @@ async function candidate(page: Page, admin = false, disconnect = "") {
           if (action === "harness_config_update") {
             const i = harnesses.findIndex(h => h.harnessId === payload.harnessId);
             if (i < 0) harnesses.push({ capabilities, ...payload });
-            else Object.assign(harnesses[i]!, payload);
+            else {
+              Object.assign(harnesses[i]!, payload);
+              if (payload.harnessId === "beta") {
+                harnesses[i]!.capabilities = payload.enabled ? capabilities : { ...capabilities, permissionModes: [] };
+              }
+            }
           }
           if (action === "harness_config_remove") harnesses.splice(harnesses.findIndex(h => h.harnessId === payload.harnessId), 1);
           const data = action === "session_list" ? { sessions: [] }
@@ -76,6 +81,44 @@ async function candidate(page: Page, admin = false, disconnect = "") {
   const writes = () => page.evaluate(() => (window as Window & { writes?: unknown[] }).writes!);
   return { button, dialog, calls, finish, writes };
 }
+
+test("ACP-103 已停用驱动不携带过期模式重新启用，清除须显式选择", async ({ page }) => {
+  const { button, calls, finish, writes } = await candidate(page);
+  await button("智能体驱动").click();
+  const edit = button("编辑 beta");
+  const enabled = page.getByLabel("启用驱动");
+  const save = button("保存驱动");
+  await edit.click();
+  await page.getByLabel(/完全访问/).check();
+  await enabled.uncheck();
+  await save.click();
+  await edit.click();
+  const disabled = { harnessId: "beta", enabled: false, customProgram: null, defaultPermissionMode: "full" };
+  expect(await writes()).toEqual([disabled]);
+  await expect(page.getByLabel(/完全访问/)).toHaveCount(0);
+  const native = page.getByLabel("遵循原生默认");
+  await expect(native).not.toBeChecked();
+  await enabled.check();
+  await save.click();
+  await expect(page.getByText("请选择当前驱动支持的权限模式")).toBeVisible();
+  expect(await writes()).toEqual([disabled]);
+
+  await native.check();
+  await save.click();
+  await edit.click();
+  const restored = { ...disabled, enabled: true, defaultPermissionMode: null };
+  expect(await writes()).toEqual([disabled, restored]);
+  await expect(native).toBeChecked();
+  await page.getByLabel(/完全访问/).check();
+  await save.click();
+  await expect(edit).toBeVisible();
+  expect(await writes()).toEqual([disabled, restored, { ...disabled, enabled: true }]);
+  expect((await calls()).filter(c => c.includes("/harness_"))).toEqual([
+    "L/harness_config_list", "L/harness_config_update", "L/harness_config_list",
+    "L/harness_config_update", "L/harness_config_list", "L/harness_config_update", "L/harness_config_list",
+  ]);
+  await finish();
+});
 
 for (const write of [true, false]) test("VDRV-003 驱动断连只提示在途写入 " + write, async ({ page }) => {
   const { button, dialog, calls, finish } = await candidate(page, false, write ? "harness_reload_env" : "harness_config_list");

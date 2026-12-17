@@ -4,6 +4,38 @@ import { candidate } from "../support/file-session";
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
 
+  test("WKBN-025 纯文本着色与跨行多次命中按全局序号导航", async ({ page }) => {
+    const line = 'const badge = "<script>text</script>"; // badge note';
+    const { open, button, stage, errors } = await candidate(page, false, [], line + "\nreturn badge;");
+    await open();
+    await button("src/a.ts").click();
+    const code = stage.locator(".code");
+    await expect(code.locator("code").first()).toHaveText(line);
+    await expect(code.locator(".tok-kw").first()).toHaveText("const");
+    await expect(code.locator(".tok-cmt")).toContainText("badge note");
+    await expect(code.locator("script")).toHaveCount(0);
+    await button("页内搜索").click();
+    const query = page.getByLabel("查找代码");
+    await query.fill("BADGE");
+    for (const [i, prefix] of ["const ", line.slice(0, line.lastIndexOf("badge")), "return "].entries()) {
+      if (i > 0) await query.press("Enter");
+      await expect(stage.locator(".count-label")).toHaveText((i + 1) + "/3");
+      const match = code.locator("mark");
+      await expect(match).toHaveText("badge");
+      expect(await match.evaluate(m => m.previousSibling?.textContent)).toBe(prefix);
+      await expect(code.locator("script")).toHaveCount(0);
+      await expect(code.locator("code").first()).toHaveText(line);
+    }
+    await query.press("Enter");
+    await expect(stage.locator(".count-label")).toHaveText("1/3");
+    await query.press("Shift+Enter");
+    await expect(stage.locator(".count-label")).toHaveText("3/3");
+    await query.press("Escape");
+    await expect(code.locator("mark")).toHaveCount(0);
+    await expect(code.locator(".tok-cmt")).toContainText("badge note");
+    expect(errors).toEqual([]);
+  });
+
   test("VFIL-001 切换文件、读取双源和限制", async ({ page }) => {
     const { open, button, probe, errors, stage } = await candidate(page);
     expect((await probe()).calls).not.toContain("workspace_files_list");

@@ -65,6 +65,29 @@ it.each(["Windows", "Linux", "Macintosh"])("VFIL-001 节点与跨段 UTF-8 %s", 
   expect(offset).toBe(cap);
 });
 
+it("VFIL-001 首段完整响应原样读取，恰达上限时不追加请求", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Windows" });
+  const raw = new TextEncoder().encode("精确边界");
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    expect(url).toBe("http://auriga-blob.localhost/nodes/R/ws-test");
+    expect(new Headers(init.headers).get("Range")).toBe("bytes=0-" + (raw.length - 1));
+    return new Response(raw, { status: 200, headers: { "Content-Length": String(raw.length) } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  await expect(readTextBlob("R", "ws-test", new AbortController().signal, raw.length)).resolves.toBe("精确边界");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each([3, 4])("VFIL-001 总长不明的 206 响应不能视为完整文件或继续越界探测 %i", async size => {
+  vi.stubGlobal("navigator", { userAgent: "Linux" });
+  const fetcher = vi.fn(async () => new Response(new Uint8Array(size), {
+    status: 206, headers: { "Content-Range": "bytes 0-" + (size - 1) + "/*" },
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  await expect(readTextBlob("R", "ws-test", new AbortController().signal, 3)).rejects.toThrow(size === 3 ? "分段响应无效" : "正文超限");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it.each(["redirect", "range", "over", "aborted"])("VFIL-001 拒绝异常旁路 %s", async fault => {
   vi.stubGlobal("navigator", { userAgent: "Linux" });
   vi.stubGlobal("fetch", async () => fault === "redirect" ? Response.redirect("https://invalid.test") :
