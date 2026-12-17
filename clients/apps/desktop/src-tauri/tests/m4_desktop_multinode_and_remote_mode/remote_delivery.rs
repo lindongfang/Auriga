@@ -784,3 +784,6 @@ async fn ivw_023_signed_ranges_for_git_versions_and_subscribed_tool_link() {
     pool.shutdown();
     host.shutdown().await;
 }
+
+#[path = "handshake.rs"]
+mod handshake;

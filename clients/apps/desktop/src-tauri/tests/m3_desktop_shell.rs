@@ -8,6 +8,10 @@ mod support;
 #[cfg(windows)]
 #[path = "m3_desktop_shell/attachment.rs"]
 mod attachment;
+#[path = "m3_desktop_shell/ingress_boundary.rs"]
+mod ingress_boundary;
+#[path = "m3_desktop_shell/request_stall.rs"]
+mod request_stall;
 
 use std::collections::BTreeMap;
 use std::fs;
