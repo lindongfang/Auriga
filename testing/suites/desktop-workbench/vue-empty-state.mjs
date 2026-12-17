@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { testFile } from "./vue-upgrade-state.mjs";
 
 // 仅在两程序均已退出后读取本轮空根。不输出数据库内容、路径或身份。
-function verify(root) {
+function verify(root, catalog) {
   const tables = [
     ["control.db", ["sessions", "workspaces", "approval_audit"]],
     ["transcript.db", ["transcript_sessions", "transcript_events", "session_blob_refs", "blobs"]],
@@ -21,6 +21,13 @@ function verify(root) {
     } finally {
       db.close();
     }
+  }
+  if (catalog) {
+    const pid = readFileSync(testFile(root, "driver.pid"), "utf8");
+    assert.match(pid, /^[1-9][0-9]*$/);
+    const frames = readFileSync(testFile(root, "mock.jsonl"), "utf8").trimEnd().split(/\r?\n/);
+    assert.ok(frames.map(frame => JSON.parse(frame).method).join(",") === "initialize,initialized,model/list");
+    return Number(pid);
   }
   for (const stamp of ["driver.pid", "mock.jsonl"]) assert.equal(existsSync(join(root, stamp)), false);
 }
@@ -55,10 +62,10 @@ function verifyCleaned(root) {
 }
 
 try {
-  verify(process.argv[2]);
-  const cleaned = ["BlobSolid", "BlobVue"].includes(process.argv[3]);
+  const catalog = verify(process.argv[2], process.argv[3] === "BlobSolidCatalog");
+  const cleaned = ["BlobSolid", "BlobVue", "BlobSolidCatalog"].includes(process.argv[3]);
   if (cleaned) verifyCleaned(process.argv[2]);
-  console.log(JSON.stringify({ empty: true, ...(cleaned ? { cleaned } : {}) }));
+  console.log(JSON.stringify({ empty: true, catalog, ...(cleaned ? { cleaned } : {}) }));
 } catch (error) {
   const position = /vue-empty-state\.mjs:\d+:\d+/.exec(error?.stack ?? "")?.[0] ?? "unknown";
   console.log(JSON.stringify({ failed: true, position }));

@@ -94,11 +94,35 @@ export async function readAcrossRelease(stream, expected, during) {
   }
 }
 
+// 对照组只计启动期已知的 style-src-attr 拦截。首次附件操作后所有违规都须失败。
+export function startupBoundary(compare) {
+  let initial = true, failures = 0, other = false;
+  return {
+    violation(event) {
+      if (compare && initial && event.effectiveDirective === "style-src-attr" && event.blockedURI === "inline") {
+        failures++;
+      } else {
+        other = true;
+      }
+    },
+    begin() {
+      check(initial && (!compare || failures === 1), "startup");
+      initial = false;
+      return failures;
+    },
+    verify() {
+      check(!initial && !other, "policy");
+    },
+  };
+}
+
 function mount() {
   const solid = document.getElementById("root");
   const vue = document.getElementById("workbench");
   check(Boolean(solid) !== Boolean(vue), "entry");
-  const mode = solid ? "BlobSolid" : "BlobVue";
+  const compare = Boolean(document.querySelector("script[data-solid-catalog]"));
+  check(!compare || solid, "entry");
+  const mode = compare ? "BlobSolidCatalog" : solid ? "BlobSolid" : "BlobVue";
   const api = window.__TAURI_INTERNALS__;
   const status = document.createElement("button");
   const sample = document.createElement("code");
@@ -128,12 +152,14 @@ function mount() {
     observe(input instanceof Request ? input.url : String(input), true);
     return fetchOriginal(...args);
   };
-  document.addEventListener("securitypolicyviolation", () => { problem = true; });
+  const policy = startupBoundary(compare);
+  document.addEventListener("securitypolicyviolation", policy.violation);
   const resources = new PerformanceObserver(list => {
     for (const entry of list.getEntries()) observe(entry.name, false);
   });
   resources.observe({ type: "resource", buffered: true });
   function audit(wanted) {
+    policy.verify();
     for (const entry of resources.takeRecords()) observe(entry.name, false);
     check(!problem && location.href === current && count === wanted && expected === undefined, "traffic");
     check(!document.body.textContent.includes(marker), "visible");
@@ -187,6 +213,12 @@ function mount() {
 
   const literal = "<svg><title>窗边晨光</title></svg>";
   async function prepare() {
+    const failures = policy.begin();
+    if (compare) {
+      const notice = document.createElement("code");
+      notice.textContent = "QA Solid initial style failures " + failures;
+      panel.append(notice);
+    }
     node = await localNode();
     audit(0);
     const pixels = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AAAAAgABfgUN0gAAAABJRU5ErkJggg==");

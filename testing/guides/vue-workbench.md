@@ -79,6 +79,9 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
 | `Upgrade` | 另给 `-BaselineDir` 与两个预先核实的 `BaselineNode`、`BaselineDesktop` 哈希。旧版写入、备份验证、新版读取与写入、旧版回读和再次升级共用一份全新合成根。可选 `-SmokeExisting` 要求 `Upgrade` 与受控夹具，在两版已完成首次写入且全部进程退出后分别复启五次。安装服务回滚须另验 |
 | `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
+| `Receipts` | `--observe-receipts` 和受控 Codex，两个真实窗口分别指向独立 WebView 目录。第一窗口改名的成功回执暂扣，第二窗口再次改名后放行。复验一次回执不可用，检查可见提示、历史、命令标识、两库实收及重启后的状态 |
+| `BlobVue`、`BlobSolid` | 从 `dist/vue-candidate`、`dist/web` 分别用 `--observe-blob vue`、`--observe-blob solid` 构建两个独立主窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。保留旧入口的启动失败 |
+| `BlobSolidCatalog` | 只用于归因，另用 `--observe-blob solid-catalog`。旧入口启动已知的一次目录探测与一次内联样式拦截均须复现。首个附件操作后任何新增请求到驱动、额外策略违规或资源异常都要失败。该对照不能冲销 `BlobSolid` 或代替 `BlobVue` |
 | `Attachments`、`Resume` | 系统文件选择器、真实恢复需要独立环境。`-RealCodex` 另限事先授权、专用无个人记录的配置及独立核对的真实驱动与模型。不能以受控模拟替代 |
 
 执行 `Concurrent` 时使用 Node 可执行文件的真实路径，不接受重解析点。Node 版本管理器若使用符号链接，先核对实际文件与入口的 SHA-256 一致，在本次 pwsh 内将实际目录置于 PATH 首位，子进程仍使用隔离目录。核实两个文件后把以下键加到 `$hashes` 并传入当前观察版的程序对。脚本只把受控夹具复制到全新测试根的 bin，主机真实配置保持原样。

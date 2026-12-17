@@ -8,7 +8,7 @@ CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出
 回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobSolidCatalog','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
@@ -25,7 +25,7 @@ $script:driverProcess=$null
 $script:daemon=$null
 $script:wire=$null
 $useAcpFixture=$Mode -in 'Latency','Acp','Compact'
-$blobWindow=$Mode -in 'BlobSolid','BlobVue'
+$blobWindow=$Mode -in 'BlobSolid','BlobSolidCatalog','BlobVue'
 
 function Assert-PlainPath([string]$Path) {
   if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'local path required' }
@@ -162,7 +162,7 @@ function Start-FixtureWindow {
   $script:app=[Diagnostics.Process]::Start($spec)
   $null=$app.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   $null=$app.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-  $firstAction=if ($version -eq 'Baseline' -or $Mode -eq 'BlobSolid') { '新建' } else { '新建会话' }
+  $firstAction=if ($version -eq 'Baseline' -or $Mode -in 'BlobSolid','BlobSolidCatalog') { '新建' } else { '新建会话' }
   $null=Find-Control $firstAction 'Button' 60
   Assert-TestDaemon
 }
@@ -664,7 +664,10 @@ try {
     if ($result.empty -ne $true) { throw 'missing empty state evidence' }
     if ($blobWindow) {
       if ($result.cleaned -ne $true) { throw 'missing blob cleanup evidence' }
-      Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files"
+      if ($Mode -eq 'BlobSolidCatalog') {
+        if (!$result.catalog -or $result.catalog -ne $script:catalogPid) { throw 'catalog receipt missing' }
+        Write-Host 'PASS BlobSolidCatalog one initial model listing, no additional requests, sessions, transcripts, leases or remaining files'
+      } else { Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files" }
     } else { Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs' }
   } elseif ($Mode -eq 'Upgrade') {
     $otherFolder=New-RunDirectory additional

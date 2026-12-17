@@ -31,7 +31,13 @@ function Submit-ReceiptRename([string]$From,[string]$To) {
   $menu=[System.Windows.Automation.TreeWalker]::ControlViewWalker.GetNextSibling($row)
   if (!$menu -or $menu.Current.Name -cne '会话行快捷菜单' -or !$menu.Current.IsEnabled -or
       $menu.Current.ControlType.ProgrammaticName -ne 'ControlType.Button') { throw 'target menu ambiguous' }
-  $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  if ($menu.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsExpandCollapsePatternAvailableProperty)) {
+    $pattern=$menu.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($pattern.Current.ExpandCollapseState -ne 'Collapsed') { throw 'menu already open' }
+    $pattern.Expand()
+  } elseif ($menu.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)) {
+    $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  } else { throw 'menu has no accessible action' }
   Press-Button '重命名'
   Assert-Field '会话标题' $From
   Set-Field '会话标题' $To

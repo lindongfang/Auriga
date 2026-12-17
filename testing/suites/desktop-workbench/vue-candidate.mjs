@@ -29,7 +29,7 @@ function assets(distDir = dist, solid = false) {
 
 // 观察脚本仅进入独立测试目录。交叠组、文件组与回执组在测试副本包装桥调用，其余组直接复制已构建资产。
 function withObserver(kind, source) {
-  const solid = kind === "blob-solid";
+  const solid = kind === "blob-solid" || kind === "blob-solid-catalog";
   const handover = kind === "handover";
   const dir = mkdtempSync(join(app, "dist", "qa-" + kind + "-"));
   if (handover || kind === "files" || kind === "receipts") {
@@ -46,7 +46,8 @@ function withObserver(kind, source) {
   const html = readFileSync(page, "utf8");
   const entry = '<script type="module"';
   assert.ok(html.includes(entry));
-  writeFileSync(page, html.replace(entry, '<script type="module" src="/qa-observer.js"></script>\n    ' + entry));
+  const flag = kind === "blob-solid-catalog" ? " data-solid-catalog" : "";
+  writeFileSync(page, html.replace(entry, '<script type="module" src="/qa-observer.js"' + flag + '></script>\n    ' + entry));
   const script = kind.startsWith("blob-") ? "vue-blob.mjs" : ["files", "paste", "latency", "receipts"].includes(kind) ? `vue-${kind}.mjs` : "vue-refresh.mjs";
   const observer = readFileSync(new URL(script, import.meta.url), "utf8");
   const schedule = handover ? readFileSync(new URL("vue-handover.mjs", import.meta.url), "utf8") : "";
@@ -62,8 +63,8 @@ export function candidate({ targetDir, release = false, withMock = false, observ
   const target = resolve(targetDir);
   assert.notEqual(target.toLowerCase(), resolve(root, "target").toLowerCase());
   assert.ok(!relative(root, target).startsWith("clients"), "输出目录不能位于 clients 中");
-  assert.ok(observeBlob === undefined || ["solid", "vue"].includes(observeBlob));
-  const solid = observeBlob === "solid";
+  assert.ok(observeBlob === undefined || ["solid", "solid-catalog", "vue"].includes(observeBlob));
+  const solid = observeBlob === "solid" || observeBlob === "solid-catalog";
   const source = solid ? join(app, "dist/web") : dist;
   const webSha256 = assets(source, solid);
   const probes = [observeRefresh && "refresh", observeHandover && "handover", observeLatency && "latency", observePaste && "paste", observeFiles && "files",

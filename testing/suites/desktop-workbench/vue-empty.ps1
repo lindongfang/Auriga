@@ -6,13 +6,13 @@ function Assert-EmptyDriver {
 }
 
 function Get-EmptyIdentity {
-  Assert-EmptyDriver
+  if ($Mode -eq 'BlobSolidCatalog') { Assert-SolidCatalog } else { Assert-EmptyDriver }
   Assert-Artifact CandidateNode "$bin/auri.exe"
   $raw=Invoke-FixtureProcess "$bin/auri.exe" (@('status','--json')+$cliArgs) -Capture
   $target=ConvertFrom-Json -InputObject $raw -AsHashtable
   if (!$target.nodeId -or $target.remoteGatewayEnabled -ne $false -or
       $target.identityFingerprint -notmatch '^[a-f0-9]{64}$') { throw 'unexpected empty node' }
-  Assert-EmptyDriver
+  if ($Mode -eq 'BlobSolidCatalog') { Assert-SolidCatalog } else { Assert-EmptyDriver }
   return $target
 }
 
