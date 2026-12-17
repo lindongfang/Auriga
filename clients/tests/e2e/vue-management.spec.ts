@@ -12,8 +12,11 @@ async function candidate(page: Page) {
     const remote = { nodeId: "R", label: "远端", status: "connected", grantedScope: "remote_client",
       connectionGeneration: 1, acceptedFeatures: [] };
     const initial = { sessionId: "s", generation: "g", title: "测试对话", archived: false };
-    let rows: (typeof initial & { harnessId?: string; workspacePath?: string })[] = [initial];
+    type Row = typeof initial & { harnessId?: string; workspacePath?: string };
+    const byNode = new Map<string, Row[]>();
     const commands: string[] = [];
+    const writes: string[] = [];
+    const ids = new Set<string>();
     let fault = "";
     const deferred: ((reject: boolean) => void)[] = [];
     Object.assign(window, {
@@ -38,6 +41,15 @@ async function candidate(page: Page) {
           if (f.type === "subscribe" || f.type === "unsubscribe") return;
           const { action, payload } = f.command;
           commands.push(action);
+          const node = args.nodeId ?? "L";
+          let rows: Row[] = byNode.get(node) ?? [initial];
+          const write = ["session_rename", "session_archive", "session_delete_hard"].includes(action);
+          if (write) {
+            if (!f.requestId || ids.has(f.requestId)) throw Error("会话写入请求号缺失或重复");
+            ids.add(f.requestId);
+            const op = action === "session_archive" ? action + "/" + String(payload.archived) : action;
+            writes.push(node + "/" + op);
+          }
           let data: object = {};
           let failed = false;
           switch (action) {
@@ -52,7 +64,9 @@ async function candidate(page: Page) {
               break;
             }
             case "session_rename":
-              if (fault !== "write") rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
+              if (fault !== "write" || node === "L") {
+                rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, title: payload.title } : r);
+              }
               data = { sessionId: payload.sessionId } satisfies SessionMutationAck; break;
             case "session_archive":
               rows = rows.map(r => r.sessionId === payload.sessionId ? { ...r, archived: payload.archived } : r);
@@ -82,6 +96,7 @@ async function candidate(page: Page) {
             }
             default: throw new Error("unexpected " + action);
           }
+          byNode.set(node, rows);
           const reply = (reject = false) => {
             const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject
               ? { status: "err", message: "test", category: "internal_unavailable" }
@@ -90,13 +105,18 @@ async function candidate(page: Page) {
             else emit("server-frame", frame);
           };
           if ((fault === "hold" && ["session_history_page", "session_create"].includes(action)) ||
-              (fault === "write" && action === "session_rename") ||
+              (fault === "write" && write) ||
               (fault === "reads" && (action === "harness_config_list" || (action === "session_list" && payload.includeArchived)))) deferred.push(reply);
           else reply();
         },
       },
       manageProbe(mode: string) {
+        if (mode === "writes") return writes;
         fault = mode;
+        if (mode === "release-old" || mode === "reject-old") {
+          if (deferred.length !== 2) throw new Error("应有两笔挂起写入");
+          deferred.shift()!(mode === "reject-old");
+        }
         if (mode === "release" || mode === "reject") {
           const queue = deferred.splice(0);
           if (!queue.length) throw new Error("没有挂起的请求");
@@ -158,6 +178,56 @@ for (const outcome of ["release", "reject"]) {
     await expect(page.getByText("会话已重命名")).toHaveCount(0);
     await check();
   });
+}
+
+for (const kind of ["归档", "恢复", "彻底删除"]) {
+  for (const outcome of ["release-old", "reject-old"]) {
+    test("IVW-003/VSMS-003 " + kind + "派发后断连 " + outcome, async ({ page }) => {
+      const { button, enter, probe, check } = await candidate(page);
+      const more = async (name: string) => {
+        await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
+        await page.locator(".session-popover").getByRole("button", { name, exact: true }).click();
+      };
+      await enter("远端");
+      await more(kind === "恢复" ? "归档" : kind);
+      if (kind === "恢复") {
+        await button("确认归档会话").click();
+        await expect(button("测试对话")).toHaveCount(0);
+        await button("归档").click();
+        await button("测试对话").click();
+        await button("恢复会话").click();
+      }
+      await probe("write");
+      await button(kind === "彻底删除" ? "确认彻底删除" : "确认" + kind + "会话").click();
+      await expect(button("提交中…")).toBeVisible();
+      const sent = kind === "恢复" ? ["R/session_archive/true", "R/session_archive/false"]
+        : [kind === "归档" ? "R/session_archive/true" : "R/session_delete_hard"];
+      await expect.poll(() => probe("writes")).toEqual(sent);
+      await probe("disconnect");
+      await expect(page.getByRole("alert")).toContainText("操作结果未知");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+
+      await probe("reconnect");
+      await enter("本机");
+      await more("重命名");
+      const field = page.getByLabel("会话标题");
+      await field.fill("本机新名");
+      await probe("write");
+      await button("确认重命名").click();
+      await expect(button("提交中…")).toBeVisible();
+      const expected = [...sent, "L/session_rename"];
+      await expect.poll(() => probe("writes")).toEqual(expected);
+      await probe(outcome);
+      await expect(field).toHaveValue("本机新名");
+      await expect(button("提交中…")).toBeVisible();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+      await expect(page.getByText(/会话已(归档|恢复|删除)/)).toHaveCount(0);
+      await probe("release");
+      await expect(button("本机新名")).toBeVisible();
+      expect(await probe("writes")).toEqual(expected);
+      await check();
+    });
+  }
 }
 
 test("VSMS-003 取消配置和切换节点后交付旧归档列表", async ({ page }) => {

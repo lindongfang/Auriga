@@ -2,13 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 
 test.describe("IVS-010/VPRD-003 窗口启动回调", () => {
   test.use({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Safari/537.36" });
-  for (const mode of ["normal", "persisted", "unmounted"]) test(mode, async ({ page }) => {
+  for (const mode of ["normal", "persisted", "unmounted", "rejected"]) test(mode, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", () => errors.push("page"));
-    await page.addInitScript(() => {
-      let release!: () => void;
-      const boot = new Promise<void>(resolve => { release = resolve; });
+    await page.context().addInitScript(() => {
+      let release!: (fail: boolean) => void;
+      const boot = new Promise<boolean>(resolve => { release = resolve; });
       const listeners = new Map<number, string>();
+      const callbacks = new Map<number, (event: unknown) => void>();
       let ready = false;
       let next = 0;
       let opened = 0;
@@ -20,16 +21,17 @@ test.describe("IVS-010/VPRD-003 窗口启动回调", () => {
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
         __TAURI_INTERNALS__: {
           metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-          transformCallback() { return ++next; },
-          unregisterCallback() {},
-          async invoke(command: string, args: { event: string; eventId: number }) {
+          transformCallback(fn: (event: unknown) => void) { callbacks.set(++next, fn); return next; },
+          unregisterCallback(id: number) { callbacks.delete(id); },
+          async invoke(command: string, args: { event: string; eventId: number; handler: number }) {
             if (command === "plugin:event|listen") {
-              listeners.set(++next, args.event);
+              listeners.set(args.handler, args.event);
               opened++;
               if (args.event === "tauri://resize") resizes++;
-              return next;
+              return args.handler;
             }
             if (command === "plugin:event|unlisten") {
+              callbacks.delete(args.eventId);
               listeners.delete(args.eventId);
               closed++;
               return;
@@ -38,40 +40,63 @@ test.describe("IVS-010/VPRD-003 窗口启动回调", () => {
             if (command === "desktop_remote_nodes_list") return [];
             if (command === "desktop_bootstrap_state") {
               ready = true;
-              await boot;
+              if (await boot) throw new Error("启动失败");
               return { nodeId: "L", platform: "tauri-windows", connected: false,
                 grantedScope: "local_owner", acceptedFeatures: [] };
             }
           },
         },
         releaseBoot: release,
+        fireResize() {
+          for (const [id, event] of listeners) if (event === "tauri://resize") {
+            callbacks.get(id)!({ event, id, payload: { width: 900, height: 700 } });
+          }
+        },
         bootCounts: () => ({ ready, opened, closed, resizes, checks, active: listeners.size,
           mounted: !!document.querySelector("#workbench")?.children.length, platform: document.documentElement.dataset.platform }),
       });
     });
-    const counts = () => page.evaluate(() => (window as typeof window & { bootCounts(): object }).bootCounts());
-    const hide = (persisted: boolean) => page.evaluate(value => {
+    const counts = (target: Page) => target.evaluate(() => (window as typeof window & { bootCounts(): object }).bootCounts());
+    const resize = (target: Page) => target.evaluate(() => (window as typeof window & { fireResize(): void }).fireResize());
+    const release = (target: Page, fail = false) => target.evaluate(async reject => {
+      (window as typeof window & { releaseBoot(fail: boolean): void }).releaseBoot(reject);
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    }, fail);
+    const hide = (target: Page, persisted: boolean) => target.evaluate(value => {
       window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: value }));
     }, persisted);
     await page.goto("/");
     const initial = { ready: true, opened: 5, closed: 0, resizes: 0, checks: 0, active: 5,
       mounted: true, platform: "tauri-linux" };
-    await expect.poll(counts).toEqual(initial);
-    if (mode !== "normal") await hide(mode === "persisted");
+    await expect.poll(() => counts(page)).toEqual(initial);
+    const running = { ...initial, opened: 6, active: 6, checks: 1, resizes: 1, platform: "tauri-windows" };
+    const stale = mode === "unmounted" || mode === "rejected";
+    if (mode !== "normal") await hide(page, mode === "persisted");
     const disposed = { ...initial, closed: 5, active: 0, mounted: false };
-    await expect.poll(counts).toEqual(mode === "unmounted" ? disposed : initial);
-    await page.evaluate(async () => {
-      (window as typeof window & { releaseBoot(): void }).releaseBoot();
-      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-    });
-    if (mode === "unmounted") {
-      expect(await counts()).toEqual(disposed);
-    } else {
-      const running = { ...initial, opened: 6, active: 6, checks: 1, resizes: 1, platform: "tauri-windows" };
-      await expect.poll(counts).toEqual(running);
-      await hide(false);
-      await expect.poll(counts).toEqual({ ...running, active: 0, closed: 6, mounted: false });
+    await expect.poll(() => counts(page)).toEqual(stale ? disposed : initial);
+    const current = stale ? await page.context().newPage() : page;
+    if (stale) {
+      current.on("pageerror", () => errors.push("new page"));
+      await current.goto("/");
+      await expect.poll(() => counts(current)).toEqual(initial);
     }
+    await release(current);
+    await expect.poll(() => counts(current)).toEqual(running);
+    if (stale) {
+      await page.bringToFront();
+      await release(page, mode === "rejected");
+      await resize(page);
+      expect(await counts(page)).toEqual(disposed);
+      await current.bringToFront();
+    } else if (mode === "persisted") {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    }
+    await resize(current);
+    const observed = { ...running, checks: 2 };
+    await expect.poll(() => counts(current)).toEqual(observed);
+    await hide(current, false);
+    await expect.poll(() => counts(current)).toEqual({ ...observed, active: 0, closed: 6, mounted: false });
+    if (stale) await current.close();
     expect(errors).toEqual([]);
   });
 });

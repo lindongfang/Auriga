@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { HistoryDetailParams } from "@auriga/contract-client";
 
-type Scenario = "long" | "facts" | "messages" | "live";
+type Scenario = "long" | "facts" | "messages" | "live" | "inline" | "reference";
 type Probe = { calls: HistoryDetailParams[]; copies: number[]; writes: string[] };
 const action = (root: Page | Locator, name: string) => root.getByRole("button", { name, exact: true });
 
@@ -20,14 +20,23 @@ async function open(page: Page, scenario: Scenario) {
     const writes: string[] = [];
     const bodies = new Map<string, string>();
     const encoder = new TextEncoder();
-    const raw = (n: number) => "  " + "x".repeat(65533) + "🌳中段" + n + "\n<img src=x onerror=alert(1)>" +
-      (mode === "long" && n === 1 ? "y".repeat(3 * 65536) : "") + "\n末尾" + n + "  ";
+    const size = mode === "inline" ? 4096 : mode === "reference" ? 4097 : 0;
+    const raw = (n: number) => {
+      if (size) {
+        const head = "  " + "x".repeat(1600) + "\n**中段**" + n;
+        const tail = "\n末尾" + n + "  ";
+        return head + "y".repeat(size - encoder.encode(head + tail).length) + tail;
+      }
+      return "  " + "x".repeat(65533) + "🌳中段" + n + "\n<img src=x onerror=alert(1)>" +
+        (mode === "long" && n === 1 ? "y".repeat(3 * 65536) : "") + "\n末尾" + n + "  ";
+    };
     const item = (n: number, kind: string, field: HistoryDetailParams["field"] = "message", text = raw(n)) => {
       const revision = [n, n, 0].join("-");
+      if (size && encoder.encode(text).length !== size) throw Error("消息字节数错配");
       bodies.set(revision, text);
-      return { kind, itemKey: "same", turnIndex: n, isComplete: true, text: text.slice(0, 1024),
+      return { kind, itemKey: "same", turnIndex: n, isComplete: true, text: mode === "inline" ? text : text.slice(0, 1024),
         stamp: { generation: "g", eventSeq: n, anchorSeq: n }, mergeMode: "replace",
-        details: [{ field, revision, rawBytes: encoder.encode(text).length, status: "available" }] };
+        details: mode === "inline" ? null : [{ field, revision, rawBytes: encoder.encode(text).length, status: "available" }] };
     };
     const items = mode === "facts" ? [
       { ...item(1, "reasoning_block", "reasoning", "公开摘要"), display: { reasoningSource: "summary", blockIndex: 0 } },
@@ -198,6 +207,26 @@ test("IVW-007 取消和错段不推进，无关锚点更新保留进度，追加
   await expect(first.getByLabel("正文详情")).toHaveCount(0);
   await check();
 });
+
+for (const mode of ["inline", "reference"] as const) {
+  test("VMSG-001 用户与已完成助手复制边界 " + (mode === "inline" ? 4096 : 4097), async ({ page }) => {
+    const { article, probe, check } = await open(page, mode);
+    expect((await probe()).copies).toEqual([]);
+    const draft = page.getByLabel("消息正文");
+    await draft.fill("保留草稿");
+    for (const n of [1, 2]) {
+      const selected = [1, 2].slice(0, n);
+      await action(article(n), "复制消息").click();
+      await expect.poll(async () => (await probe()).copies).toEqual(selected);
+      const calls = (await probe()).calls;
+      expect(calls.map(p => [p.field, p.itemKey, p.revision, p.offset])).toEqual(
+        mode === "inline" ? [] : selected.map(i => ["message", "same", [i, i, 0].join("-"), 0]),
+      );
+      await expect(draft).toHaveValue("保留草稿");
+    }
+    await check();
+  });
+}
 
 test("VMSG-001/002 和 VCTX-004 仅完整原文进入剪贴板、编辑区与空草稿", async ({ page }) => {
   const { article, probe, matches, check } = await open(page, "messages");

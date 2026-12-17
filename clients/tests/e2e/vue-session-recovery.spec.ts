@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { markdown, observeDisplay, sample } from "../support/display-boundary";
 
 type Action = "ended" | "temporary" | "unsafe" | "holdSuccess" | "hold" | "release" | "lost" | "offline" | "online" | "inspect";
 type Request = { sessionId?: string; text?: string; attachmentBlobIds?: string[]; title?: string; harnessId?: string;
@@ -7,11 +8,11 @@ type Observed = { calls: string[]; prompts: { node: string; payload: Request }[]
   uploads: string[]; watches: string[]; follows: string[]; retries: number };
 
 // 只替代桌面命令和订阅对端，浏览器通过工作台真实编辑框发送。独立核对原生实收。
-async function prepare(page: Page) {
+async function prepare(page: Page, measure = false) {
   const errors: string[] = [];
   page.on("pageerror", () => errors.push("page"));
   page.on("console", m => { if (m.type() === "error" || m.text().includes("private-marker")) errors.push("console"); });
-  await page.addInitScript(() => {
+  await page.addInitScript(display => {
     const handlers = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
     const emit = (name: string, payload: unknown) => handlers.get(listeners.get("auriga://" + name)!)!({ payload });
@@ -25,11 +26,13 @@ async function prepare(page: Page) {
     const remoteRows = [{ ...base, sessionId: "same", title: "远端同号会话" }];
     let created: (typeof base & { sessionId: string; title: string }) | undefined;
     const log: Observed = { calls: [], prompts: [], uploads: [], created: [], watches: [], follows: [], retries: 0 };
+    const calls: { nodeId: string; action: string; payload: Request }[] = [];
     let next: Action = "inspect";
     let release: (() => void) | undefined;
     Object.assign(window, {
       isTauri: true,
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+      displayCalls: () => calls,
       recoveryTest(mode: Action) {
         if (mode === "offline") emit("remote-node-state", { ...remote, status: "disconnected", disconnectCategory: "network_unreachable" });
         if (mode === "online") emit("remote-node-state", { ...remote, connectionGeneration: 2 });
@@ -72,6 +75,7 @@ async function prepare(page: Page) {
           if (f.type !== "command") throw Error("意外控制帧");
           const { action, payload } = f.command;
           log.calls.push(action);
+          if (display) calls.push({ nodeId: node, action, payload });
           const reply = (data: object, category?: string, message?: string) => {
             const frame = { type: "command_result", requestId: f.requestId, outcome: category
               ? { status: "err", category, message } : { status: "ok", response: { action, data } } };
@@ -85,7 +89,8 @@ async function prepare(page: Page) {
             case "session_history_page": return reply({ sessionId, generation: "g", firstTurn: 1, lastTurn: 1,
               firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null, nextContinuation: null,
               boundarySeq: 1, persistedWatermarkSeq: 1, hasWriteGap: false,
-              items: [{ kind: "user_prompt", mergeMode: "replace", text: "历史-" + node + "-" + sessionId,
+              items: [{ kind: display ? "assistant_message" : "user_prompt", mergeMode: "replace",
+                text: "历史-" + node + "-" + sessionId + (display && !args.nodeId ? " " + display.markdown : ""),
                 itemKey: "history", turnIndex: 1, isComplete: true, stamp: { generation: "g", anchorSeq: 1, eventSeq: 1 } }] });
             case "harness_config_list": return reply({ harnesses: [{ harnessId: "Custom", enabled: true }] });
             case "session_create":
@@ -110,6 +115,7 @@ async function prepare(page: Page) {
               if (outcome === "ended") return reply({}, "capability_unsupported",
                 "当前工具不支持会话恢复，原会话已结束。请新建会话继续使用，历史记录仍可查看。");
               if (outcome === "temporary") return reply({}, "internal_unavailable", "本次会话恢复失败，请稍后重试原会话。");
+              if (display && outcome === "unsafe") return reply({}, "internal_unavailable", display.refused);
               if (outcome === "unsafe") return reply({}, "internal_unavailable", "private-marker<img src=x>" + "x".repeat(480));
               return reply({ sessionId, runId: "r" });
             }
@@ -118,7 +124,7 @@ async function prepare(page: Page) {
         },
       },
     });
-  });
+  }, measure ? { markdown, refused: sample.refused } : null);
   const probe = (mode: Action = "inspect") => page.evaluate(m =>
     (window as typeof window & { recoveryTest(mode: Action): Observed }).recoveryTest(m), mode);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -154,6 +160,16 @@ async function prepare(page: Page) {
   await select("本机旧会话");
   return { probe, button, input, status, list, select, switchNode, check };
 }
+
+test("IVS-005 HINTG-016 Vue 本机显示与拒绝回执计数", async ({ page, baseURL }) => {
+  const finish = await observeDisplay(page, baseURL);
+  const { input, probe, status } = await prepare(page, true);
+  await probe("unsafe");
+  await input.fill(sample.draft);
+  await input.press("Enter");
+  await status.filter({ hasText: "先核对会话记录" }).waitFor();
+  await finish("L", "same");
+});
 
 for (const width of [1280, 390]) test.describe("会话恢复 " + width, () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });

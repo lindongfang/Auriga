@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 const url = "http://127.0.0.1:4186";
 export default defineConfig({
   testDir: "./tests/host",
-  testMatch: ["**/vue-edit.spec.mjs", "**/vue-history.spec.mjs", "**/vue-viewport.spec.mjs", "**/vue-external.spec.mjs"],
+  testMatch: ["**/vue-edit.spec.mjs", "**/vue-history.spec.mjs", "**/vue-viewport.spec.mjs",
+    "**/vue-external.spec.mjs", "**/vue-prompts.spec.mjs"],
   // 既有脚本离线编译并核验两个测试程序。仅替代桌面壳，浏览器始终加载候选。
   globalSetup: "./tests/host/build.mjs",
   outputDir: "test-results/host-vue",
