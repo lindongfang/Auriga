@@ -1,5 +1,5 @@
-//! IVS-005 / IVS-012 的原生层。真实连接池、回环 TLS 网关和隔离节点。
-//! 用回调替身接收窗口事件，模拟驱动只作冷会话配置。测试所有者经本机协议批准临时身份。
+//! IVS-005 / IVS-012 / IVW-023 的原生层。真实连接池、回环 TLS 网关和隔离节点。
+//! 用回调替身接收窗口事件，模拟驱动在 IVW-023 专用场景回送合成工具引用。测试所有者经本机协议批准临时身份。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use auriga_desktop::desktop::blob_protocol::BlobProtocolResponse;
 use auriga_protocol::{
-    CommandOutcome, DeviceRevokeParams, DisconnectReason, SessionListParams, SessionRenameParams,
-    SubscriptionCloseReason, SubscriptionTarget, WatchState, WatchTopic,
+    CommandOutcome, DeviceRevokeParams, DisconnectReason, SessionListParams, SessionPromptParams,
+    SessionRenameParams, SubscriptionCloseReason, SubscriptionTarget, TimelineItemKind, WatchState,
+    WatchTopic, WorkspaceReadFileParams,
 };
 use tokio::sync::broadcast;
 
@@ -165,14 +166,24 @@ async fn read_part(
     node_id: &str,
     range: &str,
 ) -> BlobProtocolResponse {
+    read_blob_part(Some(local), pool, node_id, SHARED_BLOB, range).await
+}
+
+async fn read_blob_part(
+    local: Option<&DesktopClientSlot>,
+    pool: &Arc<RemoteNodePool>,
+    node_id: &str,
+    blob_id: &str,
+    range: &str,
+) -> BlobProtocolResponse {
     let response = handle_multinode_blob_request(
-        Some(local),
+        local,
         pool,
         true,
         MAIN_ORIGIN,
         "GET",
         &[MAIN_ORIGIN],
-        &format!("/nodes/{node_id}/{SHARED_BLOB}"),
+        &format!("/nodes/{node_id}/{blob_id}"),
         Some(range),
     )
     .await
@@ -549,4 +560,227 @@ async fn ivs_012_late_unsubscribe_preserves_new_generation_and_healthy_node() {
     drop(proxy);
     host_a.shutdown().await;
     host_b.shutdown().await;
+}
+
+const FILE_PATH: &str = "ranges.txt";
+
+fn seed_git_file(workspace: &Path, base: &str, current: &str) {
+    let git = auriga_node::test_support::resolve_git_executable(&std::collections::BTreeMap::new())
+        .expect("git on test PATH");
+    // 夹具独立建库，不继承调用者的工作树、索引、模板、钩子和全局配置。
+    let run = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(&git);
+        cmd.current_dir(workspace)
+            .env_clear()
+            .env("HOME", workspace)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", workspace.join(".gitconfig"))
+            .args(["-c", "user.name=Auriga Test"])
+            .args(["-c", "user.email=auriga-test@example.invalid"])
+            .args(args);
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", root);
+        }
+        assert!(
+            cmd.output().expect("run fixture git").status.success(),
+            "isolated git setup failed"
+        );
+    };
+    run(&["init", "--template=", "-b", "main"]);
+    let file = workspace.join(FILE_PATH);
+    std::fs::write(&file, base).expect("write baseline");
+    run(&["add", "--", FILE_PATH]);
+    run(&["commit", "--no-gpg-sign", "-m", "baseline"]);
+    std::fs::write(file, current).expect("write current version");
+}
+
+async fn check_two_parts(
+    pool: &Arc<RemoteNodePool>,
+    node: &RemoteNodeSnapshot,
+    id: &str,
+    expected: &str,
+    page: usize,
+) {
+    let total = expected.len();
+    assert!(page < total && total <= 2 * page && !expected.is_char_boundary(page));
+    let mut joined = Vec::with_capacity(total);
+    for (start, end) in [(0, page), (page, total)] {
+        let span = format!("{start}-{}", end - 1);
+        let part = read_blob_part(None, pool, &node.node_id, id, &format!("bytes={span}")).await;
+        assert_part(
+            &part,
+            &format!("bytes {span}/{total}"),
+            &expected.as_bytes()[start..end],
+        );
+        joined.extend_from_slice(&part.body);
+    }
+    assert!(
+        std::str::from_utf8(&joined) == Ok(expected),
+        "split UTF-8 did not round-trip"
+    );
+}
+
+// 同一 WSS 连接上，命令回执与时间线增量可能交错。只接受该订阅实际送达的工具正文。
+async fn receive_tool_link(
+    pool: &RemoteNodePool,
+    node: &RemoteNodeSnapshot,
+    inbox: &mut Inbox,
+    session: &str,
+) -> String {
+    const STREAM: &str = "ivw023-stream";
+    const PROMPT: &str = "ivw023-prompt";
+    let subscribe = ClientFrame::Subscribe {
+        subscription_id: STREAM.into(),
+        target: SubscriptionTarget::CursorStream {
+            stream_id: session.into(),
+            resume_cursor: None,
+        },
+    };
+    send(pool, node, subscribe).await;
+    let prompt = ClientFrame::Command {
+        request_id: PROMPT.into(),
+        command: CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session.into(),
+            text: "[IVW023_TOOL_LINK]".into(),
+            attachment_blob_ids: vec![],
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }),
+    };
+    send(pool, node, prompt).await;
+    let mut accepted = false;
+    let mut finished = false;
+    let mut link = None;
+    while !accepted || !finished {
+        match inbox.frame(node).await {
+            ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionPrompt(ack),
+                    },
+            } => {
+                assert!(!accepted);
+                assert_eq!(request_id, PROMPT);
+                assert_eq!(ack.session_id, session);
+                accepted = true;
+            }
+            ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            } => {
+                assert_eq!(subscription_id, STREAM);
+                assert_eq!(frame.stream_id, session);
+                let delta = frame.delta;
+                assert!(delta.subagent_session_id.is_none());
+                if delta.kind == TimelineItemKind::ToolCall {
+                    assert!(link.is_none() && delta.is_complete);
+                    assert_eq!(
+                        delta.item_key,
+                        format!("t{}:tool_call:ivw023-read", delta.turn_index)
+                    );
+                    let id = delta
+                        .text_delta
+                        .as_deref()
+                        .and_then(|text| text.strip_prefix("[Read] auriga-blob://localhost/"))
+                        .expect("missing tool resource");
+                    assert!(auriga_protocol::sideband::is_valid_blob_id(id));
+                    link = Some(id.to_owned());
+                } else if delta.item_key.ends_with(":turn_end") {
+                    assert_eq!(delta.kind, TimelineItemKind::AssistantMessage);
+                    assert!(delta.is_complete && link.is_some());
+                    finished = true;
+                }
+            }
+            _ => panic!("unexpected response to the subscribed mock turn"),
+        }
+    }
+    inbox.unsubscribe(pool, node, STREAM).await;
+    link.expect("received tool resource")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ivw_023_signed_ranges_for_git_versions_and_subscribed_tool_link() {
+    const FILE_PAGE: usize = 256 * 1024;
+    const TOOL_PAGE: usize = 64 * 1024;
+    const TOOL_ID: &str = "ivw023-tool-0001";
+
+    let tmp = TempTestDir::new_private("ivw023-ranges");
+    let (paths, workspace) = build_test_paths(&tmp, "remote");
+    let base = format!("{}基-base", "B".repeat(FILE_PAGE - 1));
+    let current = format!("{}新-current", "C".repeat(FILE_PAGE - 1));
+    seed_git_file(&workspace, &base, &current);
+    let host = start_test_host(paths);
+    let session = create_session(&host, &workspace, "ranges").await;
+    let (_, address, _) = enable_remote_gateway_on_host(&host).await;
+    let pool = test_pool(&tmp, "ivw023-client", None);
+    let mut inbox = Inbox::attach(&pool);
+    let node = pair(&pool, &mut inbox, &host, &address, "ranges").await;
+
+    let request = ClientFrame::Command {
+        request_id: "ivw023-file".into(),
+        command: CommandPayload::WorkspaceReadFile(WorkspaceReadFileParams {
+            session_id: session.clone(),
+            path: FILE_PATH.into(),
+            include_base: true,
+        }),
+    };
+    send(&pool, &node, request).await;
+    let ServerFrame::CommandResult {
+        request_id,
+        outcome:
+            CommandOutcome::Ok {
+                response: CommandResponse::WorkspaceReadFile(file),
+            },
+    } = inbox.frame(&node).await
+    else {
+        panic!("expected remote file result");
+    };
+    assert_eq!(request_id, "ivw023-file");
+    assert_eq!(file.session_id, session);
+    assert_eq!(file.path, FILE_PATH);
+    assert!(!file.is_binary && !file.exceeds_size_limit);
+    assert!(file.content.is_none() && file.base_content.is_none());
+    assert_eq!(file.byte_len, current.len() as u64);
+    assert_eq!(file.base_byte_len, Some(base.len() as u64));
+    let current_id = file.content_blob_id.expect("current file link");
+    let base_id = file.base_content_blob_id.expect("baseline file link");
+    assert!(current_id.starts_with("ws-") && base_id.starts_with("ws-"));
+    assert_ne!(current_id, base_id);
+    check_two_parts(&pool, &node, &current_id, &current, FILE_PAGE).await;
+    check_two_parts(&pool, &node, &base_id, &base, FILE_PAGE).await;
+
+    // 工具正文来自模拟 ACP；资源授权来自同一远端设备的真实 HTTPS 暂存租约。
+    let text = format!("{}文-tool", "T".repeat(TOOL_PAGE - 1));
+    let device = pool
+        .desktop_identity_snapshot()
+        .0
+        .expect("test identity")
+        .device_id;
+    let lease = pool
+        .stage_remote_blob_async(
+            &node.node_id,
+            TOOL_ID,
+            "text/plain",
+            bytes::Bytes::copy_from_slice(text.as_bytes()),
+        )
+        .await
+        .expect("stage tool text");
+    assert!(
+        lease.is_ephemeral && lease.owner_client_id == format!("remote:{device}"),
+        "unexpected tool lease owner"
+    );
+    assert_eq!(lease.byte_len, text.len() as u64);
+    assert_eq!(lease.blob_id, TOOL_ID);
+    let received = receive_tool_link(&pool, &node, &mut inbox, &session).await;
+    assert!(
+        received == lease.blob_id,
+        "tool referenced a different lease"
+    );
+    check_two_parts(&pool, &node, &received, &text, TOOL_PAGE).await;
+    inbox.assert_drained();
+    pool.shutdown();
+    host.shutdown().await;
 }

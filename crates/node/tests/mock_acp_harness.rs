@@ -2738,6 +2738,29 @@ fn handle_slow_cancel_prompt(
     );
 }
 
+// IVW-023 的固定合成资源由配对客户端正常暂存。仅在专用请求中发出工具引用。
+fn handle_ivw_023_scenario(
+    sid: &str,
+    text: &str,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) -> bool {
+    if text != "[IVW023_TOOL_LINK]" {
+        return false;
+    }
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "ivw023-read",
+            "kind": "read", "status": "completed", "isComplete": true,
+            "content": { "type": "text", "text": "[Read] auriga-blob://localhost/ivw023-tool-0001" }
+        }),
+    );
+    mock_result(stdout, id, &serde_json::json!({ "stopReason": "end_turn" }));
+    true
+}
+
 fn handle_mock_prompt(
     sid: &str,
     text: &str,
@@ -2837,7 +2860,8 @@ fn handle_mock_prompt(
         return;
     }
 
-    if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
+    if handle_ivw_023_scenario(sid, text, id, stdout)
+        || handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
         || handle_agy_guardrail_v1_scenario(sid, text, id, stdout)
     {
         return;
