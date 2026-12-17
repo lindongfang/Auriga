@@ -87,6 +87,69 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
       expect(errors).toEqual([]);
     });
 
+    test("WKBN-049 图片选择、粘贴与大小上限受当前会话能力约束", async ({ page }) => {
+      const { input, button, probe, errors } = await open(page);
+      const picker = page.getByLabel("选择附件", { exact: true });
+      const notice = page.locator(".dock-status");
+      const image = { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("png") };
+      const update = (capabilities: object) => page.evaluate(value =>
+        (window as typeof window & { contextUpdate(change: object): void }).contextUpdate({ capabilities: value }), capabilities);
+      const paste = (large = false) => input.evaluate((el, large) => {
+        const files = new DataTransfer();
+        files.items.add(large
+          ? new File([new Uint8Array(16 * 1024 ** 2 + 1)], "large.txt", { type: "text/plain" })
+          : new File(["png"], "paste.png", { type: "image/png" }));
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: files });
+        return !el.dispatchEvent(event);
+      }, large);
+
+      await expect(picker).toHaveAttribute("accept", /image\/\*/);
+      await input.fill("保留正文");
+      for (const capabilities of [{ supportsImageAttachments: false }, {}]) {
+        await update(capabilities);
+        await expect(picker).toHaveAttribute("accept", /\.txt/);
+        await expect(picker).not.toHaveAttribute("accept", /image\/\*/);
+        await picker.setInputFiles(image);
+        await expect(notice).toContainText("当前会话未声明支持图片");
+        expect(await paste(true)).toBe(true);
+        await expect(notice).toContainText("不超过 16 MiB");
+        expect(await paste()).toBe(true);
+        await expect(notice).toContainText("当前会话未声明支持图片");
+        await picker.evaluate(el => {
+          const files = new DataTransfer();
+          files.items.add(new File([new Uint8Array(16 * 1024 ** 2 + 1)], "large.txt", { type: "text/plain" }));
+          (el as HTMLInputElement).files = files.files;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await expect(notice).toContainText("不超过 16 MiB");
+        expect((await probe()).uploads).toEqual([]);
+        await expect(page.locator(".chip-pair")).toHaveCount(0);
+        await expect(input).toHaveValue("保留正文");
+        await update({ supportsImageAttachments: true });
+        await expect(picker).toHaveAttribute("accept", /image\/\*/);
+      }
+      await update({ supportsImageAttachments: false });
+      await expect(picker).not.toHaveAttribute("accept", /image\/\*/);
+      await picker.setInputFiles({ name: "allowed.txt", mimeType: "text/plain", buffer: Buffer.from("ok") });
+      await expect(button("allowed.txt 移除附件")).toBeEnabled();
+      await update({ supportsImageAttachments: true });
+      await expect(picker).toHaveAttribute("accept", /image\/\*/);
+      await picker.setInputFiles(image);
+      await expect(button("shot.png 移除附件")).toBeEnabled();
+      expect(await paste()).toBe(true);
+      await expect(button("paste.png 移除附件")).toBeEnabled();
+      const { uploads, commands } = await probe();
+      expect(uploads).toHaveLength(3);
+      expect(commands.some(c => c.action === "session_prompt" || c.action === "blob_lease_release")).toBe(false);
+      await button("发送").click();
+      await expect(input).toHaveValue("");
+      expect((await probe()).commands.filter(c => c.action === "session_prompt")).toEqual([
+        { action: "session_prompt", payload: { sessionId: "s", text: "保留正文", attachmentBlobIds: uploads } },
+      ]);
+      expect(errors).toEqual([]);
+    });
+
     test("VPRM-006 文件、图片与长名称", async ({ page }) => {
       const { button, input, probe, errors } = await open(page);
       await input.fill("@");

@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch, watchPostEffect } from "vue";
 import ComposerSelect from "./ComposerSelect.vue";
 import AttachmentPreview from "./AttachmentPreview.vue";
 import WorkbenchIcon from "../../../ui/WorkbenchIcon.vue";
+import { attachmentAccept } from "../../../shared/external";
 import type { Turn } from "../../../actions/turn";
 import { formatTokenExact, type ContextWindowMetrics } from "../../../shared/telemetry";
 
@@ -189,7 +190,7 @@ function paste(event: ClipboardEvent) {
 
       <div class="tools">
         <div class="left-tools">
-          <input ref="picker" type="file" multiple hidden aria-label="选择附件"
+          <input ref="picker" type="file" multiple hidden aria-label="选择附件" :accept="attachmentAccept(s.row.images)"
                  @change="add(picker?.files); picker!.value = ''" />
           <button class="tool-btn plus-btn" aria-label="添加附件" title="添加附件" :disabled="s.draftLocked" @click="picker?.click()">
             <WorkbenchIcon name="plus" :size="15" />
