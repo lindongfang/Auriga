@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { zstdDecompressSync } from "node:zlib";
 import { patch, path, source } from "./vue-files.mjs";
 import { digest, readWire, runStateCheck, testFile } from "./vue-upgrade-state.mjs";
 
@@ -73,11 +74,26 @@ function check(state, kind) {
   assert.ok(diff.itemId === "patch-big-1" && diff.files.length === 1 && diff.totalRawBytes === patch.length &&
     file.path === path && file.kind === "update" && file.byteLen === patch.length && file.diffBlobId === id &&
     file.truncated && file.preview === patch.slice(0, 16 * 1024));
-  const refs = transcript.prepare("SELECT * FROM session_blob_refs").all();
-  assert.ok(refs.length === 1 && refs[0].root_session_id === session.session_id && refs[0].blob_id === id);
-  const blob = transcript.prepare("SELECT * FROM blobs WHERE blob_id=?").get(id);
-  assert.ok(blob.storage_kind === "diff" && blob.byte_len === patch.length && !blob.is_ephemeral && blob.sha256_hex === sha);
-  assert.ok(readFileSync(testFile(root, "data", "blobs", "df", id)).equals(Buffer.from(patch)));
+  // 同一份原文有两种用途。df- 是可见差异，tz- 只供按锚点重建历史。
+  const segmentId = "tz-seg-" + sha.slice(0, 32);
+  const refs = transcript.prepare("SELECT * FROM session_blob_refs ORDER BY blob_id").all();
+  assert.deepEqual(refs.map(r => r.blob_id), [id, segmentId]);
+  assert.ok(refs.every(r => r.root_session_id === session.session_id));
+  const segments = transcript.prepare("SELECT * FROM history_segments").all();
+  assert.equal(segments.length, 1);
+  const [segment] = segments;
+  assert.ok(segment.root_session_id === session.session_id && segment.generation === patches[0].generation &&
+    segment.anchor_seq === patches[0].anchor_seq && segment.field === "diff_text" &&
+    segment.byte_offset === 0 && segment.byte_len === patch.length && segment.blob_id === segmentId);
+  const blob = transcript.prepare("SELECT * FROM blobs WHERE blob_id=?");
+  for (const [key, kind, compression] of [[id, "diff", "none"], [segmentId, "offload_text", "zstd"]]) {
+    const meta = blob.get(key);
+    const bytes = readFileSync(testFile(root, "data", "blobs", key.slice(0, 2), key));
+    assert.ok(meta.storage_kind === kind && meta.byte_len === bytes.length && meta.raw_byte_len === patch.length &&
+      !meta.is_ephemeral && meta.expires_at_ms == null && meta.sha256_hex === sha && meta.compression === compression);
+    const original = compression === "none" ? bytes : zstdDecompressSync(bytes, { maxOutputLength: patch.length });
+    assert.ok(original.equals(Buffer.from(patch)));
+  }
   assert.ok(readFileSync(testFile(root, "workspace", ...path.split("/"))).equals(Buffer.from(source("live"))));
   checkLogs(root);
   return { turns, patches: patches.length };
