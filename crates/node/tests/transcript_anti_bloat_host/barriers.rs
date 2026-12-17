@@ -1,3 +1,6 @@
+#[path = "history_matrix.rs"]
+mod history_matrix;
+
 use super::{
     Arc, CommandPayload, CommandResponse, Duration, HeadlessHost, HostPaths,
     InProcessProtocolClient, SessionCreateParams, SessionPromptParams, TimelineGeneration,
