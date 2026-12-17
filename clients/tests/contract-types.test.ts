@@ -684,6 +684,15 @@ export async function verifyStrongCommandAndWatchTypes(
   const removedDoctorNotice: unknown = docHarnesses[0]?.guardrailNotice;
   // @ts-expect-error PROT-038：HarnessRuntimeConfigItem 不再存在 deploymentAdvisory 字段
   const removedRuntimeAdvisory: unknown = harnessUpdated.deploymentAdvisory;
+  // @ts-expect-error PROT-038：诊断结果也不再携带 deploymentAdvisory
+  const removedDoctorAdvisory: unknown = docHarnesses[0]?.deploymentAdvisory;
+  // @ts-expect-error PROT-038：公共包不再导出熔断器状态
+  type RemovedCircuit = import("@auriga/contract-client").HarnessCircuitStateWire;
+  // @ts-expect-error PROT-038：公共包不再导出全局进程数默认值
+  type RemovedMax = typeof import("@auriga/contract-client").DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
+  const removedExports: [RemovedCircuit?, RemovedMax?] = [];
+  void removedExports;
+  void removedDoctorAdvisory;
   void removedDoctorCircuit;
   void removedDoctorNotice;
   void removedRuntimeAdvisory;
