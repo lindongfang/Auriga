@@ -69,6 +69,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Compose`、`Queue` | 既有会话收到多字节长文后重读预览和详情，确认编辑并回退重发，核查原文、工作区文件与裁决来源。挂起审批时三条入队、第四条保留草稿、停止和长文回填。各在独立的根执行 |
 | `Frames` | 受控驱动按五个文件屏障暂停，真实主子各约 2 MiB，核对追加导致旧读取失效、UTF-8 边界、尾段和发送次数。256 KiB 封装边界另按 IVW-011 验证 |
 | `Maintenance` | 合成会话完成后归档，检查账单、停用测试驱动的增删、瘦身、诊断、备份摘要与同版 CLI 回读。仅展示恢复命令，不执行恢复 |
+| `Compact` | [IVW-023](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-023-真实文件工作树和运维往返) 的非空瘦身分项。使用普通候选、与 `Acp` 相同的 Windows 静态驱动及三项已核实摘要，Node 须提供 `node:zlib` 的 `zstdDecompressSync`。测试根独立启用受控 ACP v2，在窗口显式发送 `acp029-ansi-dup-delegation`，归档后停机核对工具输出。再启动，核对账单、取消与确认瘦身、处理数、释放量及自动刷新。第三次启动同根回读账单和主子历史。每轮退出后只读核对双库、受保护原文与终态、独占外置文件和下行实收。另跑 `Maintenance` 保留零项对照 |
 | `Approval`、`RestartApproval` | 两次显式裁决后在同一进程或节点重启后继续，逐件核对审批编号、选项、原生响应、卡片和来源审计 |
 | `Workspace`、`Lifecycle` | 合成 Git 工程、文件与行内审阅，或目录创建、活动关窗、重附着和停机。另行运行 `Lifecycle -WindowButtons`，仅对当前候选的同一窗口检查三键、原生状态和 102 CSS 像素区域，关窗分支改用工作台关闭按钮。可选回环网关限隔离机器 |
 | `Refresh` | 只用另一个独占目标，给前述构建器附加 `--observe-refresh`，复核清单中 `testOnly`、原网页与观察版双摘要，换用该对程序与对应哈希。见下文 |

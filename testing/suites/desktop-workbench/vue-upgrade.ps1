@@ -8,7 +8,7 @@ CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出
 回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
@@ -24,6 +24,7 @@ $script:app=$null
 $script:driverProcess=$null
 $script:daemon=$null
 $script:wire=$null
+$useAcpFixture=$Mode -in 'Latency','Acp','Compact'
 
 function Assert-PlainPath([string]$Path) {
   if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'local path required' }
@@ -82,7 +83,7 @@ function Invoke-FixtureProcess([string]$File,[string[]]$Arguments,[switch]$Captu
     }
     if (!$output.Wait(3000) -or !$discard.Wait(3000)) { throw 'child streams failed' }
     if ($process.ExitCode) {
-      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
+      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|compact|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
         Write-Host "TRACE assertion=$($Matches[1])"
       }
       if ($Mode -eq 'Config' -and $Capture -and
@@ -137,7 +138,7 @@ function Get-TestDrivers {
 function Assert-Driver {
   Assert-TestDaemon
   $found=@(Get-TestDrivers)
-  $arguments=if ($Mode -in 'Latency','Acp') { '\sacp\s*$' } else { 'app-server\s+--stdio\s*$' }
+  $arguments=if ($useAcpFixture) { '\sacp\s*$' } else { 'app-server\s+--stdio\s*$' }
   if ($found.Count -ne 1 -or $found[0].CommandLine -notmatch $arguments) {
     $matching=@($found | Where-Object { $_.CommandLine -match $arguments }).Count
     Write-Host "TRACE unconfirmed driver count=$($found.Count) withExpectedArguments=$matching"
@@ -338,7 +339,7 @@ function Test-CandidatePreferences {
 function New-CandidateSession {
   $script:step='create-session'
   Press-Button '新建会话'
-  Press-Button $(if ($Mode -in 'Latency','Acp') { 'Antigravity' } else { 'Codex' })
+  Press-Button $(if ($useAcpFixture) { 'Antigravity' } else { 'Codex' })
   Set-Field '工作目录' $(if ($phase -eq 'upgrade') { $otherFolder } else { $workspace })
   Set-Field '会话标题' $second
   if ($Mode -eq 'Lifecycle') { Test-WorkspacePicker }
@@ -358,6 +359,7 @@ function New-CandidateSession {
 function Test-CandidatePhase {
   if ($Mode -eq 'Empty') { Test-EmptyCandidate; return }
   if ($Mode -eq 'Acp') { Test-VueAcp; return }
+  if ($Mode -eq 'Compact') { Test-VueCompact; return }
   if ($Mode -eq 'Config') { Test-VueConfig; return }
   if ($Mode -eq 'Upgrade') { Test-CandidatePreferences }
   if ($phase -notin 'resume','repeat') { New-CandidateSession }
@@ -498,10 +500,11 @@ try {
   if ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') { . "$PSScriptRoot/vue-shared.ps1" }
   if ($Mode -eq 'Frames') { . "$PSScriptRoot/vue-frames.ps1" }
   if ($Mode -eq 'Concurrent') { . "$PSScriptRoot/vue-concurrent.ps1" }
-  if ($Mode -eq 'Acp') { . "$PSScriptRoot/vue-acp.ps1" }
+  if ($Mode -in 'Acp','Compact') { . "$PSScriptRoot/vue-acp.ps1" }
   if ($Mode -eq 'Config') { . "$PSScriptRoot/vue-config.ps1" }
   if ($Mode -eq 'Latency') { . "$PSScriptRoot/vue-latency.ps1" }
-  if ($Mode -eq 'Maintenance') { . "$PSScriptRoot/vue-maintenance.ps1" }
+  if ($Mode -in 'Maintenance','Compact') { . "$PSScriptRoot/vue-maintenance.ps1" }
+  if ($Mode -eq 'Compact') { . "$PSScriptRoot/vue-compact.ps1" }
   if (!('CiObjectOwner' -as [type])) { . "$PSScriptRoot/../../ci/windows-owner.ps1" }
   . "$PSScriptRoot/../../ci/windows/private-root.ps1"
   if ($Overlap -and $Mode -ne 'Concurrent') { throw 'overlap requires concurrent mode' }
@@ -517,6 +520,7 @@ try {
     throw 'dedicated test root required'
   }
   $script:step='driver-options'
+  if ($Mode -eq 'Compact' -and !$ExpectedHashes) { throw 'compact requires verified artifacts' }
   if ($WindowButtons -and ($Mode -ne 'Lifecycle' -or $RealCodex)) { throw 'window checks need a controlled lifecycle' }
   if ($LocalGateway -and ($Mode -ne 'Lifecycle' -or !$IsolatedMachine)) { throw 'gateway needs isolated lifecycle' }
   if ($Mode -eq 'Attachments' -and !$IsolatedMachine) { throw 'system picker requires isolated Windows account' }
@@ -532,7 +536,7 @@ try {
     }
     if ((Split-Path -Leaf $CodexPath) -ne 'codex.exe' -or !(Test-Path -LiteralPath $CodexHome -PathType Container) -or
         (Test-Path -LiteralPath "$CodexHome/sessions")) { throw 'fresh isolated driver home required' }
-  } elseif ($Mode -in 'Latency','Acp') {
+  } elseif ($useAcpFixture) {
     if ($CodexPath -or $CodexHome -or $Model -or $MockPath -notmatch '[\\/]mock_acp_harness(?:-[0-9a-f]+)?\.exe$') {
       throw 'mock_acp_harness required'
     }
@@ -596,7 +600,7 @@ try {
     Register-Artifact Driver $driver ''
     $childEnv.CODEX_HOME=(Get-Item -LiteralPath $CodexHome).FullName
     $sourceKind='isolated'
-  } elseif ($Mode -in 'Latency','Acp') {
+  } elseif ($useAcpFixture) {
     $driver=Join-Path $dir 'bin/mock_acp_harness.exe'
     Register-Artifact Driver $MockPath $driver
     $config=Join-Path $data 'harness-config.json'
@@ -634,7 +638,7 @@ try {
     }
     $sourceKind='mock'
   }
-  if ($Mode -notin 'Latency','Acp') { $childEnv.AURIGA_CODEX_APP_SERVER_CMD=$driver }
+  if (!$useAcpFixture) { $childEnv.AURIGA_CODEX_APP_SERVER_CMD=$driver }
   if ($Mode -eq 'Acp') { Initialize-VueAcp }
   if ($Mode -eq 'Concurrent') { Initialize-VueConcurrent }
   $script:step='node-sqlite'
@@ -667,6 +671,8 @@ try {
     Invoke-VueConfigSequence
   } elseif ($Mode -eq 'Acp') {
     Invoke-VueAcpSequence
+  } elseif ($Mode -eq 'Compact') {
+    Invoke-VueCompactSequence
   } elseif ($Mode -eq 'Latency') {
     Invoke-Phase latency Candidate
     $null=Invoke-State latency @('latency')
