@@ -58,7 +58,7 @@
 | 验收依赖外部数据或遇到网络故障 | [外部数据复用](architecture/operations.md#4-验收中的外部数据复用) | [供应链检查](architecture/dependencies.md#供应链检查的数据要求)与[验收工具](../testing/README.md#自动化检查) |
 | 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
-| 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 验证发布与回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
+| 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，验证回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
 
 ## 文件职责
 
@@ -108,7 +108,8 @@
 | [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
-| [前后端整合与回退](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-12 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证及回退。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
+| [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |
+| [前后端整合与回退](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-13 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证及回退。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
 
 ## 其他依据
