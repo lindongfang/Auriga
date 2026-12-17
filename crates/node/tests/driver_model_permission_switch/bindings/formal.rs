@@ -16,6 +16,7 @@ enum Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     RegistrationFailure,
+    NativeRefusal,
     LostReceipt,
     Success,
 }
@@ -107,7 +108,8 @@ async fn exercise(entry: Entry, outcome: Outcome) {
     let previous = attempts(&rig).3;
     let failed = outcome == Outcome::RegistrationFailure;
     let mut observe = rig.host.blob_lease_adapter().observe_submission().unwrap();
-    if outcome == Outcome::Success {
+    let refused = outcome == Outcome::NativeRefusal;
+    if outcome == Outcome::Success || refused {
         let mut invalid = command.clone();
         let options = match &mut invalid {
             CommandPayload::SessionPrompt(p) => &mut p.turn_options,
@@ -118,6 +120,7 @@ async fn exercise(entry: Entry, outcome: Outcome) {
         rejected(&mut rig.client, invalid, UNSUPPORTED).await;
         assert_eq!(attempts(&rig).3, previous);
         assert!(observe.try_recv().is_err());
+        assert_eq!(rig.history(original.as_deref().unwrap()).await, before);
         for id in &ids {
             assert_eq!(rig.attachment_state(id), (1, 0));
         }
@@ -139,6 +142,9 @@ async fn exercise(entry: Entry, outcome: Outcome) {
     assert_eq!(attempts(&rig).3, previous);
     assert_eq!(observe.try_recv().unwrap().decision(), Some(true));
     let admission = super::registration(&sid, failed);
+    if refused {
+        rig.sample.calls().binding.next_turn = NextTurn::Reject;
+    }
     gate.resume();
     if outcome != Outcome::LostReceipt {
         let Some(ServerFrame::CommandResult {
@@ -157,6 +163,14 @@ async fn exercise(entry: Entry, outcome: Outcome) {
                     ..
                 }
             ));
+        } else if refused {
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: UNSUPPORTED,
+                    ..
+                }
+            ));
         } else {
             assert!(matches!(result, CommandOutcome::Ok { .. }));
         }
@@ -172,6 +186,26 @@ async fn exercise(entry: Entry, outcome: Outcome) {
                 .ends_with(":error")
         );
         assert_eq!(rig.client.read_summary(&sid).await.queued_inputs, 0);
+    } else if refused {
+        assert_eq!(rig.client.read_summary(&sid).await.queued_inputs, 0);
+        assert_eq!(attempts(&rig).3, previous + 1);
+        assert!(
+            rig.sample
+                .calls()
+                .binding
+                .inputs
+                .last()
+                .eq(&Some(&(TEXT.into(), ids.to_vec()))),
+            "driver input mismatch"
+        );
+        for id in &ids {
+            assert_eq!(
+                rig.client.blob_lease_release(id).await.err().map(|e| e.0),
+                Some(INVALID)
+            );
+        }
+        claimed(&rig, &sid, &ids);
+        assert_eq!(rig.history(&sid).await.len(), before.len() + 1);
     } else if !failed {
         // 回执丢失组由原连接独立确认实收，发送端始终不读命令结果。
         delivered(&mut rig, &sid, Route::Idle, &ids).await;
@@ -248,5 +282,12 @@ async fn ivw_017_rejection_before_claim_and_lost_receipt_after_delivery() {
         for outcome in [Outcome::Success, Outcome::LostReceipt] {
             exercise(entry, outcome).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn ivw_017_same_unsupported_before_claim_and_after_delivery() {
+    for entry in [Entry::Direct, Entry::External] {
+        exercise(entry, Outcome::NativeRefusal).await;
     }
 }

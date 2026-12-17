@@ -512,6 +512,10 @@ mode: required
 - EX-14 的 APPR-005。`wp9-oldappr-a.json` 与同前缀日志记录原 `1581041f` 源归档、锁、控制库对象、三个测试程序及分项结果。仅将[旧版夹具](../../../testing/suites/permission-approvals/appr_005_v3.rs)放到该导出 `crates/host/tests` 复用当时的 `mod support`。`cargo test --locked --offline -p auriga-host --no-run --test appr_005_v3 --test mock_acp_harness --test m2_subagent_pi_e2e` 后逐一运行前者四例与后者 `--exact appr_004_005_v3_migration_and_redacted_subagent_audit`，仅使用同版模拟驱动。公开 v3 终点、四表旧行、独立在线备份、部分 DDL 后故障、重放、内存与 SQLite 主子输入校验、v99 文件不变共 4/4，原审批及脱敏 1/1。仓内单独 rustfmt 找不到旧模块，回到原导出核相同摘要通过，见 `wp9-oldappr-fmt-a.log`。
 - 现行 `wp9-e14-appr-{a,lint-a}.log`，控制库全特性库测试 17/17，严格静态检查通过。新增 5 项比较内部相邻 v3 迁移、提交失败后的旧库与备份，以及公开入口正常升 v9、空子标识拒绝、重开与拒绝高版本。仅测试模块，未改当前版本下限和产品逻辑，未使用真实数据库。
 
+- EX-14 追加节点、原生测试。`wp9-e14-{history,formal}-a.log` 各 4/4，`wp9-e14-lint-a.log` 严格检查通过。IVW-017 既有直接、已登记外部会话分别先向控制面送无效选项，核无实发及两条临时记录，再让实际下行的受控驱动拒绝。两次同为 `capability_unsupported`，后者已实收 1、消息 1、正式引用 2，释放被拒，重开一致。另测执行登记失败和丢回执，分别按既有状态核对。未改补偿规则或重发。
+- IVW-008 实际淘汰视图后核普通游标，VMSG-001 核用户与已完成助手 4096、4097 字节投影。IMB-021 两根第一队列 2048 条，记录接纳和 64 次拒收耗时。IMB-022 十组缺口含双向组合、明确命中延迟外键提交拒绝、同库重试、重开、删除复用和拒迟到均通过。实际淘汰与 Vue 分页选择分别验证。计时属开发构建，不作为正式性能结论。
+- IMB-003、IVS-005。`wp9-e14-foot-lint-a.log` 四处等值断言被拒，修正后 `-b.log` 通过。`wp9-e14-m4-a.json` 固定同一桌面多节点程序和单一模拟驱动。`remote_delivery::footprint::imb_003_ivs_005_desktop`、`_node` 分别按完整用例名独占日志进程运行，各 1/1，普通多节点 13/13。每组同进程两宿主、真实 WSS 及本机通道，两个重连、四次历史，拒绝与旧代、设备及客户端持久目录、关库后本机与远端两库、日志正反标记。窗口回调用替身。未将这些观察等同实窗、远端实体配对、完整通知和所有首帧组合。无原生、后端产品改动。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

@@ -1,4 +1,4 @@
-//! IMB-023 至 026。同一用例只打开本次独占创建的合成根。
+//! IMB-023 至 026、IVW-008、VMSG-001。同一用例只打开本次独占创建的合成根。
 use super::super::{TempTestDir, history_entry};
 use super::{CommandPayload, CommandResponse, InProcessProtocolClient, setup};
 use auriga_node::test_support::{HostSnapshotReadAdapter, snapshot::SnapshotReadSource};
@@ -102,6 +102,108 @@ fn page(
     assert_eq!(result.generation, Some(g));
     assert!(result.next_continuation.is_none() && !result.has_write_gap);
     result
+}
+
+#[test]
+fn ivw_008_ordinary_cursor_survives_split_token_eviction() -> Check {
+    use auriga_node::test_support::snapshot::HistoryError;
+    use auriga_transcript_store::store::FailureStage;
+
+    for scope in [None, Some("child")] {
+        let tmp = TempTestDir::new_private("ivw008");
+        let store = Arc::new(open(&tmp.path));
+        let g = TimelineGeneration::new(42, 3);
+        let forward = scope.is_some();
+        // 首轮 1001 项，其后 10 个单项轮。第二页补齐拆轮后还剩一个完整轮。
+        for seq in 1..=1011_u64 {
+            let mut e = entry("r", g, seq, Kind::ToolCall, "x");
+            e.delta.subagent_session_id = scope.map(str::to_owned);
+            e.delta.turn_index = u32::try_from(if forward {
+                seq.saturating_sub(1001)
+            } else {
+                (seq - 1).min(10)
+            })?;
+            append(&store, e);
+        }
+        store.flush_session_clean("r")?;
+        store.note_unknown_gap("r", g.encode_token(), FailureStage::AdapterRejected);
+        let reader = HostSnapshotReadAdapter::new(store.clone());
+        let owner = Arc::new(());
+        let read = |p: &SessionHistoryPageParams| reader.bound_page(Arc::downgrade(&owner), p);
+        let initial = request("r", g, scope);
+        let started = std::time::Instant::now();
+        let first = read(&initial).expect("first fragment");
+        assert!(first.has_write_gap && first.next_cursor_turn.is_none());
+        assert_eq!(first.items.len(), 1000);
+        assert_eq!(first.first_turn_complete, Some(forward));
+        assert_eq!(first.last_turn_complete, Some(!forward));
+        let mut next = initial.clone();
+        next.continuation = first.next_continuation;
+        assert!(next.continuation.is_some());
+        let seam = read(&next).expect("complete split turn");
+        assert!(seam.has_write_gap && seam.next_continuation.is_some());
+        assert_eq!(seam.items.len(), 10);
+        assert_eq!(seam.first_turn_complete, Some(!forward));
+        assert_eq!(seam.last_turn_complete, Some(forward));
+        assert_eq!(seam.next_cursor_turn, Some(if forward { 10 } else { 0 }));
+
+        // 同一读取者最多保留两个活动快照。保留旧令牌作反例，实际翻页只交跨轮游标。
+        next.continuation = seam.next_continuation;
+        for _ in 0..2 {
+            let fresh = read(&initial).expect("new active snapshot");
+            assert!(fresh.next_continuation.is_some());
+        }
+        assert!(matches!(read(&next), Err(HistoryError::Restart)));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        next.continuation = None;
+        next.cursor_turn = seam.next_cursor_turn;
+        let last = read(&next).expect("ordinary cursor after eviction");
+        assert!(last.has_write_gap && last.next_continuation.is_none());
+        assert_eq!(last.next_cursor_turn, None);
+        assert_eq!(last.boundary_seq, first.boundary_seq);
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(Some(last.items[0].turn_index), next.cursor_turn);
+        drop(reader);
+        store.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn vmsg_001_user_and_assistant_inline_projection_boundary() -> Check {
+    let tmp = TempTestDir::new_private("vmsg001");
+    let store = Arc::new(TranscriptStore::open(
+        tmp.sub("t.db"),
+        tmp.sub("blobs"),
+        TranscriptStoreConfig::default(),
+    )?);
+    let g = TimelineGeneration::new(42, 4);
+    let kinds = [Kind::UserPrompt, Kind::AssistantMessage];
+    for (i, kind) in kinds.into_iter().cycle().take(4).enumerate() {
+        let size = 4096 + i / 2;
+        let tail = format!("\n**末尾**{i}  ");
+        let body = format!("  {}{tail}", "x".repeat(size - 2 - tail.len()));
+        append(&store, entry("r", g, u64::try_from(i)? + 1, kind, &body));
+    }
+    store.flush_session_clean("r")?;
+    let history = page(&store, "r", g, None);
+    assert_eq!(history.items.len(), 4);
+    for (i, item) in history.items.iter().enumerate() {
+        assert_eq!(item.kind, kinds[i % 2]);
+        assert!(item.is_complete);
+        if i < 2 {
+            assert!(item.details.is_none() && item.text.len() == 4096);
+        } else {
+            assert_eq!(item.text.len(), 1024);
+            let refs = item.details.as_ref().expect("message reference");
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0].field, HistoryField::Message);
+            assert_eq!(refs[0].status, HistoryStatus::Available);
+            assert_eq!(refs[0].raw_bytes, Some(4097));
+        }
+    }
+    store.shutdown()?;
+    Ok(())
 }
 
 fn diff(preview: &str, n: u64, id: Option<String>) -> FileDiffPayload {

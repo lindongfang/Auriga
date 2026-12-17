@@ -1349,3 +1349,6 @@ mod recovery;
 
 #[path = "transcript_anti_bloat_host/barriers.rs"]
 mod barriers;
+
+#[path = "transcript_anti_bloat_host/failure_matrix.rs"]
+mod failure_matrix;

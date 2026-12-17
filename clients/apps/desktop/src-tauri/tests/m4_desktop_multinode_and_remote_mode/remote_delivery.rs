@@ -787,3 +787,6 @@ async fn ivw_023_signed_ranges_for_git_versions_and_subscribed_tool_link() {
 
 #[path = "handshake.rs"]
 mod handshake;
+
+#[path = "footprint.rs"]
+mod footprint;
