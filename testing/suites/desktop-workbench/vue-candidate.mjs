@@ -27,11 +27,11 @@ function assets(distDir = dist) {
   return hash.digest("hex");
 }
 
-// 观察脚本仅进入独立测试目录。交叠组在测试副本包装桥调用，其余组直接复制已构建资产。
+// 观察脚本仅进入独立测试目录。交叠组与文件组在测试副本包装桥调用，其余组直接复制已构建资产。
 function withObserver(kind) {
   const handover = kind === "handover";
   const dir = mkdtempSync(join(app, "dist", "qa-" + kind + "-"));
-  if (handover) {
+  if (handover || kind === "files") {
     const testBuild = fileURLToPath(new URL("vue-handover-build.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [testBuild, app, dir], {
       cwd: app, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
@@ -46,14 +46,14 @@ function withObserver(kind) {
   const entry = '<script type="module"';
   assert.ok(html.includes(entry));
   writeFileSync(page, html.replace(entry, '<script type="module" src="/qa-observer.js"></script>\n    ' + entry));
-  const script = kind === "paste" ? "vue-paste.mjs" : kind === "latency" ? "vue-latency.mjs" : "vue-refresh.mjs";
+  const script = ["files", "paste", "latency"].includes(kind) ? `vue-${kind}.mjs` : "vue-refresh.mjs";
   const observer = readFileSync(new URL(script, import.meta.url), "utf8");
   const schedule = handover ? readFileSync(new URL("vue-handover.mjs", import.meta.url), "utf8") : "";
   writeFileSync(join(dir, "qa-observer.js"), observer + "\n" + schedule, { flag: "wx" });
   return dir;
 }
 
-export function candidate({ targetDir, release = false, withMock = false, observeRefresh = false, observeHandover = false, observeLatency = false, observePaste = false }) {
+export function candidate({ targetDir, release = false, withMock = false, observeRefresh = false, observeHandover = false, observeLatency = false, observePaste = false, observeFiles = false }) {
   const config = JSON.parse(readFileSync(join(app, "src-tauri/tauri.conf.json"), "utf8"));
   assert.equal(config.build.frontendDist, "../dist/web");
   assert.ok(existsSync(join(app, "src/app.tsx")));
@@ -62,7 +62,7 @@ export function candidate({ targetDir, release = false, withMock = false, observ
   assert.notEqual(target.toLowerCase(), resolve(root, "target").toLowerCase());
   assert.ok(!relative(root, target).startsWith("clients"), "输出目录不能位于 clients 中");
   const webSha256 = assets();
-  const probes = [observeRefresh && "refresh", observeHandover && "handover", observeLatency && "latency", observePaste && "paste"].filter(Boolean);
+  const probes = [observeRefresh && "refresh", observeHandover && "handover", observeLatency && "latency", observePaste && "paste", observeFiles && "files"].filter(Boolean);
   assert.ok(probes.length <= 1);
   const current = probes.length ? withObserver(probes[0]) : dist;
   const frontendDist = relative(join(app, "src-tauri"), current).replaceAll("\\", "/");
@@ -97,11 +97,11 @@ export function options() {
   const { values } = parseArgs({ options: {
     "target-dir": { type: "string" }, release: { type: "boolean" }, "with-mock": { type: "boolean" },
     "observe-refresh": { type: "boolean" }, "observe-handover": { type: "boolean" }, "observe-latency": { type: "boolean" },
-    "observe-paste": { type: "boolean" },
+    "observe-paste": { type: "boolean" }, "observe-files": { type: "boolean" },
   } });
   return { targetDir: values["target-dir"], release: values.release, withMock: values["with-mock"],
     observeRefresh: values["observe-refresh"], observeHandover: values["observe-handover"], observeLatency: values["observe-latency"],
-    observePaste: values["observe-paste"] };
+    observePaste: values["observe-paste"], observeFiles: values["observe-files"] };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify(candidate(options())));

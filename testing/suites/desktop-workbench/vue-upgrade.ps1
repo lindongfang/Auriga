@@ -8,7 +8,7 @@ CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出
 回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
@@ -83,7 +83,7 @@ function Invoke-FixtureProcess([string]$File,[string[]]$Arguments,[switch]$Captu
     }
     if (!$output.Wait(3000) -or !$discard.Wait(3000)) { throw 'child streams failed' }
     if ($process.ExitCode) {
-      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|compact|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
+      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|compact|files|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
         Write-Host "TRACE assertion=$($Matches[1])"
       }
       if ($Mode -eq 'Config' -and $Capture -and
@@ -375,6 +375,7 @@ function Test-CandidatePhase {
     }
     'Lifecycle' { Test-WindowLifecycle }
     'Loop' { Test-NativeLoop }
+    'Files' { Test-VueFiles }
     'Refresh' { Test-Refresh }
     'Concurrent' { Test-Refresh -Concurrent -Handover:$Overlap }
     'Handover' { Test-Refresh -Handover }
@@ -495,6 +496,7 @@ try {
   . "$PSScriptRoot/vue-lifecycle.ps1"
   . "$PSScriptRoot/vue-native-loop.ps1"
   . "$PSScriptRoot/vue-workspace.ps1"
+  if ($Mode -eq 'Files') { . "$PSScriptRoot/vue-files.ps1" }
   . "$PSScriptRoot/vue-interaction.ps1"
   if ($Mode -in 'Compose','Queue','SharedApproval','SharedQueue','SharedQuestions','SharedChild') { . "$PSScriptRoot/vue-compose.ps1" }
   if ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') { . "$PSScriptRoot/vue-shared.ps1" }
@@ -546,7 +548,8 @@ try {
   }
   $node=(Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
   $git=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (!$git -and $Mode -eq 'Workspace') { throw 'git required for workspace fixture' }
+  if ($Mode -eq 'Files' -and !$ExpectedHashes) { throw 'file checks require verified artifacts' }
+  if (!$git -and $Mode -in 'Workspace','Files') { throw 'git required for workspace fixture' }
   $script:step='fresh-root'
   $runName='vi-'+[Guid]::NewGuid().ToString('N').Substring(0,16)
   $dir=Join-Path $RunParent $runName
@@ -700,6 +703,13 @@ try {
   } elseif ($Mode -eq 'Lifecycle') {
     Invoke-Phase lifecycle Candidate
     $null=Invoke-State interaction @('Lifecycle','mock')
+  } elseif ($Mode -eq 'Files') {
+    Initialize-FileRepository
+    Invoke-Phase files Candidate
+    Assert-FileRepository
+    $proof=Invoke-State files @('mock')
+    if ($proof.turns -ne 1 -or $proof.patches -ne 1) { throw 'missing offline file evidence' }
+    Write-Host 'PASS files read only, one persisted patch, one explicit delivery'
   } elseif ($Mode -eq 'Workspace') {
     Invoke-Phase workspace Candidate
     if ($RealCodex) { Assert-NativeReview }
