@@ -395,6 +395,9 @@ mode: required
 
 - IVW-023 非空瘦身。`wp7-native-Compact-b.log` 以 `18b4ae3b` 普通候选实窗、独立节点和既有静态 ACP 驱动实跑 3 轮，1 份归档、工具原文 65554 字节。取消保持，确认后仅 1 项，逻辑 64620、外置 37 字节。重开仍有首条输入、主子各一条回复及终态，未多发。空集对照见 `wp7-native-Maintenance-1.log`。首轮 a 因专用脚本路径衍生的前置校验未成测，b 核实了实际计数脚本。只加入独立验收资产，未改壳或 Rust 后端。
 
+- EX-07 仅新增桌面 Rust 集成测试。`wp9-m4-first.log` 两项增量通过，初版整组 11/11，Clippy 首轮因 4 个断言形式失败，补充脱敏分项提示后 `wp9-m4-{fmt2,lint2,check,full2}.log` 全过。真实回环 TLS、宿主测试授权、原生连接池和本机附着槽下，三节点同标识不同内容。远端首段 206，撤权和断开后下一段分别为 403、503 且空体，本机同段 206。A 断线时 B 继续收到更新，A 新代同号订阅在旧代退订被拒后继续收到真实改名，合法退订有关闭回执，另一订阅和 B 仍实收。按顺序核对列表、回执及队列，无多余帧。窗口接收端、断网中继和冷驱动为替身。不改壳生产代码和后端，不抵扣独立设备与实窗证据。
+- EX-06 在 `95fa0eb2` 重新核对 `wp9d-{candidate,solid,preview}-web1.json`，6、4、6 个文件及总摘要与 `18b4ae3b` 一致。`wp9d-obs-normal.json` 为无观察脚本的本地 release，`wp9d-timing-p1-local-window.jsonl` 单轮诊断普通热握手 5.7167 ms，新根对话 1649.9614 ms 超限，保留失败，不作正式五轮。VI-026 的 `wp9-probe-a.json` 在全新根用原验签 Codex 0.172.0，零登录零推理，单次原生握手 400.5 ms，首屏 2.5 ms、11 个有效模型；仅说明独立协议输入，不能代替宿主矩阵。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

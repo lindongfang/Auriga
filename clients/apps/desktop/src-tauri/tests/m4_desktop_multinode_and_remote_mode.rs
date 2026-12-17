@@ -5,6 +5,9 @@
 #[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 
+#[path = "m4_desktop_multinode_and_remote_mode/remote_delivery.rs"]
+mod remote_delivery;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
