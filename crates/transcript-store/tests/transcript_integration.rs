@@ -1768,3 +1768,198 @@ fn trns_036_crash_publication_reconciles_without_deleting_reused_files()
     fs::remove_dir_all(tmp)?;
     Ok(())
 }
+
+// IMB-021。先写下两个活跃根和一个已排空的对照根。单条成批，队列留出全部事件和停机指令的容量。
+fn imb_write(root: &str, seq: u64, child: bool) -> TranscriptDeltaEntry {
+    let generation = TimelineGeneration::new(21, if root == "b" { 2 } else { 1 });
+    let mut item = make_entry(root, generation, seq, seq, 1, DeltaMergeMode::Replace, "x");
+    item.delta.subagent_session_id = child.then(|| "child".into());
+    item
+}
+
+fn imb_active(dir: &Path) -> Result<TranscriptStore, TranscriptError> {
+    let store = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig {
+            max_batch_size: 1,
+            queue_capacity: 16,
+            ..TranscriptStoreConfig::default()
+        },
+    )?;
+    for root in ["a", "b", "clean"] {
+        store.mark_session_active(root)?;
+        store.append_delta(imb_write(root, 1, false))?;
+        store.flush_pending_keep_dirty(root)?;
+    }
+    store.flush_session_clean("clean")?;
+    Ok(store)
+}
+
+fn imb_check_ranges(
+    store: &TranscriptStore,
+    expected: auriga_transcript_store::store::FailureStage,
+) {
+    assert_eq!(store.unfinished().len(), 2);
+    for (root, generation, last) in [("a", 1, 4), ("b", 2, 3)] {
+        let failure = store.write_failure(root).expect("missing receipt");
+        assert_eq!(
+            failure.generation,
+            TimelineGeneration::new(21, generation).encode_token()
+        );
+        assert_eq!(failure.stage, expected);
+        assert_eq!(failure.seq, (2, last));
+        assert!(failure.accepted_failure);
+    }
+    assert!(store.write_failure("clean").is_none());
+}
+
+#[test]
+fn imb_021_gap_registration_failure_retries_all_unconfirmed_ranges()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::store::FailureStage;
+    let dir = unique_temp_dir("imb021-gap");
+    fs::create_dir(&dir)?;
+    let store = imb_active(&dir)?;
+    let clean = store.recovery_snapshot("clean")?;
+    assert!(!clean.is_dirty && !clean.watermark.expect("clean").has_write_gap);
+    let db = Connection::open(store.db_path())?;
+    db.execute_batch(
+        "CREATE TRIGGER imb_block BEFORE INSERT ON gap_ranges
+         WHEN NEW.root_session_id = 'a'
+         BEGIN SELECT RAISE(ABORT, 'synthetic registration failure'); END;",
+    )?;
+    for (root, seq, child) in [
+        ("a", 2, false),
+        ("b", 2, true),
+        ("a", 3, true),
+        ("a", 4, false),
+        ("b", 3, false),
+    ] {
+        store.inject_fail_next_write_for_test();
+        assert_eq!(
+            store.append_delta(imb_write(root, seq, child))?,
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+        assert!(matches!(
+            store.flush_pending_keep_dirty(root),
+            Err(TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(err, _),
+                ..
+            }) if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        ));
+    }
+    imb_check_ranges(&store, FailureStage::Transaction);
+    let count: i64 = db.query_row("SELECT count(*) FROM gap_ranges", [], |row| row.get(0))?;
+    assert_eq!(count, 0);
+    assert_eq!(store.recovery_snapshot("clean")?, clean);
+    db.execute_batch("DROP TRIGGER imb_block")?;
+    store.flush_pending_keep_dirty("a")?;
+    for (root, last) in [("a", 4), ("b", 3)] {
+        let range: (i64, i64) = db.query_row(
+            "SELECT first_seq, last_seq FROM gap_ranges WHERE root_session_id=?1 AND stage='transaction'",
+            [root], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(range, (2, i64::try_from(last)?));
+        assert!(matches!(
+            store.flush_session_clean(root),
+            Err(TranscriptError::DrainIncomplete { first_seq: 2, last_seq }) if last_seq == last
+        ));
+    }
+    drop(db);
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
+    drop(store);
+    let reopened = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig::default(),
+    )?;
+    for root in ["a", "b"] {
+        let state = reopened.recovery_snapshot(root)?;
+        let wm = state.watermark.expect("active");
+        assert!(state.is_dirty && wm.has_write_gap);
+        assert_eq!(wm.last_event_seq, 1);
+    }
+    assert_eq!(reopened.recovery_snapshot("clean")?, clean);
+    reopened.shutdown()?;
+    drop(reopened);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// 本测试独占写线程。首笔事务故障的回调只在该线程注入一次展开，不更改全局 panic 钩子。
+// 后续元素必须走真实队列的销毁路径，不能直接给它们填写 WriterExited。
+#[test]
+fn imb_021_writer_exit_reports_queued_main_and_child_before_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::store::FailureStage;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Unblock<'a>(&'a TranscriptStore);
+    impl Drop for Unblock<'_> {
+        fn drop(&mut self) {
+            self.0.set_block_writer_for_test(false);
+        }
+    }
+
+    let dir = unique_temp_dir("imb021-exit");
+    fs::create_dir(&dir)?;
+    let store = imb_active(&dir)?;
+    let clean = store.recovery_snapshot("clean")?;
+    let exited = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&exited);
+    store.on_failure(Arc::new(move || {
+        if std::thread::current().name() == Some("auriga-transcript-writer")
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            std::panic::resume_unwind(Box::new("IMB-021 synthetic writer exit"));
+        }
+    }));
+    store.set_block_writer_for_test(true);
+    let block = Unblock(&store);
+    store.inject_fail_next_write_for_test();
+    for (root, seq, child) in [
+        ("a", 2, false),
+        ("b", 2, true),
+        ("a", 3, true),
+        ("a", 4, false),
+        ("b", 3, false),
+    ] {
+        assert_eq!(
+            store.append_delta(imb_write(root, seq, child))?,
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+    }
+    assert!(!exited.load(Ordering::SeqCst));
+    drop(block);
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::StoreClosed)
+    ));
+    assert!(exited.load(Ordering::SeqCst));
+    imb_check_ranges(&store, FailureStage::WriterExited);
+    drop(store);
+    let reopened = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig::default(),
+    )?;
+    for (root, epoch) in [("a", 1), ("b", 2)] {
+        let before = reopened.recovery_snapshot(root)?;
+        assert!(before.is_dirty);
+        let wm = before.watermark.expect("still active");
+        assert_eq!(wm.generation, TimelineGeneration::new(21, epoch));
+        assert_eq!(wm.last_event_seq, 1);
+    }
+    assert_eq!(reopened.recovery_snapshot("clean")?, clean);
+    reopened.shutdown()?;
+    drop(reopened);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

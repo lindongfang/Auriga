@@ -371,3 +371,185 @@ async fn delivery(detail: bool, case: &str) {
     }
     host.shutdown().await;
 }
+
+// IMB-019 / 024。只用普通本机控制帧查询。合成历史由同一真实快照库存入，驱动不发起新回合。
+fn imb_tool_facts(seq: u64) -> auriga_protocol::DisplayFacts {
+    use auriga_protocol::HISTORY_DETAIL_BYTES as SIZE;
+    auriga_protocol::DisplayFacts {
+        call_id: Some(format!("call-{seq}")),
+        category: Some("test".into()),
+        status: Some("completed".into()),
+        exit_code: Some(0),
+        model: Some(format!("observed-{seq}")),
+        effort: Some("high".into()),
+        test_count: Some(3),
+        started_at_ms: Some(11),
+        first_output_at_ms: Some(15),
+        ended_at_ms: Some(20),
+        input: Some(format!("{}界-{seq}", "i".repeat(SIZE - 1))),
+        output: Some(format!("{}🌱-{seq}", "o".repeat(SIZE - 2))),
+        ..Default::default()
+    }
+}
+
+async fn imb_tool_read(
+    owner: &mut InProcessProtocolClient,
+    mut p: HistoryDetailParams,
+    raw: &[u8],
+    id: &str,
+) {
+    use auriga_protocol::{HISTORY_DETAIL_BYTES, HistoryStatus};
+    use base64::Engine as _;
+    assert_eq!(HISTORY_DETAIL_BYTES, 65_536);
+    assert!(raw.len() > HISTORY_DETAIL_BYTES && raw.len() < HISTORY_DETAIL_BYTES * 2);
+    for part in 0..2 {
+        let start = part * HISTORY_DETAIL_BYTES;
+        let end = raw.len().min(start + HISTORY_DETAIL_BYTES);
+        p.offset = start as u64;
+        let query = CommandPayload::HistoryDetail(p.clone());
+        let reply = if part == 0 {
+            owner.send_command_with_id(id, query).await
+        } else {
+            owner.send_command(query).await
+        };
+        let Ok(CommandResponse::HistoryDetail(piece)) = reply else {
+            panic!("missing tool detail")
+        };
+        assert_eq!(piece.status, HistoryStatus::Complete);
+        assert_eq!(piece.next_offset, (part == 0).then_some(end as u64));
+        let bytes = super::STANDARD.decode(piece.data_base64).expect("base64");
+        assert!(bytes == raw[start..end], "tool detail mismatch at {start}");
+    }
+}
+
+async fn imb_tool_page(
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    generation: TimelineGeneration,
+    scope: Option<&str>,
+) -> Vec<(String, HistoryDetailParams)> {
+    use auriga_protocol::{HistoryStatus, TimelineItemKind};
+    let query = CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+        session_id: sid.into(),
+        generation: Some(generation),
+        subagent_session_id: scope.map(str::to_owned),
+        direction: None,
+        cursor_turn: None,
+        turns_per_page: None,
+        recovery_after_seq: None,
+        target_seq: None,
+        expanded_scopes: None,
+        continuation: None,
+        recovery_id: None,
+    });
+    let Ok(CommandResponse::SessionHistoryPage(page)) = owner.send_command(query).await else {
+        panic!("missing page")
+    };
+    assert_eq!(page.generation, Some(generation));
+    assert!(!page.has_write_gap);
+    let calls = page
+        .items
+        .iter()
+        .filter(|i| i.kind == TimelineItemKind::ToolCall);
+    let mut pending = Vec::new();
+    for (index, item) in calls.enumerate() {
+        let seq = if scope.is_none() { 2 } else { 4 } + index as u64;
+        assert_eq!(item.stamp.anchor_seq().get(), seq);
+        assert_eq!(item.stamp.event_seq().get(), seq);
+        assert_eq!(item.subagent_session_id.as_deref(), scope);
+        assert_eq!(item.item_key, "tool");
+        let mut display = imb_tool_facts(seq);
+        let input = display.input.take().expect("input");
+        let output = display.output.take().expect("output");
+        display.input = Some(input[..1024].to_owned());
+        display.output = Some(output[..1024].to_owned());
+        assert_eq!(item.display.as_deref(), Some(&display));
+        let details = item.details.as_deref().expect("tool refs");
+        assert_eq!(details.len(), 2);
+        for (field, source) in [
+            (HistoryField::ToolInput, input),
+            (HistoryField::ToolOutput, output),
+        ] {
+            let meta = details.iter().find(|d| d.field == field).expect("field");
+            assert_eq!(meta.raw_bytes, Some(source.len() as u64));
+            assert_eq!(meta.status, HistoryStatus::Available);
+            assert_eq!(meta.discarded_bytes, None);
+            assert_eq!(meta.revision, format!("{seq}-{seq}-0"));
+            let p = HistoryDetailParams {
+                session_id: sid.into(),
+                generation,
+                subagent_session_id: item.subagent_session_id.clone(),
+                item_key: item.item_key.clone(),
+                field,
+                revision: meta.revision.clone(),
+                offset: 0,
+            };
+            let id = format!("tool-detail-{seq}-{field:?}");
+            imb_tool_read(owner, p.clone(), source.as_bytes(), &id).await;
+            pending.push((id, p));
+        }
+    }
+    assert_eq!(pending.len(), 4);
+    pending
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn imb_019_tool_fields_revalidate_after_unlink_for_main_and_child() {
+    use auriga_protocol::{
+        HISTORY_DETAIL_BYTES, HISTORY_RESTART_REQUIRED, SubagentDelegationPayload, SubagentStatus,
+        TimelineItemKind,
+    };
+    let tmp = support::TempTestDir::new("imb019");
+    let (host, port, mut owner, sid) = setup(&tmp).await;
+    let store = host.transcript_store().expect("store");
+    let g = TimelineGeneration::new(19, 1);
+    let mut delegation = history_entry(g, 1);
+    delegation.root_session_id.clone_from(&sid);
+    delegation.delta.kind = TimelineItemKind::SubagentDelegation;
+    delegation.delta.delegation = Some(SubagentDelegationPayload {
+        delegation_id: "delegation".into(),
+        subagent_session_id: "child".into(),
+        parent_session_id: sid.clone(),
+        parent_tool_call_id: None,
+        title: "child".into(),
+        status: SubagentStatus::Completed,
+    });
+    store.append_delta(delegation).expect("delegate");
+    for seq in 2..=5 {
+        let mut tool = history_entry(g, seq);
+        tool.root_session_id.clone_from(&sid);
+        tool.delta.item_key = "tool".into();
+        tool.delta.subagent_session_id = (seq >= 4).then(|| "child".into());
+        tool.delta.display = Some(Box::new(imb_tool_facts(seq)));
+        store.append_delta(tool).expect("tool");
+    }
+    store.flush_session_clean(&sid).expect("commit");
+    let mut pending = imb_tool_page(&mut owner, &sid, g, None).await;
+    pending.extend(imb_tool_page(&mut owner, &sid, g, Some("child")).await);
+    // 完整读取之后重新取首段，下一段到达前删除同一根的展示历史。控制库登记不变。
+    for (id, p) in &pending {
+        let query = CommandPayload::HistoryDetail(p.clone());
+        assert!(matches!(
+            owner.send_command_with_id(id, query).await,
+            Ok(CommandResponse::HistoryDetail(d)) if d.next_offset == Some(HISTORY_DETAIL_BYTES as u64)
+        ));
+    }
+    store.delete_session_hard(&sid).expect("unlink");
+    assert!(store.history_view(&sid).expect("recheck").is_none());
+    for (id, mut p) in pending {
+        let same = owner
+            .send_command_with_id(&id, CommandPayload::HistoryDetail(p.clone()))
+            .await;
+        p.offset = HISTORY_DETAIL_BYTES as u64;
+        let next = owner.send_command(CommandPayload::HistoryDetail(p)).await;
+        for result in [same, next] {
+            assert!(matches!(
+                result,
+                Err((ContractErrorCategory::InternalUnavailable, message))
+                    if message == HISTORY_RESTART_REQUIRED
+            ));
+        }
+    }
+    assert_eq!(port.prompts(), 0);
+    host.shutdown().await;
+}

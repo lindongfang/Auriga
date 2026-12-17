@@ -329,3 +329,79 @@ fn ts_dt_01_abort_already_clean() {
 fn ts_dt_01_abort_successor_admitted() {
     abort_revert_at(AbortTiming::SuccessorAdmitted);
 }
+
+// IMB-022。复用已硬删的根标识、轮次、序号和条目键；上游的执行标识和代际分别核对。
+#[test]
+fn imb_022_reused_index_rejects_old_generation_run_and_duplicate() {
+    use auriga_transcript_store::TurnPageDirection;
+
+    let tmp = support::TempTestDir::new("imb022-reuse");
+    let open = || {
+        Arc::new(
+            TranscriptStore::open(
+                tmp.sub("t.db"),
+                tmp.sub("blobs"),
+                TranscriptStoreConfig::default(),
+            )
+            .expect("test store"),
+        )
+    };
+    let old = TimelineGeneration::new(22, 1);
+    let current = TimelineGeneration::new(22, 2);
+    let store = open();
+    let sink = HostSnapshotWriteAdapter::new(store.clone());
+    let submit = |generation, run: &str, seq, value: &str| {
+        let mut entry = history_entry(generation, seq);
+        entry.delta.text_delta = Some(value.to_owned());
+        sink.submit_execution("r", Some(run), entry.stamp, entry.merge_mode, entry.delta)
+    };
+    sink.admit_execution("r", old, 0, "old").expect("first run");
+    assert!(submit(old, "old", 1, "old"));
+    sink.flush_pending_keep_dirty("r").expect("flush old");
+    sink.begin_change("r", None).expect("seal");
+    assert!(!submit(old, "old", 2, "sealed"));
+    sink.delete_session_hard("r").expect("delete");
+    assert!(store.history_view("r").expect("deleted").is_none());
+    assert!(!submit(old, "old", 2, "late"));
+    sink.admit_execution("r", current, 0, "new").expect("reuse");
+    assert!(!submit(old, "old", 1, "late"));
+    assert!(submit(current, "new", 1, "first"));
+    assert!(!submit(current, "new", 1, "duplicate"));
+    assert!(!submit(old, "new", 2, "old generation"));
+    assert!(!submit(current, "old", 2, "old run"));
+    assert!(submit(current, "new", 2, "second"));
+    assert!(sink.try_flush_clean("r", current, 2));
+    sink.drain_timeout(Duration::from_secs(5)).expect("drain");
+    let check = |s: &TranscriptStore| {
+        let recovery = s.recovery_snapshot("r").expect("snapshot");
+        let wm = recovery.watermark.expect("watermark");
+        assert!(!recovery.is_dirty && !wm.has_write_gap);
+        assert_eq!(
+            (wm.generation, wm.last_event_seq, wm.next_turn_index),
+            (current, 2, 1)
+        );
+        let page = s
+            .query_turns_page("r", current, TurnPageDirection::ForwardFromFirst, None, 10)
+            .expect("page");
+        assert_eq!(page.items.len(), 2);
+        for (item, (seq, text)) in page.items.iter().zip([(1, "first"), (2, "second")]) {
+            assert_eq!(item.anchor_seq, seq);
+            assert_eq!(item.event_seq, seq);
+            assert_eq!(item.text, text);
+            assert_eq!(item.turn_index, 0);
+        }
+        assert!(
+            s.query_turns_page("r", old, TurnPageDirection::ForwardFromFirst, None, 10)
+                .expect("old page")
+                .items
+                .is_empty()
+        );
+    };
+    check(&store);
+    drop(sink);
+    store.shutdown().expect("close");
+    drop(store);
+    let reopened = open();
+    check(&reopened);
+    reopened.shutdown().expect("close again");
+}
