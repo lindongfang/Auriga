@@ -20,7 +20,7 @@
 | WP3 | 批 2，P-01 至 P-07 共享客户端与投影 | WP2 | coder | clients/packages/contract-client、clients/apps/desktop/vue、clients/tests、前端状态文档 | 真实类型、索引、分页、恢复和精简回执 | PV3、PV4、PV6 |
 | WP4 | 批 3，会话全链路、R-01 与 R-02 | WP3 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、testing/guides | 实际装配、恢复和重发保护、驱动与生命周期回归 | PV3、PV4、PV5、PV7 |
 | WP5 | 批 4，协作、设置、身份、附件、四档 | WP4 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、docs/plans/frontend-refactor | 功能对照与异常处理证据 | PV3、PV5、PV6、PV7 |
-| WP6 | 批 5，候选、双进程与交付回退 | WP5 | coder | 测试与文档、必要时 testing/ci/windows 的隔离候选路径 | 候选复现方法、打包及回退证据、干净受测提交 | PV1 至 PV8 |
+| WP6 | 批 5，候选、双进程与交付回退 | WP5 | coder | 测试与文档、testing/ci/windows 的隔离候选路径、EX-06 既有桌面计时输出 | 候选复现方法、打包及回退证据、干净受测提交 | PV1 至 PV8 |
 | WP8 | 批 5 追加 BR-02，附属 SC4 | WP4、WP5 | lead、coder | crates/node、crates/transcript-store 的临时租约及相关测试，见 EX-04 | 重叠与迟到操作隔离、授权继承、交付与回收证据 | PV1、PV4、PV5、PV7、PV8 |
 | WP7 | 同一版本的集成核验及切换判定 | WP6、WP8 | tester、reviewer、lead | tester 与 reviewer 仅写忽略的各自报告，由 lead 更新 plan.md 和 tasks.md | 逐例状态、检视问题与门禁结论 | PV1 至 PV8 |
 
@@ -65,8 +65,8 @@ D-13 的判定顺序如下。
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | passed | D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | EX-06 待核。D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | pending | EX-06 待核。D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | tech_gate | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，同版独立逐例表、修前证据、输入与调用路径已查。T7-01 至 05 均 open，含 4 项 major。需原提出者复核和独立 R2。Windows 租约实证通过，两原生平台、实装、授权与其他门槛未齐 |
 | 集成交付门禁 Spec/QA | spec_gate | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，对齐 22 份用例正文的 796 项编号及标题、独立执行索引和实际断言。增量 108 过、28 败、14 未完整执行。SQA-R1-01 至 09 均 open，含 8 项 major，05 的 Windows 独立补验通过，仅待入库复核。R1-VIS-01 已复现。须原轮复核与一次 R2 |
 
@@ -166,6 +166,14 @@ mode: required
 - **根因与替代**　原用例未把 HTTPS 读正文前的授权和提交前再次核验分开断言。Vue 无法确定服务端读取时点、信任记录和写库结果。复用普通断连、仅撤权或客户端模拟都不能证明已重新获权的同一主体仍能区分两次授权。只保留隔离导出的外部脚本又不能随仓回归。
 - **范围与风险**　仅限 `crates/node/tests/m4_remote_gateway_and_tls` 一组集成测试，使用现有合成设备、临时目录和回环入口。复用原始请求与存储夹具。不改 Rust 产品源码、特性、依赖、协议、权限、驱动或真实配对。主要风险是测试超时和资源残留，沿用有界等待与主动停机。
 - **验证与回退**　先核旧授权已获准接收，再在正文提交前重新配对。断言旧请求被拒、无正文回显、不新增行、文件或引用，新授权按原主链实收，逐件核对归属和唯一正式引用。单独运行新增项及原节点远程集成组，复核格式与静态检查。只反向提交本次测试可回退，不涉及产品或数据迁移。
+
+### EX-06 普通窗口热附着计时（实施前记录）
+
+- **现象与复现**　IVS-009、NPKG-007 要求普通窗口热附着逐轮核对 300 ms。`wp6-window-{legacy,vue}-1.jsonl` 的活节点组各 5 个窗口均实测交互，`wp7-ex06-red.json` 明确握手值共 0/10。原独立验收也保留该缺项。普通窗口首屏、控件可用、用户操作、握手各有独立时钟。
+- **根因与替代**　`auri_desktop.rs` 已在初次 `connect_or_spawn` 返回后保存从 `boot_t0` 起算的 `attach_handshake_ms`，只在自动退出分支输出。值产生在 WebView 构建前，普通页面启动快照没有这个字段。Vue、浏览器和窗口观察只能得到上界。修改客户端协议、加启动参数、开调试端口均无必要。自动退出窗口、额外构建和其他进程的测量无法证明同一普通窗口实际值。BR-02 的登记先于 Welcome，须核对修后的实际时间。
+- **最小范围**　按 D-13 和原整合方案的必要例外条款，在 Tauri 入口 `run_desktop_shell` 的事件循环正常返回后仅为普通窗口增加一条现有 `tracing` 的 DEBUG 记录，包含进程号和已有毫秒值。默认级别不输出。测试脚本仅在已验证活节点的热组对该桌面子进程选择此日志目标，不更改节点、下行程序或全局环境。不涉及后端服务、握手顺序、权限、协议、数据库、依赖、包行为或性能优化。
+- **风险与验证**　保留默认与冒烟行为。两入口按隔离根、进程与创建时间核实本轮新增行，缺失、错位、重复、截断和非法值均不得放行，不摘录其他日志内容。原始轮值和阈值分开留存，超限不冒充通过。复核日志过滤、退出、命令、Rust 格式及静态门禁、三平台适用编译、两组制品、实窗和回退。冻结版本按原脚本保留未测项，禁止逆填。
+- **回退**　反向提交本次独立诊断及其测试，重建对应成对程序，保留旧版和日志。计时点、数据、授权和运行时处理不变，恢复 VI-017 缺项。
 
 ## Handoff
 
