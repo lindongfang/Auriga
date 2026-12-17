@@ -104,6 +104,45 @@ if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 
 DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静态驱动放在测试程序旁，独立核对架构、哈希与依赖。将进程级 `AURIGA_TEST_DESK_RELEASE_DIR` 分别指向已核验的默认程序对与候选程序对目录，避免测试构建覆盖被测程序。每次在单独进程运行，退出后检查节点、目录锁和端点释放。保留五轮数据及中位数，同时按 IVS-009 记录普通窗口逐轮实测。
 
+### 同根版本往返后的副本恢复
+
+[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-同一隔离数据根的整套版本回退) 在 `Upgrade` 四段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、两版成对程序与受测提交。`Paste` 另用同一构建目录、同一节点和静态驱动生成的观察副本，两组输入分别核实。若制品不相同，先按相同输入另跑完整一组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
+
+从仓库根打开独立 PowerShell 7.4 以上会话。`$target` 是隔离的 Cargo 目标绝对路径，`$build` 为全新、仅本用户可写的工具目录。只使用仓库指定工具链和本轮受信任的产物。`$parent`、`$upgrade`、`$paste` 分别来自本轮专用父目录、版本往返记录和附件记录。`scope` 为对应私有根的 `vi-` 名称，`inputs` 沿用启动前独立核实的 `-ExpectedHashes` 对象。
+
+```powershell
+$dir = (Resolve-Path 'testing/suites/desktop-workbench/vue-restore').Path
+$messages = cargo build --locked -p auriga-node --features test-support --lib --target-dir $target --message-format=json
+if ($LASTEXITCODE) { throw 'test build failed' }
+$libs = @($messages | ForEach-Object { $_ | ConvertFrom-Json } |
+  Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'auriga_node' -and 'test-support' -in $_.features } |
+  ForEach-Object filenames | Where-Object { $_ -like '*.rlib' })
+if ($libs.Count -ne 1) { throw 'expected one test library' }
+$deps = Join-Path (Split-Path -Parent $libs[0]) 'deps'
+$worker = Join-Path $build 'fixture.exe'
+if (Test-Path -LiteralPath $worker) { throw 'new path required' }
+rustc --edition=2024 -L "dependency=$deps" --extern "auriga_node=$($libs[0])" "$dir/fixture.rs" -o $worker
+if ($LASTEXITCODE) { throw 'fixture build failed' }
+$argsForRestore = @{
+  RunParent = $parent
+  UpgradeScope = $upgrade.scope
+  ExpectedHashes = ($upgrade.inputs | ConvertTo-Json -Compress)
+  Worker = $worker
+  WorkerSha256 = (Get-FileHash -LiteralPath $worker).Hash
+}
+if ($paste) {
+  $argsForRestore.PasteScope = $paste.scope
+  $argsForRestore.PasteHashes = ($paste.inputs | ConvertTo-Json -Compress)
+}
+. ./testing/ci/windows-owner.ps1
+& "$dir/run.ps1" @argsForRestore
+if ($LASTEXITCODE) { throw 'restore fixture failed' }
+```
+
+- 仅用 [私有根入口](../suites/desktop-workbench/vue-restore/run.ps1) 执行。它独占源锁、核对权限及制品，创建全新 `ivr-` 同级目录。[比对脚本](../suites/desktop-workbench/vue-restore/restore.mjs) 只在副本打开数据库，结束前复核所用源文件摘要，不复制密钥或凭据。
+- `seed` 核旧版原封包，`repeat` 与 `paste` 从各自停机副本离线导出。两版 CLI 分别校验。[测试库](../suites/desktop-workbench/vue-restore/fixture.rs) 用内存终端在新根恢复控制库。预期轮换身份、清空旧回执、不保留设备与扩展授权。展示库、写前日志和对象必须从匹配副本另行还原。比对双库、外键、代次、水位、原生绑定、逐轮原文和终态。两版分别离线重读并互验。偏好文件摘要只证明复制，三项实际偏好以往返实窗为准。
+- 要求退出 0、`ok` 和 `sourcesUnchanged` 为真。附件另核三份正式引用、逐字节读取及三段范围。缺少 `Paste` 时保留 `not-run`。只保留阶段、摘要与计数，不归档测试私有根、原始输出和正文。此项不覆盖旧版窗口发送附件、安装服务事务或本人终端恢复，禁止自动向 `auri backup restore` 输入确认。
+
 ## 原型与行为对照
 
 按[功能对照表](../../docs/plans/frontend-refactor/mapping.md#逐项核销)选场景。同一数据、视口、缩放和主题下对比原型与 Vue 的视觉结果，再按现行或明确取代后的规格核对实际交互。记录差异原因与证据，不用外观相似代替行为验证。
