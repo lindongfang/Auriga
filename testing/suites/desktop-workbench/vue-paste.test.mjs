@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, inflateSync } from "node:zlib";
-import { uploads } from "./vue-paste.mjs";
+import { uploads, literal, previewOnly } from "./vue-paste.mjs";
 
 test("离线样本为固定 UTF-8 短文和黑、白两个不同的灰度 PNG", () => {
   assert.deepEqual(uploads.map(({ name, type }) => [name, type]), [
@@ -68,6 +68,7 @@ test("仅显式点击向唯一可写消息框派发一个文件，超限样本�
   assert.equal(pasted.length, 0);
   const [label, ...buttons] = body.children[0].children;
   assert.match(label.textContent, /test-only/);
+  const preview = buttons.pop();
   const samples = [{ name: "oversize.txt", type: "text/plain" }, ...uploads];
   assert.deepEqual(buttons.map(button => button.textContent), samples.map(file => "QA 粘贴 " + file.name));
   for (const [i, button] of buttons.entries()) {
@@ -95,4 +96,14 @@ test("仅显式点击向唯一可写消息框派发一个文件，超限样本�
   targets = [];
   buttons[1].dispatchEvent(new Event("click"));
   assert.equal(pasted.length, 4);
+  assert.equal(preview.textContent, "QA 粘贴 literal.txt");
+  assert.ok(!uploads.includes(previewOnly));
+  targets = [input];
+  preview.dispatchEvent(new Event("click"));
+  assert.equal(pasted.length, 5);
+  const [file] = pasted[4].clipboardData.files;
+  assert.equal(file.name, "literal.txt");
+  assert.equal(file.type, "text/plain");
+  assert.equal(await file.text(), literal);
+  assert.equal(literal, "<svg><title>IVS005_PREVIEW_ONLY</title></svg>");
 });

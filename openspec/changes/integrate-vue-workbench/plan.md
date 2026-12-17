@@ -494,6 +494,8 @@ mode: required
 - DCN-005 回写侧另以 [受控停读夹具](../../../testing/suites/desktop-shell/reply_stall.rs) 对照。仅在 `3894cd3b` 私有 Git 导出中将该原件放到 `crates/node/src/blob_ingress/reply_stall.rs`，在 `blob_ingress.rs` 末尾加 四行 `#[cfg(test)]`、`#[cfg(feature="test-support")]`、`#[path="blob_ingress/reply_stall.rs"]`、`mod reply_stall;`，执行 `cargo test --locked --offline -p auriga-node --all-features --lib dcn_005_commit_precedes -- --nocapture`。`ex13-v1-3894cd3b.json` 与 `ex13-v1-3894cd3b-dcn_005_commit_precedes.log` 记录原件和接线摘要。两次真实暂存完成后由夹具填满 65536 字节响应方向，分别断开或停机，双方 93987、88302 μs 内关闭。注入故障，不据此推断自然发生率。
 - DCN-008、009 开发复验。`wp9-e12-m4-{a,b}.json` 各用独占同版模拟驱动。握手计数及错误 Welcome 各 1/1，完整多节点套件各 13/13，覆盖同号订阅、撤销隔离及原节点继续操作。配合 `wp9-e11-009.log` 检查掉线续传，未消除 VI-040。独立验收仍待原轮复核。
 
+- `f2753f12` 补存可复现的满环原件，D-17、D-18 和 NPKG-Q01 继续适用。窗口观测仅改 `testing/suites/desktop-workbench`。DCN-006 将同一测试脚本加入 Solid 和 Vue 独立副本，使用真正的主窗 IPC 和自定义协议。IMB-014 另在测试副本控制回执方向，核对两窗口请求标识、界面状态和关库后的实际记录。粘贴补查预览。`wp9z-ast-a.log` 记录所有 Vue 验证脚本的解析检查和五组测试 16/16。此处尚未运行新增窗口例。观测副本禁止打包或充当普通制品。无后端、原生或权限修改。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

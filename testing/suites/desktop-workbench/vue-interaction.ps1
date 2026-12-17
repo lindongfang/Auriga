@@ -110,6 +110,26 @@ function Test-FileInput {
   Select-TestFile "$dir/oversize.txt"
   Assert-BlobCount 0
   Write-Host 'PASS size limit'
+  if ($Mode -eq 'Paste') {
+    $script:step='preview-text-only'
+    Press-Button 'QA 粘贴 literal.txt'
+    $null=Find-Control 'literal.txt 移除附件' 'Button'
+    Assert-BlobCount 1
+    if (Read-Controls | Where-Object { $_.Current.Name -match 'IVS005_PREVIEW_ONLY|关闭附件预览' }) {
+      throw 'preview before explicit choice'
+    }
+    Press-Button '预览附件 literal.txt'
+    $literal=Find-Control '<svg><title>IVS005_PREVIEW_ONLY</title></svg>'
+    if ($literal.Current.IsOffscreen -or $literal.Current.BoundingRectangle.IsEmpty) { throw 'hidden preview text' }
+    Press-Button '关闭附件预览'
+    $null=Find-Control 'QA 纯文本预览成功'
+    Press-Button 'literal.txt 移除附件'
+    Assert-BlobCount 0
+    if (Read-Controls | Where-Object {
+      $_.Current.Name -match 'IVS005_PREVIEW_ONLY|关闭附件预览|预览附件 literal\.txt|literal\.txt 移除附件'
+    }) { throw 'preview still present' }
+    Write-Host 'PASS Paste explicit text-only preview, closed and released'
+  }
   $script:step='remove-attachment'
   $note="$dir/note.txt"
   if ($Mode -eq 'Attachments') {

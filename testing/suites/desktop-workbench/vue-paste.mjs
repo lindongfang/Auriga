@@ -14,6 +14,10 @@ export const uploads = [
   },
 ];
 
+// 独立文本仅用于显式预览和移除，不能进入三次正式发送。
+export const literal = "<svg><title>IVS005_PREVIEW_ONLY</title></svg>";
+export const previewOnly = { name: "literal.txt", type: "text/plain", base64: btoa(literal) };
+
 function paste(sample) {
   const inputs = document.querySelectorAll('textarea[aria-label="消息正文"]');
   const target = inputs[0];
@@ -40,7 +44,23 @@ function mount() {
   const label = document.createElement("strong");
   label.textContent = "test-only";
   panel.append(label);
-  for (const sample of [{ name: "oversize.txt", type: "text/plain" }, ...uploads]) {
+  if (typeof window !== "undefined") {
+    let explicit = false;
+    document.addEventListener("click", event => {
+      const name = event.target.closest?.("button")?.getAttribute("aria-label");
+      if (name === "预览附件 literal.txt") {
+        explicit = !document.body.textContent.includes(literal) && !document.querySelector('[role="dialog"]');
+      }
+      if (name !== "关闭附件预览" || !explicit) return;
+      const views = document.querySelectorAll('[role="dialog"] pre.mono');
+      const text = views[0];
+      const visible = views.length === 1 && text.getClientRects().length && !text.childElementCount &&
+        text.textContent === literal && text.closest('[role="dialog"]').textContent.includes(previewOnly.name);
+      label.textContent = visible ? "QA 纯文本预览成功" : "QA 预览检查失败";
+      explicit = false;
+    }, true);
+  }
+  for (const sample of [{ name: "oversize.txt", type: "text/plain" }, ...uploads, previewOnly]) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "QA 粘贴 " + sample.name;

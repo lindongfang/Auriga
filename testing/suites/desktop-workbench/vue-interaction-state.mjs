@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { uploads as pastedFiles } from "./vue-paste.mjs";
+import { uploads as pastedFiles, previewOnly } from "./vue-paste.mjs";
 import { digest, readWire, runStateCheck, testFile } from "./vue-upgrade-state.mjs";
 
 const choices = ["reject_always", "cancel", "allow_once"];
@@ -120,6 +120,10 @@ function check(state, mode, source) {
       }
     }
     assert.equal(state.transcript.prepare("SELECT COUNT(*) AS total FROM blobs WHERE is_ephemeral = 1").get().total, 0);
+    const records = JSON.stringify([wire, state.events]);
+    for (const value of [previewOnly.name, previewOnly.base64, "IVS005_PREVIEW_ONLY"]) {
+      assert.ok(!records.includes(value));
+    }
     assert.deepEqual(pastedFiles.map(item => item.name), ["note.txt", "card.png", "only.png"]);
     const expected = pastedFiles.map(item => Buffer.from(item.base64, "base64"));
     assert.equal(new Set(expected.map(bytes => createHash("sha256").update(bytes).digest("hex"))).size, 3);

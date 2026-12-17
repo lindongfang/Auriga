@@ -15,10 +15,10 @@ function digest(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
-function assets(distDir = dist) {
+function assets(distDir = dist, solid = false) {
   const dist = distDir;
   const html = readFileSync(join(dist, "index.html"), "utf8");
-  assert.match(html, /id="workbench"/);
+  assert.match(html, solid ? /id="root"/ : /id="workbench"/);
   assert.match(html, /<script[^>]*type="module"/);
   const files = readdirSync(dist, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort();
@@ -27,33 +27,34 @@ function assets(distDir = dist) {
   return hash.digest("hex");
 }
 
-// 观察脚本仅进入独立测试目录。交叠组与文件组在测试副本包装桥调用，其余组直接复制已构建资产。
-function withObserver(kind) {
+// 观察脚本仅进入独立测试目录。交叠组、文件组与回执组在测试副本包装桥调用，其余组直接复制已构建资产。
+function withObserver(kind, source) {
+  const solid = kind === "blob-solid";
   const handover = kind === "handover";
   const dir = mkdtempSync(join(app, "dist", "qa-" + kind + "-"));
-  if (handover || kind === "files") {
+  if (handover || kind === "files" || kind === "receipts") {
     const testBuild = fileURLToPath(new URL("vue-handover-build.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [testBuild, app, dir], {
       cwd: app, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
     });
     assert.equal(result.status, 0);
   } else {
-    cpSync(dist, dir, { recursive: true, force: false, errorOnExist: true });
-    assert.equal(assets(dir), assets());
+    cpSync(source, dir, { recursive: true, force: false, errorOnExist: true });
+    assert.equal(assets(dir, solid), assets(source, solid));
   }
   const page = join(dir, "index.html");
   const html = readFileSync(page, "utf8");
   const entry = '<script type="module"';
   assert.ok(html.includes(entry));
   writeFileSync(page, html.replace(entry, '<script type="module" src="/qa-observer.js"></script>\n    ' + entry));
-  const script = ["files", "paste", "latency"].includes(kind) ? `vue-${kind}.mjs` : "vue-refresh.mjs";
+  const script = kind.startsWith("blob-") ? "vue-blob.mjs" : ["files", "paste", "latency", "receipts"].includes(kind) ? `vue-${kind}.mjs` : "vue-refresh.mjs";
   const observer = readFileSync(new URL(script, import.meta.url), "utf8");
   const schedule = handover ? readFileSync(new URL("vue-handover.mjs", import.meta.url), "utf8") : "";
   writeFileSync(join(dir, "qa-observer.js"), observer + "\n" + schedule, { flag: "wx" });
   return dir;
 }
 
-export function candidate({ targetDir, release = false, withMock = false, observeRefresh = false, observeHandover = false, observeLatency = false, observePaste = false, observeFiles = false }) {
+export function candidate({ targetDir, release = false, withMock = false, observeRefresh = false, observeHandover = false, observeLatency = false, observePaste = false, observeFiles = false, observeReceipts = false, observeBlob }) {
   const config = JSON.parse(readFileSync(join(app, "src-tauri/tauri.conf.json"), "utf8"));
   assert.equal(config.build.frontendDist, "../dist/web");
   assert.ok(existsSync(join(app, "src/app.tsx")));
@@ -61,12 +62,16 @@ export function candidate({ targetDir, release = false, withMock = false, observ
   const target = resolve(targetDir);
   assert.notEqual(target.toLowerCase(), resolve(root, "target").toLowerCase());
   assert.ok(!relative(root, target).startsWith("clients"), "输出目录不能位于 clients 中");
-  const webSha256 = assets();
-  const probes = [observeRefresh && "refresh", observeHandover && "handover", observeLatency && "latency", observePaste && "paste", observeFiles && "files"].filter(Boolean);
+  assert.ok(observeBlob === undefined || ["solid", "vue"].includes(observeBlob));
+  const solid = observeBlob === "solid";
+  const source = solid ? join(app, "dist/web") : dist;
+  const webSha256 = assets(source, solid);
+  const probes = [observeRefresh && "refresh", observeHandover && "handover", observeLatency && "latency", observePaste && "paste", observeFiles && "files",
+    observeReceipts && "receipts", observeBlob && "blob-" + observeBlob].filter(Boolean);
   assert.ok(probes.length <= 1);
-  const current = probes.length ? withObserver(probes[0]) : dist;
+  const current = probes.length ? withObserver(probes[0], source) : source;
   const frontendDist = relative(join(app, "src-tauri"), current).replaceAll("\\", "/");
-  const embedded = assets(current);
+  const embedded = assets(current, solid);
   const build = spawnSync("cargo", ["build", "--locked", "-p", "auriga-node", "-p", "auriga-desktop",
     "--bin", "auri", "--bin", "auri-desktop", "--message-format=json-render-diagnostics",
     "--target-dir", target, ...(release ? ["--release"] : []),
@@ -75,8 +80,8 @@ export function candidate({ targetDir, release = false, withMock = false, observ
     stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", windowsHide: true, maxBuffer: 32 * 1024 * 1024,
   });
   assert.equal(build.status, 0, "候选构建失败");
-  assert.equal(assets(), webSha256, "构建期间候选资源发生变化，请重新构建");
-  assert.equal(assets(current), embedded, "构建期间嵌入资源发生变化");
+  assert.equal(assets(source, solid), webSha256, "构建期间候选资源发生变化，请重新构建");
+  assert.equal(assets(current, solid), embedded, "构建期间嵌入资源发生变化");
   const artifacts = build.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   function executable(name) {
     const matches = artifacts.filter(a => a.reason === "compiler-artifact" && a.target.name === name && a.executable);
@@ -97,11 +102,11 @@ export function options() {
   const { values } = parseArgs({ options: {
     "target-dir": { type: "string" }, release: { type: "boolean" }, "with-mock": { type: "boolean" },
     "observe-refresh": { type: "boolean" }, "observe-handover": { type: "boolean" }, "observe-latency": { type: "boolean" },
-    "observe-paste": { type: "boolean" }, "observe-files": { type: "boolean" },
+    "observe-receipts": { type: "boolean" }, "observe-paste": { type: "boolean" }, "observe-files": { type: "boolean" }, "observe-blob": { type: "string" },
   } });
   return { targetDir: values["target-dir"], release: values.release, withMock: values["with-mock"],
     observeRefresh: values["observe-refresh"], observeHandover: values["observe-handover"], observeLatency: values["observe-latency"],
-    observePaste: values["observe-paste"], observeFiles: values["observe-files"] };
+    observeReceipts: values["observe-receipts"], observePaste: values["observe-paste"], observeFiles: values["observe-files"], observeBlob: values["observe-blob"] };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log(JSON.stringify(candidate(options())));

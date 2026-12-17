@@ -8,7 +8,7 @@ CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出
 回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Upgrade',
   [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
@@ -25,6 +25,7 @@ $script:driverProcess=$null
 $script:daemon=$null
 $script:wire=$null
 $useAcpFixture=$Mode -in 'Latency','Acp','Compact'
+$blobWindow=$Mode -in 'BlobSolid','BlobVue'
 
 function Assert-PlainPath([string]$Path) {
   if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'local path required' }
@@ -83,7 +84,7 @@ function Invoke-FixtureProcess([string]$File,[string[]]$Arguments,[switch]$Captu
     }
     if (!$output.Wait(3000) -or !$discard.Wait(3000)) { throw 'child streams failed' }
     if ($process.ExitCode) {
-      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|compact|files|latency|concurrent|acp|config|empty|shared|external)-state\.mjs:\d+:\d+)"') {
+      if ($Capture -and $output.Result -match '"position":"(vue-(?:interaction|upgrade|compose|maintenance|compact|files|latency|concurrent|acp|config|empty|shared|receipts|external)-state\.mjs:\d+:\d+)"') {
         Write-Host "TRACE assertion=$($Matches[1])"
       }
       if ($Mode -eq 'Config' -and $Capture -and
@@ -161,7 +162,7 @@ function Start-FixtureWindow {
   $script:app=[Diagnostics.Process]::Start($spec)
   $null=$app.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   $null=$app.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-  $firstAction=if ($version -eq 'Baseline') { '新建' } else { '新建会话' }
+  $firstAction=if ($version -eq 'Baseline' -or $Mode -eq 'BlobSolid') { '新建' } else { '新建会话' }
   $null=Find-Control $firstAction 'Button' 60
   Assert-TestDaemon
 }
@@ -357,6 +358,8 @@ function New-CandidateSession {
 }
 
 function Test-CandidatePhase {
+  if ($Mode -eq 'Receipts') { Test-ReceiptWindows; return }
+  if ($blobWindow) { Test-MainBlob; return }
   if ($Mode -eq 'Empty') { Test-EmptyCandidate; return }
   if ($Mode -eq 'Acp') { Test-VueAcp; return }
   if ($Mode -eq 'Compact') { Test-VueCompact; return }
@@ -491,7 +494,8 @@ try {
   }
   Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
   . "$PSScriptRoot/vue-native-controls.ps1"
-  if ($Mode -eq 'Empty') { . "$PSScriptRoot/vue-empty.ps1" }
+  if ($Mode -eq 'Empty' -or $blobWindow) { . "$PSScriptRoot/vue-empty.ps1" }
+  if ($blobWindow) { . "$PSScriptRoot/vue-blob.ps1" }
   if ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') { . "$PSScriptRoot/vue-external.ps1" }
   . "$PSScriptRoot/vue-lifecycle.ps1"
   . "$PSScriptRoot/vue-native-loop.ps1"
@@ -503,7 +507,8 @@ try {
   if ($Mode -eq 'Frames') { . "$PSScriptRoot/vue-frames.ps1" }
   if ($Mode -eq 'Concurrent') { . "$PSScriptRoot/vue-concurrent.ps1" }
   if ($Mode -in 'Acp','Compact') { . "$PSScriptRoot/vue-acp.ps1" }
-  if ($Mode -eq 'Config') { . "$PSScriptRoot/vue-config.ps1" }
+  if ($Mode -in 'Config','Receipts') { . "$PSScriptRoot/vue-config.ps1" }
+  if ($Mode -eq 'Receipts') { . "$PSScriptRoot/vue-receipts.ps1" }
   if ($Mode -eq 'Latency') { . "$PSScriptRoot/vue-latency.ps1" }
   if ($Mode -in 'Maintenance','Compact') { . "$PSScriptRoot/vue-maintenance.ps1" }
   if ($Mode -eq 'Compact') { . "$PSScriptRoot/vue-compact.ps1" }
@@ -522,6 +527,8 @@ try {
     throw 'dedicated test root required'
   }
   $script:step='driver-options'
+  if ($Mode -eq 'Receipts' -and !$ExpectedHashes) { throw 'receipt checks require verified artifacts' }
+  if ($blobWindow -and !$ExpectedHashes) { throw 'main blob checks require verified artifacts' }
   if ($Mode -eq 'Compact' -and !$ExpectedHashes) { throw 'compact requires verified artifacts' }
   if ($WindowButtons -and ($Mode -ne 'Lifecycle' -or $RealCodex)) { throw 'window checks need a controlled lifecycle' }
   if ($LocalGateway -and ($Mode -ne 'Lifecycle' -or !$IsolatedMachine)) { throw 'gateway needs isolated lifecycle' }
@@ -633,7 +640,8 @@ try {
       $childEnv.AURIGA_BROWSER_GATE=New-RunDirectory 'frames'
       'browser_transcript'
     } else { 'normal' }
-    if ($Mode -eq 'Upgrade') {
+    if ($Mode -eq 'Receipts') { $childEnv.AURIGA_MOCK_CODEX_MODE='b03_caps' }
+    if ($Mode -in 'Upgrade','Receipts') {
       $childEnv.AURIGA_MOCK_CODEX_THREAD_SEQ_FILE=Join-Path $dir 'sequence'
     } else {
       $script:wire=Join-Path $dir 'mock.jsonl'
@@ -647,14 +655,17 @@ try {
   $script:step='node-sqlite'
   Invoke-FixtureProcess $node @('--experimental-sqlite','-e',"require('node:sqlite')")
   if ($Mode -eq 'Workspace' -and !$RealCodex) { Initialize-WorkspaceFixture }
-  if ($Mode -eq 'Empty') {
+  if ($Mode -eq 'Empty' -or $blobWindow) {
     if (@(Get-ChildItem -LiteralPath $data,$logs -Force).Count) { throw 'empty roots required' }
     $childEnv.AURIGA_MOCK_CODEX_PID_FILE=Join-Path $dir 'driver.pid'
-    Invoke-Phase empty Candidate
+    Invoke-Phase $Mode Candidate
     if (!$script:daemon.HasExited -or $script:daemon.ExitCode -ne 0) { throw 'node did not stop cleanly' }
-    $result=Invoke-State empty @()
+    $result=Invoke-State empty @($Mode)
     if ($result.empty -ne $true) { throw 'missing empty state evidence' }
-    Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs'
+    if ($blobWindow) {
+      if ($result.cleaned -ne $true) { throw 'missing blob cleanup evidence' }
+      Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files"
+    } else { Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs' }
   } elseif ($Mode -eq 'Upgrade') {
     $otherFolder=New-RunDirectory additional
     Test-VersionSequence
@@ -670,6 +681,8 @@ try {
     Invoke-Phase $Mode Candidate
     $null=Invoke-State compose @($Mode,'mock')
     Write-Host "PASS $Mode stored state and driver delivery"
+  } elseif ($Mode -eq 'Receipts') {
+    Invoke-ReceiptSequence
   } elseif ($Mode -eq 'Config') {
     Invoke-VueConfigSequence
   } elseif ($Mode -eq 'Acp') {
