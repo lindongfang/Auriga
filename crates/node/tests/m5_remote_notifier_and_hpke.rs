@@ -6,6 +6,8 @@
 mod extension_access;
 #[path = "read_only_extensions/owner.rs"]
 mod extension_owner;
+#[path = "m5_remote_notifier_and_hpke/greeting.rs"]
+mod greeting;
 #[path = "m5_remote_notifier_and_hpke/history/mod.rs"]
 mod history;
 #[allow(dead_code, reason = "此目标只复用有时限的本机协议读写")]

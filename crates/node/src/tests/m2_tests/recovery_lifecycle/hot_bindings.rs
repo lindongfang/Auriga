@@ -1,4 +1,6 @@
 //! SESS-063、065、066：通过真实会话中枢区分驻留执行体和已建立的原生绑定。
+mod interruptions;
+
 use super::*;
 use crate::ports::harness::HarnessElicitationRequest;
 use auriga_protocol::{HarnessPermissionModeWire, SessionConfigUpdateParams};

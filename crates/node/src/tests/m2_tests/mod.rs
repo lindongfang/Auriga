@@ -3,6 +3,8 @@
 //! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`SESS-063`~`SESS-066`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
+#[cfg(feature = "test-support")]
+mod blocked_replay;
 mod lease_exchange;
 mod receipts;
 mod recovery_lifecycle;
@@ -2957,6 +2959,7 @@ impl SnapshotReadSource for StubSnapshotReadSource {
 #[derive(Default)]
 struct ManualCalls {
     prompts: Mutex<Vec<String>>,
+    received: Mutex<Vec<String>>,
     reject_next_prompt: AtomicBool,
     configs: Mutex<Vec<String>>,
     pause_config: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -2992,10 +2995,11 @@ impl HarnessSessionHandle for ManualHarnessSession {
 
     fn prompt(
         &self,
-        _text: &str,
+        text: &str,
         _attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         self.calls.prompts.lock().unwrap().push(self.root.clone());
+        self.calls.received.lock().unwrap().push(text.to_owned());
         if self.calls.reject_next_prompt.swap(false, Ordering::SeqCst) {
             return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
         }

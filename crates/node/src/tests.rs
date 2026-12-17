@@ -1044,6 +1044,8 @@ fn in_memory_control_store_enforces_session_contracts_and_error_mapping() {
 
 #[allow(clippy::too_many_lines)]
 mod runtime_tests {
+    mod greeting_window;
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
