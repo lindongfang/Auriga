@@ -59,6 +59,23 @@ try {
     [IO.File]::WriteAllText($file, 'partial')
     $boundary = Get-AurigaLogBoundary $root
     Assert-Rejected ('partial' + $old) $missing
+    # 偏移落在标记中或其后时，不能把跨轮的记录藏在另一条有效计时之前，也不能算默认静默。
+    foreach ($prefix in $line, $line.Substring(0, $line.IndexOf('::startup:'))) {
+        [IO.File]::WriteAllText($file, $prefix)
+        $boundary = Get-AurigaLogBoundary $root
+        Assert-Rejected ($old + $old) $missing
+        $sample.group = 'initial'
+        [IO.File]::WriteAllText($file, $prefix)
+        Confirm-AurigaAttachTime $boundary $sample
+        Assert-Rejected $old 'Unexpected attach diagnostic'
+        $sample.group = 'hot'
+    }
+    [IO.File]::WriteAllText($file, $old + 'partial')
+    $boundary = Get-AurigaLogBoundary $root
+    [IO.File]::WriteAllText($file, $old + "partial other line`n" + $old)
+    Confirm-AurigaAttachTime $boundary $sample
+    if ($sample.attachHandshakeMs -ne 200) { throw 'Lost valid timing after unrelated line' }
+    $script:checks++
     Write-Host "PASS $script:checks timing checks and default silence"
 } finally {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }

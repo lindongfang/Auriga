@@ -35,11 +35,17 @@ function Confirm-AurigaAttachTime($Boundary, [hashtable]$Sample) {
     $target = 'auriga_desktop::startup:'
     $lines = $tail -split '(?<=\n)'
     $added = @($lines | Where-Object { $_.Contains($target) })
+    # 偏移可能落在标记中或其后。只重读横跨边界的这一行，不能让它算作静默或被后面的有效行掩盖。
+    $joined = $false
+    if ($offset -gt 0 -and $bytes.Length -gt $offset -and $bytes[$offset - 1] -ne 10) {
+        $start = [Array]::LastIndexOf($bytes, [byte]10, $offset - 1) + 1
+        $before = [Text.Encoding]::UTF8.GetString($bytes, $start, $offset - $start)
+        $joined = ($before + $lines[0]).Contains($target)
+    }
     if ($Sample.group -ne 'hot') {
-        if ($added.Count) { throw 'Unexpected attach diagnostic' }
+        if ($joined -or $added.Count) { throw 'Unexpected attach diagnostic' }
         return
     }
-    $joined = $offset -gt 0 -and $bytes[$offset - 1] -ne 10 -and $lines[0].Contains($target)
     if ($joined -or $added.Count -ne 1 -or $added[0] -cnotmatch (
         '^\S+ +DEBUG auriga_desktop::startup: initial_attach desktop_pid=([1-9]\d*) ' +
         'attach_handshake_ms=(\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)\r?\n\z'
