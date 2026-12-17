@@ -31,6 +31,24 @@ node testing/ci/harness-consumers.mjs
 
 `profile=false-claim` 同时声明 resume 和 load。只有对端实收两个原生请求、驱动返回明确不支持且公共比较器识别出矛盾时，才会出现 `mismatch=detected`。普通用例遇到相同偏差会失败。每行的 `reaped` 是关闭后核过系统进程列表与受管登记的进程数。`not-run` 后附未执行原因。各平台分别留证。真实工具另按 [实机验收](harness-verification.md) 执行，单独记录环境、结果或未运行原因。
 
+## 外部 Rust 源码迁移
+
+按 [D-14](../../docs/plans/frontend-integration-prep/decisions-needed.md#d-14-外部-rust-驱动的源码迁移点)，#582 的 `45d15eef` 是编译外部 Rust 驱动时的源码迁移点。包版本仍为 `0.1.0`。仅凭版本号无法判断是否要迁移，请核对依赖实际提交。`HarnessStreamEvent::Delta` 的两个新增字段在 Rust 字面量构造和完整模式匹配中必须处理。
+
+- 构造普通本地执行且没有额外展示事实的增量时，按[独立示例](../../crates/harness-api/examples/independent.rs)传 `background: false` 和 `display: None`。已有真实事实的调用方应按来源保留标记和允许展示的内容。不要推断字段、补配模型或回填历史。
+- 完整模式匹配须检查两个字段。只读取部分字段的代码可使用 Rust 的 `..`，仍须区分后台活动及普通执行，不能将后台活动计作本地回合。不能忽略枚举的新分支或透出原始帧。未提供可选声明的驱动继续适用[原有运行时规则](../../openspec/specs/acp-driver/spec.md#requirement-独立驱动的声明与执行一致)。
+
+在仓库根目录运行以下检查。需要本地有 `3150544e`、`45d15eef` 及其父提交、`d194c78e` 的 Git 对象、已缓存的锁定依赖与独立的可写临时目录。避免用当前示例覆盖冻结输入。
+
+```sh
+node testing/suites/acp-driver/hapi-compat.mjs
+cargo run -p auriga-harness-api --example independent --locked
+cargo test -p auriga-node --locked --test workspace_dependency_rules --test harness_governance_rules
+node testing/ci/harness-consumers.mjs
+```
+
+[HAPI-001](../../openspec/changes/integrate-vue-workbench/tests.md#hapi-001-冻结旧消费者和依赖边界) 的原样消费者在 `e20b27c2` 必须成功。对 #582、后端基线和当前树分别列出原样消费者的实际失败，检查缺失字段、报错位置与错误分类。同一组接口上固定 #582 示例必须原样通过。每一行都使用独立 Cargo 包、路径依赖、独立锁、旧结构体字面量和枚举穷举。缺对象、其他错误或样本被改写均不能证明迁移符合预期。检查脚本成功仅表示新旧行为均已按判据复现，不能据此把旧源码编译失败改记为通过。另核对本树的声明、实例与握手行为。
+
 ## 启动名额与跨实例关闭
 
 ```sh
