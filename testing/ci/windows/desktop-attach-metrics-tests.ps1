@@ -40,17 +40,25 @@ try {
     Assert-Rejected $old $missing
     Assert-Rejected ($old * 3) $missing
     Assert-Rejected ($old + $old.Replace('pid=123','pid=456')) $invalid
-    Assert-Rejected ($old + $line + '640') $invalid
-    Assert-Rejected ($old + $line + '1e999') $invalid
-    foreach ($bad in '-10','NaN','0,8','2.4 extra') { Assert-Rejected ($old + $line + $bad) $missing }
-    foreach ($ms in '0','299.99999','300','300.00001') {
-        [IO.File]::WriteAllText($file, $old + "other line`n" + $line + $ms + "`n")
-        Confirm-AurigaAttachTime $boundary $sample
-        if ($sample.attachHandshakeMs -ne [double]$ms -or $sample.hotWithinBudget -ne ([double]$ms -le 300)) {
-            throw 'Incorrect attach time or rounding'
+    Assert-Rejected ($old + $line + "640`n") $invalid
+    Assert-Rejected ($old + $line + "1e999`n") $invalid
+    foreach ($bad in '-10','NaN','0,8','2.4 extra') { Assert-Rejected ($old + $line + $bad + "`n") $missing }
+    Assert-Rejected ($old + $line + '300') $missing
+    Assert-Rejected ($old + $line + "300`r") $missing
+    Assert-Rejected ($old + $old + $line + '300') $missing
+    foreach ($end in "`n","`r`n") {
+        foreach ($ms in '0','299.99999','300','300.00001') {
+            [IO.File]::WriteAllText($file, $old + "other line`n" + $line + $ms + $end)
+            Confirm-AurigaAttachTime $boundary $sample
+            if ($sample.attachHandshakeMs -ne [double]$ms -or $sample.hotWithinBudget -ne ([double]$ms -le 300)) {
+                throw 'Incorrect attach time or rounding'
+            }
+            $script:checks++
         }
-        $script:checks++
     }
+    [IO.File]::WriteAllText($file, 'partial')
+    $boundary = Get-AurigaLogBoundary $root
+    Assert-Rejected ('partial' + $old) $missing
     Write-Host "PASS $script:checks timing checks and default silence"
 } finally {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }

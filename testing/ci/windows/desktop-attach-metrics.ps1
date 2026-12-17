@@ -31,14 +31,18 @@ function Confirm-AurigaAttachTime($Boundary, [hashtable]$Sample) {
     finally { $hasher.Dispose() }
     if ($prefix -cne $Boundary.Prefix) { throw 'Changed log prefix' }
     $tail = [Text.Encoding]::UTF8.GetString($bytes, $offset, $bytes.Length - $offset)
-    $added = @($tail -split '\r?\n' | Where-Object { $_.Contains('auriga_desktop::startup:') })
+    # 保留行尾，不能把被截断的 300.00001 当成有效的 300。边界处跨轮拼接的首行也不可信。
+    $target = 'auriga_desktop::startup:'
+    $lines = $tail -split '(?<=\n)'
+    $added = @($lines | Where-Object { $_.Contains($target) })
     if ($Sample.group -ne 'hot') {
         if ($added.Count) { throw 'Unexpected attach diagnostic' }
         return
     }
-    if ($added.Count -ne 1 -or $added[0] -cnotmatch (
+    $joined = $offset -gt 0 -and $bytes[$offset - 1] -ne 10 -and $lines[0].Contains($target)
+    if ($joined -or $added.Count -ne 1 -or $added[0] -cnotmatch (
         '^\S+ +DEBUG auriga_desktop::startup: initial_attach desktop_pid=([1-9]\d*) ' +
-        'attach_handshake_ms=(\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)$'
+        'attach_handshake_ms=(\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?)\r?\n\z'
     )) { throw 'Expected one attach diagnostic' }
     $value = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
     if ($Matches[1] -cne [string]$Sample.desktopPid -or ![double]::IsFinite($value) -or
