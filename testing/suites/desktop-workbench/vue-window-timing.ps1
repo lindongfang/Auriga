@@ -36,6 +36,7 @@ $env:TMP = $env:TEMP = $parent
 . "$ci/node-observation.ps1"
 . "$ci/desktop-model.ps1"
 . "$ci/workbench-controls.ps1"
+. "$ci/desktop-attach-metrics.ps1"
 . "$PSScriptRoot/vue-window-timing-controls.ps1"
 . "$PSScriptRoot/vue-window-timing-actions.ps1"
 New-AurigaTestRoot $EvidenceRoot
@@ -74,6 +75,7 @@ $archive = Join-Path $EvidenceRoot 'timings.jsonl'
 $script:stage = 'inputs'
 $script:sample = @{}
 $script:misses = 0
+$script:hotMisses = 0
 
 function Start-VueSample([hashtable]$Identity) {
     $script:sample = $Identity
@@ -159,7 +161,8 @@ function Measure-VueWindow([string]$Group,[int]$Round) {
     $title = "Npkg$Group$Round"
     $test.Run.Workspace = Join-Path $test.Run.Root $title
     New-AurigaTestRoot $test.Run.Workspace
-    Open-VueWindow $test
+    $boundary = Get-AurigaLogBoundary $test.Run.Data
+    Open-VueWindow $test -MeasureAttach:($Group -eq 'hot')
     New-VueConversation $test $title
     Confirm-VueOwner
     if ($Group -ne 'hot' -and $test.Owner.StartTime -lt $test.App.StartTime) { throw 'Already running' }
@@ -170,22 +173,24 @@ function Measure-VueWindow([string]$Group,[int]$Round) {
     Confirm-VueTerminal $receipt $title
     Write-VueDriverProof 'accepted'
     Assert-AurigaWindow $test
-    # 普通窗口未对外提供 boot_t0 到 connect_or_spawn 的时长。窗口必在附着之后创建，
-    # 但 WindowMs 是父侧毫秒截断值，保守上界不能冒充精确握手或代签热附着门禁。
     $coldCheck = if ($Group -ne 'hot') { $test.InteractionMs -le 1500.0 } else { $null }
     if ($coldCheck -eq $false) { $script:misses++ }
-    Write-VueTiming (@{event='window'; pid=$test.Owner.Id; created=$test.Scope.OwnerTime.ToString()
+    $entry = @{event='window'; pid=$test.Owner.Id; created=$test.Scope.OwnerTime.ToString()
         desktopPid=$test.App.Id; desktopCreated=$test.Scope.AppTime.ToString(); sameUser=$true; exclusiveFiles=3
         version=$test.Status.productVersion; protocol=$test.Protocol; protection=$test.Status.keyProtection
         windowMs=$test.WindowMs; automationMs=$test.AutomationMs; enabledMs=$test.ReadyMs
         dialogMs=$test.InteractionMs; accepted=($before.Count+1); otherRootOffline=$true
         coldWithinBudget=$coldCheck; attachHandshakeMs=$null; attachHandshakeUpperBoundMs=($test.WindowMs+1)
         hotWithinBudget=$null; responseVisible=$true; driverPid=$receipt.processId; driverCreated=$receipt.createdTime
-    } + $script:sample)
+    } + $script:sample
     $script:stage = 'close'
     Close-AurigaIdleWindow $test
     Assert-AurigaDaemon $test
     Assert-VueDelivery $receipt
+    $script:stage = 'attachment-time'
+    Confirm-AurigaAttachTime $boundary $entry
+    if ($entry.hotWithinBudget -eq $false) { $script:hotMisses++ }
+    Write-VueTiming $entry
     if ($Group -ne 'hot' -or $Round -eq $rounds) { Stop-VueNode }
 }
 
@@ -284,6 +289,6 @@ if ($Recovery) {
     Write-VueTiming @{event='finished'; scenario=$Scenario; driverExitConfirmed=$true}
 } else {
     Write-VueTiming @{event='finished'; groups=3; samplesPerGroup=$rounds; driverExitConfirmed=$true
-        coldOverBudget=$script:misses; hotHandshake='unavailable'; timingCoverage='partial'}
-    if (!$Diagnostic -and $script:misses) { throw 'One or more cold window interactions exceeded 1500 ms' }
+        coldOverBudget=$script:misses; hotOverBudget=$script:hotMisses}
+    if (!$Diagnostic -and ($script:misses -or $script:hotMisses)) { throw 'Window or hot attach exceeded budget' }
 }

@@ -73,7 +73,7 @@ function Set-AurigaInput($Trial,[string]$Class,[string]$Text,[string]$Title='') 
     throw "Input changed in $Class"
 }
 
-function Open-AurigaWorkbench($Trial) {
+function Open-AurigaWorkbench($Trial, [switch]$MeasureAttach) {
     if ($Trial.App -and !$Trial.App.HasExited) { throw 'An earlier workbench is still open' }
     Initialize-AurigaTestRun $Trial
     foreach ($key in 'WindowIdentity','WindowMs','AutomationMs','ReadyMs','InteractionMs','Started') {
@@ -81,6 +81,11 @@ function Open-AurigaWorkbench($Trial) {
     }
     if ($Trial.Scope.Desktop -cne $Trial.Desktop) { throw 'Desktop changed' }
     $launch = New-AurigaTestCommand $Trial.Desktop @('--data-dir',$Trial.Run.Data,'--log-dir',(Join-Path $Trial.Run.Data logs))
+    if ($MeasureAttach) {
+        if (!$Trial.Owner -or $Trial.Owner.HasExited) { throw 'Missing live node for timing' }
+        # 只给本轮桌面进程选择该目标。已启动的节点和驱动不继承此设置。
+        $launch.Environment['RUST_LOG'] = 'info,auriga_desktop::startup=debug'
+    }
     if (!$Trial.Owner) { Confirm-AurigaDriverRestart $Trial }
     $time = [Diagnostics.Stopwatch]::StartNew()
     $Trial.App = [Diagnostics.Process]::Start($launch)
@@ -110,7 +115,7 @@ function New-AurigaConversation($Trial,[string]$Title,[string]$Driver) {
     Invoke-AurigaButton $Trial '新建' 'aw-sidebar-new-btn'
     $null = Wait-AurigaControl $Trial '新建项目会话' 'aw-modal-content'
     Assert-AurigaWindow $Trial
-    $Trial.InteractionMs = $Trial.Started.ElapsedMilliseconds
+    $Trial.InteractionMs = $Trial.Started.Elapsed.TotalMilliseconds
     Set-AurigaInput $Trial 'aw-modal-input' $Title
     Set-AurigaInput $Trial 'aw-modal-input is-mono' $Trial.Run.Workspace
     $entry = if ($Driver -eq 'agy') { 'Antigravity' } else { 'Codex' }

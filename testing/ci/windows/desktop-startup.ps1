@@ -16,6 +16,7 @@ Set-StrictMode -Version Latest
 . "$PSScriptRoot/desktop-observation.ps1"
 . "$PSScriptRoot/desktop-drivers.ps1"
 . "$PSScriptRoot/workbench-controls.ps1"
+. "$PSScriptRoot/desktop-attach-metrics.ps1"
 . "$PSScriptRoot/node-observation.ps1"
 if (![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) { throw 'Interactive desktop required' }
 New-AurigaTestRoot $EvidenceRoot
@@ -29,6 +30,8 @@ $test = @{
 }
 $rounds = if ($Diagnostic) { 1 } else { 5 }
 $archive = Join-Path $EvidenceRoot 'timings.jsonl'
+$script:misses = 0
+$script:hotMisses = 0
 
 function Write-AurigaTiming([hashtable]$Facts) {
     $Facts.diagnostic = [bool]$Diagnostic
@@ -60,7 +63,8 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
     $title = "Npkg$Group$Round"
     $test.Run.Workspace = Join-Path $test.Run.Root $title
     New-AurigaTestRoot $test.Run.Workspace
-    Open-AurigaWorkbench $test
+    $boundary = Get-AurigaLogBoundary $test.Run.Data
+    Open-AurigaWorkbench $test -MeasureAttach:($Group -eq 'hot')
     New-AurigaConversation $test $title 'agy'
     Assert-AurigaDaemon $test -CheckFiles
     if ($Group -ne 'hot' -and $test.Owner.StartTime -lt $test.App.StartTime) { throw 'Already running' }
@@ -86,6 +90,12 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
         enabledMs=$test.ReadyMs; dialogMs=$test.InteractionMs; accepted=$all.Count; otherRootOffline=$true}
     Close-AurigaIdleWindow $test
     Assert-AurigaDaemon $test
+    $entry.coldWithinBudget = if ($Group -ne 'hot') { $test.InteractionMs -le 1500.0 } else { $null }
+    $entry.hotWithinBudget = $null
+    $entry.attachHandshakeMs = $null
+    Confirm-AurigaAttachTime $boundary $entry
+    if ($entry.coldWithinBudget -eq $false) { $script:misses++ }
+    if ($entry.hotWithinBudget -eq $false) { $script:hotMisses++ }
     Write-AurigaTiming $entry
     if ($Group -ne 'hot' -or $Round -eq $rounds) {
         Stop-AurigaObservedNode $test
@@ -178,5 +188,7 @@ try {
 if ($Recovery) {
     Write-AurigaTiming @{event='finished'; offlineClose=$true; explicitReconnect=$true; driverExitConfirmed=$true}
 } else {
-    Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds; driverExitConfirmed=$true}
+    Write-AurigaTiming @{event='finished'; groups=3; samplesPerGroup=$rounds; driverExitConfirmed=$true
+        coldOverBudget=$script:misses; hotOverBudget=$script:hotMisses}
+    if (!$Diagnostic -and ($script:misses -or $script:hotMisses)) { throw 'Window or hot attach exceeded budget' }
 }

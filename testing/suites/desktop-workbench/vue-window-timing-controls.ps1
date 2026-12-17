@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # 仅由 vue-window-timing.ps1 在独立 pwsh 中加载。沿用 CI 的计时起点、作业和控件身份检查。
-function Open-VueWindow($Trial) {
+function Open-VueWindow($Trial, [switch]$MeasureAttach) {
     $script:stage = 'window'
     # 原启动器只硬编码了一个 SolidJS 入口。把适配限定在这次调用，不替换其他控件查找。
     $lookup = ${function:Wait-AurigaControl}
@@ -10,7 +10,7 @@ function Open-VueWindow($Trial) {
         if ($button.Current.ControlType -ne [Windows.Automation.ControlType]::Button) { throw 'Missing create button' }
         $button
     }
-    Open-AurigaWorkbench $Trial
+    Open-AurigaWorkbench $Trial -MeasureAttach:$MeasureAttach
 }
 
 function Open-VueDialog($Trial) {

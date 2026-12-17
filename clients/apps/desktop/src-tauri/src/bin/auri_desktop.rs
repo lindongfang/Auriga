@@ -701,6 +701,14 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
 
     let code = run_desktop_event_loop(app, &local_slot, &remote_pool, &close_ctrl);
     if code == 0 {
+        if !opts.smoke_exit_after_ready {
+            tracing::debug!(
+                target: "auriga_desktop::startup",
+                desktop_pid = std::process::id(),
+                attach_handshake_ms,
+                "initial_attach"
+            );
+        }
         ExitCode::SUCCESS
     } else {
         ExitCode::from(u8::try_from(code).unwrap_or(1))

@@ -89,6 +89,8 @@ $hashes.CounterFixture = (Get-FileHash -LiteralPath "$qa/vue-concurrent-acp.mjs"
 if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 ```
 
+普通窗口用 `vue-window-timing.ps1`，核对[热附着实测方法](windows-node-desktop.md#3-普通窗口与受控长回合)。每次冷启到可交互及热组初次附着的累计值分开保存。启用范围只限热组的桌面子进程，正常关闭后核实新增行。启动观察、冒烟读数、重复或缺失的行不能补作本轮计时。
+
 延迟观察版在[单独网页](../suites/desktop-workbench/vue-latency.mjs)旁听既有事件。受控 ACP 输出微秒标记，预热一次后取二十次，从驱动写入至窗口收到增量，保留发送、接收与独立墙钟检查值。按最近秩统计第 95 百分位。丢失、重复、负值、换代、中断或不匹配的回执均不能报通过。首屏另从用户点击重开起计时，核对完整有效的历史与侧表、末轮正文在阅读区实际可见，使用下一次动画帧取保守上界。离线检查驱动进程及建会话、加载与发送次数、历史水位和轮次。`node --experimental-sqlite --test testing/suites/desktop-workbench/vue-latency.test.mjs` 可复核边界和拒绝反例。观察版对测量本身有开销，单列此结果，不用它替代普通候选的启动测量。
 
 复验两会话和交接同时发生时，换用 `--observe-handover` 的配套路径及摘要，传 `-Mode Concurrent -Overlap`。旧页先退出与旧退订延迟两种顺序交错执行。在最后一页，两会话都就绪后按流与代际确定共同起点。先处理审批，再结束另一路持续输出，最后送达上一页的原始退订。核对两路全部交叠事件序号、节点余量、旧标识清理和完整持久化。此前新页尚未打开的旧消息不在共同区间，全页仍检查重复与关闭后迟到帧。
