@@ -108,6 +108,68 @@ test("VPRD-002 阅读区单独缩短时保持跟随与手动阅读位置", async
   expect(errors).toEqual([]);
 });
 
+test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取消跟随", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const { button, errors, probe } = await layout(page);
+  await button("Test s").click();
+  const reader = page.getByLabel("消息时间线");
+  await expect(button("完成授权").first()).toBeEnabled();
+  const measure = () => reader.evaluate(async el => {
+    await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    const start = el.getBoundingClientRect().top;
+    const first = [...el.querySelectorAll("article[aria-posinset]")].find(row => row.getBoundingClientRect().bottom > start);
+    return { height: el.clientHeight, top: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop,
+      anchor: first?.getAttribute("aria-posinset") };
+  });
+  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+  const initial = await measure();
+  await reader.evaluate(el => { el.style.maxHeight = (el.clientHeight - 100) + "px"; });
+  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+  expect((await measure()).height).toBe(initial.height - 100);
+
+  // 浏览器会在增高时收回越界滚距。在紧随布局的下一任务里再缩短，只改变视口，不合成滚动事件。
+  const expanded = await reader.evaluate((el, height) => new Promise<number>(resolve => {
+    const changes = new ResizeObserver(() => {
+      if (el.clientHeight !== height) return;
+      changes.disconnect();
+      const top = el.scrollTop;
+      const tasks = new MessageChannel();
+      tasks.port1.onmessage = () => {
+        tasks.port1.close();
+        tasks.port2.close();
+        el.style.maxHeight = (height - 75) + "px";
+        resolve(top);
+      };
+      tasks.port2.postMessage(null);
+    });
+    changes.observe(el);
+    el.style.removeProperty("max-height");
+  }), initial.height);
+  expect(Math.abs(expanded - initial.top)).toBeLessThan(2);
+  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+  expect((await measure()).height).toBe(initial.height - 75);
+  await expect(button("回到最新")).toBeHidden();
+
+  await reader.hover();
+  await page.mouse.wheel(0, -170);
+  await expect(button("回到最新")).toBeVisible();
+  const manual = await measure();
+  expect(manual.gap).toBeGreaterThan(100);
+  expect(manual.anchor).toBeTruthy();
+  await reader.evaluate(el => { el.style.maxHeight = (el.clientHeight - 50) + "px"; });
+  const shorter = await measure();
+  expect(shorter.height).toBe(manual.height - 50);
+  expect(Math.abs(shorter.top - manual.top)).toBeLessThan(2);
+  expect(shorter.anchor).toBe(manual.anchor);
+  expect(shorter.gap).toBeGreaterThan(manual.gap);
+  await reader.evaluate(el => el.style.removeProperty("max-height"));
+  await expect(button("回到最新")).toBeVisible();
+  await button("回到最新").click();
+  await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
+  expect(await probe()).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权按钮 " + width, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 600 : 700 });
   const { button, errors, probe } = await layout(page);

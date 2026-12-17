@@ -540,6 +540,8 @@ mode: required
 - VI-046 的 `new-alias/neutral-a.*` 和 `neutral-compare.json` 共 38 个隔离目录。两版 `crates/platform` Git 树均为 `f8366530`，ACP 相关实现相同。用原链接库直接执行受控探测目录创建，根长 225 个 UTF-16 码元加后缀 22 成功，226、237 分别在合计 248、259 处报系统错误 206，238、239 在 260、261 处创建报错 3，240 时运行目录已达 248，264、282 及以上有验证路径报错 3。中文 264/282 字节而码元较少时成功。两种起始拼写下，旧版 13 类实窗路径中 9 类无启动探测、4 类每次有一次，Vue 全部无启动探测。短工作区均能明确发送，不能据此宣称长根的探测支持完整。
 - R1-VIS-01 的 `wp9-vis-wall9.log`、`wp9-vis-move9.log` 和 `vis-9y/v04-report.json` 各 12 组初开、移动、底栏与实际点击检查通过。首次按 300 ms 采样，实得 300–314 ms，稳定后均到底。另测连续高度变化时 `wp9-visual-height-a.log`、`-b.log` 的 Chromium 分别 2/6、5/6 失败，后组 WebKit 6/6 成功。`exp-avi-height9.json` 隔离导出和 `h9-ci-{root,web}.log` 离线安装，`h9-red-build.log` 六个资源与原候选相同。在该干净副本只加定序用例，`h9-red-v1.log` Chromium 两轮均停在距底 75 像素，WebKit 两轮均通过。按 VI-047 继续修复。
 
+- VI-047 修复限 Vue 阅读器。保留最近一次自动回底的实际位置和高度，连续变矮且滚距未动时等尺寸回调重新定位。位置确实移动就仍按原有底距判断，索引变化与跳转清除暂存。未改 Rust、桌面壳、协议或样式。`h9-static-1.log` 通过。`h9-green-v1.build` 只重建 4176 的预览，4175 继续服务旧候选，Chromium 仍有 5 次失败，不计入修后结果。`h9-green-v2.build` 重建候选，`h9-green-v2.log` 双核各五轮均通过，含真实滚轮离底、锚点、回到最新。保留初始失败待独立复核。
+
 ### WP7 首轮独立验收
 
 受测提交 `974407c2d362eda6992742759153f4c44de6cd60`。acceptance 在 Windows x64 的干净工作树独立执行。详细证据在 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。下表文件名均相对于该目录。`index.md` 汇总，`recheck.md` 提供定向命令，`scope-platform.json` 分列平台，`retention.json` 记录隔离根。`cases.json` 的 SHA-256 为 `957b45864abe6bb2aed370b52c228af47cbd44d42ef9cc9b4ae2d7eb142e216c`。复核其 796 个编号全部唯一，与仓内定义逐项匹配。独立验收阻断。受测提交相对 `5d72d325` 仅更新计划与任务。

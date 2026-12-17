@@ -230,18 +230,27 @@ function capture() {
   anchor = element ? { element, key: bound.value?.state.cells[Number(element.getAttribute("aria-posinset")) - 1]?.key,
     offset: element.getBoundingClientRect().top - top } : undefined;
 }
+let followed: { element: HTMLElement; top: number; height: number } | undefined;
+function followBottom(el: HTMLElement) {
+  el.scrollTop = el.scrollHeight;
+  followed = { element: el, top: el.scrollTop, height: el.clientHeight };
+}
 function scroll() {
   const el = box.value;
   const state = bound.value?.state;
   if (!el || !state || updating) return;
-  pinned.value = state.start + state.cells.length >= state.total &&
-    el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+  const atTail = state.start + state.cells.length >= state.total;
+  // 增高时收回越界滚距的通知可能在下次缩短后才到。位置未动就让尺寸回调继续跟随。
+  if (pinned.value && atTail && followed?.element === el &&
+    el.scrollTop === followed.top && el.clientHeight < followed.height) return;
+  followed = undefined;
+  pinned.value = atTail && el.scrollHeight - el.scrollTop - el.clientHeight < 28;
   capture();
 }
 function restore() {
   const el = box.value;
   if (!el) return;
-  if (pinned.value) el.scrollTop = el.scrollHeight;
+  if (pinned.value) followBottom(el);
   else if (anchor) {
     const element = anchor.element && el.contains(anchor.element) ? anchor.element : rowFor(anchor.key);
     const rect = element?.getBoundingClientRect();
@@ -263,6 +272,7 @@ function schedule(flush: () => void) {
 watch(() => props.timeline.index, index => {
   bound.value?.dispose();
   collapsedStacks.value = {};
+  followed = undefined;
   anchor = undefined;
   updating = true;
   identity = undefined;
@@ -292,10 +302,13 @@ watch(() => props.timeline.mode, mode => {
 function jump(start: number, bottom = false) {
   updating = true;
   anchor = undefined;
+  followed = undefined;
   pinned.value = bottom;
   bound.value?.show(start);
   void nextTick(() => {
-    if (box.value) box.value.scrollTop = bottom ? box.value.scrollHeight : 0;
+    const el = box.value;
+    if (el && bottom) followBottom(el);
+    else if (el) el.scrollTop = 0;
     updating = false;
     capture();
   });
