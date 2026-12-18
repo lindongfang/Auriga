@@ -6,7 +6,8 @@ export const WINDOW_SIZE = 80;
 export interface Cell { key: string; item: ShallowRef<Message> }
 
 export function bindWindow(index: Timeline["index"], schedule: (flush: () => void) => () => void,
-  before: () => { bottom: boolean; key?: string | undefined }, after: () => void) {
+  before: () => { bottom: boolean; key?: string | undefined }, after: () => void, scope: string | null = null) {
+  let limit = WINDOW_SIZE;
   const state = shallowReactive({ cells: [] as Cell[], total: 0, start: 0, gates: index.gates,
     children: [] as Message[] });
   function refreshChildren() {
@@ -31,10 +32,10 @@ export function bindWindow(index: Timeline["index"], schedule: (flush: () => voi
   let disposed = false;
 
   function show(start: number) {
-    state.total = index.range(null, 0, 0).total;
-    state.start = Math.max(0, Math.min(start, state.total - WINDOW_SIZE));
+    state.total = index.range(scope, 0, 0).total;
+    state.start = Math.max(0, Math.min(start, state.total - limit));
     const previous = new Map(state.cells.map(cell => [cell.key, cell]));
-    state.cells = index.range(null, state.start, WINDOW_SIZE).items.map(item => {
+    state.cells = index.range(scope, state.start, limit).items.map(item => {
       const key = rowKey(item);
       const cell = previous.get(key) ?? { key, item: shallowRef(item) };
       cell.item.value = item;
@@ -51,7 +52,7 @@ export function bindWindow(index: Timeline["index"], schedule: (flush: () => voi
       const cell = state.cells.find(c => c.key === key);
       if (!cell) continue;
       const row = cell.item.value;
-      const item = index.read(null, row.itemKey, row.anchorSeq).item;
+      const item = index.read(scope, row.itemKey, row.anchorSeq).item;
       if (item) cell.item.value = item;
     }
     pending.clear();
@@ -60,22 +61,22 @@ export function bindWindow(index: Timeline["index"], schedule: (flush: () => voi
 
   const stop = index.subscribe(change => {
     const gap = version + 1 !== change.version;
-    if (version === -1 || state.gates !== index.gates) refreshChildren();
+    if (scope === null && (version === -1 || state.gates !== index.gates)) refreshChildren();
     version = change.version;
     state.gates = index.gates;
-    if (!gap && change.kind !== "reset" && change.scope !== null) return;
+    if (!gap && change.kind !== "reset" && change.scope !== scope) return;
     if (gap || change.kind !== "update") {
       const anchor = before();
       const pinned = state.cells.find(cell => cell.key === anchor.key)?.item.value;
-      const position = pinned ? index.position(null, pinned.itemKey, pinned.anchorSeq) : undefined;
-      const start = position === undefined ? state.start : Math.max(state.start, position - WINDOW_SIZE + 8);
+      const position = pinned ? index.position(scope, pinned.itemKey, pinned.anchorSeq) : undefined;
+      const start = position === undefined ? state.start : Math.max(state.start, position - limit + 8);
       show(anchor.bottom || !state.cells.length ? Infinity : start);
       after();
       return;
     }
     const cell = state.cells[change.index - state.start];
     if (!cell) return;
-    const item = index.read(null, change.key, change.anchorSeq).item;
+    const item = index.read(scope, change.key, change.anchorSeq).item;
     if (item && (item.approvalCard || item.elicitationCard || item.isComplete)) {
       before();
       cell.item.value = item;
@@ -86,7 +87,12 @@ export function bindWindow(index: Timeline["index"], schedule: (flush: () => voi
     }
   });
 
-  return { state, show, dispose() {
+  function showEarlier() {
+    limit += WINDOW_SIZE;
+    show(Infinity);
+  }
+
+  return { state, show, showEarlier, dispose() {
     disposed = true;
     stop();
     cancel?.();

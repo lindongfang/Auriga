@@ -74,6 +74,31 @@ test("VAGT-001 切换子代理不接纳迟到的旧页", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("VTLM-006 子代理新增、审批和提问在正文帧之前进窗", async ({ page }) => {
+  const { stage, errors } = await candidate(page);
+  const child = stage.getByLabel("子代理对话", { exact: true });
+  await expect(child).toContainText("final");
+  await expect(child.getByText("网页授权", { exact: true })).toHaveCount(1);
+  const beforeFlush = (mode: string) => child.evaluate((el, action) => {
+    const bridge = window as typeof window & { agentProbe(value: string): void };
+    // 先登记观察回调，再送正文与结构事件。检查 Vue 已提交、正文帧尚未执行时的实际子窗口。
+    return new Promise<string[]>(resolve => requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve(Array.from(el.querySelectorAll("article"), row => row.textContent ?? "")));
+      bridge.agentProbe(action);
+    }));
+  }, mode);
+  const inserted = await beforeFlush("child-insert");
+  await expect(child).toContainText("child-insert");
+  const pending = await beforeFlush("child-pending");
+  await expect(child).toContainText("child-pending");
+  expect(inserted.filter(text => text.includes("new child line"))).toHaveLength(1);
+  expect(pending.filter(text => text.includes("live-child"))).toHaveLength(1);
+  expect(pending.filter(text => text.includes("网页授权"))).toHaveLength(2);
+  await expect(child.getByText("new child line", { exact: true })).toHaveCount(1);
+  await expect(child.getByText("网页授权", { exact: true })).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
+
 test("VAGT-002 四档过滤、只读待办与复制范围", async ({ page }) => {
   const { button, probe, stage, errors } = await candidate(page);
   await expect(stage).toContainText("随主回合统一取消");

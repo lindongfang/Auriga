@@ -1,6 +1,6 @@
 import { isStream } from "../support/session-bridge";
 import { expect, it } from "vitest";
-import { TimelineIndex } from "@auriga/contract-client";
+import { TimelineIndex, type TimelineGenerationToken } from "@auriga/contract-client";
 import { parseMarkdownDocument, streamingMarkdown } from "../../apps/desktop/markdown/parser";
 import { bindWindow } from "../../apps/desktop/vue/features/timeline/window";
 import { sessionActions } from "../../apps/desktop/vue/actions/management";
@@ -635,6 +635,74 @@ it("VTLM-006 同一作用域内的同名行按锚点独立复用和刷新", () =
   expect(window.state.cells[1]).toBe(cells[1]);
   expect(window.state.cells.map(c => c.item.value.text)).toEqual(["Aa", "Bb", "C"]);
   window.dispose();
+});
+
+it("VTLM-006 子窗口隔离同键双锚，结构不等正文帧，换代和销毁释放旧行", () => {
+  const index = new TimelineIndex("R", "s");
+  const history = page(1, 10000);
+  const items = history.items.map((item, i) => ({
+    ...item, subagentSessionId: "child", itemKey: i >= 9998 ? "same" : item.itemKey,
+  }));
+  expect(index.complete(index.begin({ kind: "history", scope: "child" }),
+    { ...history, subagentSessionId: "child", items } as never)).toBe(true);
+  const frames: Array<() => void> = [];
+  let cancelled = 0;
+  const view = bindWindow(index, flush => {
+    frames.push(flush);
+    return () => { cancelled++; };
+  }, () => ({ bottom: true }), () => {}, "child");
+  const { state } = view;
+  expect([state.start, state.cells.length]).toEqual([9920, 80]);
+  view.showEarlier();
+  expect([state.start, state.cells.length]).toEqual([9840, 160]);
+  const peer = state.cells.at(-2)!;
+  const original = peer.item.value;
+  const target = state.cells.at(-1)!;
+  const initial = state.cells;
+  const before = index.metrics;
+  function apply(seq: number, scope: string | null, key: string, anchor: number, replace = false) {
+    const frame = delta(seq, anchor, "g", replace);
+    index.apply({ ...frame, delta: { ...frame.delta, itemKey: key, subagentSessionId: scope } } as never);
+  }
+  apply(10001, null, "same", 10000);
+  apply(10002, "sibling", "same", 10000);
+  expect(frames).toHaveLength(0);
+  expect(state.cells).toBe(initial);
+  for (let seq = 10003; seq <= 10102; seq++) apply(seq, "child", "same", 10000);
+  expect(frames).toHaveLength(1);
+  expect(target.item.value.text).toBe("10000");
+  frames.shift()!();
+  expect(state.cells).toBe(initial);
+  expect(target.item.value.text).toBe("10000" + "!".repeat(100));
+  apply(10103, "child", "same", 10000, true);
+  apply(10104, "child", "insert", 10104);
+  expect(state.cells.at(-1)?.key).toBe("10104:insert");
+  expect(state.cells.at(-2)).toBe(target);
+  expect(state.cells.at(-3)).toBe(peer);
+  expect(peer.item.value).toBe(original);
+  const approval = delta(10105, 10105);
+  index.apply({ ...approval, delta: { ...approval.delta, subagentSessionId: "child", kind: "approval_card",
+    approvalCard: { approvalId: "target", status: "pending" } } } as never);
+  expect(state.cells.at(-1)?.item.value.approvalCard?.status).toBe("pending");
+  expect(state.gates.pendingApprovals).toHaveLength(1);
+  expect(frames).toHaveLength(1);
+  frames.shift()!();
+  expect(target.item.value.text).toBe("!");
+  expect(peer.item.value).toBe(original);
+  expect(index.metrics.fullReads).toBe(before.fullReads);
+  expect(index.metrics.rebuilds).toBe(before.rebuilds);
+  apply(10106, "child", "same", 10000);
+  index.reset("g2" as TimelineGenerationToken);
+  expect(state.cells).toHaveLength(0);
+  expect(state.gates.pendingApprovals).toHaveLength(0);
+  view.dispose();
+  expect(cancelled).toBe(1);
+  const next = delta(1, 1, "g2");
+  index.apply({ ...next, delta: { ...next.delta, subagentSessionId: "child" } } as never);
+  expect(index.range("child", 0, 1).total).toBe(1);
+  frames.shift()!();
+  expect(state.cells).toHaveLength(0);
+  expect(target.item.value.text).toBe("!");
 });
 
 it.each(["ok", "seam", "bound", "repeat", "gap", "missing", "side"])(

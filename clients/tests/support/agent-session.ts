@@ -66,6 +66,27 @@ export async function openAgentSession(page: Page, theme = "daylight", sample = 
         if (mode === "delay") delay = true;
         if (mode === "fail") fail = true;
         if (mode === "release") release?.();
+        if (mode === "child-insert" || mode === "child-pending") {
+          const scope = "child-a";
+          const last = children[scope]!.length - 1;
+          const push = (itemKey: string, delta: object, anchor?: number) => {
+            const next = stamp(++seq);
+            emit({ type: "stream_delta", subscriptionId: stream, frame: {
+              streamId: "root", stamp: { ...next, anchorSeq: anchor ?? next.anchorSeq }, mergeMode: "replace",
+              delta: { subagentSessionId: scope, itemKey, turnIndex: 9, isComplete: true, textDelta: "", ...delta },
+            } });
+          };
+          push(scope + last, { kind: "assistant_message", textDelta: mode, isComplete: false }, anchors.get(scope)! + last);
+          if (mode === "child-insert") {
+            push("new-line", { kind: "assistant_message", textDelta: "new child line" });
+          } else {
+            push("new-approval", { kind: "approval_card",
+              approvalCard: { approvalId: "new", options: [], status: "pending", toolName: "live-child" } });
+            push("new-question", { kind: "elicitation_card",
+              elicitationCard: { elicitationId: "new", status: "pending", mode: "url",
+                urlAuth: { displayHost: "question.test" }, questions: [] } });
+          }
+        }
         if (mode === "delegate") {
           emit({ type: "stream_delta", subscriptionId: stream, frame: {
             streamId: "root", stamp: stamp(++seq), mergeMode: "replace", delta: { itemKey: "agent-b",

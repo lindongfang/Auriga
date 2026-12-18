@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DetailAccess } from "../../actions/detail-access";
 import { rowKey } from "../../shared/row";
-import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { Timeline, Message } from "../../models";
 import { modes, useAppearance } from "../../models";
 import { runningParents } from "../../shared/cards";
@@ -11,28 +11,35 @@ import { display } from "./display";
 import type { ToolOutput } from "../../actions/management";
 import MessageRow from "./MessageRow.vue";
 import WorkbenchIcon from "../../ui/WorkbenchIcon.vue";
-import { WINDOW_SIZE } from "./window";
+import { bindWindow } from "./window";
 
 const props = defineProps<{ timeline: Timeline; detail?: DetailAccess | undefined; readTool?: ToolOutput | undefined; scope: string }>();
 const emit = defineEmits<{ file: [event: Event, files: NonNullable<Message["fileDiff"]>["files"], index: number] }>();
-const index = props.timeline.index;
+function bind() {
+  return bindWindow(props.timeline.index, flush => {
+    const token = requestAnimationFrame(flush);
+    return () => cancelAnimationFrame(token);
+  }, () => ({ bottom: true }), () => {}, props.scope);
+}
+const view = shallowRef(bind());
+watch([() => props.timeline.index, () => props.scope], () => {
+  view.value.dispose();
+  view.value = bind();
+});
+onBeforeUnmount(() => view.value.dispose());
 const mode = ref(useAppearance().mode);
-const gates = shallowRef(index.gates);
+const gates = computed(() => view.value.state.gates);
 const running = computed(() => {
   const history = props.timeline.history;
   void gates.value;
-  return runningParents([...(history?.subagentIndex ?? []), ...index.delegations], history?.sessionId ?? "");
+  return runningParents([...(history?.subagentIndex ?? []), ...props.timeline.index.delegations], history?.sessionId ?? "");
 });
 const message = ref("");
-const limit = ref(WINDOW_SIZE);
-const items = shallowRef<readonly Message[]>([]);
-function refresh() {
-  const total = index.range(props.scope, 0, 0).total;
-  items.value = index.range(props.scope, Math.max(0, total - limit.value), limit.value).items;
-  hidden.value = Math.max(0, total - limit.value);
-}
-const hidden = ref(0);
-const { itemDuration, groupDuration } = useStepDurations(items, () => index);
+const hidden = computed(() => view.value.state.start);
+const items = computed(() => view.value.state.cells.map(cell => cell.item.value));
+const visible = computed(() => new Map(view.value.state.cells.map(cell => [cell.key, cell])));
+const cell = (item: Message) => visible.value.get(rowKey(item))!;
+const { itemDuration, groupDuration } = useStepDurations(items, () => props.timeline.index);
 const deferCompactTail = computed(() => {
   if (mode.value !== "compact") return false;
   const list = items.value;
@@ -49,32 +56,19 @@ const deferCompactTail = computed(() => {
   const tail = list.slice(tailStart);
   return tail.some(it => isTimedStepKind(it.kind)) && tail.some(isStepInProgress);
 });
-let frame: number | undefined;
-const stop = index.subscribe(change => {
-  gates.value = index.gates;
-  if (change.kind === "reset") refresh();
-  else if (change.scope === props.scope) frame ??= requestAnimationFrame(() => {
-    frame = undefined;
-    refresh();
-  });
-});
-onBeforeUnmount(() => {
-  stop();
-  if (frame !== undefined) cancelAnimationFrame(frame);
-});
 const pendingOutside = computed(() => {
-  const visible = new Set(items.value.map(rowKey));
   const { pendingApprovals, pendingElicitations } = gates.value;
   return [...pendingApprovals, ...pendingElicitations].flatMap(entry => {
-    if (entry.subagentSessionId !== props.scope || visible.has(rowKey(entry))) return [];
-    const item = index.read(props.scope, entry.itemKey, entry.anchorSeq).item;
+    const key = rowKey(entry);
+    if (entry.subagentSessionId !== props.scope || visible.value.has(key)) return [];
+    const item = props.timeline.index.read(props.scope, entry.itemKey, entry.anchorSeq).item;
     return item && ("approvalCard" in entry ? entry.approvalCard === item.approvalCard :
-      entry.elicitationCard === item.elicitationCard) ? [item] : [];
+      entry.elicitationCard === item.elicitationCard) ? [{ key, item: shallowRef(item) }] : [];
   });
 });
 const entries = computed(() => display(items.value, mode.value, gates.value, deferCompactTail.value));
-const cell = (item: Message) => ({ key: rowKey(item), item: shallowRef(item) });
 async function copy() {
+  const index = props.timeline.index;
   const all = index.range(props.scope, 0, index.range(props.scope, 0, 0).total).items;
   try {
     await navigator.clipboard.writeText(all.map(item => item.text).filter(Boolean).join("\n\n"));
@@ -94,10 +88,10 @@ async function copy() {
   </div>
   <p v-if="message" class="copy-status" role="status">{{ message }}</p>
   <aside v-if="pendingOutside.length" class="outside-gates" aria-label="更早的待办">
-    <MessageRow :detail="detail" v-for="item in pendingOutside" :key="rowKey(item)" :cell="cell(item)" readonly-detail
+    <MessageRow :detail="detail" v-for="pending in pendingOutside" :key="pending.key" :cell="pending" readonly-detail
                 :approvals="undefined" :gates="gates" />
   </aside>
-  <button v-if="hidden" class="earlier-btn" @click="limit += WINDOW_SIZE; refresh()">显示更早记录（剩余 {{ hidden }} 条）</button>
+  <button v-if="hidden" class="earlier-btn" @click="view.showEarlier()">显示更早记录（剩余 {{ hidden }} 条）</button>
   <section aria-label="子代理对话">
     <template v-for="entry in entries" :key="JSON.stringify([entry.kind, entry.key, entry.kind === 'item' ? entry.item.anchorSeq : entry.items[0]?.anchorSeq])">
       <template v-if="entry.kind === 'item'">
