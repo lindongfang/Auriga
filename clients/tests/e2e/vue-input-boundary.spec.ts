@@ -41,6 +41,40 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([]);
   });
 
+  test("VPRM-005 声明支持转向的运行会话只允许普通排队 " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 600 : 800 });
+    const { button, input, probe, errors } = await open(page);
+    const draft = "  排队草稿\n  保留缩进";
+    const actions = async () => (await probe()).commands.filter(c =>
+      ["session_prompt", "session_steer", "session_cancel", "session_review", "session_prewarm",
+        "session_config_update"].includes(c.action));
+    await probe(2);
+    await input.fill(draft);
+    await expect(button("排队")).toBeEnabled();
+    await expect(page.getByRole("button", { name: /转向|纠偏/ })).toHaveCount(0);
+    for (const key of ["Control+Enter", "Meta+Enter"]) {
+      await input.press(key);
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue(draft);
+      expect(await actions()).toEqual([]);
+    }
+    await input.press("Control+k");
+    const search = page.getByRole("combobox", { name: "搜索命令" });
+    await search.fill("转向");
+    await expect(page.getByText("没有匹配的命令", { exact: true })).toBeVisible();
+    await search.press("Enter");
+    await expect(search).toBeFocused();
+    await search.press("Escape");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(draft);
+    expect(await actions()).toEqual([]);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    expect((await actions()).map(c => [c.action, c.payload.text])).toEqual([["session_prompt", draft]]);
+    expect((await probe()).uploads).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
   test("IVS-011 网页标题栏拖动命中与窗口三键分离 " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 600 : 800 });
     const { button, errors } = await openAgentSession(page, "daylight", false, [], undefined, "tauri-windows");

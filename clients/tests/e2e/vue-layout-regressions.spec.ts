@@ -2,7 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { openAgentSession } from "../support/agent-session";
 import { gateItems } from "../support/gate-data";
 
-async function layout(page: Page, holdLocal = false, history: "ready" | "failed" | "pending" = "ready") {
+async function layout(page: Page, holdLocal = false, history: "ready" | "failed" | "pending" = "ready",
+  waitUntil: "load" | "domcontentloaded" = "load") {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.name));
   page.on("console", message => { if (message.type() === "error") errors.push(message.type()); });
@@ -69,7 +70,7 @@ async function layout(page: Page, holdLocal = false, history: "ready" | "failed"
       },
     });
   }, { hold: holdLocal, history, items: gateItems().filter(item => item.itemKey !== "b") });
-  await page.goto("/");
+  await page.goto("/", { waitUntil });
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const probe = (step = "") => page.evaluate(value =>
     (window as Window & { layoutProbe?: (step: string) => object[] }).layoutProbe!(value), step);
@@ -244,10 +245,119 @@ for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权�
   expect(errors).toEqual([]);
 });
 
-for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上滚中断跟随，" + input + "完成授权", async ({ page }) => {
+async function checkOpening(page: Page, { button }: Awaited<ReturnType<typeof layout>>) {
+  const open = button("Test s");
+  // 在可信点击时就启动两次采样，避免等待定位器或轮询到底掩盖首开偏移。
+  const observation = await open.evaluateHandle(button => {
+    const changes: { event: string; height: number; scrollHeight: number; top: number }[] = [];
+    const record = (event: Event) => {
+      const view = event.target;
+      if (event.isTrusted && view instanceof HTMLElement && view.matches(".reader")) {
+        changes.push({ event: event.type, height: view.clientHeight, scrollHeight: view.scrollHeight, top: view.scrollTop });
+      }
+    };
+    document.addEventListener("scroll", record, true);
+    document.addEventListener("transitionend", record, true);
+    const opened = new Promise<{ start: number; time: number }>(resolve => {
+      button.addEventListener("click", event => {
+        if (event.isTrusted) resolve({ start: performance.now(), time: Date.now() });
+      }, { once: true, capture: true });
+    });
+    const sample = async (delay: number, from?: number) => {
+      const { start, time } = await opened;
+      const remaining = () => (from ?? start) + delay - performance.now();
+      while (remaining() > 0) await new Promise(done => setTimeout(done, Math.ceil(remaining())));
+      const reader = document.querySelector<HTMLElement>(".reader");
+      if (!reader) throw Error("首次打开未显示消息时间线 " + delay);
+      const { clientHeight: height, scrollHeight, scrollTop: top } = reader;
+      return {
+        elapsed: performance.now() - start, clockElapsed: Date.now() - time,
+        height, scrollHeight, top, gap: scrollHeight - height - top,
+        cards: reader.querySelectorAll(".decision").length, latest: !!document.querySelector(".latest"),
+      };
+    };
+    const stop = () => {
+      document.removeEventListener("scroll", record, true);
+      document.removeEventListener("transitionend", record, true);
+      return changes;
+    };
+    return { first: sample(300), later: sample(5000), sample, stop };
+  });
+  await open.click();
+  await expect(button("完成授权").first()).toBeEnabled();
+  const { initial, afterFiveSeconds, stable } = await observation.evaluate(async ({ first, later, sample }) => {
+    const initial = await first;
+    const afterFiveSeconds = await later;
+    await document.fonts.ready;
+    await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    return { initial, afterFiveSeconds, stable: await sample(0) };
+  });
+  const screenshot = await page.screenshot();
+  const { afterCapture, dpr, reduced, changes } = await observation.evaluate(async ({ sample, stop }) => ({
+    afterCapture: await sample(300, performance.now()), dpr: devicePixelRatio,
+    reduced: matchMedia("(prefers-reduced-motion: reduce)").matches, changes: stop(),
+  }));
+  await observation.dispose();
+  await test.info().attach("R1-VIS-01 首次打开", {
+    body: JSON.stringify({ initial, afterFiveSeconds, stable, afterCapture, dpr, reduced, changes }),
+    contentType: "application/json",
+  });
+  await test.info().attach("R1-VIS-01 滚轮前", { body: screenshot, contentType: "image/png" });
+  expect(dpr).toBe(1);
+  expect(reduced).toBe(true);
+  expect(initial.elapsed).toBeGreaterThanOrEqual(300);
+  expect(afterFiveSeconds.elapsed).toBeGreaterThanOrEqual(5000);
+  expect(afterCapture.elapsed).toBeGreaterThanOrEqual(stable.elapsed + 300);
+  expect(stable.clockElapsed).toBeGreaterThan(initial.clockElapsed);
+  expect(stable).toMatchObject({ height: afterFiveSeconds.height,
+    scrollHeight: afterFiveSeconds.scrollHeight, top: afterFiveSeconds.top });
+  for (const sample of [initial, afterFiveSeconds, stable, afterCapture]) {
+    expect(sample).toMatchObject({ cards: 8, latest: false });
+    expect(sample.height).toBeGreaterThan(0);
+    expect(sample.top).toBeGreaterThan(180);
+    // 保留首开失败，同时核实原来仍能通过的滚轮与实际授权点击。
+    expect.soft(Math.abs(sample.gap), "初开 " + sample.elapsed + " ms 底距").toBeLessThan(2);
+  }
+}
+
+const openingThemes = ["daylight", "obsidian", "slate"] as const;
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 700 }]) {
+  test.describe("VPRD-002 R1-VIS-01 多卡会话首次打开 " + viewport.width + "×" + viewport.height, () => {
+    // 减少动效时，待办区为浮条预留的边距和内距可能在下一帧才生效。
+    test.use({ viewport, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: "light",
+      locale: "zh-CN", timezoneId: "Asia/Shanghai", serviceWorkers: "block" });
+    for (const clock of ["wall", "moving"]) for (const theme of openingThemes) {
+      test(theme + " " + clock, async ({ page }) => {
+        // moving 只指定起算时间，保持时钟推进，不快进布局或滚动。
+        if (clock === "moving") await page.clock.install({ time: new Date("2026-12-16T11:00:00Z") });
+        const ui = await layout(page, false, "ready", "domcontentloaded");
+        for (const current of openingThemes) {
+          if (current === theme) break;
+          await ui.button("切换主题 · " + current).click();
+        }
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        if (clock === "wall") await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+        });
+        await checkOpening(page, ui);
+        await verifyFirstWheel(page, ui, "鼠标");
+      });
+    }
+  });
+}
+
+for (const input of ["鼠标", "键盘"] as const) test("VPRD-002 VI-021 窄窗首次上滚中断跟随，" + input + "完成授权", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 600 });
-  const { button, errors, probe } = await layout(page);
-  await button("Test s").click();
+  const ui = await layout(page);
+  await ui.button("Test s").click();
+  await expect(ui.button("完成授权").first()).toBeEnabled();
+  await expect.poll(() => page.getByLabel("消息时间线").evaluate(el =>
+    Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(2);
+  await verifyFirstWheel(page, ui, input);
+});
+
+async function verifyFirstWheel(page: Page, { button, errors, probe }: Awaited<ReturnType<typeof layout>>, input: "鼠标" | "键盘") {
   const reader = page.getByLabel("消息时间线");
   const latest = button("回到最新");
   const action = button("完成授权").first();
@@ -273,7 +383,6 @@ for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上�
   });
 
   await expect(action).toBeEnabled();
-  await expect.poll(async () => (await measure()).remaining).toBeLessThan(2);
   await expect(latest).toHaveCount(0);
   await reader.focus();
   await reader.hover();
@@ -330,7 +439,7 @@ for (const input of ["鼠标", "键盘"]) test("VPRD-002 VI-021 窄窗首次上�
   expect(await probe()).toEqual([{ node: "L", action: "elicitation_respond",
     payload: { sessionId: "s", elicitationId: "web", decision: { kind: "url_auth_completed" } } }]);
   expect(errors).toEqual([]);
-});
+}
 
 test("VPRD-002 VI-007 分隔条调宽后缩窗，Esc 关闭任务抽屉并还焦", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

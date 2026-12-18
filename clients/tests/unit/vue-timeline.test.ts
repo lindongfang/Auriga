@@ -756,3 +756,206 @@ it.each(["history_position_invalid", "history_restart_required"])(
     expect(f.s.timeline?.index.snapshot().lastEventSeq).toBe(5);
     f.dispose();
   });
+
+// 主域 11..15 → 6..8，子域 1 → 4。第 3 页声明的下一轮要跨过预算暂停核对。
+async function fourPageRecovery() {
+  const f = await fixture();
+  const pool = windowStreams();
+  const api = () => f.directory.sessions("R", f.node().epoch);
+  const sync = () => pool.sync(f.node(), api());
+  const feeds = sync()!;
+  async function follow(session: typeof row) {
+    const feed = createFeed("R", session, api()!);
+    feeds.set(session.sessionId, feed);
+    const loading = feed.load(true);
+    f.reply("session_history_page", { ...page(1, 5), sessionId: session.sessionId });
+    f.reply("session_subagents_list", session === row ? side : { ...side, sessionId: session.sessionId, subagents: [] });
+    await loading;
+    return feed;
+  }
+  const other = await follow(second);
+  const feed = await follow(row);
+  const { model } = feed;
+  const { index } = model;
+  const version = index.version;
+  const group = { ...recovery(), boundarySeq: 18 };
+  group.requiredScopes.push({ subagentSessionId: "child", requiredFromTurn: 1, requiredThroughTurn: 4 });
+  const child = (turnIndex: number, seq: number) => ({
+    ...page(turnIndex, turnIndex), ...group, subagentSessionId: "child",
+    items: page(seq, seq).items.map(item => ({ ...item, turnIndex, subagentSessionId: "child" })),
+  });
+  const pages = [
+    { ...page(11, 15), ...group, nextCursorTurn: 8, nextContinuation: "older" },
+    { ...page(6, 8), ...group },
+    { ...child(1, 16), nextCursorTurn: 4, nextContinuation: "later" },
+    child(4, 18),
+  ];
+  const start = f.commands().length;
+  const requests = () => f.commands().slice(start);
+  const previous = f.streams()[1]!;
+  expect(previous.target).toMatchObject({ streamId: "s", resumeCursor: { generation: "g", lastEventSeq: 5 } });
+  model.expandedScopes.add("child");
+  f.send("stream_lagged", { notice: { generation: "g", watermarkEventSeq: 15 } }, 1);
+
+  function unchanged() {
+    expect(index.version).toBe(version);
+    expect(index.snapshot().lastEventSeq).toBe(5);
+    expect(index.range("child", 0, 4).total).toBe(0);
+  }
+  function checkPage(n: number) {
+    expect(requests()).toHaveLength(n);
+    const request = requests().at(-1)!;
+    expect(request.command.action).toBe("session_history_page");
+    expect(request.command.payload).toMatchObject({
+      sessionId: "s", generation: "g", subagentSessionId: n <= 2 ? null : "child",
+      direction: n <= 2 ? "backward_from_latest" : "forward_from_first",
+      ...(n === 1 ? { recoveryAfterSeq: 5, targetSeq: 15, expandedScopes: ["child"] } : { recoveryId: "group" }),
+    });
+    expect(request.command.payload).not.toHaveProperty("cursorTurn");
+    if (n === 2 || n === 4) expect(request.command.payload).toMatchObject({ continuation: n === 2 ? "older" : "later" });
+    else expect(request.command.payload).not.toHaveProperty("continuation");
+    return request.requestId;
+  }
+  async function respond(n: number, patch = {}) {
+    checkPage(n);
+    // 先排入观察任务，在恢复器让出执行时检查第 4 页尚未派发。
+    const checkpoint = tick();
+    f.reply("session_history_page", { ...pages[n - 1], ...patch });
+    await checkpoint;
+    unchanged();
+    if (n === 3) {
+      expect(model.mode).toBe("recovering");
+      expect(model.recoveryBatches).toBe(1);
+      expect(requests()).toHaveLength(3);
+    }
+  }
+  function advanceOther(n: number) {
+    f.send("stream_delta", { frame: { ...delta(n), streamId: second.sessionId } }, 0);
+    expect(other.model.index.snapshot().lastEventSeq).toBe(n);
+    expect(other.model.mode).toBe("following");
+  }
+  function finish() {
+    pool.dispose();
+    f.dispose();
+    expect(f.frames.filter(({ frame }) => frame.type === "unsubscribe" &&
+      frame.subscriptionId === previous.subscriptionId)).toHaveLength(1);
+    expect(f.commands().every(c => ["session_list", "session_history_page", "session_subagents_list"]
+      .includes(c.command.action))).toBe(true);
+  }
+  return { ...f, feed, model, pool, sync, requests, respond, checkPage, unchanged, advanceOther, finish, last: pages[3]! };
+}
+
+it.each([
+  { label: "首个主域位置", at: 1, patch: { nextCursorTurn: 10 }, end: 2 },
+  { label: "暂停前的子域位置", at: 3, patch: { nextCursorTurn: 3 }, end: 4 },
+  { label: "末页多余轮游标", at: 4, patch: { nextCursorTurn: 5 }, end: 4 },
+  { label: "末页重复主域令牌", at: 4, patch: { nextContinuation: "older" }, end: 4 },
+  { label: "稀疏轮号吻合", at: 0, patch: {}, end: 4 },
+])("IVW-009 多页补齐核对显式位置，$label", async ({ at, patch, end }) => {
+  const f = await fourPageRecovery();
+  for (let n = 1; n <= end; n++) {
+    if (n === 4) await tick();
+    await f.respond(n, n === at ? patch : {});
+  }
+  f.advanceOther(6);
+  if (at) {
+    expect(f.model.mode).toBe("gap");
+    expect(f.requests()).toHaveLength(end);
+    expect(f.streams()).toHaveLength(2);
+    f.unchanged();
+  } else {
+    expect(f.requests().at(-1)?.command.action).toBe("session_subagents_list");
+    f.reply("session_subagents_list", side);
+    await tick();
+    expect(f.model.mode).toBe("following");
+    expect(f.model.index.range("child", 0, 4).items.map(item => item.turnIndex)).toEqual([1, 4]);
+    expect(f.streams()[2]?.target.resumeCursor).toEqual({ generation: "g", lastEventSeq: 18 });
+  }
+  f.finish();
+});
+
+for (const { label, inFlight, restart } of [
+  { label: "三页预算暂停", inFlight: false, restart: false },
+  { label: "第 4 页成功迟到", inFlight: true, restart: false },
+  { label: "第 4 页重读错误迟到", inFlight: true, restart: true },
+]) {
+  it.each(["stop", "disconnect", "revoke", "dispose", "generation"])(
+    "IVW-009 " + label + "，%s 后旧恢复不能续读、提交或重订", async issue => {
+      const f = await fourPageRecovery();
+      for (let n = 1; n <= 3; n++) await f.respond(n);
+      f.advanceOther(6);
+      if (inFlight) await tick();
+      const stale = inFlight ? f.checkPage(4) : null;
+      const count = f.commands().length;
+      if (issue === "stop") f.feed.stop();
+      if (issue === "dispose") {
+        f.pool.dispose();
+        f.dispose();
+        expect(f.handlers.size).toBe(0);
+      }
+      if (issue === "generation") {
+        f.push([{ ...row, generation: "new" }, second]);
+        f.sync();
+        expect(f.model.history).toBeNull();
+        expect(f.requests().at(-2)?.command.payload).toMatchObject({ generation: "new", cursorTurn: null });
+      }
+      if (issue === "disconnect" || issue === "revoke") {
+        f.fire("remote-node-state", { ...f.snapshot, status: "disconnected", grantedScope: null,
+          disconnectCategory: issue === "revoke" ? "auth_rejected" : "network_unreachable" });
+        f.sync();
+        expect(f.feed.disposed).toBe(true);
+        expect(f.model.history).toBeNull();
+      }
+      await tick();
+      expect(f.commands()).toHaveLength(count + (issue === "generation" ? 2 : 0));
+      expect(f.streams()).toHaveLength(2);
+      let current = f.feed;
+      if (issue === "disconnect" || issue === "revoke") {
+        f.fire("remote-node-state", { ...f.snapshot, connectionGeneration: 2 });
+        await tick();
+        f.reply("session_list", { sessions: [row] });
+        await tick();
+        const restored = f.sync()!;
+        if (issue === "revoke") {
+          expect(restored.has("s")).toBe(false);
+          expect(f.commands()).toHaveLength(count + 1);
+        } else {
+          expect(f.commands()).toHaveLength(count + 3);
+          current = restored.get("s")!;
+          expect(current).not.toBe(f.feed);
+        }
+      }
+      const fresh = issue === "generation" || issue === "disconnect";
+      const generation = issue === "generation" ? "new" : "g";
+      const replay = delta(4, 3, generation);
+      if (fresh) {
+        f.reply("session_history_page", page(1, 3, generation));
+        f.reply("session_subagents_list", { ...side, generation });
+        await tick();
+        expect(f.streams()[2]?.target.resumeCursor).toEqual({ generation, lastEventSeq: 3 });
+      }
+      const before = f.commands().length;
+      const { index } = current.model;
+      const version = index.version;
+      if (stale) f.deliver({ type: "command_result", requestId: stale, outcome: restart
+        ? { status: "err", category: "internal_unavailable", message: "history_restart_required" }
+        : { status: "ok", response: { action: "session_history_page", data: f.last } } });
+      f.send("stream_delta", { frame: delta(19) }, 1);
+      await tick();
+      expect(f.commands()).toHaveLength(before);
+      expect(f.streams()).toHaveLength(fresh ? 3 : 2);
+      f.unchanged();
+      expect(current.model.index).toBe(index);
+      expect(index.version).toBe(version);
+      if (issue === "stop" || issue === "generation") f.advanceOther(7);
+      if (issue === "stop") expect(f.model.mode).toBe("snapshot");
+      if (fresh) {
+        expect(index.snapshot().lastEventSeq).toBe(3);
+        for (let i = 0; i < 2; i++) f.send("stream_delta", { frame: replay }, 2);
+        expect(current.model.mode).toBe("following");
+        expect(index.read(null, "key3").item?.text).toBe("3!");
+        expect(index.snapshot().lastEventSeq).toBe(4);
+      }
+      f.finish();
+    });
+}

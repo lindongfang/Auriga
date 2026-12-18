@@ -108,6 +108,29 @@ async function directory(page: Page, mode: "owner" | "manual" | "admin" | "offli
   return { probe, switcher, pop, openNodes, errors };
 }
 
+test("IVS-002 旧参数无法替换候选桥或更改节点权限", async ({ page }) => {
+  const { probe, errors } = await directory(page);
+  const expected = ["A:session_list", "A:subscribe", "L:session_list", "L:subscribe", "L:subscribe"];
+  const queries = ["", "?smoke=1", "?picker", "vue.html?picker", "?scope=remote_notifier&multinode=1&bootMode=pending_mode_choice",
+    ...["sidebar", "conversation", "composer", "inspector", "settings", "shell"].map(name => "?" + name + "-preview=1")];
+  for (const query of queries) {
+    const response = query ? await page.goto(url + query) : undefined;
+    if (query === "vue.html?picker" && response?.status() === 404) {
+      expect(await probe("calls")).toEqual([]);
+      expect(await page.evaluate(() => "__aurigaMockHost" in window)).toBe(false);
+      continue;
+    }
+    await expect(page).toHaveURL(url + query);
+    await expect.poll(async () => (await probe("calls")).sort()).toEqual(expected);
+    await probe("ready:L");
+    await expect(page.locator(".sidebar-list")).toContainText("L会话");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => "__aurigaMockHost" in window)).toBe(false);
+    expect((await probe("calls")).sort()).toEqual(expected);
+  }
+  expect(errors).toEqual([]);
+});
+
 test("VCON-007 候选摘要按节点加载、隔离和断开", async ({ page }) => {
   const { probe, pop, openNodes, errors } = await directory(page);
   await openNodes();
