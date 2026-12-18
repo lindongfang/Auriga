@@ -41,7 +41,7 @@
 **长数据根与工作目录兼容**　批 5～8，双库、Platform 和工作进程。DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01，两个 Q 项均 major / open。整合局部受限，发布是。P1，Windows 路径专项。
 
 - 原 238 字节展示库写前日志、264/282 字节控制库入口曾失败。第 8 批已修正两库入口，237/238 字节及分离工作目录的对照通过。相同纯英文长目录仍在启动阶段失败，工作目录单独对照的系统码为 267。相同字节数的不同 Unicode 长度表现不同。见[第 5 批](../../../openspec/changes/align-driver-binding-capabilities/plan.md#第-8-批对照复核2026-12-16)、[第 7 批](../../../openspec/changes/verify-independent-extension-lifecycles/plan.md#第-8-批对照复核2026-12-16)和[第 8 批原条件](../../../openspec/changes/package-windows-node-desktop/plan.md#L200)。
-- 区分已修的开库路径与仍待核实的进程创建限制，不能用后置对照为原 Debug 失败断定唯一原因。按原根长对照字节数和 UTF-16 单元，同根与分离根分别核对启动、双库及写前日志、实际提交、强杀后重开、脏标、代际及释放。不得用截短、别名或更改原生工作目录冒充修复。
+- 区分已修的开库路径与仍待核实的进程创建限制，不能用后置对照为原 Debug 失败断定唯一原因。按原根长对照字节数和 UTF-16 单元，同根与分离根分别核对启动、双库及写前日志、实际提交、强杀后重开、脏标、代际及释放。不得用截短、别名或更改原生工作目录冒充修复。前端整合保留 D-15 阻断，数据根附着按 D-16 判定。另核 [Windows 路径专项交接](../frontend-integration-prep/backend-blockers.md#windows-长路径)中的 VI-046 受控探测目录。
 
 ### BR-06
 

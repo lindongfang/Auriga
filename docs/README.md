@@ -109,7 +109,7 @@
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
 | [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |
-| [前后端整合与回退](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-13 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证及回退。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
+| [前后端整合与回退](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-18 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证及回退。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
 
 ## 其他依据

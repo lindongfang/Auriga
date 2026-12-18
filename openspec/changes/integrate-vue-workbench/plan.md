@@ -431,6 +431,8 @@ mode: required
 
 ### 接续开发验证（2026-12-18）
 
+- **交接索引**　[三个后端专项](../../../docs/plans/frontend-integration-prep/backend-blockers.md)分开记录 BR-05 / NPKG-Q01（含 VI-046）、VI-040、VI-041 的适用版本、原失败与缺失证据、最小复现、建议及接回条件。遗留实验快照不代表当前工作树实现。保留 D-15、17、18 的整合阻断。
+
 本节路径以本树忽略目录 `testing/runs/integrate-vue-workbench/resume-3e6a/` 为起点。原目录缺失，未把首轮统计移作新结论。基线 `3e6a2c4a0939a9bf136a6224047be4d95e53b691`，树 `e62928a658591c34da2b59b48192a545d7439412`。复核三方基点，原 796 行保留，22 份定义共 797 条，HAPI-001 双来源同号。接续期间相对该提交的 Rust 修改仅 EX-15 测试，后端产品差异为零。
 
 - **PV1、PV4**　`pv1-{active,spec}.log` 双校验、`pv4-{node,workspace}.log` 节点构建与工作区检查通过。Windows 进程按 CI 加载 `testing/ci/windows-owner.ps1`，Cargo 使用原锁、独立目标、无增量、8 个构建任务及 rust-lld。两次 `npm run check:rust` 退出 101 的原始记录为 `pv4-rust.log:1234`（VI-049）及 `pv4-rust-exclusive.log:1813`（VI-050），不可拼接为全量通过。DAEM-033 同程序 1/1、同组 2/2，见 `pv4-daem033-*.log`。

@@ -120,7 +120,7 @@ WebKit 启动阶段出现约 2.7 秒的动画帧等待，无框架对照页也�
 
 ## 旧前端清退验收
 
-按 [D-13 至 D-16](../frontend-integration-prep/decisions-needed.md) 执行。NPKG-Q01 的超长工作目录发送与原条件恢复在另案解决前继续阻断切换。[前端整合验收](../frontend-integration-prep/integration-plan.md#前端整合验收)覆盖第 5 批候选和第 6 批唯一入口。候选同版必验项、两道门禁及问题复核全部通过后，按变更流程启动唯一入口实施。正式切换前逐项确认行为覆盖和版本回退可行。清退后从干净检出重新安装、构建与验收。按[清退验证方法](../../../testing/guides/vue-workbench.md#旧前端清退与版本回退)记录结果。
+按 [D-13 至 D-18](../frontend-integration-prep/decisions-needed.md) 执行。NPKG-Q01 的超长工作目录发送与原条件恢复、VI-040 的满环回放、VI-041 的历史详情在[专项修复和原例复验](../frontend-integration-prep/backend-blockers.md)通过前均阻断切换。[前端整合验收](../frontend-integration-prep/integration-plan.md#前端整合验收)覆盖第 5 批候选和第 6 批唯一入口。候选同版必验项、两道门禁及问题复核全部通过后，按变更流程启动唯一入口实施。正式切换前逐项确认行为覆盖和版本回退可行。清退后从干净检出重新安装、构建与验收。按[清退验证方法](../../../testing/guides/vue-workbench.md#旧前端清退与版本回退)记录结果。
 
 - **代码与入口**。生产只启动 Vue，移除旧组件、样式、状态装配、模拟传输、预览参数、临时目录和兼容分支。无旧入口可达路径。
 - **依赖与产物**。包清单、锁文件和实际依赖树无旧框架专属依赖。删除旧 JSX、插件、类型配置和临时构建脚本。检查 HTML、静态与异步分块及 Tauri 打包目录，排除旧框架、旧实现和开发模拟模块。

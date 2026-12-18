@@ -1,0 +1,81 @@
+# Vue 候选待接入的三个后端专项
+
+这三项仍阻断本次整合及 Vue 唯一生产入口。本文交接复现路径和修复建议，未授权实施后端变更。行为与验收按 [D-15 至 D-18](decisions-needed.md#d-15-保留-windows-超长工作目录的切换阻断)、对应规格和原用例裁定。请在取得专项授权后，按 [OpenSpec 流程](../../../openspec/config.yaml)处理。不要将本机实验副本直接当成提交或修复结果。
+
+| 专项 | 直接影响 | 何时可交回整合 |
+| --- | --- | --- |
+| [BR-05 / NPKG-Q01](#windows-长路径)（含 VI-046） | 选中长工作目录后可能建得成会话却发不出第一条消息。长数据根另有探测目录创建失败 | 同根崩溃恢复、短数据根配长工作区的真实发送、受控探测目录及 D-16 的库锁对照均有证据 |
+| [VI-040](#满环回放) | 断流后客户端可能只收到仍可回放事件的前半段，且收不到缺口通知 | 同代、跨代、后续实时逐帧与慢消费者的明确退出均通过 |
+| [VI-041](#历史详情) | 历史卡片可见，保留的长正文无法按需读出 | 重开前首段与所有后续段可读，原有截断语义、读写预算和旧库兼容均通过 |
+
+## 基线和证据等级
+
+- 位置按整合提交 `3e6a2c4a0939a9bf136a6224047be4d95e53b691` 标注，专项按符号复定位。对照后端 `d194c78e`。三项对应的既有代码路径在整合前已存在，不能据此豁免整合验收。另查[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md#verification-results)中的原始失败、勘误及 EX-11、EX-13。
+- 下列本机相对路径以 `D:\auri-vi-20261216\dot9b75a\` 为根。2026-12-18 核对到的文件列出 SHA-256，便于再次确认。旧 `testing/runs/integrate-vue-workbench/` 下的原始流水未在恢复时找到。只剩文件名的项目用于追溯条件，不能代替验收。另有非 Git 实验副本，不得混入受测源码。
+- 每次验证记录干净提交、测试叠加差异、锁、命令、目标与测试程序摘要、实际样本计数、退出码及清理。使用隔离导出、独占构建和合成目录。Windows 加载 [CI 测试进程所有者设置](../../../testing/ci/windows-owner.ps1)。只在输入、实现或受测环境有实质变化时复测已确认的失败。本轮没有重跑这三个阻断项。
+
+## Windows 长路径
+
+**分开判断四个环节**。依据 [BR-05](../backend-refactor/remaining-issues.md#br-05)、[NPKG-005 第 2 至 5 步](../../../openspec/changes/package-windows-node-desktop/tests.md#npkg-005-双库独占恢复与故障隔离) 与 [IVS-008](../../../openspec/changes/integrate-vue-workbench/tests.md)。原关联编号为 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01 和 VI-046。
+
+1. **开库**。第 8 批处理过控制库及展示库长路径。分离工作区后双库可打开、提交、重开，不能推出任意工作目录的原生子进程可启动。
+2. **工作目录**。[崩溃工作进程](../../../crates/node/tests/mock_acp_harness.rs) 的 `run_crash_worker(false)` 让工作目录等于数据根。[ACP 启动](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs) 的 `build_base_launch_config` 把会话目录传给 `ManagedProcessSpec.cwd`，最终到 [Windows 进程创建](../../../crates/platform/src/process.rs) 的 `spawn_platform_process`、`CreateProcessW`。原独立启动对照在长目录报 267。主窗实收止于建会话后，未看到驱动承接、成功回执和历史，草稿仍在。错误码来自独立对照，尚未证明每次原链路中止的唯一原因。
+3. **探测目录**。同一 ACP 文件的 `resolve_or_create_probe_cwd` 到 [受控目录](../../../crates/platform/src/fs/controlled.rs) 的 `Directory::neutral`、`root/bind`。[规范化](../../../crates/platform/src/paths.rs) 的 `normalize_windows_canonical_path` 会去掉扩展前缀，[创建子目录](../../../crates/platform/src/fs/windows.rs) 又以普通路径调用 `CreateDirectoryW`。根长 225 个 UTF-16 单元加 22 成功，226、237 报 206，238、239 报 3，更长时还可能在验证阶段失败。两种起始拼写均需核实。此路径可独立于工作目录失败。
+4. **运行中端点**。按 [D-16](decisions-needed.md#d-16-数据根路径写法与端点)，显式数据根与启动时写法相同才能要求运行中状态查询及附着成功。普通路径和 `\\?\` 扩展路径必须指向同一物理库和锁，互斥争锁且停机后可双向重开。保留既有端点派生，不能把异写法运行时查询计成同写法成功。
+
+**最小复现及对照**
+
+1. 用同版受控 ACP、短数据根，分别在普通入口、Vue 候选实填工作区，创建会话并只发送一次。比较 64、237、264、282 个 ASCII 字符和 264、282 字节但仅 152、170 个 UTF-16 单元的多字节绝对路径。核对绑定目录、进程身份、工作目录中的相对文件、实际输入、成功回执、历史、草稿、双库与进程回收。两版旧实测均 4/6，两个最长 ASCII 根均未送达。保留 `new-path/Workspace-{K,L,M,N}.jsonl` 的历史记录。
+2. 先构建同版 `mock_acp_harness`，确保测试目标内只有本版替身。运行下列原例。按 [目录构造](../../../crates/node/tests/headless_session_loop.rs) 反推临时根，逐轮核最终拼出的绝对数据根，不能只量临时前缀。必要时仅在隔离副本加测试接线，用 [Windows 长度夹具](../../../crates/node/tests/support/windows_paths.rs) 产生 237、238、264、282 的同根样本，直接调用 `run_dirty_recovery(..., "--role=crash-worker")`，不改就绪时限、保护策略或工作目录。原例使用随机数字，仍需实测长度。
+
+```powershell
+cargo test --locked -p auriga-node --all-features --test mock_acp_harness --no-run
+cargo test --locked -p auriga-node --all-features --test headless_session_loop -- --exact daem_005_hard_kill_dirty_recovery_and_deep_path --test-threads=1 --nocapture
+```
+
+3. 10 秒内 B 完成且已排空，A 已有增量但仍脏。实收 `HostStatus`，核对两会话代际和实际水位，仅结束本轮崩溃进程并核回收。只读检查仅 A 脏，原根重启后 A 换代重置，B 保持原代际并可继续发送。失败时核 [check_cwd](../../../crates/node/tests/headless_session_loop/dirty_recovery.rs) 的直接启动对照。原记录 `new-path/Deep-{C,D}.jsonl` 有版本复用勘误，237、238 通过，264、282 就绪前退出 101。另跑 `npkg_005_recovery_with_distinct_workspace` 仅作分离根对照。
+4. 再固定短工作区，逐个长数据根核正常运行、受控目录逐级验证、显式探测及收尾。执行原例完整矩阵，含 239、240、1060、1120 及 480 单元 / 1264 字节样本。按普通→扩展→普通和反向两组检查同拼写附着、异拼写争锁、库及旁文件标识、离线读回与重开。历史记录 `new-alias/neutral-compare.json`、`verified-0267.json` 和 `Release-{P,Q}.jsonl`，保留异拼写运行中查询失败以及第一读者文件信息不全的勘误。
+5. 现存 `q01p2/log/r-launch-a.out` 摘要 `be2f4417404755dfa68e7d4c6a1b284b2ef37cbea4be03b966f1bd401ff23311`。直接、受管以及普通、扩展拼写的两组长 ASCII 样本共 8 次报 267，短根缺目录也可报 267。结合 `r-launch-a.json` 和 `q01p2/e/r-comparison.json`，当时含实验性受控目录改动，仅作定位线索。
+
+**修复方向与回退**。在平台层分别验证受控父目录句柄与系统调用路径的转换、进程创建时真实工作目录能否原样使用。先用同一映像、相同权限对照，分开量出系统拒绝发生的位置。要求子进程从目标目录启动且相对访问正确，保留所有者、权限、重解析点防护、继承及整树回收。若系统调用不支持等价行为，交专项评审确定方案，保持阻断。禁止截短、短名或目录别名、切到短根再假装成功、改变启动参数与环境、放松密钥和路径校验、修改端点哈希。按受控文件和进程适配分别回退，恢复原实现及完整匹配的程序对。
+
+## 满环回放
+
+**触发与根因**。[SESS-005](../../../testing/suites/session-execution/tests.md) 的事件仍在 [SessionHub](../../../crates/node/src/domain/session_hub.rs) 的 512 帧、2 MiB 双上限内。[回放与广播](../../../crates/node/src/domain/session_hub/replay.rs) 的 `ActorContext::handle_subscribe` 在交出接收端前向容量 256 的通道逐条 `try_send`。同代到 256，换代先发一条 Reset 后只容纳 255。满时将 `attach_live` 置为假并退出，尾帧未送且未接续实时。`broadcast_event` 也将 Full 与 Closed 合并移除。[接入层](../../../crates/node/src/ingress/session.rs) 的 `run_cursor_subscription_task` 遇源结束可只回报内部订阅结束，主循环仅删除标识。已证实环内静默截断，未证明持久库丢失。实时积压、接入层各种关闭竞态还应分别验证。
+
+**最小复现**。在干净提交的独立临时源码导出中将[原夹具](../../../testing/suites/session-execution/full_ring.rs)复制到 `crates/node/src/tests/m2_tests/full_ring.rs`，仅在该目录 `mod.rs` 增加一次 `mod full_ring;`。原件 SHA-256 `0f9b1c6c082bad7d2f0d79ff274459734d01281b54b1a01c1622047bdabfec7b`。勿混入时钟试验或改变 Tokio 特性。准备好锁定输入后执行下列命令，核对实际命中 1 项。
+
+```powershell
+cargo test --locked --offline -p auriga-node --lib --all-features sess_005_full_ring -- --test-threads=1 --nocapture
+```
+
+- 记录 513 条不同锚点及开始、结束，共 515 条。取原记录最后 512 条。同代从最早留存序号减一开始，跨代从旧代际同位置开始，先验唯一 Reset。逐条比较流标识、水位、合并模式和增量，禁止合并。两版原记录均退出 101，预期 `[512, 512]`，实收 `[256, 255]`。原夹具验证留存序列，后续实时需另加断言。
+- 可核查 `d17-baseline62b/checks-final/verify.json`（`b29bc1041bb15df3bfb09374396fde8a722896d0e3f3e7d22a028266591841d9`）、同根 `result.json`（`f5d2dbc761d833c1fa93d3f89925339c4f6e262f413f4cc71419c96e9a77ea01`）和 `logs/sess_005_full_ring_delivers_every_retained_frame.{out,err}`。对照 `d194c78e`、`8c417699` 的历史 `ex11-v1-*`。初次测试接线未编译、汇总解析失败与真正断言失败分开计。
+
+**最小修复方向**。在同一个会话定序任务内划定一致水位并原子登记实时接收者，持有有界的留存序列，向接入层顺序交付 Reset、留存及其后的实时事件。保留内存与帧上限，避免在该任务内等待慢读者。对真正越界或积压无法继续的订阅按合同可靠发出滞后水位和明确的 `SubscriptionClosed(Lagged)`，与主动退订、撤权、停机分开处理。禁止只扩容队列、越过水位、静默断流、用历史回灌或客户端轮询重发代替交付。
+
+**回归和接入**。覆盖空环、无游标、最新及最早有效边界、早一条、255/256/257/511/512 帧与字节上限先触发、主子同根及多订阅。回放期间插入新事件，验证接缝无缺失、重复或乱序。慢端积压时健康端继续，取消、撤权、退出无挂起。核 [SESS-005、006](../../../testing/suites/session-execution/tests.md) 与 [IVW-008、009、011](../../../openspec/changes/integrate-vue-workbench/tests.md) 的本机和加密远程通道，Vue 仅按已应用位置续传，业务命令发一次。回退限对应节点改动，保持既有线协议，退回后恢复阻断。
+
+## 历史详情
+
+**触发与根因**。[IMB-025](../../../testing/suites/session-transcript/tests.md#imb-025-外置与预算) 在重开前直接取详情失败。[写入合并](../../../crates/transcript-store/src/store.rs) 的 `resolve_merged_anchor_payload` 到 `compact_and_extract_anchor_text`，再到 [segments::store](../../../crates/transcript-store/src/store/segments.rs)。无前缀且条目可截断时会走整块外置，默认首尾窗口约 256 KiB，可能留下单个 `tz-*` 对象。[ReadView::detail](../../../crates/transcript-store/src/store/view.rs) 读整块触发[解压上限](../../../crates/transcript-store/src/compaction.rs)的 128 KiB 加 1 探测，[宿主适配](../../../crates/node/src/snapshot_adapter/history.rs) 将读取错误转成 Restart。实际失败样本为 Unknown 的 Message 字段。普通 ToolCall 正文、旧对象转换及进一步追加的波及面待核，勿推断所有工具字段均失败。
+
+**最小复现**。独占目标和进程。先编两种受控驱动，各确保仅一个同版副本，后执行[原宿主用例](../../../crates/node/tests/transcript_anti_bloat_host/history_budget.rs)。它带有显式忽略标记，常规测试通过不能覆盖此项。
+
+```powershell
+cargo test --locked --offline -p auriga-node --all-features --test mock_acp_harness --test mock_codex_app_server --no-run
+cargo test --locked --offline -p auriga-node --all-features --test transcript_anti_bloat_host -- --ignored --exact barriers::history_matrix::budget::imb_025_unknown_before_reopen --test-threads=1 --nocapture
+```
+
+- 用同一 Unknown 锚点写两批 `part-{seq}`、五万次 `界🌱` 及 `尾-{seq}`，第二批 Append，各自刷净，保持连接与原库打开。列表和页解压均为 0，单锚点终序 2，页为 Message / Truncated，直接快照首尾及累计丢弃字节有效。首段 offset 0 解压 131073 字节、`detail_received=false`、退出 101。首轮替身缺失不算命中。
+- `v041review62/baseline-p2.json`（`84e0fffc69b39ec982d8c97f39abb8cc36459ee14363ceb9296a689f890003ee`）关联 `logs-p2/imb_025_unknown_before_reopen.{out,err}`。历史 `ex13-v1-{d194c78e,3894cd3b}*` 使用隔离导出的相同测试接线，不能假定较早提交直接含该用例。改变预算的实验不计修复证据。
+
+**最小修复方向**。在展示库单写事务内保留原 UTF-8 首尾窗口及精确累计损失，超过解压预算的保留文本改用现有 64 KiB 独立段。核实 `prepare`、`convert_legacy`、后续 Append / Replace、旧引用替换、回滚与垃圾回收。分段边界对齐字符，不能从用户正文中的分隔符反推截断元数据。只读端点不能隐式改库。若旧对象需格式迁移，先单独确认兼容与回退。禁止提高解压上限、缩窗、先重开、用摘要替换正文或把可截断规则扩到核心消息。
+
+**回归和接入**。页保留 Truncated 和丢弃量，对已保留的连续正文详情核 Complete。逐次 Base64 解码后比较原字节，每次取 1 至 65536 字节，解压不超 131072 字节，下一偏移严格接续，末段无下一偏移。验证列表和页零解压、详情无写入、真实缺口与版本失效、重开前后、主子与分叉、重复追加及替换、旧对象、边界多字节、取消与失败回滚。联跑 `imb_025_per_field_writes_list_page_and_detail`、IMB-026、TRNS-038，核 [IVW 历史及详情](../../../openspec/changes/integrate-vue-workbench/tests.md) 的真实宿主读取和 Vue 请求归属。回退前用隔离副本验证旧读者识别新写入，禁止对用户库试降级。
+
+## 交回同版候选
+
+1. 专项负责人交付可定位的实现、用例、原触发反例、对照、同版通过日志和独立结论。说明最小产品差异、兼容边界、资源上限、平台覆盖及回退。任一缺失，保留对应问题原状态。
+2. 授权接入后复核与整合分支的真实差异。三个问题共用节点、授权与历史路径，组合版本仍须验回放期间详情读取、断线、切换、撤权、重启、附件归属与单次发送。制品按新提交从干净源码构建，重新核对普通与候选的嵌入、运行、回退及复升。
+3. 交 WP7 同版独立验收和两视角审查，按原编号复核及关闭。不得由开发者代签、用另一平台的模拟结果替代真机、或将已知失败改列发布项。核对[唯一入口条件](../frontend-refactor/overview.md#旧前端清退验收)后再决定第 6 批。
