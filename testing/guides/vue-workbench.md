@@ -78,7 +78,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
 | `Fresh` | 仅给同一 Vue 候选、独立节点和受控静态驱动的三个可信摘要。`fresh` 在全新合成根创建会话，实测写入和偏好，停机核对释放、备份及离线副本。`reopen` 只使用同版候选，检查身份、历史、权限、三项偏好和未重复执行。不接入旧程序或旧数据。附件组单独核对。安装事务另验 |
-| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
+| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。再有序退出窗口与节点，核实可重获锁，重新用同一对程序、原隔离配置和原根冷启。在原授权下打开原会话，核三项正式引用，经实际桌面旁路读取三份附件，逐份对照输入字节、身份、历史与权限，确认没有新下行、重新上传或发送。不得以热附着、副本或直接读磁盘替代。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
 | `Receipts` | `--observe-receipts` 和受控 Codex，两个真实窗口分别指向独立 WebView 目录。第一窗口改名的成功回执暂扣，第二窗口再次改名后放行。复验一次回执不可用，检查可见提示、历史、命令标识、两库实收及重启后的状态 |
 | `BlobVue`、`BlobSolid` | 从 `dist/vue-candidate`、`dist/web` 分别用 `--observe-blob vue`、`--observe-blob solid` 构建两个独立主窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。保留旧入口的启动失败 |
 | `BlobSolidCatalog` | 只用于归因，另用 `--observe-blob solid-catalog`。旧入口启动已知的一次目录探测与一次内联样式拦截均须复现。首个附件操作后任何新增请求到驱动、额外策略违规或资源异常都要失败。该对照不能冲销 `BlobSolid` 或代替 `BlobVue` |
@@ -144,7 +144,7 @@ if ($LASTEXITCODE) { throw 'restore fixture failed' }
 ```
 
 - 仅用 [私有根入口](../suites/desktop-workbench/vue-restore/run.ps1) 执行。它独占源锁、核对权限及制品，创建全新 `ivr-` 同级目录。[比对脚本](../suites/desktop-workbench/vue-restore/restore.mjs) 只在副本打开数据库，结束前复核所用源文件摘要，不复制密钥或凭据。
-- `fresh` 核候选首次使用后生成的原封包，`paste` 从附件组停机副本离线导出。均用受测候选 CLI 校验。[测试库](../suites/desktop-workbench/vue-restore/fixture.rs) 用内存终端在新根恢复控制库。预期轮换身份、清空旧回执、不保留设备与扩展授权。展示库、写前日志和对象必须从匹配副本另行还原。比对双库、外键、代次、水位、原生绑定、逐轮原文和终态。仅用候选在副本重读并检查。偏好文件摘要只证明复制，三项实际偏好以同版重开实窗为准。
+- `fresh` 核候选首次使用后生成的原封包，`paste` 从附件组停机副本离线导出。均用受测候选 CLI 校验。[测试库](../suites/desktop-workbench/vue-restore/fixture.rs) 用内存终端在新根恢复控制库。预期轮换身份、清空旧回执、不保留设备与扩展授权。原根本无设备或扩展授权时，只能证明仍为空。非空清除分别核 DAEM-011、DAEM-016、ROEXT-013 的实际样本与适用版本。展示库、写前日志和对象必须从匹配副本另行还原。比对双库、外键、代次、水位、原生绑定、逐轮原文和终态。仅用候选在副本重读并检查。偏好文件摘要只证明复制，三项实际偏好以同版重开实窗为准。
 - 要求退出 0、`ok` 和 `sourcesUnchanged` 为真。附件另核三份正式引用、逐字节读取及三段范围。缺少 `Paste` 时保留 `not-run`。只保留阶段、摘要与计数，不归档测试私有根、原始输出和正文。此项不覆盖安装服务事务或本人终端恢复，禁止自动向 `auri backup restore` 输入确认。
 
 ## 原型与行为对照

@@ -95,7 +95,7 @@
 
 ### Vue 源用例去向
 
-按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 先验证候选隔离，彻底清退检查留在第 6 批。VPRD-006、007 要求实机、同一制品和回退，不能以模拟桥代签。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。
+按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 先验证候选隔离，彻底清退检查留在第 6 批。VPRD-006、007 只用于追溯源用例。保留适用的实机和同版制品条件，不用模拟桥代签。按 [D-19](../frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue) 取消旧版迁移与回退，改验 IVS-016 首次使用和同版重开。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。
 
 | 源需求 | 场景数 | 源编号 | 候选去向 |
 |---|---:|---|---|
@@ -223,4 +223,4 @@
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
 - 阅读宽度、侧栏视图、各节点最近工作目录按[偏好恢复验收](overview.md#偏好恢复验收)验证。候选首次主题、设置页和权限按本次增量执行。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。按 VSTG-002、VCARD-001 核对[只读任务投影](../../../clients/apps/desktop/vue/features/stage/projection.ts)与[卡片联动](../../../clients/tests/e2e/vue-cards.spec.ts)。全局用量按 VSYS-001 核对不可用状态，不得用局部历史估算全局结果。
-- 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。
+- 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对首次使用、停机与同版重开，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。

@@ -1,6 +1,6 @@
 # 前后端整合与切换方案
 
-按[整合决策 D-01 至 D-18](decisions-needed.md)执行。本文承接准备专项交付 8 和 9。保留 `fc0232cf` 的技术依据，验收分工按 2026-12-17 的 D-13 执行。实际进度、问题、受测提交与恢复入口统一见[整合执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。准备期测试结果仅作对照。
+按[整合决策 D-01 至 D-19](decisions-needed.md)执行。本文承接准备专项交付 8 和 9。保留 `fc0232cf` 的技术依据，验收分工按 2026-12-17 的 D-13 执行。实际进度、问题、受测提交与恢复入口统一见[整合执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。准备期测试结果仅作对照。
 
 ## 一、基线与改动边界
 
