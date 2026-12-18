@@ -45,6 +45,10 @@ fn test_login(tmp: &TempTestDir) -> LoginEnvSnapshot {
         // 仅由已隔离的独立测试账号显式选择，沿用其原生登录环境。
         return LoginEnvSnapshot::from_filtered_map(std::env::vars().collect());
     }
+    isolated_login(tmp, false)
+}
+
+fn isolated_login(tmp: &TempTestDir, codex_cache: bool) -> LoginEnvSnapshot {
     let mut vars = BTreeMap::new();
     for key in [
         "PATH",
@@ -81,6 +85,15 @@ fn test_login(tmp: &TempTestDir) -> LoginEnvSnapshot {
         });
         std::fs::create_dir_all(&dir).expect("isolated profile");
         vars.insert(key.to_owned(), dir.to_string_lossy().into_owned());
+    }
+    if codex_cache {
+        // 独立的空白工具目录只交给无登录缓存测试。不可读取外部同名配置。
+        let home = tmp.sub("CODEX_HOME");
+        std::fs::create_dir(&home).expect("fresh Codex cache test home");
+        vars.insert(
+            "CODEX_HOME".into(),
+            home.to_str().expect("UTF-8 profile").to_owned(),
+        );
     }
     LoginEnvSnapshot::from_filtered_map(vars)
 }
@@ -619,13 +632,23 @@ async fn probe(
 #[ignore = "ACP-107 真实独立节点缓存，无提示"]
 async fn real_capability_cache_matrix() -> Check {
     let id = std::env::var("AURIGA_MATRIX_ID").map_err(|_| "missing driver")?;
-    let tmp = TempTestDir::new("cache-matrix");
+    let isolated_codex = id == "codex" && !enabled("AURIGA_MATRIX_TEST_LOGIN");
+    let tmp = if isolated_codex {
+        TempTestDir::new_private("cache-matrix")
+    } else {
+        TempTestDir::new("cache-matrix")
+    };
+    let login = if isolated_codex {
+        isolated_login(&tmp, true)
+    } else {
+        test_login(&tmp)
+    };
     let build = |name: &str| -> Check<HostHarnessAdapter> {
         let config = HarnessRegistryConfig::from_env().map_err(|_| "catalog")?;
         HostHarnessAdapter::with_env_and_timeout(
             ManagedProcessRegistry::new(),
             config,
-            test_login(&tmp),
+            login.clone(),
             RPC_TIMEOUT,
         )
         .map_err(|_| "adapter")?
@@ -642,7 +665,7 @@ async fn real_capability_cache_matrix() -> Check {
         "pi" => audit.begin(entry()?.1.into_iter().map(Into::into).collect(), false),
         _ => return Err("unsupported driver"),
     }
-    audit.bind_environment(test_login(&tmp));
+    audit.bind_environment(login);
     let result = async {
         for (index, node) in [&a, &b].into_iter().enumerate() {
             node.set_acp_capability_probe_failure_cooldown(Duration::ZERO);
@@ -874,6 +897,23 @@ async fn run_matrix(native: bool) -> Check {
         return Err("managed process still running");
     }
     result
+}
+
+#[test]
+fn empty_codex_cache_home_is_private_and_scoped_to_its_fixture() {
+    let tmp = TempTestDir::new_private("codex-cache-home");
+    let home = tmp.sub("CODEX_HOME");
+    let other = isolated_login(&tmp, false);
+    assert!(!other.as_env_map().contains_key("CODEX_HOME"));
+    assert!(!home.exists());
+    let snapshot = isolated_login(&tmp, true);
+    assert!(
+        snapshot
+            .as_env_map()
+            .get("CODEX_HOME")
+            .is_some_and(|value| Path::new(value) == home)
+    );
+    assert_eq!(std::fs::read_dir(home).expect("empty profile").count(), 0);
 }
 
 #[test]

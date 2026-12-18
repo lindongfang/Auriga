@@ -272,6 +272,8 @@ mode: required
 
 ## Handoff
 
+- **EX-16 测试变动**　实际入口补测采用干净提交的原名测试，不借个人账号或推理。恢复后 `crates/` 只改 EX-15 与 EX-16 两个测试文件，未新增后端产品修改。
+
 - **D-19 实窗准备**　测试工具、说明和补充断言已复核。首次使用和重开以同一版的全新数据为准。待在固定提交上核实原根与副本。已在动测试代码前登记 EX-16，后端产品相对 `3e6a2c4a` 无新增修改。
 
 - **同版恢复与实测**　已核对 `dddaef95` 和 `fc0232cf` 的 Vue 负载与回收，详见开发验证。VI-026 原不登录测试未显式设置 Codex 的空白目录。受控对照已取得真实模型清单，按 EX-16 仅修测试并复跑原入口。D-19 真实窗口仍待核实。相对 `3e6a2c4a` 无新增后端产品修改。
@@ -533,6 +535,8 @@ mode: required
 
 - **D-19 受控验证工具**　`native_dev` 在 `testing/suites/desktop-workbench/` 将旧的迁入与回退工具改为 Fresh、Paste 和同版副本，实际读取用主窗口旁路。复核隔离、命令透传和原身份校验。`d19-native-unit-a/all.log` SHA-256 前 16 位 `4083bc03d184dad7`，六组 `node --experimental-sqlite --test` 共 24/24，含错节点、越权、重复引用、错误内容、重发和隐式设置。PS 解析、脚本语法、夹具 Rust 格式通过。工具单元不代表实窗和备份已通过。
 
+- **PV4 EX-16 测试夹具**　`f0ebe6ec` 已先行登记。测试对象 `2ca2ef7992b520089732a2ccdbe9087303b154cb` 仅在未开启测试账号的 Codex 缓存场景使用排他创建的空白工具目录，两个节点和审计绑定同一快照。`ex16-dev-a/` 的命令、输入及摘要已复核。`cargo fmt --all -- --check` 与定向 `clippy -D warnings` 通过，治理 18/18、矩阵普通检查 10/10，含空目录及其他路径不带该配置的正反例。5 项默认忽略，需按各自前提另验，未记通过。
+
 ### 接续决策逐项核对
 
 判据以[已确认决策](../../../docs/plans/frontend-integration-prep/decisions-needed.md)为准。本表记录实现和验证落点，不代签独立验收。短路径相对 `clients/apps/desktop/vue/`，测试文件名相对 `clients/tests/`。
@@ -541,7 +545,7 @@ mode: required
 | --- | --- |
 | D-01 | 沿用原分支和工作树，`d194c78e` 为祖先。三方尖端和恢复点逐一比对，#594 对固定与动态输入分别查来源和时效。 |
 | D-02 | `../src-tauri/tauri.conf.json` 默认 `../dist/web`，`../vite.vue.config.ts` 区分 `vue-preview`、`vue-candidate`。验证正逆构建、新旧入口与制品分开。 |
-| D-03 | `models/appearance.ts`、时间线、步骤耗时、输入区与草稿预览，核 V01 至 V16、VAGT-002、VPRM。控制面继续裁决。恢复点后 EX-15 仅改测试。 |
+| D-03 | `models/appearance.ts`、时间线、步骤耗时、输入区与草稿预览，核 V01 至 V16、VAGT-002、VPRM。控制面继续裁决。恢复点后 EX-15、EX-16 仅改测试。 |
 | D-04 | `backend/api/index.ts` 的目录选项、会话摘要分别取各自声明。按 VCFG、IVW-012/013、会话与外部接管反例核对，未迁入 R-01。 |
 | D-05 | `actions/streams.ts` 分辨补齐、缺口及重订，API 层按精简回执、清单状态及 `history_detail` 取值。IVW-003/005/008～011 的浏览器、节点及实窗证据分列。仍受 D-17、18 阻断。 |
 | D-06 | 失败按用例、原版本与阶段分别登记。已保留控制组原失败，继续独立范围。无替代放行、清退、合入或发布。 |
