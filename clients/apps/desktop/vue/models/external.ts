@@ -11,6 +11,7 @@ export function externalState() {
       items: readonly { kind: string; text: string }[]; truncated: boolean;
     },
     text: "", effort: "", turnOptions: {} as OptionValues, invalidated: new Set<string>(),
+    invalidatedNames: [] as { key: string; label: string }[],
     attachments: [] as Attachment[], uploading: 0, pending: false, uncertain: false, needsCheck: false,
     get needsReselection(): boolean { return this.attachments.some(a => a.lease !== "temporary"); },
     get locked(): boolean { return this.pending || this.uncertain || !this.preview; },

@@ -217,8 +217,13 @@ for (const kind of ["archive", "restore", "delete"] as const) {
     f.dispose();
   });
 
-  it.each(["unauthorized", "receipt_unavailable", "mismatch", "wrong-state"])(
-    "VSMS-003/IVW-003 " + kind + " 区分拒绝与回执未知 %s", async outcome => {
+  it.each([
+    ["unauthorized", "权限不足"], ["invalid_request", "请求无效"], ["capability_unsupported", "不支持"],
+    ["harness_auth_required", "需要认证"], ["harness_tos_restricted", "服务条款或账号限制"],
+    ["harness_quota_exhausted", "配额或速率"], ["protocol_incompatible", ""], ["internal_unavailable", ""],
+    ["unknown", ""], ["receipt_unavailable", ""], ["mismatch", ""], ["wrong-state", ""],
+  ] as const)(
+    "VSMS-003/IVW-003 " + kind + " 区分拒绝原因与回执未知 %s", async (outcome, reason) => {
       const f = await lifecycleOperation(kind);
       const before = f.lists();
       const pending = f.actions.submit({ ...values, cleanup: kind === "restore" });
@@ -234,7 +239,14 @@ for (const kind of ["archive", "restore", "delete"] as const) {
       }
       await pending;
       expect(f.actions.pendingWrite).toBe(false);
-      expect(f.s.warning).toContain(outcome === "unauthorized" ? "拒绝" : "未知");
+      if (reason) {
+        expect(f.s.warning).toContain("拒绝");
+        expect(f.s.warning).toContain(reason);
+        expect(f.s.warning).not.toContain("未知");
+      } else {
+        expect(f.s.warning).toContain("未知");
+        expect(f.s.warning).not.toContain("拒绝");
+      }
       expect(f.s.warning).toContain("核对");
       expect(f.s.warning).not.toContain("private-marker");
       expect(f.s).toMatchObject({ editor: null, feedback: "", submitting: false });

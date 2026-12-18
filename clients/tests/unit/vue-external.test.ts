@@ -80,18 +80,21 @@ it.each(["removed", "scope", "unknown-scope", "default", "old-default", "narrowe
       expect(f.state.pending).toBe(false);
       expect(f.state.uncertain || f.state.needsCheck).toBe(false);
       expect(f.state.notice).toMatch(/选项|驱动/);
+      expect(f.state.invalidatedNames).toEqual(["missing-driver", "failed"].includes(mode) ? []
+        : [{ key: "format", label: "格式" }]);
       expect(f.state.notice).not.toMatch(/private-marker|已接管|结果未知/);
       expect(f.payloads("external_session_prompt")).toEqual([]);
       expect(f.payloads("blob_lease_release")).toEqual([]);
       f.ext.close();
+      expect(f.state.invalidatedNames).toEqual([]);
       expect(f.payloads("blob_lease_release")).toEqual([{ blobId: attachment!.blobId }]);
       f.reply("blob_lease_release", { accepted: true });
     } finally { f.dispose(); }
   });
 
 it("IVW-012 逐键重选才能继续接管，派发后拒绝保留显式选项且仅可释放新附件", async () => {
-  const quality = { ...format, key: "quality" };
-  const original = [format, quality, { ...format, key: "other" }];
+  const quality = { ...format, key: "quality", label: "质量" };
+  const original = [format, quality, { ...format, key: "other", label: "其他" }];
   const latest = [format, quality].map(d => ({ ...d, defaultValue: "special" }));
   const f = await fixture(false, false, original);
   try {
@@ -107,13 +110,16 @@ it("IVW-012 逐键重选才能继续接管，派发后拒绝保留显式选项�
     f.reply("harness_config_list", current);
     await pending;
     expect(f.state.invalidated).toEqual(new Set(["format", "quality"]));
+    expect(f.state.invalidatedNames).toEqual([{ key: "format", label: "格式" }, { key: "quality", label: "质量" }]);
     f.ext.pickOption(values, "format");
     await f.ext.adopt(true);
     expect(f.payloads("external_session_prompt")).toEqual([]);
     expect(f.payloads("harness_config_list")).toHaveLength(2);
     expect(f.state.invalidated).toEqual(new Set(["quality"]));
+    expect(f.state.invalidatedNames).toEqual([{ key: "quality", label: "质量" }]);
     const updated = { ...values, quality: "plain" };
     f.ext.pickOption(updated, "quality");
+    expect(f.state.invalidatedNames).toEqual([]);
     const send = f.ext.adopt(true);
     expect(f.payloads("harness_config_list")).toHaveLength(3);
     f.reply("harness_config_list", current);

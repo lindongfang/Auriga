@@ -1,4 +1,4 @@
-import { changedOptionKeys, prepareOptions, type OptionValues } from "../shared/native-options";
+import { changedOptionKeys, prepareOptions, scopedOptions, type OptionValues } from "../shared/native-options";
 import type { SessionApi } from "../backend/api";
 import type { Generation } from "../models/timeline";
 import { attachmentWarning } from "../models/draft";
@@ -10,7 +10,7 @@ const operations = new WeakMap<SessionApi, {
   inFlight: Set<string>; adopted: Map<string, string>; unknown: Set<string>;
 }>();
 const warning = "接管结果未知，请先核对会话列表，勿重复提交";
-const changed = "单轮扩展选项已变更，请重新选择或移除失效选项。";
+const changed = "单轮选项已变更，请重选或移除。";
 
 export function externalActions(api: SessionApi, available: (path: string) => boolean,
   activate: (id: string, generation: NonNullable<Generation>, target: NativeRow, mode: "register" | "send") => Promise<boolean>) {
@@ -39,7 +39,8 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     cursors.clear();
     Object.assign(state, { directory: "", drivers: [], driver: undefined, rows: [], cursor: null,
       loading: false, notice: "", selected: undefined, preview: null, text: "", effort: "", turnOptions: {},
-      invalidated: new Set<string>(), attachments: [], uploading: 0, pending: false, uncertain: false, needsCheck: false });
+      invalidated: new Set<string>(), invalidatedNames: [], attachments: [], uploading: 0, pending: false,
+      uncertain: false, needsCheck: false });
   }
 
   async function browse(path: string) {
@@ -133,7 +134,8 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
     if (state.locked) return;
     if (state.invalidated.size) {
       state.invalidated = new Set([...state.invalidated].filter(key => key !== selectedKey && Object.hasOwn(values, key)));
-      if (!state.invalidated.size) state.notice = "";
+      state.invalidatedNames = state.invalidatedNames.filter(item => state.invalidated.has(item.key));
+      if (!state.invalidated.size && state.notice === changed) state.notice = "";
     }
     state.turnOptions = values;
   }
@@ -191,6 +193,9 @@ export function externalActions(api: SessionApi, available: (path: string) => bo
         }
         state.driver = latest;
         state.invalidated = changedOptionKeys(shown, latest.options?.descriptors, "turn", turnOptions);
+        // 已撤销的选项不会再出现在新声明中，只保留原先展示过的名称。
+        state.invalidatedNames = scopedOptions(shown, "turn")
+          .filter(option => state.invalidated.has(option.key)).map(({ key, label }) => ({ key, label }));
         if (effort && !latest.options?.efforts.includes(effort)) {
           state.effort = "";
           state.notice = "驱动不再支持所选推理强度，请重新选择。";

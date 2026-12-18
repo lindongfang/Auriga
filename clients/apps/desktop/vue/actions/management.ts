@@ -393,9 +393,10 @@ export function sessionActions(nodeId: string, api: SessionApi, activeRows: () =
       if (ownsSubmission()) {
         state.editor = null;
         if (acknowledged) state.warning = "已收到操作回执，列表尚未确认目标，请刷新原节点核对。";
-        else if (attempt.dispatched) state.warning = api.rejected(error) ?
-          "宿主拒绝了操作，请核对原节点。" : "操作结果未知，请先刷新原节点列表核对。";
-        else state.warning = "操作前核对失败，未发送写入请求，请刷新原节点列表。";
+        else if (attempt.dispatched) {
+          const reason = api.rejectionReason(error);
+          state.warning = reason ? `宿主拒绝了操作，${reason}。请核对原节点。` : "操作结果未知，请先刷新原节点列表核对。";
+        } else state.warning = "操作前核对失败，未发送写入请求，请刷新原节点列表。";
       }
       return;
     } finally {

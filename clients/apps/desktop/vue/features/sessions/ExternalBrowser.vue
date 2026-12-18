@@ -9,6 +9,15 @@ import ModalFrame from "../../ui/ModalFrame.vue";
 const { actions } = defineProps<{ actions: Management["external"] }>();
 const s = actions.state;
 const picker = ref<HTMLInputElement>();
+const optionList = ref<HTMLDivElement>();
+
+function showInvalidated() {
+  if (s.invalidated.size && optionList.value) optionList.value.scrollTop = 0;
+}
+
+// 首次失效时显示移除入口。逐项重选时保留滚动位置。
+watch(() => s.invalidated.size > 0, showInvalidated, { flush: "post" });
+
 const extHeader = ref<HTMLElement>();
 watch(extHeader, (header, _, onCleanup) => {
   const host = header?.closest<HTMLElement>("#workbench");
@@ -97,7 +106,15 @@ function paste(event: ClipboardEvent) {
 
     <div class="adopt-area">
       <div class="adopt-box">
-        <p v-if="s.notice" class="ext-alert" role="alert">{{ s.notice }}</p>
+        <p v-if="s.notice || s.invalidatedNames.length" class="ext-alert" role="alert" aria-atomic="true"
+           :tabindex="s.invalidatedNames.length ? 0 : undefined">
+          {{ s.notice }}
+          <span v-if="s.invalidatedNames.length">失效项
+            <template v-for="(item, index) in s.invalidatedNames" :key="item.key">
+              {{ index ? "、" : "" }}<bdi>{{ item.label }}</bdi>
+            </template>
+          </span>
+        </p>
         <div v-if="s.needsCheck" class="check-bar">
           <p v-if="!s.uncertain" class="ext-alert" role="alert">上次接管结果未知，请核对后再提交。</p>
           <button class="btn-secondary" @click="actions.checked">已核对会话列表</button>
@@ -114,11 +131,13 @@ function paste(event: ClipboardEvent) {
                     :disabled="s.locked" @paste="paste" />
           <p v-if="s.attachments.length && !s.text.trim()" class="adopt-hint">请补充消息正文后再接管</p>
           <details v-if="hasOptions(s.driver?.options?.descriptors, 'turn') || Object.keys(s.turnOptions).length"
-                   class="adopt-options">
+                   class="adopt-options" @toggle="showInvalidated">
             <summary>单轮选项</summary>
-            <NativeOptions :model-value="s.turnOptions" scope="turn" label="单轮选项" :disabled="s.locked"
-                           :descriptors="s.driver?.options?.descriptors" :invalidated="s.invalidated"
-                           @update:model-value="actions.pickOption" />
+            <div ref="optionList" class="adopt-fields">
+              <NativeOptions :model-value="s.turnOptions" scope="turn" label="单轮选项" :disabled="s.locked"
+                             :descriptors="s.driver?.options?.descriptors" :invalidated="s.invalidated"
+                             @update:model-value="actions.pickOption" />
+            </div>
           </details>
           <div class="buttons adopt-tools">
             <input ref="picker" type="file" multiple hidden aria-label="选择接管附件"
@@ -159,10 +178,12 @@ function paste(event: ClipboardEvent) {
 }
 
 .adopt-options {
-  max-height: min(22vh, 180px);
-  overflow-y: auto;
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
+}
+.adopt-fields {
+  max-height: min(18vh, 152px);
+  overflow-y: auto;
 }
 .adopt-options summary {
   cursor: pointer;
@@ -381,6 +402,11 @@ article.mine p {
   flex-direction: column;
   gap: 8px;
   transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.adopt-box > .ext-alert {
+  max-height: min(15vh, 120px);
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 .adopt-box:focus-within {
   border-color: var(--accent);

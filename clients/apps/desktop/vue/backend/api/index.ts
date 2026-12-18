@@ -26,11 +26,21 @@ function options(c: SessionSummary["capabilities"], permission?: string | null):
 type PromptResult = { result: "accepted" | "rejected" | "unknown"; notice?: string };
 
 // 这些类别只能判定命令被拒绝，回执没有说明附件是否已经转正。
+function rejectionReason(error: unknown) {
+  if (!(error instanceof ContractCommandError)) return;
+  switch (error.category) {
+    case "unauthorized": return "权限不足";
+    case "invalid_request": return "请求无效";
+    case "capability_unsupported": return "不支持此操作";
+    case "harness_auth_required": return "驱动需要认证";
+    case "harness_tos_restricted": return "触发服务条款或账号限制";
+    case "harness_quota_exhausted": return "已达配额或速率上限";
+    default: return;
+  }
+}
+
 function rejected(error: unknown) {
-  return error instanceof ContractCommandError && [
-    "unauthorized", "invalid_request", "capability_unsupported", "harness_auth_required",
-    "harness_tos_restricted", "harness_quota_exhausted",
-  ].includes(error.category);
+  return rejectionReason(error) !== undefined;
 }
 
 export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, valid: () => boolean,
@@ -65,7 +75,7 @@ export function sessionApi(manager: MultiNodeSessionManager, nodeId: string, val
   }
 
   return {
-    rejected,
+    rejected, rejectionReason,
     toolPages: (resource: string, signal: AbortSignal) => toolPages(nodeId, resource, signal),
     refresh, localOwner, valid, folders: folders(manager, nodeId, id, valid),
     async revert(sessionId: string, beforeTurnIndex: number, previous: string) {

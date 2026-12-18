@@ -4,7 +4,7 @@ import type { SessionCreatedResult, SessionMutationAck, TimelineGenerationToken 
 async function candidate(page: Page) {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.on("console", e => { if (e.type() === "error") errors.push(e.text()); });
+  page.on("console", e => { if (e.type() === "error" || e.text().includes("private-marker")) errors.push(e.type()); });
   await page.addInitScript(() => {
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<string, number>();
@@ -52,7 +52,8 @@ async function candidate(page: Page) {
           }
           let data: object = {};
           let failed = false;
-          switch (action) {
+          const refusal = write && fault.startsWith("reject/") ? fault.slice(7) : "";
+          if (!refusal) switch (action) {
             case "session_list": data = { sessions: rows.filter(r => !r.archived || payload.includeArchived) }; break;
             case "harness_config_list":
               data = { harnesses: [{ enabled: false, harnessId: "off" }, { enabled: true, harnessId: "Custom" }] }; break;
@@ -98,8 +99,8 @@ async function candidate(page: Page) {
           }
           byNode.set(node, rows);
           const reply = (reject = false) => {
-            const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject
-              ? { status: "err", message: "test", category: "internal_unavailable" }
+            const frame = { type: "command_result", requestId: f.requestId, outcome: failed || reject || refusal
+              ? { status: "err", message: "private-marker", category: refusal || "internal_unavailable" }
               : { status: "ok", response: { action, data } } };
             if (args.nodeId) emit("remote-server-frame", { nodeId: args.nodeId, connectionGeneration: args.connectionGeneration, frame });
             else emit("server-frame", frame);
@@ -180,25 +181,55 @@ for (const outcome of ["release", "reject"]) {
   });
 }
 
+async function lifecycleDialog(page: Page, kind: string) {
+  const context = await candidate(page);
+  const { button, enter } = context;
+  const more = async (name: string) => {
+    await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
+    await page.locator(".session-popover").getByRole("button", { name, exact: true }).click();
+  };
+  await enter("远端");
+  await more(kind === "恢复" ? "归档" : kind);
+  if (kind === "恢复") {
+    await button("确认归档会话").click();
+    await expect(button("测试对话")).toHaveCount(0);
+    await button("归档").click();
+    await button("测试对话").click();
+    await button("恢复会话").click();
+  }
+  return { ...context, more, confirm: button(kind === "彻底删除" ? "确认彻底删除" : "确认" + kind + "会话") };
+}
+
 for (const kind of ["归档", "恢复", "彻底删除"]) {
+  for (const [category, reason] of [
+    ["unauthorized", "权限不足"], ["invalid_request", "请求无效"],
+    ["capability_unsupported", "不支持"], ["internal_unavailable", "结果未知"],
+  ] as const) {
+    test("IVW-003/VSMS-003 " + kind + " 拒绝原因与未确认 " + category, async ({ page }) => {
+      const { probe, confirm, check } = await lifecycleDialog(page, kind);
+      await probe("reject/" + category);
+      await confirm.click();
+      const alert = page.getByRole("alert").filter({ hasText: "核对" }).first();
+      await expect(alert).toBeVisible();
+      await expect(alert).toContainText(category === "internal_unavailable" ? "结果未知" : "拒绝");
+      expect(await alert.innerText()).toContain(reason);
+      expect(await alert.ariaSnapshot()).toContain(reason);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator(".side-status, .side-alert, .detail-warning")
+        .filter({ hasText: /会话已(归档|恢复|删除)/ })).toHaveCount(0);
+      await expect(page.locator("body")).not.toContainText("private-marker");
+      expect(await page.locator("body").ariaSnapshot()).not.toContain("private-marker");
+      expect(await probe("writes")).toEqual(kind === "恢复" ? ["R/session_archive/true", "R/session_archive/false"]
+        : [kind === "归档" ? "R/session_archive/true" : "R/session_delete_hard"]);
+      await check();
+    });
+  }
+
   for (const outcome of ["release-old", "reject-old"]) {
     test("IVW-003/VSMS-003 " + kind + "派发后断连 " + outcome, async ({ page }) => {
-      const { button, enter, probe, check } = await candidate(page);
-      const more = async (name: string) => {
-        await page.locator(".tree-leaf").filter({ hasText: "测试对话" }).locator(".row-more-btn").click();
-        await page.locator(".session-popover").getByRole("button", { name, exact: true }).click();
-      };
-      await enter("远端");
-      await more(kind === "恢复" ? "归档" : kind);
-      if (kind === "恢复") {
-        await button("确认归档会话").click();
-        await expect(button("测试对话")).toHaveCount(0);
-        await button("归档").click();
-        await button("测试对话").click();
-        await button("恢复会话").click();
-      }
+      const { button, enter, probe, check, more, confirm } = await lifecycleDialog(page, kind);
       await probe("write");
-      await button(kind === "彻底删除" ? "确认彻底删除" : "确认" + kind + "会话").click();
+      await confirm.click();
       await expect(button("提交中…")).toBeVisible();
       const sent = kind === "恢复" ? ["R/session_archive/true", "R/session_archive/false"]
         : [kind === "归档" ? "R/session_archive/true" : "R/session_delete_hard"];
