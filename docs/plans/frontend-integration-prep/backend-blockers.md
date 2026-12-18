@@ -16,7 +16,7 @@
 
 ## Windows 长路径
 
-**分开判断四个环节**。依据 [BR-05](../backend-refactor/remaining-issues.md#br-05)、[NPKG-005 第 2 至 5 步](../../../openspec/changes/package-windows-node-desktop/tests.md#npkg-005-双库独占恢复与故障隔离) 与 [IVS-008](../../../openspec/changes/integrate-vue-workbench/tests.md)。原关联编号为 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01 和 VI-046。
+**分别判断四个节点环节，另查桌面窗口**。依据 [BR-05](../backend-refactor/remaining-issues.md#br-05)、[NPKG-005 第 2 至 5 步](../../../openspec/changes/package-windows-node-desktop/tests.md#npkg-005-双库独占恢复与故障隔离) 与 [IVS-008](../../../openspec/changes/integrate-vue-workbench/tests.md)。原关联编号为 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01 和 VI-046。
 
 1. **开库**。第 8 批处理过控制库及展示库长路径。分离工作区后双库可打开、提交、重开，不能推出任意工作目录的原生子进程可启动。
 2. **工作目录**。[崩溃工作进程](../../../crates/node/tests/mock_acp_harness.rs) 的 `run_crash_worker(false)` 让工作目录等于数据根。[ACP 启动](../../../crates/harness-runtime/src/harness_adapter/drivers/acp/backend.rs) 的 `build_base_launch_config` 把会话目录传给 `ManagedProcessSpec.cwd`，最终到 [Windows 进程创建](../../../crates/platform/src/process.rs) 的 `spawn_platform_process`、`CreateProcessW`。原独立启动对照在长目录报 267。主窗实收止于建会话后，未看到驱动承接、成功回执和历史，草稿仍在。错误码来自独立对照，尚未证明每次原链路中止的唯一原因。
@@ -38,6 +38,17 @@ cargo test --locked -p auriga-node --all-features --test headless_session_loop -
 5. 现存 `q01p2/log/r-launch-a.out` 摘要 `be2f4417404755dfa68e7d4c6a1b284b2ef37cbea4be03b966f1bd401ff23311`。直接、受管以及普通、扩展拼写的两组长 ASCII 样本共 8 次报 267，短根缺目录也可报 267。结合 `r-launch-a.json` 和 `q01p2/e/r-comparison.json`，当时含实验性受控目录改动，仅作定位线索。
 
 **修复方向与回退**。在平台层分别验证受控父目录句柄与系统调用路径的转换、进程创建时真实工作目录能否原样使用。先用同一映像、相同权限对照，分开量出系统拒绝发生的位置。要求子进程从目标目录启动且相对访问正确，保留所有者、权限、重解析点防护、继承及整树回收。若系统调用不支持等价行为，交专项评审确定方案，保持阻断。禁止截短、短名或目录别名、切到短根再假装成功、改变启动参数与环境、放松密钥和路径校验、修改端点哈希。按受控文件和进程适配分别回退，恢复原实现及完整匹配的程序对。
+
+### 默认 WebView 配置目录的长数据根反例
+
+**VI-056，IVS-008 / NPKG-005 关联观察**。本项追加在长路径专项，和 267 工作目录错误、VI-046 的探测目录创建分开复验。默认配置下两版均未取得可交互窗口。节点可达不证明桌面能附着。不同根因能否合并修复尚未确认，不能用改写环境消掉默认条件。
+
+- **程序与现象**　独立普通程序对 `d194c78e` 与 `3e6a2c4a` 的 Vue 解包程序对。Vue 短根对照三段完成。对 1120 个 ASCII 字符的绝对数据根加 Windows 扩展前缀，同拼写状态查询与双向争锁符合预期。桌面未取得可操作主窗，旧、新均退出 101。两根都创建了 `webview-profile/EBWebView`，应用日志没有足以定位的错误。Vue 普通写法另一次窗口等待超时，测试浏览器收尾见 `diag07-scope-cleanup.json`。
+- **已知边界**　[原生桌面壳](../../../clients/apps/desktop/src-tauri/src/bin/auri_desktop.rs) 的 `run_desktop_shell` 在数据根建立 `webview-profile`。创建主窗时将同一目录传给 `data_directory`，在 `build` 后调用 `show`。两版该路径代码相同，差异限 EX-06 正常退出时的调试计时。控制锁、目录已出现、无可交互主窗均已核实。暂无证据断定失败出在文件系统、浏览器子进程、设备身份初始化、建窗或显示中的哪一步。
+- **复现与归因**　按 [Windows 单包指南](../../../testing/guides/windows-node-desktop.md) 使用新合成根、独享进程和 64 字节工作目录，固定两件程序、WebView2 版本及权限。短根做对照，长数据根按 1120 个码元另建。节点 `auri daemon start --foreground --data-dir <root> --log-dir <root>\logs`，同拼写查状态，再运行 `auri-desktop --data-dir <root> --log-dir <root>\logs`。默认组不注入 WebView 目录。对照组仅给测试桌面子进程采用 [既有独立配置方式](../../../testing/suites/desktop-workbench/vue-startup.mjs) 的全新私有 WebView 目录，数据根、日志、节点和工作区不作替换。分别记录到达控制面、主窗、首个控件、启动进程、退出状态及本轮子树回收。测试日志只记类别、阶段、系统代码和摘要。
+- **接手要求**　先在专项隔离夹具区分上述阶段，核清具体失败调用，再评估受影响层最小修复。核实原配置链、权限、持久性、并行根隔离和退出回收。两版均失败，且无证据表明 Vue 页面可以处理窗口未就绪的情况。禁止在产品静默注入 `WEBVIEW2_USER_DATA_FOLDER`、重定向用户配置、截短数据根或共享个人配置。若涉及数据存放或安全边界，须先单独裁决。回退使用原程序对和原路径策略，不自动迁移已有用户数据。
+- **证据**　整合树忽略目录 `testing/runs/integrate-vue-workbench/resume-3e6a/d16/`。默认扩展路径见 `diag02.jsonl`、`diag05.jsonl`，默认普通路径见 `diag07.jsonl`，独立配置旧版对照见 `diag06.jsonl`。诊断交叉核对 `diagnostics.json` 的 SHA-256 为 `42057f9754a718e56ddddef15c9208ef5ec90361c51e7f16136b60c3ab5dfbb2`。D-16 的完整独立目录验证与本项默认行为分判。
+- **独立目录的适用范围**　`dmvp02`、`dmve01`、`dmsp02`、`dmse02` 四组共 156 段，工作区固定 64 字节。13 种数据根形态分别做普通→扩展→普通及反向往返。两版每个根前两段各单发，末段仅核历史，累计 104 次下行。312 次同写法归属核对和异写法互斥争锁符合预期，运行中 312 次换写法查询不可达。首轮文件信息 144 次不完整，含 60 次普通长路径句柄报 3 及 104 次首次缺控制库 `-shm`，重合 20 次。按物理文件标识和 624 份停机副本只读重放核对。主记录 `matrix-dmvp02-dmve01-dmsp02-dmse02.json` SHA-256 `74488c9b9770bdf1c2deca279baddc442a0508d89a987a22b756279c100ea2ea`。不把独立测试目录视作产品修复。
 
 ## 满环回放
 
