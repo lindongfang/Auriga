@@ -77,7 +77,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Concurrent` | 复用 `--observe-refresh` 专用版本和同一受控 Codex，另给 `CounterProgram`（Node）和 `CounterFixture`（[声明式 ACP 测试驱动](../suites/desktop-workbench/vue-concurrent-acp.mjs)）两个文件摘要。保持一条审批挂起，另一条连续送达，十次真实刷新后核对完整输出、订阅和原始进程 |
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
-| `Upgrade` | 另给 `-BaselineDir` 与两个预先核实的 `BaselineNode`、`BaselineDesktop` 哈希。旧版写入、备份验证、新版读取与写入、旧版回读和再次升级共用一份全新合成根。可选 `-SmokeExisting` 要求 `Upgrade` 与受控夹具，在两版已完成首次写入且全部进程退出后分别复启五次。安装服务回滚须另验 |
+| `Fresh` | 仅给同一 Vue 候选、独立节点和受控静态驱动的三个可信摘要。`fresh` 在全新合成根创建会话，实测写入和偏好，停机核对释放、备份及离线副本。`reopen` 只使用同版候选，检查身份、历史、权限、三项偏好和未重复执行。不接入旧程序或旧数据。附件组单独核对。安装事务另验 |
 | `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
 | `Receipts` | `--observe-receipts` 和受控 Codex，两个真实窗口分别指向独立 WebView 目录。第一窗口改名的成功回执暂扣，第二窗口再次改名后放行。复验一次回执不可用，检查可见提示、历史、命令标识、两库实收及重启后的状态 |
 | `BlobVue`、`BlobSolid` | 从 `dist/vue-candidate`、`dist/web` 分别用 `--observe-blob vue`、`--observe-blob solid` 构建两个独立主窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。保留旧入口的启动失败 |
@@ -108,11 +108,11 @@ if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 
 DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静态驱动放在测试程序旁，独立核对架构、哈希与依赖。将进程级 `AURIGA_TEST_DESK_RELEASE_DIR` 分别指向已核验的默认程序对与候选程序对目录，避免测试构建覆盖被测程序。每次在单独进程运行，退出后检查节点、目录锁和端点释放。保留五轮数据及中位数，同时按 IVS-009 记录普通窗口逐轮实测。
 
-### 同根版本往返后的副本恢复
+### Vue 同版重开与副本恢复
 
-[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-同一隔离数据根的整套版本回退) 在 `Upgrade` 四段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、两版成对程序与受测提交。`Paste` 另用同一构建目录、同一节点和静态驱动生成的观察副本，两组输入分别核实。若制品不相同，先按相同输入另跑完整一组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
+[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-vue-首次使用与同版重开) 在 `Fresh` 两段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、同版成对程序与受测提交。`Paste` 另用同一构建目录、同一节点和静态驱动生成的观察副本，两组输入分别核实。若制品不相同，先按相同输入另跑完整一组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
 
-从仓库根打开独立 PowerShell 7.4 以上会话。`$target` 是隔离的 Cargo 目标绝对路径，`$build` 为全新、仅本用户可写的工具目录。只使用仓库指定工具链和本轮受信任的产物。`$parent`、`$upgrade`、`$paste` 分别来自本轮专用父目录、版本往返记录和附件记录。`scope` 为对应私有根的 `vi-` 名称，`inputs` 沿用启动前独立核实的 `-ExpectedHashes` 对象。
+从仓库根打开独立 PowerShell 7.4 以上会话。`$target` 是隔离的 Cargo 目标绝对路径，`$build` 为全新、仅本用户可写的工具目录。只使用仓库指定工具链和本轮受信任的产物。`$parent`、`$fresh`、`$paste` 分别来自本轮专用父目录、首次使用记录和附件记录。`scope` 为对应私有根的 `vi-` 名称，`inputs` 沿用启动前独立核实的 `-ExpectedHashes` 对象。
 
 ```powershell
 $dir = (Resolve-Path 'testing/suites/desktop-workbench/vue-restore').Path
@@ -129,8 +129,8 @@ rustc --edition=2024 -L "dependency=$deps" --extern "auriga_node=$($libs[0])" "$
 if ($LASTEXITCODE) { throw 'fixture build failed' }
 $argsForRestore = @{
   RunParent = $parent
-  UpgradeScope = $upgrade.scope
-  ExpectedHashes = ($upgrade.inputs | ConvertTo-Json -Compress)
+  FreshScope = $fresh.scope
+  ExpectedHashes = ($fresh.inputs | ConvertTo-Json -Compress)
   Worker = $worker
   WorkerSha256 = (Get-FileHash -LiteralPath $worker).Hash
 }
@@ -144,8 +144,8 @@ if ($LASTEXITCODE) { throw 'restore fixture failed' }
 ```
 
 - 仅用 [私有根入口](../suites/desktop-workbench/vue-restore/run.ps1) 执行。它独占源锁、核对权限及制品，创建全新 `ivr-` 同级目录。[比对脚本](../suites/desktop-workbench/vue-restore/restore.mjs) 只在副本打开数据库，结束前复核所用源文件摘要，不复制密钥或凭据。
-- `seed` 核旧版原封包，`repeat` 与 `paste` 从各自停机副本离线导出。两版 CLI 分别校验。[测试库](../suites/desktop-workbench/vue-restore/fixture.rs) 用内存终端在新根恢复控制库。预期轮换身份、清空旧回执、不保留设备与扩展授权。展示库、写前日志和对象必须从匹配副本另行还原。比对双库、外键、代次、水位、原生绑定、逐轮原文和终态。两版分别离线重读并互验。偏好文件摘要只证明复制，三项实际偏好以往返实窗为准。
-- 要求退出 0、`ok` 和 `sourcesUnchanged` 为真。附件另核三份正式引用、逐字节读取及三段范围。缺少 `Paste` 时保留 `not-run`。只保留阶段、摘要与计数，不归档测试私有根、原始输出和正文。此项不覆盖旧版窗口发送附件、安装服务事务或本人终端恢复，禁止自动向 `auri backup restore` 输入确认。
+- `fresh` 核候选首次使用后生成的原封包，`paste` 从附件组停机副本离线导出。均用受测候选 CLI 校验。[测试库](../suites/desktop-workbench/vue-restore/fixture.rs) 用内存终端在新根恢复控制库。预期轮换身份、清空旧回执、不保留设备与扩展授权。展示库、写前日志和对象必须从匹配副本另行还原。比对双库、外键、代次、水位、原生绑定、逐轮原文和终态。仅用候选在副本重读并检查。偏好文件摘要只证明复制，三项实际偏好以同版重开实窗为准。
+- 要求退出 0、`ok` 和 `sourcesUnchanged` 为真。附件另核三份正式引用、逐字节读取及三段范围。缺少 `Paste` 时保留 `not-run`。只保留阶段、摘要与计数，不归档测试私有根、原始输出和正文。此项不覆盖安装服务事务或本人终端恢复，禁止自动向 `auri backup restore` 输入确认。
 
 ## 原型与行为对照
 
@@ -215,9 +215,9 @@ if ($LASTEXITCODE) { throw 'restore fixture failed' }
 2. 短数据根配不同长度的工作目录。旧版和候选各在普通窗口绑定项目并显式输入，对照同字节数的多字节路径，区分建会话、发送、驱动实际接收及回复。核对失败后输入保留和无重发。独立工作目录探针只说明启动条件，不充当产品错误码。
 3. 长数据根配短工作目录。运行中用与启动时完全相同的写法查询附着。普通和扩展写法分别观察同时争锁、停机、换写法重开、两个库和载荷位置、身份与历史一致。停机重获锁后才可制作离线副本。跨写法查询的结果单列，不能因查不到状态就认定另一写法可以另起节点。
 
-## 旧前端清退与版本回退
+## 旧前端清退与首次使用
 
 1. 从受测版本干净安装依赖并构建。核对工作区清单、锁文件及实际依赖树，追踪 `solid-js`、`@kobalte/core`、`vite-plugin-solid`、`eslint-plugin-solid` 的残留来源。检查旧 JSX 配置、样式、入口参数、预览脚本和兼容分支。区分历史记录与仍生效的工程引用。
 2. 检查生产模块图及完整产物，包括懒加载分块、静态资源和实际安装包。启动正式根入口并尝试旧预览参数，确认只能进入正式 Vue 应用或受控拒绝，不能装配旧 UI 或模拟宿主。
-3. 逐场景检查新实现、替代测试、旧源码和测试去向。核对 Windows 宿主的启动、重连、关窗与偏好迁移，交叉核验另外两个平台，按原口径移交两平台真机验证。独立记录性能、安全、驱动和验收证据，未执行的平台不能记为通过。
-4. 在隔离测试数据上从已记录的旧版本升级，再按已验证的版本与数据兼容条件回退。核对旧版本可启动、用户数据仍可访问、重新升级不重复迁移。若数据格式不兼容，先验证匹配版本的测试备份恢复路径，禁止用用户实际数据试验降级。回退依赖旧版本制品，不在新应用内保留第二套前端。
+3. 逐场景检查新实现、替代测试、旧源码和测试去向。核对 Windows 宿主的启动、重连、关窗与偏好恢复，交叉核验另外两个平台，按原口径移交两平台真机验证。独立记录性能、安全、驱动和验收证据，未执行的平台不能记为通过。
+4. 从全新隔离根实际创建 Vue 会话，核对首次操作、有序退出和同版重开。检查历史、身份、权限、附件、偏好及副本恢复。按 [D-19](../../docs/plans/frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue) 只交付 Vue，不以旧数据迁移或前端回退作为验收条件。

@@ -3,24 +3,24 @@
 ## Execution Model
 
 - 主执行者负责工作包、受测版本、依赖与此处记录，兼任 coder。独立 tester（acceptance）编写[用例](tests.md)并验收。技术与安全、规格与验收分别由两名 reviewer 在无开发对话的新会话审查。两道门禁与问题复核遵循[变更流程](../../config.yaml)及[角色分工](../../role/reviewer.md)。仅保存本地提交。
-- [七批方案](../../../docs/plans/frontend-integration-prep/integration-plan.md)与 [D-01 至 D-18](../../../docs/plans/frontend-integration-prep/decisions-needed.md)是已确认范围。候选覆盖批次 0 至 5。第 6 批另须全部[切换条件](../../../docs/plans/frontend-refactor/overview.md#旧前端清退验收)成立，才按入口与依赖变化建增量，保留切换后的干净检出、全量复验和整套回退要求。
+- [七批方案](../../../docs/plans/frontend-integration-prep/integration-plan.md)与 [D-01 至 D-19](../../../docs/plans/frontend-integration-prep/decisions-needed.md)是已确认范围。候选覆盖批次 0 至 5。第 6 批另须全部[切换条件](../../../docs/plans/frontend-refactor/overview.md#旧前端清退验收)成立，才按入口与依赖变化建增量，保留切换后的干净检出、全量复验和单一 Vue 入口要求。
 - 编码前校验全部产物并审查，开发阶段按依赖分批自测。只在同一干净受测提交开展集成交付验收和审查，tester 逐例向主执行者及两位 reviewer 交接后，后者核实再各自下结论。有效重大问题由原轮次核实修复并另作一次独立复审。2026-12-17 用户授权分开验收。用例按[前端整合验收](../../../docs/plans/frontend-integration-prep/integration-plan.md#前端整合验收)与[发布验收计划](../../../docs/plans/product-release-acceptance/overview.md)分别核实。保留原始失败与未执行，发布条件不冒充整合证据。
 
 ## Parallel Assessment
 
 - 规则核验、用例设计和旧版制品准备可分开。WP2 与 WP3 共享类型和夹具，依次合入。WP4 确定会话和资源所有权后，WP5 可按设置、审阅、附件拆给不同执行者。入口装配和锁文件仅由主执行者整合。共用目录不并行写文件。
-- 重编译、双内核、持续性能与真实窗口分时运行。每次独占数据根、端口和进程，候选与回退程序分构建目录。不得混用开发和独立验收的可写环境。WP7 两视角与验收可在同一受测树只读并行，测试独占执行环境。
+- 重编译、双内核、持续性能与真实窗口分时运行。每次独占数据根、端口和进程，候选与对照程序分构建目录。不得混用开发和独立验收的可写环境。WP7 两视角与验收可在同一受测树只读并行，测试独占执行环境。
 
 ## Work Packages
 
 | ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
 | --- | --- | --- | --- | --- | --- | --- |
-| WP1 | 批 0，SC1 基线、差异与回退 | none | lead、tester | #594 原文件、docs、openspec/changes/integrate-vue-workbench | 受审快照、用例和双向映射 | PV1、PV2 |
+| WP1 | 批 0，SC1 基线、差异与隔离 | none | lead、tester | #594 原文件、docs、openspec/changes/integrate-vue-workbench | 受审快照、用例和双向映射 | PV1、PV2 |
 | WP2 | 批 1，旧生产与两个 Vue 构建隔离 | WP1 | coder | clients/apps/desktop、clients 配置、锁与 tests、前端约束 | 构建、类型、负例、两套回归资产 | PV2、PV3 |
 | WP3 | 批 2，P-01 至 P-07 共享客户端与投影 | WP2 | coder | clients/packages/contract-client、clients/apps/desktop/vue、clients/tests、前端状态文档 | 真实类型、索引、分页、恢复和精简回执 | PV3、PV4、PV6 |
 | WP4 | 批 3，会话全链路、R-01 与 R-02 | WP3 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、testing/guides | 实际装配、恢复和重发保护、驱动与生命周期回归 | PV3、PV4、PV5、PV7 |
 | WP5 | 批 4，协作、设置、身份、附件、四档 | WP4 | coder | clients/apps/desktop/vue、clients/tests、testing/suites/desktop-workbench、docs/plans/frontend-refactor | 功能对照与异常处理证据 | PV3、PV5、PV6、PV7 |
-| WP6 | 批 5，候选、双进程与交付回退 | WP5 | coder | 测试与文档、testing/ci/windows 的隔离候选路径、EX-06 既有桌面计时输出 | 候选复现方法、打包及回退证据、干净受测提交 | PV1 至 PV8 |
+| WP6 | 批 5，候选、双进程与首次使用 | WP5 | coder | 测试与文档、testing/ci/windows 的隔离候选路径、EX-06 既有桌面计时输出 | 候选复现方法、打包及同版重开证据、干净受测提交 | PV1 至 PV8 |
 | WP8 | 批 5 追加 BR-02，附属 SC4 | WP4、WP5 | lead、coder | crates/node、crates/transcript-store 的临时租约及相关测试，见 EX-04 | 重叠与迟到操作隔离、授权继承、交付与回收证据 | PV1、PV4、PV5、PV7、PV8 |
 | WP7 | 同一版本的集成核验及切换判定 | WP6、WP8 | tester、reviewer、lead | tester 与 reviewer 仅写忽略的各自报告，由 lead 更新 plan.md 和 tasks.md | 逐例状态、检视问题与门禁结论 | PV1 至 PV8 |
 
@@ -33,7 +33,7 @@
 | 3 | WP3 | 共享类型与内核先稳定 | 两入口、公共消费者、时间线预算 |
 | 4 | WP4 | 会话与连接是工作台数据归属依据 | 真实壳、订阅、驱动、负例 |
 | 5 | WP5 | 补全各域并比对原交互 | 双内核、授权边界、详情、视觉与资源 |
-| 6 | WP6 | 固定可辨认的完整候选 | 工程全量及独立程序、包、回退 |
+| 6 | WP6 | 固定可辨认的完整候选 | 工程全量及独立程序、包、同版重开 |
 | 6a | WP8 | 补充用户授权的后端缺陷修复，与前端长测互不依赖，最终组包使用修后版本 | IVW-018、节点并发、旁路、正式引用、停机及重开 |
 | 7 | WP7 | 所有独立证据绑定同一提交 | 复核差异与必验结果，未通过时禁止切换和归档 |
 
@@ -56,7 +56,7 @@ D-13 的判定顺序如下。
 | PV4 | `cargo check --workspace --locked`、`npm run check:rust`、`node testing/ci/client-consumers.mjs`，按 CI 运行节点及驱动消费者 | IVW-001 至 018、IVL-001 至 005、共享协议、生成物、边界与控制面实收。Windows 实测与 Linux、macOS 适用交叉编译、静态检查及协议合同全绿，原 Rust、协议、Tauri 差异逐项复核 |
 | PV5 | 依[工作台指南](../../../testing/guides/vue-workbench.md)用候选壳及独立节点操作真实入口，核实受控下行与可做的无计费真实测试，授权推理另列发布 | IVS-008 至 012、IVW-001 至 018、023 与所有关联 Vue 行为用例。合成可控驱动和已授权真实 Codex、标准 ACP 分列，核对下行启动及原生报文、零覆写、无注入、缓存隔离、重连、十次刷新及清理 |
 | PV6 | `npm --prefix clients run bench:timeline`、`bench:workbench`、`bench:soak`（后二者同目录同前缀），另测 Windows 原生并对照基线，其他真机交发布验收 | IVW-019 至 022、IVS-009 与时间线、主题、协作和性能场景。VPRD-002 对照 `fc0232cf` 的 `docs/plans/frontend-integration-prep/inventory-and-matrix.md` V01 至 V16，同数据、主题、缩放、视口与内核留图对比并记录差异与依据。逐内核核对四档、更新量、无全量排序、P95 和回收趋势。按[运行基线](../../../docs/architecture/operations.md#3-性能与资源质量基线)判定冷启动 1.5 s、附着 300 ms、节点 500 ms。保留 DESK-003 原五轮中位数，同时按 NPKG-002 独立预热后五新根逐轮计至管理状态实收，NPKG-007 分旧生产与候选、新根及已有根逐轮核页面真实可交互与活节点附着，超限单列。未定预算无通过结论。仅已证实的历史指标治理可转发布，新增明显退化阻断 |
-| PV7 | [Windows 单包指南](../../../testing/guides/windows-node-desktop.md)的 `npm run package:windows` 与 `npm run check:package:windows`，以独立可信摘要回读 | IVS-008 至 016、IVW-023。两次独立构建，普通与候选可区分，核对解包、资源与程序实启。合成授权、无头与双进程、同数据根旧→候选→旧→再升级逐项复核。本人授权、实体配对和独立隔离机实装维护另交发布 |
+| PV7 | [Windows 单包指南](../../../testing/guides/windows-node-desktop.md)的 `npm run package:windows` 与 `npm run check:package:windows`，以独立可信摘要回读 | IVS-008 至 016、IVW-023。两次独立构建，普通与候选可区分，核对解包、资源与程序实启。合成授权、无头与双进程、全新合成根 Vue 首次写入及同版重开逐项复核，副本恢复分列。本人授权、实体配对和独立隔离机实装维护另交发布 |
 | PV8 | `git rev-parse HEAD`、`git status --porcelain`、逐例复验与受审版本差异 | 对照所有增量和有效存量用例、独立审查与验收、问题复核，缺一不可。受测提交后仅记录性变动按流程核实继承资格 |
 
 外部输入遵循 [#594](../../../docs/architecture/operations.md#4-验收中的外部数据复用)。固定依赖依两锁、Cargo.lock 和 Playwright 指定浏览器修订，工具与包依官方可信记录独立核对版本、平台、摘要。动态 RustSec 和含撤回状态的索引以官方核实后 24 小时内为限，撤回、缺失、变更立即失效。仅准备数据可复用只读副本，每人核实范围、时间、实际读入和独立执行结果。仅当[依赖规则](../../../docs/architecture/dependencies.md)四项齐备时可在本地使用 `npm run check:supply:rust:offline`，在线原失败另记。npm 审计、授权服务、真实驱动、实机、正式 CI 及发布的在线要求不能替换。相同来源的失败与重试跨执行者合计。
@@ -65,8 +65,8 @@ D-13 的判定顺序如下。
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | D-14 至 D-16 编码前 R1 split_tech `37195d35` 复核 `d14-pre2` 双校验、七组消费者、端点派生、跨写法争锁和 EX-11 边界，无新增问题。原范围 passed。EX-06 R1 split_tech `43b8fa9d`，`ex06-pre1` 双校验通过，核对两组缺测、原计时起止点、退出记录及进程隔离，原视角无新增问题。D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | passed | D-14 至 D-16 编码前 R1 split_sqa `37195d35` 复核 `d14-pre2` 双校验、797 条定义与原 796 行、冻结样例、长路径阻断和异根隔离，无新增问题。原范围 passed。EX-06 R1 split_sqa `43b8fa9d`，`ex06-pre1` 双校验通过，核对原 0/10、进程身份、日志边界、负例和逐轮判据，原视角无新增问题。D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | pending | D-19 修订待独立复核。原范围继续有效。 D-14 至 D-16 编码前 R1 split_tech `37195d35` 复核 `d14-pre2` 双校验、七组消费者、端点派生、跨写法争锁和 EX-11 边界，无新增问题。原范围 passed。EX-06 R1 split_tech `43b8fa9d`，`ex06-pre1` 双校验通过，核对两组缺测、原计时起止点、退出记录及进程隔离，原视角无新增问题。D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | pending | D-19 修订待独立复核。原范围继续有效。 D-14 至 D-16 编码前 R1 split_sqa `37195d35` 复核 `d14-pre2` 双校验、797 条定义与原 796 行、冻结样例、长路径阻断和异根隔离，无新增问题。原范围 passed。EX-06 R1 split_sqa `43b8fa9d`，`ex06-pre1` 双校验通过，核对原 0/10、进程身份、日志边界、负例和逐轮判据，原视角无新增问题。D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | tech_gate | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，同版独立逐例表、修前证据、输入与调用路径已查。T7-01 至 05 均 open，含 4 项 major。需原提出者复核和独立 R2。Windows 租约实证通过，两原生平台、实装、授权与其他门槛未齐 |
 | 集成交付门禁 Spec/QA | spec_gate | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | `974407c2d362eda6992742759153f4c44de6cd60` R1，对齐 22 份用例正文的 796 项编号及标题、独立执行索引和实际断言。增量 108 过、28 败、14 未完整执行。SQA-R1-01 至 09 均 open，含 8 项 major，05 的 Windows 独立补验通过，仅待入库复核。R1-VIS-01 已复现。须原轮复核与一次 R2 |
 
@@ -76,7 +76,7 @@ D-13 的判定顺序如下。
 mode: required
 ```
 
-先在可控的隔离数据下从旧桌面、Vue 候选壳分别连接真实独立 `auri`，以启动、打开、新建、发送、暂停、审批与取消、断流恢复、查看详情、编辑确认、设置及关闭为主链。按用例分开核对无计费真实驱动、合成远端与制品内程序，交接真实授权和已安装入口的原断言。每次使用新建测试根、合成工程和独占端口，仅在回退序列复用同一合成数据。退出后检查属主 PID、子进程、端口、订阅、临时引用、租约、日志脱敏和用户数据隔离。仅回收本轮资源，保留脱敏证据。浏览器替身、受控进程、普通授权客户端与实装各自记账。
+先在可控的隔离数据下从 Vue 候选壳连接真实独立 `auri`，以启动、打开、新建、发送、暂停、审批与取消、断流恢复、查看详情、编辑确认、设置及关闭为主链。按用例分开核对无计费真实驱动、合成远端与制品内程序，交接真实授权和已安装入口的原断言。每次使用新建测试根、合成工程和独占端口，用同一合成根复核同版重开，不做前端版本迁移或回退。退出后检查属主 PID、子进程、端口、订阅、临时引用、租约、日志脱敏和用户数据隔离。仅回收本轮资源，保留脱敏证据。浏览器替身、受控进程、普通授权客户端与实装各自记账。
 
 ## Risks
 
@@ -145,6 +145,7 @@ mode: required
 | VI-059 | VPRD-002。809 像素宽时 652 像素文件抽屉覆盖目录，禁用的目录标题层仍绘于抽屉上。两版两核静置后都能点中返回，但文字、焦点环实际叠压 | 背景目录和对话禁用时隔离绘制层。使用原位置、同一状态的遮挡对照，不放大抽屉层级。待独立复核 |
 | VI-060 | VSTG-001。协作区收为抽屉时（实测 640、809），右轨在遮罩下仍能被 Tab 选中，按 Enter 触发一次清单读取。390 下从关闭按钮前进也会离开抽屉 | 同步停用背景右轨。在共用 UI 内复用 Reka UI 的焦点循环，保留现有打开、关闭、跨宽度和弹窗的焦点调度。待独立复核 |
 | VI-061 | WebKit 键盘打开慢文件时，文件标签带遮住等待容器左右焦点环各 27 行，计算样式仍有轮廓 | 文件浏览与代码区共用内侧焦点环样式，独立滚动层不能遮挡，指针可穿过。保留迟到正文不抢焦断言。待独立复核 |
+| VI-062 | VSTG-001、VPRD-002。390 像素时打开任务面板，Tab 到文件，焦点环右边被相邻的已选任务及阴影覆盖。两版本两内核都能复现 | 核实键盘焦点画在相邻页签底色之上，同时保留原有选中、切换、回环与 Esc 行为。待修复与独立复核 |
 
 本轮后端产品修改限 EX-02 与 EX-04。EX-04 仅改变临时租约的接入、传递和展示库写线程处理。Tauri 壳仅有 EX-06 的正常退出调试级计时。公开协议、Rust 工作区配置、数据库结构、权限与驱动行为保持原样。原生程序使用真实候选构建，默认入口不变。
 
@@ -264,6 +265,7 @@ mode: required
 
 ## Handoff
 
+- **D-19 受影响范围**　用户确认未发布、无存量，后续只交付 Vue。取消旧数据迁入、旧键继承、前端降级和再次升级。保留现行入口隔离与原判。过渡期证据先查适用性，不为废弃路线重做验证。变更涉及 SC5、首次使用、偏好及测试工具，先重核编码前依据。原 `split_tech`、`split_sqa` 在上轮会话中断后无法恢复，按原标识联络均返回未找到。交由两位独立同角色复核受影响内容，不重启整套审查。无新增后端产品改动。
 - **抽屉与导航**　`3f5cda07` 干净构建两核 756/756。另做逐帧对照并实际按键，发现 VI-059 至 061。修复仅涉及 Vue 布局、焦点控件、主题样式及浏览器回归，定向 128/128。相对 `3e6a2c4a` 仍无新增后端产品改动。6.10 继续，后续绑定修后版本重核受影响图与真实入口。旧版指标及三项既定整合阻断保持。
 - **焦点复查**　`50a00dd5` 干净全量发现 VI-057，补充反向跨宽度再现 VI-058。只改 Vue 会话区、协作面板及浏览器测试，相对 `3e6a2c4a` 无新增后端产品改动。两内核受影响项已核，后续交叉编译、实窗和独立验收重新绑定修后提交。
 - **接续版本 `9b331b09`**　仅在五个 Vue 组件修复 VI-051 至 055，含五个浏览器回归文件。执行 `verify-transitions.mjs` 逐提交检查冻结范围、Git 三方基点及全部 796 条原验收结果，恢复以来 Rust 改动仅 EX-15 测试。D-16 两版实窗的分项结果及 VI-056 见[路径交接](../../../docs/plans/frontend-integration-prep/backend-blockers.md#默认-webview-配置目录的长数据根反例)，本项没有后端产品改动。后续以干净版本分别核构建、宿主、交叉目标及独占验证，不把本次交接当作已验收。
@@ -497,6 +499,9 @@ mode: required
 - **双核反例校准**　`focus-059-red/report.json` 四个已选或未选会话的Tab 反例、WebKit 等待反例有效。两个 VI-059 初试按向左键得到 668，未达 652，改为向右键后 `focus-059-red-b/` 两核均见遮挡。初修 `focus-059-a-tests/` 27/28，Chromium 剩 12 个差异像素，只在返回按钮圆角。改为逐像素比较经过按钮直边和路径文字、距中心上下各 6 像素的区域，未引入容差。`probe-059-old.mjs` 用原 `3f5cda07` 六件资源，`focus-059-red-c/` 仍见两核分别 545、519 像素不同，新增 390 抽屉内可操作控件回环两核也失败。
 - **VI-059 至 061 修后**　`focus-059-b/` 保存 10 份文件对象、六件候选资源、构建与静态检查。复用现有 Reka UI，不增加依赖，只在抽屉态循环 Tab。保留停靠时入口及原 Esc 顺序。双核 `focus-059-b-tests/report.json` 七份文件 128/128，单次无重试、无跳过。包括窗口安全区域、文件慢响应、主子审阅、已选与未选会话、可见控件循环、宽窄切换及跨节点清单。静态、类型与依赖边界通过。此阶段相对 `3e6a2c4a` 无新增后端产品改动。
 
+- **PV1、PV3 `4cf89ff1`**　`frozen-4cf89ff1.json` 与 `matrix-4cf89ff1/trace.jsonl` 的 SHA-256 前 16 位为 `69c8865437df9747`、`b23ea542aeaac7c5`。从恢复点共 8 次线性提交，旧表 796 条及三条基准分支未动。`web-check-4cf89ff1-a/` 内 8 份阶段记录逐份核对摘要及退出状态。离线两层 `npm ci`、普通、预览和候选构建及 `npm run check:web` 全部 0。前后核对 2,279 份 Git 对象无差异，三套资源 4、6、6 件与各自清单一致。`web-full.log` 摘要前 16 位 `71beaa5f1cd59ac1`。静态 26、单元 1,110、构建隔离 3、Solid 122、Vue 642 全部通过。Chromium、WebKit 各 61 + 321，无跳过。相对 `3e6a2c4a` 无新增后端产品改动，Rust 仍仅 EX-15 测试。
+- **PV6 修后对照**　`visual-matrix/drawer-recheck/` 对照两份历史索引，40 组 222 屏。含首次辅助脚本失败现场及补证的索引共 326 件，SHA-256 `9637a0917f3d7dcf30f97c999907e51c4e58752d38fbfef04841d18817bf04d0`。严格比较器退出 1，14 条原判保留。809 目录文字叠压未再出现，WebKit 五处全同，Chromium 五处全矩形差异 1、20、15、27、12 个像素，恢复原状仍有对应差异，另列局部重绘。右轨键盘隔离、文件等待焦点及 639 稳态满足。390 紧凑页签另见 VI-062。两版两核左右各查中间 10 行，右边 20 点主题色命中 0，去相邻阴影为 10，隐藏相邻按钮为 20，恢复原样回到 0。左侧始终 20。未调整阈值。
+
 ### 接续决策逐项核对
 
 判据以[已确认决策](../../../docs/plans/frontend-integration-prep/decisions-needed.md)为准。本表记录实现和验证落点，不代签独立验收。短路径相对 `clients/apps/desktop/vue/`，测试文件名相对 `clients/tests/`。
@@ -521,6 +526,7 @@ mode: required
 | D-16 | 同拼写查状态与附着，异拼写核真实锁、双库及离线重开。异写法运行时查询不可达与默认 WebView 长根失败另记。 |
 | D-17 | SESS-005 满环仍阻断，核原失败、可用证据及当前代码归属。未用短窗口或自动补读代替。 |
 | D-18 | IMB-025 超长 Unknown 重开前的严格分段读取仍阻断。常规分字段结果分列。未改上限、留存或显示策略。 |
+| D-19 | 首次使用与同版重开核 IVS-016，偏好核 VPREF-001、002 和 VPRD-005。仅访问 Vue 当前键，空值和损坏按项恢复默认。保留旧版证据与编号，前端版本往返不再适用。安装事务恢复与会话内撤销另核。 |
 
 ### 首轮问题开发复核
 

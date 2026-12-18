@@ -58,7 +58,7 @@
 | 验收依赖外部数据或遇到网络故障 | [外部数据复用](architecture/operations.md#4-验收中的外部数据复用) | [供应链检查](architecture/dependencies.md#供应链检查的数据要求)与[验收工具](../testing/README.md#自动化检查) |
 | 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
-| 切换生产入口与清退旧前端 | [切换准备](plans/frontend-integration-prep/cutover-readiness.md)、[清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，验证回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
+| 切换生产入口与清退旧前端 | [切换准备](plans/frontend-integration-prep/cutover-readiness.md)、[清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，正式切换查[清退与首次使用](../testing/guides/vue-workbench.md#旧前端清退与首次使用) |
 
 ## 文件职责
 
@@ -90,7 +90,7 @@
 | 文件 | 维护内容 | 边界 |
 |---|---|---|
 | [前端架构](architecture/frontend/overview.md) | Vue 目标选型、包与模块划分、依赖方向、应用装配、组件归属、工作台布局、导航与焦点调度、跨模块通信、后端通信与宿主安全边界 | 状态更新归状态管理，视觉与交互规范归设计系统，迁移安排归专项方案 |
-| [状态管理与数据流](architecture/frontend/state.md) | Pinia 与独立高频模型的分工、状态归属、数据流与更新路径、异步并发、错误恢复、缓存、订阅粒度、偏好恢复与资源生命周期 | 模块依赖归前端架构，实现约束归前端编码规范，偏好迁移归专项方案 |
+| [状态管理与数据流](architecture/frontend/state.md) | Pinia 与独立高频模型的分工、状态归属、数据流与更新路径、异步并发、错误恢复、缓存、订阅粒度、偏好恢复与资源生命周期 | 模块依赖归前端架构，实现约束归前端编码规范，偏好验证归专项方案 |
 | [前端编码](architecture/frontend/coding.md) | 命名、类型、组件接口与组合式函数、响应式、异步清理、安全编码与工程检查 | 视觉参数归设计系统 |
 | [设计系统](architecture/frontend/design-system.md) | 样式框架、设计变量与主题、组件体系与变体、排版间距、图标动效、交互状态、无障碍与平台适配 | 组件归属归前端架构，组件接口约束归前端编码规范，业务行为归产品规格 |
 
@@ -105,7 +105,7 @@
 | [后端整合候选基线](plans/backend-refactor/integration-baseline.md) | 第 0 至 8 批的实施、验证、受测版本、Vue 接入条件及限制 |
 | [后端遗留问题与环境验证](plans/backend-refactor/remaining-issues.md) | 跨批问题编号、影响、原始证据、建议处理阶段和环境缺口，问题签字保留在原活动变更 |
 | [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台资源复核、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
-| [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好迁移、唯一入口切换与旧前端清退条件 |
+| [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好恢复、唯一入口切换与旧前端清退条件 |
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
 | [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |

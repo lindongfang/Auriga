@@ -20,7 +20,7 @@
 - `[Lens-Platform]` 按[平台与生命周期](../../docs/architecture/backend/platform.md)核对三平台系统调用、命令参数、依赖特性、句柄继承、进程组退出与回收。
 - `[Lens-Contract]` 按[客户端协议](../../docs/architecture/protocol.md)核对分配前帧长上限、实际序列化结果、未知安全敏感值的拒绝处理、扩展字段保真、生成类型与跨语言负向断言。
 - `[Lens-Security]` 按[安全与威胁模型](../../docs/architecture/security.md)核对首帧准入、授权签发边界、远程权限的信任账本来源、每棵会话树唯一的 `SessionActor`、数据归属和敏感信息保护。
-- `[Lens-Frontend]` 按生效入口核对 Chromium 与 WebKit 兼容性、不可信内容渲染、内容安全策略和最小窗口权限。按[前端编码规范](../../docs/architecture/frontend/coding.md#工程门禁与反例)查 Vue 依赖隔离、状态和资源释放。[双入口期间](../../docs/plans/frontend-refactor/overview.md#双入口期间的约束)保留 SolidJS 检查与独立构建，切换时核对[清退与回退证据](../../testing/guides/vue-workbench.md#旧前端清退与版本回退)。
+- `[Lens-Frontend]` 按生效入口核对 Chromium 与 WebKit 兼容性、不可信内容渲染、内容安全策略和最小窗口权限。按[前端编码规范](../../docs/architecture/frontend/coding.md#工程门禁与反例)查 Vue 依赖隔离、状态和资源释放。[双入口期间](../../docs/plans/frontend-refactor/overview.md#双入口期间的约束)保留 SolidJS 检查与独立构建，切换时核对[清退与首次使用证据](../../testing/guides/vue-workbench.md#旧前端清退与首次使用)。
 - `[Lens-Governance]` 核对规范、校验器与持续集成规则的一致性、边界样例及存量资产兼容性。
 - `[Lens-Harness]` 触及下行驱动规格时两道门禁均须绑定。依据[Harness 管控原则](../../docs/architecture/backend/harness.md)核对出站对照表与真实请求，检查启动参数、观测与覆写隔离、未改项零覆写、恢复不回写、缓存影响、模型来源、静态选路、审批保真、长静默保护和共享进程取消隔离。
 

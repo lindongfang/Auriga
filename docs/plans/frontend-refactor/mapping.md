@@ -149,7 +149,7 @@
 | D-09、D-10 语义样式、主题与旧名检索 | [主题变量](../../../clients/apps/desktop/vue/ui/theme.css)、[主题名和别名](../../../clients/apps/desktop/vue/models/appearance.ts)、[命令中心](../../../clients/apps/desktop/vue/shell/CommandCenter.vue) | [窗口与阅读宽度](../../../clients/tests/e2e/vue-appearance.spec.ts)、[新旧名称](../../../clients/tests/e2e/vue-commands.spec.ts)、[偏好](../../../clients/tests/e2e/vue-preferences.spec.ts) | IVW-020，VAPP、VCMD、VPREF |
 | D-03 主子四档、流式与步骤耗时 | [密度规则](../../../clients/apps/desktop/code/density.ts)、[阅读器时钟](../../../clients/apps/desktop/vue/features/timeline/useStepDurations.ts) | [计时与销毁](../../../clients/tests/unit/vue-step-timing.test.ts)、[主视图](../../../clients/tests/e2e/vue-appearance.spec.ts)、[子视图](../../../clients/tests/e2e/vue-density-timing.spec.ts) | IVW-019，VAPP、VAGT |
 
-这些入口用于复核，不能把脚本存在或模拟桥自测记作整行通过。性能按[测量边界](../../architecture/frontend/state.md#时间线性能与缓存边界)区分协议索引、双内核负载与回收（IVW-021、022）以及真实壳和节点（IVS-009）。真实桥、授权、驱动、安装升级和版本回退各自保留原用例要求。候选尚未完成同版实机和独立验收，旧入口与旧测试继续保留。
+这些入口用于复核，不能把脚本存在或模拟桥自测记作整行通过。性能按[测量边界](../../architecture/frontend/state.md#时间线性能与缓存边界)区分协议索引、双内核负载与回收（IVW-021、022）以及真实壳和节点（IVS-009）。真实桥、授权、驱动、安装维护和同版重开分别按适用用例核实。候选尚未完成同版实机和独立验收，旧入口与旧测试继续保留。
 
 ## 逐项核销
 
@@ -157,7 +157,7 @@
 
 - **新入口**。回归入口先指向旧测试。迁移后关联变更、新实现、新测试和实际结果。保留、重写与调整项通过后在状态列链接验收证据。废弃行为链接取代规格及不可达验证。
 - **旧实现与测试**。在末列分别标明源码和测试的去向，可用“已移除”“已迁入”“保留共用”并链接提交或目标。只有独立协议内核、无框架纯逻辑与仍有效的测试可以保留共用。删除路径前把原始依据改为可追溯的历史引用，避免悬空链接。
-- **切换**。新入口验收完成不能替代旧实现清退。按[清退验收](overview.md#旧前端清退验收)复查跨功能入口、依赖、产物和版本回退。
+- **切换**。新入口验收完成不能替代旧实现清退。按[清退验收](overview.md#旧前端清退验收)复查跨功能入口、依赖、产物和首次使用。
 
 ## 连接、窗口与导航
 
@@ -221,6 +221,6 @@
 
 - 除表中场景映射外，回查[原有用例](../../../testing/suites/desktop-workbench/tests.md#cases)中的 005（队列与租约）、007（外部预览）、008、009（运维与生命周期）、013、014、017（网关、存储与通知）。旧面板已清退的部分按现有入口核对有效行为，不恢复已删除的页面。
 - 入口与预览逐一对照[冒烟测试](../../../clients/tests/e2e/desktop-smoke.spec.ts)、[安全检查](../../../clients/tests/security-boundaries.test.mjs)和[依赖检查](../../../clients/tests/workspace-boundaries.test.mjs)。另核对关窗、网络唤醒、角色降级和重连，不将模拟预览当成真实宿主证据。
-- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好迁移验收](overview.md#偏好迁移验收)验证。候选首次主题、设置页和权限按本次增量执行。
+- 阅读宽度、侧栏视图、各节点最近工作目录按[偏好恢复验收](overview.md#偏好恢复验收)验证。候选首次主题、设置页和权限按本次增量执行。
 - 协作区任务页与全局用量单列为原型新增范围，暂无等价旧页面。按 VSTG-002、VCARD-001 核对[只读任务投影](../../../clients/apps/desktop/vue/features/stage/projection.ts)与[卡片联动](../../../clients/tests/e2e/vue-cards.spec.ts)。全局用量按 VSYS-001 核对不可用状态，不得用局部历史估算全局结果。
 - 入口切换时分别附上双内核、三平台宿主、性能、安全、真实 Harness 和独立验收记录。核对已验证旧版本的回退路径，确保新版本仅含 Vue 入口，单窗口只运行一套订阅与关窗守护。
