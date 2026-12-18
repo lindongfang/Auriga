@@ -55,11 +55,9 @@ const useStore = defineStore("preferences", () => {
   function restore(storage: StorageAccess) {
     if (access) return;
     access = storage;
-    const value = read(reading);
-    const size = value === null ? read("auriga.workbench.readingWidthPx") : value;
+    const size = read(reading);
     width.value = widths.find(px => String(px) === size) ?? 780;
-    const mode = read(sidebar);
-    priority.value = (mode === null ? read("auriga.workbench.sidebarViewMode") : mode) === "priority";
+    priority.value = read(sidebar) === "priority";
   }
   function selectWidth(size: Width) {
     width.value = size;
@@ -90,10 +88,7 @@ const useStore = defineStore("preferences", () => {
     if (pending) return [...pending];
     try {
       const value = read(directories + node);
-      if (value !== null) return value ? clean(JSON.parse(value)) : [];
-      const legacy: unknown = JSON.parse(read("auriga.desktop.nodeRecentWorkspaces.v1") ?? "null");
-      return legacy && typeof legacy === "object" && !Array.isArray(legacy) && Object.hasOwn(legacy, node)
-        ? clean((legacy as Record<string, unknown>)[node]) : [];
+      return value ? clean(JSON.parse(value)) : [];
     } catch {
       return [];
     }

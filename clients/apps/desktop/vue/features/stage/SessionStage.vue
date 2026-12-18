@@ -409,6 +409,10 @@ onBeforeUnmount(() => {
   justify-content: center;
   transition: background var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
+.compact-tab-btn:focus-visible {
+  z-index: var(--level-float);
+}
+
 .compact-tab-btn[aria-pressed="true"] {
   background: var(--bg-elevated);
   color: var(--text-primary);

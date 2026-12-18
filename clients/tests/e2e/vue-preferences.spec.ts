@@ -1,18 +1,43 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { setup } from "../support/settings-session";
 
-test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", async ({ page }) => {
-  const { button, settings, checkErrors } = await setup(page);
-  await page.evaluate(() => {
-    localStorage.setItem("auriga.workbench.readingWidthPx", "920");
-    localStorage.setItem("auriga.workbench.sidebarViewMode", "priority");
+async function trackStorage(page: Page) {
+  await page.addInitScript(() => {
+    const calls: string[] = [];
+    Object.defineProperty(window, "preferenceCalls", { value: calls });
+    const { getItem, setItem, removeItem, clear } = Storage.prototype;
+    Storage.prototype.getItem = function (key) { calls.push("read " + key); return getItem.call(this, key); };
+    Storage.prototype.setItem = function (key, value) { calls.push("write " + key); setItem.call(this, key, value); };
+    Storage.prototype.removeItem = function (key) { calls.push("remove " + key); removeItem.call(this, key); };
+    Storage.prototype.clear = function () { calls.push("clear"); clear.call(this); };
   });
-  await page.reload();
-  await expect(button("会话")).toHaveAttribute("aria-pressed", "true");
-  await button("目录").click();
-  await button("归档").click();
+  return () => page.evaluate(() => (window as Window & { preferenceCalls?: string[] }).preferenceCalls);
+}
+
+test("VPREF-001 仅恢复 Vue 视图与宽度，忽略旧入口，保存失败保留当前选择", async ({ page }) => {
+  const calls = await trackStorage(page);
+  const { button, settings, checkErrors } = await setup(page);
+  const initial = ["read auriga.vue.readingWidthPx.v1", "read auriga.vue.sidebarViewMode.v1"];
+  await expect(button("目录")).toHaveAttribute("aria-pressed", "true");
+  expect(await calls()).toEqual(initial);
+  const old = { "auriga.workbench.readingWidthPx": "920", "auriga.workbench.sidebarViewMode": "priority" };
+  await page.evaluate(values => Object.assign(localStorage, values), old);
   await page.reload();
   await expect(button("目录")).toHaveAttribute("aria-pressed", "true");
+  expect(await calls()).toEqual(initial);
+  await button("会话").click();
+  await button("归档").click();
+  await page.reload();
+  await expect(button("会话")).toHaveAttribute("aria-pressed", "true");
+  expect(await calls()).toEqual(initial);
+  await button("目录").click();
+  await settings("本机");
+  await button("外观").click();
+  await expect(button("780 px")).toHaveAttribute("aria-pressed", "true");
+  await button("920 px").click();
+  await page.reload();
+  await expect(button("目录")).toHaveAttribute("aria-pressed", "true");
+  expect(await calls()).toEqual(initial);
   await settings("本机");
   await button("外观").click();
   await expect(button("920 px")).toHaveAttribute("aria-pressed", "true");
@@ -23,15 +48,20 @@ test("VPREF-001 旧视图与宽度恢复，保存失败保留当前选择", asyn
   await expect(page.locator("body")).not.toContainText("private-marker");
   checkErrors();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({
-    "auriga.workbench.readingWidthPx": "920", "auriga.workbench.sidebarViewMode": "priority",
-    "auriga.vue.sidebarViewMode.v1": "hierarchy",
+    ...old, "auriga.vue.readingWidthPx.v1": "920", "auriga.vue.sidebarViewMode.v1": "hierarchy",
   });
 });
 
 test("VPREF-002 目录选择、取消、失败、重连与成功回执", async ({ page }) => {
+  const calls = await trackStorage(page);
+  const checkAccess = async () => {
+    const observed = await calls();
+    expect(observed).toContain("read auriga.vue.recent.v1.L");
+    expect(observed?.filter(k => !/^(read|write) auriga\.vue\.(readingWidthPx\.v1|sidebarViewMode\.v1|recent\.v1\.L)$/.test(k))).toEqual([]);
+  };
   const { button, enter, probe, checkErrors } = await setup(page, true);
   const seed = {
-    "auriga.desktop.nodeRecentWorkspaces.v1": JSON.stringify({ L: ["/local"], R: ["/old"], Q: ["/other"] }),
+    "auriga.desktop.nodeRecentWorkspaces.v1": JSON.stringify({ L: ["/ignored"], R: ["/old"], Q: ["/other"] }),
     "auriga.vue.recent.v1.R": '["/private"]', "auriga.vue.recent.v1.Q": '["/private2"]',
   };
   await page.evaluate(values => Object.assign(localStorage, values), seed);
@@ -51,9 +81,11 @@ test("VPREF-002 目录选择、取消、失败、重连与成功回执", async (
     if (path !== "/late") await expect(page.getByRole("dialog")).toHaveCount(0);
   };
   await enter("本机");
-  await open(["/local"]);
+  await open();
   await button("取消").click();
+  await checkAccess();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual(seed);
+  await page.evaluate(() => { localStorage.setItem("auriga.vue.recent.v1.L", '["/local"]'); });
   await open(["/local"]);
   await submit("/saved");
   await enter("远端");
@@ -92,12 +124,14 @@ test("VPREF-002 目录选择、取消、失败、重连与成功回执", async (
   await button("取消").click();
   await enter("远端二");
   await open(["/second"]);
+  await checkAccess();
   await page.reload();
   await enter("远端二");
   await open();
   await button("取消").click();
   await enter("本机");
   await open(["/saved", "/local"]);
+  await checkAccess();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({
     ...seed, "auriga.vue.recent.v1.L": '["/saved","/local"]',
   });

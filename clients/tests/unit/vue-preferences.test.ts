@@ -12,9 +12,7 @@ const mode = "auriga.vue.sidebarViewMode.v1";
 const paths = "auriga.vue.recent.v1.";
 const local = (nodeId: string) => ({ nodeId, epoch: "local", local: true, status: "ready" as const });
 function fixture() {
-  const data = new Map([[oldWidth, "920"], [oldMode, "priority"], [oldPaths, JSON.stringify({
-    A: [" /a ", "/A", "/a/", "C:\\Work", "c:/work/", null, "", "/a\nb", "/b", "/c", "/d", "/e"], B: ["/other"],
-  })]]);
+  const data = new Map([[oldWidth, "920"], [oldMode, "priority"], [oldPaths, JSON.stringify({ A: ["/old"], B: ["/other"] })]]);
   const reads: string[] = [];
   const writes: string[] = [];
   const open = () => {
@@ -28,32 +26,36 @@ function fixture() {
   return { data, reads, writes, open };
 }
 
-it("VPREF-001 只继承缺失项，重开不回写，损坏按项降级", () => {
-  const { data, open, writes } = fixture();
+it("VPREF-001 只恢复 Vue 本机偏好，缺失或损坏按项使用默认值，重开不回写", () => {
+  const { data, open, reads, writes } = fixture();
   expect(Object.keys(usePreferences(createPinia())).sort()).toEqual(["notice", "recent"]);
   const original = [...data];
   const prefs = open();
-  expect([prefs.width, prefs.priority]).toEqual([920, true]);
+  expect([prefs.width, prefs.priority, prefs.recent(local("A"))]).toEqual([780, false, []]);
+  expect(reads).toEqual([width, mode, paths + "A"]);
   expect(writes).toEqual([]);
   prefs.selectWidth(720);
-  prefs.choose(false);
+  prefs.choose(true);
+  prefs.remember(local("A"), "/saved");
   for (let i = 0; i < 2; i++) {
     const next = open();
-    expect([next.width, next.priority]).toEqual([720, false]);
+    expect([next.width, next.priority, next.recent(local("A"))]).toEqual([720, true, ["/saved"]]);
   }
-  expect(writes).toEqual([width, mode]);
+  expect(writes).toEqual([width, mode, paths + "A"]);
   expect([...data].slice(0, 3)).toEqual(original);
   data.set(width, "720px");
+  expect([open().width, open().priority]).toEqual([780, true]);
   data.set(mode, "archive");
   data.set(paths + "A", "{");
-  expect([open().width, open().priority, open().recent(local("A")), open().recent(local("B"))]).toEqual([780, false, [], ["/other"]]);
+  expect([open().priority, open().recent(local("A")), open().recent(local("B"))]).toEqual([false, [], []]);
   data.clear();
   expect([open().width, open().priority, open().recent(local("A"))]).toEqual([780, false, []]);
   data.set(oldWidth, "0");
   data.set(oldMode, "archive");
   data.set(oldPaths, "{");
   expect([open().width, open().priority, open().recent(local("A"))]).toEqual([780, false, []]);
-  expect(writes).toEqual([width, mode]);
+  expect(new Set(reads)).toEqual(new Set([width, mode, paths + "A", paths + "B"]));
+  expect(writes).toEqual([width, mode, paths + "A"]);
 });
 
 it("VPREF-001 访问、读、写失败时仍可使用，无异常正文", () => {
@@ -70,7 +72,9 @@ it("VPREF-001 访问、读、写失败时仍可使用，无异常正文", () => 
 });
 
 it("VPREF-002 路径去重、置顶、限长与按节点保存", () => {
-  const { open, writes } = fixture();
+  const { data, open, writes } = fixture();
+  data.set(paths + "A", JSON.stringify([" /a ", "/A", "/a/", "C:\\Work", "c:/work/", null, "", "/a\nb", "/b", "/c", "/d", "/e"]));
+  data.set(paths + "B", '["/other"]');
   const prefs = open();
   expect(prefs.recent(local("__proto__"))).toEqual([]);
   expect(prefs.recent(local("A"))).toEqual(["/a", "/A", "C:\\Work", "/b", "/c", "/d"]);

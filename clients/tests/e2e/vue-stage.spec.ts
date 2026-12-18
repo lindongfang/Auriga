@@ -202,7 +202,7 @@ for (const selected of [false, true]) {
   });
 }
 
-test("VSTG-001 VI-060 窄窗只在可见的抽屉控件间循环，关闭后回到原入口", async ({ page }) => {
+test("VSTG-001 VI-060 VI-062 窄窗抽屉键盘循环、相邻页签不挡焦点并还焦", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 720 });
   const { button, stage, errors } = await candidate(page);
   await button("Atlas").click();
@@ -212,7 +212,32 @@ test("VSTG-001 VI-060 窄窗只在可见的抽屉控件间循环，关闭后回�
   const close = stage.getByRole("button", { name: "关闭协作区" });
   await expect(close).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(stage.getByRole("button", { name: "文件", exact: true })).toBeFocused();
+  const file = stage.getByRole("button", { name: "文件", exact: true });
+  await expect(file).toBeFocused();
+  const next = '.stage-compact-tabs .compact-tab-btn:focus-visible + [aria-pressed="true"]';
+  await expect(stage.locator(next)).toHaveText("任务");
+  await expect(file).toHaveCSS("outline-width", "2px");
+  await expect(file).toHaveCSS("outline-offset", "1px");
+  await expect(file).toHaveCSS("outline-style", "solid");
+  const rect = (await file.boundingBox())!;
+  // 半像素位置在高分屏上可正好对齐设备像素，先截取直边再在原图中定位完整的两列 CSS 像素。
+  const clip = { x: Math.floor(rect.x + rect.width), y: Math.round(rect.y + rect.height / 2) - 5, width: 4, height: 10 };
+  const image = await page.screenshot({ clip, animations: "disabled" });
+  const covered = await file.evaluate(async (el, { png, start }) => {
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(bitmap, 0, 0);
+    const dpr = devicePixelRatio;
+    const data = ctx.getImageData(Math.round(start * dpr), 0, 2 * dpr, bitmap.height).data;
+    bitmap.close();
+    ctx.fillStyle = getComputedStyle(el).outlineColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const color = ctx.getImageData(0, 0, 1, 1).data;
+    return data.every((v, i) => v === color[i % 4]);
+  }, { png: image.toString("base64"), start: rect.x + rect.width + 1 - clip.x });
+  expect(covered).toBe(true);
   await page.keyboard.press("Shift+Tab");
   await expect(close).toBeFocused();
   await page.keyboard.press("Escape");
