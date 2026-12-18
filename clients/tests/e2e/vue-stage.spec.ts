@@ -172,6 +172,54 @@ test("VSTG-001 五区主题、断点与草稿", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+for (const selected of [false, true]) {
+  test(`VSTG-001 VI-060 ${selected ? "会话" : "未选会话"}抽屉阻止键盘操作背景，Esc 恢复入口`, async ({ page }) => {
+    await page.setViewportSize({ width: 809, height: 720 });
+    const { button, stage, errors } = await candidate(page);
+    if (selected) {
+      await button("Atlas").click();
+      await expect(page.locator(".chat-resume-hint")).toBeVisible();
+    }
+    const trigger = button("任务");
+    await trigger.press("Enter");
+    const panel = stage.locator(selected ? ".panel" : ".stage-standby-panel");
+    await expect(panel).toBeFocused();
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      await expect(panel).toBeFocused();
+    }
+    await expect(page.locator(".right-rail")).toHaveAttribute("inert", "");
+    await page.keyboard.press("Escape");
+    await expect(stage).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await trigger.press("Enter");
+    await expect(stage).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(trigger).toBeEnabled();
+    await trigger.click();
+    await expect(stage).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("VSTG-001 VI-060 窄窗只在可见的抽屉控件间循环，关闭后回到原入口", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  const { button, stage, errors } = await candidate(page);
+  await button("Atlas").click();
+  await expect(page.locator(".chat-resume-hint")).toBeVisible();
+  const trigger = button("打开协作区");
+  await trigger.press("Enter");
+  const close = stage.getByRole("button", { name: "关闭协作区" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(stage.getByRole("button", { name: "文件", exact: true })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("VSTG-001 未选会话与跨启动冷历史会话均可点击右侧三标签", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const { button, stage, errors } = await candidate(page);

@@ -200,7 +200,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section ref="root" tabindex="-1" aria-label="代码审阅" class="code-viewer" @keydown="keydown">
+  <section ref="root" tabindex="-1" aria-label="代码审阅" class="code-viewer focus-frame" @keydown="keydown">
     <div class="tools top-tools">
       <div class="st-seg mode-seg">
         <button type="button" class="st-seg-btn" :aria-pressed="!split" @click="split = false">源码</button>
@@ -331,20 +331,6 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
-  position: relative;
-  isolation: isolate;
-  outline-offset: -2px;
-}
-
-/* 固定行号和分栏表头会遮住容器内侧的焦点环。 */
-.code-viewer:focus-visible::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--level-float);
-  pointer-events: none;
-  outline: inherit;
-  outline-offset: inherit;
 }
 
 .tools {

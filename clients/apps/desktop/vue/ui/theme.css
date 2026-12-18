@@ -560,6 +560,23 @@ input, textarea, code, pre {
   outline-offset: 1px;
 }
 
+/* 让焦点环覆盖固定行号、表头与横向滚动的文件标签，不拦截点击。 */
+.focus-frame {
+  position: relative;
+  isolation: isolate;
+  outline-offset: -2px;
+}
+
+.focus-frame:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--level-float);
+  pointer-events: none;
+  outline: inherit;
+  outline-offset: inherit;
+}
+
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;

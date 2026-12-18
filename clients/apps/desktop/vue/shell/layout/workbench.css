@@ -392,6 +392,11 @@
   z-index: var(--level-panel);
 }
 
+/* inert 屏蔽操作。侧栏和会话的局部浮层也须留在抽屉遮罩后。 */
+.workbench > :is(.sidebar, .chat)[inert] {
+  isolation: isolate;
+}
+
 .sidebar.drawer {
   left: var(--rail);
   border-right: 1px solid var(--border-strong);

@@ -379,7 +379,7 @@ function splitPath(path: string) {
 </script>
 
 <template>
-  <div ref="root" tabindex="-1" class="browser" @keydown="keydown">
+  <div ref="root" tabindex="-1" class="browser focus-frame" @keydown="keydown">
     <div v-if="!history && !opened" class="browser-chrome">
       <div class="file-search-wrap">
         <WorkbenchIcon name="search" :size="13" class="file-search-ico" />
@@ -522,7 +522,6 @@ function splitPath(path: string) {
   display: flex;
   flex-direction: column;
   overflow-wrap: anywhere;
-  outline-offset: -2px;
 }
 
 .browser-chrome {

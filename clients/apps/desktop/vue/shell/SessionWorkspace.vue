@@ -2589,6 +2589,10 @@ section.chat-pane {
   background: var(--bg-sidebar);
 }
 
+.stage-standby-panel:focus-visible {
+  outline-offset: -2px;
+}
+
 .stage-standby-chrome {
   padding: 10px 10px 8px 12px;
   border-bottom: 1px solid var(--border-hairline);

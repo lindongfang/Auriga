@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import FocusLoop from "../../ui/FocusLoop.vue";
 import PanelDivider from "./PanelDivider.vue";
 import type { sizes } from "./sizing";
 
@@ -104,8 +105,10 @@ onBeforeUnmount(() => {
     <PanelDivider v-if="stage && geometry.dockRight" side="right" :width="geometry.panel"
                   :max="geometry.maxRight" @change="$emit('right', $event)" />
     <aside v-if="stage" class="stage" :class="{ drawer: !geometry.dockRight }"
-           :style="{ width: geometry.panel + 'px' }" aria-label="协作区"><slot name="stage" /></aside>
-    <nav class="rail right-rail" aria-label="右侧协作导航轨"
+           :style="{ width: geometry.panel + 'px' }" aria-label="协作区">
+      <FocusLoop :active="!!modalStage && !geometry.dockRight"><slot name="stage" /></FocusLoop>
+    </aside>
+    <nav :inert="modalStage && stage && !geometry.dockRight" class="rail right-rail" aria-label="右侧协作导航轨"
          @mouseover="onRailOver($event, 'right')" @mouseleave="hideTip" @pointerdown="hideTip" @click="hideTip" @focusout="hideTip"><slot name="right" /></nav>
 
     <div v-if="railTip" class="rail-tooltip" :class="{ 'session-tip': railTip.multiline }" aria-hidden="true"

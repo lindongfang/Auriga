@@ -35,6 +35,37 @@ test("VPRD-002 D-08 独立调宽协作区与审阅，临时缩窗保留宽度", 
   expect(errors).toEqual([]);
 });
 
+test("VPRD-002 VI-059 目录栏不会盖住文件抽屉及其返回焦点", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const { open, button, stage, errors } = await candidate(page);
+  await open();
+  await button("src/a.ts").click();
+  await expect(stage.locator(".code")).toBeVisible();
+  await page.getByRole("separator", { name: "调整协作区" }).press("ArrowRight");
+  await page.setViewportSize({ width: 809, height: 700 });
+  const back = button("返回文件列表");
+  await expect(back).toBeFocused();
+  await expect(stage).toHaveCSS("width", "652px");
+  const sidebar = page.locator(".sidebar");
+  await expect(sidebar).toHaveAttribute("inert", "");
+  const rect = (await back.boundingBox())!;
+  const background = (await sidebar.boundingBox())!;
+  expect(rect.x + rect.width).toBeLessThan(background.x + background.width);
+  // inert 会让指针穿过背景。对比经过返回按钮直边和路径文字的中间一行，避开圆角抗锯齿。
+  const x = Math.floor(rect.x) - 4;
+  const clip = { x, y: Math.floor(rect.y + rect.height / 2) - 6, width: Math.floor(background.x + background.width - x), height: 12 };
+  const shown = await page.screenshot({ clip, animations: "disabled" });
+  const isolated = await page.screenshot({ clip, animations: "disabled", style: ".sidebar-head { visibility: hidden !important; }" });
+  if (!shown.equals(isolated)) {
+    await test.info().attach("抽屉原图", { body: shown, contentType: "image/png" });
+    await test.info().attach("隐藏背景标题", { body: isolated, contentType: "image/png" });
+  }
+  expect(shown.equals(isolated)).toBe(true);
+  await back.click();
+  await expect(button("src/a.ts")).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("VPRD-002 VI-054 键盘进入实时文件有焦点，返回时定位原文件", async ({ page }) => {
   const { open, button, stage, errors } = await candidate(page);
   await open();

@@ -27,7 +27,17 @@ for (const pending of ["清单", "正文"]) {
       await button("slow").press("Enter");
       await expect(stage).toContainText("正在读取文件");
       await expect(stage.locator(".browser")).toBeFocused();
-      await expect(stage.locator(".browser")).toHaveCSS("outline-style", "solid");
+      const browser = stage.locator(".browser");
+      await expect(browser).toHaveCSS("outline-style", "solid");
+      // VI-061。文件标签的独立滚动层不能遮住等待面板两侧的键盘焦点环。
+      const box = (await browser.boundingBox())!;
+      const tabs = (await stage.locator(".files.compact").boundingBox())!;
+      for (const x of [box.x, box.x + box.width - 2]) {
+        const clip = { x, y: tabs.y, width: 2, height: tabs.height };
+        const edge = await page.screenshot({ clip });
+        const withoutTabs = await page.screenshot({ clip, style: ".files.compact { visibility: hidden !important; }" });
+        expect(edge.equals(withoutTabs)).toBe(true);
+      }
     }
     const input = page.getByLabel("消息正文");
     await input.fill("draft");
