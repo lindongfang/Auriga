@@ -87,6 +87,8 @@
 
 ### 清退前的测试边界
 
+按[第 6 批准备清单](../frontend-integration-prep/cutover-readiness.md)逐文件核对旧测试、共享断言、构建和扫描入口。清单记录待验映射，清退仍以行为、反例与同版证据为准。
+
 - [时间线与恢复测试](../../../clients/tests/unit/contract-client-timeline-recovery.test.ts)前段以共享协议为主。末尾四例调用旧工作台状态，分别核对同名条目、主子游标、截断预览与换代。切换时保留共享断言，逐条核对 CTI、VTLM、IVW-008、009 的接线和反例，不能按文件整体删除。
 - [协议传输](../../../clients/tests/unit/contract-client-transport.test.ts)、[历史协议样本](../../../clients/tests/unit/history-wire.test.ts)、[多节点](../../../clients/tests/unit/multinode-client.test.ts)和[时间线索引](../../../clients/tests/unit/timeline-index.test.ts)不依赖旧源码。两套构建顺序和反例见[产物隔离检查](../../../clients/tests/production-build.test.mjs)。正式切换后仍须检查实际模块图、懒加载块、预览隔离和唯一正式入口。
 - [驱动凭据隔离检查](../../../crates/node/tests/agy_acp_guardrails.rs)显式要求旧入口存在。切换时把其中有效约束迁到实际生产目录，覆盖 Vue 单文件组件及共享模块。连同 [UI 缺陷模板](../../../.github/ISSUE_TEMPLATE/ai-ui-qa-bug.yml)和[扫描配置](../../../.gitleaks.toml)逐条核对历史引用。全历史仍有效的固定样本需保留原依据，不能扩大例外。

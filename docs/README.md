@@ -58,7 +58,7 @@
 | 验收依赖外部数据或遇到网络故障 | [外部数据复用](architecture/operations.md#4-验收中的外部数据复用) | [供应链检查](architecture/dependencies.md#供应链检查的数据要求)与[验收工具](../testing/README.md#自动化检查) |
 | 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
-| 切换生产入口与清退旧前端 | [清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，验证回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
+| 切换生产入口与清退旧前端 | [切换准备](plans/frontend-integration-prep/cutover-readiness.md)、[清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，验证回退时查[清退与版本回退](../testing/guides/vue-workbench.md#旧前端清退与版本回退) |
 
 ## 文件职责
 
