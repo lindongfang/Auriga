@@ -131,6 +131,7 @@ async fn ivl_001_unpublished_welcome_releases_only_on_last_connection() {
 }
 
 async fn drain_invalidated(
+    tx: &mpsc::Sender<ClientFrame>,
     mut rx: mpsc::Receiver<ServerFrame>,
     reason: DisconnectReason,
     welcome: bool,
@@ -142,6 +143,15 @@ async fn drain_invalidated(
         matches!(rx.recv().await, Some(ServerFrame::Goodbye { reason: observed }) if reason == observed)
     );
     closed(&mut rx).await;
+    // 两个通道独立关闭。整组已有 WAIT 上限，出站耗尽不等于入站已同步析构。
+    tx.closed().await;
+    assert!(matches!(
+        tx.try_send(ClientFrame::Command {
+            request_id: "after-invalidation".into(),
+            command: release_file(),
+        }),
+        Err(mpsc::error::TrySendError::Closed(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -240,12 +250,10 @@ async fn invalidate(pause: &'static str, repair: bool, shared: bool, gateway: bo
         assert_eq!(frames.err(), Some(ContractErrorCategory::Unauthorized));
     } else {
         let (tx, rx) = frames.unwrap();
-        drain_invalidated(rx, reason, pause == "checked").await;
-        assert!(tx.is_closed());
+        drain_invalidated(&tx, rx, reason, pause == "checked").await;
     }
     if let Some((tx, rx)) = sibling {
-        drain_invalidated(rx, reason, false).await;
-        assert!(tx.is_closed());
+        drain_invalidated(&tx, rx, reason, false).await;
     }
     let mut removed = Vec::new();
     while let Ok((step, identifier)) = observed.try_recv() {
