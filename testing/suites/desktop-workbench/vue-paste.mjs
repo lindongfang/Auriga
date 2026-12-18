@@ -33,6 +33,165 @@ function paste(sample) {
   return target.dispatchEvent(event) ? "事件未被接管" : "已派发";
 }
 
+// IVS-016。探针只观察正式桥上的原请求和实收，不创建会话，不替换帧。
+function check(value) {
+  if (!value) throw new Error("paste-proof");
+}
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+async function digest(values) {
+  const bytes = new TextEncoder().encode(JSON.stringify(values));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function pasteAudit() {
+  const history = new Map(), sent = [];
+  let node, session, page, changed = false, invalid = false, captured = false, ready = false;
+  function bootstrap(state) {
+    check(state?.connected === true && state.backing === "attached_owner_pipe" && state.platform === "tauri-windows" &&
+      state.grantedScope === "local_owner" && state.nodeId && (!node || node === state.nodeId) &&
+      state.localHost?.connected === true && state.localHost.nodeId === state.nodeId &&
+      state.localHost.grantedScope === "local_owner" && state.remoteNodes?.length === 0);
+    node = state.nodeId;
+  }
+  function command(name, args) {
+    if (name === "desktop_stage_ephemeral_blob") changed = true;
+    if (["desktop_remote_send_frame", "desktop_reconnect_host", "desktop_connect_remote_node",
+      "desktop_submit_pairing", "desktop_poll_pairing"].includes(name)) invalid = true;
+    if (name !== "desktop_send_frame" || args.frame?.type !== "command") return;
+    const { command: { action, payload }, requestId } = args.frame;
+    if (!["session_history_page", "session_subagents_list", "session_list"].includes(action)) changed = true;
+    if (action === "session_history_page") {
+      check(!captured && requestId && !history.has(requestId) && payload.sessionId);
+      history.set(requestId, payload.sessionId);
+    }
+    if (action === "session_prompt") {
+      session ??= payload.sessionId;
+      check(!captured && session && session === payload.sessionId && payload.attachmentBlobIds.length === 1 &&
+        uuid.test(payload.attachmentBlobIds[0]));
+      sent.push(payload.attachmentBlobIds[0]);
+    }
+  }
+  function receive(frame) {
+    if (frame.type === "goodbye") invalid = true;
+    if (frame.type === "welcome" && (frame.welcome?.grantedScope !== "local_owner" ||
+      frame.welcome.nodeId !== node)) invalid = true;
+    if (frame.type !== "command_result" || !history.has(frame.requestId)) return;
+    const { action, data } = frame.outcome.response;
+    check(frame.outcome.status === "ok" && action === "session_history_page" &&
+      data.sessionId === history.get(frame.requestId));
+    history.delete(frame.requestId);
+    page = data;
+  }
+  function cold() {
+    check(!invalid && !changed && node && !history.size && page?.sessionId && page.generation &&
+      page.subagentSessionId == null && page.hasWriteGap === false);
+  }
+  async function capture() {
+    check(node && !captured && !invalid);
+    captured = true;
+    if (sent.length) {
+      check(sent.length <= 2 && new Set(sent).size === sent.length);
+      return "sent " + await digest([node, session, ...sent]);
+    }
+    cold();
+    const expected = ["已附加 1 个附件", "Check image", "已附加 1 个附件"];
+    const prompts = page.items.filter(item => item.kind === "user_prompt");
+    check(prompts.length === 3 && prompts.every((item, i) => item.turnIndex === i &&
+      item.text === expected[i] && item.stamp.generation === page.generation && item.subagentSessionId == null));
+    const key = await digest([node, page.sessionId, page.generation]);
+    cold();
+    ready = true;
+    return "ready " + key;
+  }
+  async function read(value, get) {
+    check(ready);
+    ready = false;
+    const ids = value.split(",");
+    check(ids.length === 3 && new Set(ids).size === 3 && ids.every(id => uuid.test(id)));
+    for (const [i, id] of ids.entries()) {
+      cold();
+      const url = "http://auriga-blob.localhost/nodes/" + encodeURIComponent(node) + "/" + id;
+      const response = await get(url, { method: "GET", cache: "no-store", credentials: "omit",
+        redirect: "error", signal: AbortSignal.timeout(15000) });
+      const headers = response.headers;
+      check(response.url === url && response.status === 200 && !response.redirected &&
+        headers.get("Content-Type") === (i ? "image/png" : "text/plain; charset=utf-8") &&
+        headers.get("Content-Range") === null && headers.get("Cache-Control") === "no-store" &&
+        headers.get("X-Content-Type-Options") === "nosniff" && headers.get("Cross-Origin-Resource-Policy") === "same-site");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const sample = atob(uploads[i].base64);
+      check(bytes.length === sample.length && bytes.every((byte, j) => byte === sample.charCodeAt(j)));
+    }
+    cold();
+  }
+  return { bootstrap, command, receive, capture, read, disconnect() { invalid = true; } };
+}
+
+export function pasteBridge(audit, fail) {
+  function observe(fn) {
+    try { fn(); } catch { fail(); }
+  }
+  return (invoke, listen) => ({
+    invoke(name, ...args) {
+      observe(() => audit.command(name, args[0]));
+      const result = invoke(name, ...args);
+      if (name === "desktop_bootstrap_state") result.then(state => observe(() => audit.bootstrap(state)), fail);
+      return result;
+    },
+    listen(name, callback, ...options) {
+      return listen(name, event => {
+        if (name === "auriga://host-disconnected") fail();
+        if (name === "auriga://server-frame") observe(() => audit.receive(event.payload));
+        return callback(event);
+      }, ...options);
+    },
+  });
+}
+
+function mountReadback(panel) {
+  const control = document.createElement("button");
+  control.type = "button";
+  control.textContent = "QA Paste inspect";
+  panel.append(control);
+  const audit = pasteAudit();
+  function main() {
+    const info = window.__TAURI_INTERNALS__.metadata;
+    check(window.top === window && location.origin === "http://tauri.localhost" && !location.search && !location.hash &&
+      info.currentWindow.label === "main" && info.currentWebview.label === "main");
+  }
+  const fail = () => { audit.disconnect(); control.textContent = "QA Paste failed"; };
+  window.aurigaTestBridge = pasteBridge(audit, fail);
+  control.addEventListener("click", async () => {
+    try {
+      main();
+      const proof = await audit.capture();
+      control.textContent = "QA Paste " + proof;
+      if (!proof.startsWith("ready ")) return;
+      // 仅在核实冷启原会话后交接。UIA 只填三项标识，不向页面提供路径、宿主或正文。
+      const input = document.createElement("input");
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", "QA Paste ids");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "QA Paste read";
+      button.addEventListener("click", async () => {
+        const value = input.value;
+        input.value = "";
+        input.remove();
+        button.remove();
+        try {
+          await audit.read(value, (url, options) => { main(); return fetch(url, options); });
+          control.textContent = "QA Paste verified 3";
+        } catch { fail(); }
+      }, { once: true });
+      panel.append(input, button);
+    } catch { fail(); }
+  }, { once: true });
+}
+
 function mount() {
   // 工作台可弹性收缩，底栏单独占行，不浮盖发送和附件操作。
   Object.assign(document.body.style, { display: "flex", flexDirection: "column" });
@@ -45,6 +204,7 @@ function mount() {
   label.textContent = "test-only";
   panel.append(label);
   if (typeof window !== "undefined") {
+    mountReadback(panel);
     let explicit = false;
     document.addEventListener("click", event => {
       const name = event.target.closest?.("button")?.getAttribute("aria-label");

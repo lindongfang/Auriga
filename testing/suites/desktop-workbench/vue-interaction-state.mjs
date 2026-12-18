@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { uploads as pastedFiles, previewOnly } from "./vue-paste.mjs";
-import { digest, readWire, runStateCheck, testFile } from "./vue-upgrade-state.mjs";
+import { digest, localProof, readWire, runStateCheck, testFile, verifyLocalWire, verifyTurns } from "./vue-upgrade-state.mjs";
 
 const choices = ["reject_always", "cancel", "allow_once"];
 const expectations = {
@@ -62,7 +62,7 @@ export function verifyInteraction(state, mode, source) {
 export function verifyAttachments(state, uploads, wire) {
   const [session] = state.sessions;
   const saved = state.transcript.prepare(
-    "SELECT b.sha256_hex, b.byte_len, r.root_session_id FROM blobs b JOIN session_blob_refs r USING(blob_id) " +
+    "SELECT b.sha256_hex, b.byte_len, r.root_session_id FROM blobs b JOIN session_blob_refs r USING(root_session_id, blob_id) " +
     "WHERE b.storage_kind = 'attachment' AND b.is_ephemeral = 0"
   ).all();
   assert.equal(saved.length, 3);
@@ -87,7 +87,33 @@ export function verifyAttachments(state, uploads, wire) {
   }
 }
 
-function check(state, mode, source) {
+// 双进程停机后、持有独占锁时核对原会话与文件。顺序由已验证的三轮发送字节决定。
+export function verifyPasteRefs({ transcript, sessions }) {
+  assert.equal(sessions.length, 1);
+  const rows = transcript.prepare(
+    "SELECT r.root_session_id, r.blob_id, r.created_at_ms, b.media_type, b.byte_len, b.sha256_hex " +
+    "FROM session_blob_refs r JOIN blobs b USING (root_session_id, blob_id) " +
+    "WHERE r.root_session_id=? AND b.is_ephemeral=0 AND b.expires_at_ms IS NULL " +
+    "AND b.owner_client_id='local:owner' AND b.storage_kind='attachment' AND b.compression='none' " +
+    "AND b.byte_len=b.raw_byte_len"
+  ).all(sessions[0].session_id);
+  assert.equal(rows.length, 3);
+  assert.equal(transcript.prepare("SELECT count(*) AS n FROM session_blob_refs").get().n, 3);
+  assert.equal(transcript.prepare("SELECT count(*) AS n FROM blobs").get().n, 3);
+  const matched = pastedFiles.map(sample => {
+    const bytes = Buffer.from(sample.base64, "base64");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const matches = rows.filter(r => r.sha256_hex === hash && r.media_type === sample.type && r.byte_len === bytes.length);
+    assert.equal(matches.length, 1);
+    assert.match(matches[0].blob_id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    return matches[0];
+  });
+  const ids = matched.map(row => row.blob_id);
+  assert.equal(new Set(ids).size, 3);
+  return { ids, references: digest(matched) };
+}
+
+function check(state, mode, source, phase) {
   const result = verifyInteraction(state, mode, source);
   const root = process.argv[2];
   if (mode === "Loop") {
@@ -112,14 +138,8 @@ function check(state, mode, source) {
   if (mode === "Paste") {
     assert.equal(source, "mock");
     const wire = readWire(root);
-    assert.equal(wire.filter(f => f.method === "thread/start").length, 1);
-    assert.equal(wire.filter(f => f.method === "thread/resume").length, 0);
-    for (const { params } of wire.filter(f => f.method === "thread/start" || f.method === "turn/start")) {
-      for (const key of ["model", "effort", "config", "developerInstructions", "baseInstructions"]) {
-        assert.equal(params[key] ?? null, null);
-      }
-    }
-    assert.equal(state.transcript.prepare("SELECT COUNT(*) AS total FROM blobs WHERE is_ephemeral = 1").get().total, 0);
+    assert.ok(["paste", "cold"].includes(phase) && !process.stdout.isTTY);
+    const calls = verifyLocalWire(wire, state.sessions[0], 3);
     const records = JSON.stringify([wire, state.events]);
     for (const value of [previewOnly.name, previewOnly.base64, "IVS005_PREVIEW_ONLY"]) {
       assert.ok(!records.includes(value));
@@ -127,7 +147,14 @@ function check(state, mode, source) {
     assert.deepEqual(pastedFiles.map(item => item.name), ["note.txt", "card.png", "only.png"]);
     const expected = pastedFiles.map(item => Buffer.from(item.base64, "base64"));
     assert.equal(new Set(expected.map(bytes => createHash("sha256").update(bytes).digest("hex"))).size, 3);
+    verifyTurns(state, state.sessions[0], true);
     verifyAttachments(state, expected, wire);
+    const { ids, references } = verifyPasteRefs(state);
+    const { node_id } = state.control.prepare("SELECT node_id FROM node_identity").get();
+    const sent = batch => digest([node_id, state.sessions[0].session_id, ...batch]);
+    // 仅首次停机通过父进程重定向管道交接已核验的 ID。不得写入日志、文件或历史帧。
+    return { ...localProof(state), ...calls, references, first: sent(ids.slice(0, 1)), next: sent(ids.slice(1)),
+      ...(phase === "paste" ? { ids } : {}) };
   }
   if (mode === "Attachments") {
     const uploads = ["note.txt", "card.png", "only.png"].map(file => readFileSync(testFile(root, file)));

@@ -55,6 +55,81 @@ export function inspectState(control, transcript) {
   return { node: digest(identities), sessions, events, streams, prompts, answers, control, transcript };
 }
 
+// 只在 fresh / Paste 的专用合成根核对。身份、历史、写入回执和实际调用只返回摘要或计数。
+export function localProof(state) {
+  const { control, node, sessions, streams, events } = state;
+  assert.equal(sessions.length, 1);
+  assert.equal(streams.length, 1);
+  const [session] = sessions;
+  assert.ok(!session.archived && !session.is_worktree && session.title === "VueCheck");
+  assert.equal(streams[0].root_session_id, session.session_id);
+  assert.match(session.native_session_id, /^codex-thread:codex-raw-root-[1-9]\d*$/);
+  const identity = control.prepare("SELECT node_id, identity_fingerprint FROM node_identity").get();
+  for (const table of ["paired_devices", "approval_audit", "push_targets", "extension_grants"]) {
+    assert.equal(control.prepare("SELECT count(*) AS n FROM " + table).get().n, 0);
+  }
+  const receipts = control.prepare("SELECT * FROM command_idempotency ORDER BY client_id, request_id").all();
+  return {
+    node, owner: digest(identity.node_id), fingerprint: digest(identity.identity_fingerprint),
+    archive: digest([sessions, streams, events]), receipts: digest(receipts), count: events.length,
+    opened: digest([identity.node_id, session.session_id, streams[0].generation]),
+  };
+}
+
+export function verifyLocalWire(wire, session, turns) {
+  const calls = method => wire.filter(frame => frame.method === method);
+  const starts = calls("thread/start");
+  const requests = calls("turn/start");
+  assert.equal(starts.length, 1);
+  assert.equal(requests.length, turns);
+  assert.ok(wire.every(f => ["initialize", "initialized", "model/list", "thread/start", "turn/start",
+    "thread/unsubscribe"].includes(f.method)));
+  const stop = calls("thread/unsubscribe");
+  assert.ok(stop.length <= 1);
+  if (stop.length) assert.equal("codex-thread:" + stop[0].params.threadId, session.native_session_id);
+  for (const { params } of [...starts, ...requests]) {
+    for (const key of ["model", "effort", "config", "developerInstructions", "baseInstructions", "approvalPolicy", "sandbox", "sandboxPolicy"]) {
+      assert.equal(params[key] ?? null, null);
+    }
+  }
+  for (const { params } of requests) {
+    assert.equal("codex-thread:" + params.threadId, session.native_session_id);
+    if (turns === 1) assert.deepEqual(params.input, [{ type: "text", text: "CandidateRound" }]);
+  }
+  // 重开后显式打开新建表单可以触发一次按需探测，浏览历史阶段必须完全无下行。
+  const probe = wire.slice(-3).map(f => f.method).join(",") === "initialize,initialized,model/list";
+  return { turns, requests: wire.length, probes: calls("model/list").length, traffic: digest(wire),
+    beforeProbe: probe ? digest(wire.slice(0, -3)) : null };
+}
+
+export function verifyTurns(state, session, isPaste) {
+  const expected = isPaste ? ["已附加 1 个附件", "Check image", "已附加 1 个附件"]
+    : ["CandidateRound"];
+  const events = state.events.filter(row => row.root_session_id === session.session_id);
+  assert.equal(events.length, expected.length * 3);
+  assert.equal(new Set(events.map(row => row.anchor_seq)).size, events.length);
+  assert.equal(new Set(events.map(row => row.event_seq)).size, events.length);
+  for (const [index, text] of expected.entries()) {
+    const turn = events.filter(row => row.turn_index === index).sort((a,b) => a.anchor_seq - b.anchor_seq);
+    assert.deepEqual(turn.map(r => r.item_kind), ["user_prompt", "assistant_message", "assistant_message"]);
+    for (const row of turn) {
+      assert.equal(row.subagent_session_id, "");
+      assert.equal(row.truncated_bytes, 0);
+      assert.equal(row.payload_blob_id, null);
+      assert.equal(row.compacted_at_ms, null);
+      assert.equal(row.approval_card_json, null);
+      assert.equal(row.extracted_blobs_json, null);
+    }
+    const [prompt, answer, end] = turn.map(r => JSON.parse(r.payload_json));
+    assert.equal(prompt.textDelta, text);
+    assert.equal(prompt.isComplete, true);
+    assert.match(answer.textDelta, /^ok-pid=[1-9]\d*\u2028line2\u2029line3$/u);
+    assert.equal(end.itemKey, "t" + index + ":turn_end");
+    assert.equal(end.textDelta, "");
+    assert.equal(end.isComplete, true);
+  }
+}
+
 export function verifyUpgrade(state, phase) {
   const { sessions, events, streams, prompts, answers, node } = state;
   if (phase === "workspace") {
@@ -70,25 +145,20 @@ export function verifyUpgrade(state, phase) {
     assert.equal(sessions[0].title, "VueCheck");
     assert.equal(prompts.length, phase === "real" ? 1 : 3);
   } else {
-    assert.ok(["seed", "upgrade", "rollback", "repeat"].includes(phase));
-    assert.equal(sessions.length, phase === "seed" ? 1 : 2);
-    assert.equal(sessions[0].title, "LegacyCheck");
-    assert.ok(sessions.every(s => !s.archived && !s.is_worktree));
-    if (sessions.length === 2) {
-      assert.equal(sessions[1].title, "VueCheck");
-      assert.notEqual(sessions[0].workspace_id, sessions[1].workspace_id);
-    }
-    assert.equal(new Set(sessions.map(s => s.native_session_id)).size, sessions.length);
-    assert.equal(prompts.length, sessions.length);
-    for (const [i, session] of sessions.entries()) {
-      const marker = i === 0 ? "HistoryCheck" : "CandidateRound";
-      assert.ok(prompts.some(row => row.root_session_id === session.session_id && row.payload_json.includes(marker)));
-      assert.ok(answers.some(row => row.root_session_id === session.session_id && row.payload_json.includes("ok-pid=")));
-    }
+    assert.ok(["fresh", "reopen"].includes(phase));
+    assert.equal(sessions.length, 1);
+    const [session] = sessions;
+    assert.ok(session.title === "VueCheck" && !session.archived && !session.is_worktree);
+    verifyTurns(state, session, false);
   }
-  const first = row => row.root_session_id === sessions[0].session_id;
-  const legacy = [sessions[0], streams.filter(first), events.filter(first)];
-  return { node, legacy: digest(legacy), sessions: digest(sessions), archive: digest([sessions, streams, events]), count: events.length };
+  return { node, sessions: digest(sessions), archive: digest([sessions, streams, events]), count: events.length };
+}
+
+function check(state, phase) {
+  const result = verifyUpgrade(state, phase);
+  if (!["fresh", "reopen"].includes(phase)) return result;
+  const wire = readWire(process.argv[2]);
+  return { ...localProof(state), ...verifyLocalWire(wire, state.sessions[0], 1) };
 }
 
 export function runStateCheck(check) {
@@ -110,4 +180,4 @@ export function runStateCheck(check) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) runStateCheck(verifyUpgrade);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) runStateCheck(check);

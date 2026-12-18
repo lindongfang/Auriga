@@ -78,7 +78,7 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
 | `Fresh` | 仅给同一 Vue 候选、独立节点和受控静态驱动的三个可信摘要。`fresh` 在全新合成根创建会话，实测写入和偏好，停机核对释放、备份及离线副本。`reopen` 只使用同版候选，检查身份、历史、权限、三项偏好和未重复执行。不接入旧程序或旧数据。附件组单独核对。安装事务另验 |
-| `Paste` | 另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。再有序退出窗口与节点，核实可重获锁，在停机时由测试侧只读核实原根会话的 `session_blob_refs` 与 `blobs`，按发送记录及合成样本确认正式引用和内容摘要。用同一对程序、原隔离配置和原根冷启后，以原授权打开实际恢复的原会话，向隔离观察窗提供经核实的三项本机附件标识，经桌面正式旁路逐件读取，再次停机后复核归属，逐份对照输入字节、身份、历史与权限，确认没有新下行、重新上传或发送。历史帧不提供附件标识，不猜测字段或将数据库交给页面。不得以热附着、副本或直接读磁盘替代。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
+| `Paste` | 先运行 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-paste.test.mjs testing/suites/desktop-workbench/vue-fresh.test.mjs`。另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。再有序退出窗口与节点，核实可重获锁，在停机时由测试侧只读核实原根会话的 `session_blob_refs` 与 `blobs`，按发送记录及合成样本确认正式引用和内容摘要。用同一对程序、原隔离配置和原根冷启后，以原授权打开实际恢复的原会话，向隔离观察窗提供经核实的三项本机附件标识，经桌面正式旁路逐件读取，再次停机后复核归属，逐份对照输入字节、身份、历史与权限，确认没有新下行、重新上传或发送。历史帧不提供附件标识，不猜测字段或将数据库交给页面。不得以热附着、副本或直接读磁盘替代。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
 | `Receipts` | `--observe-receipts` 和受控 Codex，两个真实窗口分别指向独立 WebView 目录。第一窗口改名的成功回执暂扣，第二窗口再次改名后放行。复验一次回执不可用，检查可见提示、历史、命令标识、两库实收及重启后的状态 |
 | `BlobVue`、`BlobSolid` | 从 `dist/vue-candidate`、`dist/web` 分别用 `--observe-blob vue`、`--observe-blob solid` 构建两个独立主窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。保留旧入口的启动失败 |
 | `BlobSolidCatalog` | 只用于归因，另用 `--observe-blob solid-catalog`。旧入口启动已知的一次目录探测与一次内联样式拦截均须复现。首个附件操作后任何新增请求到驱动、额外策略违规或资源异常都要失败。该对照不能冲销 `BlobSolid` 或代替 `BlobVue` |
@@ -102,6 +102,8 @@ if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 
 刷新观察版在单独的网页副本中加入[订阅计数脚本](../suites/desktop-workbench/vue-refresh.mjs)。它对同一授权连接依次发出受控的本机状态订阅，直至收到节点的明确上限拒绝，再逐个退订并核实回执。以本次默认上限 16 减空位得已有订阅数，同时记录页面退出次数、页级标识变化和重复的状态通知。该版本只用于辅助观察，不能当作普通候选、性能样本或打包输入。普通候选仍要逐项按 IVS-010 核查，记录观察版本的局限。
 
+`--observe-paste` 使用 [测试桥构建器](../suites/desktop-workbench/vue-handover-build.mjs)为独立网页副本增加[附件观察脚本](../suites/desktop-workbench/vue-paste.mjs)。核对 `testOnly=paste`、普通网页与观察版两个摘要。先对照发送与停机后的三条正式引用，再将标识通过本轮主窗控件一次性交接。冷启动从真实历史核对节点、会话、代次及三次输入，逐份从正式旁路读回，核对响应头和原始字节。只记录摘要、计数和结果，不输出标识或正文，不向页面提供存储路径、权限或连接。该副本不作普通窗口、性能或安装包样本。
+
 `Handover` 对同一 Vue 源和生产模式配置[增加测试包装](../suites/desktop-workbench/vue-handover-build.mjs)，不改源码、原生程序逻辑或默认配置。每次只存合成窗口的旧订阅标识及计数，在奇数页退出时暂挂三个实际退订。新页打开同一会话后应先有六个已占名额，释放旧标识收到三个关闭确认后回到三个。最后一次在释放前完成真实审批，核查旧帧到达时的结果。偶数页退出直接退订。五个监听的注册和退订调用指节点目录四个通道及一个关闭确认，不包含测量脚本自身、窗口尺寸通道或 WebView 内部对象。各页都验证设置快捷键和原生关闭确认，离线复核交付次数。
 
 [窗口测量](../suites/desktop-workbench/vue-window-timing.ps1)使用[单包指南](windows-node-desktop.md#3-普通窗口与受控长回合)中的两份静态夹具和同版对端工具，先对程序、依赖、架构和哈希逐一核对。每次以独占的测试用户环境和新证据目录调用 `pwsh -NoProfile -File`。使用普通候选目录或经核验的解包程序对，保留相同的 `-ReleaseDir`、`-AcpMock`、`-CodexMock`、`-PeerTest` 和 `-EvidenceRoot` 参数格式。分别运行不带额外选项的五轮组、`-Recovery`、`-Scenario active` 和 `-Scenario approval`。`-Diagnostic` 只供单轮排障。另运行 `node testing/suites/desktop-workbench/vue-startup.mjs --target-dir "$area\candidate" --release` 观察自动退出启动组。两条测量链分开记录。普通窗口如无法直接测到附着时刻，保留未验。
@@ -110,7 +112,7 @@ DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静
 
 ### Vue 同版重开与副本恢复
 
-[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-vue-首次使用与同版重开) 在 `Fresh` 两段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、同版成对程序与受测提交。`Paste` 另用同一构建目录、同一节点和静态驱动生成的观察副本，两组输入分别核实。若制品不相同，先按相同输入另跑完整一组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
+[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-vue-首次使用与同版重开) 在 `Fresh` 两段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、同版成对程序与受测提交。`Paste` 使用同一受测提交，在单独目录构建观察版。核对两组的普通网页、节点程序和静态驱动摘要相同，桌面程序摘要须不同。若两组输入不匹配，保留原结果，按相同输入另跑受影响组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
 
 从仓库根打开独立 PowerShell 7.4 以上会话。`$target` 是隔离的 Cargo 目标绝对路径，`$build` 为全新、仅本用户可写的工具目录。只使用仓库指定工具链和本轮受信任的产物。`$parent`、`$fresh`、`$paste` 分别来自本轮专用父目录、首次使用记录和附件记录。`scope` 为对应私有根的 `vi-` 名称，`inputs` 沿用启动前独立核实的 `-ExpectedHashes` 对象。
 

@@ -27,12 +27,12 @@ function assets(distDir = dist, solid = false) {
   return hash.digest("hex");
 }
 
-// 观察脚本仅进入独立测试目录。交叠组、文件组与回执组在测试副本包装桥调用，其余组直接复制已构建资产。
+// 观察脚本仅进入独立测试目录。交叠、文件、粘贴与回执组在测试副本包装桥调用，其余组直接复制已构建资产。
 function withObserver(kind, source) {
   const solid = kind === "blob-solid" || kind === "blob-solid-catalog";
   const handover = kind === "handover";
   const dir = mkdtempSync(join(app, "dist", "qa-" + kind + "-"));
-  if (handover || kind === "files" || kind === "receipts") {
+  if (handover || kind === "files" || kind === "receipts" || kind === "paste") {
     const testBuild = fileURLToPath(new URL("vue-handover-build.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [testBuild, app, dir], {
       cwd: app, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,

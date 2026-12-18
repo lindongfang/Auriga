@@ -8,12 +8,12 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { inspectState, verifyUpgrade } from "../vue-upgrade-state.mjs";
-import { verifyAttachments, verifyInteraction } from "../vue-interaction-state.mjs";
+import { inspectState, verifyTurns, verifyUpgrade } from "../vue-upgrade-state.mjs";
+import { verifyAttachments, verifyInteraction, verifyPasteRefs } from "../vue-interaction-state.mjs";
 import { uploads } from "../vue-paste.mjs";
 
 const root = process.cwd();
-const [upgradeScope, worker, workerHash, oldHash, newHash, pasteScope] = process.argv.slice(2);
+const [freshScope, worker, workerHash, candidateHash, pasteScope] = process.argv.slice(2);
 const sourceHashes = new Map();
 const results = {};
 const samples = uploads.map(file => Buffer.from(file.base64, "base64"));
@@ -80,7 +80,7 @@ function copyDb(from, to, db) {
   if (existsSync(wal)) copy(wal, join(to, db + "-wal"));
 }
 
-// The Upgrade seed saved only LevelDB local storage. No other WebView data,
+// The fresh run saved only LevelDB local storage. No other WebView data,
 // key anchors, vault, credentials, profile, SHM or process files are copied.
 function copyPreferences(from, to) {
   const prefs = join(from, "webview-profile");
@@ -138,13 +138,13 @@ function copyObjects(from, to, expected) {
 
 function attachSnapshot(from, to, which) {
   plain(from, true);
-  if (which === "seed") {
+  if (which === "fresh") {
     const allowed = new Set(["transcript.db", "transcript.db-wal", "webview-profile", "blobs"]);
     assert(readdirSync(from).every(file => allowed.has(file)));
   }
   copyDb(from, to, "transcript.db");
   copyObjects(from, to, which === "paste" ? 3 : 0);
-  return which === "seed" ? copyPreferences(from, to) : 0;
+  return which === "fresh" ? copyPreferences(from, to) : 0;
 }
 
 function call(file, sha256, cwd, args, expected) {
@@ -248,6 +248,7 @@ function verifyObjects(state, folder, isPaste) {
   assert.equal(refs.length, blobs.length);
   if (!isPaste) return;
   verifyAttachments(state, samples, null);
+  verifyPasteRefs(state);
   assert.equal(new Set(blobs.map(row => row.sha256_hex)).size, samples.length);
   for (const blob of blobs) {
     const id = blob.blob_id;
@@ -269,41 +270,13 @@ function verifyObjects(state, folder, isPaste) {
   }
 }
 
-function verifyTurns(state, session, isPaste) {
-  const expected = isPaste ? ["已附加 1 个附件", "Check image", "已附加 1 个附件"]
-    : [session.title === "LegacyCheck" ? "HistoryCheck" : "CandidateRound"];
-  const events = state.events.filter(row => row.root_session_id === session.session_id);
-  assert.equal(events.length, expected.length * 3);
-  assert.equal(new Set(events.map(row => row.anchor_seq)).size, events.length);
-  assert.equal(new Set(events.map(row => row.event_seq)).size, events.length);
-  for (const [index, text] of expected.entries()) {
-    const turn = events.filter(row => row.turn_index === index).sort((a,b) => a.anchor_seq - b.anchor_seq);
-    assert.deepEqual(turn.map(r => r.item_kind), ["user_prompt", "assistant_message", "assistant_message"]);
-    for (const row of turn) {
-      assert.equal(row.subagent_session_id, "");
-      assert.equal(row.truncated_bytes, 0);
-      assert.equal(row.payload_blob_id, null);
-      assert.equal(row.compacted_at_ms, null);
-      assert.equal(row.approval_card_json, null);
-      assert.equal(row.extracted_blobs_json, null);
-    }
-    const [prompt, answer, end] = turn.map(r => JSON.parse(r.payload_json));
-    assert.equal(prompt.textDelta, text);
-    assert.equal(prompt.isComplete, true);
-    assert.match(answer.textDelta, /^ok-pid=[1-9]\d*\u2028line2\u2029line3$/u);
-    assert.equal(end.itemKey, "t" + index + ":turn_end");
-    assert.equal(end.textDelta, "");
-    assert.equal(end.isComplete, true);
-  }
-}
-
 function inspect(folder, which, rotated = false, manifest) {
   return withDb(folder, "control.db", control => withDb(folder, "transcript.db", transcript => {
     const state = inspectState(control, transcript);
     const ctl = controlState(control, rotated, manifest);
     const isPaste = which === "paste";
     const phase = isPaste ? verifyInteraction(state, "Paste", "mock") : verifyUpgrade(state, which);
-    const n = which === "repeat" ? 2 : 1;
+    const n = 1;
     assert.equal(state.sessions.length, n);
     assert.equal(ctl.keep.sessions.length, n);
     assert.equal(ctl.keep.workspaces.length, n);
@@ -342,7 +315,7 @@ function inspect(folder, which, rotated = false, manifest) {
       assert.equal(stream.generation, c.generation);
       assert.equal(stream.last_event_seq, c.watermark);
       assert.equal(stream.last_event_seq, Math.max(...state.events.filter(r => r.root_session_id === sid).map(r => r.event_seq)));
-      verifyTurns(state, session, isPaste);
+      if (isPaste) verifyTurns(state, session, true);
     }
     verifyObjects(state, folder, isPaste);
     return { ctl, history, phase, prompts: state.prompts.length };
@@ -357,64 +330,51 @@ function verifyRotation(before, after) {
   assert.deepEqual(before.history, after.history);
 }
 
-function compareLegacy(seed, repeat) {
-  assert.deepEqual(seed.ctl.identity, repeat.ctl.identity);
-  assert.equal(seed.phase.legacy, repeat.phase.legacy);
-  const id = seed.ctl.keep.sessions[0].session_id;
-  assert.deepEqual(seed.ctl.keep.session_provenance, repeat.ctl.keep.session_provenance.filter(r => r.session_id === id));
-  for (const key of ["execution_records", "session_turn_anchors", "transcript_events", "session_blob_refs"]) {
-    assert.deepEqual(seed.history[key], repeat.history[key].filter(r => r.root_session_id === id));
-  }
+// Reopen a private copy with the same candidate. Compare the actual control
+// payload exported by that process rather than accepting a valid header alone.
+function reread(image, which, restored, expected) {
+  stage = which + "-reread";
+  const data = fresh(root, which + "-reopen");
+  copyDb(restored, data, "control.db");
+  const output = join(root, which + "-candidate.aurigabk");
+  cli(image, "create", data, output);
+  cli(image, "verify", data, output);
+  const extracted = fresh(root, which + "-reread");
+  const manifest = unpack(output, extracted);
+  const actual = withDb(extracted, "control.db", db => controlState(db, true, manifest));
+  assert.deepEqual(actual, expected);
 }
 
-// Each executable receives its own keyless *copy*. backup create actually opens the
-// control store and exports a new payload. The other version verifies that payload.
-function crossRead(images, which, restored, expected) {
-  for (const [i, image] of images.entries()) {
-    stage = which + "-read-" + image.name;
-    const data = fresh(root, which + "-reopen-" + image.name);
-    copyDb(restored, data, "control.db");
-    const output = join(root, which + "-" + image.name + ".aurigabk");
-    cli(image, "create", data, output);
-    cli(images[1 - i], "verify", data, output);
-    const extracted = fresh(root, which + "-reread-" + image.name);
-    const manifest = unpack(output, extracted);
-    const actual = withDb(extracted, "control.db", db => controlState(db, true, manifest));
-    assert.deepEqual(actual, expected);
-  }
-}
-
-function examine(which, dir, images) {
-  const seed = which === "seed";
-  const from = join(dir, seed ? "snapshot" : "data");
+function examine(which, dir) {
+  assert(["fresh", "paste"].includes(which));
+  const image = { file: join(dir, "bin", "Candidate", "auri.exe"), sha: candidateHash };
+  const snapshot = which === "fresh";
+  const from = join(dir, snapshot ? "snapshot" : "data");
   const input = fresh(root, which);
   const bundle = join(input, "input.aurigabk");
   const pristine = fresh(root, which + "-pristine");
   stage = which + "-snapshot";
   const prefCount = attachSnapshot(from, pristine, which);
   stage = which + "-pack";
-  if (seed) {
+  if (snapshot) {
     copy(join(dir, "control.aurigabk"), bundle);
   } else {
     copyDb(from, pristine, "control.db");
-    // Prove this is the specified synthetic run before invoking either executable.
+    // Inspect the synthetic copy before opening it with the candidate CLI.
     inspect(pristine, which);
     const pack = fresh(root, which + "-pack");
     copyDb(from, pack, "control.db");
-    cli(images[1], "create", pack, bundle);
+    cli(image, "create", pack, bundle);
   }
   const digest = hash(read(bundle));
-  for (const image of images) {
-    stage = which + "-verify-" + image.name;
-    const sandbox = fresh(root, which + "-verify-" + image.name);
-    cli(image, "verify", sandbox, bundle);
-    assert.equal(hash(read(bundle)), digest);
-  }
+  stage = which + "-verify";
+  cli(image, "verify", fresh(root, which + "-verify"), bundle);
+  assert.equal(hash(read(bundle)), digest);
   stage = which + "-validate-input";
-  const decoded = seed ? pristine : fresh(root, which + "-decoded");
+  const decoded = snapshot ? pristine : fresh(root, which + "-decoded");
   const manifest = unpack(bundle, decoded);
   const before = inspect(pristine, which, false, manifest);
-  if (!seed) {
+  if (!snapshot) {
     const packed = withDb(decoded, "control.db", db => controlState(db, false, manifest));
     assert.deepEqual(packed, before.ctl);
   }
@@ -431,7 +391,7 @@ function examine(which, dir, images) {
     stage = "paste-blob-read";
     call(worker, workerHash, input, ["read-paste"], "OK paste-read");
   }
-  crossRead(images, which, target, after.ctl);
+  reread(image, which, target, after.ctl);
   stage = which + "-final";
   assert.deepEqual(inspect(target, which, true), after);
   assert.equal(hash(read(bundle)), digest);
@@ -441,11 +401,10 @@ function examine(which, dir, images) {
     provenanceRows: after.ctl.keep.session_provenance.length,
     attachments: after.history.session_blob_refs.length, fullReads: which === "paste" ? 3 : 0,
     rangeReads: which === "paste" ? 3 : 0, preferencesFiles: prefCount, schema: [9, 7],
-    verifiedBy: ["baseline", "candidate"], reopenedBy: ["baseline", "candidate"],
+    verifiedBy: ["candidate"], reopenedBy: ["candidate"],
     protectedHistoryEqual: true, identityRotated: true, oldReceipts: before.ctl.reset.command_idempotency.length,
     restoredReceipts: after.ctl.reset.command_idempotency.length, approvals: 0, pairedDevices: 0, extensionGrants: 0,
   };
-  return before;
 }
 
 try {
@@ -453,19 +412,11 @@ try {
   assert.match(basename(root), /^ivr-[a-f0-9]{32}$/);
   plain(root, true);
   assert.deepEqual(readdirSync(root).sort(), ["logs", "profile", "tmp"]);
-  const upgrade = source(upgradeScope);
-  const images = [
-    { name: "baseline", file: join(upgrade, "bin", "Baseline", "auri.exe"), sha: oldHash },
-    { name: "candidate", file: join(upgrade, "bin", "Candidate", "auri.exe"), sha: newHash },
-  ];
-  const seed = examine("seed", upgrade, images);
-  const repeat = examine("repeat", upgrade, images);
-  stage = "legacy-continuity";
-  compareLegacy(seed, repeat);
-  results.legacyEqual = true;
+  assert.equal(process.argv.length, 7);
+  examine("fresh", source(freshScope));
   if (pasteScope) {
-    assert.notEqual(pasteScope, upgradeScope);
-    examine("paste", source(pasteScope), images);
+    assert.notEqual(pasteScope, freshScope);
+    examine("paste", source(pasteScope));
   } else results.paste = "not-run";
   stage = "immutable-sources";
   for (const [path, expected] of sourceHashes) assert.equal(hash(read(path)), expected);

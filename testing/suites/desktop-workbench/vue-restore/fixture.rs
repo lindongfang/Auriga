@@ -175,7 +175,7 @@ fn run() -> Check {
     let args: Vec<_> = env::args().skip(1).collect();
     require(args.len() == 1, "arguments")?;
     match (root.file_name().and_then(|s| s.to_str()), args[0].as_str()) {
-        (Some("seed" | "repeat" | "paste"), "restore-fixture") => restore(&root),
+        (Some("fresh" | "paste"), "restore-fixture") => restore(&root),
         (Some("paste"), "read-paste") => read_paste(&root),
         _ => Err("operation"),
     }

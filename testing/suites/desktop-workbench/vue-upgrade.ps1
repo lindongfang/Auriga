@@ -1,17 +1,18 @@
 <#
 仅在 Windows 用 pwsh -NoProfile -File 运行。输入匹配的预制桌面与节点，不构建、不安装。
-Upgrade 顺序为 d194c78e → 候选 → d194c78e → 同一候选。调用方核实受测提交与制品清单。
-ExpectedHashes 为 JSON 对象，键为 BaselineDesktop、BaselineNode、CandidateDesktop、
-CandidateNode、Driver。不执行旧版的模式省略 Baseline 两项。输出摘要供对照，不代替制品溯源。
+Fresh、Paste 只用同版候选，分别在全新根运行，正常停机后原根重开。
+ExpectedHashes 为 JSON 对象，含 CandidateDesktop、CandidateNode、Driver。
+调用方先核实程序和网页归属，输出摘要不代替制品溯源。
 生产程序可能按测试根保留独立 TPM 身份。系统文件选择器与真实驱动仅在独立测试环境运行。
 真实驱动另需独立授权、预置专用 CodexHome、CodexPath 和模型，不能使用个人配置。
-回退不兼容即停止，不覆盖或恢复任何数据。LocalGateway 可选，仅限隔离机上的 Lifecycle。
+LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
+[CmdletBinding()]
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobSolidCatalog','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Upgrade','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
-  [string]$Mode='Upgrade',
-  [string]$BaselineDir, [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
-  [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$SmokeExisting, [switch]$Overlap,
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobSolidCatalog','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Fresh','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [string]$Mode='Fresh',
+  [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
+  [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$Overlap,
   [switch]$RealCodex, [string]$CodexPath, [string]$CodexHome, [string]$Model
 )
 if ($MyInvocation.InvocationName -eq '.') { throw '仅允许 pwsh -NoProfile -File' }
@@ -162,9 +163,10 @@ function Start-FixtureWindow {
   $script:app=[Diagnostics.Process]::Start($spec)
   $null=$app.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   $null=$app.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-  $firstAction=if ($version -eq 'Baseline' -or $Mode -in 'BlobSolid','BlobSolidCatalog') { '新建' } else { '新建会话' }
+  $firstAction=if ($Mode -in 'BlobSolid','BlobSolidCatalog') { '新建' } else { '新建会话' }
   $null=Find-Control $firstAction 'Button' 60
   Assert-TestDaemon
+  if ($Mode -in 'Fresh','Paste') { Assert-LocalWindow }
 }
 
 function Stop-FixturePhase {
@@ -232,116 +234,15 @@ function Assert-Field([string]$Name,[string]$Expected) {
   }
 }
 
-function Open-Legacy {
-  $button=Find-Marker $title 'Button'
-  if ($button.Current.Name -like '*操作菜单*') { throw 'session not visible' }
-  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-  $null=Find-Control '提示词输入框' 'Edit'
-}
-
-function Get-LegacyWidth {
-  # 旧版列宽按钮没有 aria-pressed，对照同一测试窗口实际输入框布局。
-  Start-Sleep -Milliseconds 500
-  $field=Find-Control '提示词输入框' 'Edit'
-  $width=$field.Current.BoundingRectangle.Width
-  if ($field.Current.IsOffscreen -or $width -le 0) { throw 'cannot measure width' }
-  return $width
-}
-
-function Test-LegacyPhase {
-  $script:step='legacy-window'
-  $window=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-  if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id) { throw 'legacy window identity mismatch' }
-  $pattern=$window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
-  if ($pattern.Current.CanMaximize) {
-    $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
-  }
-  $script:step='legacy-preferences'
-  if ($phase -eq 'seed') {
-    Press-Button '状态优先级视图'
-    Assert-Selected '状态优先级视图'
-    Press-Button '设置'
-    Press-Button '外观与排版'
-    Press-Button '720px'
-    Press-Button '关闭设置中心'
-    Press-Button '新建'
-    Set-Field '会话标题（可选）' $title
-    Set-Field '项目工作区路径' $workspace
-    Press-Button 'Codex'
-    Press-Button '创建项目会话'
-    Open-Legacy
-    $narrow=Get-LegacyWidth
-    Press-Button '设置'
-    Press-Button '外观与排版'
-    Press-Button '920px'
-    Press-Button '关闭设置中心'
-    $script:legacyWidth=Get-LegacyWidth
-    Write-Host "TRACE legacy composer small=$narrow large=$script:legacyWidth"
-    if ($script:legacyWidth -le $narrow+10) { throw 'window too narrow to distinguish widths' }
-    $script:step='legacy-send'
-    Set-Field '提示词输入框' $marker
-    Assert-Driver
-    Press-Button '发送'
-  } else {
-    Assert-Selected '状态优先级视图'
-    $null=Find-Marker $second 'Button'
-    Press-Button '新建'
-    Assert-Field '项目工作区路径' $workspace
-    Press-Button '取消'
-    Open-Legacy
-    if ([Math]::Abs((Get-LegacyWidth)-$script:legacyWidth) -gt 2) { throw 'old reading width changed' }
-  }
-  $script:step='legacy-history'
-  $null=Find-Marker 'ok-pid='
-}
-
-function Test-RecentFolder([string]$Expected) {
-  $summary=Find-Control '最近工作目录'
-  $summary.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-  $null=Find-Control $Expected 'Button'
-  $controls=@(Read-Controls | Where-Object {
-    $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -in @($workspace,$otherFolder)
-  })
-  if (!$controls.Count -or $controls[0].Current.Name -ne $Expected -or
-      @($controls | Where-Object { $_.Current.Name -eq $Expected }).Count -ne 1) { throw 'missing recent folder' }
-  $controls[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-  Assert-Field '工作目录' $Expected
-}
-
-function Test-CandidatePreferences {
-  $script:step='candidate-preferences'
-  $upgrade=$phase -eq 'upgrade'
-  Assert-Selected $(if ($upgrade) { '会话' } else { '目录' })
-  if ($upgrade) { Press-Button '目录' }
-  Press-Button '设置'
-  Press-Button '外观'
-  Assert-Selected $(if ($upgrade) { '920 px' } else { '720 px' })
-  if ($upgrade) { Press-Button '720 px' }
-  Press-Button '关闭设置'
-  Press-Button '新建会话'
-  Test-RecentFolder $(if ($upgrade) { $workspace } else { $otherFolder })
-  Press-Button '取消'
-  $script:step='candidate-history'
-  $entry=Find-Control $title 'Button'
-  $watch=[Diagnostics.Stopwatch]::StartNew()
-  $entry.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-  do {
-    $found=Read-Controls | Where-Object {
-      $_.Current.Name -like '*ok-pid=*' -and !$_.Current.IsOffscreen
-    } | Select-Object -First 1
-    if ($found) { break }
-    Start-Sleep -Milliseconds 50
-  } while ($watch.Elapsed.TotalSeconds -lt 20)
-  if (!$found) { throw 'legacy history unavailable' }
-  Write-Host "PASS $phase visible history $($watch.ElapsedMilliseconds) ms"
-  Press-Button '返回列表'
-}
-
 function New-CandidateSession {
   $script:step='create-session'
   Press-Button '新建会话'
+  if ($Mode -eq 'Fresh') {
+    $null=Find-Control '工作目录' 'Edit'
+    if (Read-Controls | Where-Object { $_.Current.Name -ceq '最近工作目录' }) { throw 'unexpected recent directory' }
+  }
   Press-Button $(if ($useAcpFixture) { 'Antigravity' } else { 'Codex' })
-  Set-Field '工作目录' $(if ($phase -eq 'upgrade') { $otherFolder } else { $workspace })
+  Set-Field '工作目录' $workspace
   Set-Field '会话标题' $second
   if ($Mode -eq 'Lifecycle') { Test-WorkspacePicker }
   if ($Mode -eq 'Workspace' -and !$RealCodex) {
@@ -364,12 +265,13 @@ function Test-CandidatePhase {
   if ($Mode -eq 'Acp') { Test-VueAcp; return }
   if ($Mode -eq 'Compact') { Test-VueCompact; return }
   if ($Mode -eq 'Config') { Test-VueConfig; return }
-  if ($Mode -eq 'Upgrade') { Test-CandidatePreferences }
-  if ($phase -notin 'resume','repeat') { New-CandidateSession }
+  if ($Mode -eq 'Fresh') { Test-FreshWindow; return }
+  if ($Mode -eq 'Paste' -and $phase -eq 'cold') { Test-PasteCold; return }
+  if ($phase -ne 'resume') { New-CandidateSession }
   $script:step='open-session'
   $null=Find-Control $second 'Button' 60
   Press-Button $second
-  if ($phase -notin 'resume','repeat') { $null=Find-Control '暂无历史消息' }
+  if ($phase -ne 'resume') { $null=Find-Control '暂无历史消息' }
   if ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') { Test-ExternalWindow; return }
   if ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') { Test-SharedWindows; return }
   switch ($Mode) {
@@ -387,23 +289,11 @@ function Test-CandidatePhase {
     'Frames' { Test-VueFrames }
     'Latency' { Test-VueLatency }
     'Maintenance' { Test-VueMaintenance }
-    'Upgrade' {
-      $script:step='candidate-turn'
-      if ($phase -eq 'upgrade') {
-        # 现行驱动在实际首轮才会绑定原生会话。用候选写入一轮，供旧版和再次升级回读。
-        Set-Field '消息正文' 'CandidateRound'
-        Assert-Driver
-        Press-Button '发送'
-      }
-      $null=Find-Marker 'CandidateRound'
-      $null=Find-Marker 'ok-pid='
-      if ($phase -eq 'upgrade') { Wait-Editable }
-    }
     default { Test-Interaction }
   }
 }
 
-function Invoke-Phase([string]$Name,[string]$version) {
+function Invoke-Phase([string]$Name,[ValidateSet('Candidate')][string]$version) {
   $script:phase=$Name
   $bin=Join-Path $dir "bin/$version"
   $script:app=$null
@@ -412,7 +302,7 @@ function Invoke-Phase([string]$Name,[string]$version) {
   Write-Host "BEGIN $Name $version"
   try {
     Start-FixtureWindow
-    if ($version -eq 'Baseline') { Test-LegacyPhase } else { Test-CandidatePhase }
+    Test-CandidatePhase
   } catch {
     $where=[IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
     Write-Host "TRACE failed phase=$script:phase step=$script:step file=$where line=$($_.InvocationInfo.ScriptLineNumber)"
@@ -421,39 +311,6 @@ function Invoke-Phase([string]$Name,[string]$version) {
     $savedStep=$script:step
     Stop-FixturePhase
     $script:step=$savedStep
-  }
-}
-
-function Test-VersionSequence {
-  $backup=Join-Path $dir 'control.aurigabk'
-  foreach ($name in 'seed','upgrade','rollback','repeat') {
-    $version=if ($name -in 'seed','rollback') { 'Baseline' } else { 'Candidate' }
-    $cli=Join-Path $dir "bin/$version/auri.exe"
-    if ($name -ne 'seed') {
-      $script:step='preflight-backup'
-      Assert-Artifact ($version+'Node') $cli
-      if ((Get-FileHash -LiteralPath $backup).Hash -ne $backupHash) { throw 'backup changed' }
-      Invoke-FixtureProcess $cli (@('backup','verify','--input',$backup)+$cliArgs)
-    }
-    Invoke-Phase $name $version
-    $state=Invoke-State upgrade @($name)
-    if ($SmokeExisting -and $name -in 'seed','upgrade') {
-      Measure-ExistingRoot $version
-      $after=Invoke-State upgrade @($name)
-      if ($after.node -ne $state.node -or $after.archive -ne $state.archive) { throw 'history changed after restart' }
-    }
-    if ($name -eq 'seed') {
-      $seed=$state
-      $script:step='create-and-verify-backup'
-      Invoke-FixtureProcess $cli (@('backup','create','--output',$backup)+$cliArgs)
-      Invoke-FixtureProcess $cli (@('backup','verify','--input',$backup)+$cliArgs)
-      $backupHash=(Get-FileHash -LiteralPath $backup).Hash
-      Save-OfflineSnapshot
-    }
-    if ($name -eq 'upgrade') { $archive=$state.archive }
-    if ($state.node -ne $seed.node -or $state.legacy -ne $seed.legacy -or
-        ($name -ne 'seed' -and $archive -ne $state.archive)) { throw 'node, sessions or history changed' }
-    Write-Host "PASS $name UI, identity, history and backup, events=$($state.count)"
   }
 }
 
@@ -489,6 +346,19 @@ function Save-OfflineSnapshot {
 }
 
 try {
+  $script:step='input-digests'
+  $expected=if ($ExpectedHashes) { ConvertFrom-Json -InputObject $ExpectedHashes -AsHashtable -NoEnumerate } else { @{} }
+  if ($Mode -in 'Fresh','Paste') {
+    if ($RealCodex -or !$ExpectedHashes -or $expected -isnot [Collections.IDictionary] -or $expected.Count -ne 3) {
+      throw 'controlled verified pair required'
+    }
+    foreach ($key in 'CandidateDesktop','CandidateNode','Driver') {
+      if ($expected[$key] -isnot [string] -or $expected[$key] -notmatch '^[a-f0-9]{64}$') {
+        throw 'three trusted digests required'
+      }
+    }
+  }
+  $script:step='windows'
   if (!$IsWindows -or $PSVersionTable.PSVersion.Major -lt 7 -or ![Environment]::UserInteractive) {
     throw 'requires Windows interactive pwsh'
   }
@@ -515,8 +385,7 @@ try {
   if (!('CiObjectOwner' -as [type])) { . "$PSScriptRoot/../../ci/windows-owner.ps1" }
   . "$PSScriptRoot/../../ci/windows/private-root.ps1"
   if ($Overlap -and $Mode -ne 'Concurrent') { throw 'overlap requires concurrent mode' }
-  if ($SmokeExisting) {
-    if ($Mode -ne 'Upgrade' -or $RealCodex) { throw 'existing smoke requires controlled upgrade' }
+  if ($Mode -in 'Fresh','Paste') {
     . "$PSScriptRoot/../../ci/windows/desktop-observation.ps1"
     . "$PSScriptRoot/vue-existing.ps1"
   }
@@ -566,23 +435,12 @@ try {
   $logs=New-RunDirectory logs
   $workspace=New-RunDirectory workspace
   $cliArgs=@('--data-dir',$data,'--log-dir',$logs)
-  $title='LegacyCheck'
   $second='VueCheck'
-  $marker='HistoryCheck'
   $script:step='input-artifacts'
-  $expected=if ($ExpectedHashes) { ConvertFrom-Json -InputObject $ExpectedHashes -AsHashtable } else { @{} }
-  $pairs=@{Candidate=$CandidateDir}
-  if ($Mode -eq 'Upgrade') { $pairs.Baseline=$BaselineDir }
-  foreach ($key in $pairs.Keys) {
-    $source=$pairs[$key]
-    Assert-PlainPath $source
-    $dest=New-RunDirectory "bin/$key"
-    Register-Artifact ($key+'Desktop') "$source/auri-desktop.exe" "$dest/auri-desktop.exe"
-    Register-Artifact ($key+'Node') "$source/auri.exe" "$dest/auri.exe"
-  }
-  if ($Mode -eq 'Upgrade' -and $script:hashes.BaselineDesktop -eq $script:hashes.CandidateDesktop) {
-    throw 'old and candidate desktop are identical'
-  }
+  Assert-PlainPath $CandidateDir
+  $dest=New-RunDirectory 'bin/Candidate'
+  Register-Artifact CandidateDesktop "$CandidateDir/auri-desktop.exe" "$dest/auri-desktop.exe"
+  Register-Artifact CandidateNode "$CandidateDir/auri.exe" "$dest/auri.exe"
   $childEnv=@{}
   foreach ($key in 'SystemRoot','SystemDrive','windir','ComSpec','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
                    'ProgramData','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','PATHEXT') {
@@ -641,7 +499,7 @@ try {
       'browser_transcript'
     } else { 'normal' }
     if ($Mode -eq 'Receipts') { $childEnv.AURIGA_MOCK_CODEX_MODE='b03_caps' }
-    if ($Mode -in 'Upgrade','Receipts') {
+    if ($Mode -eq 'Receipts') {
       $childEnv.AURIGA_MOCK_CODEX_THREAD_SEQ_FILE=Join-Path $dir 'sequence'
     } else {
       $script:wire=Join-Path $dir 'mock.jsonl'
@@ -669,9 +527,8 @@ try {
         Write-Host 'PASS BlobSolidCatalog one initial model listing, no additional requests, sessions, transcripts, leases or remaining files'
       } else { Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files" }
     } else { Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs' }
-  } elseif ($Mode -eq 'Upgrade') {
-    $otherFolder=New-RunDirectory additional
-    Test-VersionSequence
+  } elseif ($Mode -in 'Fresh','Paste') {
+    Test-LocalSequence
   } elseif ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') {
     Invoke-Phase $Mode Candidate
     $proof=Invoke-State external @($Mode)

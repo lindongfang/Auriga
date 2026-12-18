@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $RunParent,
-    [Parameter(Mandatory)][string] $UpgradeScope,
+    [Parameter(Mandatory)][string] $FreshScope,
     [Parameter(Mandatory)][string] $ExpectedHashes,
     [Parameter(Mandatory)][string] $Worker,
     [Parameter(Mandatory)][string] $WorkerSha256,
@@ -47,7 +47,7 @@ function Assert-IvrPrivateRoot([string] $Path) {
     }
 }
 
-function Register-IvrInput([string] $Scope, [string] $Json, [bool] $Upgrade) {
+function Register-IvrInput([string] $Scope, [string] $Json, [bool] $Fresh) {
     if ($Scope -cnotmatch '^vi-[0-9a-f]{16}$') { throw 'synthetic scope required' }
     $dir = Join-Path $RunParent $Scope
     Assert-IvrPrivateRoot $dir
@@ -60,17 +60,21 @@ function Register-IvrInput([string] $Scope, [string] $Json, [bool] $Upgrade) {
         CandidateNode = 'bin/Candidate/auri.exe'
         Driver = 'bin/mock_codex_app_server.exe'
     }
-    if ($Upgrade) {
-        $paths.BaselineDesktop = 'bin/Baseline/auri-desktop.exe'
-        $paths.BaselineNode = 'bin/Baseline/auri.exe'
+    Assert-IvrPath (Join-Path $dir 'bin') $true
+    Assert-IvrPath (Join-Path $dir 'bin/Candidate') $true
+    if (@(Get-ChildItem -LiteralPath (Join-Path $dir 'bin') -Force).Count -ne 2 -or
+        @(Get-ChildItem -LiteralPath (Join-Path $dir 'bin/Candidate') -Force).Count -ne 2) {
+        throw 'unexpected program set'
+    }
+    if ($Fresh) {
         Assert-IvrPath (Join-Path $dir 'control.aurigabk') $false
         Assert-IvrPath (Join-Path $dir 'snapshot') $true
     } elseif ((Test-Path -LiteralPath (Join-Path $dir 'snapshot')) -or
               (Test-Path -LiteralPath (Join-Path $dir 'control.aurigabk'))) {
         throw 'incompatible paste scope'
     }
-    $hashes = ConvertFrom-Json -InputObject $Json -AsHashtable
-    if ($hashes.Count -ne $paths.Count) { throw 'input count' }
+    $hashes = ConvertFrom-Json -InputObject $Json -AsHashtable -NoEnumerate
+    if ($hashes -isnot [Collections.IDictionary] -or $hashes.Count -ne $paths.Count) { throw 'input count' }
     foreach ($key in $paths.Keys) {
         $hash = $hashes[$key]
         if ($hash -isnot [string] -or $hash -notmatch '^[0-9a-f]{64}$') { throw 'hash required' }
@@ -80,28 +84,26 @@ function Register-IvrInput([string] $Scope, [string] $Json, [bool] $Upgrade) {
             throw 'untrusted image'
         }
     }
-    if ($Upgrade -and $hashes.BaselineDesktop -eq $hashes.CandidateDesktop) {
-        throw 'same desktop'
-    }
     return $hashes
 }
 
 try {
     if (!$IsWindows -or $MyInvocation.InvocationName -eq '.' -or
-        [bool]$PasteScope -ne [bool]$PasteHashes -or $PasteScope -eq $UpgradeScope) {
+        [bool]$PasteScope -ne [bool]$PasteHashes -or $PasteScope -eq $FreshScope) {
         throw 'unsupported invocation'
     }
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     Assert-IvrPath $RunParent $true
     $RunParent = (Get-Item -LiteralPath $RunParent).FullName
     if ($RunParent -eq [IO.Path]::GetPathRoot($RunParent)) { throw 'test parent required' }
-    $stage = 'input-upgrade'
-    $inputs = Register-IvrInput $UpgradeScope $ExpectedHashes $true
+    $stage = 'input-fresh'
+    $inputs = Register-IvrInput $FreshScope $ExpectedHashes $true
     if ($PasteScope) {
         $stage = 'input-paste'
         $other = Register-IvrInput $PasteScope $PasteHashes $false
-        if ($other.CandidateNode -ne $inputs.CandidateNode -or $other.Driver -ne $inputs.Driver) {
-            throw 'different candidate node or driver'
+        if ($other.CandidateNode -ne $inputs.CandidateNode -or $other.Driver -ne $inputs.Driver -or
+            $other.CandidateDesktop -eq $inputs.CandidateDesktop) {
+            throw 'expected same node and driver, separate observation desktop'
         }
     }
     $stage = 'worker'
@@ -145,8 +147,8 @@ try {
     $spec.Environment['USERPROFILE'] = Join-Path $work 'profile'
     $spec.Environment['LOCALAPPDATA'] = Join-Path $work 'profile/Local'
     $spec.Environment['APPDATA'] = Join-Path $work 'profile/Roaming'
-    foreach ($param in @('--experimental-sqlite', $checker, $UpgradeScope, $Worker,
-        $WorkerSha256, $inputs.BaselineNode, $inputs.CandidateNode, $PasteScope)) {
+    foreach ($param in @('--experimental-sqlite', $checker, $FreshScope, $Worker,
+        $WorkerSha256, $inputs.CandidateNode, $PasteScope)) {
         $spec.ArgumentList.Add([string]$param)
     }
     $stage = 'restore-and-compare'

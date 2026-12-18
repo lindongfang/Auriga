@@ -73,6 +73,7 @@ function Assert-BlobCount([int]$Expected) {
 function Test-PasteReattach {
   if ($Mode -ne 'Paste' -or $RealCodex) { throw 'controlled paste required' }
   $script:step='unclaimed-before-close'
+  $script:firstSent=Get-PasteSent
   Assert-BlobCount 1
   $formal=@(Get-ChildItem -LiteralPath "$data/blobs" -Recurse -File)
   if ($formal.Count -ne 1) { throw 'expected one claimed note' }
@@ -82,7 +83,7 @@ function Test-PasteReattach {
   if ($prior.Count -ne 1) { throw 'expected one pending image' }
   Assert-Driver
   $script:step='reattach-with-attachment'
-  if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000)) { throw 'idle close with unsent image failed' }
+  if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'idle close with unsent image failed' }
   $app.Dispose()
   $script:app=$null
   Assert-Driver
@@ -193,6 +194,7 @@ function Test-FileInput {
     $null=Find-Marker 'Check image'
     $null=Find-Marker 'ok-pid='
   }
+  if ($Mode -eq 'Paste') { $script:nextSent=Get-PasteSent }
   Write-Host 'PASS image and history'
 }
 
