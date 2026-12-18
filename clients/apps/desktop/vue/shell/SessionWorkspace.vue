@@ -88,7 +88,9 @@ const appearance = useAppearance();
 function resize() { width.value = window.innerWidth; }
 onMounted(() => window.addEventListener("resize", resize));
 onBeforeUnmount(() => window.removeEventListener("resize", resize));
-let origin: HTMLElement | undefined;
+const stageToggle = ref<HTMLButtonElement>();
+const stageNavigation = ref<HTMLElement>();
+let origin: { element: HTMLElement; launcher: boolean } | undefined;
 function onCodeStageChange(active: boolean) {
   codeStage.value = active;
   if (active) {
@@ -110,11 +112,12 @@ function closeStage() {
     folded.value = false;
     autoFoldedLeft.value = false;
   }
-  const target = origin;
+  const source = origin;
   origin = undefined;
   void nextTick(() => {
-    if (target?.isConnected && target.getClientRects().length) target.focus();
-    else if (target && stageToggle.value?.getClientRects().length && !stageToggle.value.disabled) {
+    const target = source?.element;
+    if (target?.isConnected && target.getClientRects().length && !target.matches(":disabled")) target.focus();
+    else if (source?.launcher && stageToggle.value?.getClientRects().length && !stageToggle.value.disabled) {
       stageToggle.value.focus();
     } else if (detail.value) detail.value.focus();
     else switcher.value?.focus();
@@ -126,7 +129,9 @@ function showStage(name: string, target: EventTarget | null, key?: string) {
   } else if (s.selected && (!s.timeline || (!s.history && !s.reading && !s.readError))) {
     return;
   }
-  if (target instanceof HTMLElement) origin = target;
+  if (target instanceof HTMLElement) {
+    origin = { element: target, launcher: target === stageToggle.value || !!stageNavigation.value?.contains(target) };
+  }
   targetPath.value = undefined;
   card.value = undefined;
   inspectKey.value = key;
@@ -152,10 +157,12 @@ const standbyPanel = ref<HTMLElement>();
 watch(standbyPanel, panel => {
   if (panel && !geometry.value.dockRight && !document.activeElement?.closest('[role="dialog"]')) panel.focus();
 }, { flush: "post" });
-watch(() => geometry.value.dockRight, docked => {
-  if (docked || !page.value) return;
+watch([() => geometry.value.dockRight, () => width.value < 640], ([docked], [, wasCompact]) => {
+  if (!page.value || (docked && !wasCompact)) return;
   const active = document.activeElement;
-  if (active?.closest('[role="dialog"]') || (active?.closest(".stage") && active.getClientRects().length)) return;
+  if (active?.closest('[role="dialog"]')) return;
+  // 关闭按钮与紧凑页签在 640px 隐藏。若焦点仍在可用控件上，保留它。
+  if (active && active !== document.body && active.getClientRects().length && (docked || active.closest(".stage"))) return;
   if (stage.value) stage.value.focusPanel();
   else standbyPanel.value?.focus();
 }, { flush: "post" });
@@ -463,7 +470,6 @@ function openEditor(kind: Parameters<Management["edit"]>[0], origin: EventTarget
 }
 const switcher = ref<InstanceType<typeof NodeSwitcher>>();
 const detail = ref<HTMLElement>();
-const stageToggle = ref<HTMLButtonElement>();
 onMounted(() => switcher.value?.focus());
 watch(() => s.selected?.sessionId, async id => {
   await nextTick();
@@ -1046,7 +1052,7 @@ const chatStatusDot = computed(() => {
       </template>
 
       <template #right>
-        <div class="rail-group">
+        <div ref="stageNavigation" class="rail-group">
           <button v-for="tab in pages" :key="tab.name" class="icon" :aria-label="tab.name"
                   :data-rail-tip="tab.name === '子代理' && s.history
                     ? (stageSummary.subRunning > 0 ? '子代理（' + stageSummary.subRunning + ' 个运行中，共 ' + stageSummary.subTotal + ' 个）' : '子代理（共 ' + stageSummary.subTotal + ' 个）')

@@ -264,7 +264,11 @@ onBeforeUnmount(() => {
   overflow: hidden;
   overflow-wrap: anywhere;
   background: var(--bg-sidebar);
-  outline: none;
+}
+
+.panel:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .panel.is-code-stage {

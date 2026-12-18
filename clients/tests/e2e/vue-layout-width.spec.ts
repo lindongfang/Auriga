@@ -88,6 +88,33 @@ for (const history of [false, true]) {
   });
 }
 
+for (const [start, end] of [[390, 640], [390, 1280], [1280, 390]] as const) {
+  test(`VPRD-002 VI-053 由顶栏进入后宽度 ${start} → ${end}，Esc 回到对应入口`, async ({ page }) => {
+    await page.setViewportSize({ width: start, height: 750 });
+    const { button, stage, errors } = await candidate(page);
+    const toggle = button("打开协作区");
+    await toggle.press("Enter");
+    const panel = stage.locator(".panel");
+    const close = stage.getByRole("button", { name: "关闭协作区" });
+    const focused = start === 390 ? close : panel;
+    await expect(focused).toBeFocused();
+    await expect(focused).toHaveCSS("outline-style", "solid");
+    await page.setViewportSize({ width: end, height: 750 });
+    await expect(button("收起抽屉")).toHaveCount(end < 1140 ? 1 : 0);
+    await expect(close).toHaveCount(end < 640 ? 1 : 0);
+    if (end >= 640) {
+      await expect(panel).toBeFocused();
+      await expect(panel).toHaveCSS("outline-style", "solid");
+      await expect(panel).toBeInViewport();
+    }
+    await page.keyboard.press("Escape");
+    await expect(stage).toBeHidden();
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toBeInViewport();
+    expect(errors).toEqual([]);
+  });
+}
+
 test("VPRD-002 VI-053 窄窗卸载原文件入口后回到可见的协作区入口", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   const { open, button, stage, errors } = await candidate(page);
