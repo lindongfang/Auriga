@@ -13,22 +13,28 @@ const lastSeq = new Map();
 const overlapStart = new Map();
 const overlapStreams = new Set();
 let staleAfterClose = 0;
+let handoverAudit;
+const prefixOf = id => id.replace(/-(?:watch|stream)-\d+$/, "");
+const updateKey = frame => frame.subscriptionId + "/" +
+  (frame.type === "stream_delta" ? frame.frame.stamp.eventSeq : frame.revision);
 const observer = api.transformCallback(({ payload }) => {
   const id = payload?.subscriptionId;
   if (!id || id.startsWith("verify-")) return;
   if (closedIds.has(id)) staleAfterClose++;
-  if (delayedIds.has(id) && payload.type === "subscription_closed") closedIds.add(id);
+  const direct = handoverAudit?.direct.has(id);
+  if ((direct || delayedIds.has(id)) && payload.type === "subscription_closed") closedIds.add(id);
   if (payload.type === "watch_update" || payload.type === "stream_delta") {
     const old = delayedIds.has(id);
     const stream = payload.type === "stream_delta";
-    // 旧标识从上一页实际挂起的退订中取，只计入交叠事件。重复和已关闭后的迟到帧两边都查。
-    if (!old) prefixes.add(id.replace(/-(?:watch|stream)-\d+$/, ""));
+    // 即时和暂挂的旧退订都按上一页实际发出的完整标识识别。原始重复和关闭后迟到仍查。
+    handoverAudit?.observe(payload);
+    if (!old && !direct) prefixes.add(prefixOf(id));
     const stamp = stream ? payload.frame.stamp.eventSeq : payload.revision;
     if (stream) {
       const scope = JSON.stringify([payload.frame.streamId, payload.frame.stamp.generation]);
       if (!payload.frame.streamId || !payload.frame.stamp.generation || !Number.isSafeInteger(stamp) || stamp < 1) repeated++;
-      lastSeq.set(scope, Math.max(stamp, lastSeq.get(scope) ?? 0));
-      if (stamp > (overlapStart.get(scope) ?? 0)) {
+      if (!direct) lastSeq.set(scope, Math.max(stamp, lastSeq.get(scope) ?? 0));
+      if (!direct && stamp > (overlapStart.get(scope) ?? 0)) {
         const events = old ? oldEvents : currentEvents;
         const eventKey = JSON.stringify([scope, stamp]);
         if (events.has(eventKey)) repeated++;
@@ -36,7 +42,7 @@ const observer = api.transformCallback(({ payload }) => {
         overlapStreams.add(scope);
       }
     }
-    const key = id + "/" + stamp;
+    const key = updateKey(payload);
     if (seenUpdates.has(key)) repeated++;
     seenUpdates.add(key);
   }
@@ -59,14 +65,16 @@ const measure = action("R02-measure", async () => {
   measure.textContent = "R02-working";
   try {
     await attached;
+    handoverAudit?.mark();
     const facts = await measureCapacity({ testId: "verify-" + crypto.randomUUID() });
     const single = prefixes.size === 1;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([...prefixes].join()));
     const value = [...new Uint8Array(digest)].join("-");
     const unique = single && !previous.seen.includes(value);
     previous.seen.push(value);
-    const ok = facts.full && !facts.unexpected && unique && previous.hide === previous.pages &&
-      repeated === 0 && !staleAfterClose && delayedIds.size === closedIds.size;
+    const routed = handoverAudit?.check() ?? true;
+    const ok = facts.full && !facts.unexpected && unique && previous.hide === previous.pages && routed &&
+      repeated === 0 && !staleAfterClose && [...delayedIds].every(id => closedIds.has(id));
     measure.textContent = ["R02-done", previous.pages++, facts.active, facts.accepted, facts.closed, Number(ok),
       previous.hide, prefixes.size, repeated].join(" ");
     action("R02-next", () => location.reload());

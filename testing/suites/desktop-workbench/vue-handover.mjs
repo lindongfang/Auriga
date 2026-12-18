@@ -4,11 +4,45 @@ const handoverKey = "r02-handover";
 const page = previous.pages;
 const prior = JSON.parse(sessionStorage.getItem(handoverKey) || "null");
 const pending = new Set(prior?.delayed);
+const direct = new Set(prior?.direct);
 for (const id of pending) delayedIds.add(id);
 const live = new Set();
 const channels = new Set();
-const report = { delayed: [], removed: 0, stopped: 0 };
+const report = { delayed: [], direct: [], removed: 0, stopped: 0 };
 let hiding = false, guards = 0, oldReceived = 0, failures = 0;
+const issued = new Set(), issuedPrefixes = new Set(), rawPrefixes = new Set();
+let directFrames = 0, directAtBridge = 0, activeFrames = 0, delivered = 0, staleDelivered = 0;
+const rawCurrent = new Set(), bridgedCurrent = new Set();
+let dispatching, boundary;
+if ((prior?.removed ?? 0) !== pending.size + direct.size || [...direct].some(id => pending.has(id))) failures++;
+const known = id => direct.has(id) || pending.has(id) || issued.has(id);
+const update = frame => frame?.type === "watch_update" || frame?.type === "stream_delta";
+window.aurigaTestDelivery = frame => {
+  if (frame !== dispatching || !live.has(frame.subscriptionId)) staleDelivered++;
+  delivered++;
+};
+handoverAudit = {
+  direct,
+  observe(frame) {
+    const id = frame.subscriptionId;
+    rawPrefixes.add(prefixOf(id));
+    if (direct.has(id)) directFrames++;
+    else if (issued.has(id)) rawCurrent.add(updateKey(frame));
+    else if (!pending.has(id)) failures++;
+  },
+  mark() {
+    // 两个事件监听分先后回调。以容量探测开始时见过的标识和序号为界，收完回执再比对。
+    boundary = new Set([...rawCurrent, ...bridgedCurrent]);
+  },
+  check() {
+    for (const key of boundary) if (!rawCurrent.has(key) || !bridgedCurrent.has(key)) failures++;
+    if (issuedPrefixes.size !== 1 || !issuedPrefixes.has([...prefixes][0])) failures++;
+    if (!activeFrames || activeFrames !== delivered || staleDelivered) failures++;
+    action(["R02-route", page, rawPrefixes.size, issuedPrefixes.size, directFrames, directAtBridge,
+      activeFrames, delivered, staleDelivered, failures, boundary.size].join(" "), () => {});
+    return failures === 0;
+  },
+};
 function save() { sessionStorage.setItem(handoverKey, JSON.stringify(report)); }
 window.addEventListener("pagehide", () => { hiding = true; save(); }, { once: true, capture: true });
 
@@ -17,7 +51,9 @@ window.aurigaTestBridge = (invoke, listen) => ({
     if (command === "desktop_send_frame") {
       const { type, subscriptionId: id } = payload.frame;
       if (type === "subscribe") {
-        if (live.has(id) || pending.has(id)) failures++;
+        if (known(id) || !/^[0-9a-f-]{36}-(?:watch|stream)-[0-9]+$/.test(id)) failures++;
+        issued.add(id);
+        issuedPrefixes.add(prefixOf(id));
         live.add(id);
       } else if (type === "unsubscribe") {
         if (!live.delete(id)) failures++;
@@ -28,6 +64,7 @@ window.aurigaTestBridge = (invoke, listen) => ({
             save();
             return new Promise(() => {}); // 此页不会收到成功承诺，下一页按原标识接力。
           }
+          report.direct.push(id);
           save();
         }
       }
@@ -41,7 +78,25 @@ window.aurigaTestBridge = (invoke, listen) => ({
       if (name === "auriga://close-guard-active") guards++;
       if (name === "auriga://server-frame" && pending.has(event.payload?.subscriptionId) &&
           event.payload.type !== "subscription_closed") oldReceived++;
-      callback(event);
+      const frame = event.payload;
+      if (name !== "auriga://server-frame" || !update(frame)) return callback(event);
+      // 正式分发是同步的。保持所有旧帧原样转交，逐帧查真实回调次数和对象身份。
+      if (!frame.subscriptionId?.startsWith("verify-") && !known(frame.subscriptionId)) failures++;
+      if (direct.has(frame.subscriptionId)) directAtBridge++;
+      if (issued.has(frame.subscriptionId)) {
+        const key = updateKey(frame);
+        if (bridgedCurrent.has(key)) failures++;
+        bridgedCurrent.add(key);
+      }
+      const active = Number(live.has(frame.subscriptionId));
+      activeFrames += active;
+      const before = delivered;
+      dispatching = frame;
+      try { callback(event); }
+      finally {
+        dispatching = undefined;
+        if (delivered - before !== active) failures++;
+      }
     });
     return () => {
       if (!channels.delete(name)) failures++;

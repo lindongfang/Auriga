@@ -108,6 +108,8 @@ if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 
 `Handover` 对同一 Vue 源和生产模式配置[增加测试包装](../suites/desktop-workbench/vue-handover-build.mjs)，不改源码、原生程序逻辑或默认配置。每次只存合成窗口的旧订阅标识及计数，在奇数页退出时暂挂三个实际退订。新页打开同一会话后应先有六个已占名额，释放旧标识收到三个关闭确认后回到三个。最后一次在释放前完成真实审批，核查旧帧到达时的结果。偶数页退出直接退订。五个监听的注册和退订调用指节点目录四个通道及一个关闭确认，不包含测量脚本自身、窗口尺寸通道或 WebView 内部对象。各页都验证设置快捷键和原生关闭确认，离线复核交付次数。
 
+`node --test testing/suites/desktop-workbench/vue-handover.test.mjs` 可单独检查观察脚本的正反例。交接副本另在正式客户端的状态、增量回调入口计数，找不到唯一插入点则构建失败。逐页保留 `TRACE route`。原始前缀数含旧页，已发起的本页前缀须恰好一个且未复用。即时退订的旧帧只按上一页实际退订的完整标识认定，分别记观察数与到桥数。所有帧原样转发。以容量探测开始时观察到的本页更新为界，探测结束时按标识和序号逐一比对两侧。每次同步分发时本页活动更新恰好进入业务一次，旧页零次。未知标识、重复、已收到关闭回执后的更新、旧帧进入业务、回调遗漏或重复都失败。这里只记录汇总数，不能代替节点余量、窗口动作、交叠序号及离线核对。
+
 [窗口测量](../suites/desktop-workbench/vue-window-timing.ps1)使用[单包指南](windows-node-desktop.md#3-普通窗口与受控长回合)中的两份静态夹具和同版对端工具，先对程序、依赖、架构和哈希逐一核对。每次以独占的测试用户环境和新证据目录调用 `pwsh -NoProfile -File`。使用普通候选目录或经核验的解包程序对，保留相同的 `-ReleaseDir`、`-AcpMock`、`-CodexMock`、`-PeerTest` 和 `-EvidenceRoot` 参数格式。分别运行不带额外选项的五轮组、`-Recovery`、`-Scenario active` 和 `-Scenario approval`。`-Diagnostic` 只供单轮排障。另运行 `node testing/suites/desktop-workbench/vue-startup.mjs --target-dir "$area\candidate" --release` 观察自动退出启动组。两条测量链分开记录。普通窗口如无法直接测到附着时刻，保留未验。
 
 DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静态驱动放在测试程序旁，独立核对架构、哈希与依赖。将进程级 `AURIGA_TEST_DESK_RELEASE_DIR` 分别指向已核验的默认程序对与候选程序对目录，避免测试构建覆盖被测程序。每次在单独进程运行，退出后检查节点、目录锁和端点释放。保留五轮数据及中位数，同时按 IVS-009 记录普通窗口逐轮实测。

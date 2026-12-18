@@ -34,7 +34,7 @@ function withObserver(kind, source) {
   const dir = mkdtempSync(join(app, "dist", "qa-" + kind + "-"));
   if (handover || kind === "files" || kind === "receipts" || kind === "paste") {
     const testBuild = fileURLToPath(new URL("vue-handover-build.mjs", import.meta.url));
-    const result = spawnSync(process.execPath, [testBuild, app, dir], {
+    const result = spawnSync(process.execPath, [testBuild, app, dir, kind], {
       cwd: app, stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
     });
     assert.equal(result.status, 0);

@@ -115,6 +115,14 @@ function Test-Refresh([switch]$Handover,[switch]$Concurrent) {
       throw 'bad measurement'
     }
     $row=$Matches
+    if ($Handover) {
+      $route=(Find-Marker 'R02-route' 'Button' 20).Current.Name
+      if ($route -notmatch '^R02-route (?:\d+ ){9}\d+$') { throw 'bad route result' }
+      $routing=@($route.Split(' ')[1..10] | ForEach-Object { [int]$_ })
+      Write-Host "TRACE route page=$($routing[0]) raw=$($routing[1]) issued=$($routing[2]) direct=$($routing[3]) bridged=$($routing[4]) active_frames=$($routing[5]) delivered=$($routing[6]) stale=$($routing[7]) errors=$($routing[8]) boundary=$($routing[9])"
+      if ($routing[0] -ne $i -or $routing[2] -ne 1 -or $routing[5] -lt 1 -or $routing[5] -ne $routing[6] -or
+          $routing[7] -ne 0 -or $routing[8] -ne 0 -or $routing[9] -lt 1) { $invalid=$true }
+    }
     Write-Host "TRACE page=$($row[1]) active=$($row[2]) free=$($row[3]) released=$($row[4]) valid=$($row[5]) pagehide=$($row[6]) scopes=$($row[7]) duplicate=$($row[8])"
     if ([int]$row[1] -ne $i -or [int]$row[2] -ne $base -or [int]$row[3] -ne (16-$base) -or
         [int]$row[3] -ne [int]$row[4] -or $row[5] -ne '1' -or [int]$row[6] -ne $i) { $invalid=$true }
