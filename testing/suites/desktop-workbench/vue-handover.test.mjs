@@ -29,7 +29,11 @@ async function page(change) {
   };
   const previous = { pages: 9, hide: 9, seen: [] };
   const prior = { delayed: [], removed: 4, stopped: 5, direct: ids(old) };
-  const sessionStorage = { getItem: key => JSON.stringify(key === "r02-observation" ? previous : prior) };
+  const records = new Map([
+    ["r02-observation", JSON.stringify(previous)],
+    ["r02-handover", JSON.stringify(prior)],
+  ]);
+  const sessionStorage = { getItem: name => records.get(name) ?? null };
   const document = {
     body: { append: el => buttons.push(el) },
     createElement: () => ({ addEventListener(ev, fn) { this.run = fn; } }),
