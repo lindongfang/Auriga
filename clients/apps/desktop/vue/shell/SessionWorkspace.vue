@@ -114,7 +114,9 @@ function closeStage() {
   origin = undefined;
   void nextTick(() => {
     if (target?.isConnected && target.getClientRects().length) target.focus();
-    else if (detail.value) detail.value.focus();
+    else if (target && stageToggle.value?.getClientRects().length && !stageToggle.value.disabled) {
+      stageToggle.value.focus();
+    } else if (detail.value) detail.value.focus();
     else switcher.value?.focus();
   });
 }
@@ -461,6 +463,7 @@ function openEditor(kind: Parameters<Management["edit"]>[0], origin: EventTarget
 }
 const switcher = ref<InstanceType<typeof NodeSwitcher>>();
 const detail = ref<HTMLElement>();
+const stageToggle = ref<HTMLButtonElement>();
 onMounted(() => switcher.value?.focus());
 watch(() => s.selected?.sessionId, async id => {
   await nextTick();
@@ -911,10 +914,10 @@ const chatStatusDot = computed(() => {
                 </div>
               </div>
 
-              <button v-if="width < 640" type="button" class="icon-btn" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)">
+              <button v-if="width < 640" ref="stageToggle" type="button" class="icon-btn" aria-label="打开协作区" @click="showStage('任务', $event.currentTarget)">
                 <WorkbenchIcon name="panel-right" :size="14" />
               </button>
-              <button v-else type="button" class="icon-btn" :class="{ 'is-open': !!page }"
+              <button v-else ref="stageToggle" type="button" class="icon-btn" :class="{ 'is-open': !!page }"
                       :aria-label="page ? '关闭协作区' : '打开协作区'"
                       :title="(page ? '收起' : '展开') + '右侧面板（' + modHint + 'J）'"
                       :disabled="!s.history"

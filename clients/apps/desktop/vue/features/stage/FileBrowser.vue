@@ -44,6 +44,7 @@ const opened = shallowRef<Entry>();
 watch(opened, val => emit("openChange", !!val), { immediate: true });
 const doc = shallowRef<CodeDocument>();
 const root = ref<HTMLElement>();
+const backButton = ref<HTMLButtonElement>();
 const last = shallowRef<Entry>();
 const isLoading = ref(true);
 const pathCopied = ref(false);
@@ -283,7 +284,7 @@ async function loadWorkspaceFiles(initialOpen = false, refresh = false) {
   noChanges.value = result.empty;
   if (initialOpen && (requested || exact)) {
     const entry = rows.value.find(file => file.path === (exact ?? requested?.path) && (!exact || commandFile(file)));
-    if (entry) void open(entry);
+    if (entry) void open(entry, { fromListLoad: true });
     else listError.value = "引用文件不在当前清单中";
   }
 }
@@ -299,7 +300,7 @@ onMounted(async () => {
   await loadWorkspaceFiles(true);
 });
 
-async function open(entry: Entry) {
+async function open(entry: Entry, { fromListLoad = false } = {}) {
   cancel();
   current = new AbortController();
   const { signal } = current;
@@ -308,7 +309,12 @@ async function open(entry: Entry) {
   doc.value = undefined;
   warning.value = "";
   pathCopied.value = false;
-  void nextTick(() => root.value?.focus());
+  void nextTick(() => {
+    if (signal.aborted) return;
+    const active = document.activeElement;
+    if (fromListLoad && active && active !== document.body && !root.value?.contains(active)) return;
+    (review.value ?? root.value)?.focus();
+  });
   try {
     const result = await readDocument(props.actions.review, props.session, entry, signal);
     if (signal.aborted) return;
@@ -343,12 +349,15 @@ async function copyOpenedPath() {
 }
 
 const review = ref<InstanceType<typeof CodeReview>>();
+watch(review, viewer => {
+  if (document.activeElement === root.value) viewer?.focus();
+}, { flush: "post" });
 function escape() {
   if (!opened.value) return false;
   if (!review.value?.escape()) back();
   return true;
 }
-defineExpose({ escape });
+defineExpose({ escape, backButton });
 
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || !opened.value) return;
@@ -371,16 +380,16 @@ function splitPath(path: string) {
 
 <template>
   <div ref="root" tabindex="-1" class="browser" @keydown="keydown">
-    <div v-if="!history" class="browser-chrome" :class="{ 'is-sr-search': !!opened }">
+    <div v-if="!history && !opened" class="browser-chrome">
       <div class="file-search-wrap">
         <WorkbenchIcon name="search" :size="13" class="file-search-ico" />
         <input v-model="query" class="filter-input" type="search" aria-label="筛选文件" placeholder="搜索文件…" />
-        <button v-if="query && !opened" type="button" class="file-search-clear" aria-label="清除搜索" title="清除搜索" @click="query = ''">
+        <button v-if="query" type="button" class="file-search-clear" aria-label="清除搜索" title="清除搜索" @click="query = ''">
           <WorkbenchIcon name="x" :size="12" />
         </button>
       </div>
 
-      <div v-if="!opened" class="stage-filter-bar">
+      <div class="stage-filter-bar">
         <div class="stage-filter-tabs" role="tablist" aria-label="文件筛选">
           <button type="button" role="tab" class="stage-filter-btn" :class="{ active: fileFilter === 'all' }"
                   :aria-selected="fileFilter === 'all'" @click="selectFilter('all')">全部</button>
@@ -402,7 +411,7 @@ function splitPath(path: string) {
       <div class="opened-top-chrome" :class="{ 'has-doc': !!doc && !warning }">
         <header class="opened-head stage-top" data-tauri-drag-region>
           <div class="opened-head-left">
-            <button type="button" class="back-btn"
+            <button ref="backButton" type="button" class="back-btn"
                     :aria-label="history ? '返回' + returnLabel : '返回文件列表'"
                     @click="back">
               <WorkbenchIcon name="chevron-left" :size="13.5" />
@@ -513,7 +522,7 @@ function splitPath(path: string) {
   display: flex;
   flex-direction: column;
   overflow-wrap: anywhere;
-  outline: none;
+  outline-offset: -2px;
 }
 
 .browser-chrome {
@@ -526,7 +535,6 @@ function splitPath(path: string) {
   flex-shrink: 0;
 }
 
-.browser-chrome.is-sr-search,
 .sr-only {
   position: absolute;
   width: 1px;

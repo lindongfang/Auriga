@@ -114,7 +114,10 @@ async function copyInspectJson() {
 function focusPanel() {
   if (close.value?.getClientRects().length) close.value.focus();
   else if (backBtn.value?.getClientRects().length) backBtn.value.focus();
-  else panelEl.value?.focus();
+  else {
+    const detail = snapBrowser.value ?? browser.value ?? agents.value;
+    (detail?.backButton ?? panelEl.value)?.focus();
+  }
 }
 onMounted(focusPanel);
 onBeforeUnmount(() => {

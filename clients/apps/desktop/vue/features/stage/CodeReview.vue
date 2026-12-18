@@ -156,7 +156,7 @@ function escape() {
   root.value?.focus();
   return true;
 }
-defineExpose({ escape });
+defineExpose({ escape, focus: () => root.value?.focus() });
 
 function choose(n: number, shift: boolean) {
   selection.value = computeNextLineSelection(selected.value, selection.value.anchor, n, shift);
@@ -186,7 +186,6 @@ async function copy(text: string) {
 }
 
 onMounted(() => {
-  root.value?.focus();
   const range = props.initial;
   if (range?.start && range.end) {
     split.value = false;
@@ -332,7 +331,20 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
-  outline: none;
+  position: relative;
+  isolation: isolate;
+  outline-offset: -2px;
+}
+
+/* 固定行号和分栏表头会遮住容器内侧的焦点环。 */
+.code-viewer:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--level-float);
+  pointer-events: none;
+  outline: inherit;
+  outline-offset: inherit;
 }
 
 .tools {

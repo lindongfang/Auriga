@@ -14,6 +14,34 @@ async function setup(page: Page, prompts: string[]) {
   return { ...f, check, ref };
 }
 
+for (const pending of ["清单", "正文"]) {
+  test(`VREF-002 VI-055 迟到的文件${pending}不能抢走正在输入的草稿焦点`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const { open, button, stage, probe, errors } = await candidate(page, true, [source]);
+    if (pending === "清单") {
+      await page.evaluate(() => (window as typeof window & { archiveMode(mode: string): void }).archiveMode("files"));
+      await button("定位工作区文件 @src/a.ts:L3-L8").click();
+      await expect(stage).toContainText("正在读取清单");
+    } else {
+      await open();
+      await button("slow").press("Enter");
+      await expect(stage).toContainText("正在读取文件");
+      await expect(stage.locator(".browser")).toBeFocused();
+      await expect(stage.locator(".browser")).toHaveCSS("outline-style", "solid");
+    }
+    const input = page.getByLabel("消息正文");
+    await input.fill("draft");
+    await expect(input).toBeFocused();
+    await probe(true);
+    await expect(stage.locator(".code")).toContainText(pending === "正文" ? "late" : "file-marker");
+    await expect(input).toBeFocused();
+    await page.keyboard.type("!");
+    await expect(input).toHaveValue("draft!");
+    expect((await probe()).calls).not.toContain("session_prompt");
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const width of [1280, 390]) test.describe(String(width), () => {
   test.use({ viewport: { width, height: width === 390 ? 600 : 800 } });
   test("VREF-001 消息原文与只读范围", async ({ page }) => {
@@ -67,14 +95,23 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await check();
   });
 
-  test("VREF-002 跨节点丢弃迟到的清单", async ({ page }) => {
-    const { ref, button, probe, check, stage } = await setup(page, [source]);
+  for (const pending of ["清单", "正文"]) test(`VREF-002 跨节点丢弃迟到的${pending}`, async ({ page }) => {
+    const { ref, button, probe, check, stage } = await setup(page, [source, "[引用工作区文件: @slow]"]);
     const input = page.getByLabel("消息正文");
     await input.fill("local");
-    await page.evaluate(() => (window as typeof window & { archiveMode(mode: string): void }).archiveMode("files"));
-    await ref("src/a.ts:L3-L8").click();
-    await expect(stage).toContainText("正在读取清单");
-    await button("关闭协作区").click();
+    if (pending === "清单") {
+      await page.evaluate(() => (window as typeof window & { archiveMode(mode: string): void }).archiveMode("files"));
+      await ref("src/a.ts:L3-L8").click();
+      await expect(stage).toContainText("正在读取清单");
+      await button("关闭协作区").click();
+    } else {
+      await ref("slow").click();
+      await expect(stage).toContainText("正在读取文件");
+      await page.keyboard.press("Escape");
+      await expect(button("slow")).toBeFocused();
+      await page.keyboard.press("Escape");
+    }
+    await expect(stage).toHaveCount(0);
     await expect(input).toHaveValue("local");
     await button("返回列表").click();
     await button("切换节点").click();
@@ -85,7 +122,9 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await expect(input).toBeFocused();
     await expect(input).toHaveValue("remote");
     await expect(stage).toHaveCount(0);
-    expect((await probe()).calls).not.toContain("workspace_read_file");
+    expect((await probe()).targets.filter(t => t.includes("/workspace_"))).toEqual(pending === "清单"
+      ? ["L/workspace_files_list/a/"]
+      : ["L/workspace_files_list/a/", "L/workspace_read_file/a/slow"]);
     await check();
   });
 });

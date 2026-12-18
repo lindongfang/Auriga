@@ -161,7 +161,11 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     await stage.locator(".del span").first().click();
     await expect(stage).toContainText("@src/a.ts:L2-L5");
     await button("页内搜索").click();
-    await page.getByLabel("筛选文件").focus();
+    await expect(page.getByLabel("筛选文件")).toHaveCount(0);
+    const copyPath = button("复制文件路径");
+    await expect(copyPath).toBeInViewport();
+    await copyPath.focus();
+    await expect(copyPath).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.getByLabel("查找代码")).toHaveCount(0);
     await expect(stage).toContainText("@src/a.ts:L2-L5 · 4 行");

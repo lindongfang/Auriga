@@ -16,6 +16,40 @@ async function candidate(page: Page, theme = "daylight") {
   return { errors, probe, button, stage, enter };
 }
 
+test("VAGT-002 VI-051 调宽后缩窗还焦子代理返回按钮，Esc 保留列表层", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const { button, stage, enter, errors } = await candidate(page);
+  const divider = page.getByRole("separator", { name: "调整协作区" });
+  await divider.press("ArrowLeft");
+  await expect(divider).toBeFocused();
+  await page.setViewportSize({ width: 1139, height: 700 });
+  const back = button("返回子代理列表");
+  await expect(back).toBeFocused();
+  await expect(back).toHaveCSS("outline-style", "solid");
+  await expect(back).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("Escape");
+  await expect(enter).toBeFocused();
+  await expect(stage).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(stage).toBeHidden();
+  await expect(button("子代理")).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test("VAGT-002 VI-054 键盘进入子代理保留可见的标题焦点", async ({ page }) => {
+  const { enter, stage, errors } = await candidate(page);
+  await page.keyboard.press("Escape");
+  await expect(enter).toBeFocused();
+  await enter.press("Enter");
+  const title = stage.locator("h3");
+  await expect(title).toBeFocused();
+  await expect(title).toHaveCSS("outline-style", "solid");
+  await expect(title).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(enter).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
 test("VAGT-001 切换子代理不接纳迟到的旧页", async ({ page }) => {
   const { button, probe, stage, errors } = await candidate(page);
   await button("加载后续消息").click();

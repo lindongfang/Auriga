@@ -91,7 +91,9 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect(await probe()).toEqual([false, true]);
     await button("src/plain.ts").click();
     await expect(stage.locator(".code")).toContainText("plain-file");
+    await expect(page.getByRole("searchbox", { name: "筛选文件" })).toHaveCount(0);
     await button("返回文件列表").click();
+    await expect(page.getByLabel("筛选文件")).toHaveValue("plain");
     await page.getByLabel("筛选文件").fill("");
     await tab("变更").click();
     await refresh("unknown");

@@ -34,3 +34,75 @@ test("VPRD-002 D-08 独立调宽协作区与审阅，临时缩窗保留宽度", 
   await expect(stage).toHaveCSS("width", "700px");
   expect(errors).toEqual([]);
 });
+
+test("VPRD-002 VI-054 键盘进入实时文件有焦点，返回时定位原文件", async ({ page }) => {
+  const { open, button, stage, errors } = await candidate(page);
+  await open();
+  const entry = button("src/a.ts");
+  await entry.press("Enter");
+  await expect(stage.locator(".code")).toBeVisible();
+  const viewer = stage.getByRole("region", { name: "代码审阅" });
+  await expect(viewer).toBeFocused();
+  await expect(viewer).toHaveCSS("outline-style", "solid");
+  await expect(viewer).toBeInViewport();
+  await page.keyboard.press("Control+f");
+  await expect(page.getByLabel("查找代码")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toBeFocused();
+  await expect(viewer).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await expect(entry).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+for (const history of [false, true]) {
+  test(`VPRD-002 VI-051 ${history ? "历史快照" : "工作区文件"}从键盘调宽转抽屉时可见还焦`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const { open, button, stage, errors } = await candidate(page);
+    const trigger = button(history ? "审阅快照 · src/a.ts" : "src/a.ts");
+    if (history) await page.locator(".reader details").first().locator("summary").click();
+    else await open();
+    await trigger.click();
+    await expect(stage.locator(".code")).toBeVisible();
+
+    const divider = page.getByRole("separator", { name: "调整协作区" });
+    await divider.press("ArrowLeft");
+    await expect(divider).toBeFocused();
+    await page.setViewportSize({ width: 1139, height: 700 });
+    const back = button(history ? "返回消息" : "返回文件列表");
+    await expect(back).toBeFocused();
+    await expect(back).toHaveCSS("outline-style", "solid");
+    await expect(back).toHaveCSS("outline-width", "2px");
+    await page.keyboard.press("Tab");
+    const copy = button("复制文件路径");
+    await expect(copy).toBeFocused();
+    await expect(copy).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 700 });
+    await expect(copy).toBeFocused();
+    await expect(copy).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    if (history) await expect(stage).toBeHidden();
+    else await expect(stage).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("VPRD-002 VI-053 窄窗卸载原文件入口后回到可见的协作区入口", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const { open, button, stage, errors } = await candidate(page);
+  await open();
+  await button("src/a.ts").click();
+  await expect(stage.locator(".code")).toBeVisible();
+  await page.getByRole("separator", { name: "调整协作区" }).press("ArrowLeft");
+  await page.setViewportSize({ width: 390, height: 700 });
+  await expect(button("收起抽屉")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(button("src/a.ts")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(stage).toBeHidden();
+  const trigger = button("打开协作区");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveCSS("outline-style", "solid");
+  expect(errors).toEqual([]);
+});

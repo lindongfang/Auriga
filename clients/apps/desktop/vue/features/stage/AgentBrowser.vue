@@ -61,6 +61,7 @@ const history = computed(() => {
 });
 
 const root = ref<HTMLElement>();
+const backButton = ref<HTMLButtonElement>();
 const title = ref<HTMLElement>();
 const busy = ref(false);
 const failed = ref(false);
@@ -114,7 +115,7 @@ function escape() {
   void nextTick(() => (root.value?.querySelectorAll<HTMLElement>("button.agent")[index] ?? trigger)?.focus());
   return true;
 }
-defineExpose({ escape });
+defineExpose({ escape, backButton });
 
 function step(e: KeyboardEvent) {
   if (!agent.value || e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
@@ -187,7 +188,7 @@ function statusLabel(status?: string) {
       <div class="detail-top-chrome">
         <header class="detail-head stage-top" data-tauri-drag-region>
           <div class="detail-head-left" data-tauri-drag-region>
-            <button type="button" class="back-btn" aria-label="返回子代理列表" @click="direct = false; escape()">
+            <button ref="backButton" type="button" class="back-btn" aria-label="返回子代理列表" @click="direct = false; escape()">
               <WorkbenchIcon name="chevron-left" :size="13.5" />
               <span>子代理</span>
             </button>
@@ -289,7 +290,6 @@ function statusLabel(status?: string) {
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-primary);
-  outline: none;
   display: flex;
   align-items: center;
   gap: 6px;

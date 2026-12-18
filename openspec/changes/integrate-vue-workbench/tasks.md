@@ -39,7 +39,7 @@
 - [x] 6.9 WP6 按 D-13 更新验收依据，核对发布承接、必验覆盖和原 796 条结果保全，完成双校验和受影响的编码前复核。
 - [ ] 6.10 WP6 按 EX-06 单独补足普通热附着计时证据，按 IVS、IVW、IVL 及有效存量核对修复与反例，按 D-14 至 D-16 验证 #582 前后两组消费者、运行中同写法附着与跨写法重开。保留 NPKG-Q01 原要求和切换阻断，核对历史指标及新增影响，补齐可执行的必要回归。记录未过项、归属和可继承证据。核对干净提交后交原 R1 独立验收及两视角复核。
 
-  接续进度见[开发验证](plan.md#接续开发验证2026-12-18)。已核实既有普通窗口热握手、双基准及新旧前端双核，已备[专项交接](../../../docs/plans/frontend-integration-prep/backend-blockers.md)和[第 6 批清单](../../../docs/plans/frontend-integration-prep/cutover-readiness.md)。实窗、交叉平台和同版独立核验另列，未切换。
+  接续进度见[开发验证](plan.md#接续开发验证2026-12-18)。已核实既有普通窗口热握手、双基准及新旧前端双核，已备[专项交接](../../../docs/plans/frontend-integration-prep/backend-blockers.md)和[第 6 批清单](../../../docs/plans/frontend-integration-prep/cutover-readiness.md)。已核对旧 796 条映射、同锁两版消费者、Windows 独占项及视觉矩阵，已修复并定向复测 VI-051 至 055 的可见焦点、输入保护和逐层返回。实窗、交叉平台和同版独立核验另列，未切换。
 
 ## 7. 集成交付
 
