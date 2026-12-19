@@ -65,6 +65,12 @@ cargo test --locked --offline -p auriga-node --all-features --test mock_acp_harn
 cargo test --locked --offline -p auriga-node --all-features --test transcript_anti_bloat_host -- --ignored --exact barriers::history_matrix::budget::imb_025_unknown_before_reopen --test-threads=1 --nocapture
 ```
 
+### 专项复验入口
+
+- 先独占预编译两种驱动，核可执行文件各一个。除上面原例外，末级名分别替换为 `imb_025_per_field_writes_list_page_and_detail`、`hseg_002_003_scoped_message_updates` 运行。去掉 `--ignored --exact` 和名称，单线程联跑普通套件，包含 IMB-026 和 HSEG-005。Release 计量另按 PV3，不设置真实样本路径。
+- HSEG-004 在私有空临时目录中设 `AURIGA_HSEG_ROLE=writer`，从候选执行 `cargo test --locked --offline -p auriga-transcript-store --all-features --test history_objects -- --ignored --exact hseg_004_cross_version --test-threads=1`。程序关库后将该目录下的 `vi041-writer` 复制为同级 `vi041-reader`。在固定 86e8568f 导出仅叠加同一 `crates/transcript-store/tests/history_objects.rs` 测试源，另设目标目录、同一临时目录与角色 `reader` 执行相同命令。仅在测试副本上验证。
+- 若 PV4 默认端口被占用，复制 Playwright 配置到忽略目录，只重定位相对路径并改用三个独占端口，保留原用例、内核、超时和断言。宿主桥同样允许将配置与桥中的回环端口同步改到 44186，按摘要核对用例，再单独运行。证据根 `testing/runs/fix-vi-041-history/`。
+
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
@@ -72,8 +78,19 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 ## Verification Results
 
-基线 Windows 11，原 D 盘 v041review62 原件缺失。比对 EX-13 夹具和 c368357c 至固定提交的三份文档差异。独占构建两驱动各一份，原例 1 项命中 1 失败、退出 101。列表和页解压为零，单锚点终序 2 和快照断言通过，首段 offset 0 解压 131073，detail_received=false。见 `testing/runs/fix-vi-041-history/dev/red.log` 及同目录驱动摘要。
+基线 Windows 11，原 D 盘 v041review62 原件缺失。比对 EX-13 夹具和 c368357c 至固定提交的三份文档差异。独占构建两驱动各一份，原例 1 项命中 1 失败、退出 101。列表和页解压为零，单锚点终序 2 和快照断言通过，首段 offset 0 解压 131073，detail_received=false。见 `testing/runs/fix-vi-041-history/dev/red.log`（3C3ED039E01563E9） 及同目录驱动摘要。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | HSEG-001 | coder | 86e8568f | failed | 原故障证据，非修复后验收 |
+
+### 开发复验
+
+Windows 11 x64、SSD、内存约 32 GiB，Rust/Cargo 1.98.1、Node 22.20.0。两份锁缓存安装成功。均为合成用例。证据按上述根目录定位，以下为开发验证，独立结论分开记录。
+
+- PV1 两项结构校验、格式与两包全目标全特性 Clippy 通过。首次构建的长度类型、测试借用和静态告警已修正。见 `dev/{single,spec,fmt,lint-final}.log`。
+- PV2 展示库普通 67 项通过，含窗口上下界、字面标识、短行内长度、旧件及事务中途失败。曾在另一轮可执行文件使用中遇到链接失败，串行复验通过。协议 45 项、分层和依赖及 Harness 规则 44 项通过。见 `dev/{store-final,protocol,layers}.log`。旧读者用同源测试 40E5CC722BC1B75C。基线旧件矩阵因解压计量失败，候选矩阵和回滚 2/2，候选写、基线读各 1/1。见 `compatdev/{legacy-red,candidate,writer,reader,cross-sha}-done.log`。
+- PV3 见 `dev/host.log`，普通宿主 31 项全过。四个忽略项另跑。原例首次并行复验在命令接收超时，未到正文断言。保留 `dev/green.log` 失败，串行复验 `dev/imb_025_unknown_before_reopen.log`（CA07207F14AC4238）1/1，重开前后均保留 262141、丢弃 437921 字节，页和列表零解压，详情峰值 131072。分字段和主子多次修订各 1/1，见 `dev/imb_025_per_field_writes_list_page_and_detail.log`、`dev/hseg_002_003_scoped_message_updates.log`。
+- PV3 Release 合成计量 1/1。五轮十库，8 和 16 MiB 各轮对象写入 6968032 和 13935879 字节，封存段重写与首屏解压均为零，详情峰值 65536 字节，宿主首屏 5418–12259 微秒。详见 `dev/profile.log`。未测实际样本、工作集及首屏绘制。
+- PV4 内存宿主的修前单元两种条目均失败、双核各 1 项失败。修后静态 24、单元 976、构建隔离 3、双核 14 项全过。原端口占用时改用 44175–44177。见 `vue/{red-unit,red-browser,clients-final,preview,browser-isolated}.log`。真实宿主桥的普通主子详情单列。并行构建期间首轮 6/12，追加等待、30 秒内未读完和退出超时保留在 `dev/host-vue.log`（05D42C147B99FE5E）。
+- 宿主桥默认端口占用记录于 `dev/host-vue-solo.log`。改用 44186，源用例摘要一致（D282A4A921AA4B1E），见 `dev/bridge-cases.log`。`dev/bridge-final.log` 10/12，WebKit 子域两项迟到响应在 30 秒内未读完。保留相同断言和超时，单独运行 `--project=webkit -g "child 迟到" --workers=1 --retries=0` 通过 2/2，见 `dev/bridge-webkit.log`。仍需在干净提交独立验收。

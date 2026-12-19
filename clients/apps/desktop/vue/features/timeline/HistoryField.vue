@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from "vue";
 import {
-  DetailInvalidated, detailBlock, detailError, detailName, detailWindow,
+  DetailInvalidated, detailBlock, detailError, detailName, detailWindow, isRetainedMessage,
   type DetailDirection, type DetailRef, type ReadHistoryDetail,
 } from "../../actions/history-detail";
 import type { Message } from "../../models";
 
 const props = defineProps<{ item: Message; reference: DetailRef; read?: ReadHistoryDetail | undefined }>();
 const field = computed(() => detailName(props.reference.field) || "未知字段");
-const block = computed(() => detailBlock(props.reference) || (!props.read ? "当前无法读取" : ""));
+const retained = computed(() => isRetainedMessage(props.item, props.reference));
+const block = computed(() => (!retained.value && detailBlock(props.reference)) || (!props.read ? "当前无法读取" : ""));
 type Mode = DetailDirection | "all";
 type Reader = ReturnType<typeof detailWindow>;
 
@@ -19,7 +20,7 @@ const loading = ref(false);
 const error = ref("");
 const progress = computed(() => {
   const count = view.value?.progress ?? 0;
-  if (view.value?.done) return "读取完成 · " + count + " 字节";
+  if (view.value?.done) return (retained.value ? "保留内容读取完成" : "读取完成") + " · " + count + " 字节";
   const total = props.reference.rawBytes;
   return "已读 " + count + (total == null ? " 字节 · 总长度未知" : " / " + total + " 字节");
 });
@@ -108,10 +109,11 @@ function scroll() {
   <section class="history-field" :class="{ expanded: open }" :aria-label="field + '详情'">
     <div class="controls">
       <span>{{ field }}预览</span>
+      <span v-if="retained" class="field-warning">原文已裁剪 · 丢弃 {{ reference.discardedBytes }} 字节</span>
       <span v-if="block" class="field-warning">{{ block }}</span>
       <template v-else>
         <button type="button" :aria-expanded="open" @click="open ? reset() : load('next')">
-          {{ (open ? "收起" : "展开") + field }}
+          {{ (open ? "收起" : "展开") + (retained ? "保留正文" : field) }}
         </button>
         <span v-if="!open">{{ reference.rawBytes == null ? "总长度未知" : reference.rawBytes + " 字节" }}</span>
         <span v-else class="progress">{{ progress }}</span>
@@ -121,12 +123,14 @@ function scroll() {
           <button v-if="view?.earlier" type="button" @click="load('previous')">上一段</button>
           <button v-if="view?.later" type="button" @click="load('next')">下一段</button>
           <button v-else-if="!view?.done" type="button" @click="load('next')">继续读取</button>
-          <button v-if="!view?.done" type="button" @click="load('all')">完整展开</button>
+          <button v-if="!view?.done" type="button" @click="load('all')">
+            {{ retained ? "展开全部保留内容" : "完整展开" }}
+          </button>
         </template>
       </template>
     </div>
     <div v-if="loading || error" role="status" :class="{ 'field-warning': error }">{{ error || "正在读取…" }}</div>
-    <pre v-if="view?.pages.length" ref="body" class="selectable-content" tabindex="0" :aria-label="field + '原文'"
+    <pre v-if="view?.pages.length" ref="body" class="selectable-content" tabindex="0" :aria-label="retained ? '保留正文' : field + '原文'"
          @scroll.passive="scroll"><span v-for="page in view.pages" :key="page.position.offset">{{ page.text }}</span></pre>
     <span v-if="view?.done && view.progress === 0">原文为空</span>
   </section>

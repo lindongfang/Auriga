@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { HistoryDetailParams } from "@auriga/contract-client";
 
-type Scenario = "long" | "facts" | "messages" | "live" | "inline" | "reference";
+type Scenario = "retained" | "long" | "facts" | "messages" | "live" | "inline" | "reference";
 type Probe = { calls: HistoryDetailParams[]; copies: number[]; writes: string[] };
 const action = (root: Page | Locator, name: string) => root.getByRole("button", { name, exact: true });
 
@@ -38,7 +38,22 @@ async function open(page: Page, scenario: Scenario) {
         stamp: { generation: "g", eventSeq: n, anchorSeq: n }, mergeMode: "replace",
         details: mode === "inline" ? null : [{ field, revision, rawBytes: encoder.encode(text).length, status: "available" }] };
     };
-    const items = mode === "facts" ? [
+    function retained(n: number, kind: string) {
+      // HSEG-001 两批实际保留字节。按已知窗口切原始输入，不从预览或正文标识推断范围。
+      const source = [1, 2].map(seq => "part-" + seq + "界🌱".repeat(50_000) + "尾-" + seq).join("");
+      const bytes = encoder.encode(source);
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      const text = decoder.decode(bytes.subarray(0, 104841)) + "\n...[truncated by auriga-transcript]...\n" +
+        decoder.decode(bytes.subarray(-157260));
+      const anchorSeq = n * 2 - 1, eventSeq = n * 2;
+      const revision = [anchorSeq, eventSeq, 0].join("-");
+      bodies.set(revision, text);
+      return { kind, itemKey: "same", turnIndex: n, isComplete: true, text: "预览",
+        stamp: { generation: "g", anchorSeq, eventSeq }, mergeMode: "replace",
+        details: [{ field: "message", revision, status: "truncated", rawBytes: encoder.encode(text).length,
+          discardedBytes: bytes.length - 104841 - 157260 }] };
+    }
+    const items = mode === "retained" ? [retained(1, "unknown"), retained(2, "tool_call")] : mode === "facts" ? [
       { ...item(1, "reasoning_block", "reasoning", "公开摘要"), display: { reasoningSource: "summary", blockIndex: 0 } },
       { ...item(2, "tool_call", "tool_input", "工具原始输入"),
         display: { input: "<img src=x>", output: "工具输出预览", category: "test", exitCode: 0, testCount: 0,
@@ -49,14 +64,17 @@ async function open(page: Page, scenario: Scenario) {
       item(2, "assistant_message"),
       ...(mode === "messages" ? [{ ...item(3, "user_prompt"), promptStatus: "cancelled_queued" }] : []),
     ];
-    let stream = "", seq = items.length, fault = "";
+    let stream = "", seq = mode === "retained" ? 4 : items.length, fault = "";
     let release: (() => void) | undefined;
     function part(p: HistoryDetailParams) {
       const bytes = encoder.encode(bodies.get(p.revision)!);
       const end = Math.min(bytes.length, p.offset + 65536);
       let binary = "";
       for (const byte of bytes.subarray(p.offset, end)) binary += String.fromCharCode(byte);
-      return { status: "complete", dataBase64: btoa(binary), ...(end < bytes.length && { nextOffset: end }) };
+      if (fault === "empty") return { status: "complete", dataBase64: "" };
+      if (fault === "short") return { status: "complete", dataBase64: btoa(binary) };
+      return { status: fault === "available" ? "available" : "complete", dataBase64: btoa(binary),
+        ...(end < bytes.length && { nextOffset: fault === "skip" ? end + 1 : end }) };
     }
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
       async writeText(value: string) {
@@ -109,6 +127,7 @@ async function open(page: Page, scenario: Scenario) {
         return { calls, copies, writes };
       },
       matchesSource(text: string, n: number) { return text === raw(n); },
+      matchesBody(text: string, revision: string) { return text === bodies.get(revision); },
     });
   }, scenario);
   const probe = (cmd = "") => page.evaluate(value =>
@@ -176,6 +195,49 @@ test("IVW-006 展示来源、缺失信息和原始字段保留纯文本", async 
     await expect(article(n + 1)).toContainText("读取完成");
   }
   expect((await probe()).calls.map(c => c.field)).toEqual(["reasoning", "tool_input", "diff_text"]);
+  await check();
+});
+
+test("HSEG-007 两类过程正文只读展开，错段不推进，裁剪提示始终保留", async ({ page }) => {
+  const { article, probe, check } = await open(page, "retained");
+  const warning = "原文已裁剪 · 丢弃 437921 字节";
+  for (const n of [1, 2]) {
+    const row = article(n);
+    const detail = row.getByLabel("正文详情");
+    const revision = n === 1 ? "1-2-0" : "3-4-0";
+    await expect(detail).toContainText(warning);
+    await expect(detail).toContainText("262141 字节");
+    await action(detail, "展开保留正文").click();
+    await expect(detail).toContainText("已读 65536");
+    await expect(detail).toContainText(warning);
+    const text = detail.getByLabel("保留正文", { exact: true });
+    const initial = await text.textContent();
+    for (const [i, fault] of ["available", "empty", "skip", "short"].entries()) {
+      await probe(fault);
+      await action(detail, i ? "重试" : "继续读取").click();
+      await expect(action(detail, "重试")).toBeVisible();
+      await expect(detail).toContainText("已读 65536");
+      expect(await text.textContent() === initial).toBe(true);
+    }
+    await probe("ok");
+    await action(detail, "重试").click();
+    await expect(detail).toContainText("已读 131072");
+    await action(detail, "展开全部保留内容").click();
+    await expect(detail).toContainText("保留内容读取完成 · 262141 字节");
+    await expect(detail).toContainText(warning);
+    expect(await text.evaluate((el, rev) =>
+      (window as typeof window & { matchesBody(body: string, rev: string): boolean })
+        .matchesBody(el.textContent ?? "", rev), revision)).toBe(true);
+    const calls = (await probe()).calls.filter(call => call.revision === revision);
+    expect(calls.map(({ subagentSessionId, ...call }) => ({ ...call, subagentSessionId: subagentSessionId ?? null })))
+      .toEqual([0, 65536, 65536, 65536, 65536, 65536, 131072, 196608].map(offset => ({
+        sessionId: "s", generation: "g", subagentSessionId: null, itemKey: "same", field: "message", revision, offset,
+      })));
+    for (const title of ["复制消息", "重新编辑", "重新编辑未发送消息"]) await expect(action(row, title)).toHaveCount(0);
+    await action(detail, "收起保留正文").click();
+    await expect(detail).toContainText(warning);
+  }
+  expect((await probe()).copies).toEqual([]);
   await check();
 });
 

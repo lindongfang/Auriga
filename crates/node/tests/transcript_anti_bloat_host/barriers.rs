@@ -22,6 +22,17 @@ impl Drop for Release<'_> {
 }
 const WAIT: Duration = Duration::from_secs(5);
 
+fn start_host(tmp: &support::TempTestDir) -> (HeadlessHost, Arc<ProbeHarnessPort>) {
+    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
+    let mut cfg = super::new_host_config(paths, "auriga-admission");
+    let port = Arc::new(ProbeHarnessPort::new());
+    cfg.probe_harness = Some(port.clone());
+    let host =
+        HeadlessHost::start_with_device_verifier(cfg, Box::new(support::AcceptMatchingTestJws))
+            .expect("host");
+    (host, port)
+}
+
 async fn setup(
     tmp: &support::TempTestDir,
 ) -> (
@@ -30,13 +41,7 @@ async fn setup(
     InProcessProtocolClient,
     String,
 ) {
-    let paths = HostPaths::from_data_dir(tmp.sub("data"), tmp.sub("logs")).expect("paths");
-    let mut cfg = super::new_host_config(paths, "auriga-admission");
-    let port = Arc::new(ProbeHarnessPort::new());
-    cfg.probe_harness = Some(port.clone());
-    let host =
-        HeadlessHost::start_with_device_verifier(cfg, Box::new(support::AcceptMatchingTestJws))
-            .expect("host");
+    let (host, port) = start_host(tmp);
     let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
     let ws = tmp.sub("ws");
     std::fs::create_dir_all(&ws).expect("workspace");

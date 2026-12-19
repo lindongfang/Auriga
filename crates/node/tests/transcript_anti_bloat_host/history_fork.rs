@@ -273,3 +273,102 @@ async fn imb_026_forked_running_child_retains_shared_objects() -> Check {
     store.shutdown()?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn hseg_005_shared_segments_survive_compaction() -> Check {
+    use auriga_protocol::HISTORY_DETAIL_BYTES as SIZE;
+    let tmp = TempTestDir::new_private("hseg-fork");
+    let (host, probe, mut owner, _) = setup(&tmp).await;
+    let (source, branch) = register_and_fork(&tmp, &mut owner).await;
+    let store = host.transcript_store().expect("store");
+
+    // 共享尾段也作为同根核心消息和分叉运行中子域的中间段，必须等末引用解除。
+    let [shared, tail, body, replaced, folded] = ["A", "B", "C", "X", "Y"].map(|s| s.repeat(SIZE));
+    let first = format!("{replaced}{shared}{tail}");
+    let second = format!("{folded}{shared}{tail}");
+    let mut original = entry(&source, GEN, 1, Kind::Unknown, &first);
+    append(store, original.clone());
+    append(store, entry(&source, GEN, 2, Kind::ToolCall, &second));
+    let core = format!("{body}{tail}{body}");
+    append(store, entry(&source, GEN, 3, Kind::AssistantMessage, &core));
+    append(
+        store,
+        delegation(&branch, GEN, 1, "running", SubagentStatus::Running),
+    );
+    let running = format!("{shared}{tail}{body}");
+    let mut child = entry(&branch, GEN, 2, Kind::Unknown, &running);
+    child.delta.subagent_session_id = Some("running".into());
+    child.delta.is_complete = false;
+    append(store, child);
+    store.flush_session_clean(&source)?;
+    store.flush_session_clean(&branch)?;
+
+    let conn = db(store.db_path());
+    let size = i64::try_from(SIZE)?;
+    let segment = |anchor: i64, index: i64| -> rusqlite::Result<String> {
+        conn.query_row(
+            "SELECT blob_id FROM history_segments WHERE root_session_id=?1 AND anchor_seq=?2
+                AND field='text' AND byte_offset=?3 AND byte_len=?4",
+            rusqlite::params![source, anchor, index * size, size],
+            |r| r.get(0),
+        )
+    };
+    let ids = [
+        segment(1, 0)?,
+        segment(2, 0)?,
+        segment(1, 1)?,
+        segment(1, 2)?,
+        segment(3, 0)?,
+    ];
+    let verify = |segments, expected: [u32; 5]| -> Check {
+        assert_eq!(
+            count(&conn, "SELECT count(*) FROM history_segments"),
+            segments
+        );
+        for (id, n) in ids.iter().zip(expected) {
+            assert_eq!(refs(store, id), n);
+            assert_eq!(blob_file_path(store.blobs_dir(), id)?.try_exists()?, n > 0);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blobs WHERE blob_id=?1)",
+                    [id],
+                    |r| r.get::<_, bool>(0)
+                )?,
+                n > 0
+            );
+        }
+        Ok(())
+    };
+    verify(12, [1, 1, 2, 2, 2])?;
+    update(&mut original, 4, DeltaMergeMode::Replace);
+    original.delta.text_delta = Some("short".into());
+    append(store, original);
+    store.flush_session_clean(&source)?;
+    verify(9, [0, 1, 2, 2, 2])?;
+
+    for n in [1, 0] {
+        let report = store.compact_cold_history(cold(&source))?;
+        assert_eq!((report.compacted_items, report.freed_blob_files), (n, n));
+        verify(6, [0, 0, 1, 2, 2])?;
+        assert!(items(store, &source, GEN, None)[2].text.eq(&core));
+        assert!(
+            items(store, &branch, GEN, Some("running"))[0]
+                .text
+                .eq(&running)
+        );
+    }
+    store.delete_session_hard(&source)?;
+    verify(3, [0, 0, 1, 1, 1])?;
+    assert!(
+        items(store, &branch, GEN, Some("running"))[0]
+            .text
+            .eq(&running)
+    );
+    store.delete_session_hard(&branch)?;
+    verify(0, [0; 5])?;
+    assert!(store.history_view(&branch)?.is_none());
+    drop(conn);
+    assert_eq!(probe.prompts(), 0);
+    host.shutdown().await;
+    Ok(())
+}

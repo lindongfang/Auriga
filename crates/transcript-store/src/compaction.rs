@@ -190,6 +190,27 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+pub(crate) fn head_len(text: &str, limit: usize) -> usize {
+    text.floor_char_boundary((limit - TRUNCATION_MARKER.len()) * 40 / 100)
+}
+
+/// 已有截断计数的旧行没有头长。仅校验原预算下可能的四个 UTF-8 边界。
+pub(crate) fn retained_window(
+    text: &str,
+    head_bytes: Option<usize>,
+    limit: usize,
+) -> Option<(&str, &str)> {
+    let at = |end| {
+        let (head, rest) = text.split_at_checked(end)?;
+        Some((head, rest.strip_prefix(TRUNCATION_MARKER)?))
+    };
+    if let Some(end) = head_bytes {
+        return at(end);
+    }
+    let budget = (limit - TRUNCATION_MARKER.len()) * 40 / 100;
+    (budget.saturating_sub(3)..=budget).find_map(at)
+}
+
 /// 对超长正文执行 UTF-8 字符边界安全的 Head+Tail（`40%` 头 + `60%` 尾）单次截断。
 ///
 /// 返回 `(截断后正文, 本次丢弃的原始字节数)`；输出总字节数严格不超过 `limit`。
@@ -209,7 +230,7 @@ pub fn truncate_head_tail(text: &str, limit: usize) -> (String, u64) {
     let head_budget = (budget * 40) / 100;
     let tail_budget = budget - head_budget;
 
-    let head_end = text.floor_char_boundary(head_budget.min(text.len()));
+    let head_end = head_len(text, limit);
     let raw_tail_start = text.len().saturating_sub(tail_budget).max(head_end);
     let tail_start = text.ceil_char_boundary(raw_tail_start);
 
