@@ -143,71 +143,111 @@ async fn run_command_async(mut cmd: Command) -> std::process::Output {
 }
 
 fn collect_source_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_source_files_under(&p, out);
-        } else if let Some(ext) = p.extension().and_then(|e| e.to_str())
-            && matches!(ext, "rs" | "ts" | "tsx")
-        {
-            out.push(p);
+    for entry in fs::read_dir(dir).expect("read production directory") {
+        let entry = entry.expect("read production entry");
+        let file = entry.path();
+        if entry.file_type().expect("source type").is_dir() {
+            collect_source_files_under(&file, out);
+        } else if matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("rs" | "ts" | "tsx" | "vue")
+        ) {
+            out.push(file);
         }
     }
 }
 
-fn assert_zero_credential_touch_in_production_src() {
-    let root = repo_root();
-    let mut src_files = Vec::new();
-    for entry in fs::read_dir(root.join("crates"))
-        .expect("crates dir")
-        .flatten()
-    {
-        let src_dir = entry.path().join("src");
+const REQUIRED_SOURCES: &[&str] = &[
+    "clients/packages/contract-client/src/index.ts",
+    "clients/apps/desktop/vue/main.ts",
+    "clients/apps/desktop/vue/App.vue",
+    "clients/apps/desktop/vue/shell/layout/PanelDivider.vue",
+    "clients/apps/desktop/code/density.ts",
+    "clients/apps/desktop/code/diff-engine.ts",
+    "clients/apps/desktop/markdown/highlight.ts",
+    "clients/apps/desktop/markdown/parser.ts",
+    "clients/apps/desktop/src-tauri/src/lib.rs",
+    "clients/apps/desktop/src-tauri/src/bin/auri_desktop.rs",
+];
+
+fn production_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let src_dir = entry.expect("crate entry").path().join("src");
         if src_dir.is_dir() {
-            collect_source_files_under(&src_dir, &mut src_files);
+            collect_source_files_under(&src_dir, &mut files);
         }
     }
-    collect_source_files_under(
-        &root.join("clients/packages/contract-client/src"),
-        &mut src_files,
-    );
-    collect_source_files_under(&root.join("clients/apps/desktop/src"), &mut src_files);
-
-    let native = root.join("clients/apps/desktop/src-tauri/src");
-    collect_source_files_under(&native, &mut src_files);
-    for entry in [
-        native.join("lib.rs"),
-        native.join("bin/auri_desktop.rs"),
-        root.join("clients/apps/desktop/src/main.ts"),
+    for dir in [
+        "clients/packages/contract-client/src",
+        "clients/apps/desktop/vue",
+        "clients/apps/desktop/code",
+        "clients/apps/desktop/markdown",
+        "clients/apps/desktop/src-tauri/src",
     ] {
-        assert!(
-            src_files.contains(&entry),
-            "生产凭据检查未覆盖 {}",
-            entry.display()
-        );
+        collect_source_files_under(&root.join(dir), &mut files);
     }
+    files
+}
 
-    let forbidden = [".config/antigravity", "antigravity-cli"];
-    for file in src_files {
+fn missing_guard_source(root: &Path, files: &[PathBuf]) -> Option<PathBuf> {
+    REQUIRED_SOURCES
+        .iter()
+        .map(|path| root.join(path))
+        .find(|path| !files.contains(path))
+}
+
+fn forbidden_source_access(file: &Path, content: &str) -> Option<&'static str> {
+    let source = if file.extension().is_some_and(|ext| ext == "rs") {
+        content.split("#[cfg(test)]").next().unwrap_or(content)
+    } else {
+        content
+    };
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .find_map(|line| {
+            [".config/antigravity", "antigravity-cli"]
+                .into_iter()
+                .find(|needle| line.contains(needle))
+        })
+}
+
+fn assert_zero_credential_touch_in_production_src() {
+    let root = repo_root();
+    let files = production_sources(&root);
+    if let Some(entry) = missing_guard_source(&root, &files) {
+        panic!("生产凭据检查未覆盖 {}", entry.display());
+    }
+    for file in files {
         let content = fs::read_to_string(&file).expect("read source file");
-        let prod_slice = content.split("#[cfg(test)]").next().unwrap_or(&content);
-        let code_only: String = prod_slice
-            .lines()
-            .filter(|line| {
-                let t = line.trim_start();
-                !t.starts_with("//")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        for needle in forbidden {
-            assert!(
-                !code_only.contains(needle),
+        if let Some(needle) = forbidden_source_access(&file, &content) {
+            panic!(
                 "生产源码 {} 不得触碰 Antigravity 凭证目录 {needle}",
                 file.display()
             );
+        }
+    }
+}
+
+#[test]
+fn production_guard_collects_vue_components() {
+    let root = repo_root();
+    let mut files = production_sources(&root);
+    assert_eq!(missing_guard_source(&root, &files), None);
+    for path in REQUIRED_SOURCES {
+        let file = root.join(path);
+        let index = files.iter().position(|p| p == &file).expect("entry");
+        let removed = files.swap_remove(index);
+        assert_eq!(missing_guard_source(&root, &files), Some(file));
+        files.push(removed);
+    }
+    for name in ["main.ts", "Nested.vue", "shared.ts"] {
+        let file = Path::new(name);
+        assert_eq!(forbidden_source_access(file, "const safe = true;"), None);
+        for needle in [".config/antigravity", "antigravity-cli"] {
+            let sample = format!("// #[cfg(test)]\nconst value = '{needle}';");
+            assert_eq!(forbidden_source_access(file, &sample), Some(needle));
         }
     }
 }
