@@ -10,6 +10,8 @@
 
 - [ ] 2.1 WP3 同一干净提交独立验收 VPD-001 至 VPD-008 并双视角审查，六窗和全部必验项通过、问题闭环，主执行者记录结论。
 
+Windows 八项均通过，R1 两视角均通过。VPD-005、006 在 Linux、macOS 未实跑，集成交付保持阻断，见[逐例证据](plan.md#verification-results)。
+
 ## Workflow follow-up
 
 - 当前只做本地交付。另获归档授权并满足门禁后按仓库原子四步同步规格、移动变更并修复引用、合并用例和需求映射、执行 `npm run check:spec`。
