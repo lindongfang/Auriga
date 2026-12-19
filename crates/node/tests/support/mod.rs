@@ -506,11 +506,38 @@ impl InProcessProtocolClient {
         })
         .await;
 
-        // 若触发了立即响应（如 StreamReset / StreamLagged / SubscriptionRejected），则在短窗口内返回该首帧；否则静默挂入实时流并返回 None。
-        tokio::time::timeout(Duration::from_millis(80), self.rx.recv())
-            .await
-            .ok()
-            .flatten()
+        // 同一连接的旧订阅可能正在结束。共享一个观察窗口，旁路帧按到达顺序留给后续读取。
+        tokio::time::timeout(Duration::from_millis(80), async {
+            loop {
+                let frame = self.rx.recv().await.expect("等待订阅首帧时连接已关闭");
+                match &frame {
+                    ServerFrame::StreamDelta {
+                        subscription_id: id,
+                        ..
+                    }
+                    | ServerFrame::StreamReset {
+                        subscription_id: id,
+                        ..
+                    }
+                    | ServerFrame::StreamLagged {
+                        subscription_id: id,
+                        ..
+                    }
+                    | ServerFrame::SubscriptionRejected {
+                        subscription_id: id,
+                        ..
+                    }
+                    | ServerFrame::SubscriptionClosed {
+                        subscription_id: id,
+                        ..
+                    } if id == subscription_id => return frame,
+                    ServerFrame::Goodbye { .. } => return frame,
+                    _ => self.buffered.push_back(frame),
+                }
+            }
+        })
+        .await
+        .ok()
     }
 
     pub async fn subscribe_watch(

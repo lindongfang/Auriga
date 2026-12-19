@@ -889,7 +889,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: sid3,
+            session_id: sid3.clone(),
             text: "s3-turn1".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
@@ -897,9 +897,34 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         }))
         .await
         .expect("s3 turn 1");
-    let (_, resumed_turn_3) =
+    let (latest, resumed_turn_3) =
         wait_turn_done_with_initial(&mut client, "s3-resumed", initial_3).await;
     assert_eq!(resumed_turn_3, 1);
+
+    // 同一连接紧接着发起新订阅。旧订阅的关闭通知既不能冒充新首帧，也不能丢弃。
+    client
+        .send_raw(auriga_protocol::ClientFrame::Unsubscribe {
+            subscription_id: "s3-resumed".into(),
+        })
+        .await;
+    let next = client
+        .subscribe_cursor(
+            "s3-latest",
+            &sid3,
+            Some(StreamResumeCursor {
+                generation: gen3,
+                last_event_seq: latest,
+            }),
+        )
+        .await;
+    assert!(next.is_none(), "新订阅没有待回放帧");
+    assert!(matches!(
+        client.next_frame(Duration::from_secs(4)).await,
+        Some(ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason: SubscriptionCloseReason::Unsubscribed,
+        }) if subscription_id == "s3-resumed"
+    ));
 
     let counters_after = read_mock_counters(&counters_file);
     let load_cnt = counters_after
