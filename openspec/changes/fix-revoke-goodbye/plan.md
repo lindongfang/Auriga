@@ -24,7 +24,7 @@
 
 ## Project Verify
 
-在仓库根执行。Windows 先在当前进程加载 `testing/ci/windows-owner.ps1`，Cargo 加 `--locked --offline`。使用合成设备、临时目录及回环动态端口。固定原件取自 2026-12-19 的 `vi040-check-2630944f`，按 sha256.txt 逐项核实，不依赖线上输入。主执行者和 tester 各自运行，不用既有结论代替复验。
+在仓库根执行。Windows 先在当前进程加载 `testing/ci/windows-owner.ps1`，Cargo 加 `--locked --offline`。使用合成设备、临时目录及回环动态端口。2026-12-19 核验交接材料 `vi040-check-2630944f`，按 sha256.txt 逐项核实，不依赖线上输入。主执行者和 tester 各自运行，不用既有结论代替复验。
 
 | Check ID | Command / Working Directory | Scope / Pass Criteria |
 | --- | --- | --- |
@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 授权即时失效、边界、终止时序及用例有效性 | 结构与双视角审查通过，问题闭环 | passed | pre-code 6eabc934cc4210b75ac59c05eec5f8ab45ed7d38。PV1 两项退出 0，7 例、376/376。R1 tech 与 spec 分别通过，均核实基线失败、可写对照、授权边界、500 ms 总额及可观测验收，无问题，无须 R2 |
-| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 实现差异、并发、超时、真实收件与独立证据 | 全部必验、独立验收和双视角审查通过，问题闭环 | blocked | R1 5a4962037834cb284216181559766d90825c9290，tech、spec 均 blocked，tester 的 003、004 失败。原轮复核 a4d19732 修复两项反例，tech、spec 仍确认同一问题存在交接竞态，保持 blocked，待复核及 R2 |
+| 集成交付门禁 | R1 tech、spec，R2 r2tech、r2spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 实现差异、并发、超时、真实收件与独立证据 | 全部必验、独立验收和双视角审查通过，问题闭环 | passed | R1 -> R2，受测提交 1d36b568c6a40ae494f0975d2f592fc2346c88ae。R1 在 5a496203 因 RVGB-TECH-001 阻断，a4d19732 原轮复核仍有交接竞态。最终提交 tester 七项通过，原提出者 tech 确认关闭，tech、spec 均复核通过。全新独立 R2 两视角均通过，未发现新增问题 |
 
 ## Main E2E
 
@@ -56,11 +56,31 @@ mode: required
 
 仅交付本分支。交接依据为用户专项提示、此目录产物、受审 SHA 和隔离测试入口。复现原件按 `sha256.txt` 核对，使用 `notice-probe.rs` 追加至 m2_tests/mod.rs 末尾（基线无同名测试），`remote-revoke-diagnostic.rs` 接入 m5_probe_and_cross_client_e2e.rs 的 mobile.push_target_configured 断言后。详细日志在 `testing/runs/fix-revoke-goodbye/`。
 
+### 接入后的复验入口
+
+在接入方新建的隔离环境确认目标提交和受测版本的接入、网关及测试差异，再按 [tests.md](tests.md) 重跑。保持 Windows 运行身份检查，构建与临时根独享，使用锁定依赖、同版模拟驱动和合成设备。原件位于专项提示目录旁的 `vi040-check-2630944f/`，核验记录在 `dev/original-hash.log`。受测版对照见 `dev/handoff-verified.log`，核对过 106 个节点源文件及回环观察段。
+
+以下命令在相应导出的仓库根执行。仅在原基线接入裸通道探针，预期命中 1、满队列断言失败。正式容量与时序用例在修复版命中 18，所有者撤销后满队列不要求发送旧摘要。
+
+```powershell
+cargo test --locked --offline -p auriga-node --all-features --lib -- --exact m2_tests::review_revoke_queue_control --test-threads=1 --nocapture
+cargo test --locked --offline -p auriga-node --all-features --lib rvgb_ -- --test-threads=1 --nocapture
+```
+
+基线与接入版均应先构建同版模拟驱动。按 RVGB-005 在导出中分别编译自然和可写两种测试，设置 `A40_REVIEW_PACE` 为 `natural` 或 `writable`，后者仅改测试运行时为四工作线程。再回到未插桩版本执行原例。每种均应精确命中 1，实收数量按调度记录。
+
+```powershell
+cargo test --locked --offline -p auriga-node --all-features --test mock_acp_harness --test mock_codex_app_server --no-run
+cargo test --locked --offline -p auriga-node --all-features --test m5_probe_and_cross_client_e2e -- --exact daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak --test-threads=1 --nocapture
+```
+
+最后按 PV1–4 及 RVGB-006、007 核实相邻回归，并在具备原生环境的 Linux 和 macOS 补跑。确认告别后无业务、旧授权被拒绝、健康端继续工作且不重发命令。日志保留在本地专项目录，不提交临时导出或插桩。
+
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| RVGB-TECH-001 | tech R1 Tech/Sec | major | 5a4962037834cb284216181559766d90825c9290 | 宿主先停时，上行转交失败可能丢停机告别，等待下行槽位时迟到撤权不能立即注销，写端还可能超出宿主期限 | 待复核 | open | dev/tech-red.log 两项失败，accept/extra.log 独立反例。a4d19732 共用截止点并监听迟到失效，仍有交接竞态，见 dev/r1b-red.log |
+| RVGB-TECH-001 | tech R1 Tech/Sec | major | 5a4962037834cb284216181559766d90825c9290 | 宿主先停时，上行转交失败可能丢停机告别，等待下行槽位时迟到撤权不能立即注销，写端还可能超出宿主期限 | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | closed | dev/tech-red.log 两项失败，accept/extra.log 独立反例。a4d19732 共用截止点并监听迟到失效，交接竞态复现见 dev/r1b-red.log。原提出者 tech 与 spec 复核交接失败后重新读取停机状态的修复，已核 accept3/rvgb.log、extra.log 和回环实收，tech 确认关闭 |
 
 ## Verification Results
 
@@ -92,7 +112,17 @@ Clippy 提示函数超长，提取交接函数后重跑。最终开发证据 `de
 - PV3 隔离导出的观察段各 1/1，自然组 0/64 空位，384 个候选、实收 320 条增量。可写组 63/64 空位，3 个候选、实收 2 条。均实收一次 DeviceRevoked 后关闭，清理、2→1、所有者可读。相邻库测 29/29、网关 14/14、停机 2/2、DAEM-029 和 DREG-012 原例各 1/1。
 - PV4 格式、Clippy、节点构建、规则 44/44、全库 330 通过及默认忽略的 SESS-003 单独 1/1、文档测试 26/26。补充的真实节点桥接测试在 a4d19732 构建，Chromium、WebKit 各 31/31，见 `dev/fixed-browser.log`。该路径不经过本次上行交接调整。其他平台、协议、依赖和前端检查范围同上。
 
+### 集成交付审查依据
+
+最终复核和 R2 的受审版本均为上表最终受测提交。复核和复审只读核验代码和独立执行记录，未另行签署平台实测。
+
+- R1 Tech/Sec 和 Spec/QA 分别核对原两项失败、交接竞态反例与修复后的 18 项专项用例、同一独立停读反例及 58 次验收结果。两者均确认撤权优先、原截止时间和交接失败后的正常停机顺序。
+- R2 Tech/Sec 核对受影响的接入、装配、写端和清理路径。撤权与注销不等网络，宿主绝对截止覆盖写入与关闭，传输未取得授权裁决权。未发现新的安全、协议或平台问题。
+- R2 Spec/QA 核对 9 份原件、7 个受测 Git 对象、21 份验收文件，按原始观察段重建两种夹具，开发和独立验收的四个校验值均相符。逐组核实真实收件、关闭与健康连接，停读组只证回收。未发现新的断言或证据缺口。
+
 ### 独立验收
+
+正式受测版本 `1d36b568c6a40ae494f0975d2f592fc2346c88ae`。Windows 10.0.26300、Rust 和 Cargo 1.98.1，运行身份预检通过。测试前后工作树干净。首轮、首次修复、最终复测分别保存在 `accept/`、`accept2/`、`accept3/`，保留早期失败和缺项。最终复测 58 次执行全部通过，含 18 项专项、36 项既有回归、两组诊断及两项独立补充。结构命令及测试均退出 0。最终目录的 `identity.txt`、`commands.log`、`counts.txt` 和 `sha256.txt` 记录环境、输入、命令、结果及证据摘要，主执行者复核清单中 21 份文件。动态端口、本机加密回环、真实节点、临时设备和受控驱动。停读、半帧及交错使用可控传输。未覆盖原生 Linux、macOS 与真实外设。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
@@ -110,3 +140,10 @@ Clippy 提示函数超长，提取交接函数后重跑。最终开发证据 `de
 | RVGB-005 | tester | a4d19732a1231d29a04c449689fcc808b364b929 | passed | accept2/ 0/64 实收 384，63/64 实收 2。均一次告别及关闭、2→1、所有者可读 |
 | RVGB-006 | tester | a4d19732a1231d29a04c449689fcc808b364b929 | passed | accept2/ replay 22/22 |
 | RVGB-007 | tester | a4d19732a1231d29a04c449689fcc808b364b929 | passed | accept2/ daem、client 各 1，gateway-lib 2、gateway 3、shutdown 2，DREG 无重发 |
+| RVGB-001 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ 容量 2 和 1 的正式测试 1，另有独立摘要前提测试 1。均实收一次 DeviceRevoked 和 Close，注销归零 |
+| RVGB-002 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ 2 项及 safety 5 项。多路失效、重配对与回执通过，旧代不能重新派发 |
+| RVGB-003 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ 7 项。上行交错两个分支均命中，正常时摘要后唯一 HostShutdown，撤权时只收 DeviceRevoked。均关闭 |
+| RVGB-004 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ 8 项，最大调度偏差 16.354 ms。另独立停读反例撤权 197.492 ms，507.298 ms 退出、active=0 |
+| RVGB-005 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ 两组各 1。自然组 0/64 空位、实收 320，四线程 63/64 空位、实收 2。均一次撤权告别、ws_close、清理、2→1、所有者可读 |
+| RVGB-006 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ replay 22/22。保持 512 回放、256 实时、257 首缺口，退订复用和旧任务隔离通过 |
+| RVGB-007 | tester | 1d36b568c6a40ae494f0975d2f592fc2346c88ae | passed | accept3/ daem 和 client 各 1，gateway-lib 2、gateway 3、shutdown 2。两路 DREG 收 5、应用 4、恢复 2、派发 1、重发 0 |
