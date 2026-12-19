@@ -770,8 +770,8 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 - **AND** 变更块步进 MUST 定位至上一个/下一个变更块并显示游标计数；Split 视图在非搜索态下 MUST 自动折叠超过 5 行的连续未修改上下文并允许逐块或全量展开/收起；`⌘F`/`Ctrl+F` MUST 激活页内搜索框并按全局命中序号高亮定位，且搜索框打开时首按 `Esc` MUST 经 LIFO 焦点栈优先关闭搜索框而非关闭审阅窗
 
 #### Scenario: 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导
-- **WHEN** 代码审阅窗处于实时工作区模式加载小文件（`<= 128 KiB`）、大文件（`128..=512 KiB`）、二进制文件、超限文件（`> 512 KiB`）或已删除文件，或在加载未完成时快速切换至另一文件
-- **THEN** 当 `workspace_read_file` 返回内联 `content`/`baseContent` 时 MUST 直接渲染；当返回 `contentBlobId`/`baseContentBlobId` 时 MUST 自动通过 所属节点的 `auriga-blob` 旁路拉取全文；快速切换或关闭审阅 MUST 中止并丢弃过期请求的返回
+- **WHEN** 在实时工作区模式核对当前内容与可选基线的 UTF-8 总字节数等于及刚超过 `128 KiB`、总量未超但编码后超过内联预算、单件等于及刚超过 `512 KiB`、二进制和已删除文件，或在加载未完成时快速切换至另一文件
+- **THEN** 客户端 MUST 按节点的实际响应取值，不得自行按文件大小推断来源。`workspace_read_file` 返回内联 `content`/`baseContent` 时 MUST 直接渲染，返回 `contentBlobId`/`baseContentBlobId` 时 MUST 通过所属节点的 `auriga-blob` 旁路拉取全文。快速切换或关闭审阅 MUST 中止并丢弃过期请求的返回
 - **AND** 当 `isBinary == true` 或 `exceedsSizeLimit == true` 时 MUST 展示只读安全拦截卡片；当文件已删除且当前处于 `源码` 视图时 MUST 展示已删引导并提供一键切换至 `Split` 查看旧版基线代码的按钮
 
 #### Scenario: 不可变轮次快照模式消费内联预览或 `diffBlobId` 并与实时工作区完全隔离
