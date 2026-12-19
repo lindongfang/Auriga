@@ -1,0 +1,79 @@
+# Plan
+
+## Execution Model
+
+从干净的整合基线 86e8568f0db3ea1e6bfe1533cf5773853e00e3ba 建立独立 codex/fix-vi-041-history。主执行者兼开发者，独立 tester 编制用例并验收，独立 tech 与 qa 分审技术安全和规格验收。三者均未继承开发对话。主执行者按原结论维护计划与任务。
+
+## Parallel Assessment
+
+开发按存储和宿主顺序进行。Vue 与存储可并行，联调时统一使用同版程序。独立检视与验收在同一干净提交并行，测试者独占其目标目录。计量逐例单进程，双内核与桥接独占本机端口。全程离线，临时目录在专项工作区下，Windows 启动进程前加载 `testing/ci/windows-owner.ps1`。
+
+## Work Packages
+
+| ID | Goal / Scenarios | Dependencies | Agent | Write Scope | Deliverable | Verify |
+| --- | --- | --- | --- | --- | --- | --- |
+| WP1 | SC1–3 分段、窗口、引用和回滚 | 无 | coder | crates/transcript-store/src、crates/transcript-store/tests | 兼容写入与回归 | PV1、PV2 |
+| WP2 | SC1–4 宿主回归与 Vue 保留正文只读展开 | WP1 | coder | crates/node/tests、clients/apps/desktop/vue、clients/tests、openspec/changes/fix-vi-041-history | 字节、预算与归属证据 | PV2–4 |
+| WP3 | 独立验收、检视与记录 | WP2 | tester、tech、qa、主执行者 | testing/runs/fix-vi-041-history、openspec/changes/fix-vi-041-history | 受测提交与逐例判定 | PV1–4 |
+
+## Merge Order
+
+| Order | Work Package | Reason | Re-verify After Merge |
+| --- | --- | --- | --- |
+| 1 | WP1 | 先核存储不变量 | 分段及旧库回归 |
+| 2 | WP2 | 同一专项提交锁定开发结果 | 宿主原例与详情消费者 |
+| 3 | WP3 | 只提交判定记录 | 核受测差异及规格 |
+
+不合入任何其他分支。
+
+## Project Verify
+
+以下命令从仓库根执行，Cargo 锁定且离线，浏览器依赖按两份锁离线安装。详细命令与限定见[用例](tests.md)。HSEG-001 至 HSEG-007 按各自必验范围执行，不将配套长期套件的部分验证记为整例通过。
+
+| Check ID | Command / Working Directory | Scope / Pass Criteria |
+| --- | --- | --- |
+| PV1 | `node testing/suites/verify-suite.mjs --change fix-vi-041-history`、`npm run check:spec`、`cargo fmt --all --check`、变动包全特性 Clippy 禁警告 | HSEG-001 至 HSEG-007 的结构及工程门禁全绿 |
+| PV2 | `cargo test --locked --offline -p auriga-transcript-store --all-features`、协议包测试、节点分层与依赖规则 | HSEG-002 至 HSEG-005，分段、兼容、故障回滚和只读归属。旧读者在本地基线导出中核同一合成副本 |
+| PV3 | 下方原例与分字段同入口、同版普通宿主套件和[展示历史指南](../../../testing/guides/transcript-store.md)的 Release 合成计量 | HSEG-001 至 HSEG-006，真实响应、预算、IMB-026、TRNS-038，忽略项分别精确命中 1 项 |
+| PV4 | `npm --prefix clients test`、`npm --prefix clients run test:e2e -- vue-history-detail`、`npm --prefix clients run build:preview`（双核前）、同入口 `--config playwright.host-vue.config.ts vue-history` | HSEG-007，IVW-006、007、011 的历史详情路径，核双内核归属、修订及取消 |
+
+## Code Review
+
+| Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
+| --- | --- | --- | --- | --- | --- |
+| 编码前门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 事务、窗口、旧件、消费者边界与验收断言 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | pre-code 86e8568f R1，design F0AED9A5、tests 9A6657A0、plan 7A6C10CC。tech 核事务、回收、解压重验与只读边界，qa 核授权、增量、红例与七项映射。两者均通过，无有效问题 |
+| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | 待受测提交 |
+
+## Main E2E
+
+```yaml
+mode: required
+```
+
+同版受控驱动各一份，真实节点进程内协议客户端写读合成根，关闭后核重开。Vue 双核经测试桥接真实宿主另验，桥替代壳 IPC。独占 4175–4177 和 4186，夹具关闭进程和临时根，不读取日常数据。
+
+## Risks
+
+旧格式、头尾字面量冲突、跨段引用和真实缺口须分别核对。仅用合成样本，不外发、不在线审计、不使用真实账号。三平台、真实负载、实窗与完整整合结果逐项分列。原 D-18 由整合负责人另行复验和关闭。
+
+## Handoff
+
+只交付本地专项。确认干净受测 SHA 和 Git 状态，核对[设计](design.md)、[验收用例](tests.md)与下列复现入口。合并 VI-040 后仍须断流中读取主子详情，重连校验修订和已应用位置，复核附件归属、越权拒绝、输入仅发送和执行一次，核旁路订阅不受影响。
+
+```powershell
+cargo test --locked --offline -p auriga-node --all-features --test mock_acp_harness --test mock_codex_app_server --no-run
+cargo test --locked --offline -p auriga-node --all-features --test transcript_anti_bloat_host -- --ignored --exact barriers::history_matrix::budget::imb_025_unknown_before_reopen --test-threads=1 --nocapture
+```
+
+## Findings
+
+| ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## Verification Results
+
+基线 Windows 11，原 D 盘 v041review62 原件缺失。比对 EX-13 夹具和 c368357c 至固定提交的三份文档差异。独占构建两驱动各一份，原例 1 项命中 1 失败、退出 101。列表和页解压为零，单锚点终序 2 和快照断言通过，首段 offset 0 解压 131073，detail_received=false。见 `testing/runs/fix-vi-041-history/dev/red.log` 及同目录驱动摘要。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HSEG-001 | coder | 86e8568f | failed | 原故障证据，非修复后验收 |
