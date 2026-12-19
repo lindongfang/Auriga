@@ -157,7 +157,8 @@ function Test-VueBusyWindow([string]$Kind) {
             Start-VueSample @{scenario=$Kind; reopening=$true}
             Open-VueWindow $test
             Confirm-VueOwner
-            Select-VueConversation $test $title
+            $script:stage = 'select-session'
+            Select-AurigaConversation $test $title
             $null = Wait-AurigaControl $test "*$label-closed*"
             Confirm-VueModel $receipt $title $step
         }

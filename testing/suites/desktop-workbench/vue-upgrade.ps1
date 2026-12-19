@@ -1,7 +1,7 @@
 <#
 仅在 Windows 用 pwsh -NoProfile -File 运行。输入匹配的预制桌面与节点，不构建、不安装。
-Fresh、Paste 只用同版候选，分别在全新根运行，正常停机后原根重开。
-ExpectedHashes 为 JSON 对象，含 CandidateDesktop、CandidateNode、Driver。
+Fresh、Paste 只用同版程序，分别在全新根运行，正常停机后原根重开。
+ExpectedHashes 为 JSON 对象，含 Desktop、Node、Driver。
 调用方先核实程序和网页归属，输出摘要不代替制品溯源。
 生产程序可能按测试根保留独立 TPM 身份。系统文件选择器与真实驱动仅在独立测试环境运行。
 真实驱动另需独立授权、预置专用 CodexHome、CodexPath 和模型，不能使用个人配置。
@@ -9,9 +9,9 @@ LocalGateway 可选，仅限隔离机上的 Lifecycle。
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','BlobSolid','BlobSolidCatalog','BlobVue','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Fresh','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
+  [ValidateSet('ExternalPreview','ExternalRegister','ExternalSend','SharedApproval','SharedQueue','SharedQuestions','SharedChild','Empty','Blob','Receipts','Refresh','Handover','Concurrent','Compose','Queue','Frames','Maintenance','Compact','Latency','Acp','Config','Loop','Fresh','Lifecycle','Workspace','Files','Approval','RestartApproval','Attachments','Paste','Resume')]
   [string]$Mode='Fresh',
-  [string]$CandidateDir, [string]$MockPath, [string]$RunParent,
+  [string]$DesktopDir, [string]$MockPath, [string]$RunParent,
   [string]$ExpectedHashes, [switch]$IsolatedMachine, [switch]$LocalGateway, [switch]$WindowButtons, [switch]$Overlap,
   [switch]$RealCodex, [string]$CodexPath, [string]$CodexHome, [string]$Model
 )
@@ -26,7 +26,7 @@ $script:driverProcess=$null
 $script:daemon=$null
 $script:wire=$null
 $useAcpFixture=$Mode -in 'Latency','Acp','Compact'
-$blobWindow=$Mode -in 'BlobSolid','BlobSolidCatalog','BlobVue'
+$blobWindow=$Mode -eq 'Blob'
 
 function Assert-PlainPath([string]$Path) {
   if ($Path -notmatch '^[a-zA-Z]:[\\/]' -or $Path.Substring(2).Contains(':')) { throw 'local path required' }
@@ -114,15 +114,14 @@ function Assert-Driver {
 
 function Start-FixtureWindow {
   $script:step='desktop-launch'
-  Assert-Artifact ($version+'Desktop') "$bin/auri-desktop.exe"
-  Assert-Artifact ($version+'Node') "$bin/auri.exe"
+  Assert-Artifact Desktop "$bin/auri-desktop.exe"
+  Assert-Artifact Node "$bin/auri.exe"
   Assert-Artifact Driver $driver
   $spec=New-ProcessSpec "$bin/auri-desktop.exe" $cliArgs
   $script:app=[Diagnostics.Process]::Start($spec)
   $null=$app.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   $null=$app.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-  $firstAction=if ($Mode -in 'BlobSolid','BlobSolidCatalog') { '新建' } else { '新建会话' }
-  $null=Find-Control $firstAction 'Button' 60
+  $null=Find-Control '新建会话' 'Button' 60
   Assert-TestDaemon
   if ($Mode -in 'Fresh','Paste') { Assert-LocalWindow }
 }
@@ -145,7 +144,7 @@ function Stop-FixturePhase {
   try {
     if (@(Get-TestDaemon).Count) {
       Assert-TestDaemon
-      Assert-Artifact ($version+'Node') "$bin/auri.exe"
+      Assert-Artifact Node "$bin/auri.exe"
       Invoke-FixtureProcess "$bin/auri.exe" (@('stop')+$cliArgs)
     }
     foreach ($process in @($script:daemon,$script:driverProcess,$app)) {
@@ -192,7 +191,7 @@ function Assert-Field([string]$Name,[string]$Expected) {
   }
 }
 
-function New-CandidateSession {
+function New-WorkbenchSession {
   $script:step='create-session'
   Press-Button '新建会话'
   if ($Mode -eq 'Fresh') {
@@ -216,16 +215,16 @@ function New-CandidateSession {
   Press-Button '确认新建会话'
 }
 
-function Test-CandidatePhase {
+function Test-WorkbenchPhase {
   if ($Mode -eq 'Receipts') { Test-ReceiptWindows; return }
   if ($blobWindow) { Test-MainBlob; return }
-  if ($Mode -eq 'Empty') { Test-EmptyCandidate; return }
+  if ($Mode -eq 'Empty') { Test-EmptyWorkbench; return }
   if ($Mode -eq 'Acp') { Test-VueAcp; return }
   if ($Mode -eq 'Compact') { Test-VueCompact; return }
   if ($Mode -eq 'Config') { Test-VueConfig; return }
   if ($Mode -eq 'Fresh') { Test-FreshWindow; return }
   if ($Mode -eq 'Paste' -and $phase -eq 'cold') { Test-PasteCold; return }
-  if ($phase -ne 'resume') { New-CandidateSession }
+  if ($phase -ne 'resume') { New-WorkbenchSession }
   $script:step='open-session'
   $null=Find-Control $second 'Button' 60
   Press-Button $second
@@ -251,16 +250,18 @@ function Test-CandidatePhase {
   }
 }
 
-function Invoke-Phase([string]$Name,[ValidateSet('Candidate')][string]$version) {
+function Invoke-Phase {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Name)
   $script:phase=$Name
-  $bin=Join-Path $dir "bin/$version"
+  $bin=Join-Path $dir 'bin/Desktop'
   $script:app=$null
   $script:driverProcess=$null
   $script:daemon=$null
-  Write-Host "BEGIN $Name $version"
+  Write-Host "BEGIN $Name"
   try {
     Start-FixtureWindow
-    Test-CandidatePhase
+    Test-WorkbenchPhase
   } catch {
     $where=[IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
     Write-Host "TRACE failed phase=$script:phase step=$script:step file=$where line=$($_.InvocationInfo.ScriptLineNumber)"
@@ -310,7 +311,7 @@ try {
     if ($RealCodex -or !$ExpectedHashes -or $expected -isnot [Collections.IDictionary] -or $expected.Count -ne 3) {
       throw 'controlled verified pair required'
     }
-    foreach ($key in 'CandidateDesktop','CandidateNode','Driver') {
+    foreach ($key in 'Desktop','Node','Driver') {
       if ($expected[$key] -isnot [string] -or $expected[$key] -notmatch '^[a-f0-9]{64}$') {
         throw 'three trusted digests required'
       }
@@ -395,10 +396,10 @@ try {
   $cliArgs=@('--data-dir',$data,'--log-dir',$logs)
   $second='VueCheck'
   $script:step='input-artifacts'
-  Assert-PlainPath $CandidateDir
-  $dest=New-RunDirectory 'bin/Candidate'
-  Register-Artifact CandidateDesktop "$CandidateDir/auri-desktop.exe" "$dest/auri-desktop.exe"
-  Register-Artifact CandidateNode "$CandidateDir/auri.exe" "$dest/auri.exe"
+  Assert-PlainPath $DesktopDir
+  $dest=New-RunDirectory 'bin/Desktop'
+  Register-Artifact Desktop "$DesktopDir/auri-desktop.exe" "$dest/auri-desktop.exe"
+  Register-Artifact Node "$DesktopDir/auri.exe" "$dest/auri.exe"
   $childEnv=@{}
   foreach ($key in 'SystemRoot','SystemDrive','windir','ComSpec','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
                    'ProgramData','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','PATHEXT') {
@@ -474,29 +475,26 @@ try {
   if ($Mode -eq 'Empty' -or $blobWindow) {
     if (@(Get-ChildItem -LiteralPath $data,$logs -Force).Count) { throw 'empty roots required' }
     $childEnv.AURIGA_MOCK_CODEX_PID_FILE=Join-Path $dir 'driver.pid'
-    Invoke-Phase $Mode Candidate
+    Invoke-Phase $Mode
     if (!$script:daemon.HasExited -or $script:daemon.ExitCode -ne 0) { throw 'node did not stop cleanly' }
     $result=Invoke-State empty @($Mode)
     if ($result.empty -ne $true) { throw 'missing empty state evidence' }
     if ($blobWindow) {
       if ($result.cleaned -ne $true) { throw 'missing blob cleanup evidence' }
-      if ($Mode -eq 'BlobSolidCatalog') {
-        if (!$result.catalog -or $result.catalog -ne $script:catalogPid) { throw 'catalog receipt missing' }
-        Write-Host 'PASS BlobSolidCatalog one initial model listing, no additional requests, sessions, transcripts, leases or remaining files'
-      } else { Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files" }
+      Write-Host "PASS $Mode explicit stop, no controlled driver, sessions, transcripts, leases or remaining files"
     } else { Write-Host 'PASS VSMS-008 explicit stop, no controlled driver, sessions, transcripts or blobs' }
   } elseif ($Mode -in 'Fresh','Paste') {
     Test-LocalSequence
   } elseif ($Mode -in 'ExternalPreview','ExternalRegister','ExternalSend') {
-    Invoke-Phase $Mode Candidate
+    Invoke-Phase $Mode
     $proof=Invoke-State external @($Mode)
     Write-Host "PASS $Mode sessions=$($proof.sessions) pages=$($proof.pages) previews=$($proof.previews) resumed=$($proof.resumed) turns=$($proof.turns)"
   } elseif ($Mode -in 'SharedApproval','SharedQueue','SharedQuestions','SharedChild') {
-    Invoke-Phase $Mode Candidate
+    Invoke-Phase $Mode
     $null=Invoke-State shared @($Mode,$script:choice)
     Write-Host "PASS $Mode real two-window verdict, persisted history and single delivery"
   } elseif ($Mode -in 'Compose','Queue') {
-    Invoke-Phase $Mode Candidate
+    Invoke-Phase $Mode
     $null=Invoke-State compose @($Mode,'mock')
     Write-Host "PASS $Mode stored state and driver delivery"
   } elseif ($Mode -eq 'Receipts') {
@@ -508,41 +506,41 @@ try {
   } elseif ($Mode -eq 'Compact') {
     Invoke-VueCompactSequence
   } elseif ($Mode -eq 'Latency') {
-    Invoke-Phase latency Candidate
+    Invoke-Phase latency
     $null=Invoke-State latency @('latency')
     Write-Host 'PASS latency and offline ACP delivery'
   } elseif ($Mode -eq 'Frames') {
-    Invoke-Phase frames Candidate
+    Invoke-Phase frames
   } elseif ($Mode -eq 'Maintenance') {
-    Invoke-Phase maintenance Candidate
+    Invoke-Phase maintenance
     $null=Invoke-State maintenance @('maintenance')
     Write-Host 'PASS maintenance state and persisted controls'
   } elseif ($Mode -eq 'Concurrent') {
-    Invoke-Phase parallel Candidate
+    Invoke-Phase parallel
     $null=Invoke-State concurrent @('parallel')
     Write-Host 'PASS parallel streams, single delivery and complete offline history'
   } elseif ($Mode -in 'Refresh','Handover') {
-    Invoke-Phase $Mode Candidate
+    Invoke-Phase $Mode
     $null=Invoke-State interaction @('Refresh','mock')
     Write-Host 'PASS one turn, one approval, no resend'
   } elseif ($Mode -eq 'Loop') {
     Set-Content -LiteralPath "$workspace/demo.ts" -Value 'export const synthetic = 1;' -Encoding utf8NoBOM
     Set-Content -LiteralPath "$workspace/large.ts" -Value (("export const synthetic = '验证';"+[Environment]::NewLine) * 8000) -Encoding utf8NoBOM
-    Invoke-Phase loop Candidate
+    Invoke-Phase loop
     $null=Invoke-State interaction @('Loop','mock')
     Write-Host 'PASS two turns, exact input, approval and interrupt, offline state'
   } elseif ($Mode -eq 'Lifecycle') {
-    Invoke-Phase lifecycle Candidate
+    Invoke-Phase lifecycle
     $null=Invoke-State interaction @('Lifecycle','mock')
   } elseif ($Mode -eq 'Files') {
     Initialize-FileRepository
-    Invoke-Phase files Candidate
+    Invoke-Phase files
     Assert-FileRepository
     $proof=Invoke-State files @('mock')
     if ($proof.turns -ne 1 -or $proof.patches -ne 1) { throw 'missing offline file evidence' }
     Write-Host 'PASS files read only, one persisted patch, one explicit delivery'
   } elseif ($Mode -eq 'Workspace') {
-    Invoke-Phase workspace Candidate
+    Invoke-Phase workspace
     if ($RealCodex) { Assert-NativeReview }
     else { $null=Invoke-State upgrade @('workspace') }
   } else {

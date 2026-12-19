@@ -41,8 +41,8 @@ if ([AurigaChecks.Installation]::Property($fake,2,'State') -or
     throw 'Unexpected result for nonexistent registration'
 }
 
-$source = [ordered]@{
-    development=$false
+$source = [pscustomobject]@{
+    workbench='vue'; development=$false
     kind=@{ version='0.0.1'; code=$fake; trial='ordinary' }
     payload=@{ node=$observed.Node.sha256.ToLowerInvariant(); desktop=$observed.Desktop.sha256.ToLowerInvariant() }
     release=@{ code=[Guid]::NewGuid().ToString('B') }
@@ -67,6 +67,13 @@ foreach ($alter in @(
     & $alter
     Confirm-AurigaRefusal { Assert-AurigaInstalledPair $mutated $source $installedDir } 'Unexpected *'
 }
+$unmarked = $source | Select-Object -Property * -ExcludeProperty workbench
+Confirm-AurigaRefusal { Assert-AurigaInstalledPair $snapshot $unmarked $installedDir } 'Unexpected workbench'
+foreach ($entry in 'web','vue-preview','vue-candidate',$null) {
+    $source.workbench = $entry
+    Confirm-AurigaRefusal { Assert-AurigaInstalledPair $snapshot $source $installedDir } 'Unexpected workbench'
+}
+$source.workbench = 'vue'
 $source.development = $true
 Confirm-AurigaRefusal { Assert-AurigaInstalledPair $snapshot $source $installedDir } 'Unexpected installation'
 $codec = [Text.Encoding]::Unicode

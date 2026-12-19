@@ -81,7 +81,7 @@ export function exportSource(root, development) {
     invoke('tar.exe', ['-xf',tar,'-C',source], { cwd: root, phase: 'source-unpack' })
   }
   equal(walk(source), entries.map(e => e.name).sort(), 'source-file-set')
-  requireFact(!existsSync(join(source, 'clients/apps/desktop/dist/web')), 'prebuilt-web')
+  requireFact(!existsSync(join(source, 'clients/apps/desktop/dist')), 'prebuilt-web')
   const objects = checkFiles(source, entries, !development)
   const provenance = { commit, development, objects }
   store(join(root, 'source.json'), provenance)

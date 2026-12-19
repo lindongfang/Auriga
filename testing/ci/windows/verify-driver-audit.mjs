@@ -30,7 +30,7 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
     completed: [probe, until(row => row.event === 'thread/unsubscribe')],
     stopped: [probe, shared],
     restart: [probe, shared],
-    reload: [probe, shared, restart.slice(0, 4)],
+    reload: [probe, shared],
     restored: [probe, shared, restart.slice(0, -1)],
     finished: [probe, shared, restart],
   }
@@ -54,7 +54,8 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
   for (const stage of stages) {
     const counts = replay(stage, checkpoints[stage])
     if (stage === 'reopened') assert.deepEqual(counts, { agy: 1, codex: 1, probes: 2, lists: 3 })
-    if (stage === 'restored') assert.deepEqual(counts, { agy: 0, codex: 1, probes: 1, lists: 2 })
+    if (stage === 'reload') assert.deepEqual(counts, { agy: 0, codex: 0, probes: 0, lists: 0 })
+    if (stage === 'restored') assert.deepEqual(counts, { agy: 0, codex: 1, probes: 0, lists: 1 })
   }
   let rejected = 0
   function reject(stage, mutate, reason) {
@@ -85,10 +86,9 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
   }
   refuseProcess('restored', ({ starts }) => { starts[1].exited = false }, /driver still running/)
   const extraList = { event: 'model/list' }
-  for (const stage of ['closed', 'reopened', 'reload', 'restored']) {
+  for (const stage of ['closed', 'reopened', 'restored']) {
     reject(stage, groups => groups.at(-1).push(extraList), /unexpected (background|driver) method/)
     reject(stage, groups => {
-      if (stage === 'reload') groups.push([{ ...probe[0], pid: 1000000 }, probe[1]])
       groups.push([{ ...probe[0], pid: 1000001 }, probe[1]])
     },
       /unexpected (probe|driver count)/)
@@ -101,12 +101,18 @@ export function verifyDriverAudit(parent, probe, shared, resumed) {
   reject('reopened', groups => groups[1].push({ event: 'thread/list' }), /unexpected driver method/)
   reject('reopened', groups => groups[1][0].created += '1', /lost or replaced process/)
   reject('reopened', groups => groups[0].push(...groups[1].splice(-2)), /unexpected probe/)
-  reject('reload', groups => groups[2].push(restart[4]), /unexpected background method/)
-  reject('restored', groups => { groups[2][4].native = 'other' }, /different restored session/)
-  reject('restored', groups => { groups[2][4].observedModel = 'npkg-first' }, /binding mismatch/)
-  reject('restored', groups => { delete groups[2][4].observedModel }, /binding mismatch/)
-  reject('restored', groups => { groups[2][4].cwd = 'workspace' }, /binding mismatch/)
-  reject('restored', groups => { groups[2][6].noOverrides = false }, /invalid turn request/)
+  for (const index of [0,1]) reject('catalog', groups => groups.splice(index,1), /unexpected driver count/)
+  reject('reload', groups => groups[1].push(extraList), /activity after node exit/)
+  reject('reload', groups => groups.push([{ ...probe[0], pid: 1000000 }, probe[1]]), /unexpected history probe/)
+  reject('reload', groups => groups.push([...restart.slice(0, 3), extraList]), /unexpected history probe/)
+  reject('reload', groups => groups.push(restart.slice(0, 4)), /unexpected history probe/)
+  reject('restored', groups => groups[2].splice(3, 0, extraList), /driver method order/)
+  reject('restored', groups => groups[2].splice(4, 1), /driver method order/)
+  reject('restored', groups => { groups[2][3].native = 'other' }, /different restored session/)
+  reject('restored', groups => { groups[2][3].observedModel = 'npkg-first' }, /binding mismatch/)
+  reject('restored', groups => { delete groups[2][3].observedModel }, /binding mismatch/)
+  reject('restored', groups => { groups[2][3].cwd = 'workspace' }, /binding mismatch/)
+  reject('restored', groups => { groups[2][5].noOverrides = false }, /invalid turn request/)
   reject('catalog', groups => { groups[1][0].environmentMatches = false }, /arguments or environment/)
   reject('catalog', groups => { delete groups[0][0].ipcStripped }, /arguments or environment/)
   reject('catalog', groups => { groups[1][0].cwd = 'workspace' }, /unexpected shared process/)

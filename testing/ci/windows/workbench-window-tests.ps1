@@ -3,6 +3,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/workbench-controls.ps1"
+. "$PSScriptRoot/desktop-model.ps1"
 
 function New-ControlTrial([string]$Mode) {
     $app = [pscustomobject]@{ Id=7; HasExited=$false; MainWindowHandle=[IntPtr]41; NextHandle=[IntPtr]41 }
@@ -18,18 +19,21 @@ function New-ControlTrial([string]$Mode) {
         param($Scope,$Condition)
         $this.Queries++
         $type = [Windows.Automation.ControlType]::Button
-        $name = if ($Condition -is [Windows.Automation.PropertyCondition]) { $Condition.Value } else { '输入' }
+        $name = if ($Condition -is [Windows.Automation.PropertyCondition]) { $Condition.Value } else { '消息正文' }
         $class = switch ($name) {
-            'conv-title' { 'conv-title' }
-            '输入' { $type = [Windows.Automation.ControlType]::Edit; 'awc-textarea' }
-            '发送' { 'awc-btn awc-btn-primary' }
-            '停止' { 'awc-btn awc-btn-danger-solid' }
-            'Allow once' { 'tl-approval-btn' }
-            '新建' { 'aw-sidebar-new-btn' }
-            '新建项目会话' { 'aw-modal-content' }
+            'chat-title' { 'chat-title' }
+            '消息正文' { $type = [Windows.Automation.ControlType]::Edit; 'composer-input' }
+            '发送' { 'main' }
+            '停止' { 'main stop' }
+            'Allow once' { 'tone-allow' }
+            '新建会话' { 'icon-btn' }
             default { throw 'Unexpected lookup' }
         }
-        if ($name -eq 'conv-title') {
+        if ($name -eq '新建会话') {
+            [pscustomobject]@{ Current=@{Name=$name; ClassName='modal medium'; IsOffscreen=$false; IsEnabled=$true;
+                ControlType=[Windows.Automation.ControlType]::Window} }
+        }
+        if ($name -eq 'chat-title') {
             $name = if ($this.Mode -eq 'wrongTitle') { 'NpkgOther' } else { 'NpkgTarget' }
         }
         $control = [pscustomobject]@{ Root=$this; Current=@{
@@ -62,11 +66,11 @@ function Test-WindowAction([string]$Action,[string]$Mode) {
     $errorText = ''
     try {
         switch ($Action) {
-            'ready' { $null = Wait-AurigaControl $trial '新建' 'aw-sidebar-new-btn' }
-            'dialog' { $null = Wait-AurigaControl $trial '新建项目会话' 'aw-modal-content' }
-            'new' { Invoke-AurigaButton $trial '新建' 'aw-sidebar-new-btn' }
-            'stop' { Invoke-AurigaButton $trial '停止' 'awc-btn awc-btn-danger-solid' 'NpkgTarget' }
-            'approve' { Invoke-AurigaButton $trial 'Allow once' '*tl-approval-btn*' 'NpkgTarget' }
+            'ready' { $null = Wait-AurigaControl $trial '新建会话' 'icon-btn' -Kind ([Windows.Automation.ControlType]::Button) }
+            'dialog' { $null = Wait-AurigaControl $trial '新建会话' 'modal medium' }
+            'new' { Invoke-AurigaButton $trial '新建会话' 'icon-btn' }
+            'stop' { Invoke-AurigaButton $trial '停止' 'main stop' 'NpkgTarget' }
+            'approve' { Invoke-AurigaButton $trial 'Allow once' 'tone-allow' 'NpkgTarget' }
             'send' { Send-AurigaSyntheticPrompt $trial 'acp-resume' 'NpkgTarget' }
             default { throw 'Unknown test case' }
         }
@@ -94,3 +98,84 @@ foreach ($action in 'ready','dialog','new','stop','approve','send') {
 }
 Test-WindowAction send edit
 Test-WindowAction send readback
+
+# WebView2 折叠标题标签时，仅接受详情按钮正上方的唯一标题，排除同名侧栏和消息正文。
+function Test-PrintedHeading([string]$Mode) {
+    $trial = New-ControlTrial $Mode
+    $trial.ExpectedTitle = 'NpkgTarget'
+    $trial.UI | Add-Member -Force ScriptMethod FindAll {
+        param($Scope,$Condition)
+        $button = [Windows.Automation.ControlType]::Button
+        $text = [Windows.Automation.ControlType]::Text
+        switch ($Condition.Value) {
+            'chat-title' { return }
+            '工作区详情' {
+                if ($this.Mode -eq 'noAnchor') { return }
+                $anchor = [pscustomobject]@{Current=@{
+                    Name='工作区详情'; ControlType=$button; IsOffscreen=$false; IsEnabled=$true
+                    BoundingRectangle=[Windows.Rect]::new(250,36,155,21)
+                }}
+                if ($this.Mode -eq 'twoAnchors') { $anchor }
+                if ($this.Mode -eq 'dialog') { $anchor.Current.ControlType=[Windows.Automation.ControlType]::Window }
+                $anchor
+            }
+            'NpkgTarget' {
+                foreach ($row in @(@(70,18),@(272,145),@(272,18))) {
+                    $item = [pscustomobject]@{Current=@{
+                        Name='NpkgTarget'; ControlType=$text; IsOffscreen=$false; IsEnabled=$true
+                        BoundingRectangle=[Windows.Rect]::new($row[0],$row[1],65,16)
+                    }}
+                    if ($row[0] -eq 272 -and $row[1] -eq 18) {
+                        switch ($this.Mode) {
+                            'sidebar' { return }
+                            'offscreen' { $item.Current.IsOffscreen=$true }
+                            'disabled' { $item.Current.IsEnabled=$false }
+                            'button' { $item.Current.ControlType=$button }
+                            'duplicate' { $item }
+                            'replaced' { $this.ReplaceWindow() }
+                        }
+                    }
+                    $item
+                }
+            }
+            default { throw 'Unexpected lookup' }
+        }
+    }
+    $errorText = ''
+    try { Assert-AurigaAction $trial ([Diagnostics.Stopwatch]::StartNew()) $trial.ExpectedTitle }
+    catch { $errorText = $_.Exception.Message }
+    $expected = switch ($Mode) {
+        'normal' { '' }
+        'replaced' { 'Window no longer available' }
+        default { 'Unexpected target conversation' }
+    }
+    if ($errorText -cne $expected) { throw "Printed heading guard error ($Mode, $errorText)" }
+    "printedHeading mode=$Mode refused=$([bool]$errorText)"
+}
+foreach ($mode in 'normal','sidebar','offscreen','disabled','button','duplicate','noAnchor','twoAnchors','dialog','replaced') {
+    Test-PrintedHeading $mode
+}
+
+# Vue 按钮的 caption 来自选中项。叠加普通控件名、选项、错误会话和子文本等反例。
+function Test-ModelTrigger([string]$Caption,[string[]]$Values,[bool]$Expected,[string]$Class='selector',
+    $Type=[Windows.Automation.ControlType]::Button,[bool]$Hidden=$false) {
+    $item = [pscustomobject]@{ Values=$Values; Current=@{
+        Name=$Caption; ClassName=$Class; ControlType=$Type; IsOffscreen=$Hidden
+    }}
+    $item | Add-Member ScriptMethod TryGetCurrentPattern { param($Kind,$Pattern) $false }
+    $item | Add-Member ScriptMethod FindAll {
+        param($Scope,$Condition)
+        foreach ($name in $this.Values) { [pscustomobject]@{Current=@{IsOffscreen=$false; Name=$name}} }
+    }
+    if ((Test-AurigaModelTrigger $item 'codex-a' $false) -ne $Expected) { throw 'Incorrect model trigger decision' }
+    "modelTrigger expected=$Expected"
+}
+Test-ModelTrigger '模型 · npkg-first' @() $true
+Test-ModelTrigger '模型 · npkg-first' @('npkg-first') $true
+Test-ModelTrigger '模型' @('npkg-first') $false
+Test-ModelTrigger '模型 · npkg-second' @('npkg-first') $false
+Test-ModelTrigger '模型 · npkg-first' @('npkg-second') $false
+Test-ModelTrigger '模型 · npkg-first' @('npkg-first','npkg-second') $false
+Test-ModelTrigger '模型 · npkg-first' @('npkg-first') $false 'select-menu'
+Test-ModelTrigger '模型 · npkg-first' @() $false 'selector' ([Windows.Automation.ControlType]::Text)
+Test-ModelTrigger '模型 · npkg-first' @() $false 'selector' ([Windows.Automation.ControlType]::Button) $true

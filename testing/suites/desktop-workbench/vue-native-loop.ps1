@@ -2,7 +2,7 @@
 function Test-NativeLoop {
   if ($RealCodex -or $childEnv.AURIGA_MOCK_CODEX_MODE -ne 'approval_suspend') { throw 'mock only' }
   Assert-Driver
-  Write-Host 'PASS candidate window, standalone node, mock driver, cold history'
+  Write-Host 'PASS desktop window, standalone node, mock driver, cold history'
   foreach ($file in 'demo.ts','large.ts') {
     $script:step="file-$file"
     Press-Button '文件'

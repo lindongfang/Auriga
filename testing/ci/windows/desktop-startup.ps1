@@ -70,7 +70,7 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
     if ($Group -ne 'hot' -and $test.Owner.StartTime -lt $test.App.StartTime) { throw 'Already running' }
     if ($Group -ne 'initial') {
         # 逐轮观察上一轮的会话，避免更早的条目被滚到可见区之外。
-        $null = Wait-AurigaControl $test "*$($test.PreviousTitle)*" 'aw-thread-select-btn'
+        $null = Wait-AurigaControl $test $test.PreviousTitle 'row' -Kind ([Windows.Automation.ControlType]::Button)
     }
     $test.PreviousTitle = $title
     Send-AurigaSyntheticPrompt $test 'acp-resume' $title
@@ -104,15 +104,15 @@ function Measure-AurigaWindow([string]$Group,[int]$Round) {
 }
 
 function Wait-AurigaRecoveryCatalog {
-    # “新建”早于驱动目录可用。在当前窗口读到本轮已配置的两个选项再关闭弹窗。
+    # “新建会话”早于驱动目录可用。在当前窗口读到本轮已配置的两个选项再关闭弹窗。
     # 不创建会话、不补发探测，也不把失联准备时间计入三组启动时间。
-    Invoke-AurigaButton $test '新建' 'aw-sidebar-new-btn'
-    $null = Wait-AurigaControl $test '新建项目会话' 'aw-modal-content'
+    Invoke-AurigaButton $test '新建会话' 'icon-btn'
+    $null = Wait-AurigaControl $test '新建会话' 'modal medium'
     foreach ($entry in 'Antigravity','Codex') {
-        $null = Wait-AurigaControl $test $entry 'aw-modal-chip*'
+        $null = Wait-AurigaControl $test $entry 'driver-pill' -Kind ([Windows.Automation.ControlType]::Button)
     }
-    Invoke-AurigaButton $test '取消' 'aw-modal-btn'
-    $null = Wait-AurigaControl $test '新建' 'aw-sidebar-new-btn'
+    Invoke-AurigaButton $test '取消' 'btn-secondary'
+    $null = Wait-AurigaControl $test '新建会话' 'icon-btn'
     $proof = Get-AurigaDriverProof $test
     Write-AurigaTiming @{event='catalog'; observed=$proof.starts.Count}
 }
@@ -126,8 +126,8 @@ function Test-AurigaExplicitReconnect {
         $before = $test.Owner.StartTime.ToFileTimeUtc().ToString()
         $old = $test.Owner.Id
         Stop-AurigaObservedNode $test
-        $null = Wait-AurigaControl $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
-        $null = Wait-AurigaControl $test '*后台宿主连接已断开*'
+        $null = Wait-AurigaControl $test '重新连接宿主' 'btn-secondary'
+        $null = Wait-AurigaControl $test '*本机宿主已断开*'
         if ($test.App.WaitForExit(500) -or (Get-AurigaTestStatus $test.Node $test.Run.Data)) { throw 'Unexpected exit or automatic reconnect' }
         Get-AurigaEndpointProcess $test -Exited
         Write-AurigaTiming @{event='offline'; choice=$choice; oldPid=$old; created=$before; desktop=$test.App.Id; automatic=$false}
@@ -139,7 +139,7 @@ function Test-AurigaExplicitReconnect {
         }
         Confirm-AurigaDriverRestart $test
         $test.Scope.Pending = $true
-        Invoke-AurigaButton $test '重新连接宿主' 'aw-settings-btn aw-settings-btn-primary'
+        Invoke-AurigaButton $test '重新连接宿主' 'btn-secondary'
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while (!(Get-AurigaTestStatus $test.Node $test.Run.Data ([int][Math]::Min(5000L,9000L-$clock.ElapsedMilliseconds)))) {
             if ($test.App.WaitForExit(70) -or $clock.ElapsedMilliseconds -gt 9000) { throw 'Missing replacement host' }

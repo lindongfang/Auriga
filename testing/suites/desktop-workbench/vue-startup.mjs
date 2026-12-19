@@ -1,4 +1,4 @@
-// 对 Vue 独立候选单独采样。计时止于 desktop_bootstrap_state，不代表历史已渲染。
+// 对 Vue 默认桌面程序单独采样。计时止于 desktop_bootstrap_state，不代表历史已渲染。
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { once } from "node:events";
@@ -6,10 +6,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { candidate, options } from "./vue-candidate.mjs";
+import { buildDesktop, options } from "./vue-desktop.mjs";
 import assert from "node:assert/strict";
 
-const builds = candidate(options());
+const request = options();
+assert.equal(request.observer, undefined, "普通启动计时不接受观察组");
+const builds = await buildDesktop(request);
 const { release, desktop: { path: desktop }, cli: { path: cli } } = builds;
 console.log(JSON.stringify({ web: builds.webSha256, cli: builds.cli.sha256, desktop: builds.desktop.sha256 }));
 

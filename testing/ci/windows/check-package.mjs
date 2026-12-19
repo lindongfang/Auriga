@@ -11,7 +11,7 @@ import { checkExports, verifyTables } from './verify-tables.mjs'
 import { installerFileInfo, names } from './make-package.mjs'
 import { walk } from './source.mjs'
 import { negativeInputs } from './package-controls.mjs'
-import { marker, requireWorkbench } from './workbench.mjs'
+import { requireWorkbench, workbench } from './workbench.mjs'
 
 function verifyEntrypoints(root) {
   const src = name => readFileSync(join(root,'source',name),'utf8')
@@ -69,23 +69,23 @@ function tableControls(db, kind, pair, info) {
   })
 }
 
-export function checkPackages(root, work, anchor, development, { staging = false, vueCandidate = false } = {}) {
+export function checkPackages(root, work, anchor, development, { staging = false } = {}) {
   const packages = staging ? join(root,'unverified') : root
   const index = join(root,'assembly.json')
   equal(measure(index).sha256,anchor,'assembly-anchor')
   const assembly = json(index)
   requireFact(assembly.format === 1 && assembly.development === development &&
     typeof assembly.samples === 'boolean', 'wrong-build-mode')
-  requireWorkbench(assembly,vueCandidate)
+  requireWorkbench(assembly)
   const chain = toolchain()
-  const pair = verifyPair(root,chain,assembly.pair,development,vueCandidate)
+  const pair = verifyPair(root,chain,assembly.pair,development)
   equal(pair.commit,assembly.commit,'source-commit')
   verifyEntrypoints(root)
   const info = installerFileInfo(root,pair)
   const all = versions(assembly.samples)
   equal(assembly.receipts.length,all.length,'package-count')
   const codes = new Set()
-  const facts = { anchor, development, ...marker(vueCandidate), commit:pair.commit, pair:assembly.pair, checked:[] }
+  const facts = { anchor, development, workbench, commit:pair.commit, pair:assembly.pair, checked:[] }
   for (const [i,variant] of all.entries()) {
     const receipt = assembly.receipts[i]
     const { version, trial, code, timestamp } = receipt
@@ -99,7 +99,7 @@ export function checkPackages(root, work, anchor, development, { staging = false
     const msi = join(packages,file)
     equal(measure(sidecar),receipt.manifest,'manifest-replaced')
     equal(json(sidecar),{
-      kind,file,development,...marker(vueCandidate),commit:pair.commit,pair:assembly.pair,product:pair.product,upgrade,release:releases[version],
+      kind,file,development,workbench,commit:pair.commit,pair:assembly.pair,product:pair.product,upgrade,release:releases[version],
       media:assembly.media,msi:measure(msi),payload:{node:pair.node.sha256,desktop:pair.desktop.sha256,guard:receipt.guard.sha256},
     },'manifest-mismatch')
     console.log('Reading '+name)

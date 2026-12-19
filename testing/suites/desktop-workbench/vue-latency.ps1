@@ -1,4 +1,4 @@
-# 仅在隔离的 --observe-latency 候选上执行。UIA 负责真实点击，不拿轮询耗时计算增量或首屏。
+# 仅在隔离的 --observe-latency 窗口上执行。UIA 负责真实点击，不拿轮询耗时计算增量或首屏。
 function Read-LatencyCounts {
   $spawn=$childEnv.MOCK_ACP_SPAWN_COUNT_FILE
   $counter=$childEnv.AURIGA_MOCK_COUNTERS_FILE
@@ -59,7 +59,7 @@ function Save-LatencySamples($Evidence) {
 
 function Test-VueLatency {
   $script:step='latency-isolation'
-  if ($Mode -ne 'Latency' -or $version -ne 'Candidate' -or $sourceKind -ne 'mock' -or $RealCodex -or
+  if ($Mode -ne 'Latency' -or $sourceKind -ne 'mock' -or $RealCodex -or
       $LocalGateway -or $second -cne 'VueCheck' -or $runName -cnotmatch '^vi-[a-f0-9]{16}$' -or
       $dir -ne (Join-Path $RunParent $runName) -or $data -ne (Join-Path $dir 'data') -or
       $driver -ne (Join-Path $dir 'bin/mock_acp_harness.exe') -or

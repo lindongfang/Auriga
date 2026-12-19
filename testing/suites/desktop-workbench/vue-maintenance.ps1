@@ -197,7 +197,7 @@ function Test-MaintenanceBackup {
   $null=Find-Marker '备份已生成' '' 45
   Assert-PlainPath $backup
   $script:step='backup-verify'
-  Assert-Artifact CandidateNode "$bin/auri.exe"
+  Assert-Artifact Node "$bin/auri.exe"
   $raw=Invoke-FixtureProcess "$bin/auri.exe" (@('backup','verify','--input',$backup,'--json')+$cliArgs) -Capture
   $manifest=ConvertFrom-Json -InputObject $raw -AsHashtable
   $size=(Get-Item -LiteralPath $backup).Length
@@ -217,17 +217,17 @@ function Test-MaintenanceBackup {
 
 function Test-VueMaintenance {
   $script:step='maintenance-isolation'
-  if ($Mode -ne 'Maintenance' -or $version -ne 'Candidate' -or $RealCodex -or $LocalGateway -or
+  if ($Mode -ne 'Maintenance' -or $RealCodex -or $LocalGateway -or
       $sourceKind -ne 'mock' -or $childEnv.AURIGA_MOCK_CODEX_MODE -ne 'approval_suspend' -or
       $runName -cnotmatch '^vi-[a-f0-9]{16}$' -or $dir -ne (Join-Path $RunParent $runName) -or
       $data -ne (Join-Path $dir 'data') -or $logs -ne (Join-Path $dir 'logs') -or
-      $bin -ne (Join-Path $dir 'bin/Candidate') -or $workspace -ne (Join-Path $dir 'workspace') -or
+      $bin -ne (Join-Path $dir 'bin/Desktop') -or $workspace -ne (Join-Path $dir 'workspace') -or
       $driver -ne (Join-Path $dir 'bin/mock_codex_app_server.exe') -or $childEnv.AURIGA_CODEX_APP_SERVER_CMD -ne $driver -or
       $childEnv.HOME -ne (Join-Path $dir 'profile') -or $childEnv.USERPROFILE -ne $childEnv.HOME -or
       $childEnv.CODEX_HOME -ne (Join-Path $dir 'codex')) { throw 'isolated fixture required' }
   foreach ($path in $data,$logs,$workspace,$childEnv.HOME,$childEnv.CODEX_HOME) { Assert-PlainPath $path }
   Assert-TestDaemon
-  Assert-Artifact CandidateNode "$bin/auri.exe"
+  Assert-Artifact Node "$bin/auri.exe"
   Assert-Artifact Driver $driver
   $raw=Invoke-FixtureProcess "$bin/auri.exe" (@('status','--json')+$cliArgs) -Capture
   $target=ConvertFrom-Json -InputObject $raw -AsHashtable

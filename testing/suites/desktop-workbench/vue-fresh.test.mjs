@@ -58,7 +58,7 @@ function fresh() {
     subagent_session_id: "", truncated_bytes: 0, payload_blob_id: null, compacted_at_ms: null,
     approval_card_json: null, extracted_blobs_json: null, payload_json: JSON.stringify(body),
   });
-  const prompts = [event(1, "user_prompt", { textDelta: "CandidateRound", isComplete: true })];
+  const prompts = [event(1, "user_prompt", { textDelta: "WorkbenchRound", isComplete: true })];
   const answers = [event(2, "assistant_message", { textDelta: "ok-pid=12\u2028line2\u2029line3" }),
     event(3, "assistant_message", { itemKey: "t0:turn_end", textDelta: "", isComplete: true })];
   return { prompts, answers, sessions: [session], streams: [{ root_session_id: "sid" }], node: "node",
@@ -74,7 +74,7 @@ test("首次使用与原根重开只保留同一条已完成的合成输入", ()
     if (phase === "reopen") state.events.push(state.prompts[0]);
     assert.throws(() => verifyUpgrade(state, phase));
   }
-  for (const [index, patch] of [[0, { textDelta: "CandidateRound-extra" }], [1, { textDelta: "ok-pid=bad" }],
+  for (const [index, patch] of [[0, { textDelta: "WorkbenchRound-extra" }], [1, { textDelta: "ok-pid=bad" }],
     [2, { isComplete: false }], [2, { itemKey: "t1:turn_end" }]]) {
     const row = fresh(), event = row.events[index];
     event.payload_json = JSON.stringify({ ...JSON.parse(event.payload_json), ...patch });
@@ -84,7 +84,7 @@ test("首次使用与原根重开只保留同一条已完成的合成输入", ()
 
 test("受控调用识别重发、隐式续聊、跨会话和额外设置", () => {
   const frames = [{ method: "thread/start", params: {} }, { method: "turn/start", params: {
-    threadId: "codex-raw-root-12", input: [{ type: "text", text: "CandidateRound" }],
+    threadId: "codex-raw-root-12", input: [{ type: "text", text: "WorkbenchRound" }],
   } }];
   const first = verifyLocalWire(frames, session, 1);
   assert.equal(first.turns, 1);

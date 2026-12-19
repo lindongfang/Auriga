@@ -146,7 +146,7 @@ function Test-ReceiptWindows {
       Select-ReceiptWindow $first
       $null=Find-Control 'IM14D' 'Button'
       Assert-Driver
-      Assert-Artifact CandidateNode "$bin/auri.exe"
+      Assert-Artifact Node "$bin/auri.exe"
       Invoke-FixtureProcess "$bin/auri.exe" (@('stop')+$cliArgs)
       if (!$script:daemon.WaitForExit(15000) -or !$script:driverProcess.WaitForExit(15000) -or
           @(Get-TestDaemon).Count) { throw 'test node did not stop' }
@@ -205,7 +205,7 @@ function Invoke-ReceiptSequence {
   $evidence=@{node=''; commits=@{}; all=[Collections.Generic.HashSet[string]]::new()
     seeds=[Collections.Generic.HashSet[string]]::new()}
   foreach ($name in 'receipt-first','receipt-restart') {
-    Invoke-Phase $name Candidate
+    Invoke-Phase $name
     # 宿主会回收托管驱动进程树。桌面与宿主须正常退出，另以实持句柄和路径检查驱动已回收。
     if (!$app.HasExited -or $app.ExitCode -ne 0 -or !$script:daemon.HasExited -or $script:daemon.ExitCode -ne 0 -or
         !$script:driverProcess.HasExited -or @(Get-TestDrivers).Count) { throw 'unclean fixture exit' }

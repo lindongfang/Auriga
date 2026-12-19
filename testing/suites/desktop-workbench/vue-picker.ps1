@@ -25,7 +25,7 @@ try {
   $process=Get-Process -Id $AppId
   $null=$process.Handle
   if ($process.StartTime.Ticks -ne $StartTicks -or
-      $process.Path -ne [IO.Path]::GetFullPath((Join-Path $Run 'bin/Candidate/auri-desktop.exe'))) {
+      $process.Path -ne [IO.Path]::GetFullPath((Join-Path $Run 'bin/Desktop/auri-desktop.exe'))) {
     throw 'unexpected test window'
   }
   $opening=$Selection -ne 'cancel'

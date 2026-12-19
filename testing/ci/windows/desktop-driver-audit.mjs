@@ -135,9 +135,10 @@ export function auditDrivers(root, scenario, stage, evidence) {
   const archived = stage === 'restart' ? Object.keys(prior.prefixes) : prior.archived
   checkProcesses(records, evidence, stage, archived)
   const catalog = stage === 'restart' ? [] : prior.catalog
-  const listing = stage === 'catalog' || stage === 'reload'
+  // 仅用户显式打开新建表单才读取两个就绪驱动。重启后只读历史不得启动任何程序。
+  const listing = stage === 'catalog'
   const restore = position >= stages.indexOf('restart')
-  const serving = !listing && !['node', 'restart'].includes(stage)
+  const serving = !listing && !['node', 'restart', 'reload'].includes(stage)
   const shared = scenario === 'shared'
   const labels = shared ? ['codex-a', 'codex-b'] : [scenario === 'active' ? 'acp-hold' : 'acp-approval']
   const active = shared ? 'codex' : 'agy'
@@ -145,6 +146,7 @@ export function auditDrivers(root, scenario, stage, evidence) {
   for (const [id, rows] of records) {
     if (!archived.includes(id)) counts[rows[0].driver]++
   }
+  if (stage === 'reload') check(!counts.agy && !counts.codex, 'unexpected history probe')
   check(counts.codex <= 1, 'unexpected shared process')
   check(counts.agy <= (serving && !shared ? 2 : 1), 'unexpected driver count')
   let original = prior.original
@@ -178,7 +180,7 @@ export function auditDrivers(root, scenario, stage, evidence) {
     const expected = restore ? [shared ? 'codex-resume' : 'acp-resume'] : labels
     original = checkSession(rows.slice(start), driver, expected, stage, restore, original)
   }
-  check((!listing || counts.probes > 0) && sessions === Number(serving), 'unexpected driver count')
+  check((!listing || counts.probes === 2) && sessions === Number(serving), 'unexpected driver count')
   writeFileSync(snapshot(stage), JSON.stringify({ scenario, prefixes, archived, catalog, original }), { flag: 'wx' })
   return counts
 }

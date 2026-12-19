@@ -56,14 +56,14 @@ function Register-IvrInput([string] $Scope, [string] $Json, [bool] $Fresh) {
     # No write access, no changes to host.lock or host.lock.meta. Hold until all reads finish.
     $locks.Add([IO.File]::Open($file, 'Open', 'Read', 'None'))
     $paths = @{
-        CandidateDesktop = 'bin/Candidate/auri-desktop.exe'
-        CandidateNode = 'bin/Candidate/auri.exe'
+        Desktop = 'bin/Desktop/auri-desktop.exe'
+        Node = 'bin/Desktop/auri.exe'
         Driver = 'bin/mock_codex_app_server.exe'
     }
     Assert-IvrPath (Join-Path $dir 'bin') $true
-    Assert-IvrPath (Join-Path $dir 'bin/Candidate') $true
+    Assert-IvrPath (Join-Path $dir 'bin/Desktop') $true
     if (@(Get-ChildItem -LiteralPath (Join-Path $dir 'bin') -Force).Count -ne 2 -or
-        @(Get-ChildItem -LiteralPath (Join-Path $dir 'bin/Candidate') -Force).Count -ne 2) {
+        @(Get-ChildItem -LiteralPath (Join-Path $dir 'bin/Desktop') -Force).Count -ne 2) {
         throw 'unexpected program set'
     }
     if ($Fresh) {
@@ -101,8 +101,8 @@ try {
     if ($PasteScope) {
         $stage = 'input-paste'
         $other = Register-IvrInput $PasteScope $PasteHashes $false
-        if ($other.CandidateNode -ne $inputs.CandidateNode -or $other.Driver -ne $inputs.Driver -or
-            $other.CandidateDesktop -eq $inputs.CandidateDesktop) {
+        if ($other.Node -ne $inputs.Node -or $other.Driver -ne $inputs.Driver -or
+            $other.Desktop -eq $inputs.Desktop) {
             throw 'expected same node and driver, separate observation desktop'
         }
     }
@@ -148,7 +148,7 @@ try {
     $spec.Environment['LOCALAPPDATA'] = Join-Path $work 'profile/Local'
     $spec.Environment['APPDATA'] = Join-Path $work 'profile/Roaming'
     foreach ($param in @('--experimental-sqlite', $checker, $FreshScope, $Worker,
-        $WorkerSha256, $inputs.CandidateNode, $PasteScope)) {
+        $WorkerSha256, $inputs.Node, $PasteScope)) {
         $spec.ArgumentList.Add([string]$param)
     }
     $stage = 'restore-and-compare'

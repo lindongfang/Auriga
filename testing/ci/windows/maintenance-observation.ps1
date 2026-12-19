@@ -1,6 +1,8 @@
 #Requires -Version 7.4
 # NPKG-010/011。供桌面脚本调用。只读取隔离机安装证据，不调用安装器。
 function Assert-AurigaInstalledPair($Snapshot,$Receipt,[string]$ReleaseDir) {
+    $entry = $Receipt.PSObject.Properties['workbench']
+    if (!$entry -or $entry.Value -isnot [string] -or $entry.Value -cne 'vue') { throw 'Unexpected workbench' }
     $previous = $Receipt.kind.version -ceq '0.0.1'
     $installed = if ($previous) { $Snapshot.old } else { $Snapshot.candidate }
     $other = if ($previous) { $Snapshot.candidate } else { $Snapshot.old }

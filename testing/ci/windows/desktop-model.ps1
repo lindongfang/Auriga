@@ -27,32 +27,38 @@ function Get-AurigaModelValues($Control) {
     }
 }
 
+# Vue 的按钮无障碍名含当前显示值。只接受这个触发器，若还公开了值或子文本，两者必须一致。
+function Test-AurigaModelTrigger($Control,[string]$Label,[bool]$Restored) {
+    $item = $Control.Current
+    if ($item.ClassName -cne 'selector' -or $item.IsOffscreen -or
+        $item.ControlType -ne [Windows.Automation.ControlType]::Button -or
+        !$item.Name.StartsWith('模型 · ',[StringComparison]::Ordinal)) { return $false }
+    $selected = $item.Name.Substring('模型 · '.Length)
+    if (!(Test-AurigaModelValue $Label $Restored @($selected))) { return $false }
+    $values = @(Get-AurigaModelValues $Control)
+    $values.Count -eq 0 -or (Test-AurigaModelValue $Label $Restored $values)
+}
+
 function Confirm-AurigaModel($Trial,[string]$Title,[string]$Label,[string]$Phase,[switch]$Restored) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $byClass = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty,'awc-select-trigger')
-    $byTitle = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Title)
+    $byClass = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty,'selector')
     $scope = [Windows.Automation.TreeScope]::Descendants
     do {
         Assert-AurigaWindow $Trial $clock
         try {
-            $heading = @($Trial.UI.FindAll($scope,$byTitle) | Where-Object {
-                $_.Current.ClassName -ceq 'conv-title' -and !$_.Current.IsOffscreen
-            })
+            Assert-AurigaAction $Trial $clock $Title
             $controls = @($Trial.UI.FindAll($scope,$byClass) | Where-Object {
-                $_.Current.Name.Contains('切换当前驱动模型') -and !$_.Current.IsOffscreen -and
-                $_.Current.ControlType -in [Windows.Automation.ControlType]::Button,[Windows.Automation.ControlType]::ComboBox
+                $_.Current.Name.StartsWith('模型 · ',[StringComparison]::Ordinal) -and !$_.Current.IsOffscreen -and
+                $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button
             })
-            if ($heading.Count -eq 1 -and $controls.Count -eq 1) {
-                $selection = @(Get-AurigaModelValues $controls[0])
-                if (Test-AurigaModelValue $Label $Restored $selection) {
-                    Assert-AurigaDriverConfig $Trial.Run
-                    Assert-AurigaAction $Trial $clock $Title
-                    Write-AurigaCheckpoint @{event='model'; phase=$Phase; label=$Label; selectedMatches=$true; unchangedConfig=$true}
-                    return
-                }
+            if ($controls.Count -eq 1 -and (Test-AurigaModelTrigger $controls[0] $Label $Restored)) {
+                Assert-AurigaDriverConfig $Trial.Run
+                Assert-AurigaAction $Trial $clock $Title
+                Write-AurigaCheckpoint @{event='model'; phase=$Phase; label=$Label; selectedMatches=$true; unchangedConfig=$true}
+                return
             }
         } catch [Windows.Automation.ElementNotAvailableException] { }
-        $null = $Trial.App.WaitForExit(50)
+        if ($Trial.App.WaitForExit(50)) { throw 'Window no longer available' }
     } while ($clock.ElapsedMilliseconds -lt 7000)
     throw "Missing, ambiguous or incorrect model selection ($Phase/$Label)"
 }

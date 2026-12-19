@@ -3,9 +3,7 @@ import { join, relative } from 'node:path'
 import { equal, json, measure, ps, requireFact, target } from './material.mjs'
 import { inspectImage } from './image-checks.mjs'
 import { verifySource } from './source.mjs'
-import { candidateProof, requireWorkbench, webFiles } from './workbench.mjs'
-
-export { webFiles }
+import { desktopProof, requireWorkbench, webProof } from './workbench.mjs'
 
 const text = path => readFileSync(path, 'utf8')
 const item = (root,name) => ({ name, ...measure(join(root,name)) })
@@ -34,7 +32,7 @@ export function requireImage(path, role, expected, chain) {
   for (const key of Object.keys(image)) equal(expected[key],image[key],'wrong-payload')
 }
 
-export function cargoProof(root, stage, version, vueCandidate, web) {
+export function cargoProof(root, stage, version, web) {
   const gui = stage === 'desktop'
   const bin = gui ? 'auri-desktop' : 'auri'
   const manifest = gui ? 'clients/apps/desktop/src-tauri' : 'crates/node'
@@ -61,7 +59,9 @@ export function cargoProof(root, stage, version, vueCandidate, web) {
     (stage === 'control' || compile[0].includes('--target '+target)), 'compiler-command')
   const flags = compile[0].match(/-C\s?target-feature=[^\s"`]+/g) ?? []
   equal(flags, stage === 'node' ? ['-Ctarget-feature=+crt-static'] : [], 'wrong-runtime-flags')
+  const scripts = all.filter(row => row.reason === 'build-script-executed' && row.package_id === result.package_id)
   if (gui) {
+    requireFact(result.package_id && scripts.length === 1, 'desktop-build-script')
     requireFact(!graph.includes('auriga-node ') && graph.includes('auriga-client ') &&
       !built.some(r => r.target.name === 'auriga_node') &&
       built.some(r => r.target.name === 'static_vcruntime') &&
@@ -74,23 +74,23 @@ export function cargoProof(root, stage, version, vueCandidate, web) {
   }
   return {
     file, features:result.features, rustFlags:flags,
-    ...(gui && vueCandidate ? candidateProof(root,file,web) : {}),
+    ...(gui ? desktopProof(root,file,web,scripts[0].out_dir) : {}),
     logs:['.tree','.jsonl','.log'].map(suffix => item(root,'logs/'+stage+suffix)),
   }
 }
 
-export function verifyPair(root, chain, anchor, development, vueCandidate) {
+export function verifyPair(root, chain, anchor, development) {
   const file = join(root,'pair.json')
   equal(measure(file).sha256, anchor, 'pair-anchor')
   const pair = json(file)
-  requireWorkbench(pair,vueCandidate)
+  requireWorkbench(pair)
   const source = join(root,'source')
   const provenance = json(join(root,'source.json'))
   requireSource(pair,provenance,development)
   equal(verifySource(root,provenance),pair.source,'wrong-tree')
   equal(inputs(source),pair.locks,'wrong-locks')
   equal(productVersion(source),pair.product,'wrong-product')
-  equal(webFiles(source,vueCandidate),pair.web,'wrong-web')
+  equal(webProof(source),{web:pair.web,webBuild:pair.webBuild},'wrong-web')
   for (const role of ['control','node','desktop']) {
     const expected = pair[role]
     const desktop = role === 'desktop'
@@ -99,9 +99,9 @@ export function verifyPair(root, chain, anchor, development, vueCandidate) {
       '--message-format=json-render-diagnostics','-vv']
     equal(expected.args,args,'wrong-cargo-arguments')
     equal(expected.flags,role === 'node' ? '-Ctarget-feature=+crt-static' : null,'wrong-build-flags')
-    const receipt = cargoProof(root,role,pair.product,vueCandidate,pair.web)
-    if (!desktop || !vueCandidate) {
-      requireFact(!Object.hasOwn(expected,'frontendDist') && !Object.hasOwn(expected,'depInfo'), 'unexpected-desktop-config')
+    const receipt = cargoProof(root,role,pair.product,pair.web)
+    if (!desktop) {
+      requireFact(['frontendDist','depInfo','embedded'].every(key => !Object.hasOwn(expected,key)), 'unexpected-desktop-config')
     }
     for (const key of Object.keys(receipt)) equal(expected[key],receipt[key],'wrong-build-record')
     const path = join(root,receipt.file)

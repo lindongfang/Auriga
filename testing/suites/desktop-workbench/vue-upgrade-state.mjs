@@ -94,7 +94,7 @@ export function verifyLocalWire(wire, session, turns) {
   }
   for (const { params } of requests) {
     assert.equal("codex-thread:" + params.threadId, session.native_session_id);
-    if (turns === 1) assert.deepEqual(params.input, [{ type: "text", text: "CandidateRound" }]);
+    if (turns === 1) assert.deepEqual(params.input, [{ type: "text", text: "WorkbenchRound" }]);
   }
   // 重开后显式打开新建表单可以触发一次按需探测，浏览历史阶段必须完全无下行。
   const probe = wire.slice(-3).map(f => f.method).join(",") === "initialize,initialized,model/list";
@@ -104,7 +104,7 @@ export function verifyLocalWire(wire, session, turns) {
 
 export function verifyTurns(state, session, isPaste) {
   const expected = isPaste ? ["已附加 1 个附件", "Check image", "已附加 1 个附件"]
-    : ["CandidateRound"];
+    : ["WorkbenchRound"];
   const events = state.events.filter(row => row.root_session_id === session.session_id);
   assert.equal(events.length, expected.length * 3);
   assert.equal(new Set(events.map(row => row.anchor_seq)).size, events.length);

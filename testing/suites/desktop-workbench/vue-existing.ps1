@@ -78,10 +78,10 @@ function Test-FreshWindow {
     if (@(Get-TestDrivers).Count -or (Test-Path -LiteralPath $childEnv.AURIGA_MOCK_CODEX_PID_FILE) -or
         (Test-Path -LiteralPath $script:wire)) { throw 'unexpected startup traffic' }
     $script:step='fresh-write'
-    New-CandidateSession
+    New-WorkbenchSession
     Press-Button $second
     $null=Find-Control '暂无历史消息'
-    Set-Field '消息正文' 'CandidateRound'
+    Set-Field '消息正文' 'WorkbenchRound'
     Assert-Driver
     Press-Button '发送'
     $null=Find-Marker 'ok-pid='
@@ -97,7 +97,7 @@ function Test-FreshWindow {
     Test-ReadingWidth '720 px'
     $script:step='reopen-history'
     Press-Button $second
-    $null=Find-Marker 'CandidateRound'
+    $null=Find-Marker 'WorkbenchRound'
     $null=Find-Marker 'ok-pid='
     Press-Button '返回列表'
     Assert-BrowseOnly
@@ -167,15 +167,15 @@ function Test-LocalSequence {
   $childEnv.AURIGA_MOCK_CODEX_PID_FILE=Join-Path $dir 'driver.pid'
   $initial=if ($Mode -eq 'Fresh') { 'fresh' } else { 'paste' }
   $again=if ($Mode -eq 'Fresh') { 'reopen' } else { 'cold' }
-  Invoke-Phase $initial Candidate
+  Invoke-Phase $initial
   $before=Get-StoppedProof $initial
   $originalWire=Get-DriverStamp
   $originalConfig=Get-ConfigStamp
   if ($Mode -eq 'Fresh') {
     $script:step='fresh-backup'
-    $cli=Join-Path $dir 'bin/Candidate/auri.exe'
+    $cli=Join-Path $dir 'bin/Desktop/auri.exe'
     $backup=Join-Path $dir 'control.aurigabk'
-    Assert-Artifact CandidateNode $cli
+    Assert-Artifact Node $cli
     Invoke-FixtureProcess $cli (@('backup','create','--output',$backup)+$cliArgs)
     Invoke-FixtureProcess $cli (@('backup','verify','--input',$backup)+$cliArgs)
     $backupHash=(Get-FileHash -LiteralPath $backup).Hash
@@ -183,7 +183,7 @@ function Test-LocalSequence {
   } elseif ($before.first -cne $script:firstSent -or $before.next -cne $script:nextSent -or
       $before.ids.Count -ne 3 -or $before.count -ne 9) { throw 'attachment ownership mismatch' }
   Assert-AurigaTestOffline $data
-  Invoke-Phase $again Candidate
+  Invoke-Phase $again
   $after=Get-StoppedProof $again
   if ((Get-ConfigStamp) -cne $originalConfig) { throw 'unexpected config write' }
   foreach ($key in 'node','archive','receipts','count','turns','opened') {
@@ -193,7 +193,7 @@ function Test-LocalSequence {
     if ($after.traffic -cne $before.traffic -and $after.beforeProbe -cne $before.traffic) {
       throw 'unexpected requests when reopening the recent directory form'
     }
-    Assert-Artifact CandidateNode $cli
+    Assert-Artifact Node $cli
     Invoke-FixtureProcess $cli (@('backup','verify','--input',$backup)+$cliArgs)
     if ((Get-FileHash -LiteralPath $backup).Hash -cne $backupHash) { throw 'backup changed' }
     Write-Host "PASS reopen UI, identity, history and backup, events=$($after.count)"

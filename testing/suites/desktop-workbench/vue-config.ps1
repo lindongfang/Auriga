@@ -196,7 +196,7 @@ function Invoke-VueConfigSequence {
       $configWireStart=(Get-Item -LiteralPath $path).Length
       $configMetaStart=(Get-Item -LiteralPath $configMeta).Length
       $configFramesStart=@(Get-Content -LiteralPath $path -Encoding utf8).Count
-      Invoke-Phase $name Candidate
+      Invoke-Phase $name
     }
     $result=Invoke-State config @('config','mock')
     Write-Host "TRACE choices=$($result.requestIds[0] -join ',') unknown=$($result.requestIds[1] -join ',')"

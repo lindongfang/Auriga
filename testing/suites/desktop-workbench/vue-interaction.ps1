@@ -366,25 +366,25 @@ function Test-Interaction {
 function Test-InteractionSequence {
   if ($Mode -eq 'Resume') {
     $code='CHECK'+[guid]::NewGuid().ToString('N').Substring(0,8).ToUpperInvariant()
-    Invoke-Phase real Candidate
+    Invoke-Phase real
     $original=Invoke-State upgrade @('real')
-    Invoke-Phase resume Candidate
+    Invoke-Phase resume
     $resumed=Invoke-State upgrade @('resume')
     if ($resumed.node -ne $original.node -or $resumed.sessions -ne $original.sessions) { throw 'thread changed' }
     return
   }
-  Invoke-Phase $(if ($RealCodex) { 'real' } else { 'mock' }) Candidate
+  Invoke-Phase $(if ($RealCodex) { 'real' } else { 'mock' })
   if ($RealCodex) {
     if ($Mode -in 'Approval','RestartApproval') {
       $checkpoint=if ($Mode -eq 'Approval') { 'pending' } else { 'restartPending' }
       $thread=Get-TestThread $checkpoint
-      Invoke-Phase resume Candidate
+      Invoke-Phase resume
     }
     Assert-Interaction
   } else {
     if ($Mode -eq 'RestartApproval') {
       $before=Invoke-State interaction @('restartPending','mock')
-      Invoke-Phase resume Candidate
+      Invoke-Phase resume
     }
     $after=Invoke-State interaction @($Mode,'mock')
     if ($Mode -eq 'RestartApproval' -and ($before.node -ne $after.node -or $before.session -ne $after.session)) {

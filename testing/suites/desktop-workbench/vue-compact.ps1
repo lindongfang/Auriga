@@ -1,18 +1,18 @@
 # IVW-023。只复用 Acp 的受控副本及 Maintenance 的账单比对，保留各自的原用例。
 function Get-CompactTarget {
   $script:step='compact-target'
-  if ($Mode -ne 'Compact' -or $version -ne 'Candidate' -or $RealCodex -or $LocalGateway -or
+  if ($Mode -ne 'Compact' -or $RealCodex -or $LocalGateway -or
       !$ExpectedHashes -or $sourceKind -ne 'mock' -or $second -cne 'VueCheck' -or
       $runName -cnotmatch '^vi-[a-f0-9]{16}$' -or $dir -ne (Join-Path $RunParent $runName) -or
       $data -ne (Join-Path $dir 'data') -or $logs -ne (Join-Path $dir 'logs') -or
-      $bin -ne (Join-Path $dir 'bin/Candidate') -or $workspace -ne (Join-Path $dir 'workspace') -or
+      $bin -ne (Join-Path $dir 'bin/Desktop') -or $workspace -ne (Join-Path $dir 'workspace') -or
       $driver -ne (Join-Path $dir 'bin/mock_acp_harness.exe') -or
       $childEnv.HOME -ne (Join-Path $dir 'profile') -or $childEnv.USERPROFILE -ne $childEnv.HOME -or
       $childEnv.Contains('AURIGA_CODEX_APP_SERVER_CMD') -or $childEnv.AURIGA_MOCK_ACP_V2 -cne '1') {
-    throw 'isolated ACP candidate required'
+    throw 'isolated ACP desktop required'
   }
   Assert-TestDaemon
-  Assert-Artifact CandidateNode "$bin/auri.exe"
+  Assert-Artifact Node "$bin/auri.exe"
   Assert-Artifact Driver $driver
   $config=Join-Path $data 'harness-config.json'
   foreach ($path in $data,$logs,$workspace,$childEnv.HOME,$config) { Assert-PlainPath $path }
@@ -99,7 +99,7 @@ function Test-VueCompact {
   $target=Get-CompactTarget
   switch ($phase) {
     'compact-seed' {
-      New-CandidateSession
+      New-WorkbenchSession
       Press-Button $second
       $null=Find-Control '暂无历史消息'
       $script:step='compact-prompt'
@@ -137,7 +137,7 @@ function Invoke-VueCompactSequence {
   try {
     # 每轮均先关闭本次实窗、停止独立节点，之后才允许只读核对双库。
     foreach ($name in 'compact-seed','compact-write','compact-reopen') {
-      Invoke-Phase $name Candidate
+      Invoke-Phase $name
       if (!$script:daemon.HasExited -or $script:daemon.ExitCode -ne 0 -or
           !$script:app.HasExited -or $script:app.ExitCode -ne 0) { throw 'fixture did not stop cleanly' }
       if ($name -eq 'compact-seed') { $sessionPid=$script:driverProcess.Id }

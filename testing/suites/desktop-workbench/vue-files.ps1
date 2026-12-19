@@ -110,11 +110,11 @@ function Test-VueFiles {
   $script:step='files-observer'
   Assert-TestDaemon
   Assert-Artifact Driver $driver
-  Assert-Artifact CandidateDesktop "$bin/auri-desktop.exe"
+  Assert-Artifact Desktop "$bin/auri-desktop.exe"
   $app.Refresh()
   $script:fileWindow=$app.MainWindowHandle
-  if ($version -ne 'Candidate' -or $script:fileWindow -eq [IntPtr]::Zero) { throw 'candidate required' }
-  # 普通候选没有就绪控件，绝不在其中触发任何复制。
+  if ($script:fileWindow -eq [IntPtr]::Zero) { throw 'observation window required' }
+  # 普通窗口没有就绪控件，绝不在其中触发任何复制。
   $null=Wait-FileControl 'QA Files ready'
   $script:step='files-prompt'
   Set-Field '消息正文' 'FileCheck'

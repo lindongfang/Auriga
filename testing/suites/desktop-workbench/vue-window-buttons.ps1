@@ -1,4 +1,4 @@
-# 只在 -Mode Lifecycle -WindowButtons 的受控候选中加载。只读原窗口的身份、状态和 DPI。
+# 只在 -Mode Lifecycle -WindowButtons 的受控窗口中加载。只读原窗口的身份、状态和 DPI。
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -37,7 +37,7 @@ function Assert-VueWindowIdentity($Target,[switch]$NativeOnly) {
       ![VueWindowInfo]::IsWindowVisible($Target.Handle) -or
       $current.ProcessId -ne $Target.ProcessId -or $current.NativeWindowHandle -ne $Target.Handle.ToInt64()) {
     Write-Host "TRACE window mainMatch=$($app.MainWindowHandle -eq $Target.Handle) pidMatch=$($current.ProcessId -eq $Target.ProcessId) hwndMatch=$($current.NativeWindowHandle -eq $Target.Handle.ToInt64())"
-    throw 'candidate window changed'
+    throw 'desktop window changed'
   }
 }
 
@@ -163,8 +163,8 @@ function Restore-VueWindowForCleanup($Target) {
 }
 
 function Test-VueWindowButtons {
-  if (!$WindowButtons -or $Mode -ne 'Lifecycle' -or $version -ne 'Candidate' -or $RealCodex) {
-    throw 'window checks require the controlled candidate'
+  if (!$WindowButtons -or $Mode -ne 'Lifecycle' -or $RealCodex) {
+    throw 'window checks require the controlled desktop'
   }
   Assert-TestDaemon
   $app.Refresh()
@@ -202,6 +202,6 @@ function Test-VueWindowButtons {
     }
   }
   Assert-TestDaemon
-  Write-Host 'PASS same candidate window restored, maximized, minimized and recovered with 102 CSS px controls'
+  Write-Host 'PASS same desktop window restored, maximized, minimized and recovered with 102 CSS px controls'
   return $target
 }

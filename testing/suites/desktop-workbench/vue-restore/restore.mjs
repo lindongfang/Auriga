@@ -13,7 +13,7 @@ import { verifyAttachments, verifyInteraction, verifyPasteRefs } from "../vue-in
 import { uploads } from "../vue-paste.mjs";
 
 const root = process.cwd();
-const [freshScope, worker, workerHash, candidateHash, pasteScope] = process.argv.slice(2);
+const [freshScope, worker, workerHash, nodeHash, pasteScope] = process.argv.slice(2);
 const sourceHashes = new Map();
 const results = {};
 const samples = uploads.map(file => Buffer.from(file.base64, "base64"));
@@ -330,13 +330,13 @@ function verifyRotation(before, after) {
   assert.deepEqual(before.history, after.history);
 }
 
-// Reopen a private copy with the same candidate. Compare the actual control
+// Reopen a private copy with the same CLI. Compare the actual control
 // payload exported by that process rather than accepting a valid header alone.
 function reread(image, which, restored, expected) {
   stage = which + "-reread";
   const data = fresh(root, which + "-reopen");
   copyDb(restored, data, "control.db");
-  const output = join(root, which + "-candidate.aurigabk");
+  const output = join(root, which + "-node.aurigabk");
   cli(image, "create", data, output);
   cli(image, "verify", data, output);
   const extracted = fresh(root, which + "-reread");
@@ -347,7 +347,7 @@ function reread(image, which, restored, expected) {
 
 function examine(which, dir) {
   assert(["fresh", "paste"].includes(which));
-  const image = { file: join(dir, "bin", "Candidate", "auri.exe"), sha: candidateHash };
+  const image = { file: join(dir, "bin", "Desktop", "auri.exe"), sha: nodeHash };
   const snapshot = which === "fresh";
   const from = join(dir, snapshot ? "snapshot" : "data");
   const input = fresh(root, which);
@@ -360,7 +360,7 @@ function examine(which, dir) {
     copy(join(dir, "control.aurigabk"), bundle);
   } else {
     copyDb(from, pristine, "control.db");
-    // Inspect the synthetic copy before opening it with the candidate CLI.
+    // Inspect the synthetic copy before opening it with the same CLI.
     inspect(pristine, which);
     const pack = fresh(root, which + "-pack");
     copyDb(from, pack, "control.db");
@@ -401,7 +401,7 @@ function examine(which, dir) {
     provenanceRows: after.ctl.keep.session_provenance.length,
     attachments: after.history.session_blob_refs.length, fullReads: which === "paste" ? 3 : 0,
     rangeReads: which === "paste" ? 3 : 0, preferencesFiles: prefCount, schema: [9, 7],
-    verifiedBy: ["candidate"], reopenedBy: ["candidate"],
+    verifiedBy: ["node"], reopenedBy: ["node"],
     protectedHistoryEqual: true, identityRotated: true, oldReceipts: before.ctl.reset.command_idempotency.length,
     restoredReceipts: after.ctl.reset.command_idempotency.length, approvals: 0, pairedDevices: 0, extensionGrants: 0,
   };

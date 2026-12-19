@@ -1,4 +1,4 @@
-# IVW-013。由独立 pwsh 中的 vue-upgrade.ps1 调用，所有界面操作仅针对本轮候选窗口。
+# IVW-013。由独立 pwsh 中的 vue-upgrade.ps1 调用，所有界面操作仅针对本轮窗口。
 function Initialize-VueAcp {
   if ($Mode -ne 'Acp' -or $RealCodex -or $sourceKind -ne 'mock' -or $LocalGateway -or
       $runName -cnotmatch '^vi-[a-f0-9]{16}$' -or $dir -ne (Join-Path $RunParent $runName) -or
@@ -104,7 +104,7 @@ function Test-AcpFirstSession {
   }
   Press-Button '取消'
   Assert-AcpObservation 'acp-editor-probe' 2 0 0
-  New-CandidateSession
+  New-WorkbenchSession
   Press-Button $second
   $null=Find-Control '暂无历史消息'
   Assert-AcpObservation 'acp-create-no-start' 2 0 0
@@ -159,7 +159,7 @@ function Test-AcpFirstSession {
 }
 
 function Test-VueAcp {
-  if ($version -ne 'Candidate' -or $Mode -ne 'Acp' -or $second -cne 'VueCheck') { throw 'unexpected ACP target' }
+  if ($Mode -ne 'Acp' -or $second -cne 'VueCheck') { throw 'unexpected ACP target' }
   switch ($phase) {
     'acp-catalog' {
       Assert-AcpObservation 'acp-cold' 0 0 0
@@ -215,13 +215,13 @@ function Invoke-VueAcpSequence {
   try {
     # 通用作业观察器为双轨预留两个映像，当前只登记本轮这一件。
     $acpCounter.RegisterDrivers($driver,$driver)
-    Invoke-Phase acp-catalog Candidate
+    Invoke-Phase acp-catalog
     Assert-AcpObservation 'acp-catalog-exit' 1 0 0
-    Invoke-Phase acp-create Candidate
+    Invoke-Phase acp-create
     Assert-AcpObservation 'acp-create-exit' 3 0 5
     Assert-PlainPath $script:wire
     $priorWire=(Get-FileHash -LiteralPath $script:wire).Hash
-    Invoke-Phase acp-resume Candidate
+    Invoke-Phase acp-resume
     Assert-AcpObservation 'acp-final-exit' 4 0 7
     $result=Invoke-State acp @('acp')
     Write-Host "PASS ACP probes=$($result.probes) prompts=$($result.prompts) settings=$($result.settings) approvals=$($result.approvals) cancellations=$($result.cancellations) resumes=$($result.resumes)"

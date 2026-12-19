@@ -167,7 +167,7 @@ function Start-AurigaSyntheticTurn([string]$Label) {
     $null = Wait-AurigaControl $trial "*$Label-started*"
     Confirm-AurigaModel $trial $titles[$Label] $Label 'started'
     if ($Label -eq 'acp-approval') {
-        $null = Wait-AurigaControl $trial 'Allow once' '*tl-approval-btn*'
+        $null = Wait-AurigaControl $trial 'Allow once' 'tone-allow' -Kind ([Windows.Automation.ControlType]::Button)
     }
 }
 
@@ -175,14 +175,14 @@ function Confirm-AurigaEnd([string]$Label,[bool]$Cancelled) {
     $task = $trial.Tasks[$Label]
     $done = Wait-AurigaReceipt 'terminal' $Label
     if ($done.cancel -ne $Cancelled -or $done.turn -cne $task.Receipt.turn -or $done.native -cne $task.Receipt.native) { throw 'Wrong terminal' }
-    $null = Wait-AurigaControl $trial '提示词输入框' 'awc-textarea'
+    $null = Wait-AurigaControl $trial '消息正文' 'composer-input' -Kind ([Windows.Automation.ControlType]::Edit)
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     do {
         Assert-AurigaWindow $trial $deadline 8000
         $state = $trial.UI.FindAll([Windows.Automation.TreeScope]::Descendants,
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'发送'))
         $matches = @($state | Where-Object {
-            $_.Current.ClassName -ceq 'awc-btn awc-btn-primary' -and !$_.Current.IsOffscreen -and
+            $_.Current.ClassName -ceq 'main' -and !$_.Current.IsOffscreen -and
                 $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button
         })
         Assert-AurigaWindow $trial $deadline 8000
@@ -213,7 +213,7 @@ function Complete-AurigaSyntheticTurns {
         Select-AurigaConversation $trial $titles['codex-a']
         if ($SharedObserver) { Start-AurigaWitness }
         else { Write-AurigaCheckpoint @{event='witness'; status='not-run'} }
-        Invoke-AurigaButton $trial '停止' 'awc-btn awc-btn-danger-solid' $titles['codex-a']
+        Invoke-AurigaButton $trial '停止' 'main stop' $titles['codex-a']
         Confirm-AurigaEnd 'codex-a' $true
         $cancel = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object event -eq 'turn/interrupt')
         if ($cancel.Count -ne 1 -or $cancel[0].turn -cne $one.turn -or $cancel[0].native -cne $one.native -or
@@ -226,7 +226,7 @@ function Complete-AurigaSyntheticTurns {
         if ($SharedObserver) { Confirm-AurigaWitnessStep 'shared-progress' }
     }
     if ($Scenario -eq 'approval') {
-        Invoke-AurigaButton $trial 'Allow once' '*tl-approval-btn*' $titles['acp-approval']
+        Invoke-AurigaButton $trial 'Allow once' 'tone-allow' $titles['acp-approval']
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             $matched = @(Read-AurigaDriverEvents $trial.Run $driver | Where-Object event -eq 'approved')
@@ -252,7 +252,7 @@ function Test-AurigaDriverRestore {
     Confirm-AurigaDriverStage 'restart'
     Open-AurigaWorkbench $trial
     Select-AurigaConversation $trial $titles[$label]
-    $null = Wait-AurigaControl $trial '提示词输入框' 'awc-textarea'
+    $null = Wait-AurigaControl $trial '消息正文' 'composer-input' -Kind ([Windows.Automation.ControlType]::Edit)
     Confirm-AurigaDriverStage 'reload'
     Send-AurigaSyntheticPrompt $trial $resume $titles[$label]
     $end = Wait-AurigaReceipt 'terminal' $resume

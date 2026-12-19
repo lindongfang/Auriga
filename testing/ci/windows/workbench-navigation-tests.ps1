@@ -36,7 +36,7 @@ function Test-Nav([string]$Mode,[int]$Visits,[string]$ErrorText='') {
         param($Scope,$Condition)
         $s = $this.State
         if ($Scope -ne [Windows.Automation.TreeScope]::Descendants) { throw 'Outside trial' }
-        if ($Condition.Value -eq 'conv-title') {
+        if ($Condition.Value -eq 'chat-title') {
             $s.Headers++
             if ($s.Mode -eq 'slowFirst' -or ($s.Mode -eq 'slowBefore' -and $s.Headers -eq 3) -or
                 ($s.Mode -eq 'slowMatch' -and $s.Selected)) { [Threading.Thread]::Sleep(7100) }
@@ -48,13 +48,13 @@ function Test-Nav([string]$Mode,[int]$Visits,[string]$ErrorText='') {
             }
             if ($s.Delay -gt 0 -and (--$s.Delay) -eq 0) { $s.Selected = $true }
             $title = if ($s.Selected) { 'NpkgFirst' } else { 'NpkgSecond' }
-            New-NavElement $s $title 'conv-title' ([Windows.Automation.ControlType]::Text)
+            New-NavElement $s $title 'chat-title' ([Windows.Automation.ControlType]::Text)
             if ($s.Mode -eq 'headings') {
-                New-NavElement $s 'NpkgFirst' 'conv-title' ([Windows.Automation.ControlType]::Text)
+                New-NavElement $s 'NpkgFirst' 'chat-title' ([Windows.Automation.ControlType]::Text)
             }
             return
         }
-        if ($Condition.Value -ne 'aw-thread-select-btn') { throw 'Unexpected selector' }
+        if ($Condition.Value -ne 'NpkgFirst') { throw 'Unexpected selector' }
         $s.Rows++
         if ($s.Mode -eq 'slowRows') { [Threading.Thread]::Sleep(7100) }
         $kind = [Windows.Automation.ControlType]::Button
@@ -64,9 +64,10 @@ function Test-Nav([string]$Mode,[int]$Visits,[string]$ErrorText='') {
         if ($s.Mode -eq 'invalid' -or ($s.Mode -in 'auto','transient' -and $s.Rows -eq 1)) {
             $kind = [Windows.Automation.ControlType]::Text
         }
-        New-NavElement $s 'NpkgFirstExtra' 'aw-thread-select-btn' $kind
-        New-NavElement $s 'NpkgFirst 5 min' 'aw-thread-select-btn' $kind
-        if ($s.Mode -eq 'rows') { New-NavElement $s 'NpkgFirst' 'aw-thread-select-btn' $kind }
+        New-NavElement $s 'NpkgFirstExtra' 'row' $kind
+        New-NavElement $s 'NpkgFirst 5 min' 'row' $kind
+        New-NavElement $s 'NpkgFirst' 'row is-live' $kind
+        if ($s.Mode -eq 'rows') { New-NavElement $s 'NpkgFirst' 'row' $kind }
     }
     $failure = ''
     $elapsed = [Diagnostics.Stopwatch]::StartNew()

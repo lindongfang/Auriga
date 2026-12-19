@@ -28,14 +28,14 @@ export function compareBuilds(work, inputs) {
     const path = join(root,'pair.json')
     equal(measure(path).sha256,proof.pair,'changed-pair')
     const pair = json(path)
-    const {commit,development,workbench,source,product,target,versions,locks,web} = pair
+    const {commit,development,workbench,source,product,target,versions,locks,web,webBuild} = pair
     const stages = {}
     for (const role of ['control','node','desktop']) {
-      const {file,features,rustFlags,args,flags,imports} = pair[role]
-      stages[role] = {file,features,rustFlags,args,flags,imports}
+      const {file,features,rustFlags,args,flags,imports,frontendDist,embedded} = pair[role]
+      stages[role] = {file,features,rustFlags,args,flags,imports,frontendDist,embedded}
     }
     return {
-      inputs:{commit,development,workbench,source,product,target,versions,locks,web,stages},
+      inputs:{commit,development,workbench,source,product,target,versions,locks,web,webBuild,stages},
       anchor:proof.anchor, pair:proof.pair, packages:proof.checked,
       node:binary(root,pair.node), desktop:binary(root,pair.desktop),
     }

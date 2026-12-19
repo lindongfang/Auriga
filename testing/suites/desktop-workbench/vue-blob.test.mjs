@@ -1,4 +1,4 @@
-// 观察器自检，不代替两个 Windows 主窗实测。
+// 观察器自检，不代替 Windows 主窗实测。
 import assert from "node:assert/strict";
 import test from "node:test";
 import { largeBody, limit, marker, readAcrossRelease, sameBytes, startupBoundary, verifyRelease, verifyReply } from "./vue-blob.mjs";
@@ -59,31 +59,17 @@ test("首块后必须还有字节，释放完成才能继续，顺序错误、�
   await assert.rejects(readAcrossRelease(stream([1], [2, 3]), body, async () => { throw new Error("failed"); }), /failed/);
 });
 
-test("默认组保留全部 CSP 错误，旧入口对照组只能记录启动时的一次已知拦截", () => {
-  const inline = { effectiveDirective: "style-src-attr", blockedURI: "inline" };
-  const strict = startupBoundary(false);
-  strict.violation(inline);
-  strict.begin();
-  assert.throws(() => strict.verify(), /blob-policy/);
-  const compare = startupBoundary(true);
-  compare.violation(inline);
-  assert.equal(compare.begin(), 1);
-  compare.verify();
-  compare.violation(inline);
-  assert.throws(() => compare.verify(), /blob-policy/);
-  assert.throws(() => compare.begin(), /blob-startup/);
-  for (const count of [0, 2]) {
-    const wrong = startupBoundary(true);
-    for (let i = 0; i < count; i++) wrong.violation(inline);
-    assert.throws(() => wrong.begin(), /blob-startup/);
-  }
-  for (const event of [
-    { ...inline, effectiveDirective: "script-src" }, { ...inline, blockedURI: "data" },
-  ]) {
-    const other = startupBoundary(true);
-    other.violation(inline);
-    other.violation(event);
-    other.begin();
-    assert.throws(() => other.verify(), /blob-policy/);
+test("启动前后均拒绝内容安全策略违规，不能重复开始或绕过启动检查", () => {
+  const clean = startupBoundary();
+  assert.throws(() => clean.verify(), /blob-policy/);
+  clean.begin();
+  clean.verify();
+  assert.throws(() => clean.begin(), /blob-startup/);
+  for (const early of [true, false]) {
+    const blocked = startupBoundary();
+    if (!early) blocked.begin();
+    blocked.violation({ effectiveDirective: "style-src-attr", blockedURI: "inline" });
+    if (early) blocked.begin();
+    assert.throws(() => blocked.verify(), /blob-policy/);
   }
 });

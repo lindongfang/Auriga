@@ -281,7 +281,6 @@ for (const f of [prepare('agy', acp, agy.args), prepare('codex', codex, shared.a
   for (const override of [{}, { cwd: resumed.cwd }, { model: 'npkg-restored' }]) {
     const invalid = Object.keys(override).length > 0
     const log = await controlled(f, async ({ call, send, read, event }) => {
-      if (!acpDriver) await call('model/list', {})
       const restored = await call(resume, resumed)
       assert.equal(acpDriver ? restored.models.currentModelId : restored.model, 'npkg-restored')
       if (!acpDriver) await call('model/list', {})

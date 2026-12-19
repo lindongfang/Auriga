@@ -94,35 +94,21 @@ export async function readAcrossRelease(stream, expected, during) {
   }
 }
 
-// 对照组只计启动期已知的 style-src-attr 拦截。首次附件操作后所有违规都须失败。
-export function startupBoundary(compare) {
-  let initial = true, failures = 0, other = false;
+// 启动和操作期间发生的任何内容安全策略违规都必须使本轮失败。
+export function startupBoundary() {
+  let started = false, violation = false;
   return {
-    violation(event) {
-      if (compare && initial && event.effectiveDirective === "style-src-attr" && event.blockedURI === "inline") {
-        failures++;
-      } else {
-        other = true;
-      }
-    },
+    violation() { violation = true; },
     begin() {
-      check(initial && (!compare || failures === 1), "startup");
-      initial = false;
-      return failures;
+      check(!started, "startup");
+      started = true;
     },
-    verify() {
-      check(!initial && !other, "policy");
-    },
+    verify() { check(started && !violation, "policy"); },
   };
 }
 
 function mount() {
-  const solid = document.getElementById("root");
-  const vue = document.getElementById("workbench");
-  check(Boolean(solid) !== Boolean(vue), "entry");
-  const compare = Boolean(document.querySelector("script[data-solid-catalog]"));
-  check(!compare || solid, "entry");
-  const mode = compare ? "BlobSolidCatalog" : solid ? "BlobSolid" : "BlobVue";
+  check(document.querySelectorAll("main#workbench").length === 1, "entry");
   const api = window.__TAURI_INTERNALS__;
   const status = document.createElement("button");
   const sample = document.createElement("code");
@@ -152,7 +138,7 @@ function mount() {
     observe(input instanceof Request ? input.url : String(input), true);
     return fetchOriginal(...args);
   };
-  const policy = startupBoundary(compare);
+  const policy = startupBoundary();
   document.addEventListener("securitypolicyviolation", policy.violation);
   const resources = new PerformanceObserver(list => {
     for (const entry of list.getEntries()) observe(entry.name, false);
@@ -213,12 +199,7 @@ function mount() {
 
   const literal = "<svg><title>窗边晨光</title></svg>";
   async function prepare() {
-    const failures = policy.begin();
-    if (compare) {
-      const notice = document.createElement("code");
-      notice.textContent = "QA Solid initial style failures " + failures;
-      panel.append(notice);
-    }
+    policy.begin();
     node = await localNode();
     audit(0);
     const pixels = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AAAAAgABfgUN0gAAAABJRU5ErkJggg==");
@@ -267,7 +248,7 @@ function mount() {
     resources.disconnect();
     return "OK";
   }];
-  const prefix = "QA " + mode + " ";
+  const prefix = "QA Blob ";
   status.textContent = prefix + "Stage";
   status.addEventListener("click", async () => {
     if (status.disabled || !steps.length) return;

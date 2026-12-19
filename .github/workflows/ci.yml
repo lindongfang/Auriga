@@ -79,6 +79,8 @@ jobs:
           cache-targets: "false"
       - run: npm ci
       - run: npm ci --prefix clients
+      - name: 校验 Vue 正式资源和桌面观察程序的来源
+        run: node --test testing/ci/windows/workbench.test.mjs testing/suites/desktop-workbench/vue-desktop.test.mjs
       - name: Rust 工作区格式、静态、测试与构建
         run: |
           . ./testing/ci/windows-owner.ps1
@@ -115,12 +117,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev xvfb xauth
-      - name: 安装前端依赖并构建桌面前端资源
+      - name: 安装前端依赖并构建 Vue 生产资源
         run: |
           npm ci
           npm ci --prefix clients
           npm run build:web
-      - name: macOS 工作台双内核回归
+      - name: macOS Vue 工作台双内核回归
         if: matrix.os == 'macos-latest' && github.event_name != 'pull_request'
         run: |
           npx --prefix clients playwright install chromium webkit
@@ -215,7 +217,7 @@ jobs:
       - name: 安装 Playwright 双内核浏览器与系统依赖
         if: needs.changes.outputs.code_changed == 'true'
         run: npx --prefix clients playwright install --with-deps chromium webkit
-      - name: 前端工作区跨平台构建与边界检查
+      - name: Vue 工作台生产与预览隔离、静态边界和双内核回归
         if: needs.changes.outputs.code_changed == 'true'
         run: npm run check:web
       - name: 读取 Rust 工具链版本
