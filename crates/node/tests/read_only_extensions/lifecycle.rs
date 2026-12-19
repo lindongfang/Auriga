@@ -141,14 +141,16 @@ async fn detach(
     pair.driver.proceed().await;
     tokio::time::timeout(WAIT, async {
         loop {
-            if let ServerFrame::StreamDelta { frame, .. } = c.recv_frame().await.unwrap()
+            if let ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            } = c.recv_frame().await.unwrap()
                 && frame.delta.item_key.ends_with(":turn_end")
             {
-                assert!(
-                    frame.stream_id == sid
-                        && frame.delta.is_complete
-                        && frame.delta.text_delta.as_deref() == Some("")
-                );
+                assert_eq!(subscription_id, "watch");
+                assert!(frame.stream_id == sid && frame.delta.is_complete && !frame.coalesced);
+                // 正常 end_turn 原帧无文本，取消才带显式空串。
+                assert!(frame.delta.text_delta.is_none());
                 assert_eq!(frame.stamp.generation(), generation);
                 break;
             }

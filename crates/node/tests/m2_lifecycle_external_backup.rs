@@ -672,6 +672,17 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
+    // 同一连接分阶段复用，旧流结束必须归属旧标识，不能充当下一次干净唤醒的首帧。
+    async fn expect_idle_end(client: &mut InProcessProtocolClient, id: &str) {
+        assert!(matches!(
+            client.next_frame(Duration::from_secs(4)).await,
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::StreamEnded,
+            }) if subscription_id == id
+        ));
+    }
+
     let tmp = TempTestDir::new("sess015");
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
@@ -725,6 +736,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         assert!(Instant::now() < deadline, "等待 s1 自动空闲卸载超时");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    expect_idle_end(&mut client, "s1").await;
     assert_all_logged_pids_dead(&pid_log, "sess_015 after s1 idle reclaim").await;
     let snap1 = host
         .transcript_store()
@@ -758,6 +770,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     let (_, resumed_turn_1) =
         wait_turn_done_with_initial(&mut client, "s1-resumed", initial_1).await;
     assert_eq!(resumed_turn_1, 1);
+    expect_idle_end(&mut client, "s1-resumed").await;
 
     // 会话 2：完成 turn 0 后等自动卸载，然后【先 Subscribe(resume_cursor) 后 Prompt】
     let (sid2, gen2) = create_session_and_sub(&mut client, &ws, "s2").await;
@@ -779,6 +792,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s2").await;
     let initial_2 = client
         .subscribe_cursor(
             "s2-resumed",
@@ -825,6 +839,8 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s2-resumed").await;
+
     // 会话 3：验证 session/resume 返回 -32601 回退 session/load 且重放 270 条更新时不死锁、保代际与续轮次（P1-2）。
     let (sid3, gen3) = create_session_and_sub(&mut client, &ws, "s3").await;
     let _ = client
@@ -845,6 +861,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s3").await;
     let mut fallback_envs = envs;
     fallback_envs.insert("AURIGA_MOCK_UNSUPPORTED_RESUME".to_owned(), "1".to_owned());
     fallback_envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "270".to_owned());
