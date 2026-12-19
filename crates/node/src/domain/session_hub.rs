@@ -561,7 +561,7 @@ pub struct CursorSubscription {
     /// 当前会话定序器代际。
     pub generation: TimelineGeneration,
     /// 流事件异步接收端。
-    pub events: mpsc::Receiver<SessionStreamEvent>,
+    pub events: replay::CursorEvents,
 }
 
 fn merge_display_session_options(
@@ -1171,7 +1171,7 @@ struct ActorContext {
     allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
     next_sub_id: u64,
-    subscribers: HashMap<u64, mpsc::Sender<SessionStreamEvent>>,
+    subscribers: HashMap<u64, replay::Subscriber>,
     harness: Option<Arc<dyn HarnessSessionHandle>>,
     harness_events: Option<mpsc::Receiver<HarnessStreamEvent>>,
     active_run_id: Option<String>,
@@ -1496,7 +1496,9 @@ impl ActorContext {
         self.sequencer
             .reset_to_generation(new_gen, report.last_event_seq);
         self.replay_ring.clear();
-        self.broadcast_event(&SessionStreamEvent::Reset(new_gen));
+        for subscriber in self.subscribers.values_mut() {
+            subscriber.reset(new_gen);
+        }
         self.sync_live_state_and_bump_watch();
 
         Ok(SessionRevertedResult {
@@ -1606,18 +1608,8 @@ impl ActorContext {
     }
 
     async fn handle_delete_shutdown(&mut self) {
-        let subscribers = std::mem::take(&mut self.subscribers);
-        for (_, tx) in subscribers {
-            match tx.try_send(SessionStreamEvent::Deleted) {
-                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(250),
-                        tx.send(SessionStreamEvent::Deleted),
-                    )
-                    .await;
-                }
-            }
+        for (_, subscriber) in self.subscribers.drain() {
+            subscriber.deleted();
         }
         self.queued_prompts.clear();
         let drained = std::mem::take(&mut self.pending_approvals);

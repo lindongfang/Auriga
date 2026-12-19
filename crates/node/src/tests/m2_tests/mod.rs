@@ -5,11 +5,19 @@
 
 #[cfg(feature = "test-support")]
 mod blocked_replay;
+#[path = "../../../../../testing/suites/session-execution/full_ring.rs"]
+#[expect(
+    clippy::manual_assert_eq,
+    reason = "保留原夹具，断言失败不打印增量正文"
+)]
+mod full_ring;
 mod lease_exchange;
 mod receipts;
 mod recovery_lifecycle;
 mod recovery_tests;
 mod recovery_watermark;
+mod replay_boundaries;
+mod replay_handoff;
 mod watch_summary;
 
 use std::collections::VecDeque;
@@ -3203,6 +3211,10 @@ struct ManualTestEnv {
 }
 
 fn build_manual_env() -> ManualTestEnv {
+    manual_env(false)
+}
+
+fn manual_env(supports_revert: bool) -> ManualTestEnv {
     let owner_id = OsUserId::new("owner-manual").unwrap_or_else(|| unreachable!());
     let trust = Arc::new(TrustGate::new(
         0xDEAD,
@@ -3212,7 +3224,10 @@ fn build_manual_env() -> ManualTestEnv {
     let store = Arc::new(FaultyControlStore::new());
     let sink = Arc::new(RecordingSnapshotSink::default());
     let reader = Arc::new(StubSnapshotReadSource::new());
-    let harness = Arc::new(ManualHarnessPort::new());
+    let harness = Arc::new(ManualHarnessPort {
+        supports_revert,
+        ..ManualHarnessPort::new()
+    });
     let app = Arc::new(
         ControlPlaneApp::new(
             AppConfig::new("node-m22-manual"),

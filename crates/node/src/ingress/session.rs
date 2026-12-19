@@ -576,8 +576,8 @@ async fn run_authenticated_connection_loop(
 
     let in_flight = Arc::new(AtomicUsize::new(0));
     let (cmd_done_tx, mut cmd_done_rx) = mpsc::channel::<(String, CommandOutcome)>(64);
-    let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<String>(32);
-    let mut subscriptions: HashMap<String, CancellationToken> = HashMap::new();
+    let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<Finished>(32);
+    let mut subscriptions: HashMap<String, ActiveSubscription> = HashMap::new();
     let mut host_shutdown = false;
 
     loop {
@@ -643,8 +643,8 @@ async fn run_authenticated_connection_loop(
                 }
             }
             ended_sub = sub_done_rx.recv() => {
-                if let Some(sub_id) = ended_sub {
-                    subscriptions.remove(&sub_id);
+                if let Some(done) = ended_sub {
+                    let _ = conn_cancel.run_until_cancelled(finish_subscription(&mut subscriptions, done, &tx_frames)).await;
                 }
             }
             maybe_frame = rx_frames.recv() => {
@@ -693,8 +693,8 @@ async fn run_authenticated_connection_loop(
                         )).await;
                     }
                     ClientFrame::Unsubscribe { subscription_id } => {
-                        if let Some(cancel) = subscriptions.remove(&subscription_id) {
-                            cancel.cancel();
+                        if let Some(sub) = subscriptions.remove(&subscription_id) {
+                            sub.stop().await;
                             let _ = conn_cancel.run_until_cancelled(tx_frames.send(ServerFrame::SubscriptionClosed {
                                 subscription_id,
                                 reason: SubscriptionCloseReason::Unsubscribed,
@@ -708,7 +708,7 @@ async fn run_authenticated_connection_loop(
 
     conn_cancel.cancel();
     for (_, sub_cancel) in subscriptions.drain() {
-        sub_cancel.cancel();
+        sub_cancel.stop().await;
     }
     let last = registry.state.lock().await.unregister(&app, conn_id);
     if let Some(sealed) = last {
@@ -869,11 +869,97 @@ async fn handle_command_frame(
     });
 }
 
-// 子任务可能在发送初始状态或终止帧时遇到背压，取消不能依赖客户端继续读。
-fn spawn_subscription(cancel: CancellationToken, task: impl Future<Output = ()> + Send + 'static) {
-    tokio::spawn(async move {
-        let _ = cancel.run_until_cancelled(task).await;
+struct ActiveSubscription {
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ActiveSubscription {
+    async fn stop(self) {
+        self.cancel.cancel();
+        // 确认旧发送者已经退出，再确认退订、允许重用标识。
+        let _ = self.task.await;
+    }
+}
+
+enum CursorEnd {
+    Lagged(auriga_protocol::StreamLaggedNotice),
+    Deleted,
+    Ended,
+}
+
+struct Finished {
+    id: String,
+    cancel: CancellationToken,
+    end: Option<CursorEnd>,
+}
+
+async fn finish_subscription(
+    active: &mut HashMap<String, ActiveSubscription>,
+    done: Finished,
+    tx: &mpsc::Sender<ServerFrame>,
+) {
+    // 退订确认前旧令牌已取消。迟到的旧实例不能清理同名新订阅。
+    if done.cancel.is_cancelled() || active.remove(&done.id).is_none() {
+        return;
+    }
+    if let Some(end) = done.end {
+        send_cursor_end(tx, done.id, end).await;
+    }
+}
+
+async fn send_cursor_end(tx: &mpsc::Sender<ServerFrame>, subscription_id: String, end: CursorEnd) {
+    let reason = match end {
+        CursorEnd::Lagged(notice) => {
+            if tx
+                .send(ServerFrame::StreamLagged {
+                    subscription_id: subscription_id.clone(),
+                    notice,
+                })
+                .await
+                .is_err()
+            {
+                return;
+            }
+            SubscriptionCloseReason::Lagged
+        }
+        CursorEnd::Deleted => SubscriptionCloseReason::SessionDeleted,
+        CursorEnd::Ended => SubscriptionCloseReason::StreamEnded,
+    };
+    let _ = tx
+        .send(ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason,
+        })
+        .await;
+}
+
+// 子任务在背压下也必须响应取消。终止原因提交给连接循环，和主动退订串行裁决。
+fn spawn_subscription(
+    subscriptions: &mut HashMap<String, ActiveSubscription>,
+    sub_done_tx: &mpsc::Sender<Finished>,
+    id: String,
+    cancel: CancellationToken,
+    task: impl Future<Output = Option<CursorEnd>> + Send + 'static,
+) {
+    let done = sub_done_tx.clone();
+    let signal = cancel.clone();
+    let key = id.clone();
+    let task = tokio::spawn(async move {
+        let _ = signal
+            .run_until_cancelled(async {
+                let end = task.await;
+                let _ = done
+                    .send(Finished {
+                        id,
+                        cancel: signal.clone(),
+                        end,
+                    })
+                    .await;
+            })
+            .await;
     });
+    subscriptions.insert(key, ActiveSubscription { cancel, task });
 }
 
 fn frame_fits(frame: &ServerFrame) -> bool {
@@ -923,8 +1009,8 @@ async fn reject_subscription(
 async fn handle_subscribe_frame(
     app: &Arc<ControlPlaneApp>,
     grant: &Arc<ConnectionGrant>,
-    subscriptions: &mut HashMap<String, CancellationToken>,
-    sub_done_tx: &mpsc::Sender<String>,
+    subscriptions: &mut HashMap<String, ActiveSubscription>,
+    sub_done_tx: &mpsc::Sender<Finished>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     conn_cancel: &CancellationToken,
     subscription_id: String,
@@ -1008,8 +1094,8 @@ async fn reject_excess_subscription(
 async fn subscribe_watch(
     app: &Arc<ControlPlaneApp>,
     grant: &Arc<ConnectionGrant>,
-    subscriptions: &mut HashMap<String, CancellationToken>,
-    sub_done_tx: &mpsc::Sender<String>,
+    subscriptions: &mut HashMap<String, ActiveSubscription>,
+    sub_done_tx: &mpsc::Sender<Finished>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     conn_cancel: &CancellationToken,
     subscription_id: String,
@@ -1032,7 +1118,6 @@ async fn subscribe_watch(
         match app.subscribe_attention_digest(grant) {
             Ok((initial_envelopes, initial_has_active_badge, transition_rx)) => {
                 let sub_cancel = conn_cancel.child_token();
-                subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
                 let _ = tx_frames
                     .send(ServerFrame::WatchUpdate {
                         subscription_id: subscription_id.clone(),
@@ -1041,6 +1126,9 @@ async fn subscribe_watch(
                     })
                     .await;
                 spawn_subscription(
+                    subscriptions,
+                    sub_done_tx,
+                    subscription_id.clone(),
                     sub_cancel.clone(),
                     run_attention_digest_subscription_task(
                         Arc::clone(app),
@@ -1049,7 +1137,6 @@ async fn subscribe_watch(
                         initial_has_active_badge,
                         transition_rx,
                         tx_frames.clone(),
-                        sub_done_tx.clone(),
                         sub_cancel,
                     ),
                 );
@@ -1093,8 +1180,10 @@ async fn subscribe_watch(
                 return;
             }
             let sub_cancel = conn_cancel.child_token();
-            subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
             spawn_subscription(
+                subscriptions,
+                sub_done_tx,
+                subscription_id.clone(),
                 sub_cancel.clone(),
                 run_watch_subscription_task(
                     Arc::clone(app),
@@ -1104,7 +1193,6 @@ async fn subscribe_watch(
                     revisions,
                     initial_state,
                     tx_frames.clone(),
-                    sub_done_tx.clone(),
                     sub_cancel,
                 ),
             );
@@ -1160,13 +1248,9 @@ async fn run_attention_digest_subscription_task(
     mut has_active_badge: bool,
     mut transition_rx: broadcast::Receiver<AttentionTransition>,
     tx_frames: mpsc::Sender<ServerFrame>,
-    sub_done_tx: mpsc::Sender<String>,
     cancel: CancellationToken,
-) {
-    let Some(notifier) = grant.notifier_token() else {
-        let _ = sub_done_tx.try_send(subscription_id);
-        return;
-    };
+) -> Option<CursorEnd> {
+    let notifier = grant.notifier_token()?;
     let mut local_revision = 1_u64;
 
     loop {
@@ -1254,7 +1338,7 @@ async fn run_attention_digest_subscription_task(
             }
         }
     }
-    let _ = sub_done_tx.try_send(subscription_id);
+    None
 }
 
 async fn send_watch_update(
@@ -1295,20 +1379,19 @@ async fn run_watch_subscription_task(
     mut rev_rx: watch::Receiver<u64>,
     mut last_state: WatchState,
     tx_frames: mpsc::Sender<ServerFrame>,
-    sub_done_tx: mpsc::Sender<String>,
     cancel: CancellationToken,
-) {
+) -> Option<CursorEnd> {
     let mut local_revision = 1_u64;
 
     loop {
         tokio::select! {
             biased;
-            () = cancel.cancelled() => return,
+            () = cancel.cancelled() => return None,
             changed = rev_rx.changed() => if changed.is_err() { break; },
         }
         let next = tokio::select! {
             biased;
-            () = cancel.cancelled() => return,
+            () = cancel.cancelled() => return None,
             result = app.read_watch_snapshot(&grant, topic) => result,
         };
         match next {
@@ -1333,17 +1416,15 @@ async fn run_watch_subscription_task(
             _ => {}
         }
     }
-    if !cancel.is_cancelled() {
-        let _ = sub_done_tx.try_send(subscription_id);
-    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn subscribe_cursor(
     app: &Arc<ControlPlaneApp>,
     grant: &Arc<ConnectionGrant>,
-    subscriptions: &mut HashMap<String, CancellationToken>,
-    sub_done_tx: &mpsc::Sender<String>,
+    subscriptions: &mut HashMap<String, ActiveSubscription>,
+    sub_done_tx: &mpsc::Sender<Finished>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     conn_cancel: &CancellationToken,
     subscription_id: String,
@@ -1369,8 +1450,10 @@ async fn subscribe_cursor(
     {
         Ok(subscription) => {
             let sub_cancel = conn_cancel.child_token();
-            subscriptions.insert(subscription_id.clone(), sub_cancel.clone());
             spawn_subscription(
+                subscriptions,
+                sub_done_tx,
+                subscription_id.clone(),
                 sub_cancel.clone(),
                 run_cursor_subscription_task(
                     subscription_id,
@@ -1378,7 +1461,6 @@ async fn subscribe_cursor(
                     subscription,
                     app.config().stream_coalescer_max_bytes,
                     tx_frames.clone(),
-                    sub_done_tx.clone(),
                     sub_cancel,
                 ),
             );
@@ -1428,6 +1510,7 @@ const fn check_watch_permission(
 
 #[derive(Clone)]
 struct AnchorMeta {
+    has_text: bool,
     item_key: String,
     kind: TimelineItemKind,
     turn_index: u32,
@@ -1456,6 +1539,7 @@ fn pop_and_build_stream_delta_frame(
         .get(&anchor)
         .cloned()
         .unwrap_or_else(|| AnchorMeta {
+            has_text: true,
             item_key: format!("item_{anchor}"),
             kind: TimelineItemKind::AssistantMessage,
             turn_index: 0,
@@ -1487,7 +1571,8 @@ fn pop_and_build_stream_delta_frame(
                 kind: meta.kind,
                 turn_index: meta.turn_index,
                 is_complete: meta.is_complete,
-                text_delta: Some(item.payload),
+                // 未合并的实时帧和回放一样保留无文本与空文本的区别。
+                text_delta: (meta.has_text || item.coalesced).then_some(item.payload),
                 subagent_session_id: meta.subagent_session_id,
                 delegation: meta.delegation,
                 approval_card: meta.approval_card,
@@ -1509,7 +1594,7 @@ async fn handle_cursor_stream_delta(
     meta_by_anchor: &mut HashMap<u64, AnchorMeta>,
     tx_frames: &mpsc::Sender<ServerFrame>,
     subscription_id: &str,
-) -> bool {
+) -> Result<(), auriga_protocol::StreamLaggedNotice> {
     let anchor = frame.stamp.anchor_seq().get();
     let norm_sub = frame
         .delta
@@ -1524,6 +1609,7 @@ async fn handle_cursor_stream_delta(
     let delta_elicitation_card = frame.delta.elicitation_card;
     let delta_diagnostic_notice = frame.delta.diagnostic_notice;
     let delta_created_at_ms = frame.delta.created_at_ms;
+    let has_text = frame.delta.text_delta.is_some();
     let payload = frame.delta.text_delta.unwrap_or_default();
     let generation = frame.stamp.generation();
     let outcome = coalescer.push(frame.stamp, frame.merge_mode, payload);
@@ -1566,6 +1652,7 @@ async fn handle_cursor_stream_delta(
     meta_by_anchor.insert(
         anchor,
         AnchorMeta {
+            has_text,
             item_key: frame.delta.item_key,
             kind: frame.delta.kind,
             turn_index: frame.delta.turn_index,
@@ -1584,7 +1671,7 @@ async fn handle_cursor_stream_delta(
     );
 
     match outcome {
-        CoalesceOutcome::Buffered => true,
+        CoalesceOutcome::Buffered => Ok(()),
         CoalesceOutcome::GenerationReset { .. } => {
             let _ = tx_frames
                 .send(ServerFrame::StreamReset {
@@ -1592,23 +1679,9 @@ async fn handle_cursor_stream_delta(
                     generation,
                 })
                 .await;
-            true
+            Ok(())
         }
-        CoalesceOutcome::Lagged(notice) => {
-            let _ = tx_frames
-                .send(ServerFrame::StreamLagged {
-                    subscription_id: subscription_id.to_owned(),
-                    notice,
-                })
-                .await;
-            let _ = tx_frames
-                .send(ServerFrame::SubscriptionClosed {
-                    subscription_id: subscription_id.to_owned(),
-                    reason: SubscriptionCloseReason::Lagged,
-                })
-                .await;
-            false
-        }
+        CoalesceOutcome::Lagged(notice) => Err(notice),
     }
 }
 
@@ -1633,12 +1706,10 @@ impl std::io::Write for FrameBudget {
 pub static CANDIDATE_OBSERVER: std::sync::OnceLock<fn(&str, u64, usize)> =
     std::sync::OnceLock::new();
 
-async fn deliver_cursor_frame(
+fn deliver_cursor_frame(
     frame: ServerFrame,
     permit: mpsc::Permit<'_, ServerFrame>,
-    tx: &mpsc::Sender<ServerFrame>,
-    cancel: &CancellationToken,
-) -> bool {
+) -> Result<(), auriga_protocol::StreamLaggedNotice> {
     #[cfg(feature = "test-support")]
     if let Some(observe) = CANDIDATE_OBSERVER.get()
         && let ServerFrame::StreamDelta {
@@ -1653,31 +1724,16 @@ async fn deliver_cursor_frame(
             encoded.len(),
         );
     }
-    if frame_fits(&frame) {
-        permit.send(frame);
-        return true;
-    }
-    let ServerFrame::StreamDelta {
-        subscription_id,
-        frame,
-    } = frame
-    else {
-        return false;
-    };
-    permit.send(ServerFrame::StreamLagged {
-        subscription_id: subscription_id.clone(),
-        notice: auriga_protocol::StreamLaggedNotice {
+    if !frame_fits(&frame)
+        && let ServerFrame::StreamDelta { frame, .. } = &frame
+    {
+        return Err(auriga_protocol::StreamLaggedNotice {
             generation: frame.stamp.generation(),
             watermark_event_seq: frame.stamp.event_seq().get(),
-        },
-    });
-    let _ = cancel
-        .run_until_cancelled(tx.send(ServerFrame::SubscriptionClosed {
-            subscription_id,
-            reason: SubscriptionCloseReason::Lagged,
-        }))
-        .await;
-    false
+        });
+    }
+    permit.send(frame);
+    Ok(())
 }
 
 async fn run_cursor_subscription_task(
@@ -1686,106 +1742,80 @@ async fn run_cursor_subscription_task(
     mut subscription: CursorSubscription,
     coalescer_max_bytes: usize,
     tx_frames: mpsc::Sender<ServerFrame>,
-    sub_done_tx: mpsc::Sender<String>,
     cancel: CancellationToken,
-) {
+) -> Option<CursorEnd> {
     let mut coalescer = IndexedStreamCoalescer::with_max_bytes(coalescer_max_bytes);
-    let mut meta_by_anchor: HashMap<u64, AnchorMeta> = HashMap::new();
+    let mut meta_by_anchor = HashMap::new();
     let mut stream_closed = false;
+    let events = &mut subscription.events;
 
-    'pump: loop {
-        while coalescer.pending_len() > 0 {
-            match tx_frames.try_reserve() {
-                Ok(permit) => {
-                    if let Some(frame) = pop_and_build_stream_delta_frame(
-                        &mut coalescer,
-                        &mut meta_by_anchor,
-                        &subscription_id,
-                        &stream_id,
-                    ) && !deliver_cursor_frame(frame, permit, &tx_frames, &cancel).await
-                    {
-                        break 'pump;
+    loop {
+        // 先取得出站许可，再检查换代或终止，避免在队列满时提前消费、合并留存帧。
+        if events.has_replay() {
+            let permit = tx_frames.reserve().await.ok()?;
+            if cancel.is_cancelled() {
+                return None;
+            }
+            match events.recv().await? {
+                SessionStreamEvent::Delta(frame) => {
+                    let frame = ServerFrame::StreamDelta {
+                        subscription_id: subscription_id.clone(),
+                        frame: *frame,
+                    };
+                    if let Err(notice) = deliver_cursor_frame(frame, permit) {
+                        return Some(CursorEnd::Lagged(notice));
                     }
                 }
-                Err(mpsc::error::TrySendError::Full(())) => break,
-                Err(mpsc::error::TrySendError::Closed(())) => {
-                    break 'pump;
+                SessionStreamEvent::Reset(generation) => {
+                    permit.send(ServerFrame::StreamReset {
+                        subscription_id: subscription_id.clone(),
+                        generation,
+                    });
                 }
+                SessionStreamEvent::Deleted => return Some(CursorEnd::Deleted),
+                SessionStreamEvent::Lagged(notice) => return Some(CursorEnd::Lagged(notice)),
             }
+            continue;
         }
-
         if stream_closed && coalescer.pending_len() == 0 {
-            break;
+            return Some(CursorEnd::Ended);
         }
 
         tokio::select! {
             biased;
-            () = cancel.cancelled() => break,
-            ev = subscription.events.recv(), if !stream_closed => {
+            () = cancel.cancelled() => return None,
+            slot = tx_frames.reserve(), if coalescer.pending_len() > 0 && !events.control_pending() => {
+                let permit = slot.ok()?;
+                if events.control_pending() { continue; }
+                if let Some(frame) = pop_and_build_stream_delta_frame(
+                    &mut coalescer, &mut meta_by_anchor, &subscription_id, &stream_id,
+                ) && let Err(notice) = deliver_cursor_frame(frame, permit) {
+                    return Some(CursorEnd::Lagged(notice));
+                }
+            }
+            ev = events.recv(), if !stream_closed => {
                 match ev {
                     Some(SessionStreamEvent::Delta(frame)) => {
-                        if !handle_cursor_stream_delta(
-                            *frame,
-                            &mut coalescer,
-                            &mut meta_by_anchor,
-                            &tx_frames,
-                            &subscription_id,
-                        )
-                        .await
-                        {
-                            break 'pump;
+                        if let Err(notice) = handle_cursor_stream_delta(
+                            *frame, &mut coalescer, &mut meta_by_anchor, &tx_frames, &subscription_id,
+                        ).await {
+                            return Some(CursorEnd::Lagged(notice));
                         }
                     }
                     Some(SessionStreamEvent::Reset(generation)) => {
                         coalescer.clear();
                         meta_by_anchor.clear();
-                        let _ = tx_frames.send(ServerFrame::StreamReset {
-                            subscription_id: subscription_id.clone(),
-                            generation,
-                        }).await;
+                        tx_frames.send(ServerFrame::StreamReset {
+                            subscription_id: subscription_id.clone(), generation,
+                        }).await.ok()?;
                     }
-                    Some(SessionStreamEvent::Lagged(notice)) => {
-                        let _ = tx_frames.send(ServerFrame::StreamLagged {
-                            subscription_id: subscription_id.clone(),
-                            notice,
-                        }).await;
-                        let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
-                            subscription_id: subscription_id.clone(),
-                            reason: SubscriptionCloseReason::Lagged,
-                        }).await;
-                        break 'pump;
-                    }
-                    Some(SessionStreamEvent::Deleted) => {
-                        // 立即放弃未下发合帧并随函数退出释放 coalescer，仅推送 SessionDeleted 终止该订阅。
-                        meta_by_anchor.clear();
-                        let _ = tx_frames.send(ServerFrame::SubscriptionClosed {
-                            subscription_id: subscription_id.clone(),
-                            reason: SubscriptionCloseReason::SessionDeleted,
-                        }).await;
-                        break 'pump;
-                    }
-                    None => {
-                        stream_closed = true;
-                    }
-                }
-            }
-            permit_res = tx_frames.reserve(), if coalescer.pending_len() > 0 => {
-                if let Ok(permit) = permit_res {
-                    if let Some(frame) = pop_and_build_stream_delta_frame(
-                        &mut coalescer,
-                        &mut meta_by_anchor,
-                        &subscription_id,
-                        &stream_id,
-                    ) && !deliver_cursor_frame(frame, permit, &tx_frames, &cancel).await {
-                        break 'pump;
-                    }
-                } else {
-                    break 'pump;
+                    Some(SessionStreamEvent::Lagged(notice)) => return Some(CursorEnd::Lagged(notice)),
+                    Some(SessionStreamEvent::Deleted) => return Some(CursorEnd::Deleted),
+                    None => stream_closed = true,
                 }
             }
         }
     }
-    let _ = sub_done_tx.try_send(subscription_id);
 }
 
 #[cfg(test)]
@@ -1800,6 +1830,35 @@ mod c02_stream_tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn vi040_late_completion_cannot_retire_reused_id() {
+        let mut active = HashMap::new();
+        let (done, mut finished) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::channel(2);
+        let id = String::from("reuse");
+        spawn_subscription(
+            &mut active,
+            &done,
+            id.clone(),
+            CancellationToken::new(),
+            async { Some(CursorEnd::Ended) },
+        );
+        let late = finished.recv().await.unwrap();
+        active.remove(&id).unwrap().stop().await;
+        spawn_subscription(
+            &mut active,
+            &done,
+            id.clone(),
+            CancellationToken::new(),
+            std::future::pending(),
+        );
+        finish_subscription(&mut active, late, &tx).await;
+        assert!(rx.try_recv().is_err());
+        active.remove(&id).unwrap().stop().await;
+        drop(done);
+        assert!(finished.recv().await.is_none());
+    }
 
     #[tokio::test]
     async fn tsref_010_shortest_subscribe_can_always_receive_correlated_closure() {
@@ -1879,20 +1938,14 @@ mod c02_stream_tests {
                     id
                 )
                 .await
+                .is_ok()
             );
         }
         let frame =
             pop_and_build_stream_delta_frame(&mut queue, &mut meta, id, "root").expect("coalesced");
         assert!(auriga_protocol::codec::encode_frame_bytes(&frame).is_err());
-        assert!(
-            !deliver_cursor_frame(
-                frame,
-                tx.reserve().await.expect("permit"),
-                &tx,
-                &CancellationToken::new()
-            )
-            .await
-        );
+        let notice = deliver_cursor_frame(frame, tx.reserve().await.expect("permit")).unwrap_err();
+        send_cursor_end(&tx, id.to_owned(), CursorEnd::Lagged(notice)).await;
         assert!(
             matches!(rx.recv().await,Some(ServerFrame::StreamLagged{subscription_id,notice}) if subscription_id==id && notice.generation==generation && notice.watermark_event_seq==2)
         );
@@ -1972,6 +2025,7 @@ mod c02_stream_tests {
                 "sub-1",
             )
             .await
+            .is_ok()
         );
         // Append 增量缺少 plan_checklist 时必须保留前序 plan_v1
         assert!(
@@ -2011,6 +2065,7 @@ mod c02_stream_tests {
                 "sub-1",
             )
             .await
+            .is_ok()
         );
         assert_eq!(
             meta.get(&plan_anchor.get())
@@ -2055,6 +2110,7 @@ mod c02_stream_tests {
                 "sub-1",
             )
             .await
+            .is_ok()
         );
 
         let card_payload = ElicitationCardPayload {
@@ -2115,6 +2171,7 @@ mod c02_stream_tests {
                 "sub-1",
             )
             .await
+            .is_ok()
         );
         assert!(
             handle_cursor_stream_delta(
@@ -2153,6 +2210,7 @@ mod c02_stream_tests {
                 "sub-1",
             )
             .await
+            .is_ok()
         );
 
         let popped_plan =

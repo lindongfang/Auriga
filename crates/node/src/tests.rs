@@ -2483,6 +2483,17 @@ mod runtime_tests {
             })
             .await;
 
+        // 同连接屏障，保证慢端挂接时尚未产生第一条增量。
+        tx_b_in
+            .send(ClientFrame::Command {
+                request_id: "ready".into(),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(rx_b_out.recv().await,Some(ServerFrame::CommandResult{request_id,..}) if request_id=="ready")
+        );
         let _ = tx_a
             .send(ClientFrame::Subscribe {
                 subscription_id: "sub-fast".to_owned(),
@@ -2506,18 +2517,18 @@ mod runtime_tests {
             .await;
 
         // 健康连接 A 快速消费至少 5 帧，期间不读取 B，让 B 通道饱和积压。
-        let mut fast_frames = 0_usize;
+        let mut fast_frames = Vec::new();
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(600), rx_a.recv()).await
         {
-            if matches!(frame, ServerFrame::StreamDelta { .. }) {
-                fast_frames += 1;
-                if fast_frames >= 5 {
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                fast_frames.push(frame.stamp);
+                if fast_frames.len() >= 5 {
                     break;
                 }
             }
         }
-        assert!(fast_frames >= 5, "健康端 A 不得受慢连接 B 阻塞");
+        assert!(fast_frames.len() >= 5, "健康端 A 不得受慢连接 B 阻塞");
 
         // 通过 A 取消执行，随后停机广播 Goodbye。
         let _ = tx_a
@@ -2549,16 +2560,23 @@ mod runtime_tests {
         assert!(saw_cancel_ack && saw_complete);
         assert!(sink.flush_calls.load(Ordering::Relaxed) >= 1);
 
-        // 检查慢连接 B 最终收到了 StreamLagged + SubscriptionClosed(Lagged)（或等待片刻排出 B 队列）。
-        let mut saw_b_lagged = false;
-        while let Ok(Some(frame)) =
-            tokio::time::timeout(Duration::from_millis(200), rx_b_out.recv()).await
-        {
-            if matches!(frame, ServerFrame::StreamLagged { .. }) {
-                saw_b_lagged = true;
+        // 出站已有两帧。第 3、4 条各占 48 字节，第 5 条触发 128 字节预算。
+        let check_slow = async {
+            for stamp in &fast_frames[..2] {
+                assert!(
+                    matches!(rx_b_out.recv().await,Some(ServerFrame::StreamDelta {subscription_id,frame}) if subscription_id=="sub-slow" && frame.stamp==*stamp)
+                );
             }
-        }
-        assert!(saw_b_lagged, "慢连接 B 必须触发 StreamLagged 降级");
+            assert!(
+                matches!(rx_b_out.recv().await,Some(ServerFrame::StreamLagged{subscription_id,notice}) if subscription_id=="sub-slow" && notice.generation==fast_frames[4].generation() && notice.watermark_event_seq==fast_frames[4].event_seq().get())
+            );
+            assert!(
+                matches!(rx_b_out.recv().await,Some(ServerFrame::SubscriptionClosed{subscription_id,reason:auriga_protocol::SubscriptionCloseReason::Lagged}) if subscription_id=="sub-slow")
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(2), check_slow)
+            .await
+            .unwrap();
 
         // 广播停机 Goodbye。
         registry
