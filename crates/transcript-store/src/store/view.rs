@@ -142,8 +142,36 @@ impl ReadView {
         &self,
         p: &HistoryDetailParams,
     ) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {
-        let mut parts = p.revision.split('-');
-        let anchor = parts
+        Ok(self.pending_detail(p)?.data)
+    }
+
+    /// 只解压当前请求段，保留本次交付所需的只读依据。
+    ///
+    /// # Errors
+    /// 请求、引用或内容无效。
+    pub fn pending_detail<'a>(
+        &'a self,
+        p: &'a HistoryDetailParams,
+    ) -> Result<PendingDetail<'a>, Error> {
+        let (data, blob) = match self.source(p)? {
+            Source::Inline(data) => (data, None),
+            Source::External(blob) => (blob.read(self, p.offset)?, Some(blob)),
+        };
+        Ok(PendingDetail {
+            view: self,
+            request: p,
+            data,
+            blob,
+        })
+    }
+
+    fn source(&self, p: &HistoryDetailParams) -> Result<Source, Error> {
+        if self.released() || p.session_id != self.root || p.generation != self.generation {
+            return Err(stale());
+        }
+        let anchor = p
+            .revision
+            .split('-')
             .next()
             .and_then(|v| v.parse::<i64>().ok())
             .ok_or_else(stale)?;
@@ -162,10 +190,10 @@ impl ReadView {
             )
             .map_err(failed)?;
         let item = decode_turn_row(&self.db, raw, &self.dir, 0, &self.root, self.generation)?;
-        if p.session_id != self.root
-            || p.generation != self.generation
+        if p.subagent_session_id != item.subagent_session_id
             || p.item_key != item.item_key
             || p.revision != item.revision()
+            || item.event_seq > self.boundary
         {
             return Err(stale());
         }
@@ -192,28 +220,11 @@ impl ReadView {
                 {
                     return Err(stale());
                 }
-                if let Some(id) = item.payload_blob_id.as_deref() {
-                    if segments::is_segment(id) {
+                if let Some(id) = item.payload_blob_id {
+                    if segments::is_segment(&id) {
                         return self.piece(anchor, "text", p.offset, item.payload_raw_bytes);
                     }
-                    // 交付前会重验一次。大于一段的单块若未成功整理，不能按整块读取。
-                    if item.payload_raw_bytes > SIZE as u64 {
-                        return Err(stale());
-                    }
-                    let digest = segments::verified_source(
-                        &self.db,
-                        &self.root,
-                        id,
-                        "offload_text",
-                        item.payload_raw_bytes,
-                    )?;
-                    let s = decompress_tz_blob_bounded(&self.dir, id, SIZE).map_err(|_| stale())?;
-                    if s.len() as u64 != item.payload_raw_bytes
-                        || super::sha256_hex(s.as_bytes()) != digest
-                    {
-                        return Err(stale());
-                    }
-                    return slice(s.as_bytes(), p.offset);
+                    return self.external(id, 0, item.payload_raw_bytes, item.payload_raw_bytes);
                 }
                 &item.text
             }
@@ -225,30 +236,129 @@ impl ReadView {
             _ => None,
         }
         .map_or(HistoryStatus::Complete, |loss| loss.status);
-        Ok((bytes, next, status))
+        Ok(Source::Inline((bytes, next, status)))
     }
-    fn piece(
-        &self,
-        anchor: i64,
-        field: &str,
-        offset: u64,
-        total: u64,
-    ) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {
-        let (start,len,id)=self.db.query_row("SELECT byte_offset,s.byte_len,s.blob_id FROM history_segments s JOIN session_blob_refs r USING(root_session_id,blob_id) JOIN blobs b USING(blob_id)
-    WHERE s.root_session_id=?1 AND generation=?2 AND anchor_seq=?3 AND field=?4 AND byte_offset<=?5 AND b.storage_kind='offload_text' AND b.compression='zstd' AND b.is_ephemeral=0 ORDER BY byte_offset DESC LIMIT 1",
-    params![self.root,self.generation.encode_token(),anchor,field,i64::try_from(offset).map_err(|_|stale())?],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).map_err(failed)?;
+
+    fn piece(&self, anchor: i64, field: &str, offset: u64, total: u64) -> Result<Source, Error> {
+        let (start, len, id): (i64, i64, String) = self
+            .db
+            .query_row(
+                "SELECT byte_offset, byte_len, blob_id FROM history_segments
+                 WHERE root_session_id=?1 AND generation=?2 AND anchor_seq=?3
+                   AND field=?4 AND byte_offset<=?5 ORDER BY byte_offset DESC LIMIT 1",
+                params![
+                    self.root,
+                    self.generation.encode_token(),
+                    anchor,
+                    field,
+                    i64::try_from(offset).map_err(|_| stale())?
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(failed)?;
         let start = u64::try_from(start).map_err(|_| stale())?;
-        let piece =
-            segments::read_piece(&self.dir, &id, usize::try_from(len).map_err(|_| stale())?)?;
-        let (bytes, _, _) = slice(
-            piece.as_bytes(),
-            offset.checked_sub(start).ok_or_else(stale)?,
-        )?;
-        let end = offset + bytes.len() as u64;
-        if end > total {
+        let len = u64::try_from(len).map_err(|_| stale())?;
+        if !segments::is_segment(&id) || offset.checked_sub(start).is_none_or(|n| n >= len) {
             return Err(stale());
         }
-        Ok((bytes, (end < total).then_some(end), HistoryStatus::Complete))
+        self.external(id, start, len, total)
+    }
+
+    fn external(&self, id: String, start: u64, len: u64, total: u64) -> Result<Source, Error> {
+        if !(1..=SIZE as u64).contains(&len) || start.checked_add(len).is_none_or(|end| end > total)
+        {
+            return Err(stale());
+        }
+        let digest = segments::verified_source(&self.db, &self.root, &id, "offload_text", len)?;
+        crate::validate_blob_id(&id)?;
+        let metadata = auriga_platform::fs::open_sharded_file(&self.dir, &id[..2], &id)
+            .and_then(|file| file.metadata())
+            .map_err(|_| stale())?;
+        Ok(Source::External(DetailBlob {
+            id,
+            digest,
+            disk_len: metadata.len(),
+            modified: metadata.modified().map_err(|_| stale())?,
+            start,
+            len,
+            total,
+        }))
+    }
+}
+
+type DetailData = (Vec<u8>, Option<u64>, HistoryStatus);
+
+enum Source {
+    Inline(DetailData),
+    External(DetailBlob),
+}
+
+#[derive(PartialEq)]
+struct DetailBlob {
+    id: String,
+    digest: String,
+    disk_len: u64,
+    modified: std::time::SystemTime,
+    start: u64,
+    len: u64,
+    total: u64,
+}
+
+impl DetailBlob {
+    fn read(&self, view: &ReadView, offset: u64) -> Result<DetailData, Error> {
+        let text = decompress_tz_blob_bounded(
+            &view.dir,
+            &self.id,
+            usize::try_from(self.len).map_err(|_| stale())?,
+        )
+        .map_err(|_| stale())?;
+        let digest = super::sha256_hex(text.as_bytes());
+        if text.len() as u64 != self.len
+            || digest != self.digest
+            || (segments::is_segment(&self.id) && self.id != format!("tz-seg-{}", &digest[..32]))
+        {
+            return Err(stale());
+        }
+        let (bytes, _, _) = slice(
+            text.as_bytes(),
+            offset.checked_sub(self.start).ok_or_else(stale)?,
+        )?;
+        let end = self.start + self.len;
+        Ok((
+            bytes,
+            (end < self.total).then_some(end),
+            HistoryStatus::Complete,
+        ))
+    }
+}
+
+/// 单次读段结果。在新快照上确认前不向宿主暴露正文或内部对象标识。
+pub struct PendingDetail<'a> {
+    view: &'a ReadView,
+    request: &'a HistoryDetailParams,
+    data: DetailData,
+    blob: Option<DetailBlob>,
+}
+
+impl PendingDetail<'_> {
+    /// # Errors
+    /// 边界不可用、缺口变化或目标不再匹配。
+    pub fn confirm(self, latest: &ReadView) -> Result<DetailData, Error> {
+        if self.view.released()
+            || latest.dir != self.view.dir
+            || latest.boundary < self.view.boundary
+            || latest.gap != self.view.gap
+            || (latest.gap && latest.boundary != self.view.boundary)
+        {
+            return Err(stale());
+        }
+        // 即使水位不动也可能发生冷态折叠或引用回收。只重查目标，不再次解压。
+        match (self.blob, latest.source(self.request)?) {
+            (None, Source::Inline(data)) if data == self.data => {}
+            (Some(original), Source::External(current)) if current == original => {}
+            _ => return Err(stale()),
+        }
+        Ok(self.data)
     }
 }
 fn slice(bytes: &[u8], offset: u64) -> Result<(Vec<u8>, Option<u64>, HistoryStatus), Error> {

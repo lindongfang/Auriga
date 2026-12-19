@@ -66,7 +66,15 @@ mode: required
 
 ## Verification Results
 
-独立验收尚未开始。基线隔离导出追加 boundary-probe.rs，见 `probe.diff` 与 `base-*.log`。四组各 24 次未遇重读，不代表内部时序通过。
+独立验收尚未开始。基线隔离导出追加 boundary-probe.rs，见 `probe.diff` 与 `base-*.log`。四组各 24 次未遇重读，不代表内部时序通过。仅在基线上叠加测试与一次性同步点（`red.patch`），宿主命令追加 `-- hdc_002_ --nocapture --test-threads=1`，初读、交付重验各命中一次，水位 1 → 2，偏移 65536，第二段原字节一致却均返回 Restart，退出 101，2 failed、1 ignored（计量另跑），见 `red.log`。
+
+### 开发验证
+
+- 原因在两次快照间把根的最新水位相等当成目标未变的必要条件。verify 调用相同的 read_detail，因此交付前也会重现。两次内部定点失败只解释本例，不回推历史日志每次失败的位置。只读重验仍拒绝回退、换代、无效引用和缺口变化，检查物理段可读性、大小与修改时间，实际解压时核原文摘要。同一存储按内容寻址，未引入缓存或重试。
+- 日志以本节注明的相对路径为准。`red.log` SHA-256 为 `3084632F725B98314F94CE714AAE3AF9B8C57735EDDF2C4E326BBD81837901FC`。修后同命令见 `final-green.log`，2/2。预算模块 `concurrency::hdc_002_budget` 独占 1/1，初读和交付卡点各 1，含重验各解压 131072。常规宿主 `host.log` 39/39，另 5 忽略项中的 4 项单独精确运行各 1/1，见 `final-*.log`，剩余 TRNS-038 Release 压测未跑。补验空修订与不可分页最小条目分别为 history_position_invalid、history_limit。
+- `store-final.log` 展示库普通 72 项通过，跨版本互读 ignored 未运行。协议 45 项、三项规则测试 44 项通过。见 `protocol.log`、`rules.log`。格式、两包全目标全特性 Clippy 禁警告通过，见 `fmt.log`、`clippy2.log`。初版 SQL 参数类型编译错误和测试断言警告已修正。Windows 沙箱内首个分字段测试停在退出前，核身份后只结束本次测试批次。使用本机身份复跑，三种计量均正常退出。
+- 候选导出树 `d99e19e58eef476238e0d1b8f5ac7ff915e59a77`，开发版产品、测试和构建配置与受测提交一致。原探针 `fixed-*.log` 4/4，各 24 次零重读。联合副本首次缺少同目标目录下的模拟驱动，保留失败日志。为每份导出各编译一对替身后 `joint2-*.log` 2/2、`diag2-*.log` 4/4。普通助手交叠采到水位变化，截断组外层未采到，另按 `forced.diff` 在双方第二段已读、尚未交付时插入四条事件。两组均确证 514 → 518，双方原段一致，512 + 4 逐帧相等，重连收 8 帧及终态，业务派发 1 次。见 `forced-*-overlap.log`。正式 HDC-007 与旧诊断断言分开记录。
+- 未改动的 Vue 正式与预览均构建通过，仍提示大分块。四个文件 204 项单测通过。受控页面 Chromium、WebKit 各 14/14，见 `vue-unit.log`、`vue-controlled.log`。端口 4186 占用时推迟，空闲后原配置对接真实节点和受控驱动，Chromium、WebKit 各 19/19，无重试，见 `vue-bridge.log`。测试桥替代原生桌面壳。独立 auri 构建与 Node 文档测试 1 + 25 项通过。开发临时导出已清理。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

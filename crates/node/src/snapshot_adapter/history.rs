@@ -463,6 +463,14 @@ impl HostSnapshotReadAdapter {
         page.has_write_gap |= latest.has_write_gap;
         Ok(page)
     }
+    /// 只在本适配器下一次取段后、打开复验快照前运行一次。
+    #[cfg(feature = "test-support")]
+    pub fn before_next_detail_check(&self, hook: impl FnOnce() + Send + 'static) {
+        if let Ok(mut slot) = self.before_detail_check.lock() {
+            *slot = Some(Box::new(hook));
+        }
+    }
+
     pub(super) fn read_detail(
         &self,
         owner: &Owner,
@@ -481,13 +489,22 @@ impl HostSnapshotReadAdapter {
                 .ok_or(Error::Restart)
         };
         let view = current()?;
-        let (bytes, next_offset, status) = view.detail(p).map_err(|_| Error::Restart)?;
-        let latest = current()?;
-        if latest.generation != view.generation
-            || latest.boundary != view.boundary
-            || latest.gap != view.gap
+        let pending = view.pending_detail(p).map_err(|_| Error::Restart)?;
+        #[cfg(feature = "test-support")]
         {
-            return Err(Error::Restart);
+            let hook = self
+                .before_detail_check
+                .lock()
+                .map_err(|_| Error::Restart)?
+                .take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let latest = current()?;
+        let (bytes, next_offset, status) = pending.confirm(&latest).map_err(|_| Error::Restart)?;
+        if owner.strong_count() == 0 {
+            return Err(Error::Denied);
         }
         Ok(HistoryDetailResult {
             data_base64: STANDARD.encode(bytes),

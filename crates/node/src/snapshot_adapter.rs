@@ -131,6 +131,8 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 pub struct HostSnapshotReadAdapter {
     #[cfg(feature = "test-support")]
     pub(crate) before_delivery: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(feature = "test-support")]
+    before_detail_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     backend: AdapterBackend,
     groups: Arc<Mutex<VecDeque<history::Group>>>,
 }
@@ -149,6 +151,8 @@ impl HostSnapshotReadAdapter {
         Self {
             #[cfg(feature = "test-support")]
             before_delivery: Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            before_detail_check: Mutex::new(None),
             groups: history::groups(),
             backend: AdapterBackend::Store(store),
         }
@@ -160,6 +164,8 @@ impl HostSnapshotReadAdapter {
         Self {
             #[cfg(feature = "test-support")]
             before_delivery: Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            before_detail_check: Mutex::new(None),
             groups: Arc::default(),
             backend: AdapterBackend::Unavailable,
         }
