@@ -163,7 +163,7 @@ impl AcpBackend {
     }
 
     /// 解析或创建受控中立空目录（`<data_dir>/runtime/acp-probe-cwd`，纯内存模式回退隔离临时目录）。
-    fn resolve_or_create_probe_cwd(
+    async fn resolve_or_create_probe_cwd(
         &self,
         runtime: &DriverRuntimeConfig,
     ) -> Result<Arc<Directory>, DriverError> {
@@ -172,8 +172,13 @@ impl AcpBackend {
             .as_deref()
             .or_else(|| runtime.runtime_store.data_dir())
             .map(absolutize_with_current_dir);
-        Directory::neutral(base.as_deref(), "acp-probe-cwd", &self.fallback_probe_cwd)
-            .map_err(crate::failure::directory)
+        tokio::select! {
+            biased;
+            () = runtime.shutdown_token.cancelled() => Err(DriverError::InternalUnavailable),
+            result = super::super::prepare_neutral_cwd(
+                base.as_deref(), "acp-probe-cwd", &self.fallback_probe_cwd,
+            ) => result,
+        }
     }
 
     async fn execute_singleflight_capability_probe(
@@ -182,8 +187,9 @@ impl AcpBackend {
         expected_gen: u64,
         runtime: &DriverRuntimeConfig,
     ) -> ProbeOutcome<AcpDiscovery> {
-        let probe_cwd = match self.resolve_or_create_probe_cwd(runtime) {
+        let probe_cwd = match self.resolve_or_create_probe_cwd(runtime).await {
             Ok(dir) => dir,
+            Err(_) if runtime.shutdown_token.is_cancelled() => return ProbeOutcome::Cancelled,
             Err(e) => return ProbeOutcome::Failed(e),
         };
         let spec = HarnessLaunchSpec {
@@ -247,7 +253,7 @@ impl AcpBackend {
             return Err(DriverError::InternalUnavailable);
         }
         let expected_gen = self.current_generation(harness_id);
-        let probe_cwd = self.resolve_or_create_probe_cwd(runtime)?;
+        let probe_cwd = self.resolve_or_create_probe_cwd(runtime).await?;
         let spec = HarnessLaunchSpec {
             harness_id: harness_id.to_owned(),
             workspace_path: probe_cwd.path().to_string_lossy().into_owned(),
@@ -1198,8 +1204,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn acp_057_probe_cwd_resolution_and_in_memory_drop_cleanup() {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn vpd_006_acp_cancel_during_preparation_skips_cooldown() {
+        let root = std::env::temp_dir().join(format!("vpd-acp-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let backend = AcpBackend::new(Arc::new(RwLock::new(HarnessRegistryConfig::new())));
+        let mut runtime = test_runtime_config(Some(root.clone()), None);
+        crate::harness_adapter::drivers::tests::cancel_during_preparation(
+            backend.refresh_capabilities("probe", &runtime),
+            &runtime.shutdown_token,
+        )
+        .await;
+        let key = "probe".to_owned();
+        assert!(!backend.probe_cache.is_probed(&key));
+        assert!(!backend.probe_cache.has_failure_recorded(&key));
+        runtime.shutdown_token = CancellationToken::new();
+        let dir = tokio::time::timeout(
+            Duration::from_secs(10),
+            backend.resolve_or_create_probe_cwd(&runtime),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        dir.check_empty().unwrap();
+        drop(dir);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn acp_057_probe_cwd_resolution_and_in_memory_drop_cleanup() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -1222,6 +1256,7 @@ mod tests {
         let rt_blobs = test_runtime_config(Some(data_a.clone()), Some(&data_b));
         let cwd_from_blobs = backend
             .resolve_or_create_probe_cwd(&rt_blobs)
+            .await
             .expect("controlled cwd")
             .path()
             .to_owned();
@@ -1236,6 +1271,7 @@ mod tests {
         let rt_data_only = test_runtime_config(None, Some(&data_b));
         let cwd_from_store = backend
             .resolve_or_create_probe_cwd(&rt_data_only)
+            .await
             .expect("controlled cwd")
             .path()
             .to_owned();
@@ -1250,6 +1286,7 @@ mod tests {
         let rt_in_memory = test_runtime_config(None, None);
         let fallback_cwd = backend
             .resolve_or_create_probe_cwd(&rt_in_memory)
+            .await
             .expect("controlled cwd")
             .path()
             .to_owned();

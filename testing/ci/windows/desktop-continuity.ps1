@@ -69,6 +69,14 @@ function Confirm-AurigaDriverStage([string]$Stage) {
     $proof = Get-AurigaDriverProof $trial -Stopped:($Stage -in 'stopped','finished')
     $counts = Invoke-AurigaObserver $observer @('--drivers',$trial.Run.Root,$Scenario,$Stage,
         ($proof | ConvertTo-Json -Compress -Depth 5))
+    if ($Stage -eq 'catalog') {
+        Write-AurigaCheckpoint @{event='catalog-processes'; starts=$proof.starts}
+        $acp = @($proof.starts | Where-Object { $_.driver -eq 'agy' })
+        $codex = @($proof.starts | Where-Object { $_.driver -eq 'codex' })
+        if ($acp.Count -ne 1 -or $codex.Count -ne 1 -or !$acp[0].exited -or $codex[0].exited) {
+            throw 'Unexpected catalog process lifecycle'
+        }
+    }
     Write-AurigaCheckpoint @{event='drivers'; phase=$Stage; agyProcesses=$counts.agy; codexProcesses=$counts.codex
         catalogProbes=$counts.probes; modelLists=$counts.lists; environmentMatches=$true; directoriesMatch=$true
         jobTotal=$proof.total; jobObserved=$proof.received; checkedLaunches=$proof.starts.Length

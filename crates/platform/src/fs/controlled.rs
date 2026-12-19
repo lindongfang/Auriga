@@ -17,6 +17,12 @@ type Identity = (u64, u64);
 mod cleanup;
 #[path = "identity.rs"]
 mod identity;
+#[cfg(windows)]
+#[path = "preparation.rs"]
+mod preparation;
+#[cfg(all(test, windows))]
+#[path = "preparation_tests.rs"]
+mod preparation_tests;
 pub use cleanup::TreeCleanup;
 pub use identity::DirectoryIdentity;
 
@@ -282,11 +288,15 @@ impl Directory {
     /// 创建失败或复用时权限不满足。
     pub fn private(self: &Arc<Self>, name: &str) -> Result<Arc<Self>, Fault> {
         valid(name)?;
+        #[cfg(windows)]
+        let _preparation = preparation::Preparation::acquire(self.pin.id, name);
         self.check()?;
         match self.exclusive(name) {
             Ok(created) => {
                 // 共享目录复用时不保留独占删除权。先核验重开后的身份。
                 let id = created.dir.pin.id;
+                #[cfg(all(test, windows))]
+                preparation_tests::created(name, id);
                 drop(created);
                 let dir = self.child(name, true, false)?;
                 if dir.pin.id != id {

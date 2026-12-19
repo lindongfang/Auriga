@@ -67,7 +67,11 @@ Windows x64 使用 `testing/ci/windows/desktop-continuity.ps1` 和 `desktop-driv
 
 ## Verification Results
 
-基线 `86e8568f` 与 `c368357c` 平台树均为 `f8366530`。独立重建 `before.csv` 中新根并发 12/12 组单侧 Occupied / Validate / Some(32)，顺次与预备各 3/3 双侧成功。待受测提交。
+基线 `86e8568f` 与 `c368357c` 平台树均为 `f8366530`。独立重建 `before.csv` 中新根并发 12/12 组单侧 Occupied / Validate / Some(32)，顺次与预备各 3/3 双侧成功。两角色命中分别为 ACP 侧 4 次、Codex 侧 8 次，均在创建方。Windows x64，`cargo build --locked -p auriga-platform` 后用 `rustc --edition 2024 probe.rs --extern auriga_platform=<rlib> -L dependency=<debug/deps>` 链接两次，同一源码 SHA-256 前缀 `9705505270ab6655`，传入不同不存在的短目录。`after.csv` 逐行 12/12、3/3、3/3 双成功，程序退出码由 101 变为 0，输入与工具产物摘要见 `before-hashes.txt`、`after-hashes.txt`。
+
+`cargo test --locked -p auriga-platform --lib vpd_001 -- --nocapture` 在 `9be945ea` 上仅叠加测试及 `red-hooks.diff`，暂停已验证的删除句柄，竞争方两次均报 Occupied / Validate / Some(32)，退出 101，见 `red.log`。修复后同断言 2/2，扩展为 `vpd_` 后 8/8（`vpd-8.log`）。按卷号、文件索引和受控名登记在途操作，每个活跃键一个唤醒信号，退栈移除并通知，不持表锁做 I/O。两个调用点共用 `drivers/mod.rs` 中仅准备目录的阻塞任务。
+
+开发定向结果（独立验收另列）：平台全包首轮 98 通过、3 忽略，驱动库 174 通过。ACP-057 1、Codex issue514 8、有界并发 2、依赖 19、驱动治理 18 均通过，见 `platform.log`、`dev-*.log`。格式、全仓 Clippy 及最后两包 Clippy 通过。Linux x64 和 macOS arm64 仅交叉检查平台测试编译。前端单测 966 通过，两核 IVW-012 表单请求 4/4；`check-web.log` 全量 392 通过、290 失败，其中 270 条缺少共享浏览器目录中的 PrintDeps.exe，其余含超时。保留首轮，独享环境另验。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |

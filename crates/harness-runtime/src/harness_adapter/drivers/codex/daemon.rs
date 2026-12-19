@@ -472,7 +472,7 @@ impl SharedCodexDaemon {
         all
     }
 
-    fn resolve_or_create_empty_cwd(
+    async fn resolve_or_create_empty_cwd(
         &self,
         staging_base: Option<&Path>,
     ) -> Result<Arc<Directory>, DriverFault> {
@@ -481,8 +481,7 @@ impl SharedCodexDaemon {
             .as_deref()
             .and_then(Path::parent)
             .and_then(Path::parent);
-        Directory::neutral(base, "codex-empty-cwd", &self.fallback_empty_cwd)
-            .map_err(crate::failure::directory)
+        super::super::prepare_neutral_cwd(base, "codex-empty-cwd", &self.fallback_empty_cwd).await
     }
 
     fn record_drain_task(&self, handle: JoinHandle<()>) {
@@ -1288,9 +1287,12 @@ impl CodexAppServerBackend {
             &env_snap,
             &runtime.runtime_store,
         )?;
-        let empty_cwd = self
-            .daemon
-            .resolve_or_create_empty_cwd(runtime.staging_base.as_deref())?;
+        let empty_cwd = tokio::select! {
+            biased;
+            () = runtime.shutdown_token.cancelled() => return Err(DriverFault::InternalUnavailable),
+            () = self.daemon.shutdown_cancel.cancelled() => return Err(DriverFault::InternalUnavailable),
+            result = self.daemon.resolve_or_create_empty_cwd(runtime.staging_base.as_deref()) => result?,
+        };
 
         let mut proc_spec = ManagedProcessSpec::new(&cmd.program);
         proc_spec.args = cmd.effective_args();
@@ -1896,8 +1898,7 @@ mod tests {
         assert!(!*current.subagent_publication("child").unwrap().borrow());
     }
 
-    #[tokio::test]
-    async fn build_shared_process_spec_omits_thread_unload_delay_and_preserves_custom_args() {
+    fn shared_process_fixture() -> (PathBuf, CodexAppServerBackend, DriverRuntimeConfig) {
         use std::ffi::OsString;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1910,7 +1911,7 @@ mod tests {
         reg.register(
             "codex",
             crate::harness_adapter::HarnessCommandSpec {
-                program: PathBuf::from("codex"),
+                program: root.join("unavailable-codex.exe"),
                 args: vec![
                     OsString::from("app-server"),
                     OsString::from("--stdio"),
@@ -1942,6 +1943,37 @@ mod tests {
                 crate::harness_adapter::kernel::attachments::DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY,
         };
 
+        (root, backend, runtime)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn vpd_006_codex_cancel_during_preparation_releases_flight() {
+        let (root, backend, mut runtime) = shared_process_fixture();
+        crate::harness_adapter::drivers::tests::cancel_during_preparation(
+            backend.refresh_capabilities("codex", &runtime),
+            &runtime.shutdown_token,
+        )
+        .await;
+        assert!(!backend.model_cache.is_probed(&()));
+        assert!(!backend.model_cache.has_failure_recorded(&()));
+        assert!(backend.daemon.inner.lock().unwrap().connecting.is_none());
+        runtime.shutdown_token = CancellationToken::new();
+        let spec = tokio::time::timeout(
+            Duration::from_secs(10),
+            backend.build_shared_process_spec("codex", &runtime),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(spec);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn build_shared_process_spec_omits_thread_unload_delay_and_preserves_custom_args() {
+        use std::ffi::OsString;
+        let (root, backend, runtime) = shared_process_fixture();
         let proc_spec = backend
             .build_shared_process_spec("codex", &runtime)
             .await
@@ -1963,8 +1995,8 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
-    #[test]
-    fn neutral_empty_cwd_resolution_and_fallback_cleanup() {
+    #[tokio::test]
+    async fn neutral_empty_cwd_resolution_and_fallback_cleanup() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -1988,6 +2020,7 @@ mod tests {
             let daemon = SharedCodexDaemon::new();
             let dir = daemon
                 .resolve_or_create_empty_cwd(None)
+                .await
                 .expect("fallback empty cwd");
             assert!(dir.path().is_dir());
             dir.path().to_owned()
