@@ -267,6 +267,84 @@ async fn imb_025_per_field_writes_list_page_and_detail() -> Check {
     }
     assert_eq!(probe.prompts(), 0);
     host.shutdown().await;
+    small_limit_adapter()
+}
+
+// 自设还原限额仅在独立展示库和宿主适配器上核对。上面的同版 Node 仍用默认配置。
+fn small_limit_adapter() -> Check {
+    let tmp = TempTestDir::new_private("hseg006");
+    let open_store =
+        |cfg| TranscriptStore::open(tmp.path.join("transcript.db"), tmp.path.join("blobs"), cfg);
+    let g = TimelineGeneration::new(41, 6);
+    let inputs = [
+        (Kind::ToolCall, "p".repeat(96 * 1024)),
+        (Kind::AssistantMessage, "c".repeat(96 * 1024)),
+    ];
+    let store = open_store(TranscriptStoreConfig::default())?;
+    for (i, (kind, text)) in inputs.iter().enumerate() {
+        append(&store, entry("r", g, i as u64 + 1, *kind, text));
+    }
+    store.flush_session_clean("r")?;
+    store.shutdown()?;
+    drop(store);
+    let store = Arc::new(open_store(TranscriptStoreConfig {
+        max_item_persist_bytes: 4096,
+        max_decompress_bytes: 4096,
+        ..Default::default()
+    })?);
+    let reader = HostSnapshotReadAdapter::new(store.clone());
+    let owner = Arc::new(());
+    performance::begin();
+    let p = reader
+        .bound_page(Arc::downgrade(&owner), &request("r", g, None))
+        .expect("page");
+    let (writes, decoded) = performance::finish();
+    assert!(writes.is_empty() && decoded == 0 && !p.has_write_gap);
+    assert_eq!(p.items.len(), inputs.len());
+    for (item, (kind, text)) in p.items.iter().zip(inputs) {
+        assert!(item.kind == kind && item.text.len() <= 1024);
+        let [field] = item.details.as_deref().expect("details") else {
+            panic!("single field")
+        };
+        assert_eq!(
+            (field.field, field.status, field.raw_bytes),
+            (
+                HistoryField::Message,
+                HistoryStatus::Available,
+                Some(text.len() as u64)
+            )
+        );
+        let mut q = HistoryDetailParams {
+            session_id: "r".into(),
+            generation: g,
+            subagent_session_id: None,
+            item_key: item.item_key.clone(),
+            field: field.field,
+            revision: field.revision.clone(),
+            offset: 0,
+        };
+        let mut peak = 0;
+        let mut offset = 0;
+        while offset < text.len() {
+            q.offset = offset as u64;
+            performance::begin();
+            let result = reader.detail(Arc::downgrade(&owner), &q).expect("detail");
+            let (writes, bytes) = performance::finish();
+            assert!(writes.is_empty() && bytes <= CHUNK);
+            peak = peak.max(bytes);
+            let part = STANDARD.decode(result.data_base64)?;
+            assert_eq!(result.status, HistoryStatus::Complete);
+            assert!((1..=CHUNK).contains(&part.len()));
+            let end = offset + part.len();
+            assert!(part.eq(&text.as_bytes()[offset..end]));
+            assert_eq!(result.next_offset, (end < text.len()).then_some(end as u64));
+            offset = end;
+        }
+        println!(
+            "HSEG-006 adapter limit=4096 kind={kind:?} page_decoded={decoded} detail_peak={peak} returned={offset}"
+        );
+    }
+    store.shutdown()?;
     Ok(())
 }
 

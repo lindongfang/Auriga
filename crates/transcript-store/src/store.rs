@@ -1877,7 +1877,10 @@ fn decode_turn_row(
     } else {
         match raw.payload_blob_id.as_deref() {
             Some(blob_id) if segments::is_segment(blob_id) => {
-                if payload_raw_bytes <= auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES as u64 {
+                if payload_raw_bytes <= auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES as u64
+                    && (!is_truncatable_kind(kind)
+                        || payload_raw_bytes <= max_decompress_bytes as u64)
+                {
                     segments::read_all(
                         conn,
                         blobs_dir,
@@ -2698,29 +2701,47 @@ fn ensure_cas_blob_persisted(
     spec: CasBlobWriteSpec<'_>,
 ) -> Result<(), TranscriptError> {
     let raw_len_i64 = i64::try_from(spec.raw_bytes.len()).unwrap_or(i64::MAX);
-    let existing: Option<(i64, String, String, String, i64)> = tx
+    let existing = tx
         .query_row(
-            "SELECT is_ephemeral, storage_kind, compression, sha256_hex, raw_byte_len
-             FROM blobs WHERE blob_id = ?1",
-            params![spec.blob_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            "SELECT is_ephemeral=0 AND storage_kind=?2 AND compression=?3 AND sha256_hex=?4
+                AND raw_byte_len=?5, byte_len FROM blobs WHERE blob_id=?1",
+            params![
+                spec.blob_id,
+                spec.storage_kind,
+                spec.compression,
+                spec.raw_sha256_hex,
+                raw_len_i64
+            ],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()
         .map_err(|err| TranscriptError::sqlite("查询 CAS Blob 元数据", err))?;
 
     let disk_path = blob_file_path(blobs_dir, spec.blob_id)?;
-    let existed_on_disk = disk_path.is_file();
+    let disk_len = disk_path
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len());
+    let existed_on_disk = disk_len.is_some();
 
     let need_write = match existing {
-        Some((is_eph, sk, comp, sha, rlen)) => {
-            if is_eph != 0
-                || sk != spec.storage_kind
-                || comp != spec.compression
-                || sha != spec.raw_sha256_hex
-                || rlen != raw_len_i64
-            {
+        Some((matches, stored_len)) => {
+            if !matches {
                 return Err(TranscriptError::BlobConflict {
                     blob_id: spec.blob_id.to_owned(),
+                });
+            }
+            // 转段提交后可能回收完好的旧单块，不能只凭目标段存在就复用。
+            if spec.storage_kind == "offload_text"
+                && (!existed_on_disk
+                    || disk_len != u64::try_from(stored_len).ok()
+                    || spec.raw_bytes.len() > auriga_protocol::HISTORY_DETAIL_BYTES
+                    || !decompress_tz_blob_bounded(blobs_dir, spec.blob_id, spec.raw_bytes.len())
+                        .is_ok_and(|text| text.as_bytes() == spec.raw_bytes))
+            {
+                return Err(TranscriptError::CorruptDatabase {
+                    reason: "待复用的外置正文校验失败".into(),
                 });
             }
             !existed_on_disk
@@ -2957,10 +2978,11 @@ fn compact_and_extract_anchor_text(
     let limit = config.max_item_persist_bytes;
     if is_truncatable_kind(item.item_kind) && state.old_truncated > 0 {
         let (old_head, old_tail) =
-            crate::compaction::retained_window(&state.old_text, state.head_bytes, limit)
-                .ok_or_else(|| TranscriptError::CorruptDatabase {
+            crate::compaction::retained_window(&state.old_text, state.head_bytes).ok_or_else(
+                || TranscriptError::CorruptDatabase {
                     reason: "旧正文截断位置无效".into(),
-                })?;
+                },
+            )?;
         state.head_bytes = Some(old_head.len());
         let tail_raw = format!("{old_tail}{}", item.text);
         let (tail_clean, new_media) =

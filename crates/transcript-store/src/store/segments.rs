@@ -1,4 +1,4 @@
-//! 每段独立寻址。普通追加只打开末段，过程窗口滑动时合并已保留的全部段。
+//! 每段独立寻址。核心正文追加只打开末段，过程正文合并已保留的全部段。
 use super::{
     BatchWriteTracker, COMPACT_PREVIEW_MAX_BYTES, CasBlobWriteSpec, Connection, DeltaMergeMode,
     ExistingAnchorRow, Path, PendingAnchor, TimelineDelta, TranscriptError, TranscriptStoreConfig,
@@ -118,11 +118,8 @@ fn prepare(
     let key = params![item.root_session_id, item.generation_token, anchor];
     let replace = item.merge_mode == DeltaMergeMode::Replace;
     let size = usize::try_from(old.payload_raw_bytes).map_err(|_| corrupt())?;
-    // 窗口滑动可能改变任意尾段。必须先验证整个保留窗口，再撤下本锚点的引用。
-    let sliding = is_truncatable_kind(item.item_kind)
-        && (old.truncated_bytes > 0
-            || size.saturating_add(item.text.len()) > config.max_item_persist_bytes);
-    if replace || sliding {
+    // 过程正文即使尚未超限，追加也可能补全封存段中开始的图片。提取和预览均需完整窗口。
+    if replace || is_truncatable_kind(item.item_kind) {
         if !replace {
             if size > config.max_decompress_bytes {
                 return Err(corrupt());
@@ -559,7 +556,10 @@ pub(super) fn upgrade(
                         super::confirm_publication(dir, &id);
                     }
                 }
-                if !matches!(err, TranscriptError::CorruptDatabase { .. }) {
+                if !matches!(
+                    err,
+                    TranscriptError::CorruptDatabase { .. } | TranscriptError::BlobConflict { .. }
+                ) {
                     return Err(err);
                 }
             }

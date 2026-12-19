@@ -194,12 +194,8 @@ pub(crate) fn head_len(text: &str, limit: usize) -> usize {
     text.floor_char_boundary((limit - TRUNCATION_MARKER.len()) * 40 / 100)
 }
 
-/// 已有截断计数的旧行没有头长。仅校验原预算下可能的四个 UTF-8 边界。
-pub(crate) fn retained_window(
-    text: &str,
-    head_bytes: Option<usize>,
-    limit: usize,
-) -> Option<(&str, &str)> {
+/// 旧行的原始限额可能与当前配置不同，只能根据已核验的保留长度推导头部边界。
+pub(crate) fn retained_window(text: &str, head_bytes: Option<usize>) -> Option<(&str, &str)> {
     let at = |end| {
         let (head, rest) = text.split_at_checked(end)?;
         Some((head, rest.strip_prefix(TRUNCATION_MARKER)?))
@@ -207,8 +203,14 @@ pub(crate) fn retained_window(
     if let Some(end) = head_bytes {
         return at(end);
     }
-    let budget = (limit - TRUNCATION_MARKER.len()) * 40 / 100;
-    (budget.saturating_sub(3)..=budget).find_map(at)
+    // 首次裁切两端各向内对齐至多 3 字节。后续锁头，尾部仍可短 3 字节。
+    // 因此原头长必在以下窄区间内，区间比标识短，拒绝缺少唯一合法边界的旧行。
+    let retained = text.len().checked_sub(TRUNCATION_MARKER.len())?;
+    let min = (retained * 40 / 100).saturating_sub(3);
+    let max = (retained + 3) * 40 / 100;
+    let mut matches = (min..=max).filter_map(at);
+    let window = matches.next()?;
+    matches.next().is_none().then_some(window)
 }
 
 /// 对超长正文执行 UTF-8 字符边界安全的 Head+Tail（`40%` 头 + `60%` 尾）单次截断。

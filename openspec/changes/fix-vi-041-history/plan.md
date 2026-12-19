@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 事务、窗口、旧件、消费者边界与验收断言 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | pre-code 86e8568f R1，design F0AED9A5、tests 9A6657A0、plan 7A6C10CC。tech 核事务、回收、解压重验与只读边界，qa 核授权、增量、红例与七项映射。两者均通过，无有效问题 |
-| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | pending | 待受测提交 |
+| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 5ce40515，tech 与 qa 均已核独立执行原件并阻断。六条 major 涉及四组边界，待原轮复核及独立 R2 |
 
 ## Main E2E
 
@@ -75,6 +75,12 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| HSEG-QA-01 | R1 qa | major | 5ce40515 | 无私有头长的旧行按新上限识别头部，调低上限遇标识字面量会错裁 | 待复核 | open | 以旧保留长度求边界，核调限后两组追加 |
+| HSEG-QA-02 | R1 qa | major | 5ce40515 | 过程正文的图像跨 64 KiB 封存边界后追加未提取 | 待复核 | open | 有界合并并核对图像、共享与伪图 |
+| VI041-TS-02 | R1 tech | major | 5ce40515 | 同上，整图追加时预览还会残留编码，未满尾段需验来源 | 待复核 | open | 页预览、详情与媒体引用逐项核 |
+| HSEG-QA-03 | R1 qa | major | 5ce40515 | 65537 字节旧单块转段可能复用已损坏的同名文件，丢失原件 | 待复核 | open | 复用前核元信息、物理长度和原字节，失败按行回滚 |
+| VI041-TS-01 | R1 tech | major | 5ce40515 | 同上，涉及 96 KiB 旧单块及普通新写 | 待复核 | open | 同长错内容、错误登记和后续有效复用 |
+| HSEG-QA-04 | R1 qa | major | 5ce40515 | 过程快照在旧件转段后绕过较小的配置还原限额 | 待复核 | open | 4096 字节限额预览、核心豁免与分段详情对照 |
 
 ## Verification Results
 
@@ -83,6 +89,30 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | HSEG-001 | coder | 86e8568f | failed | 原故障证据，非修复后验收 |
+
+### 首次独立验收
+
+受测提交 `5ce40515796aee101359cd262689d4620dc517de`，tester 按当时的 tests.md（9A6657A0）在 Windows 离线实测。保留 `tester/` 内初次入口分隔符有误的未执行记录，宿主有效结果取 `run-*`。逐命令和退出码见各日志首行及 `status.log`，输入见 `checks.log`、`sources.csv`。开发证据含失败项的校验清单见 `dev/verification.sha256`（AAF3C7B0E17027A3）。本轮未放行。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HSEG-001 | tester | 5ce40515 | passed | `run-imb_025_unknown_before_reopen.log` 1/1，重开前后各 262141，峰值 131072 |
+| HSEG-002 | tester | 5ce40515 | passed | `store.log`、`run-hseg_002_003_scoped_message_updates.log` 1/1，原窗口和替换断言 |
+| HSEG-003 | tester | 5ce40515 | passed | 同上及 `run-host.log`，主子、撤权、换代与缺口 |
+| HSEG-004 | tester | 5ce40515 | passed | `store.log` 旧件矩阵、`writer.log` 和 `reader.log` 各 1/1，`cross-sha.log`、`legacy-files.log` |
+| HSEG-005 | tester | 5ce40515 | passed | `run-host.log` 普通 31 含 IMB-026 和共享段，`store.log` 失败回滚 |
+| HSEG-006 | tester | 5ce40515 | passed | 分字段 1/1，`run-profile.log` 1/1，五轮对象写量同开发验证，宿主首屏 4717–7815 微秒 |
+| HSEG-007 | tester | 5ce40515 | failed | `browser.log` 14/14，`bridge.log` 10/12，WebKit 子域两项 30 秒超时。`bridge-fresh-webkit.log` 同断言新进程 2/2，`bridge-fresh-sha.log` 核对摘要 |
+| HSEG-002、004、005、006 增量边界 | tester | 5ce40515 | not-run | 见 Findings，新候选另验 |
+
+首轮 PV1 通过，展示库普通 67、协议 45、分层等规则 44。Vue 静态 24、单元 976、构建隔离 3、专项单元 61。下一轮在运行前划分宿主桥进程，单独执行 WebKit 子域迟到响应两例，其他十例分开，端口独占、用例不变、超时不变、禁用自动重试。
+
+### 首轮修订复验
+
+- tech、qa 在同一轮分别复核设计 FF39AF5F1B17、tester 追加的验收断言 F6A844655DDB、计划 291616A07E6B，通过规划增量。见 `revision/pre-{single,spec}.log`。
+- 以 5ce40515 产品运行 `cargo test --locked --offline -p auriga-transcript-store --all-features --test history_objects -- r1_ --test-threads=1`，命中 4 项全败，退出 101。旧窗调限和媒体分别字节不符、合法旧单块被回收、直接快照解压 98304。修后同一组 4/4，退出 0。见 `revision/{red,green}.log` 及退出码。其后调整测试断言写法避免失败时打印正文，补充无法核实旧头部的拒绝对照。
+- `revision/store-guards.log` 普通 71/71，格式通过，首次测试静态警告已修正，见 `revision/{clippy,clippy-final}.log`。普通宿主 31/31、默认协议主例、分字段和主子独占均各 1/1，见 `revision/host.log` 及各自末级名日志。HSEG-006 在分字段程序内另用独立库和宿主读适配器验证 4096 限额，过程和核心各读完 98304 字节，页零解压，单次适配器详情峰值 65536。真实 Node 协议仍用默认配置。
+- 修订仅涉及展示库三处源文件、两份回归及专项记录。独立复测需重建两种受控驱动、复跑宿主桥和合成计量，按受测文件内容核定可沿用证据。
 
 ### 开发复验
 
@@ -93,4 +123,4 @@ Windows 11 x64、SSD、内存约 32 GiB，Rust/Cargo 1.98.1、Node 22.20.0。两
 - PV3 见 `dev/host.log`，普通宿主 31 项全过。四个忽略项另跑。原例首次并行复验在命令接收超时，未到正文断言。保留 `dev/green.log` 失败，串行复验 `dev/imb_025_unknown_before_reopen.log`（CA07207F14AC4238）1/1，重开前后均保留 262141、丢弃 437921 字节，页和列表零解压，详情峰值 131072。分字段和主子多次修订各 1/1，见 `dev/imb_025_per_field_writes_list_page_and_detail.log`、`dev/hseg_002_003_scoped_message_updates.log`。
 - PV3 Release 合成计量 1/1。五轮十库，8 和 16 MiB 各轮对象写入 6968032 和 13935879 字节，封存段重写与首屏解压均为零，详情峰值 65536 字节，宿主首屏 5418–12259 微秒。详见 `dev/profile.log`。未测实际样本、工作集及首屏绘制。
 - PV4 内存宿主的修前单元两种条目均失败、双核各 1 项失败。修后静态 24、单元 976、构建隔离 3、双核 14 项全过。原端口占用时改用 44175–44177。见 `vue/{red-unit,red-browser,clients-final,preview,browser-isolated}.log`。真实宿主桥的普通主子详情单列。并行构建期间首轮 6/12，追加等待、30 秒内未读完和退出超时保留在 `dev/host-vue.log`（05D42C147B99FE5E）。
-- 宿主桥默认端口占用记录于 `dev/host-vue-solo.log`。改用 44186，源用例摘要一致（D282A4A921AA4B1E），见 `dev/bridge-cases.log`。`dev/bridge-final.log` 10/12，WebKit 子域两项迟到响应在 30 秒内未读完。保留相同断言和超时，单独运行 `--project=webkit -g "child 迟到" --workers=1 --retries=0` 通过 2/2，见 `dev/bridge-webkit.log`。仍需在干净提交独立验收。
+- 宿主桥默认端口占用记录于 `dev/host-vue-solo.log`。改用 44186，源用例摘要一致（D282A4A921AA4B1E），见 `dev/bridge-cases.log`。`dev/bridge-final.log` 10/12，WebKit 子域两项迟到响应在 30 秒内未读完。保留相同断言和超时，单独运行 `--project=webkit -g "child 迟到" --workers=1 --retries=0` 通过 2/2，见 `dev/bridge-webkit.log`。独立验收见上。

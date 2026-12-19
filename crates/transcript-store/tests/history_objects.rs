@@ -54,6 +54,17 @@ fn open(root: &Path) -> Check<TranscriptStore> {
 }
 
 fn write(store: &TranscriptStore, sid: &str, seq: u64, mode: DeltaMergeMode, text: &str) -> Check {
+    write_kind(store, sid, seq, mode, text, "unknown")
+}
+
+fn write_kind(
+    store: &TranscriptStore,
+    sid: &str,
+    seq: u64,
+    mode: DeltaMergeMode,
+    text: &str,
+    kind: &str,
+) -> Check {
     let stamp = if seq == 1 {
         TimelineEventStamp::try_new_anchor(GEN, NonZeroU64::MIN)
     } else {
@@ -69,7 +80,7 @@ fn write(store: &TranscriptStore, sid: &str, seq: u64, mode: DeltaMergeMode, tex
         stamp,
         merge_mode: mode,
         delta: serde_json::from_value(serde_json::json!({
-            "itemKey":"m", "kind":"unknown", "turnIndex":0, "isComplete":false, "textDelta":text
+            "itemKey":"m", "kind":kind, "turnIndex":0, "isComplete":false, "textDelta":text
         }))?,
     };
     assert_eq!(store.append_delta(entry)?, WriteAcceptance::Queued);
@@ -406,6 +417,349 @@ fn hseg_005_failed_update_preserves_segments_and_gap() -> Check {
         drop(view);
         reopened.shutdown()?;
     }
+    Ok(())
+}
+
+#[test]
+fn r1_legacy_head_uses_stored_window_after_limit_change() -> Check {
+    #[cfg(feature = "performance-probe")]
+    let _counter = COUNTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = Fixture::new()?;
+    let store = open(&root.0)?;
+    let mut literal = "a".repeat(104_841);
+    literal.replace_range(52_412..52_412 + MARK.len(), MARK);
+    let mut invalid = "i".repeat(262_144);
+    invalid.replace_range(52_412..52_412 + MARK.len(), MARK);
+    write(&store, "invalid", 1, Replace, "preview")?;
+    let cases = [("literal", literal), ("plain", "b".repeat(104_841))];
+    for (sid, _) in &cases {
+        write(&store, sid, 1, Replace, "preview")?;
+    }
+    store.shutdown()?;
+    install_legacy(&root.0, "invalid", &invalid, 300_000)?;
+    let tail = "t".repeat(157_263);
+    for (sid, head) in &cases {
+        install_legacy(&root.0, sid, &format!("{head}{MARK}{tail}"), 300_000)?;
+    }
+    let store = TranscriptStore::open(
+        root.0.join("transcript.db"),
+        root.0.join("blobs"),
+        TranscriptStoreConfig {
+            max_item_persist_bytes: 131_072,
+            ..Default::default()
+        },
+    )?;
+    for (sid, head) in &cases {
+        verify(&store, sid, 1, &format!("{head}{MARK}{tail}"), 300_000)?;
+        write(&store, sid, 2, Append, "!")?;
+        verify(
+            &store,
+            sid,
+            2,
+            &format!("{head}{MARK}{}!", &tail[131_073..]),
+            431_073,
+        )?;
+    }
+    // 只有新配置对应位置的字面量，不足以证明旧窗口边界。
+    let before = snapshot(&store)?;
+    assert!(write(&store, "invalid", 2, Append, "!").is_err());
+    assert!(snapshot(&store)?.eq(&before));
+    assert!(store.history_view("invalid")?.expect("view").gap);
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
+    // 再调大时以写入记录的头长为准，不恢复已丢弃字节。
+    let store = open(&root.0)?;
+    for (sid, head) in &cases {
+        write(&store, sid, 3, Append, "🌱")?;
+        verify(
+            &store,
+            sid,
+            3,
+            &format!("{head}{MARK}{}!🌱", &tail[131_073..]),
+            431_073,
+        )?;
+    }
+    store.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn r1_damaged_shared_segment_preserves_legacy_source_and_other_roots() -> Check {
+    #[cfg(feature = "performance-probe")]
+    let _counter = COUNTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for fault in ["content", "metadata"] {
+        let root = Fixture::new()?;
+        let store = open(&root.0)?;
+        let shared = "s".repeat(SIZE);
+        write(&store, "holder", 1, Replace, &shared)?;
+        for sid in ["small", "medium", "other", "target"] {
+            write(&store, sid, 1, Replace, "preview")?;
+        }
+        let id: String =
+            reader(&store)?.query_row("SELECT blob_id FROM history_segments", [], |r| r.get(0))?;
+        let path = blob_file_path(store.blobs_dir(), &id)?;
+        store.shutdown()?;
+        let small = format!("{shared}!");
+        let medium = format!("{shared}{}", "m".repeat(SIZE / 2));
+        let other = "o".repeat(SIZE + 1);
+        let a = install_legacy(&root.0, "small", &small, 0)?;
+        let b = install_legacy(&root.0, "medium", &medium, 0)?;
+        let c = install_legacy(&root.0, "other", &other, 0)?;
+        let original = fs::read(&path)?;
+        if fault == "content" {
+            // 解压和长度都能通过的错误字节。
+            let damage = zstd::stream::encode_all("q".repeat(SIZE).as_bytes(), 3)?;
+            assert_eq!(original.len(), damage.len());
+            fs::write(&path, damage)?;
+        } else {
+            Connection::open(root.0.join("transcript.db"))?.execute(
+                "UPDATE blobs SET sha256_hex=?2 WHERE blob_id=?1",
+                params![id, "0".repeat(64)],
+            )?;
+        }
+        let store = open(&root.0)?;
+        check_object(&store, "small", &a, true)?;
+        check_object(&store, "medium", &b, true)?;
+        check_object(&store, "other", &c, false)?;
+        verify(&store, "other", 1, &other, 0)?;
+        assert_eq!(
+            reader(&store)?.query_row(
+                "SELECT group_concat(root_session_id) FROM session_blob_refs WHERE blob_id=?1",
+                [&id],
+                |r| r.get::<_, String>(0)
+            )?,
+            "holder"
+        );
+        let before = snapshot(&store)?;
+        assert!(
+            write(
+                &store,
+                "target",
+                2,
+                Replace,
+                &format!("{}{shared}", "z".repeat(SIZE))
+            )
+            .is_err()
+        );
+        assert!(snapshot(&store)?.eq(&before));
+        assert!(store.history_view("target")?.expect("view").gap);
+        assert!(matches!(
+            store.shutdown(),
+            Err(TranscriptError::DrainIncomplete { .. })
+        ));
+        // 修好夹具后再开库，原件必须足以完成整理。
+        if fault == "content" {
+            fs::write(&path, original)?;
+        } else {
+            let digest = format!("{:x}", Sha256::digest(&shared));
+            Connection::open(root.0.join("transcript.db"))?.execute(
+                "UPDATE blobs SET sha256_hex=?2 WHERE blob_id=?1",
+                params![id, digest],
+            )?;
+        }
+        #[cfg(feature = "performance-probe")]
+        auriga_transcript_store::performance::begin();
+        let store = open(&root.0)?;
+        #[cfg(feature = "performance-probe")]
+        assert!(
+            auriga_transcript_store::performance::finish()
+                .0
+                .iter()
+                .all(|(blob, _)| blob != &id)
+        );
+        verify(&store, "holder", 1, &shared, 0)?;
+        verify(&store, "small", 1, &small, 0)?;
+        verify(&store, "medium", 1, &medium, 0)?;
+        verify(&store, "target", 1, "preview", 0)?;
+        store.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn r1_process_media_spanning_sealed_boundary_uses_clean_preview() -> Check {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    #[cfg(feature = "performance-probe")]
+    let _counter = COUNTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = Fixture::new()?;
+    let store = open(&root.0)?;
+    let header = "data:image/png;base64,";
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0x11_u8; 4096]].concat();
+    let digest = format!("{:x}", Sha256::digest(&png));
+    let id = format!("cm-{}", &digest[..32]);
+    let token = format!("[auriga-blob:{id} image/png {}B]", png.len());
+    let good = STANDARD.encode(&png);
+    let fake = STANDARD.encode(vec![7; png.len()]);
+    let svg = STANDARD.encode("<svg/>".repeat(800));
+    for (sid, split, payload) in [
+        ("header", 10, &good),
+        ("payload", header.len() + 1023, &good),
+        ("boundary", header.len(), &good),
+        ("whole", 0, &good),
+        ("fake", header.len(), &fake),
+        ("svg", header.len(), &svg),
+    ] {
+        let valid = !matches!(sid, "fake" | "svg");
+        let prefix = "x".repeat(SIZE - split);
+        let body = format!("{prefix}{header}{payload}");
+        let kind = if sid == "payload" || sid == "whole" {
+            "tool_call"
+        } else {
+            "unknown"
+        };
+        write_kind(&store, sid, 1, Append, &body[..SIZE], kind)?;
+        write_kind(&store, sid, 2, Append, &body[SIZE..], kind)?;
+        let expected = if valid {
+            format!("{prefix}{token}")
+        } else {
+            body
+        };
+        verify(&store, sid, 2, &expected, 0)?;
+        let mut seen = false;
+        store
+            .history_view(sid)?
+            .expect("view")
+            .scan(None, true, (0, 0), (0, 0), |item| {
+                assert!(
+                    item.text
+                        .eq(&auriga_transcript_store::build_compact_preview(
+                            &expected, 1024
+                        ))
+                );
+                if valid {
+                    assert_eq!(item.extracted_blobs.len(), 1);
+                    assert_eq!(item.extracted_blobs[0].blob_id, id);
+                } else {
+                    assert!(item.extracted_blobs.is_empty());
+                }
+                seen = true;
+                true
+            })?;
+        assert!(seen);
+    }
+    let db = reader(&store)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM blobs WHERE storage_kind='inline_media'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM session_blob_refs WHERE blob_id=?1",
+            [&id],
+            |r| r.get::<_, u32>(0)
+        )?,
+        4
+    );
+    assert!(fs::read(blob_file_path(store.blobs_dir(), &id)?)?.eq(&png));
+    store.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn r1_segmented_process_snapshot_respects_configured_limit() -> Check {
+    #[cfg(feature = "performance-probe")]
+    let _counter = COUNTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = Fixture::new()?;
+    let store = open(&root.0)?;
+    write_kind(&store, "process", 1, Replace, "preview", "tool_call")?;
+    let text = "p".repeat(96 * 1024);
+    let segmented = "s".repeat(text.len());
+    write_kind(&store, "segmented", 1, Replace, &segmented, "tool_call")?;
+    write_kind(
+        &store,
+        "core",
+        1,
+        Replace,
+        &"c".repeat(text.len()),
+        "assistant_message",
+    )?;
+    store.shutdown()?;
+    let id = install_legacy(&root.0, "process", &text, 0)?;
+    let store = TranscriptStore::open(
+        root.0.join("transcript.db"),
+        root.0.join("blobs"),
+        TranscriptStoreConfig {
+            max_item_persist_bytes: 4096,
+            max_decompress_bytes: 4096,
+            ..Default::default()
+        },
+    )?;
+    check_object(&store, "process", &id, false)?;
+    let before = snapshot(&store)?;
+    for (sid, original, preview) in [
+        ("process", &text, "preview".to_string()),
+        (
+            "segmented",
+            &segmented,
+            auriga_transcript_store::build_compact_preview(&segmented, 1024),
+        ),
+    ] {
+        #[cfg(feature = "performance-probe")]
+        auriga_transcript_store::performance::begin();
+        let page = store.query_turns_page_scoped(
+            sid,
+            GEN,
+            None,
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            1,
+        )?;
+        #[cfg(feature = "performance-probe")]
+        assert_eq!(auriga_transcript_store::performance::finish().1, 0);
+        assert!(page.items[0].text.eq(&preview));
+        assert_eq!(page.items[0].payload_raw_bytes, text.len() as u64);
+        assert_eq!(page.items[0].truncated_bytes, 0);
+        let view = store.history_view(sid)?.expect("view");
+        let mut offset = 0;
+        while offset < original.len() {
+            #[cfg(feature = "performance-probe")]
+            auriga_transcript_store::performance::begin();
+            let (part, next, status) = view.detail(&detail(sid, 1, offset as u64))?;
+            #[cfg(feature = "performance-probe")]
+            assert!(auriga_transcript_store::performance::finish().1 <= SIZE);
+            assert!((1..=SIZE).contains(&part.len()));
+            assert!(part.eq(&original.as_bytes()[offset..offset + part.len()]));
+            offset += part.len();
+            assert_eq!(
+                (next, status),
+                (
+                    (offset < original.len()).then_some(offset as u64),
+                    HistoryStatus::Complete
+                )
+            );
+        }
+    }
+    assert!(snapshot(&store)?.eq(&before));
+    #[cfg(feature = "performance-probe")]
+    {
+        auriga_transcript_store::performance::begin();
+        let page = store.query_turns_page_scoped(
+            "core",
+            GEN,
+            None,
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            1,
+        )?;
+        assert_eq!(auriga_transcript_store::performance::finish().1, text.len());
+        assert!(page.items[0].text.eq(&"c".repeat(text.len())));
+    }
+    verify(&store, "core", 1, &"c".repeat(text.len()), 0)?;
+    store.shutdown()?;
     Ok(())
 }
 
