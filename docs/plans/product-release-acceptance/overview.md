@@ -4,8 +4,8 @@
 
 ## 三个阶段
 
-1. **整合候选**。在 `integrate-vue-workbench` 完成[整合检查](../../../openspec/changes/integrate-vue-workbench/plan.md#project-verify)。同一干净提交上的独立验收、技术与安全审查、规格与质量审查、原问题复核和一次全新独立复审（R2）均通过前，保留 SolidJS 生产入口。首轮结果和修后开发自测不能替代复验。
-2. **第 6 批切换**。候选通过后自动进入独立变更。按[功能对照](../frontend-refactor/mapping.md)和[清退验收](../frontend-refactor/overview.md#旧前端清退验收)切换 Vue 唯一入口、清除旧框架及专属依赖，在干净检出重新验证正式产物和 Vue 首次使用。随切换变化的入口、脚本、权限、包或依赖在该变更重新验收。
+1. **前端整合**。在 `integrate-vue-workbench` 完成[整合检查](../../../openspec/changes/integrate-vue-workbench/plan.md#project-verify)。同一干净提交上的独立验收、技术与安全审查、规格与质量审查、原问题复核和一次全新独立复审（R2）均通过前，不得判整合通过。首轮结果和修后开发自测不能替代复验。
+2. **第 6 批切换**。按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 提前在同一整合变更内进行。按[功能对照](../frontend-refactor/mapping.md)和[清退验收](../frontend-refactor/overview.md#旧前端清退验收)切换 Vue 唯一入口、清除旧框架及专属依赖，在干净检出重新验证正式产物和 Vue 首次使用。随切换变化的入口、脚本、权限、包或依赖都要重新验收，三项后端阻断仍留在整合。
 3. **产品发布**。发布前锁定拟发布提交和实际制品，按下表补齐全部适用条件。仅按实际交付的 Vue 入口验收，保留原始历史结论。发布必验项仍有失败、未执行、部分覆盖或未关闭问题时，保持发布阻断。
 
 本计划不改[全仓流程](../../../openspec/config.yaml)、[原后端专项](../backend-refactor/remaining-issues.md)或产品契约，不授权扩大后端改动、使用个人数据、推送、合入或发布。

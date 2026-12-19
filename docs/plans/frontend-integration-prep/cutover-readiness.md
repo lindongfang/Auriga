@@ -1,6 +1,6 @@
 # 第 6 批切换与清退准备清单
 
-**状态为准备中，禁止执行清退。** 初始清单取自 `1d4cb13e`，已在整合分支 `6301e103` 复核。SolidJS 继续作为正式入口，Vue 仍为隔离候选。待[整合验收](integration-plan.md#前端整合验收)同版必验、两道门禁和问题复核通过，并关闭[三个专项](backend-blockers.md)后，另按变更流程锁定清退前版本和全新受测版本。清单中的文件数、示例路径、端口和覆盖关系要在当时复核，不能直接作为删除依据。
+**D-20 已授权在现有整合变更内执行。** 过渡期清点始于 `1d4cb13e`，经 `6301e103` 和 `4477b1b0` 核对。以下盘点保留旧文件的位置、断言与清理依据，执行状态见[活动计划](../../../openspec/changes/integrate-vue-workbench/plan.md#handoff)。[三个专项](backend-blockers.md)仍阻断[整合验收](integration-plan.md#前端整合验收)，可先剔除旧代码。以清退后的干净提交核对实际文件、锁、端口、命令、制品、逐例证据和独立门禁。
 
 ## 先核对行为
 
@@ -64,7 +64,7 @@
 
 ## 删除旧目录前要迁走的调用
 
-以下按 `6301e103` 的实际引用定位。后续变更应先让替代断言覆盖同一用户行为，再删除专属代码。没有任何一项需要导入旧偏好或保留第二个前端。
+以下按 `6301e103` 的实际引用定位。本次变更应先让替代断言覆盖同一用户行为，再删除专属代码。没有任何一项需要导入旧偏好或保留第二个前端。
 
 | 现有调用 | 清退时的处理与验证 |
 | --- | --- |
@@ -100,11 +100,11 @@
 
 同时处理本次[壳增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)中的三场景。结束旧生产隔离，改验 Vue 生产与独立预览双向隔离。保留无桥拒绝、首次使用、同版重开与副本、刷新和后台连续性。逐项核对[工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)第 3、307、530 行和自 544 行起的五项需求，将仅限候选的入口与归属约束接入正式入口。保留命令未知不重发、同代恢复、详情、历史和可用性判断。不得批量替换业务上的候选项、节点或模型名称。按实施时的归档状态确定增量基准，修订完整场景和套件的四列关联。
 
-## 切换实施顺序（尚未执行）
+## 切换实施顺序
 
-1. **先确定取代关系。** 在后续变更中逐项修改 [desktop-shell](../../../openspec/specs/desktop-shell/spec.md) 的 SolidJS 工具链约束和 [desktop-workbench](../../../openspec/specs/desktop-workbench/spec.md) 的三栏根视图与 Markdown 节点要求。对照[过渡规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)结束双入口隔离，写明唯一生产 Vue、五区布局、保留纯协议包、五道样式防线、安全结构化渲染、作用域与双核门禁。同步核对 NPKG-006 标题、DREG-012、PROT-035 模拟传输、IMB-002 宿主平台及 VPREF-001、002 的 Vue 本机偏好断言，先审查再实施。禁止仅改框架名。
+1. **先确定取代关系。** 在本次活动增量中逐项修订 [desktop-shell](../../../openspec/specs/desktop-shell/spec.md) 的 SolidJS 工具链约束和 [desktop-workbench](../../../openspec/specs/desktop-workbench/spec.md) 的三栏根视图与 Markdown 节点要求。对照[过渡规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)结束双入口隔离，写明唯一生产 Vue、五区布局、保留纯协议包、五道样式防线、安全结构化渲染、作用域与双核门禁。同步核对 NPKG-006 标题、DREG-012、PROT-035 模拟传输、IMB-002 宿主平台及 VPREF-001、002 的 Vue 本机偏好断言，先审查再实施。禁止仅改框架名。
 2. **固定壳的输入。** 保持根 `build:web` → `clients build` → 桌面 `build`，将候选生产构建接至壳现有的 `../dist/web`，从正式根 HTML 只装配 Vue。去掉候选选择、旧参数与运行时分流。开发预览只在独立构建启用桥替身。核对正式模块图、动态导入、静态资源和安装包，禁止原生桥被替换。清理选包工具时核对 `testing/ci/windows/`、源码锁定和双构建对照，涉及原生行为的改动须另行确认。
 3. **先改断言再移除专属项。** 将 `clients/tests/{workspace-boundaries,security-boundaries,desktop-layout,client-licenses,vue-boundaries,production-build}.test.mjs`、`support/vue-boundaries.mjs` 的有效规则迁到真实生产路径。把对旧插件、旧 `main.js` 和隔离三产物的正断言改为唯一根、无旧依赖、预览互不污染、真实握手和二进制负载断言。用伪入口、懒加载夹带、注入替身与空扫描目录做失败反例。核对 `crates/node/tests/agy_acp_guardrails.rs` 的扫描根和扩展名，必须涵盖实际 Vue 单文件组件、共享模块，避免漏扫。复查 TypeScript 项目引用、JSX、ESLint、旧别名、样式入口、议题模板和扫描例外，历史证据不删。
 4. **贯通持续集成。** [CI 工作流](../../../.github/workflows/ci.yml)中的安装、`build:web`、`check:web`、消费方、无桌面构建、三平台编译及双内核检查仍要运行。更新 `clients/package.json` 的类型检查、构建、`test:e2e`、台架和持续运行入口。合并 Playwright 正式配置，逐项查旧 4173、候选 4175、预览 4176、真实宿主 4186、性能 15175 的地址与服务器目录，核对主机限定、无复用、用例发现数及零跳过。候选脚本不再写入另一份生产文件。
 5. **干净检出复验。** 锁定提交、工具链、依赖来源和环境，使用无 `node_modules`、`dist`、`target` 的独立目录。根和 clients 分别 `npm ci`，检查清单、锁及实际依赖树。执行 `npm run check:spec`、`npm run check:web`、`npm run check:rust` 和适用安全、供应链检查。正反序构建正式与预览，检查安装包内全量资源和唯一根。按[验证指南](../../../testing/guides/vue-workbench.md#旧前端清退与首次使用)跑 Windows 成对程序、普通窗口、双进程、真实受控驱动、同版重开与性能，再由独立角色在同一干净版本验证。发布层后置项按[发布台账](../product-release-acceptance/ledger.md)追踪。
-6. **交付只保留 Vue。** 按 [D-19](decisions-needed.md#d-19-仅交付-vue) 用全新合成根核对首次使用、同版重开、历史和附件可读及权限隔离。关键失败时停止切换，保留失败版本和证据，修复后重新核销受影响场景。不维护旧数据迁入、备用前端或降级路径。
+6. **交付只保留 Vue。** 按 [D-19](decisions-needed.md#d-19-仅交付-vue) 用全新合成根核对首次使用、同版重开、历史和附件可读及权限隔离。关键失败时停止放行，保留失败版本和证据，修复后重新核销受影响场景。不维护旧数据迁入、备用前端或降级路径。

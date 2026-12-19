@@ -1,21 +1,21 @@
-# Vue 工作台候选集成验收用例
+# Vue 桌面工作台单入口集成验收用例
 
 ## 共用执行条件与真实边界
 
-本轮按[验收范围决定 D-13](../../../docs/plans/frontend-integration-prep/decisions-needed.md)、[仅交付 Vue 的决定 D-19](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue)和[候选设计](design.md)核对第 0 至 5 批。分开判定当前整合和[独立发布验收](../../../docs/plans/product-release-acceptance/overview.md)。未标发布的步骤与断言均为整合必验。跨目标沿用原编号，按下列规则和各例正文分别判断。
+本轮按[验收范围决定 D-13](../../../docs/plans/frontend-integration-prep/decisions-needed.md)、[首次使用决定 D-19](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue)、[单入口决定 D-20](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs)和[集成设计](design.md)核对第 0 至 6 批。分开判定当前整合和[独立发布验收](../../../docs/plans/product-release-acceptance/overview.md)。未标发布的步骤与断言均为整合必验。跨目标沿用原编号，按下列规则和各例正文分别判断。
 
-- **整合**　验证当前两入口、协议、模型、权限、下行、双内核与 Windows 实机。按同一受测提交核对 Windows 本地构建与原生执行、Linux 和 macOS 适用的交叉编译和静态检查。两端可在本机、隔离客体或合成对端直接验证的关键行为照验。保留各平台的目标三元组、依赖和特性、构建目标、诊断与断言数。交叉编译不代替原生运行，模拟桥不代替真实壳或节点。
-- **发布**　仅验实际交付的 Vue 入口及共享组件。IVS-004、IVS-005、IVS-009 中的双入口和旧入口专属检查仅适用于过渡期整合。保留原生平台、独立设备授权、可还原安装环境和专用驱动条件的原步骤和全部原阈值。仅在用例标明的范围内单列。发布承接记录须能按原编号追溯原版本、原失败与缺项、触发步骤、实际入口、风险、归属和复核责任。已有整合证据经复核适用时无需机械重跑，不能代签缺失身份、分支或平台。
+- **整合**　验证唯一 Vue 生产入口、隔离预览、协议、模型、权限、下行、双内核与 Windows 实机。按同一受测提交核对 Windows 本地构建与原生执行、Linux 和 macOS 适用的交叉编译和静态检查。两端可在本机、隔离客体或合成对端直接验证的关键行为照验。保留各平台的目标三元组、依赖和特性、构建目标、诊断与断言数。交叉编译不代替原生运行，模拟桥不代替真实壳或节点。
+- **发布**　仅验实际交付的 Vue 入口及共享组件。保留原生平台、独立设备授权、可还原安装环境和专用驱动条件的原步骤和全部原阈值。仅在用例标明的范围内单列。发布承接记录须能按原编号追溯原版本、原失败与缺项、触发步骤、实际入口、风险、归属和复核责任。已有整合证据经复核适用时无需机械重跑，不能代签缺失身份、分支或平台。
 - **判定**　同一编号需要多种条件时分别写整合结果、发布结果及每项证据，任一目标内发生实际失败记 `failed`，缺少任一必需条件记 `not-run`，全部有证方可记 `passed`。没有该目标的操作时写明适用性依据，不计入通过。原版台账不可覆盖。历史问题只有在同条件基线、源码或实测排除本次新增影响后才可按已授权范围交回原专项。任何新风险、核心业务错误、协议不兼容、权限或缓存越界、数据丢失、重复执行和未排除的明显退化均阻断整合。
-- **复核**　逐项对照原受测版本与本轮版本的源码、配置、测试、输入、产物、执行环境和时效。改动命中、原断言不足或影响无法排除时，按原入口和必要反例复测。仅对未受影响且证据仍适用的分项注明原 SHA、入口、命中数、差异判断及复用边界。首次失败和补测单列。整合必验全过、原提出者复核并完成两视角独立复审后，方可进入第 6 批独立变更。在此之前保留 SolidJS 默认生产。唯一入口、清退与干净检出另验，本次无发布结论。
+- **复核**　逐项对照原受测版本与本轮版本的源码、配置、测试、输入、产物、执行环境和时效。改动命中、原断言不足或影响无法排除时，用当前入口复测原条件和必要反例。仅对未受影响且证据仍适用的分项注明原 SHA、入口、命中数、差异判断及复用边界。首次失败和补测单列。清退后必须在同一干净提交重新核实 Vue 正式入口、隔离预览、实际依赖、普通程序和交付包。不得用清退前装配结果替代。D-15、D-17、D-18 的原失败继续阻断整合，不以清退完成、换入口或缩短路径判定恢复，不移交发布。原专项完成修复前不重复已确认的同条件失败。
 
 - **版本与证据**。先核对受测提交、干净工作区、依赖锁、操作系统、浏览器与原生运行时版本。命令以仓库根为起点。按 ID 记实际命令、目标、命中数、关键断言、失败分支与清理结果。一次运行可支持多例，须能逐一定位。零命中、跳过、只有截图或进程已启动不能证明通过。逐项记 `passed`、`failed` 或 `not-run`，保留原失败。按目标核对所需平台、真实入口、授权和有效输入，部分未覆盖的目标不得放行。验收期间不改受跟踪文件。
 - **隔离**。每组用独立的临时用户配置、端口、输出、工作区、节点数据和日志目录。合成两节点 A、B，含同名根会话、子会话及相同条目键，各用不同标记。用 G1、G2 表示两代会话，仅比较相等。C1、C2 分指同一远程节点换连前后的 `connectionGeneration`，与会话代际分开核对。构造在途结果时由测试桥或测试对端固定顺序、逐步放行，记录原目标、事件次序、已应用位置、订阅及业务调用次数。只在本轮合成根操作会话回退、删除、瘦身、备份或故障注入。正常、失败、超时及取消均按创建身份核对并收回本轮资源，先证明关窗后任务仍连续，再单独停止测试节点。
 - **数据**。只用合成正文和附件。在进程内比较完整参数与字节，证据只留脱敏分类、计数、时长、布尔结果及制品摘要。不得保存真实正文、密钥、设备标识、配对码、原生帧或私人路径。详细记录置于本机 `testing/runs/integrate-vue-workbench/`。按[外部数据复用规则](../../../docs/architecture/operations.md#4-验收中的外部数据复用)分别记录获取与执行，独立核实来源、版本、内容摘要、核实时间、平台、时效和工具实际读取的输入。固定文件可用 `node testing/ci/verify-input.mjs <文件> <可信摘要> fixed`。动态输入按计划与权威核实时间验证，失败不续期。暂时性获取故障同轮共享首次及最多两次追加尝试，禁止重放业务操作。
-- **测试层次**。模型和传输测试用真实 TypeScript 模块与受控对端。浏览器端到端用例在 Chromium、WebKit 分别加载真实 Vue 候选资源，由页面外注入合成 Tauri 桥，覆盖 1280×800 与 390×600 的交互，另按用例检查断点和充足宽度。桥记录命令、事件、订阅、剪贴板与计时器，检查断言后清空。无桥、独立预览和原生实机分别运行。模拟桥只能证明前端行为，原生壳、真实节点、真实驱动、真实设备审批、安装服务和系统输入法有各自的用例。使用受控驱动时明确替换的只有下行程序或指定的故障点。
-- **运行入口**。按 [README](../../../README.md#快速开始) 安装与锁文件相符的工具和浏览器。用 `npm run check:web` 覆盖两套入口，分项用 `npm --prefix clients run test:unit -- <文件过滤词>` 及对应入口 Playwright 配置的 `test:e2e`。核对实际服务目录、测试文件与两个浏览器项目，禁用已有服务复用。每个测试命令与端口以受测版脚本为准，脚本缺失时保留缺项。候选输出为 `clients/apps/desktop/dist/vue-candidate`，旧生产和预览在相邻的 `web`、`vue-preview` 目录。
-- **跨能力复用**。IVS 主归属 desktop-shell，IVW、CTI 及 V 开头的用例主归属 desktop-workbench，IVL 主归属 session-execution。按 `fc0232cf` 中工作台的 106 个新增定义保留原编号，并按本次增量修订内容。源端单入口 VPRD-001、006、007 的适用部分分别转到 IVS 的构建、原生和同版重开用例。旧入口仅用于过渡期隔离和差异对照，整合、切换和发布均不要求旧数据迁入、版本回退或再次升级。下文引用其他能力或活动变更的编号用于定位已有步骤，按本例指定的范围判定，不带入源分支执行结论，不替原变更补签。
-- **范围统计**　保留原 150 个增量编号，另按 D-14 修订 `acp-driver` 主归属的 HAPI-001，本变更共 151 份用例正文。`974407c2` 的 796 个原编号已含 HAPI-001，按同一编号分别保留原失败和现行判据的复核结果，不重复计数。
+- **测试层次**。模型和传输测试用真实 TypeScript 模块与受控对端。浏览器端到端用例在 Chromium、WebKit 分别加载同版 Vue 生产资源，由页面外注入合成 Tauri 桥，覆盖 1280×800 与 390×600 的交互，另按用例检查断点和充足宽度。桥记录命令、事件、订阅、剪贴板与计时器，检查断言后清空。无桥、独立预览和原生实机分别运行。模拟桥只能证明前端行为，原生壳、真实节点、真实驱动、真实设备审批、安装服务和系统输入法有各自的用例。使用受控驱动时明确替换的只有下行程序或指定的故障点。
+- **运行入口**　按 [README](../../../README.md#快速开始) 安装锁定工具与浏览器。根目录执行 `npm run build:web` 和 `npm run check:web`。分项用 `npm --prefix clients run check:static`、`npm --prefix clients run test:unit -- <文件过滤词>`、`npm --prefix clients run test:e2e`。核对统一 `vite.config.ts`、`playwright.config.ts` 和 `tsconfig.json` 及实际测试文件、项目和服务根。生产服务用回环端口 4175，独立预览用 4176，真实宿主和性能检查分别用 4186、15175。独占端口，不复用已有服务。核对原 4173 端口、`build:vue`、`test:e2e:vue` 和 `test:e2e:solid` 等专用接线均已移除。命令缺失、选择器无法定位或入口未加载均保留缺项。
+- **跨能力复用**　IVS 和 DESK-006 主归属 desktop-shell，IVW、CTI、各 V 系列、WKBN 和 WHS 用例主归属 desktop-workbench，IVL 主归属 session-execution，HAPI-001 主归属 acp-driver。保留 `fc0232cf` 中工作台的 106 个新增定义及原编号，源端 VPRD-001、006、007 的适用部分分别转到 IVS 的构建、原生和同版重开用例。没有存量数据，不测旧前端迁入、版本回退或再次升级。安装服务事务恢复、会话编辑回退和旧键禁止访问仍按专例执行。
+- **范围统计**　`974407c2` 的 796 个原编号继续使用。本文件含 150 个增量编号、D-14 修订的 HAPI-001 和 D-20 修订的 DESK-006、WKBN-001～014、017～054、WHS-001～004，共 208 份正文。与 646 份存量正文合计 854 份。58 个修订编号各有两份定义，按一个编号分列原结果和当前判据。原文、原失败与缺项保留，修订范围内以本次增量和本文件为准，未被取代的业务步骤、反例及阈值照验。旧框架、旧界面布局、旧专用控件和专用执行入口仅留历史，不能作为当前命令。IMB-002、PROT-035、WGIT-005 等跨能力用例仍以原编号和归属逐项核验，涉及旧前端的步骤按 IVS-004、IVW-004、IVW-005 改用共享层和 Vue。引用不改变主归属，不继承签字。
 - **BR-02 取证**。在三平台隔离根分别记录 IVW-018 与 IVL 的实际覆盖。整合在 Windows 上完整执行，核对 Linux 和 macOS 对应实现与测试的目标编译、静态检查，保留可运行的隔离客体补证。发布另在 Linux 和 macOS 原生环境执行相同完整序列，原平台缺项保留。不得用交叉检查、客体运行或一组时序推断其他条件。复用 `crates/node/tests/driver_model_permission_switch/bindings/` 下的 `owner.rs`、`transactions.rs`、`closing.rs`，按 SESS-010、DAEM-009、TRNS-006/007 对照内存端口与真实展示库。核对本轮新增的测试屏障及实际用例命中。修复前以“新图记录和文件必须保留”的断言复现误删并保留失败证据，受测版按同序复验。屏障有期限，记录进入、排队、提交、返回和通道结束的实际顺序，超时或未命中不得按成功计。逐图核对原主体、期限、临时标志、目标根、`session_blob_refs`、文件字节和摘要，清理后独立查行与文件。除专测过期外租期覆盖全程。
 
 ### 回归入口
@@ -24,120 +24,155 @@
 
 | 用例组 | 主要入口或交叉验证 |
 | --- | --- |
-| CTI、VTLM、VSMS、VPRD | `unit/timeline-index.test.ts`、`unit/contract-client-timeline-recovery.test.ts`、`unit/contract-client-transport.test.ts`、`unit/workbench-tauri-transport.test.ts`、`unit/multinode-client.test.ts`、`vue-timeline`、`vue-management`、`vue-directory`、`vue-production`、`vue-table`、`markdown-renderer` |
+| CTI、VTLM、VSMS、VPRD | `unit/timeline-index.test.ts`、`unit/contract-client-timeline-recovery.test.ts`、`unit/contract-client-transport.test.ts`、`unit/multinode-client.test.ts`、`vue-timeline`、`vue-management`、`vue-directory`、`vue-production`、`vue-table`、`vue-markdown-renderer` |
 | VPRM、VGAT、VCFG、VCTX、VMSG、VEXT | `vue-prompts`、`vue-gates`、`vue-config`、`vue-context`、`vue-messages`、`vue-external`，核对 `support/session-bridge.ts` 的帧及清理时序 |
-| VSTG、VFIL、VAGT、VREF、VTOOL、VCARD | `vue-stage`、`vue-files`、`code-diff-engine`、`vue-agents`、`vue-references`、`vue-tools`、`vue-cards` |
+| VSTG、VFIL、VAGT、VREF、VTOOL、VCARD | `vue-stage`、`vue-files`、`vue-code-diff-engine`、`vue-agents`、`vue-references`、`vue-tools`、`vue-cards` |
 | VREV、VFRK、VSBR、VFLD、VCMD、VAPP、VPREF | `vue-review`、`vue-fork`、`vue-sidebar`、`vue-folders`、`vue-commands`、`vue-appearance`、`vue-preferences` |
 | VSET、VSYS、VDRV、VGWY、VNOD、VWIN | `vue-settings`、`vue-system`、`vue-drivers`、`vue-gateway`、`vue-nodes`、`vue-lifecycle` |
 | 真实进程、协议、性能和交付 | [Vue 验证](../../../testing/guides/vue-workbench.md)、[驱动实机](../../../testing/guides/harness-verification.md)、[双进程与安装](../../../testing/guides/windows-node-desktop.md)、[协议用例](../../../testing/suites/client-protocol/tests.md)、[桌面壳用例](../../../testing/suites/desktop-shell/tests.md) |
 | 组合反例 | `unit/vue-history-chain.test.ts`、`unit/vue-authorization.test.ts`、`unit/vue-receipts.test.ts`、`unit/vue-timeline.test.ts`、`unit/vue-management.test.ts`、`unit/vue-external.test.ts`、`unit/vue-prompts.test.ts`、`e2e/vue-lifecycle.spec.ts`、`e2e/vue-layout-regressions.spec.ts`、`host/vue-edit.spec.mjs`。检查真实断言，不按文件名或通过总数推断其他步骤 |
 | 节点与展示库 | 先构建同版 `mock_acp_harness`、`mock_codex_app_server`，再分开运行 `auriga-node` 的库测试、`driver_model_permission_switch`、`m4_remote_gateway_and_tls`，以及 `auriga-transcript-store` 的库测试和 `transcript_integration`。逐目标核对 `ivl_`、`ivw_018`、`dreg_005_reconnecting`、`hintg_008`、`trns_006`、`trns_007`，跨目标过滤不可把零例算成功 |
 
+按[功能对照表](../../../docs/plans/frontend-refactor/mapping.md)和[清退检查](../../../docs/plans/frontend-integration-prep/cutover-readiness.md)逐一核实生产根 `/` 的操作。WKBN 和 WHS 用例中的界面步骤在两个内核的宽窄视口分别执行。纯协议与算法分支使用共享客户端和当前 Vue 消费者，需真实节点、原生附件、窗口或下行的步骤另附相同提交的对应证据。证据索引须按断言反查原件，分别删去关键证据、错置编号或只留一个必需内核作对照，确认依赖的结果不能继续计为通过。每项保留动作、受权范围、实际派发和结果断言。反例须说明拒绝位置、可见提示及未发生的写入或派发。不得只按名称、页面可见、整套退出或模拟回执签署组合用例。
+
 ## 需求关联
 
 | 当前增量路径 | Requirement | Scenario | 用例 |
 | --- | --- | --- | --- |
-| specs/desktop-shell/spec.md | 过渡期独立桌面候选与旧生产隔离 | 隔离构建与真实桥 | IVS-001、IVS-002、IVS-003、IVS-004、IVS-005、IVS-006、IVS-007、IVS-008、IVS-009、IVS-013、IVS-014、IVS-016、VPRD-003 |
-| specs/desktop-shell/spec.md | 过渡期独立桌面候选与旧生产隔离 | Vue 首次使用与同版重开 | IVS-016 |
-| specs/desktop-shell/spec.md | 过渡期独立桌面候选与旧生产隔离 | 页面刷新与后台连续性 | IVS-004、IVS-005、IVS-008、IVS-009、IVS-010、IVS-011、IVS-012、IVS-013、IVS-014、IVS-015、IVS-016、VWIN-001、VWIN-002、VWIN-003 |
-| specs/desktop-workbench/spec.md | 平台中立五区布局、窄视口自适应与逐层返回 | 分栏调宽、窄窗防溢出与逐层还焦 | VPRD-002 |
-| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 历史与有序增量衔接 | CTI-001、CTI-002、CTI-003、IVW-004、IVW-006、IVW-007、IVW-008、CTI-004、VTLM-006、VTLM-009、VAGT-001、VSTG-003、VMSG-002、VMSG-003 |
-| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 订阅衔接与释放 | CTI-003、CTI-004、IVW-004、IVW-022 |
-| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 大历史下的流式更新 | CTI-005、CTI-006、IVW-021、IVW-022 |
-| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008、IVW-001、IVW-003、IVW-012、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007、IVW-006、IVW-008、IVW-009、IVW-011、IVW-012、IVW-014、IVW-015、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007、IVW-001、IVW-003、IVW-007、IVW-009 |
-| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 安全富文本与过程记录 | VTLM-001、VTLM-007、IVS-005、IVW-006、IVW-007、IVW-019 |
-| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 跟随与隔离 | VTLM-002、VTLM-003、VTLM-008、IVS-010、IVW-001、IVW-004、IVW-008、IVW-009、IVW-011、IVW-014、IVW-015、IVW-016、IVW-018、IVW-022 |
-| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 滞后和换代 | VTLM-004、VTLM-005、IVW-007、IVW-008、IVW-009、IVW-011 |
-| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009、IVW-006、IVW-019、IVW-021、IVW-022 |
-| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 单按钮与零预热 | VPRM-001、VPRM-005、IVW-012、IVW-013、IVW-014、IVW-015、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 引用与临时附件 | VPRM-002、VPRM-003、VPRM-006、IVW-005、IVW-012、IVW-016、IVW-017、IVW-018 |
-| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 预览普通会话的草稿附件和引用 | VPRM-006 |
-| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 草稿隔离与结果核对 | VPRM-003、VPRM-004、VPRM-005、VPRM-006、IVW-003、IVW-016、IVW-017、IVW-018、IVW-021、IVW-022 |
-| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004、IVW-013、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005、IVW-013、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 本机授权与只读诊断 | VGAT-001、VGAT-002、VGAT-006、IVS-005、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 新建会话选择 | VCFG-001、IVW-012、IVW-013、IVW-014、IVW-015 |
-| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 已有会话运行配置 | VCFG-002、IVW-003、IVW-012、IVW-013、IVW-014、IVW-015 |
-| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 发送时指定推理强度 | VCFG-003、IVW-012、IVW-013、IVW-014、IVW-015 |
-| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 布局与会话导航 | VSTG-001、IVW-020、IVW-021 |
-| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 任务、文件变更和子代理 | VSTG-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 显式检查与返回 | VSTG-003 |
-| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 工作区清单和双源加载 | VFIL-001、IVS-005、IVW-005、IVW-021、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 快照与差异导航 | VFIL-002、IVW-005、IVW-006、IVW-021、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 新版行号引用和返回 | VFIL-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子历史分页与归属 | VAGT-001、IVW-006、IVW-007、IVW-008、IVW-009、IVW-011、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理查看与消息密度 | VAGT-002、IVW-019 |
-| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理与关联文件返回 | VAGT-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 按目录和驱动分页浏览 | VEXT-001 |
-| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 只读预览与隔离 | VEXT-002、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 登记与发送接管 | VEXT-003、IVW-012、IVW-013、IVW-016、IVW-017 |
-| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 设置分组和权限裁剪 | VSYS-001、IVW-001 |
-| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 存储账单与瘦身 | VSYS-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 诊断和备份 | VSYS-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 按权限展示集成与目录 | VDRV-001、IVW-023、IVW-012、IVW-013 |
-| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 目录添加、自定义和编辑 | VDRV-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 移除与环境重载 | VDRV-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 确认网关和签发短期配对码 | VGWY-001 |
-| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 审批与单向降级 | VGWY-002、IVS-012、IVW-002 |
-| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 设备推送与撤销 | VGWY-003、IVS-005、IVS-012、IVW-002 |
-| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 粘贴与核对 | VNOD-001、IVS-012 |
-| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 待审跟进与批准 | VNOD-002、IVS-012、IVW-002 |
-| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 连接操作与恢复 | VNOD-003、IVS-012、IVW-001、IVW-004、VPRD-003 |
-| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 活跃关窗 | VWIN-001、IVS-010、IVS-011、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 本机失联恢复 | VWIN-002、IVS-010、IVS-011、IVW-016、IVW-018 |
-| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 显式停机 | VWIN-003、IVS-011 |
-| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 窗口主题一致 | VAPP-001、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 阅读列宽与响应式恢复 | VAPP-002 |
-| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 主子会话四档密度 | VAPP-003、IVW-019 |
-| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 键盘导航与逐层还焦 | VCMD-001、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 当前节点会话检索与切换 | VCMD-002 |
-| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 工作区与窗口操作直达 | VCMD-003、IVW-005、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 能力和忙闲门控 | VREV-001、IVW-012、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 四类目标与键盘返回 | VREV-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 原会话跟随与结果隔离 | VREV-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 派生路径与回执归属 | VFRK-001、IVW-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 独立分支与新建目录 | VFRK-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 归档和删除工作树的选择 | VFRK-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 目录树、置顶与搜索 | VSBR-001 |
-| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 状态筛选与会话稳定 | VSBR-002、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 视图与节点隔离 | VSBR-003 |
-| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 跨平台导航与选择 | VFLD-001、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 创建与错误恢复 | VFLD-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 嵌套焦点与节点隔离 | VFLD-003、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 消息复制与历史编辑 | 正文复制与消息信息 | VMSG-001、IVW-006、IVW-007、IVW-016 |
+| specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 隔离构建与真实桥 | IVS-001、IVS-002、IVS-003、IVS-004、IVS-005、IVS-006、IVS-007、IVS-008、IVS-009、IVS-013、IVS-014、IVS-016、VPRD-003、DESK-006、WKBN-038、WKBN-039 |
+| specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | DESK-006、IVS-002、IVS-003、IVS-004、WKBN-006、WKBN-019、WKBN-020、VPRD-002 |
+| specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | Vue 首次使用与同版重开 | IVS-016 |
+| specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 页面刷新与后台连续性 | IVS-004、IVS-005、IVS-008、IVS-009、IVS-010、IVS-011、IVS-012、IVS-013、IVS-014、IVS-015、IVS-016、VWIN-001、VWIN-002、VWIN-003、WKBN-001、WKBN-009 |
+| specs/desktop-workbench/spec.md | 平台中立五区布局、窄视口自适应与逐层返回 | 分栏调宽、窄窗防溢出与逐层还焦 | VPRD-002、WKBN-020 |
+| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 历史与有序增量衔接 | CTI-001、CTI-002、CTI-003、IVW-004、IVW-006、IVW-007、IVW-008、CTI-004、VTLM-006、VTLM-009、VAGT-001、VSTG-003、VMSG-002、VMSG-003、WKBN-002、WKBN-021 |
+| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 订阅衔接与释放 | CTI-003、CTI-004、IVW-004、IVW-022、WKBN-002 |
+| specs/desktop-workbench/spec.md | 时间线范围快照与增量订阅 | 大历史下的流式更新 | CTI-005、CTI-006、IVW-021、IVW-022、WKBN-021 |
+| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 授权管理与危险操作确认 | VSMS-001、VSMS-002、VSMS-003、VSMS-006、VSMS-008、IVW-001、IVW-003、IVW-012、IVW-016、WKBN-005、WKBN-030 |
+| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 历史与更早轮次 | VSMS-004、VSMS-005、VSMS-007、IVW-006、IVW-008、IVW-009、IVW-011、IVW-012、IVW-014、IVW-015、IVW-016、WKBN-002、WKBN-005 |
+| specs/desktop-workbench/spec.md | Vue 会话管理与历史快照 | 断开与过期操作 | VSMS-001、VSMS-003、VSMS-005、VSMS-006、VSMS-007、IVW-001、IVW-003、IVW-007、IVW-009、WKBN-030、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 安全富文本与过程记录 | VTLM-001、VTLM-007、IVS-005、IVW-006、IVW-007、IVW-019、WKBN-003、WKBN-006、WKBN-023 |
+| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 跟随与隔离 | VTLM-002、VTLM-003、VTLM-008、IVS-010、IVW-001、IVW-004、IVW-008、IVW-009、IVW-011、IVW-014、IVW-015、IVW-016、IVW-018、IVW-022、WKBN-002、WKBN-010 |
+| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 滞后和换代 | VTLM-004、VTLM-005、IVW-007、IVW-008、IVW-009、IVW-011、WKBN-002 |
+| specs/desktop-workbench/spec.md | Vue 的安全消息与实时跟随 | 长历史和流式更新 | VTLM-001、VTLM-006、VTLM-009、IVW-006、IVW-019、IVW-021、IVW-022、WKBN-006、WKBN-024 |
+| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 单按钮与零预热 | VPRM-001、VPRM-005、IVW-012、IVW-013、IVW-014、IVW-015、IVW-016、WKBN-036、WKBN-037、WKBN-046 |
+| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 引用与临时附件 | VPRM-002、VPRM-003、VPRM-006、IVW-005、IVW-012、IVW-016、IVW-017、IVW-018、WKBN-005、WKBN-022、WKBN-037 |
+| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 预览普通会话的草稿附件和引用 | VPRM-006、WKBN-022、WKBN-037 |
+| specs/desktop-workbench/spec.md | Vue 普通会话输入、共享队列和停止 | 草稿隔离与结果核对 | VPRM-003、VPRM-004、VPRM-005、VPRM-006、IVW-003、IVW-016、IVW-017、IVW-018、IVW-021、IVW-022、WKBN-022、WKBN-040、WKBN-052、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 精确审批与防重复 | VGAT-001、VGAT-002、VGAT-004、IVW-013、IVW-016、WKBN-004、WKBN-046 |
+| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 多题提交和回看 | VGAT-001、VGAT-002、VGAT-003、VGAT-005、IVW-013、IVW-016、WKBN-023、WKBN-024 |
+| specs/desktop-workbench/spec.md | Vue 的显式审批与回答 | 本机授权与只读诊断 | VGAT-001、VGAT-002、VGAT-006、IVS-005、IVW-016、WKBN-047 |
+| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 新建会话选择 | VCFG-001、IVW-012、IVW-013、IVW-014、IVW-015、WKBN-040、WKBN-041、WKBN-046 |
+| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 已有会话运行配置 | VCFG-002、IVW-003、IVW-012、IVW-013、IVW-014、IVW-015、WKBN-036、WKBN-046 |
+| specs/desktop-workbench/spec.md | Vue 会话模型与权限配置 | 发送时指定推理强度 | VCFG-003、IVW-012、IVW-013、IVW-014、IVW-015、WKBN-036 |
+| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 布局与会话导航 | VSTG-001、IVW-020、IVW-021、WKBN-020、WKBN-039 |
+| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 任务、文件变更和子代理 | VSTG-002、IVW-023、WKBN-027、WKBN-036 |
+| specs/desktop-workbench/spec.md | Vue 五区布局与协作检查 | 显式检查与返回 | VSTG-003、WKBN-008 |
+| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 工作区清单和双源加载 | VFIL-001、IVS-005、IVW-005、IVW-021、IVW-023、WKBN-025、WKBN-026 |
+| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 快照与差异导航 | VFIL-002、IVW-005、IVW-006、IVW-021、IVW-023、WKBN-025、WKBN-027 |
+| specs/desktop-workbench/spec.md | Vue 协作区只读文件审阅 | 新版行号引用和返回 | VFIL-003、IVW-023、WKBN-026 |
+| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子历史分页与归属 | VAGT-001、IVW-006、IVW-007、IVW-008、IVW-009、IVW-011、IVW-016、WKBN-003、WKBN-027 |
+| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理查看与消息密度 | VAGT-002、IVW-019、WKBN-027 |
+| specs/desktop-workbench/spec.md | Vue 子代理历史与协作往返 | 子代理与关联文件返回 | VAGT-003、IVW-023、WKBN-027 |
+| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 按目录和驱动分页浏览 | VEXT-001、WKBN-007、WKBN-029、WKBN-049 |
+| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 只读预览与隔离 | VEXT-002、IVW-016、WKBN-007、WKBN-022、WKBN-029 |
+| specs/desktop-workbench/spec.md | Vue 外部会话浏览与接管 | 登记与发送接管 | VEXT-003、IVW-012、IVW-013、IVW-016、IVW-017、WKBN-007、WKBN-029 |
+| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 设置分组和权限裁剪 | VSYS-001、IVW-001、WKBN-031、WKBN-032 |
+| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 存储账单与瘦身 | VSYS-002、IVW-023、WKBN-014 |
+| specs/desktop-workbench/spec.md | Vue 设置导航与系统运维 | 诊断和备份 | VSYS-003、IVW-023、WKBN-008、WKBN-034 |
+| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 按权限展示集成与目录 | VDRV-001、IVW-023、IVW-012、IVW-013、WKBN-034、WKBN-042、WHS-004 |
+| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 目录添加、自定义和编辑 | VDRV-002、IVW-023、WKBN-034、WKBN-042、WHS-001、WHS-002、WHS-003 |
+| specs/desktop-workbench/spec.md | Vue 本机智能体驱动设置 | 移除与环境重载 | VDRV-003、IVW-023、WKBN-034、WKBN-042、WKBN-046、WHS-002、WHS-003、WHS-004 |
+| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 确认网关和签发短期配对码 | VGWY-001、WKBN-013、WKBN-033 |
+| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 审批与单向降级 | VGWY-002、IVS-012、IVW-002、WKBN-013、WKBN-017、WKBN-033 |
+| specs/desktop-workbench/spec.md | Vue 本机网关和信任设备管理 | 设备推送与撤销 | VGWY-003、IVS-005、IVS-012、IVW-002、WKBN-013、WKBN-017、WKBN-033 |
+| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 粘贴与核对 | VNOD-001、IVS-012、WKBN-012、WKBN-031、WKBN-032 |
+| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 待审跟进与批准 | VNOD-002、IVS-012、IVW-002、WKBN-012 |
+| specs/desktop-workbench/spec.md | Vue 桌面远程连接管理 | 连接操作与恢复 | VNOD-003、IVS-012、IVW-001、IVW-004、VPRD-003、WKBN-010、WKBN-012、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 活跃关窗 | VWIN-001、IVS-010、IVS-011、IVW-016、WKBN-009 |
+| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 本机失联恢复 | VWIN-002、IVS-010、IVS-011、IVW-016、IVW-018、WKBN-009、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 关窗和本机运维 | 显式停机 | VWIN-003、IVS-011、WKBN-008、WKBN-032 |
+| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 窗口主题一致 | VAPP-001、IVW-020、WKBN-019 |
+| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 阅读列宽与响应式恢复 | VAPP-002、WKBN-020 |
+| specs/desktop-workbench/spec.md | Vue 窗口外观与过程密度 | 主子会话四档密度 | VAPP-003、IVW-019、WKBN-023、WKBN-024 |
+| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 键盘导航与逐层还焦 | VCMD-001、IVW-020、WKBN-035 |
+| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 当前节点会话检索与切换 | VCMD-002、WKBN-035 |
+| specs/desktop-workbench/spec.md | Vue 会话工作台命令中心 | 工作区与窗口操作直达 | VCMD-003、IVW-005、IVW-020、WKBN-035 |
+| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 能力和忙闲门控 | VREV-001、IVW-012、IVW-023、WKBN-044 |
+| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 四类目标与键盘返回 | VREV-002、IVW-023、WKBN-044 |
+| specs/desktop-workbench/spec.md | Vue 会话原生代码审查 | 原会话跟随与结果隔离 | VREV-003、IVW-023、WKBN-044 |
+| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 派生路径与回执归属 | VFRK-001、IVW-003、IVW-023、WKBN-030、WKBN-041 |
+| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 独立分支与新建目录 | VFRK-002、IVW-023、WKBN-030、WKBN-041 |
+| specs/desktop-workbench/spec.md | Vue 会话派生与受管工作树 | 归档和删除工作树的选择 | VFRK-003、IVW-023、WKBN-030、WKBN-041 |
+| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 目录树、置顶与搜索 | VSBR-001、WKBN-028 |
+| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 状态筛选与会话稳定 | VSBR-002、IVW-020、WKBN-022、WKBN-028 |
+| specs/desktop-workbench/spec.md | Vue 节点会话侧栏导航 | 视图与节点隔离 | VSBR-003、WKBN-011、WKBN-028 |
+| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 跨平台导航与选择 | VFLD-001、IVW-023、WKBN-043 |
+| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 创建与错误恢复 | VFLD-002、IVW-023、WKBN-045 |
+| specs/desktop-workbench/spec.md | Vue 受控工作目录选择 | 嵌套焦点与节点隔离 | VFLD-003、IVW-023、WKBN-043、WKBN-045 |
+| specs/desktop-workbench/spec.md | Vue 消息复制与历史编辑 | 正文复制与消息信息 | VMSG-001、IVW-006、IVW-007、IVW-016、WKBN-024 |
 | specs/desktop-workbench/spec.md | Vue 消息复制与历史编辑 | 编辑权限和二次确认 | VMSG-002、IVW-010、IVW-006、IVW-007 |
 | specs/desktop-workbench/spec.md | Vue 消息复制与历史编辑 | 回退换代与重新发送 | VMSG-003、IVW-010、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 工作树偏好与表单隔离 | VSET-001 |
-| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 快捷键与面板切换 | VSET-002 |
-| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 功能可用性与版本摘要 | VSET-003 |
-| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 原生恢复与风险 | VCTX-001、IVW-012、IVW-013、IVW-014、IVW-015 |
-| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 静默提醒 | VCTX-002、IVW-013、IVW-016 |
-| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 顶栏工作区 | VCTX-003、IVW-019 |
-| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 未发送消息 | VCTX-004、IVW-016、IVW-006、IVW-007 |
-| specs/desktop-workbench/spec.md | Vue 主会话用户消息的工作区引用 | 安全识别前置文件引用 | VREF-001 |
-| specs/desktop-workbench/spec.md | Vue 主会话用户消息的工作区引用 | 显式定位实时工作区 | VREF-002、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 主子时间线工具输出 | 工具摘要和内联原文 | VTOOL-001、IVW-006 |
-| specs/desktop-workbench/spec.md | Vue 主子时间线工具输出 | 显式分段与归属隔离 | VTOOL-002、IVW-006、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 任务进度 | VCARD-001 |
-| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 文件变更定位 | VCARD-002、IVW-006、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 子代理待办与跳转 | VCARD-003、IVW-019、IVW-022 |
+| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 工作树偏好与表单隔离 | VSET-001、WKBN-041 |
+| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 快捷键与面板切换 | VSET-002、WKBN-019、WKBN-035 |
+| specs/desktop-workbench/spec.md | Vue 工作台通用设置与可用性 | 功能可用性与版本摘要 | VSET-003、WKBN-001 |
+| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 原生恢复与风险 | VCTX-001、IVW-012、IVW-013、IVW-014、IVW-015、WKBN-051、WKBN-052、WKBN-053、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 静默提醒 | VCTX-002、IVW-013、IVW-016、WKBN-046 |
+| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 顶栏工作区 | VCTX-003、IVW-019、WKBN-024 |
+| specs/desktop-workbench/spec.md | Vue 会话上下文与未发送输入 | 未发送消息 | VCTX-004、IVW-016、IVW-006、IVW-007、WKBN-018 |
+| specs/desktop-workbench/spec.md | Vue 主会话用户消息的工作区引用 | 安全识别前置文件引用 | VREF-001、WKBN-037 |
+| specs/desktop-workbench/spec.md | Vue 主会话用户消息的工作区引用 | 显式定位实时工作区 | VREF-002、IVW-023、WKBN-026 |
+| specs/desktop-workbench/spec.md | Vue 主子时间线工具输出 | 工具摘要和内联原文 | VTOOL-001、IVW-006、WKBN-003 |
+| specs/desktop-workbench/spec.md | Vue 主子时间线工具输出 | 显式分段与归属隔离 | VTOOL-002、IVW-006、IVW-023、WKBN-003 |
+| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 任务进度 | VCARD-001、WKBN-036 |
+| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 文件变更定位 | VCARD-002、IVW-006、IVW-023、WKBN-025、WKBN-027 |
+| specs/desktop-workbench/spec.md | Vue 时间线与协作区卡片联动 | 子代理待办与跳转 | VCARD-003、IVW-019、IVW-022、WKBN-004、WKBN-027 |
 | specs/desktop-workbench/spec.md | Vue 前端本机偏好恢复 | 恢复本机偏好与存储失败 | VPREF-001、IVS-016、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 前端本机偏好恢复 | 按节点选择最近目录 | VPREF-002、IVS-016、IVW-003 |
-| specs/desktop-workbench/spec.md | Vue 五区候选工作台 | 真实桥接与节点摘要 | VPRD-003、VPRD-005、IVS-002、IVS-009、IVS-010、IVS-014、IVW-001、IVW-016、IVW-004、IVS-012、VNOD-003 |
-| specs/desktop-workbench/spec.md | Vue 五区候选工作台 | 宽窄布局与业务交互 | VPRD-002、VPRD-004、VPRD-005、IVS-011、IVW-016、IVW-020 |
-| specs/desktop-workbench/spec.md | Vue 候选的启动选择与运行归属 | 目录就绪与手选竞争 | IVS-012、IVW-001 |
-| specs/desktop-workbench/spec.md | Vue 候选的启动选择与运行归属 | 运行中断线或节点替换 | IVS-010、IVS-012、IVW-001、IVW-018 |
-| specs/desktop-workbench/spec.md | Vue 候选的命令确认与可信状态 | 创建和变更的精简确认 | IVW-003、IVW-004、IVW-012、IVW-013、VCFG-001、VCFG-002 |
-| specs/desktop-workbench/spec.md | Vue 候选的命令确认与可信状态 | 配对批准与可信设备复核 | IVS-012、IVW-002、IVW-004、VGWY-002、VGWY-003 |
-| specs/desktop-workbench/spec.md | Vue 候选的命令确认与可信状态 | 未知执行结果与已认领附件 | IVW-003、IVW-004、IVW-017、IVW-018、VPRM-004 |
-| specs/desktop-workbench/spec.md | Vue 候选的同代分页、补齐与编辑 | 轮内翻页与共同边界 | IVW-004、IVW-008、IVW-009、IVW-011 |
-| specs/desktop-workbench/spec.md | Vue 候选的同代分页、补齐与编辑 | 重置、缺口和失效 | IVW-009、IVW-011 |
-| specs/desktop-workbench/spec.md | Vue 候选的同代分页、补齐与编辑 | 编辑重发前后核对 | IVW-010、VMSG-002、VMSG-003 |
-| specs/desktop-workbench/spec.md | Vue 候选的变更可用性与历史字段 | 文件变化范围 | IVW-004、IVW-005、IVW-023 |
-| specs/desktop-workbench/spec.md | Vue 候选的变更可用性与历史字段 | 按字段和修订读取详情 | IVW-004、IVW-006、IVW-007、IVW-011、VMSG-002、VMSG-001、VCTX-004 |
-| specs/desktop-workbench/spec.md | Vue 候选的变更可用性与历史字段 | 过程展示与主题名称 | IVW-019、IVW-020 |
+| specs/desktop-workbench/spec.md | Vue 前端本机偏好恢复 | 按节点选择最近目录 | VPREF-002、IVS-016、IVW-003、WKBN-043 |
+| specs/desktop-workbench/spec.md | Vue 五区生产工作台 | 真实桥接与节点摘要 | VPRD-003、VPRD-005、IVS-002、IVS-009、IVS-010、IVS-014、IVW-001、IVW-016、IVW-004、IVS-012、VNOD-003、WKBN-001、WKBN-010、WKBN-011、WKBN-038、WKBN-039、WKBN-050 |
+| specs/desktop-workbench/spec.md | Vue 五区生产工作台 | 宽窄布局与业务交互 | VPRD-002、VPRD-004、VPRD-005、IVS-011、IVW-016、IVW-020、WKBN-005、WKBN-020、WKBN-039、WKBN-050 |
+| specs/desktop-workbench/spec.md | Vue 工作台的启动选择与运行归属 | 目录就绪与手选竞争 | IVS-012、IVW-001、WKBN-010、WKBN-011 |
+| specs/desktop-workbench/spec.md | Vue 工作台的启动选择与运行归属 | 运行中断线或节点替换 | IVS-010、IVS-012、IVW-001、IVW-018、WKBN-010、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 工作台的命令确认与可信状态 | 创建和变更的精简确认 | IVW-003、IVW-004、IVW-012、IVW-013、VCFG-001、VCFG-002、WKBN-030、WKBN-040、WKBN-041 |
+| specs/desktop-workbench/spec.md | Vue 工作台的命令确认与可信状态 | 配对批准与可信设备复核 | IVS-012、IVW-002、IVW-004、VGWY-002、VGWY-003、WKBN-013、WKBN-033 |
+| specs/desktop-workbench/spec.md | Vue 工作台的命令确认与可信状态 | 未知执行结果与已认领附件 | IVW-003、IVW-004、IVW-017、IVW-018、VPRM-004、WKBN-022、WKBN-052 |
+| specs/desktop-workbench/spec.md | Vue 工作台的同代分页、补齐与编辑 | 轮内翻页与共同边界 | IVW-004、IVW-008、IVW-009、IVW-011、WKBN-002 |
+| specs/desktop-workbench/spec.md | Vue 工作台的同代分页、补齐与编辑 | 重置、缺口和失效 | IVW-009、IVW-011、WKBN-002、WKBN-054 |
+| specs/desktop-workbench/spec.md | Vue 工作台的同代分页、补齐与编辑 | 编辑重发前后核对 | IVW-010、VMSG-002、VMSG-003 |
+| specs/desktop-workbench/spec.md | Vue 工作台的变更可用性与历史字段 | 文件变化范围 | IVW-004、IVW-005、IVW-023、WKBN-025、WKBN-026 |
+| specs/desktop-workbench/spec.md | Vue 工作台的变更可用性与历史字段 | 按字段和修订读取详情 | IVW-004、IVW-006、IVW-007、IVW-011、VMSG-002、VMSG-001、VCTX-004、WKBN-003 |
+| specs/desktop-workbench/spec.md | Vue 工作台的变更可用性与历史字段 | 过程展示与主题名称 | IVW-019、IVW-020、WKBN-019、WKBN-024 |
+| specs/desktop-workbench/spec.md | 协作区子代理详情与 Esc 往返焦点栈 | 子代理详情、共用受控消息、四档密度与取消归属提示 | WKBN-027、VAGT-001、VAGT-002、VAPP-003 |
+| specs/desktop-workbench/spec.md | 协作区子代理详情与 Esc 往返焦点栈 | 关联文件跳转代码审阅窗、「返回子 Agent」按钮与 `Esc` 往返栈及窄视口零溢出 | WKBN-027、VAGT-003、VSTG-003 |
+| specs/desktop-workbench/spec.md | 单一事实源 @ 文件引用、附件租约与活跃回合排队停止 | 文件引用、16 MiB 附件校验、纯引用与纯图片、活跃回合排队和窄视口 | WKBN-037、VPRM-001、VPRM-002、VPRM-003、VPRM-005、VPRM-006、IVW-013、IVW-016 |
+| specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 会话树零进程首屏、共享队列、临时附件租约释放与双内核焦点零丢失 | WKBN-005、WKBN-006、WKBN-038、WKBN-039、VPRM-001、VPRM-003、VSMS-006、IVW-016 |
+| specs/desktop-workbench/spec.md | 多栏桌面工作台零预热会话管理、共享队列输入与高频零失焦 | 新建会话、冷会话切换、聚焦输入框与键入草稿全程零预热脉冲 | WKBN-005、WKBN-036、WKBN-046、VCFG-001、IVW-013 |
+| specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 宿主运维面板权限裁剪、脱敏诊断、一致性备份向导、停机确认与 `RawInspector` | WKBN-008、WKBN-032、VSYS-003、VSTG-003、VWIN-003、IVW-023 |
+| specs/desktop-workbench/spec.md | 权限裁剪的宿主运维、脱敏诊断、一致性备份、原始载荷检查器与生命周期提醒 | 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化 | WKBN-009、WKBN-039、VWIN-001、VWIN-002、IVS-010、IVS-011 |
+| specs/desktop-workbench/spec.md | 三主题语义设计令牌、分模块样式隔离与受控单色矢量图标体系 | 三套主题切换、旧别名兼容映射、三平台安全区与受控单色图标零模糊渲染 | WKBN-019、WKBN-035、VAPP-001、IVW-020、VPRD-002 |
+| specs/desktop-workbench/spec.md | 多节点工作台活跃回合状态机、防跳台守卫、复合键草稿租约隔离与零落库外部预览槽位 | 活跃回合状态机闭环、筛选态防跳台、跨会话草稿与四类租约释放、零落库外部预览及确定性 Mock 契约覆盖 | WKBN-022、WKBN-040、WKBN-054、VPRM-004、VEXT-002、IVW-017 |
+| specs/desktop-workbench/spec.md | 零 innerHTML 块级 Markdown 与流式词法着色渲染器 | CRLF 归一化、流式未闭合代码块词法高亮与危险链接安全降级 | WKBN-023、WKBN-024、VTLM-001、VTLM-007 |
+| specs/desktop-workbench/spec.md | 主子共用结构化时间线、4 档过程展示密度与提问审批清单变更卡片套件 | 4 档过程展示密度过滤与专注模式保底可见规则 | WKBN-023、WKBN-024、VAPP-003、VTOOL-001 |
+| specs/desktop-workbench/spec.md | 主子共用结构化时间线、4 档过程展示密度与提问审批清单变更卡片套件 | 多题左右翻页 `ElicitationCard` 推荐预选计数隔离、自由取消与终态锁定回显 | WKBN-023、WKBN-024、VGAT-003、VGAT-005 |
+| specs/desktop-workbench/spec.md | 主子共用结构化时间线、4 档过程展示密度与提问审批清单变更卡片套件 | 双形态 `ApprovalCard`、只读 `PlanChecklistCard`、`TurnFileChangesCard` 与气泡非对称操作 | WKBN-004、WKBN-024、WKBN-046、VGAT-004、VCARD-001、VCARD-002、VCARD-003、VMSG-001、VMSG-002、VCTX-004 |
+| specs/desktop-workbench/spec.md | 会话顶栏工作区拓扑胶囊、顶部唯一待介入聚合提醒条与冷历史锚点分页画布 | 顶栏工作区拓扑与密度切换、顶部唯一提醒条定位与冷历史滚动锚点保真 | WKBN-024、WKBN-046、VCTX-002、VCTX-003、VTLM-009、VAPP-003 |
+| specs/desktop-workbench/spec.md | 右侧工作区文件与子 Agent 检视面板 | 右侧文件标签页筛选、截断提示、刷新与目录变更色点聚合 | WKBN-025、WKBN-026、VFIL-001、IVW-005 |
+| specs/desktop-workbench/spec.md | 右侧工作区文件与子 Agent 检视面板 | 单击文件行直达代码审阅窗与悬浮 `@` 一键加入输入框引用芯片 | WKBN-026、VFIL-003、VPRM-002 |
+| specs/desktop-workbench/spec.md | 右侧工作区文件与子 Agent 检视面板 | 右侧子 Agent 标签页展示委派列表、状态圆点、驱动徽章与详情入口 | WKBN-026、WKBN-027、VAGT-002、VCARD-003 |
+| specs/desktop-workbench/spec.md | 双栏只读源码与 Split Diff 代码审阅工作台及双源加载 | 顶栏仅保留源码与 Split 双视图及变更导航、上下文折叠、换行、搜索与 `[`/`]` 切换 | WKBN-025、WKBN-026、VFIL-002 |
+| specs/desktop-workbench/spec.md | 双栏只读源码与 Split Diff 代码审阅工作台及双源加载 | 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导 | WKBN-025、WKBN-026、VFIL-001 |
+| specs/desktop-workbench/spec.md | 双栏只读源码与 Split Diff 代码审阅工作台及双源加载 | 不可变轮次快照模式消费内联预览或 `diffBlobId` 并与实时工作区完全隔离 | WKBN-025、WKBN-027、VFIL-002、VCARD-002 |
+| specs/desktop-workbench/spec.md | 双栏只读源码与 Split Diff 代码审阅工作台及双源加载 | 新版行号单击与 `Shift + 单击` 区间连选生成 `@relative/path:Lstart-Lend` 引用且禁止旧版坐标引用 | WKBN-025、WKBN-026、VFIL-003、IVW-013 |
+| specs/desktop-workbench/spec.md | 左侧「节点-目录-会话」三级可折叠导航树、筛选与断连重连 | 三级导航树折叠、跨平台同名目录消歧、状态筛选、超 3 条折叠、断连探针与底部设置入口 | WKBN-028、VSBR-001、VSBR-002、VSBR-003 |
+| specs/desktop-workbench/spec.md | 防脉冲单驱动外部原生会话按需懒加载与零落库双路径接管 | 零自动扫描、单驱动懒加载与不支持降级、零落库预览与双路径接管 | WKBN-007、WKBN-029、VEXT-001、VEXT-002、VEXT-003 |
+| specs/desktop-workbench/spec.md | 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除） | 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出 | WKBN-030、WKBN-041、VSMS-002、VFRK-001、VFRK-002、VFRK-003 |
+| specs/desktop-workbench/spec.md | 分组设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理 | 四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除 | WKBN-031、WKBN-032、WKBN-035、VSYS-001、VNOD-001、VNOD-003、VWIN-003 |
+| specs/desktop-workbench/spec.md | 分组设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理 | 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销 | WKBN-013、WKBN-017、WKBN-033、VGWY-001、VGWY-002、VGWY-003 |
+| specs/desktop-workbench/spec.md | 能力驱动的悬浮弹性输入坞、零预热状态栈与归档离线保护 | 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护 | WKBN-036、WKBN-046、VCFG-001、VCFG-002、VCFG-003、VCARD-001 |
+| specs/desktop-workbench/spec.md | 本机与远程节点统一受控目录浏览弹窗与假预设清理 | 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互 | WKBN-043、VFLD-001、VFLD-003 |
+| specs/desktop-workbench/spec.md | Codex 超集原生内联代码审查（session_review）受控交互入口 | 能力权威门控、四类目标受控弹窗与双内核全链路交互闭环 | WKBN-044、VREV-001、VREV-002、VREV-003 |
+| specs/desktop-workbench/spec.md | 目录浏览弹窗统一「新建文件夹」交互、前端预校验与嵌套焦点栈保护 | 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环 | WKBN-045、VFLD-002、VFLD-003 |
+| specs/desktop-workbench/spec.md | 桌面工作台 URL 模式网页授权安全确认卡与未知反向请求只读诊断提示卡 | 本机 URL 网页授权确认交互、远程只读引导隔离与 DiagnosticNoticeCard 只读防 XSS 渲染 | WKBN-047、VGAT-006 |
+| specs/desktop-workbench/spec.md | 桌面工作台接入图像/外部会话能力边界并清除非图标领域硬编码 `"codex"` 特判 | 图像附件能力边界前端拦截、外部会话能力提示及全组件去 `"codex"` 特判验证 | WKBN-048、WKBN-049、WKBN-050、VPRM-003、VEXT-001、IVW-012 |
 | specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 最后断开与新暂存的三种时序 | IVW-018、IVL-001、IVL-002 |
 | specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 连续重连与迟到操作隔离 | IVW-018、IVL-002、IVL-003、IVL-004、IVL-005 |
 | specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 旁路先上传与已授权连接接手 | IVL-001、IVL-003、IVL-004、IVL-005 |
@@ -148,83 +183,83 @@
 ### IVS-001 三方基线与逐批差异
 
 - 用例级别：L5
-- 操作步骤：核对 d194c78e、fc0232cf、8e94db30 及实际受测 SHA。分别查看三方树、旧入口 HTML、生产资源配置与各批提交的文件差异。用隔离检出复核旧入口的 `npm run check:spec`、`cargo check --workspace`、`npm run build:web` 及基线失败项。核对 #594 的角色、输入校验及测试。逐项比对 crates、src-tauri、Cargo 清单和锁、契约与生成物、构建和包装脚本，包括新增文件及生成差异。
+- 操作步骤：核对 `d194c78e`、`fc0232cf`、`8e94db30`、清退前的 `4477b1b0` 及受测 SHA。比对入口、生产资源配置、清退清单、测试与各批差异，追溯已有基线记录和原失败。干净检出当前版本执行 `npm run check:spec`、`cargo check --workspace --locked`、`npm run build:web`。核对 #594 的角色、输入校验及测试。逐项比对 crates、src-tauri、Cargo 清单和锁、契约与生成物、构建和包装脚本，包括新增文件及生成差异。
   - 按相同输入复核已知失败和受影响的存量用例。对照 `d194c78e` 及当前分支的外部消费者、生成协议、事件、命令、特性和版本窗口，单列 HAPI-001 指定的冻结消费者与现行消费者。对已取代的局部分支附生效规格、版本和替代断言，核对旧拒绝路径。
   - 按 D-14 和 HAPI-001 对照 #582 前后的两份冻结源码、迁移说明和当前独立示例。分别检查旧工厂未声明能力时的原有调用、下行参数、配置与缓存行为，以及客户端帧与生成物。
-- 预期结果：旧入口由 src/app.tsx 装配，src/main.ts 仍是旧模块出口。只迁入指定前端资产与适用测试。保留 #594 和原工程门禁。后端默认零变动，任何例外均有先行的契约或复现、客户端方案不足、最小范围、独立提交、兼容与回退证据。未引入按驱动批量回填会话能力、扩大权限或改变数据归属的路径。既有失败保留原判据，单列新增退化。
+- 预期结果：普通生产图由 `vue/index.html` 加载 `vue/main.ts`。无旧入口、专属实现、样式、模拟传输、插件、依赖、专用测试脚本或运行时分流。纯协议客户端、共享断言与原生核验仍可执行。保留 #594 和原工程门禁。后端默认零变动，任何例外均有先行的契约或复现、客户端方案不足、最小范围、独立提交、兼容与回退证据。未引入按驱动批量回填会话能力、扩大权限或改变数据归属的路径。既有失败保留原判据，单列新增退化。
   - 整合不得改变既有协议或扩大不兼容范围。旧消费者编译失败保留实际错误。仅凭旧基线也失败不能免除仍有效的兼容义务。无法确认适用性时保留待决，不能报通过。
   - `45d15eef` 只界定外部 Rust 源码迁移。R1-HAPI-01 保留迁移前示例在迁移后缺字段的编译失败。迁移后基准、旧驱动调用和运行时协议仍须验证。未说明的额外不兼容仍阻断。
 
-### IVS-002 三份资源的构建顺序与选择
+### IVS-002 唯一生产构建与独立预览隔离
 
 - 用例级别：L5
-- 操作步骤：在独立输出根分别按生产、预览、候选和相反顺序构建，再令三者各作为最后一次独立重建对象。每次记录另两份的文件清单与摘要。检查 Vite 插件、模块图、HTML、CSS、静态和异步块、Tauri 的 frontendDist。双内核加载各入口及旧参数，包括 /?smoke=1、/vue.html?picker。向独立预览同时提供可计数的模拟端口和拒绝任何访问的真实桥哨兵，候选分别在无桥和真实桥环境启动，真实环境按 IVS-009 核对。
-- 预期结果：旧生产只装配 SolidJS，保持原预览行为与 ../dist/web。Vue 两份不含旧框架。预览不读真实宿主，候选不含示例数据、模拟端口和开发分块，参数不能开启它们。无桥明确不可用。单窗只有一套运行时，另一产物无新增、改写或删除。默认桌面不加载候选。
+- 操作步骤：从干净检出仅执行 `npm run build:web`。另在两个独立根分别按生产→预览→生产、预览→生产→预览执行，预览用 `npm --prefix clients run build:preview`。每次核对两目录的相对路径、逐文件摘要、HTML、模块图、CSS、静态与异步块，抽查触发懒加载后的实际请求。单独启动 `npm --prefix clients run dev:preview`。在两内核访问生产 `/` 及历史参数与路径，如 `/?smoke=1`、`/?composer-preview=1`、`/vue.html?picker`。独立预览记录模拟端口调用，同时设置任何访问均报错的原生桥观察点。生产另测无桥和 IVS-009 的真实桥。
+- 预期结果：默认命令只构建 `clients/apps/desktop/dist/web` 正式 Vue，Tauri 的 `frontendDist` 仅指向 `../dist/web`。另行构建的预览仅写 `dist/vue-preview`，重建任一图不改另一图。预览只用 `preview/bridge.ts` 的模拟端口，原生访问为零。生产图及其全部请求不含预览、示例数据、替身和旧框架，旧参数或路径不能打开这些功能。无桥明确不可用，真实主窗单次装配且功能可用。没有旧输出备选、双框架开关或备用启动路径。
 
-### IVS-003 双入口静态检查及越界反例
+### IVS-003 单入口静态检查与漏扫反例
 
 - 用例级别：L5
-- 操作步骤：运行 npm --prefix clients run check:static 和产物检查。核对 desktop-layout、workspace-boundaries、security-boundaries、vue-boundaries、production-build 及源码扫描实际覆盖。用测试内存或隔离副本分别放入普通脚本、script setup 和模板类型错误，样式越界、原始 HTML、反向依赖、别名转导出与动态跨入口导入、协议包引用 DOM 或 Tauri、按厂商决定能力等反例。另用合规对照、旧 Solid 响应式反例和无关原生目录改动。
-- 预期结果：正例通过，反例逐个在目标检查中失败。两包结构、严格类型、框架专属插件、语义样式和受控图标有效。源码不互引，真实图不能装入预览。原生目录不进入前端扫描和重复热更新，旧层级和 Solid 规则未削弱。
+- 操作步骤：执行 `npm --prefix clients run check:static` 和产物检查。按 DESK-006 核对 desktop-layout、workspace-boundaries、security-boundaries、vue-boundaries、client-licenses、production-build 与 `crates/node/tests/agy_acp_guardrails.rs` 实际扫描的文件集合。以独立合成副本逐一移除扫描入口、漏列组件、共享模块或协议与原生检查对象，或加入普通脚本、`script setup`、模板和测试类型错误，样式越界、原始 HTML、反向依赖、别名转导出、动态导入预览、纯协议包引入 DOM 或 Tauri、按厂商决定能力的反例。保留合法对照和单独改动无关原生目录的观察。
+- 预期结果：每个反例必须被对应规则检出，记录目标文件及诊断，其他原因导致构建失败不算命中。正常图的两包结构、依赖方向、类型、受控组件、语义样式和图标合格。扫描覆盖入口、Vue 单文件组件、共享模块、协议和原生边界。前端编译与热更新排除原生目录。移除旧框架规则不减少当前适用文件或放宽危险调用检查。
 
 ### IVS-004 同版干净检出与生产回归
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在 Windows、macOS 和 Linux 分别对同一干净 SHA 按锁安装，运行 npm run check:spec、npm run check:web、npm run build:rust、npm run check:rust。核对 CI 实际调用和每个入口双内核报告，检查跳过项。用旧入口回归文件 desktop-smoke、desktop-workbench、workbench-shell、workbench-composer、workbench-session-recovery、workbench-inspector、workbench-settings-command 等逐项对照 DESK-006、WKBN-020、WKBN-036～039、现行功能映射和 DREG-012。
+- 操作步骤：在 Windows、macOS 和 Linux 分别对同一干净 SHA 按两锁安装，运行 `npm run check:spec`、`npm run check:web`、`npm run build:rust`、`npm run check:rust`。核对 CI 实际调用和各平台桌面编译、双内核报告、过滤及跳过项。按 DESK-006、WKBN、WHS 及 DREG-012 对照逐项业务回归。IMB-002 继续核对工作区外客户端、单独建包与生产特性图、三平台触发条件和两核连接恢复，原框架动作改在 Vue 界面执行。
   - **整合**　在 Windows 完整执行以上各项，并按发布架构对 Linux、macOS 运行适用的目标检查。核实 `rustup target list --installed`、目标工具链和系统库，按目标执行 `cargo check --locked --workspace --all-targets --all-features --target <三元组>` 及相应 `cargo clippy` 静态检查，另核常规桌面、显式嵌入及无头依赖图。逐包列覆盖目标、特性、构建脚本和目标代码实际编译情况。**发布**　在 Linux 和 macOS 原生环境分别完整执行上述同版流程。
-- 预期结果：两套入口的编译、单元、静态及双内核回归均实际执行。旧三栏、默认深色、原预览、快捷键、转向、工作区与设置行为保持。Vue 的新行为限候选。Rust 层级、依赖、治理和协议漂移检查有效。分别给出平台与用例数，未执行的平台不能由交叉编译替代。
-  - 整合需两入口全部适用检查、双内核结果与三个目标的有效覆盖。仅依赖图、仅已安装目标、缺 SDK 的未完成编译不得代签适用的目标编译。另两平台的原生运行结果独立判定。
+- 预期结果：唯一生产图通过编译、静态、单元和双内核回归，预览隔离。五区工作台、默认明亮白昼、快捷键、排队停止、工作区、设置、断线恢复和权限均按现行场景验证。Rust 层级、依赖、治理和协议漂移检查有效。分别给出平台与用例数，未执行的平台不能由交叉编译替代。
+  - 整合需 Vue 生产及独立预览的全部适用检查、双内核结果与三个目标的有效覆盖。仅依赖图、仅已安装目标、缺 SDK 的未完成编译不得代签适用的目标编译。另两平台的原生运行结果独立判定。
 
 ### IVS-005 原生授权和敏感信息边界
 
 - 用例级别：L5/L6
-- 操作步骤：核对现行 src-tauri 的配置、命令登记、主窗白名单、CSP、导航限制与 DESK-004/005/007/012/022。用两套入口的真实壳和隔离节点检查本机及远程附件分段读取、非本窗与不匹配来源的拒绝、失权后下一段和同名跨节点文件。向可见文本、外链、诊断、通知、错误和拒绝回执加入合成敏感标记，核查 DOM、日志、持久化、测试快照和外发请求。
-  - **整合**　在 Windows 上实启两入口和独立节点，另以测试身份在隔离节点按既有准入经过受控加密连接，分开记录真实窗口请求、原生连接池、节点和替身的命中。**发布**　另按 IVS-012 在独立设备获授权后复验远端各项。
+- 操作步骤：核对现行 src-tauri 的配置、命令登记、主窗白名单、CSP、导航限制与 DESK-004/005/007/012/022。用仅嵌入 Vue 生产图的真实壳和隔离节点检查本机及远程附件分段读取、非本窗与不匹配来源的拒绝、失权后下一段和同名跨节点文件。向可见文本、外链、诊断、通知、错误和拒绝回执加入合成敏感标记，核查 DOM、日志、持久化、测试快照和外发请求。
+  - **整合**　在 Windows 上实启正式桌面和独立节点，另以测试身份在隔离节点按既有准入经过受控加密连接，分开记录真实窗口请求、原生连接池、节点和替身的命中。**发布**　另按 IVS-012 在独立设备获授权后复验远端各项。
 - 预期结果：仅原有窗口、授权来源和目标可读，分段及安全响应头正确，主动格式不执行，拒绝不泄漏内容。无新增原生权限、任意外部导航、原始 HTML 注入、凭据或敏感正文泄漏。远程会话不落客户端数据库。显式预览、复制只触及用户选择的内容。
   - 本地、远端、撤权及拒绝路径已有可执行验证均须完成，独立设备缺席仅保留其现场条件。不得以伪授权或绕过窗口检查补齐。
 
 ### IVS-006 依赖准入及供应链
 
 - 用例级别：L5
-- 操作步骤：核对实际使用的两框架依赖、根与 clients 清单、锁和安装树、许可、三平台兼容及构建脚本。执行 npm audit --audit-level=high、npm --prefix clients audit --audit-level=high 和 npm run check:supply:rust。允许等价的 Rust 补验按 docs/architecture/dependencies.md 核实公告、索引和撤回状态后再运行 npm run check:supply:rust:offline，单列在线结果。
-  - 按锁文件差异追溯到实际构建、运行及测试工具，另核外部驱动独立环境与安装包内容。保留原失败和本次有效输入下的复核。
-- 预期结果：依赖有消费者且符合准入。两次 npm 审计均取得当前服务结果。Rust 公告、禁用项、许可证、来源和撤回检查覆盖本版锁与特性，离线输入距官方核实不超过 24 小时且满足更严时效。源不可信、内容变化或检查被跳过不能通过。正式在线要求不由缓存抵销。
+- 操作步骤：核对 Vue 生产、独立预览及开发依赖、根与 clients 清单、锁和安装树、许可、三平台兼容及构建脚本。执行 npm audit --audit-level=high、npm --prefix clients audit --audit-level=high 和 npm run check:supply:rust。允许等价的 Rust 补验按 docs/architecture/dependencies.md 核实公告、索引和撤回状态后再运行 npm run check:supply:rust:offline，单列在线结果。
+  - 按锁文件差异追溯到实际构建、运行及测试工具，核对两级清单、安装树、锁及交付闭包中框架、插件、组件库和间接依赖的实际消费者，另核外部驱动独立环境与安装包内容。保留原失败和本次有效输入下的复核。
+- 预期结果：依赖有消费者且符合准入，不保留 SolidJS、其专属插件、组件或打包工具。两次 npm 审计均取得当前服务结果。Rust 公告、禁用项、许可证、来源和撤回检查覆盖本版锁与特性，离线输入距官方核实不超过 24 小时且满足更严时效。源不可信、内容变化或检查被跳过不能通过。正式在线要求不由缓存抵销。
   - **整合**　当前主仓、客户端及本次引入的直接与传递依赖符合准入，工具输入可信。**发布**　仅经锁、依赖链和制品比对证明独立且未由本次带入的外部环境审计问题交原专项。不得执行未获准入的外部程序。
 
 ### IVS-007 全历史敏感信息检查
 
 - 用例级别：L5
-- 操作步骤：按当前 CI 的 Gitleaks 配置在完整历史隔离检出核实历史范围、规则和例外，执行全历史扫描并确认包含受测提交。单独核对整合差异、迁移的样例及新增忽略项，报告仅保留脱敏类别与数量。
+- 操作步骤：按当前 CI 的 Gitleaks 配置在完整历史隔离检出核实历史范围、规则和例外，执行全历史扫描并确认包含受测提交。单独核对整合差异、迁移的样例、已撤销路径和忽略项，报告仅保留脱敏类别与数量。
   - 将完整历史基线和受测提交按同一规则复核。逐项确认首次引入、现版是否仍使用、是否迁移或扩大暴露，比较脱敏计数和判定依据。
-- 预期结果：扫描覆盖完整历史且符合现行门禁，未扩大白名单。基线 BR-07 与本次新增项分列，历史扫描失败不能用仅差异扫描覆盖，历史缺失不报通过。
+- 预期结果：扫描覆盖完整历史且符合现行门禁，清退后无失效例外，未扩大白名单。基线 BR-07 与本次新增项分列，历史扫描失败不能用仅差异扫描覆盖，历史缺失不报通过。
   - **整合**　全量与差异均须取证，新增、扩大或无法排除的敏感信息风险一项即阻断。**发布**　仅已证实与整合无关的历史扫描治理保留原失败按原规则复验。不得忽略新发现、扩大例外或改写整仓扫描结果。
 
 ### IVS-008 无头节点、工作区外客户端及普通桌面
 
 - 用例级别：L6
 - 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在三平台按 README 单独执行 cargo build --locked -p auriga-node --bin auri、cargo fetch --locked 和 node testing/ci/client-consumers.mjs。独立启动无头节点，分别运行普通桌面和明确启用 in-process 的独立构建。交叉核对生产依赖图、实启进程、握手与 m3_desktop_shell、m4_desktop_multinode_and_remote_mode。模拟锁被占、身份和协议不匹配、已连接后失联。另按 NPKG-002 第 4 步分开测 Release 基准和同版普通发行 `auri`。独立预热后依次用五个全新数据根，每轮从创建进程前开始连续计时，完成管理连接 `Hello`、`Welcome`，发出 `HostStatus` 并实收匹配响应才停表。保留每次重试、总时长、身份、状态匹配与退出证据。同根复启、已有节点管理附着另记。
-  - **整合**　在 Windows 独占相同环境逐项执行，并与匹配旧版按同架构、相同数据规模、缓存冷热和采样口径对照。同时对 NPKG-Q01 的常规及长目录按相同可执行文件位置、数据根、工作区与工作目录逐一对照成功、错误与资源回收。Linux、macOS 核对适用目标编译、静态条件及能运行的分项。**发布**　另两平台原生环境按相同流程完整取样。
-  - **D-15**　按 DAEM-005、NPKG-005 原时限和路径矩阵实测同根兼工作目录与分离工作区的强杀恢复。另固定短数据根，用普通 Windows 实窗和独立节点在 64、237、264、282 个 ASCII 字符的工作目录分别创建会话并发送，另对照同为 264、282 字节的多字节目录。核对实际路径、字节数与 UTF-16 单元数、受控 ACP 工作目录、实收输入、回执、历史、草稿和进程回收。独立进程创建诊断与产品结果分列。
+  - **整合**　在 Windows 独占相同环境逐项执行，并与匹配旧版按同架构、相同数据规模、缓存冷热和采样口径对照。对照 NPKG-Q01 的常规与长目录记录，逐项核对程序位置、数据根、工作区、工作目录、错误与资源回收。Linux、macOS 核对适用目标编译、静态条件及能运行的分项。**发布**　另两平台原生环境按相同流程完整取样。
+  - **D-15**　以下为原触发条件与修复后复验要求，修复前保留已知失败，不重复同条件专项。按 DAEM-005、NPKG-005 原时限和路径矩阵实测同根兼工作目录与分离工作区的强杀恢复。另固定短数据根，用普通 Windows 实窗和独立节点在 64、237、264、282 个 ASCII 字符的工作目录分别创建会话并发送，另对照同为 264、282 字节的多字节目录。核对实际路径、字节数与 UTF-16 单元数、受控 ACP 工作目录、实收输入、回执、历史、草稿和进程回收。独立进程创建诊断与产品结果分列。
   - **D-16**　对同一隔离数据根以常规和扩展写法分别启动。运行中用启动时的写法验证桌面附着与管理状态，另以另一写法查询并争锁，设异根对照。正常停止后交换写法重开，反向再测。对照既有端点标识、节点身份、锁、双库实际写入与读回、文件实体及旁文件状态。
 - 预期结果：无头节点无图形依赖，工作区外客户端组合可用，普通桌面不链接 Node，独立运行的两程序各有明确身份。每连接只有一次准入，附着失败显示脱敏错误，无替代节点、删锁或自动嵌入。显式嵌入与普通版分别有证。管理连接获 `LocalAdmin`，五个新根每轮完整管理状态往返含等待和重试均 ≤500 ms。仅进程已起、端点可连、握手完成、个别快样本或分段诊断成功均不足以判定通过。
   - 整合保留原阈值、逐轮值和原失败。仅已证明同条件既有、与本次无关的启动或占用超限交原性能专项按原阈值复验。新退化、无法归因的明显差异和功能异常阻断整合。长目录失败属功能结果，单列是否改变支持范围、启动身份和数据安全，不得按耗时豁免。
-  - **D-15**　原同根组仍须在 10 秒内就绪，重启后干净会话原代续接、脏会话换代。实窗各组均须由所选工作目录下的驱动接收一次，回执与历史一致。禁止截短、别名、改目录或用分离组抵销同根失败。系统码 267 仅按实际观测层记录。NPKG-Q01 另案修复，原失败保留，未按原条件复验通过前不得切换。
+  - **D-15**　原同根组仍须在 10 秒内就绪，重启后干净会话原代续接、脏会话换代。实窗各组均须由所选工作目录下的驱动接收一次，回执与历史一致。禁止截短、别名、改目录或用分离组抵销同根失败。系统码 267 仅按实际观测层记录。NPKG-Q01 另案修复，原失败保留，未按原条件复验通过前不得判定整合通过。
   - **D-16**　保持端点标识规则，按启动写法附着与查询同一节点，异根隔离。运行中换写法查询的限制及原失败单列，不要求跨写法互通。两种写法均不得绕锁或产生第二写者。交叉重开仍用同一身份和同一份双库，内容无丢失或重复。文件查询失败或旁文件暂未出现须留证，不能代替实际同库、同锁与重开的核实。
 
-### IVS-009 三平台候选身份与冷启动、热附着
+### IVS-009 三平台 Vue 程序身份与冷启动、热附着
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在三平台真实图形会话分别构建普通 SolidJS 和 Vue 候选 Release 桌面，隔离输出，核对资源摘要、嵌入位置、窗口、两程序 SHA-256、进程号和创建时间。两入口各按 NPKG-007 第 1 至 3 步分组。先按 DESK-003 串行测新根冷启、有合成历史的原根完全停机后复启、活节点热附着各五轮。每轮记从 `boot_t0` 到 `connect_or_spawn` 返回的 `attachHandshakeMs`、到主窗调用 `desktop_bootstrap_state` 的 `firstReadyMs`，父进程另计创建前到 `--smoke-exit-after-ready` 退出的总耗时。再去掉自动退出参数，在两入口按上述三组分别启动普通窗口，每组五轮。从进程创建前计到首个可见业务控件实际响应，另记从启动到活节点附着握手完成的累计时间，实收下行并完成授权操作。冷启前证明旧节点已退出、端点不可用且锁可重获，热组开始前证明节点已就绪，整组结束才停机。
+- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在三平台真实图形会话构建默认 Vue Release 桌面与独立节点，分列同源 Vue 普通构建、专用观测程序和 Windows IVS-013 核实的解包程序，各自保留独立来源，核对资源摘要、嵌入位置、窗口、两程序 SHA-256、进程号和创建时间。按 NPKG-007 第 1 至 3 步分组。另以同版专用观测程序逐轮记录三种启动条件下的业务响应与附着时序，交叉核对普通窗口。先按 DESK-003 串行测新根冷启、有合成历史的原根完全停机后复启、活节点热附着各五轮。每轮记从 `boot_t0` 到 `connect_or_spawn` 返回的 `attachHandshakeMs`、到主窗调用 `desktop_bootstrap_state` 的 `firstReadyMs`，父进程另计创建前到 `--smoke-exit-after-ready` 退出的总耗时。再去掉自动退出参数，按上述三组分别启动普通窗口，每组五轮。从进程创建前计到首个可见业务控件实际响应，另记从启动到活节点附着握手完成的累计时间，实收下行并完成授权操作。冷启前证明旧节点已退出、端点不可用且锁可重获，热组开始前证明节点已就绪，整组结束才停机。
   - 普通热附着组仅在其桌面进程启用独立诊断，记录启动前日志边界，正常退出后读取本轮新增的累计值，与两端进程身份和现场交互逐轮对齐。另验默认关闭、无记录、重复及错配。
-  - **整合**　在 Windows 独占相同环境逐项执行，并与匹配旧版按同架构、相同数据规模、缓存冷热和采样口径对照。分别保留同版旧生产、候选和基线的冷启、原根复启、热附着样本。Linux、macOS 核对适用目标编译、静态条件及能运行的分项。**发布**　另两平台原生环境按相同流程完整取样。
-- 预期结果：两入口各显示相符资源，主窗获 `LocalOwner`，仅节点持有运行锁与双库。新根及已停原根仅拉起一个同目录同版节点，热附着复用原实例。DESK-003 新根五轮首次就绪及总时长中位数分别 ≤1500 ms，热附着累计耗时中位数 ≤300 ms。另按桌面规格逐轮核对两入口普通窗口冷启至真实交互 ≤1500 ms、活节点热附着握手 ≤300 ms，新根及已有根复启分列留样。保留各轮原始值与失败，首屏回调不能证明可交互，中位数不能覆盖单轮超限。
+  - **整合**　在 Windows 独占相同环境逐项执行，按架构、数据规模、缓存冷热和采样口径与适用的历史记录对照，不重启旧界面。分列本次正式构建与解包程序的冷启、原根复启、热附着样本及各自适用的基准。Linux、macOS 核对适用目标编译、静态条件及能运行的分项。**发布**　另两平台原生环境按相同流程完整取样。
+- 预期结果：主窗仅显示本次生产资源，主窗获 `LocalOwner`，仅节点持有运行锁与双库。新根及已停原根仅拉起一个同目录同版节点，热附着复用原实例。DESK-003 新根五轮首次就绪及总时长中位数分别 ≤1500 ms，热附着累计耗时中位数 ≤300 ms。另按桌面规格逐轮核对普通窗口冷启至真实交互 ≤1500 ms、活节点热附着握手 ≤300 ms，新根及已有根复启分列留样。普通窗口、专用观测及解包程序的实测分列，不能相互代签。保留各轮原始值与失败，首屏回调不能证明可交互，中位数不能覆盖单轮超限。
   - 每轮有且仅有对应桌面进程从 boot_t0 到 connect_or_spawn 成功返回的有效累计值。缺失、重复、跨轮或异常结果不补值，不能以回调、进程退出时刻或其他样本替代。默认关闭无新增诊断，记录无敏感内容。
   - 整合保留原阈值、逐轮值和原失败。仅已证明同条件既有、与本次无关的启动或占用超限交原性能专项按原阈值复验。新退化、无法归因的明显差异和功能异常阻断整合。
 
 ### IVS-010 真实壳刷新十次和迟到退订
 
 - 用例级别：L6
-- 操作步骤：使用 IVS-009 的真实候选和独立节点，在持续输出、待审及另一会话并行时建立基准。记录页、连接、订阅、监听和关闭守护的实际计数及唯一事件交付数。连续刷新十次，每次重新打开并跟随同一会话，穿插 pagehide、卸载和新页先完成订阅再放行旧退订、旧帧。另验旧页先释放、正常关闭和重新打开。逐次通过窗口及节点侧独立观测订阅，检查订阅前缀、活动实例、同一快捷键和关窗动作的执行次数。
+- 操作步骤：使用 IVS-009 的真实 Vue 桌面和独立节点，在持续输出、待审及另一会话并行时建立基准。记录页、连接、订阅、监听和关闭守护的实际计数及唯一事件交付数。连续刷新十次，每次重新打开并跟随同一会话，穿插 pagehide、卸载和新页先完成订阅再放行旧退订、旧帧。另验旧页先释放、正常关闭和重新打开。逐次通过窗口及节点侧独立观测订阅，检查订阅前缀、活动实例、同一快捷键和关窗动作的执行次数。
   - 再让旧页 `desktop_bootstrap_state` 延迟，在非缓存的 `pagehide` 和卸载后分别返回成功及错误，并让新页先完成初始化。对照浏览器前进后退缓存保留页的恢复。分开记录观察注册、释放和有效回调数。
 - 预期结果：R-02 每次稳定后同等打开状态下有效订阅回到基线，退出后该页订阅全部回收。新页标识不与旧页冲突，旧帧无效，旧退订不能取消新订阅。每事件仅应用一次，无遗漏、跳台、额外 Hello、重复快捷键或关闭拦截。原任务、进程与代际连续。只看到随机前缀或页面无重复行不足以证明原生回收。
   - 销毁后回到旧页的启动结果不得新注册或恢复窗口观察。新页和合法恢复页每种观察至多一份，计数和实际交付均匹配。受控迟到试验不能替代十次真实壳刷新和交叠退订。
@@ -232,7 +267,7 @@
 ### IVS-011 原生窗口操作、关窗与重开
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。分别在三个系统的真实候选中检查系统输入法组合、剪贴板成功与拒绝、平台安全区、窗口缩放和设备恢复。Windows 另查 tauri-windows 的原生拖动、右上 102 像素区域、最小化、最大化与还原。用窗口关闭键和系统关闭分别在待审或后台任务尚未结束时请求关闭，先取消，后确认，保持真实节点运行再开窗。另在隔离空闲根确认显式停机、受理后延迟断连与手动重连。
+- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。分别在三个系统的真实 Vue 桌面中检查系统输入法组合、剪贴板成功与拒绝、平台安全区、窗口缩放和设备恢复。Windows 另查 tauri-windows 的原生拖动、右上 102 像素区域、最小化、最大化与还原。用窗口关闭键和系统关闭分别在待审或后台任务尚未结束时请求关闭，先取消，后确认，保持真实节点运行再开窗。另在隔离空闲根确认显式停机、受理后延迟断连与手动重连。
   - **整合**　Windows 上用系统实际输入与窗口动作验证，核实窗口句柄、可见状态、焦点、回调次数与独立节点。**发布**　对照 macOS、Linux 的真实窗口和系统输入逐项复验。若个别场景确需独立物理或人工条件，逐项保留缺少条件和替代方式无法给出同等证据的原因。
 - 预期结果：Windows 三键与拖动可实际改变原窗口，关闭走原生 close()，每次只出现一个确认。取消仍可处理待办。关窗后节点、原会话和后台任务继续，重开后按授权接回同一进度。显式停机独立确认，受理不冒充离线。重连不接受旧授权和迟到事件。其他平台使用各自原生窗口操作，组合输入与 Esc 不误提交或关窗。
   - Windows 可操作的系统交互、关窗连续性和失权重连不因其他平台或设备缺席而后置。系统输入结果与网页合成事件分列。
@@ -240,7 +275,7 @@
 ### IVS-012 真实远端配对与受限身份
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。按 Windows 双进程指南的独立客户端与本人授权步骤，在隔离环境从远程关闭开始，使用同版真实节点、候选和独立客户端。设备所有者现场核对模式、分组指纹和权限后明确批准或拒绝。分组验证会话客户端和仅通知角色、授权降级、共享实时订阅、附件、网络中断、旧游标、重新授权、撤销和关闭远程。另让本机已有任务在此期间持续运行。对照 `m4_desktop_multinode_and_remote_mode` 的旧代退订回归，在受控断网后记录真实重连代次，核对 IVW-004 的上行实参和下行事件归属，比较 C1 迟到退订与 C2 正常订阅、退订在原生连接池及对端的实际结果。
+- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。按 Windows 双进程指南的独立客户端与本人授权步骤，在隔离环境从远程关闭开始，使用同版真实节点、Vue 生产版和独立客户端。设备所有者现场核对模式、分组指纹和权限后明确批准或拒绝。分组验证会话客户端和仅通知角色、授权降级、共享实时订阅、附件、网络中断、旧游标、重新授权、撤销和关闭远程。另让本机已有任务在此期间持续运行。对照 `m4_desktop_multinode_and_remote_mode` 的旧代退订回归，在受控断网后记录真实重连代次，核对 IVW-004 的上行实参和下行事件归属，比较 C1 迟到退订与 C2 正常订阅、退订在原生连接池及对端的实际结果。
   - **整合**　按原生多节点、远程网关和 TLS 测试入口，使用隔离测试设备身份和现行准入执行可控的加密传输、权限改变、重新连接和迟到事件顺序。逐方向核对真实前端、连接池和节点的请求、订阅、批准来源、拒绝次数及下行。**发布**　另用独立真实设备与本人现场授权完成上述全程。
 - 预期结果：真实远程连接经既有握手与许可，批准后权限来自受信快照。仅通知身份无会话正文、附件或审批权限。切换、撤权后旧订阅和迟到响应失效，同节点有效订阅按已应用位置恢复，其他节点任务连续。不得预写信任或以模拟批准替代本人核对。原生回归中直送连接池的 C1 退订被拒，真实窗口即使提前拦下旧退订，也须证明 C2 未收到。C2 能收到目标事件并按需停止，其他连接保持。原生回归、真实窗口与浏览器替身证据分列。
   - 能在本地完成的授权边界和断网恢复必须取证。两类身份不得互相代签。缺少现场授权时保留真实配对未验，不能擅自批准。
@@ -249,9 +284,9 @@
 
 - 用例级别：L6
 - 操作步骤：按 NPKG-009 和安装指南在干净 Windows x64 检出执行 `npm run package:windows -- --out <新目录>`，独立留存摘要，再执行 `npm run check:package:windows -- --out <同目录> --scratch <另一新目录> --sha256 <摘要>`。输出均在工作树外。核对被取用的提交、构建清单、两程序和资源身份。按指南复核摘要不符、文件缺失和来源不符的隔离样本。
-  - **整合**　运行 `node --test testing/ci/windows/workbench.test.mjs`。普通包和候选包各以独立新目录 A、B 重建两次，需样本时加 `--samples`。候选构建和核验均加 `--vue-candidate`。每组对 A 的核验另加 `--repeat <B> --repeat-sha256 <B 的独立摘要>`。核对来源、`pair.json`、`assembly.json`、各相邻清单、`checked.json`、实际资源依赖、安装表、嵌入库、CAB 成员字节与程序架构。交叉指定错误入口并篡改单独的隔离样本。核验通过后再按指南将各组中与解包字节相同的两程序置于各自干净目录，仅用该对程序执行冷启、业务交互、关闭和热附着。
-- 预期结果：默认包仍走受控来源构建，同目录交付普通 auri.exe 和 auri-desktop.exe，默认生产资源未被本地候选覆盖。核验器拒绝不匹配样本。记录实际交付图，生产包回读不得作为候选装载或安装事务证据。
-  - 两组均可独立复核，候选仅嵌入 `vue-candidate`，默认入口保持原资源。拒绝错包、错源、缺件和摘要不符，不运行未核实的样本。两组均真实启动匹配的节点和桌面，程序摘要、窗口资源、握手和任务连续性与对应制品一致。实装和安装服务事务按独立发布条件另验。
+  - **整合**　运行 `node --test testing/ci/windows/workbench.test.mjs`。默认入口用独立全新目录 A、B 分别构建，需要样本时加 `--samples`。对 A 的核验另加 `--repeat <B> --repeat-sha256 <B 的独立摘要>`。逐一回读 `pair.json`、`assembly.json`、相邻清单、`checked.json`、安装表、嵌入库、CAB 成员与程序架构。将本次 `dist/web` 的 HTML、JS、CSS、图标和异步块等完整文件集及原始字节与构建记录、Cargo 实际依赖文件列出的资源路径和嵌入产物核对，逐项确认位于同一正式根。分别在隔离样本中混入旧图或预览、指向同名异根、增删或替换文件、错配程序与构建记录、使用旧清单或撤销的 `--vue-candidate` 参数。保留未改动的正例。
+- 预期结果：构建和核验均不接受选包开关。干净提交的普通构建只嵌入本次 `dist/web` 全部资源，无预览、旧入口、候选备份或运行时配置覆写。逐文件来源、依赖闭包、摘要与解包字节相符。来源不符、混装、遗漏、增件、错摘要或旧包均在指定阶段被拒绝，不能运行拒绝样本。两次构建各有独立身份记录，差异按 NPKG-009 明确归因。
+  - 将核验后与解包原始字节一致的普通 `auri.exe` 和 `auri-desktop.exe` 置于同一干净目录，仅用该对程序执行冷启、真实业务交互、关闭和热附着。程序身份、窗口资源、握手和任务连续性与本次制品相符。禁止混入观察程序。安装服务的实装、升级、修复、还原和卸载按 IVS-014、015 另验。
 
 ### IVS-014 Windows 实装与 Vue 入口辨认
 
@@ -268,7 +303,7 @@
 ### IVS-016 Vue 首次使用与同版重开
 
 - 用例级别：L6
-- 操作步骤：**整合**　在 Windows 核实 IVS-009 同一受测提交的 Vue 候选桌面与独立节点。用 `Fresh` 模式从全新合成根和空白 WebView2 配置启动真实窗口。`fresh` 阶段核对初始状态，明确创建本机会话、发送合成消息并等待终态，设置阅读宽度和普通侧栏视图，核对成功创建后记录的本机最近目录。有序关闭窗口并停止节点，确认进程退出、锁可重获。`reopen` 阶段用原根、原配置和同一对程序重开。
+- 操作步骤：**整合**　在 Windows 核实 IVS-009 同一受测提交的 Vue 正式桌面与独立节点。用 `Fresh` 模式从全新合成根和空白 WebView2 配置启动真实窗口。`fresh` 阶段核对初始状态，明确创建本机会话、发送合成消息并等待终态，设置阅读宽度和普通侧栏视图，核对成功创建后记录的本机最近目录。有序关闭窗口并停止节点，确认进程退出、锁可重获。`reopen` 阶段用原根、原配置和同一对程序重开。
   - 按[验证指南](../../../testing/guides/vue-workbench.md)另用 `Paste` 观察制品和不计费的受控驱动，保留原节点与驱动运行时的关窗、热附着和新图发送检查。三份合成附件均已转正后，核实历史及正式引用，有序关闭桌面并停止节点，确认两进程退出、锁可重获。
   - 原进程均已退出后，测试侧仅在隔离合成根只读查询展示库，按原根会话核对 `session_blob_refs JOIN blobs USING (root_session_id, blob_id)`。将三项正式引用与原发送记录和已知合成输入的长度、摘要逐件对应，确认每件仅有一项正式引用。关闭只读连接。
   - 用同一对已核验的 `Paste` 桌面和节点程序、原配置和原根冷启动，核实节点取锁、身份及权限，从实际恢复的历史确认打开的是原会话。通过隔离测试输入仅向受控 WebView2 主窗传入已核验的本机附件 ID，按原权限经正式 `auriga-blob` 旁路逐件读取并与合成输入逐字节比对。两进程再次有序退出后，按相同只读查询复核引用归属及数量。历史正文不提供附件 ID，禁止猜测历史字段、让 WebView 直接访问数据库或修改协议及生产程序。
@@ -299,16 +334,16 @@
 - 预期结果：查询与新操作的标识在页面、进程和重启之间均不重复。精简回执仅核对原目标，标题、配置、能力及最近目录只按有效确认和相应授权状态更新。迟到或错配不覆盖较新摘要。已发未确认与明确拒绝可区分，未知提示先核实原节点，不用新号重试、不跨节点续发、不把未知当成未执行或已成功。
   - 拒绝给出明确原因，派发后无可信回执提示先核实原节点。新摘要不代替命令确认，无重复请求、虚报成功或清空其他操作。迟到回执不改变新状态。
 
-### IVW-004 P-01 至 P-07 的双入口协议消费者
+### IVW-004 P-01 至 P-07 的共享客户端与 Vue 协议消费者
 
 - 用例级别：L5
-- 操作步骤：不设置协议导出更新开关，运行 cargo test --locked -p auriga-protocol --all-features，核对生成 TypeScript、JSON Schema、IMB-013 及两入口静态检查。以生成类型直接检查 contract-types.test.ts 以及管理、创建、派生、目录、设置和网关夹具。构造错误字段类型、读取已移除回执字段与错误历史选择器的负例，确认失败落点。对真实 FrameSessionTransport 测试订阅发送成功、延期和失败，旧页与新页共用事件总线，延迟旧帧和退订。用候选真实桥接模块捕获 Tauri `invoke` 实参及注册的事件处理器。远端依次发查询、写入、摘要与会话流订阅、退订，记录 `desktop_remote_send_frame`，用 `auriga://remote-server-frame` 回送响应和推送。分别从命令与事件中去掉 `nodeId`、`connectionGeneration` 或 `frame`，并给出错节点、过期代次、匹配代次及本机帧。对照 `workbench-tauri-transport.test.ts`，断言完整实参。
-- 预期结果：协议 v1 的 48 种请求与响应按实际契约对齐，类型负例能报错，无手改生成物、宽泛断言或旧夹具多余字段掩盖差异。保持 onSubscribeSend、可选订阅前缀、changesAvailable 严格校验、未确认断连提示及 timeline-index 导出。两个入口使用各自订阅，旧帧不串入新页，发送失败不误报就绪。远端上行与事件均具备 `{ nodeId, connectionGeneration, frame }`，出站身份取自发送发起时获准的 `RemoteNodeSnapshot`。缺参上行拒绝、节点零实收，缺参或不匹配的事件不分派，不按当前连接补值。匹配事件仅交给对应传输实例一次。本机 `desktop_send_frame` 与 `auriga://server-frame` 保持原契约。
+- 操作步骤：不设置协议导出更新开关，运行 cargo test --locked -p auriga-protocol --all-features，核对生成 TypeScript、JSON Schema、IMB-013、PROT-035 及共享客户端与 Vue 的静态检查。以生成类型直接检查 contract-types.test.ts 以及管理、创建、派生、目录、设置和网关夹具。构造错误字段类型、读取已移除回执字段与错误历史选择器的负例，确认失败落点。对真实 FrameSessionTransport 测试订阅发送成功、延期和失败，旧页与新页共用事件总线，延迟旧帧和退订。用 Vue 生产桥接模块捕获 Tauri `invoke` 实参及注册的事件处理器。远端依次发查询、写入、摘要与会话流订阅、退订，记录 `desktop_remote_send_frame`，用 `auriga://remote-server-frame` 回送响应和推送。分别从命令与事件中去掉 `nodeId`、`connectionGeneration` 或 `frame`，并给出错节点、过期代次、匹配代次及本机帧。按 WKBN-001 和 `vue-directory.test.ts` 的预握手与续订条件核对完整实参。PROT-035 的工作区命令、字段、错误、权限和字节限制在共享层及当前 Vue 调用处逐一比对。
+- 预期结果：协议 v1 的 48 种请求与响应按实际契约对齐，类型负例能报错，无手改生成物、宽泛断言或旧夹具多余字段掩盖差异。保持 onSubscribeSend、可选订阅前缀、changesAvailable 严格校验、未确认断连提示及 timeline-index 导出。新旧页只持有各自订阅，旧帧不串入新页，发送失败不误报就绪。远端上行与事件均具备 `{ nodeId, connectionGeneration, frame }`，出站身份取自发送发起时获准的 `RemoteNodeSnapshot`。缺参上行拒绝、节点零实收，缺参或不匹配的事件不分派，不按当前连接补值。匹配事件仅交给对应传输实例一次。本机 `desktop_send_frame` 与 `auriga://server-frame` 保持原契约。
 
 ### IVW-005 可用、不可取得、未知和截断的文件变化
 
 - 用例级别：L5/L6
-- 操作步骤：按 WGIT-005/006 在两入口检查全部文件和仅变更请求。对普通文件、空变更集、有变化但统计不全的清单分别组合 changesAvailable 为 true、false、缺省及独立的截断标记。传入 null、字符串和数字作为反例。切换文件页、刷新、换节点同名会话、撤权及卸载后逆序返回旧清单，核对输入引用和历史差异。
+- 操作步骤：按 WGIT-005/006 在共享客户端和 Vue 实际调用处检查全部文件和仅变更请求。对普通文件、空变更集、有变化但统计不全的清单分别组合 changesAvailable 为 true、false、缺省及独立的截断标记。传入 null、字符串和数字作为反例。切换文件页、刷新、换节点同名会话、撤权及卸载后逆序返回旧清单，核对输入引用和历史差异。
 - 预期结果：仅明确可用、完整且当前范围确无变化时称无变化。false 提示无法取得，缺省保留未知，截断独立可见，缺失统计不伪造。合法普通文件仍可筛选、读取和引用。非法字段判格式错误，迟到响应不改变新视图或历史快照。
 
 ### IVW-006 结构化展示、原始字节续读与有界回看
@@ -350,13 +385,13 @@
 ### IVW-011 真实节点大帧、双向分片与详情联调
 
 - 用例级别：L6
-- 操作步骤：使用真实候选、独立节点和可控下行程序，按 IMB-018～020 生成超大主子单轮、同锚点变更和长工具输出，保留同连接另一订阅。使目标增量加订阅封装分别恰好达到和超过 256 KiB。用隔离测试屏障分别令历史及时提交、等待超时、部分写入缺口或换代。实际按段读主子字段，并用独立客户端核对已应用位置、增量、执行次数与终态。
+- 操作步骤：使用真实 Vue 桌面、独立节点和可控下行程序，按 IMB-018～020 生成超大主子单轮、同锚点变更和长工具输出，保留同连接另一订阅。使目标增量加订阅封装分别恰好达到和超过 256 KiB。用隔离测试屏障分别令历史及时提交、等待超时、部分写入缺口或换代。实际按段读主子字段，并用独立客户端核对已应用位置、增量、执行次数与终态。
 - 预期结果：等限可达，超限只使目标订阅收到滞后和关闭，原输入只受理一次。客户端仅在实际补齐同代范围后续订，原文可逐段还原，无静默截断或重复执行。超时、缺口、换代及断连符合 IVW-009，其他订阅和命令不受阻。真实帧、节点故障注入与浏览器替身结果分列。
 
 ### IVW-012 前端构造的实际命令与能力隔离
 
 - 用例级别：L5
-- 操作步骤：在真实候选的 backend/api 至合同客户端之间记录构造后命令，在桥发送处核对实际序列化帧。用同驱动不同节点和目录、同节点两个名单互斥的已有会话、不同名称同能力、默认未知和空名单做交叉组。依次冷启动、浏览已纳管历史、聚焦、打开普通设置、切换、恢复、重连，分组显式打开驱动页和新建页，记录查询与前后两个已有会话的模型、权限、强度和扩展声明。按 VCFG、VPRM、VEXT、VREV 分别提交默认、选回默认、仅改一项、单轮强度和普通下一轮。对照用户可见的首尾空白、引用、纯图、纯附件与外部接管，核对每个上传和业务写入的独立请求号。仅用测试对端的能力快照与既有命令参数构造已声明、未声明、未知作用域及会话和单轮同名的 optionDescriptors，检查显式键、未改项、恢复和下一轮。
+- 操作步骤：在真实 Vue 桌面的 backend/api 至合同客户端之间记录构造后命令，在桥发送处核对实际序列化帧。用同驱动不同节点和目录、同节点两个名单互斥的已有会话、不同名称同能力、默认未知和空名单做交叉组。依次冷启动、浏览已纳管历史、聚焦、打开普通设置、切换、恢复、重连，分组显式打开驱动页和新建页，记录查询与前后两个已有会话的模型、权限、强度和扩展声明。按 VCFG、VPRM、VEXT、VREV 分别提交默认、选回默认、仅改一项、单轮强度和普通下一轮。对照用户可见的首尾空白、引用、纯图、纯附件与外部接管，核对每个上传和业务写入的独立请求号。仅用测试对端的能力快照与既有命令参数构造已声明、未声明、未知作用域及会话和单轮同名的 optionDescriptors，检查显式键、未改项、恢复和下一轮。
   - 外部会话接管前显式选多项，在提交前逐键撤销声明、修改默认值、改变适用范围或保持不变。对照未显式选择、仅登记和只重选一项。
   - 用户显式修改强度后在原会话继续普通输入，另组手动选回默认。逐轮检查编辑器选择、实际命令及跨会话对照。
   - 分别在无引用、选择文件、手打路径和行区间引用场景输入含首尾空白和换行的有效正文。普通及排队两路对照输入、前端发出、节点受理和受控下行实收的字节及独立引用字段。
@@ -368,7 +403,7 @@
 ### IVW-013 受控驱动实收参数与协议报文
 
 - 用例级别：L5/L6
-- 操作步骤：按 IMB-010、驱动一致性指南及设计的出站表分三组记录。第 1、2 组用候选、真实壳、独立节点与 `mock_codex_app_server`、`mock_acp_harness`，同时核对进程及替身实收。第 3 组只在节点测试内使用声明扩展能力的受控驱动，单列驱动实收。三组与 IVW-012 的前端出站、IVW-014/015 的真实驱动分开。
+- 操作步骤：按 IMB-010、驱动一致性指南及设计的出站表分三组记录。第 1、2 组用 Vue 生产版、真实壳、独立节点与 `mock_codex_app_server`、`mock_acp_harness`，同时核对进程及替身实收。第 3 组只在节点测试内使用声明扩展能力的受控驱动，单列驱动实收。三组与 IVW-012 的前端出站、IVW-014/015 的真实驱动分开。
   1. 先测启动、已纳管历史、主题和普通设置。再分别从冷态显式打开驱动页及新建表单，按 ACP-057 并发三次同作用域能力查询，另测取消一位、同代热读、禁用、失败与冷却。对照目录与同驱动两条已有会话的独立声明。
   2. 对两内置适配器核对 `optionDescriptors`，先记录探测后进程及报文基数。按 `codex_app_server_interop.rs` 与 `driver_model_permission_switch.rs` 的 ACP-061，用获准合同客户端分别给创建和冷态更新传未声明非空 `sessionOptions`，给冷态普通发送传未声明非空 `turnOptions`。另以原生支持项正常新建、显式设置单项和重置、普通及排队发送、仅本轮设置、停止、审批、外部登记并发送、卸载恢复和恢复后首发。
   3. 对照 `crates/node/tests/driver_model_permission_switch/` 的 `bindings.rs` 与 `receipts.rs`，使用实际登记且声明会话与单轮选项的测试驱动。分别指定会话键和 `once=selected`，另对同名 `shared` 在两个作用域分别选择 `changed` 与默认 `base`。经节点命令创建、更新、发送两轮、卸载恢复再发。另测无输入登记、带输入外部接管、未声明、错域与撤下能力后的旧选择，逐项对照驱动接口实际收到的配置及每轮参数。
@@ -382,7 +417,7 @@
 ### IVW-014 真实 Codex 的桌面往返和原生恢复
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在隔离且获准使用的专用测试账号和模型环境，按实机指南运行真实 Codex 的 DESK-009、real_codex_resume_matrix、real_codex_shared_cancel 和 real_capability_cache_matrix，逐个核对实际命中。另从真实候选进入两条合法会话，分别走默认建会话、连续两轮、单项显式改动、释放后原生恢复与首发，检查浏览历史和取消一条会话时另一条的下一轮。按 IVW-013 的原生组核对实际进程、按需 `model/list`、启动与回合参数、原生恢复、扩展声明和终态。
+- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。在隔离且获准使用的专用测试账号和模型环境，按实机指南运行真实 Codex 的 DESK-009、real_codex_resume_matrix、real_codex_shared_cancel 和 real_capability_cache_matrix，逐个核对实际命中。另从真实 Vue 桌面进入两条合法会话，分别走默认建会话、连续两轮、单项显式改动、释放后原生恢复与首发，检查浏览历史和取消一条会话时另一条的下一轮。按 IVW-013 的原生组核对实际进程、按需 `model/list`、启动与回合参数、原生恢复、扩展声明和终态。
   - **整合**　按驱动实机指南独立核实 Codex 真实入口、版本、准入和隔离配置。可在无专用账号、无计费条件下完成时，运行对应的 `real_capability_cache_matrix`，只探测按需 `model/list`、实收能力与观测缓存，检查冷态、并发单飞、热复用、跨节点隔离及零提示。另用同版受控下行完整核对桌面和独立节点的参数与报文。**发布**　按上述原流程完成需要专用环境、凭据、授权和推理的真实部分。
 - 预期结果：真实模型返回可核实的目标结果，实际入口及协议报文符合 IVW-013 原生组，恢复沿用原线程，不额外注入历史、不把观测值写回。取消仅影响指定目标，另一会话可继续。当前扩展描述符为空，原生请求无额外扩展键，未声明选项的拒绝由 IVW-013 单独验证。逐列核对进程退出、加载、续聊与缓存边界，不用探针替代桌面操作，不推断服务端缓存命中。缺授权、登录、实际推理或出站证据时分列未验证。
   - 真实无计费探测、受控实收、真实推理分别判定。保留入口协商、能力或准入失败并查清来源。当前可做的无计费验证、因整合引起的拒绝或实际执行故障不可后置。仅已证明独立外部环境受限的分项交原专项，其他驱动或受控替身均不能代签 Codex。
@@ -390,7 +425,7 @@
 ### IVW-015 真实标准 ACP 的桌面往返和原生恢复
 
 - 用例级别：L6
-- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。使用实机指南的独立测试环境和已授权标准 ACP 实际入口，核对 Pi 的 DESK-009、real_acp_matrix 的默认与可安全选择的非默认模式、real_capability_cache_matrix。另在真实候选上按 IVW-014 的会话顺序操作，按当前协商能力核对按需 initialize、session/new、session/prompt、session/resume 或 session/load、显式设置及取消。区分预览读取与实际恢复，核对第一轮、续聊、进程资源与原生出站。
+- 操作步骤：以下完整流程按本例所列整合和发布条件分项执行。使用实机指南的独立测试环境和已授权标准 ACP 实际入口，核对 Pi 的 DESK-009、real_acp_matrix 的默认与可安全选择的非默认模式、real_capability_cache_matrix。另在真实 Vue 桌面上按 IVW-014 的会话顺序操作，按当前协商能力核对按需 initialize、session/new、session/prompt、session/resume 或 session/load、显式设置及取消。区分预览读取与实际恢复，核对第一轮、续聊、进程资源与原生出站。
   - **整合**　按驱动实机指南独立核实 Pi 真实入口、版本、准入和隔离配置。可在无专用账号、无计费条件下完成时，运行对应的 `real_capability_cache_matrix`，只探测按需 `initialize`、实收能力与观测缓存，检查冷态、并发单飞、热复用、跨节点隔离及零提示。另用同版受控下行完整核对桌面和独立节点的参数与报文。**发布**　按上述原流程完成需要专用环境、凭据、授权和推理的真实部分。
 - 预期结果：真实标准 ACP 而非其他协议，合成问题获得可核实回复。沿用原生会话身份，默认和单项设置、恢复及首发符合 IVW-013 原生组，不重复设置。当前扩展描述符为空，原生请求无额外扩展键，未声明选项的拒绝由 IVW-013 单独验证。浏览不唤醒，停止不影响旁路会话。未声明、不支持、被拒和缺少实机条件分别记录。需验证恢复时使用支持该路径的真实环境，另一轨道成功不能代替。
   - 真实无计费探测、受控实收、真实推理分别判定。保留入口协商、能力或准入失败并查清来源。当前可做的无计费验证、因整合引起的拒绝或实际执行故障不可后置。仅已证明独立外部环境受限的分项交原专项，其他驱动或受控替身均不能代签 Pi。
@@ -398,7 +433,7 @@
 ### IVW-016 普通双进程的会话、共享队列和审批闭环
 
 - 用例级别：L6
-- 操作步骤：用真实候选、独立节点、另一本机获准客户端及受控原生程序。在临时工作区新建、浏览、输入、显式跟随、排队到三条、从两端竞争末位、取消并回填未派发消息。使用超过 4096 字节、中段及末尾带合成标记的用户输入、已完成助手消息与已取消排队输入，在历史重读后确认 `message` 引用和不超过 1024 字节的预览，分别按 VMSG-001 复制及 VCTX-004 回填。驱动发主子审批和多题，分别从两端同时决定、取消和只查看来源。保持另一会话输出，切换、掉线、重开及恢复。用可丢弃外部会话比较浏览、仅登记、发送接管。再对合成会话编辑回退并检查文件。比对节点摘要、主子顺序、原生实收与重开历史。
+- 操作步骤：用真实 Vue 桌面、独立节点、另一本机获准客户端及受控原生程序。在临时工作区新建、浏览、输入、显式跟随、排队到三条、从两端竞争末位、取消并回填未派发消息。使用超过 4096 字节、中段及末尾带合成标记的用户输入、已完成助手消息与已取消排队输入，在历史重读后确认 `message` 引用和不超过 1024 字节的预览，分别按 VMSG-001 复制及 VCTX-004 回填。驱动发主子审批和多题，分别从两端同时决定、取消和只查看来源。保持另一会话输出，切换、掉线、重开及恢复。用可丢弃外部会话比较浏览、仅登记、发送接管。再对合成会话编辑回退并检查文件。比对节点摘要、主子顺序、原生实收与重开历史。
   - 使用 Windows 真实 WebView2 与普通独立节点，按 `testing/guides/vue-workbench.md` 分开运行 `Compose`、`Queue`、`Frames`、`SharedQueue` 和 `SharedApproval`。逐入口对照受控下行实收、实际窗口动作、节点历史及回执。双窗组还要证实两次调用重叠。
 - 预期结果：长消息复制和回填均与原文逐字节一致，未触发额外发送。宿主统一定序和裁决，队列不超限，失败保留草稿，不转向或自动打断。每项最多一次有效裁决，原生实收与确认一致，子视图无独立裁决。停止和关窗不株连另一任务。外部浏览在正式会话中零登记，接管仅按选择发生。编辑只裁剪对话、文件不变。重开后按授权和实际进度恢复，无重复、丢失、串会话或失焦。
   - 编辑与回填、长帧、双端竞争各有实证。单窗三条入队或第四条被拒不代替两端竞争，同一审批只裁决一次。未由这些入口覆盖的复制、迟到、外部接管及故障分支仍须另行实测。
@@ -406,7 +441,7 @@
 ### IVW-017 BR-01 认领后登记失败与正式引用保护
 
 - 用例级别：L6
-- 操作步骤：沿用 DBND-007 的真实节点与测试屏障，在隔离根向既有会话及已登记外部会话各送两张合成图。分别让认领前明确拒绝、两图认领已提交后执行登记失败、已交付后回执丢失。对照首次外部登记失败、已接纳队列出队失败和成功路径。用节点侧既有测试读口核对认领、引用、消息、取消、实发次数和重开结果，用候选前端复现同类回执并检查提示和后续请求。
+- 操作步骤：沿用 DBND-007 的真实节点与测试屏障，在隔离根向既有会话及已登记外部会话各送两张合成图。分别让认领前明确拒绝、两图认领已提交后执行登记失败、已交付后回执丢失。对照首次外部登记失败、已接纳队列出队失败和成功路径。用节点侧既有测试读口核对认领、引用、消息、取消、实发次数和重开结果，用 Vue 生产前端复现同类回执并检查提示和后续请求。
   - 让已派发的两次独立请求在认领前、认领后分别返回相同 `capability_unsupported`，另测派发前本地中止和切换后迟到拒绝。逐次核对节点临时行与正式引用、文件、客户端显示、重选、释放与下一次提交实参。
 - 预期结果：认领前后和结果不明分开。已认领后登记失败的既有会话零实发、无对应新消息，重开仍保留两条受保护正式引用。界面不代删、不承诺自动释放、不以旧标识换号重发或误报成功，提示核对实际状态。首次登记补偿和已排队取消按各自宿主记录判读，缺回执不能推定未交付，不改既有补偿规则。
   - 拒绝本身不能证明旧租约能重用。归属未明的旧标识不得自动释放、重传或用于新请求。保留可核对的文字和确认有效的附件，明确提示需重选。仅能移除、释放或派发有证据有效的新租约。既有正式引用保持。
@@ -414,9 +449,9 @@
 ### IVW-018 BR-02 同主体连接清理的三种顺序
 
 - 用例级别：L6
-- 操作步骤：按 HINTG-008、DREG-005 在真实节点建立两个独立授权主体，各图使用不同合成内容。甲有两条控制连接、旧临时图及另一会话的正式引用，乙保有独立临时图。甲先关一条，再只关闭最后一条的发送端，保留读端。按 IVL-002 分组固定旧清理先、新暂存先及真正交叠。另设等旧通道完全结束后才重连的对照组。每组在旧清理返回且写线程排空后，先确认新图仍为有效临时项，再从新连接以 `SessionPrompt` 认领一次，放行旧释放或上传的迟到结果，断开并重开存储。另用真实候选和独立节点对照重连后上传、确认发送及旧结果处置。
+- 操作步骤：按 HINTG-008、DREG-005 在真实节点建立两个独立授权主体，各图使用不同合成内容。甲有两条控制连接、旧临时图及另一会话的正式引用，乙保有独立临时图。甲先关一条，再只关闭最后一条的发送端，保留读端。按 IVL-002 分组固定旧清理先、新暂存先及真正交叠。另设等旧通道完全结束后才重连的对照组。每组在旧清理返回且写线程排空后，先确认新图仍为有效临时项，再从新连接以 `SessionPrompt` 认领一次，放行旧释放或上传的迟到结果，断开并重开存储。另用真实 Vue 桌面和独立节点对照重连后上传、确认发送及旧结果处置。
   - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
-- 预期结果：每组均有顺序证据。旧临时图行和文件已清，新图行和文件必须同时存在，原归属、期限及内容无误，认领前零引用。实际交付与历史输入各一次，按 IVW-013 比对原文、附件、启动与回合参数，无额外唤醒、覆写或重发。新图转正后期限清空，重开仍仅目标根一条引用，原正式图不变。乙的临时图在其有效期和连接内不受影响。旧结果不改新草稿，无跨组释放或按主体重复删除。分别记录受控交错与候选实测。新图行与文件同时缺失即失败。仅串行成功、先后不明或 IVS-010 页面刷新均不足以证明交叠组通过。
+- 预期结果：每组均有顺序证据。旧临时图行和文件已清，新图行和文件必须同时存在，原归属、期限及内容无误，认领前零引用。实际交付与历史输入各一次，按 IVW-013 比对原文、附件、启动与回合参数，无额外唤醒、覆写或重发。新图转正后期限清空，重开仍仅目标根一条引用，原正式图不变。乙的临时图在其有效期和连接内不受影响。旧结果不改新草稿，无跨组释放或按主体重复删除。分别记录受控交错与 Vue 生产版实测。新图行与文件同时缺失即失败。仅串行成功、先后不明或 IVS-010 页面刷新均不足以证明交叠组通过。
   - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。
 
 ### IVW-019 四档过程的流式状态和步骤耗时
@@ -428,13 +463,13 @@
 ### IVW-020 统一主题名称、旧名命中与偏好隔离
 
 - 用例级别：L6
-- 操作步骤：在导航轨、外观页与命令中心对照 daylight、obsidian、slate。逐一按日光、黑曜石、岩灰和当前名称过滤，键盘选择后重开并切换节点、进入仅通知视图、刷新窗口。核对两套入口的默认主题、本地存储读写及另一独立窗口。
-- 预期结果：Vue 默认明亮白昼，另两项为深空黑、深海蓝灰，标识不变。旧名和新名均命中对应主题，所有可见入口使用统一新名。左轨主题位于设置上方，临时选择在同窗口生效且不覆盖既有长期偏好。旧生产默认不变，受限身份不获会话权限。
+- 操作步骤：在导航轨、外观页与命令中心对照 daylight、obsidian、slate。逐一按日光、黑曜石、岩灰和当前名称过滤，键盘选择后重开并切换节点、进入仅通知视图、刷新窗口。核对生产根的默认主题、本地存储读写及另一独立窗口。预置旧主题键并记录对所有旧键的读写删除与枚举。
+- 预期结果：Vue 默认明亮白昼，另两项为深空黑、深海蓝灰，标识不变。旧名和新名均命中对应主题，所有可见入口使用统一新名。左轨主题位于设置上方，临时选择在同窗口生效且不覆盖既有长期偏好。旧键不读、不改、不删，主题和展示密度仅在本窗生效，受限身份不获会话权限。
 
 ### IVW-021 双内核工作台负载与阅读位置
 
 - 用例级别：L6
-- 操作步骤：运行 npm --prefix clients run bench:workbench，核实两内核载入候选。按源版同平台、视口和采样方式，分别记录 20 个各有一万条历史的会话、每会话 100 个独立正文增量、20 次输入、五万文件索引、真实大型差异计算、变高 Markdown 前插和滚动。区分浏览器冷启动、稳定期与真实壳。另在 IVS-009 原生环境实测命中快照的首屏和本机驱动输出至客户端收到增量。
+- 操作步骤：运行 npm --prefix clients run bench:workbench，核实两内核载入 Vue 生产版。按源版同平台、视口和采样方式，分别记录 20 个各有一万条历史的会话、每会话 100 个独立正文增量、20 次输入、五万文件索引、真实大型差异计算、变高 Markdown 前插和滚动。区分浏览器冷启动、稳定期与真实壳。另在 IVS-009 原生环境实测命中快照的首屏和本机驱动输出至客户端收到增量。
 - 预期结果：最终各会话的 100 个标记顺序完整，输入焦点和 20 次采样保留，监听释放，无无关正文刷新或页面错误。文件末端可检索、差异定位正确，前插锚点偏移绝对值不超过源脚本 1 像素。记录各组中位数、P95、帧与展示批次。单列原生有效快照首屏不超过 200 ms、本机增量 P95 不超过 50 ms 的基线核对，超限保留原结果，无既定预算的指标不虚设阈值。
 
 ### IVW-022 双内核长时间回收与待决连续性
@@ -446,7 +481,7 @@
 ### IVW-023 真实文件、工作树和运维往返
 
 - 用例级别：L6
-- 操作步骤：用独立合成仓库、两次不同内容的同路径提交、受控驱动和实际候选。创建子目录、派生工作树、对照原目录，执行受支持的结构化审查并从历史和实时区分别读取差异、选行、复制和引用。对照不支持、归档后恢复、清理取消及仅对本轮独有工作树明确清理。以有权身份在隔离根配置和移除测试驱动，查看账单、执行冷态瘦身、生成诊断和备份，使用匹配版本的 auri backup verify 复核。远程组只执行获准路径，并核对文件和工具分段读取。
+- 操作步骤：用独立合成仓库、两次不同内容的同路径提交、受控驱动和实际 Vue 生产版。创建子目录、派生工作树、对照原目录，执行受支持的结构化审查并从历史和实时区分别读取差异、选行、复制和引用。对照不支持、归档后恢复、清理取消及仅对本轮独有工作树明确清理。以有权身份在隔离根配置和移除测试驱动，查看账单、执行冷态瘦身、生成诊断和备份，使用匹配版本的 auri backup verify 复核。远程组只执行获准路径，并核对文件和工具分段读取。
   - **整合**　在 Windows 实窗上分开记录工作区与工作树、工作台设置、运维与备份操作的真实结果。用带合法可瘦身记录的非空副本核对处理数、受保护项和重开。另在受控加密连接核对可执行的远端分段和身份拒绝。**发布**　需要独立设备授权的现场远端组再按原步骤完整复验。
 - 预期结果：实际目录、分支、历史和实时内容与所选目标相符，查看不写磁盘或代发消息。审查仅走既有命令，未授权无写入。工作树清理由节点裁决，保留源目录和未选资源。配置保存、重载、实际生效和错误可区分。账单与宿主一致，瘦身不丢受保护内容，备份可核验，诊断脱敏，远端不获得本机路径或管理权限。
   - 空数据或仅确认工具已启动不证明运维生效。本机实收、受控远端和设备授权结果独立，不能根据本机成功推断远端权限。
@@ -534,7 +569,7 @@
 ### CTI-006 单会话与二十会话合成负载对照
 
 - 用例级别：L5
-- 操作步骤：运行 `npm --prefix clients run bench:timeline`，相同平台、Node 版本和构建模式下，原投影与候选分别使用相同初始历史及输入序列。单会话分别用 100、1,000、10,000 行，再用 20 个独立会话按同一时钟交错回放并注明每会话行数。稳态各组至少 3 轮，每轮 1 秒，每会话每秒 100 个独立正文帧，逐帧更新并按键读取。计时外比对结束状态。
+- 操作步骤：运行 `npm --prefix clients run bench:timeline`，相同平台、Node 版本和构建模式下，原投影与共享索引分别使用相同初始历史及输入序列。单会话分别用 100、1,000、10,000 行，再用 20 个独立会话按同一时钟交错回放并注明每会话行数。稳态各组至少 3 轮，每轮 1 秒，每会话每秒 100 个独立正文帧，逐帧更新并按键读取。计时外比对结束状态。
 - 预期结果：每轮单会话 100 帧、20 会话共 2,000 帧逐一处理，无跨会话刷新，最终状态一致。报告实际帧数、采样数、投影耗时中位数和 P95、通知及受影响行数、全量操作次数与独立冷路径成本。对照源版同机样本排查退化，不把历史微秒数当作跨平台预算。此项只计投影，展示批次、Markdown 解析、DOM 和界面帧率另测。
 
 ### VSMS-001 授权入口与普通目录创建
@@ -576,7 +611,7 @@
 ### VSMS-006 双内核管理闭环
 
 - 用例级别：L6
-- 操作步骤：按 VPRD-003 分别以无桥、只读和可写状态进入候选。用合成桥进入授权节点，完成新建、改名、归档、查看归档、恢复和彻底删除。对归档和删除先按 Esc 再重开，检查目标、风险文案和焦点。延迟回执时双击，另在确认中撤销权限。
+- 操作步骤：按 VPRD-003 分别以无桥、只读和可写状态进入 Vue 生产版。用合成桥进入授权节点，完成新建、改名、归档、查看归档、恢复和彻底删除。对归档和删除先按 Esc 再重开，检查目标、风险文案和焦点。延迟回执时双击，另在确认中撤销权限。
 - 预期结果：无桥不回退示例，摘要页仅授权节点新增管理入口，初始调用不变。弹窗明确目标，删除说明不可撤销及原生记录风险。Esc 单次仅取消当前层并恢复焦点，撤权关闭弹窗，均无误发。成功操作各有唯一对应请求与列表变化。宽窄窗操作均可达，无页面溢出或未捕获异常。
 
 ### VSMS-007 双内核快照与阅读位置
@@ -588,13 +623,13 @@
 ### VSMS-008 Windows 隔离空宿主只读验证
 
 - 用例级别：L6
-- 操作步骤：用 IVS-009 的候选 Release 与同版独立节点，指定本次新建的空数据和日志目录。核对握手、窗口可访问性树、节点选择器与会话列表，切换普通视图并关闭，不提交会话操作。关窗后先检查同一节点仍可应答，再正常停止本次节点。
+- 操作步骤：用 IVS-009 的正式 Release 与同版独立节点，指定本次新建的空数据和日志目录。核对握手、窗口可访问性树、节点选择器与会话列表，切换普通视图并关闭，不提交会话操作。关窗后先检查同一节点仍可应答，再正常停止本次节点。
 - 预期结果：真实桥显示本机在线、摘要加载完成且为空，管理入口可达，普通视图均为空。无示例、驱动启动或会话写入，关闭桌面不停止节点，显式停机后才退出。只观察到启动日志不能判定页面通过。
 
 ### VTLM-001 跨块流式解析和安全降级
 
 - 用例级别：L3
-- 操作步骤：用含 CRLF、表格分隔行、空行、围栏内空行、跨片闭合围栏和链接的文本逐字符追加，记录稳定块引用与重解析范围。再跨块替换并清空，分别与一次完整解析深比较。分别通过两入口的解析模块检查 Shell URL 片段、CSS 色值、Python、Rust 和 TypeScript 代码。单独让一条消息解析失败。
+- 操作步骤：用含 CRLF、表格分隔行、空行、围栏内空行、跨片闭合围栏和链接的文本逐字符追加，记录稳定块引用与重解析范围。再跨块替换并清空，分别与一次完整解析深比较。通过工作台共用的 Markdown 解析器及 Vue 真实消息组件分别检查 Shell URL 片段、CSS 色值、Python、Rust 和 TypeScript 代码。单独让一条消息解析失败。
 - 预期结果：换行归一化，稳定前缀复用，未闭合围栏内的空行不截断代码，闭合与替换后结构和词法结果与完整解析一致。Shell 片段和 CSS 色值不误作注释。解析失败只降级该条为安全原文，其他消息及待决卡仍可读。
 
 ### VTLM-002 从已应用快照开始跟随
@@ -677,13 +712,13 @@
   - 明确失权保留原因并清除原目标的草稿和跟随意图，旧在线事件或将来重新授权均不能恢复。仅短断且重新确认原目标有权时可以恢复允许保留的内容和意图，附件须重新选择，无旧请求重放或跨会话影响。
   - 拒绝本身不能证明旧租约能重用。归属未明的旧标识不得自动释放、重传或用于新请求。保留可核对的文字和确认有效的附件，明确提示需重选。仅能移除、释放或派发有证据有效的新租约。既有正式引用保持。
 
-### VPRM-005 候选输入、排队和停止
+### VPRM-005 输入、排队和停止
 
 - 用例级别：L6
 - 操作步骤：选择冷会话，聚焦键入，推送连续正文增量。令节点声明支持转向，再分别模拟输入法组词回车、Shift/Ctrl/Meta 加回车，再以普通回车提交。推送运行摘要后输入并排队，模拟队满再次提交。测试有草稿、有选区和清空且无选区时的 Ctrl+C，另一次用按钮停止。
 - 预期结果：流更新保持焦点和输入内容。仅一个主操作随状态切换，组词和组合键不提交，普通回车发送或排队各一次，满队保留原稿。仅运行且无草稿无选区时快捷停止，按钮停止同样各发一次取消。全程无预热、配置写入或转向命令。
 
-### VPRM-006 候选引用、草稿附件预览与窄窗安全
+### VPRM-006 引用、草稿附件预览与窄窗安全
 
 - 用例级别：L6
 - 操作步骤：键入 @，按 Esc 收起并重新打开，选长路径后纯引用发送。点击含行号引用，确认实时来源并返回。选择文本、带标签的长文本、损坏或不支持格式的文件，另粘贴合成图片。分别点击名称、关闭和移除。延迟本地读取，切至同节点另一会话及另一节点同名会话后放行，再回原会话只发图片。逐次记上传、本地读取、存储、发送和释放次数。注入含 HTML 标记与长连续字符的文件名或拒绝提示，检查节点、命令和元素边界。
@@ -1132,7 +1167,7 @@
 ### VPREF-001 本机偏好恢复与保存失败
 
 - 用例级别：L5
-- 操作步骤：记录存储读写、删除与桥调用。分别从空存储和已有 Vue 阅读宽度、普通侧栏视图及本机最近目录的存储启动。打开本机新建表单，先取消再成功创建，逐项修改偏好并重开两次。分别混入缺项、非法宽度、归档视图和损坏目录数据。另预置不同值的旧入口键，检查当前键缺失、损坏和有效时的访问记录。使获取存储、读键和写键分别抛出含合成路径的异常，检查窗口状态、提示及日志。
+- 操作步骤：记录存储读写、删除与桥调用。分别从空存储和已有 Vue 阅读宽度、普通侧栏视图及本机最近目录的存储启动。打开本机新建表单，先取消再成功创建，逐项修改偏好并重开两次。分别混入缺项、非法宽度、归档视图和损坏目录数据。另预置不同值的旧入口键，同时记录旧键访问和枚举，检查当前键缺失、损坏和有效时的访问记录。使获取存储、读键和写键分别抛出含合成路径的异常，检查窗口状态、提示及日志。
 - 预期结果：空存储使用默认值。仅恢复有效 Vue 偏好，缺失、损坏或无效项使用对应默认值，不影响其他有效项。启动、恢复及取消无回写，无额外业务命令。显式更新仅写对应 Vue 键，旧入口键不读、不改、不删。存储受限仍可操作，保存失败保留窗口内选择并提示未保存，提示与日志不含路径或异常正文。
 
 ### VPREF-002 分节点最近目录与创建回执
@@ -1144,23 +1179,23 @@
 ### VPRD-002 五区断点、样式与焦点
 
 - 用例级别：L5
-- 操作步骤：取 `fc0232cf:docs/plans/frontend-integration-prep/inventory-and-matrix.md` 第 83～102 行 V01～V16。隔离运行该提交的 Vue 基线与本次 Vue 候选，在 Chromium 和 WebKit 分别逐项配对，对齐合成数据、权限、交互状态、主题、字体、缩放、像素比、视口与平台安全区。按各行组合覆盖 1440×900、1920×1080、1024×700、390×600 等尺寸。双内核从 1440 像素宽进入候选会话，切换三主题、三平台安全区。扩大至 1920 像素宽，用指针和键盘分别把两栏推过两端，单独首次打开审阅，再设非默认宽度。逐对经过 1140/1139、809/808、768/767、640/639，再测 390×600 并回宽窗。加载长代码和长列表，键盘打开叠层弹窗，输入法组合中及结束后分别按 Esc。在 390×600 切换设置分组与子页，展开审批所有选项后悬停消息操作条，并在列表底行打开右键菜单。逐项留脱敏对照图、关键元素边界、命中对象、焦点、操作结果与差异说明。
+- 操作步骤：取 `fc0232cf:docs/plans/frontend-integration-prep/inventory-and-matrix.md` 第 83～102 行 V01～V16。隔离运行该提交的 Vue 基线与本次 Vue 生产版，在 Chromium 和 WebKit 分别逐项配对，对齐合成数据、权限、交互状态、主题、字体、缩放、像素比、视口与平台安全区。按各行组合覆盖 1440×900、1920×1080、1024×700、390×600 等尺寸。双内核从 1440 像素宽进入生产版会话，切换三主题、三平台安全区。扩大至 1920 像素宽，用指针和键盘分别把两栏推过两端，单独首次打开审阅。在左栏、普通协作区与审阅模式分别调到非默认值，依次双击各分隔条，记录本栏和另两种宽度。再设三个不同的非默认值，逐对经过 1140/1139、809/808、768/767、640/639，再测 390×600 并回宽窗。加载长代码和长列表，键盘打开叠层弹窗，输入法组合中及结束后分别按 Esc。在 390×600 切换设置分组与子页，展开审批所有选项后悬停消息操作条，并在列表底行打开右键菜单。逐项留脱敏对照图、关键元素边界、命中对象、焦点、操作结果与差异说明。
   - 双内核分别以长历史首次打开，未滚轮、未点回底时记录 300 ms 时和布局稳定后的 `scrollHeight - clientHeight - scrollTop`。在 1024×800 缩到 1024×700 及仅阅读区高度改变时分别检查自动跟随与手动上翻。记录实际高度、底距、可见锚点和控件命中。再让视口增高，浏览器自动收回滚距后在下一任务缩短，不合成滚动事件。检查底距与回到最新按钮，再用真实滚轮上翻、缩短、还原及点击回到最新。
-- 预期结果：默认 Daylight，可切 Obsidian、Slate。初始五区宽 48、264、自适应、340、40 像素。可用空间足够时左栏限制在 240～360 像素，协作区限制在 260～700 像素，审阅默认 660 像素，空间不足时随可用区缩窄。越过各下限依次转协作抽屉、侧栏与阅读区分显、双轨 42/36、隐藏右轨且协作可达。回宽窗恢复调宽值。控件受控，无原生 select，三层变量、实色层次与安全区生效，仅指定容器滚动，外壳双轴无溢出。组合中不返回，结束后逐层关闭并还焦。窄窗设置导航和表单可见可达，悬浮条不遮挡审批按钮，底行菜单空间不足时上翻或避让且各项可操作。按 V01～V16 分内核列明一致、已批准的变化、既有问题与新增偏差，既有截图不替代同条件复测。
+- 预期结果：默认 Daylight，可切 Obsidian、Slate。初始五区宽 48、264、自适应、340、40 像素。可用空间足够时左栏限制在 240～360 像素，协作区限制在 260～700 像素，审阅默认 660 像素，依次双击只将目标宽度复位为 264、340、660 像素，切换审阅不重置普通值。空间不足时只按可用区临时钳位，不覆盖用户选择及复位值。越过各下限依次转协作抽屉、侧栏与阅读区分显、双轨 42/36、隐藏右轨且协作可达。回宽窗恢复调宽值。控件受控，无原生 select，三层变量、实色层次与安全区生效，仅指定容器滚动，外壳双轴无溢出。组合中不返回，结束后逐层关闭并还焦。窄窗设置导航和表单可见可达，悬浮条不遮挡审批按钮，底行菜单空间不足时上翻或避让且各项可操作。按 V01～V16 分内核列明一致、已批准的变化、既有问题与新增偏差，既有截图不替代同条件复测。
   - 首次跟随及跟随中缩窗后稳定底距绝对值小于 2 CSS 像素，不能靠手动回底校正。手动上翻保持原可见锚点。审批及菜单的可点击区域和高度均需独立核对。
 
 ### VPRD-003 桥接顺序、摘要竞态与关窗
 
 - 用例级别：L5
-- 操作步骤：先无桥访问候选根路径，再记录测试桥监听、读取、发帧及释放顺序。依次延迟、返回空列表、失败、拒权。在较早列表完成前推送更新，切换节点并制造断线，显式重连后交付旧连接响应。有活跃任务时取消关窗，再确认关闭，检查卸载后计数。另起一组，同一远端从 C1 换到 C2，在新连接建立在途查询、摘要与会话流订阅，取其实际 `requestId`、`subscriptionId`。仅在测试桥构造同号事件，依次投递错节点、缺节点、缺代次和 C1 的命令回执、摘要和会话增量，再给出 C2 的正确对应帧。分别插入 C1 的 `goodbye`、订阅关闭及 `auriga://remote-node-state` 断线状态，最后令 C2 断线。
+- 操作步骤：先无桥访问 Vue 生产根路径，再记录测试桥监听、读取、发帧及释放顺序。依次延迟、返回空列表、失败、拒权。在较早列表完成前推送更新，切换节点并制造断线，显式重连后交付旧连接响应。有活跃任务时取消关窗，再确认关闭，检查卸载后计数。另起一组，同一远端从 C1 换到 C2，在新连接建立在途查询、摘要与会话流订阅，取其实际 `requestId`、`subscriptionId`。仅在测试桥构造同号事件，依次投递错节点、缺节点、缺代次和 C1 的命令回执、摘要和会话增量，再给出 C2 的正确对应帧。分别插入 C1 的 `goodbye`、订阅关闭及 `auriga://remote-node-state` 断线状态，最后令 C2 断线。
   - 再让旧页 `desktop_bootstrap_state` 延迟，在非缓存的 `pagehide` 和卸载后分别返回成功及错误，并让新页先完成初始化。对照浏览器前进后退缓存保留页的恢复。分开记录观察注册、释放和有效回调数。
 - 预期结果：无桥显示不可用且无示例。先监听再读启动状态，复用握手，无重复 Hello。先呈现节点摘要，加载、空、失败、无权限可区分，未授权信息不可见。推送不被旧列表覆盖，失联可见，旧连接回执无效。取消保留工作台，确认后订阅、窗口事件与定时器回到基线，迟到消息无副作用。同号旧帧既不结清新请求，也不更新摘要、正文、已应用游标或关闭新订阅。仅匹配节点的 C2 正例各生效一次，C2 断线只影响该连接。本机与其他节点的同号对照仍独立可用。
   - 销毁后回到旧页的启动结果不得新注册或恢复窗口观察。新页和合法恢复页每种观察至多一份，计数和实际交付均匹配。受控迟到试验不能替代十次真实壳刷新和交叠退订。
 
-### VPRD-004 候选工作台业务往返与内容安全
+### VPRD-004 生产工作台业务往返与内容安全
 
 - 用例级别：L5
-- 操作步骤：在两节点同名会话及同节点第二会话分别输入草稿，切换时推送后台流与待审批事件。发送文件引用，查看时间线，取消一次操作再按授权处理审批。注入带 HTML、危险链接及未闭合代码块的 Markdown。往返文件、审阅选行、子代理、任务、原始载荷与设置，复测只读角色和无正文外部接管。
+- 操作步骤：在两节点同名会话及同节点第二会话分别输入草稿，切换时推送后台流与待审批事件。发送文件引用，查看时间线，取消一次操作再按授权处理审批。注入带 HTML、危险链接及未闭合代码块的 Markdown。往返文件、审阅选行、子代理、任务、原始载荷与设置，复测只读角色和无正文外部接管。按 WKBN-054、VSBR-002、VSTG-001～003、VTLM-007/008、VGAT-004/006、VSYS-001、VEXT-003、VREF-002 和 VFIL-003 分别关联两个内核的交互、真实调用参数与取消后的零裁决记录。
 - 预期结果：草稿按节点和会话隔离，后台更新不抢焦或跳台，引用回填当前会话，审批按服务端选项且取消不误批。正文与代码仅由受控 Vue 节点渲染，危险内容不执行。协作五类内容归属正确，设置四组十二页按权限可达，只读不越权。仅登记允许空正文和空附件，发送并接管要求非空白正文。
 
 ### VPRD-005 本机偏好与远程目录生命周期
@@ -1178,3 +1213,345 @@
 - 预期结果：旧样例在迁移前、迁移后样例在 #582 及后续各组、当前示例在受测版均须原样编译运行。导入、构造、匹配、对话、取消与清理断言通过。两个门禁均实际执行并通过。
   - 迁移点为 `45d15eef`。示例仅在 `Delta` 构造与匹配处补 `background: false` 和 `display: None`。迁移说明须区分这组样例值与实际事件值。旧源在迁移后因缺两字段产生的 E0063、E0027 保留原失败，单独列对照，不要求该旧源在迁移后原样通过。其他错误、漏跑或改写旧样例不能按该例外处理。
   - 旧工厂无需补实现新方法，缺省声明沿用原判断。既有调用、配置、权限、原生报文和缓存规则不变。源码迁移不扩大运行时协议或驱动能力。
+
+### DESK-006 两包分层、Vue 静态边界、五道样式防线与双内核回归
+
+- 用例级别：L1/L3/L5
+- 操作步骤：按 IVS-002～004 从两锁干净安装。分开编译协议包和桌面，检查协议客户端 ES2023 环境、严格类型、编译器 API、应用构建与类型输出。列明 Vue 模板、脚本、样式、共享代码、测试及协议源码的实际扫描范围。依次加入漏扫、反向导入、原始 HTML、原生选择控件与预览混入的隔离样本。两核切换三平台标记，操作弹出框、嵌套焦点栈和长内容滚动区，在流式更新中持续输入。核对三平台工作流、桌面全特性编译和测试报告。
+- 预期结果：协议包不依赖 DOM、Tauri 或桌面应用。构建输出互不覆盖，每项违规在目标检查上被检出，正常图通过。受控控件可由键盘与辅助技术操作，焦点逐层返回。三层语义变量、三平台安全区、实色分层与受限滚动生效。文档和外壳不溢出，无焦点丢失、控制台或脚本错误。Windows 实机与其他平台目标及原生运行按 IVS-004 分列。
+
+### WHS-001 目录请求与自定义校验
+
+- 用例级别：L5
+- 操作步骤：分别为原生和标准 ACP 目录项提供非空推荐参数与无参数样本。核对条目标识、显示名、启用状态和未配置的路径及权限，捕获 Vue 实际发送的字段集合。自定义表单输入现有、保留、非法及合法 ID 和有序参数。
+- 预期结果：目录模型保留真实显示信息，不虚构路径或权限。按 VDRV-002，目录添加只发 harnessId、enabled，不带显示名、路径、权限、source 或 customArgs。自定义重名、保留或非法 ID 拒绝，合法参数保序。
+
+### WHS-002 来源、参数和移除资格独立判定
+
+- 用例级别：L5
+- 操作步骤：对同为标准 ACP 的内置 Pi 和声明式项分别省略参数，再测试原生无参数、仅有非空参数、缺少来源及移除字段的旧回包。交叉测试内置误报可移除、声明式可移除及禁用移除。
+- 预期结果：仅声明式显示自定义标记。标准 ACP、声明式或带非空参数时提供参数编辑，原生无参数及缺少全部判断依据时隐藏。内置即使收到 true 也受保护，非内置须明确 `removable: true` 才具备移除资格，缺省不授权。
+
+### WHS-003 本机设置实际操作和出站命令
+
+- 用例级别：L6
+- 操作步骤：两内核分别打开本机设置，从目录添加内置标准 ACP 项，展开卡片，普通保存、修改参数再清空保存。取消自定义添加后重新打开，提交合法 ID 与参数，再移除自定义项。逐步读取命令记录和回显。
+- 预期结果：目录更新省略来源和参数，内置卡片无自定义标记及移除入口。参数可编辑，普通保存省略 `customArgs`，修改后传入对应数组，显式清空传空数组。取消无写入，自定义提交包含 `declarative_acp` 和输入参数，回显自定义标记，移除命令仅指向获授权的自定义 ID。
+
+### WHS-004 远程与通知端配置隔离
+
+- 用例级别：L6
+- 操作步骤：两内核分别以远程客户端和通知端进入工作台，检查可达设置入口及标签，并比较交互前后的受控桥的命令记录。
+- 预期结果：两种身份均无法进入本机 Harness 管理，无新增 `harness_config_update`、`harness_config_remove` 或 `harness_reload_env`。
+
+### WKBN-001 协议握手、并发命令与订阅释放
+
+- 用例级别：L2/L4
+- 操作步骤：以普通通道和 Vue 预握手桥分别并发握手两次，核首帧、早到状态、未就绪发送、握手拒绝与掉线。对 3 条命令按逆序回复，覆盖各错误类别、重复请求号及错动作。Watch 依次投递修订 5、4、5，分测拒绝、远端关闭、连续退订三次和断开后再退。保留两个在途命令和两个订阅，分别断开通道或发送 Goodbye。在真实壳刷新前后按 IVS-010 对照连接、握手和订阅。
+- 预期结果：普通通道只发一次 Hello，并发调用共用 Welcome。已握手通道不重发 Hello，已登记监听收到对应早帧。未就绪不派发，非法首帧被拒。结果按原请求号和动作交付，冲突拒绝，错误分类脱敏。修订只交付一次 5，拒绝与关闭分别通知并清映射。重复退订只发一次，失联后不再发送，连接状态不可逆。两命令均被拒绝，订阅及断连监听获准确通知。
+
+### WKBN-002 跨轮恢复、游标和多节点时间线隔离
+
+- 用例级别：L2/L4
+- 操作步骤：在共享客户端注入多次滞后和换代，覆盖旧流退订、共同边界、多轮与已展开子域、写缺口、异步重置失败。按 IVW-008、009 检查前台与后台追页。用相同会话标识交错两节点，回放旧页。在共享索引重放 IMB-QA-02、03、IMB-TECH-02、IMB-QA-04，另核 Vue 实际下一请求。
+- 预期结果：新流从已应用水位续接。缺口有界停止，失败走错误回调，子域水位独立。相同键的锚 1、2 依次追加 3→1、4→2、5→2，重放原页后正文分别追加一次、两次，末序 3 和 5。主子续读令牌各自保留，非翻页刷新不覆盖，无令牌时轮号 0 有效。截断预览追加只更新修订并清空旧长度，完整替换才去掉详情引用。主首屏换代清子域，旧代主子迟页不能恢复旧状态。
+
+### WKBN-003 结构化消息、工具详情与子代理分页
+
+- 用例级别：L3/L5
+- 操作步骤：在主子时间线混排代码、思考、单条与连续只读工具、写工具、长输出、文件变更及嵌套委派。触发收展、分段读取和子域正序两页，核对三平台资源定位及当前作用域。
+- 预期结果：全部按受控节点呈现。连续至少两条只读探索才自动成组，遇写操作分隔。长输出按需展开，外置详情按范围续读。差异增删与行号准确。委派可递归进入，子页有序、不重不串，读取失败与取消按 IVW-007 处理。
+
+### WKBN-004 审批选项与跨域终态
+
+- 用例级别：L3/L5
+- 操作步骤：给主会话和子代理投递多项命令、补丁审批，包含不同 kind 和超过四项的选项。展开全部后选择、重复点击，再独立走取消和他端批准、回合取消，核实际命令与两处终态。
+- 预期结果：按语义排序收纳，全部选项可达且保留原标识。选中只提交对应 optionId，取消不批准。处理期间不可双发。来源节点、会话和子代理可辨，终态含实际选择或取消原因，主子同步锁定。
+
+### WKBN-005 会话生命周期、共享队列与临时附件
+
+- 用例级别：L5
+- 操作步骤：按授权订阅摘要，选择既有冷历史并上翻，另新建、筛选归档、取消与确认硬删除。聚焦和输入时记录预热与进程。运行中在另一客户端交错入队，停止并检查队列，上传、移除一件和提交另一件临时附件。
+- 预期结果：权限裁剪正确。历史首屏及上翻不拉起下行，草稿不预热。取消不写，确认仅命中原会话。排队不抢占，停止及未派发状态可核对。移除释放临时租约，已转正附件在重开后可读，详情按 IVW-016～018 和 IVS-016 实证。
+
+### WKBN-006 受控渲染、高频输入与样式安全
+
+- 用例级别：L3/L5
+- 操作步骤：在生产根和独立预览分别加载受控内容。按 DESK-006 切换三平台和长列表，在主子会话注入含标签、危险链接和长代码的合成文本，持续推送增量并键入，记录焦点、值、网络、桥和页面错误。
+- 预期结果：内容不产生脚本执行、越权跳转或额外请求。高频更新不丢字、不移焦，弹层与滚动边界无外溢。仅独立预览提供模拟场景，历史预览参数在正式端无效。
+
+### WKBN-007 外部会话浏览、只读预览与登记
+
+- 用例级别：L2/L5
+- 操作步骤：按 VEXT-001～003 用有权与无权节点分页，交错已登记标识、能力不支持和截断预览。分别退出、仅登记和以原文续聊，核对节点记录、执行进程及前端状态。
+- 预期结果：浏览不驱动真实回合，不创建服务端会话或正式引用。预览受控只读，错误按能力分类，不能发普通命令。登记或续聊只在明确操作后执行一次，列表与授权首屏核实后切入。
+
+### WKBN-008 运维权限、诊断、备份与原始数据检查
+
+- 用例级别：L2/L5
+- 操作步骤：在本机所有者、管理员、远程客户端与仅通知角色间切换。读取状态和目录，执行诊断，分别提交非法与合规物理绝对备份路径。查看条目原始数据，取消及确认停机。按 IVW-023 和 VWIN-003 确认真实效果。
+- 预期结果：本机管理员无需会话权限即可操作，远端无本机管理入口。非法路径零命令，合规备份显示路径、指纹和只读终端恢复指引。诊断脱敏，原始检查器限授权条目且只用文本。无假预设，取消不关机，确认仅针对本机。
+
+### WKBN-009 关窗确认、异常断连和显式重连
+
+- 用例级别：L3/L5
+- 操作步骤：两核覆盖主窗活跃关窗、取消、确认，断连后首次重连失败，再重试成功。打开面板、抽屉和原始检查器，测窄窗。IVS-010、011 另在普通桌面核实窗口与节点。
+- 预期结果：取消保留窗口，确认只关闭对应窗口。失联状态明确可重试，成功后旧流清理、新桥和状态、会话摘要仅各一份有效订阅。窗口、滚动区无外溢与脚本错误。关窗不停止节点和后台任务。
+
+### WKBN-010 多节点客户端独立连接与释放
+
+- 用例级别：L1/L2/L4
+- 操作步骤：在无 DOM 的协议环境并发接入三节点，使用相同会话标识，按节点交错命令、订阅、断连及重连，向被替换的连接投递迟到结果。
+- 预期结果：连接状态、错误、请求和订阅逐节点隔离，单点异常不清理其余节点，旧连接不能向新连接交付或释放。纯客户端不引入桌面桥与页面类型。
+
+### WKBN-011 默认直启、节点分组与附件定位
+
+- 用例级别：L3/L5
+- 操作步骤：从生产根进入全新环境，添加两节点同名历史及同名资源。按四类授权查看分组，访问本机和远端附件，切换及关闭后重新进入。
+- 预期结果：默认可用本机优先，无过时启动选择或独立纯远程页面。节点分组和受限身份准确，附件按授权节点分流，无跨节点读取或名称碰撞。原生分段与拒绝另见 IVS-005。
+
+### WKBN-012 远端节点配对、轮询与恢复
+
+- 用例级别：L3/L5
+- 操作步骤：按 VNOD-001～003 粘贴无效与有效合成码，核对指纹，等待本人核准，观察轮询和失联。交错探活通知，手动重连并移除节点。
+- 预期结果：无效输入零命令，配对信息及时擦除且不进入日志。待审单路串行，批准核对原节点，过期、拒绝和断连可辨。探活合并，重连与移除不影响其他节点，实体设备按 IVS-012 另验。
+
+### WKBN-013 本机网关启停、签发与授权设备
+
+- 用例级别：L3/L5
+- 操作步骤：从无管理权和本机获授权界面尝试启停。确认默认本机随机端口和指定证书配置，生成短期配对码、复制并等待过期，分别操作批准、拒绝和取消撤销、确认撤销。
+- 预期结果：无权者无入口。确认前不启停。临时代码只在允许时可见和复制，过期不可复用。审批按原对象和允许的角色执行，拒绝无设备。撤销只在明确确认后提交，实际授权状态按新设备快照核实。
+
+### WKBN-014 存储账单、软水位和手动瘦身
+
+- 用例级别：L3/L5
+- 操作步骤：在授权本机、远程客户端与仅通知端核对账单。构造水位阈值两侧、统计不可用和切换节点，取消后再明确执行瘦身并刷新。
+- 预期结果：账单与当前节点对应，不把未知显示为零。水位提示不触发自动清理。仅获准角色可以确认瘦身，远端按协议裁剪和脱敏，仅通知端无存储入口。冷态结果另与 IVW-023 真实记录核对。
+
+### WKBN-017 仅通知角色审批和推送绑定撤销
+
+- 用例级别：L3/L5
+- 操作步骤：本机所有者及管理员分别审批普通客户端和仅通知申请，核最小权限、警示与分组指纹。改变推送绑定，逐级取消和确认撤销。再在两种远程角色检查操作与页面内容。
+- 预期结果：不能从仅通知提级，批准与拒绝回执区分。只显示授权摘要及绑定数，不暴露原始令牌、公钥和配对数据。撤销范围和确认对象精确，仅通知角色不获得会话或管理能力。
+
+### WKBN-018 排队取消状态与安全回填
+
+- 用例级别：L2/L3/L5
+- 操作步骤：从历史页和实时追加、替换两条路径投递 promptStatus。运行中排队后取消，重读含合成标记的原始消息，选择可回填项并与已有草稿交错。
+- 预期结果：共享模型和 Vue 均保留持久状态，未派发徽章可见。只回填授权的未发正文，不重复派发，已有草稿受保护，原始文本不执行。
+
+### WKBN-019 三主题、语义样式、安全区与单色图标
+
+- 用例级别：L1/L2/L3/L5
+- 操作步骤：从空配置进入两窗口，经导航和外观页依次切换三主题，按新旧名称搜索。核对变量、差异与语法色、模态遮罩、内联图标和样式分层。切三平台标记，检查键提示、旧偏好读写和角色切换。
+- 预期结果：初始 daylight。明亮白昼、深空黑、深海蓝灰与日光、黑曜石、岩灰均定位原标识。主题留在本窗且不越权。三层令牌和安全区随状态生效，模糊滤镜为 none，驱动和通用图标受控单色、无外部请求、默认对辅助技术隐藏。
+
+### WKBN-020 五区独立调宽、临时钳位与逐层返回
+
+- 用例级别：L2/L3/L5
+- 操作步骤：按 VPRD-002 在宽窗用指针和键盘分别拖到两端，记录左栏、普通协作区、审阅区三种独立宽度。逐条双击分隔条，切换审阅，重新调宽后缩至 390×600，再回宽窗。依次打开抽屉、表单、受控下拉与确认层，组合输入中及结束后按 Esc。 对照无弹层时的输入焦点、本机活动会话关窗的忙碌态及仅通知身份，记录输入与关闭回调、页面尺寸和滚动范围。
+- 预期结果：默认五区为 48、264、自适应、340、40 像素。空间足够时左栏 240～360，协作区 260～700，单独双击仅复位目标至 264、340、660。临时钳位和抽屉不覆盖原选择，受限身份无新入口。组合期间不抢按键，每次只关顶层且焦点回到触发者。 空栈下输入退出不误停运行回合。关窗忙碌时不被 Esc 或命令中心抢占。仅通知身份不能打开会话、协作或原始载荷。
+
+### WKBN-021 共享投影全字段与主子孙待决聚合
+
+- 用例级别：L2/L4
+- 操作步骤：保留合同类型字面量、历史分页、实时追加和替换、显式 null、冷态元数据、主子孙复用标识和环引用样本。将结果与共享索引的逐键、范围、待决和事件通知比对，核旧锚与另一会话不变。
+- 预期结果：结构化字段、计量、时间戳、诊断及网页授权按原协议保留。无效空值不误清已知载荷。待决按归属去重并向祖先聚合，终态退场，循环有界。索引与完整投影一致。
+
+### WKBN-022 防跳台、复合键草稿、租约回收与外部预览
+
+- 用例级别：L2/L5
+- 操作步骤：在同节点两会话、跨节点同名会话和外部预览分别录入草稿、引用与附件，筛选期间交错待答、运行、待审、完成。分测移除单件、硬删除、主动断开或移除节点、离开未接管预览。令首件释放同步失败或异步拒绝。另测短断、撤权与接管成功。
+- 预期结果：非用户选择不换会话。仅消费所属草稿。四类清理逐件核原节点、标识和次数，首件异常不阻止余件。短断保稿，不在新连接释放旧租约，不误删已转正内容。预览零落库，离开销毁，接管不残留预览键。按现行协议核主子孙审批、扩展结果和错误类别。
+
+### WKBN-023 流式 Markdown、过程密度和多题模型
+
+- 用例级别：L5
+- 操作步骤：用共用解析器和 Vue 组件对照完整解析、逐字符流式追加、跨块替换与失败。核 CRLF、未闭合围栏、表格、Shell URL、CSS 色值、Python、Rust、TypeScript。分别驱动四档密度、多题与权限卡、锚点和滚动定位。
+- 预期结果：既有稳定块不被重建，代码和正文按节点渲染，危险链接不可点击，单条失败只降级本条。密度不隐藏待决和失败。推荐不计已确认，单选多选可取消，自定义值受能力门控，提交或跳过后按实际结果锁定并回看。
+
+### WKBN-024 双核阅读、过程密度与待决定位
+
+- 用例级别：L6
+- 操作步骤：用两核测试代码流式高亮和复制，打开顶栏拓扑，切换 expanded、all、compact、zen。注入长工具输出、成功与失败步骤、主子孙待审与待答，逐题翻页、提交或跳过。激活唯一提醒条，向前翻页，再回到最新。
+- 预期结果：展开态显示各过程。全部态默认折叠连续探索组，普通工具预览封顶 196 像素并可续读。紧凑态聚合已完成步骤，专注态保留运行、失败、错误和待决。定位逐层展开祖先并滚至目标、突出显示，无盲批。多题可逐项和全部回看。锚点保持，回底恢复跟随。
+
+### WKBN-025 只读差异引擎、双源加载与快照模型
+
+- 用例级别：L1/L2
+- 操作步骤：以空文件、纯增删、同名、词内变化及长上下文核对行匹配、词差异、折叠和新版坐标。交错语法、差异与搜索高亮。对比内联、三平台分片读取、超限、非成功响应、切走取消及历史补丁，核实际节点参数。
+- 预期结果：结构化片段区间和搜索序号连续，非法或旧版坐标不能引用。只读模型无写入或原始 HTML 通路。按节点选择正确资源，终止后迟到结果无效。已删、二进制、超限和统计不完整均明确提示，历史不读当前文件补缺。
+
+### WKBN-026 文件树、双源审阅及新版行号选择
+
+- 用例级别：L6
+- 操作步骤：按 IVW-005 切换文件清单、筛选、变更与普通文件，检查截断、目录色点、子代理状态和摘要。打开源码、Split，导航差异、折叠和展开、换行、搜索及切文件。点新版行号、按 Shift 反向连选、取消，复制、引用与追问，再点旧版行号。
+- 预期结果：按需加载且旧请求不覆盖当前文件。仅有源码和 Split，五格比例与行数准确。非搜索态连续未改超过五行可折叠，搜索支持前后定位，首次 Esc 关闭搜索。普通文件无变化时回源码，删除文件引导看旧版。新版闭区间规范化并回填当前草稿，旧版不可引用，无还原或写入口。
+
+### WKBN-027 不可变轮次快照与子代理详情返回
+
+- 用例级别：L6
+- 操作步骤：打开内联及旁路历史补丁，改变实时工作区并切换会话。进入协作区子代理详情，切换主子密度，分页和复制已加载记录，核取消归属。从关联文件打开审阅，分别用返回、搜索中 Esc 和再次 Esc，核宽窄窗焦点。
+- 预期结果：快照绑定原条目，实时变化不改历史。子域按正序独立分页，迟到结果不串域，缺页不称完整。复用受控消息及四档密度，取消目标明确。先关搜索再回原子代理，继续退出按来源还焦，无溢出。
+
+### WKBN-028 跨平台目录树、视图与节点选择
+
+- 用例级别：L1/L2/L3/L5
+- 操作步骤：构造盘符、UNC、POSIX 同名路径、多于三条会话与空目录。在默认 264 像素和窄窗，切换三种视图及四态筛选，展开、搜索折叠项、置顶和收合。模拟探活失联及重连，切换角色并重开。
+- 预期结果：父路径消歧且不串节点。默认前三条、搜索与收合准确，状态视图待决优先。归档不作为下次启动视图，受限身份不暴露会话。断线保留选择和手动重连，恢复清提示，设置可达。
+
+### WKBN-029 外部会话单驱动懒加载与双路径接管
+
+- 用例级别：L2/L5
+- 操作步骤：观察初启、切节点、打开列表与切换驱动的请求数，加载更多，令旧请求迟到或显式不支持。打开含截断信息的预览，分别退出、仅登记、带正文及临时附件发送接管。
+- 预期结果：初启与切节点零自动列表请求。显式操作一次仅查目标驱动，旧结果不覆盖，新旧能力都可辨。不支持时提示。预览只读且不落库，登记与续聊参数、主会话确认及失败处理分别符合 VEXT-003。
+
+### WKBN-030 会话上下文菜单与四类受控表单
+
+- 用例级别：L2/L3/L5
+- 操作步骤：对同名会话从上下文菜单打开改名、新建、派生和归档或硬删除表单。逐层取消和确认，复测恢复、目标被替换、重复点击、非法分支、异构或不支持派生，切换清理选项后重开。
+- 预期结果：焦点按层返回，取消零命令，精确参数仅发往原目标。未改配置零隐式覆写，不支持原生分叉时按 VFRK 规则新建独立工作树。清理默认 false，显式选择才传 true。明确拒绝给出可信原因，未确认不自动重试。
+
+### WKBN-031 设置、命令中心与权限的纯模型约束
+
+- 用例级别：L1/L2/L4
+- 操作步骤：按四类角色验证命令生成与过滤，检查错误及诊断脱敏、绝对备份路径、配对码格式、网关指纹和角色裁剪。含二进制、已删和普通文件，交错有效及无效来源。
+- 预期结果：无效输入在派发前拒绝。普通文件打开源码，删除文件引导进入 Split，二进制不作可用源码。客户端可降为仅通知，反向提级或未知角色被拒。受限命令无会话敏感信息，设置无废弃组件及反向依赖。
+
+### WKBN-032 分组设置、配对擦除与停机确认
+
+- 用例级别：L3/L5
+- 操作步骤：在宽窄窗按角色访问四组十二页，嵌套打开设置、连接、配对及确认层，运行中按 Esc。输入含合成端点、指纹和代码的合法或损坏配对信息，重连和移除目标，再取消或确认停机。
+- 预期结果：授权页面可到达，窄窗可返回。Esc 不穿透或误停回合。只接受规定的 https 或 wss 无参数端点及 64 位十六进制指纹，敏感输入立即擦除且无持久化。只对原目标派发，受限角色不能操作本机。
+
+### WKBN-033 网关确认、短期配对与分级撤销
+
+- 用例级别：L3/L5
+- 操作步骤：两核按 VGWY 启停、生成、刷新并等待配对码过期。核对本人授权和两类角色，分别批准、拒绝、验证取消、撤销设备或绑定，交错较新推送和迟到回执。
+- 预期结果：仅授权管理者可见，启用前确认，短期代码按时清除，不擅自复制。不能提升权限，拒绝不含设备。绑定只露脱敏数量，新快照优先。撤销不影响无关设备，DOM 无原始密钥和令牌。
+
+### WKBN-034 本机驱动配置、环境重载与脱敏运维
+
+- 用例级别：L3/L5
+- 操作步骤：两核三主题切换本机与远程。编辑参数但只切启停，分测目录和自定义接入、非法 ID、控制字符、脚本后缀及移除，显式重载环境，另执行诊断与备份。
+- 预期结果：启停不提交未保存参数，不可移除项无删除入口。参数按原边界传递，非法值零派发。确认后一次重载并显示脱敏摘要，远程无本机配置或重载入口。无并发池、熔断或干扰性横幅，运维受 VSYS 权限约束。
+
+### WKBN-035 命令中心快捷键、跨筛选查找与文件定位
+
+- 用例级别：L3/L5
+- 操作步骤：按平台键提示打开命令中心，以键盘过滤并选择归档会话、文件、主题、密度和设置页。加入已删、二进制文件及迟到应答，核对叠层取消和不同身份。
+- 预期结果：结果限当前授权范围，选中切换到正确视图，迟到结果不跳台。普通文件可定位，忽略二进制，已删使用旧差异。取消逐层还焦，不发送业务命令。主题旧中文名称仍可定位对应项。
+
+### WKBN-036 能力门控、任务进度和输入零预热
+
+- 用例级别：L2/L3/L5
+- 操作步骤：交错冷态空列表、能力缺失、支持和不支持配置；切换模型、强度及权限。进入已有及新会话，程序聚焦、Tab、点击和输入。核任务折叠、运行队列、离线重连及取消归档，记录命令和真实下行启动。
+- 预期结果：可选项仅来自声明，观测不回写。仅显式更新触发配置或一次性参数。清单只读，结束及切换不残留进度，零队列不显示。聚焦、挂流与键入预热数为零，离线和归档禁止提交，恢复后重新按权限开放。
+
+### WKBN-037 文件引用、附件、排队与单按钮停止
+
+- 用例级别：L2/L3/L5
+- 操作步骤：输入和选择 @ 路径与行号，交错同名歧义。单独以引用、图片发送，选择和粘贴恰好 16 MiB 与超一字节的附件，预览再移除。运行中分别有稿、空稿、满三条、选区、组合输入和快捷键，另验仅登记及带正文接管。
+- 预期结果：查询精确替换，不可引用项排除，歧义保留原文。合法纯引用或纯图片下行实际非空，超限零上传，预览不消费租约。Enter 有稿入队，满队保稿，空稿可停，无选区才允许 Ctrl+C 停止。组合及 Shift/Ctrl/⌘+Enter 不提交，不出现转向按钮或转向命令。仅登记传 text 为 null，续聊保留正文。
+
+### WKBN-038 单入口清退与有效回归完整性
+
+- 用例级别：L1/L2/L4/L5
+- 操作步骤：逐文件核对源图、类型与样式、锁和实际依赖、测试清单、CI 及原生入口。验证旧面板、启动模式、预热控制器与旧参数不可达。逐一映射原冒烟、安全、生命周期、会话、协作、输入、设置与恢复断言到生产及共享测试。
+- 预期结果：仅 Vue 生产和独立预览按 IVS-002 隔离。旧装配、专属依赖、失效豁免和死引用清退。纯协议、混合文件末四项和真实桥验证仍命中。两核每个行为有实际断言，旧文件名和旧套件总数不作通过依据。
+
+### WKBN-039 生产根启动与五区业务闭环
+
+- 用例级别：L3/L5
+- 操作步骤：两核从正式根进入主窗，串联节点选择、会话管理、外部预览接管、主子阅读、输入和排队、待审与待答、文件和设置。核静默提示、授权收缩、断线、重连和关窗，按 VPRD-004 再以同名节点会话验证隔离。
+- 预期结果：五区、抽屉和分组设置按权限装配。无启动模式弹窗、隐式配置或预热。对话、协作和输入归属一致，待决按真实选项处理。仅通知和只读不越权。关闭与重连各只有一套有效守护及订阅。
+
+### WKBN-040 默认权限、活跃状态机和会话隔离
+
+- 用例级别：L1/L3/L5
+- 操作步骤：切换不同节点同名驱动和权限集，比较目录默认、现有会话观测与未选项。按 WKBN-022 交错状态、筛选、四类清理和预览，核对受控桥的命令、扩展回执与主子孙归属。
+- 预期结果：当前选择只来自获准会话或目标节点的新建声明。未改、默认或未知不能构造显式覆写。终态清除运行状态，筛选期间不跳台；跨域草稿与租约独立。不调用已移除的预热、并发或熔断入口。
+
+### WKBN-041 跨节点新建、默认值与工作树保护
+
+- 用例级别：L4/L5
+- 操作步骤：以无历史节点、同名异能力驱动、空名单、全禁用和离线状态切换新建；分别不改、选回默认、显式改变一项或同时改变。对外部预览、异构与支持派生的会话重开表单，核对会话和归档命令。
+- 预期结果：节点与驱动选择相互隔离。无声明不伪造。默认和未改不下发覆盖，非默认仅传当前合法的项。无权或离线不能创建。外部预览不能派生，降级路径按 VFRK 验证，重复分支与非法分支拒绝。归档或删除不默认清理工作树。
+
+### WKBN-042 本机按需配置、环境重载和远程隐藏
+
+- 用例级别：L1/L4/L5
+- 操作步骤：按 VDRV-001～003 在本机打开普通设置、再进入驱动页，延迟响应并换页。三主题下核对目录添加、启停、程序和参数修改、权限风险、移除及环境重载。远端与仅通知复测入口。
+- 预期结果：普通设置零目录探测。进入获准页面后按需读取，安装说明只读。启停不夹带草稿，参数与危险配置受控，移除及重载只在用户明确选择后发送，反馈按实际回读且不泄密。远端不能访问本机管理。
+
+### WKBN-043 跨节点目录选择、面包屑与空预设
+
+- 用例级别：L2/L3/L5
+- 操作步骤：空存储打开新建表单并填写标题。在本机盘符、UNC 和远程 POSIX 目录间切换，浏览、过滤、返回父层、输入路径、确认与取消。先按 Esc 再重开，延迟节点响应并撤权。
+- 预期结果：无预填假目录。本机最近目录只按 VPREF-002 读取。面包屑、过滤、权限和错误正确。选择层可操作，返回只收起当前层，标题不丢。只向原获准表单回填当前节点路径，不接受旧响应。
+
+### WKBN-044 审查能力、四类目标和权限变化
+
+- 用例级别：L2/L3/L5
+- 操作步骤：按 VREV-001～003 从文件页和命令中心分别打开审查，不改驱动名，只改能力与授权。组合忙闲、排队、待决、只读、离线、已归档和外部预览。提交未提交变更、基线分支、指定提交及自定义指令；测试取消及回执前切换。
+- 预期结果：不支持或无权时隐藏，忙时禁用并有原因。合法请求仅发一次，目标字段、标题及多行原文完整。跟随限于获确认的原会话和代际。拒绝、未知、取消及过期反馈不误清普通草稿，不自动重发。
+
+### WKBN-045 本机与远端新建文件夹
+
+- 用例级别：L2/L3/L5
+- 操作步骤：按 VFLD-001～003 在目录浏览器内展开创建条，核空白、多层、保留名称、冲突、权限、重复提交和失败恢复。成功后核当前父目录及会话表单，另在返回前切节点或关闭。
+- 预期结果：不合规名称不发命令。确认只建一层，受控冲突和无权提供脱敏中文反馈。成功刷新并回填真实路径，可据此明确新建会话。Esc 逐层处理，迟到结果不能污染另一表单。
+
+### WKBN-046 零覆写、静默提醒、按需集成与审批收纳
+
+- 用例级别：L2/L3/L5
+- 操作步骤：在两核串联 D1、D2、D3、D8、D9、D10a。核对默认创建与显式配置，跨会话和断连恢复观察 idleWarning，再分别以新输出、待决、空值与手动中断结束。进入本机驱动页新增、配置、移除及重载。给出超过四个异序审批选项，逐个展开并提交。
+- 预期结果：未改项无下行覆盖，静默提醒不结束任务，恢复后按有效状态呈现，手动中断才发 session_cancel。按需读取与明确写入分开，参数与授权边界不变。审批按 kind 排列、无丢项，逐次回送原 optionId，取消不批准。
+
+### WKBN-047 网页授权和只读诊断
+
+- 用例级别：L2/L3/L5
+- 操作步骤：按 VGAT-006 以本机所有者和其他角色接收 URL 授权、未知模式及含合成标记的诊断通知。分别打开、取消、确认、等待他端处理，记录实际受控请求和 DOM。
+- 预期结果：仅本机所有者在明确操作后按顺序请求打开和答复。其他角色仅见受限指引。无自动外发，来源与状态脱敏。未知和诊断只读，内容不能执行或裁决。
+
+### WKBN-048 保守能力与非图标业务代码检查
+
+- 用例级别：L2/L3
+- 操作步骤：按相同标识不同能力、不同标识相同能力、空列表和仅自定义驱动构造正反对照。检查生产模块、纯函数与测试桥的显示名、默认选择、分支建议、图像及外部能力判断。
+- 预期结果：不以厂商名决定支持，不回填固定驱动。缺失能力从严处理，明确拒图时仍保留合法文档。除获准图标映射外无 codex 专用业务分支。受控桥与当前能力契约一致。
+
+### WKBN-049 图像选择、粘贴和外部能力提示
+
+- 用例级别：L3/L5
+- 操作步骤：从正式输入区在图片能力为假、缺失和明确为真时分别选择与粘贴图片，对照普通文档，记录接受类型、暂存与发送次数。另按 WKBN-029 切换支持列举、预览或不支持的驱动。
+- 预期结果：不支持图片时无图片类型入口，尝试选择或粘贴均提示并且零上传。文档独立判定，获准图片可发送。外部能力标签和提示符合实际声明，不擅自扫描或接管。
+
+### WKBN-050 仅自定义驱动的工作台端到端回归
+
+- 用例级别：L1/L3/L5
+- 操作步骤：两核仅配置不含 codex 的合成自定义驱动，从生产根进入新建、已有会话、文件检视、外部预览和设置。复测无启用驱动，并按 IVS-004 核对三项工程门禁。
+- 预期结果：有条件自动选择时只使用当前节点真实启用的驱动。无数据时不构造虚假名称、分支、能力或厂家默认。可达流程通过，角色限制不变，静态、双核与 Rust 检查分列结果。
+
+### WKBN-051 当前会话证据与取消新建
+
+- 用例级别：L5
+- 操作步骤：打开新建弹窗后取消。令目录和同工具另一会话声明支持恢复，当前摘要依次缺少能力、声明 `supportsNativeResume=false`、明确为真，再切回缺失。交叉设置有历史、运行中、已归档等条件。对可写且能力未知的新会话尝试首次发送。
+- 预期结果：确认新建前可见临时上下文的有效期、空闲回收或退出风险和历史仍可查看的说明，取消不创建会话。仅当前明确为真时说明工具支持恢复，不保证本次成功。其余显示未知与条件式风险，不断言临时或已失效。正常首次发送可达，原有归档限制不变，提示不触发探测或预热。
+
+### WKBN-052 直接输入的回执、重复提交与草稿归属
+
+- 用例级别：L5
+- 操作步骤：以文字和有效附件发起直接发送，延迟回执，尝试重复提交、编辑和移除附件。分别返回同属 `capability_unsupported` 的上下文结束与其他能力错误、暂时不可用、账号限制、非契约异常。再测试手动重试成功、非输入坞调用成功、原草稿版本已变更及作用域清理后迟到的成功和失败回执。
+- 预期结果：未决期间同一输入仅发一次且不可改动。失败保留文字和有效引用，按本次脱敏消息分别给出手动新建、稍后重试或账号指引，不按类别或关键词锁定。结果不明时提醒先核对历史，不断言未发送，非契约异常不暴露原始内容。仅匹配原请求与草稿版本的直接发送成功消费相应输入并清除反馈，其他来源和过期回执不清空新草稿或重建已清理状态。
+
+### WKBN-053 双内核宽窄屏下手动重试与手动新建
+
+- 用例级别：L6
+- 操作步骤：从 Vue 生产根按双内核宽窄视口矩阵打开新建弹窗并取消，依次查看能力缺失、为假和为真的会话。直接发送，模拟暂时失败并附带长串与 HTML 标记，检查输入区后主动重试成功。另一次返回明确上下文已结束的宿主指引，浏览旧历史后手动新建并切回。
+- 预期结果：新建与状态符合 WKBN-051。错误按纯文本换行，无标记生成的元素。首次失败后无额外发送，手动重试仅增加一次发送，成功清除对应草稿和错误。结束提示引导手动新建，旧历史和失败草稿可回看，新建命令仅在确认时增加一次，新会话无旧草稿或自动输入。弹窗与输入区无横向溢出或遮挡，键盘焦点可达，无未处理异常。
+
+### WKBN-054 双内核宽窄屏下断线重连与跨节点隔离
+
+- 用例级别：L6
+- 操作步骤：从 Vue 生产根按双内核宽窄视口矩阵准备两个节点的同 ID 会话及同节点另一会话，分别输入不同草稿。发送未决时切换再返回，模拟本机断线、首次重连失败和再次成功，编辑新输入后投递旧连接回执。另测远程短暂掉线与主动断开、移除节点、删除会话，检查附件租约。浏览历史及外部只读预览后退出。
+- 预期结果：反馈和草稿仅属于原节点原会话。断线解除未决状态，保留短暂掉线期间的草稿，离线禁止发送，结果不明时提醒核对历史。重连恢复订阅，无重发、新建或失效判定，旧回执不影响新输入。主动清理后已释放租约不复活。历史读取无工具启动命令，外部预览可进退，无普通会话恢复提示或新增权限入口。重连控件和提示可见可操作，无横向溢出或未处理异常。

@@ -1,6 +1,6 @@
 # SolidJS 到 Vue 工作台功能迁移对照表
 
-本表跟踪[重构方案](overview.md)的迁移范围，不改变产品规则。功能链接指向[桌面长期规格](../../../openspec/specs/desktop-workbench/spec.md)中对应需求及其场景。编号来自[场景与用例映射](../../../testing/suites/desktop-workbench/tests.md#需求关联)，纯数字省略 `WKBN-` 前缀。测试链接是查找旧行为的起点，不能证明整行已覆盖。现有实现名相对[桌面源码](../../../clients/apps/desktop/src/)或[协议内核](../../../clients/packages/contract-client/src/)，目标功能路径省略 `features/`。
+本表跟踪[重构方案](overview.md)的迁移范围，不改变产品规则。功能链接指向[桌面长期规格](../../../openspec/specs/desktop-workbench/spec.md)中对应需求及其场景。编号来自[场景与用例映射](../../../testing/suites/desktop-workbench/tests.md#需求关联)，纯数字省略 `WKBN-` 前缀。测试链接是查找旧行为的起点，不能证明整行已覆盖。原实现名相对 `4477b1b0:clients/apps/desktop/src/`或[协议内核](../../../clients/packages/contract-client/src/)，目标功能路径省略 `features/`。
 
 - **保留**指保留有效行为和经审查可复用的框架无关逻辑，验证新接线与原行为一致。所有旧框架实现最终均须退出。**重写**改变实现，保留原行为。**调整**涉及交互或规则变化。**废弃**只移除已明确取代的能力。
 - **待验证**与**候选待验**表示对应场景尚未完成同版验收。**待确认**表示先解决[产品差异](differences.md)。**待同步规格**表示方向已确认，仍需同步 OpenSpec 和测试。表中路径为目标分工，当前候选代码另见[实现与验证入口](#候选实现与验证入口)。
@@ -8,11 +8,11 @@
 
 ## 整合时的适用范围
 
-`d194c78e` 的 [37 项需求](../../../openspec/specs/desktop-workbench/spec.md)及其[原测试](../../../testing/suites/desktop-workbench/tests.md)继续约束 SolidJS。`fc0232cf` 的 [候选工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)及[壳增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)只约束独立 Vue 图。下表登记来源和去向，执行结果仅查[同版验收记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。下文的旧路径与候选分层是迁移前对照。
+`d194c78e` 的 [37 项需求](../../../openspec/specs/desktop-workbench/spec.md)及其[原测试](../../../testing/suites/desktop-workbench/tests.md)用于追溯。以 `fc0232cf` 为 Vue 来源，[工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)及[壳增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)用于唯一生产入口及隔离预览。被取代的场景按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 和本次增量执行。下表登记来源和去向，执行结果仅查[同版验收记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。下文的旧路径与候选分层是迁移前对照。
 
 ### 原生产及候选对照
 
-原 54 行映射中 40 行相同，12 行在源分支重新分配，2 行旧入口专属。保留全部 56 个原用例，包括源分支移除的 WKBN-038/039 和仅路径有差异的 WKBN-031/036/048。前缀代表所列 Vue 系列，个别编号表示专项。目录、颜色、渲染节点及快捷键以各自入口规格为准。
+原 54 行映射中 40 行相同，12 行在源分支重新分配，2 行旧入口专属。保留全部 56 个原用例，包括源分支移除的 WKBN-038/039 和仅路径有差异的 WKBN-031/036/048。前缀代表所列 Vue 系列，个别编号表示专项。目录、颜色、渲染节点及快捷键以 Vue 增量为准。
 
 | 原场景 | 原用例 | Vue 对照 | 处理 |
 |---|---|---|---|
@@ -31,7 +31,7 @@
 | 本机与远程节点存储账单展示、软水位提示、二次确认瘦身及远程权限严格裁剪 | WKBN-038、WKBN-039 | VSYS | 保留原映射并补候选专项 |
 | `local_owner` 审批 `notifier` 2A 请求、核查脱敏绑定摘要、按角色分级撤销及 `remote_client` 视图隔离 | WKBN-038、WKBN-039 | VGWY、VSYS | 保留原映射并补候选专项 |
 | 三套主题切换、旧别名兼容映射、三平台安全区与受控单色图标零模糊渲染 | WKBN-019 | VAPP、VPRD | 候选按 D-10 验名称与检索 |
-| 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接 | WKBN-020 | VPRD-002 | 旧生产专属，候选验五区及真实桥 |
+| 三栏拖拽钳位与双击复位、断点收起抽屉零溢出、LIFO 逐层剥离与外围守护挂接 | WKBN-020 | VPRD-002 | 三栏由五区取代，验证尺寸、逐层返回与真实桥 |
 | 历史分页与实时流式增量全字段投影及嵌套孙会话待决门禁聚合冒泡 | WKBN-021 | CTI、VTLM、VAGT | 保留 |
 | 活跃回合状态机闭环、筛选态防跳台、跨会话草稿与四类租约释放、零落库外部预览及确定性 Mock 契约覆盖 | WKBN-022、WKBN-040 | VPRM、VSBR、VEXT | 保留 |
 | CRLF 归一化、流式未闭合代码块词法高亮与危险链接安全降级 | WKBN-023 | VTLM | 候选验受控 Vue 节点 |
@@ -57,8 +57,8 @@
 | 诊断自检、多节点存储权限裁剪与物理绝对路径备份拦截 | WKBN-031、WKBN-034、WKBN-035 | VSYS | 保留 |
 | `⌘K` 命令中心键盘导航、已归档会话筛选切换与工作区文件过滤直达 | WKBN-031、WKBN-032、WKBN-035 | VCMD | 保留 |
 | 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护 | WKBN-036、WKBN-046 | VPRM、VCFG、VCARD | 保留 |
-| @文件过滤与手打提取、16 MiB 附件校验、纯芯片/纯图片发送、活跃回合排队转向与窄视口零溢出 | WKBN-037 | VPRM | 生产仍验转向，候选验排队和无转向入口 |
-| 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出 | WKBN-038、WKBN-039 | VPRD、VWIN | 旧生产专属，候选验五区及真实桥 |
+| @文件过滤与手打提取、16 MiB 附件校验、纯芯片/纯图片发送、活跃回合排队转向与窄视口零溢出 | WKBN-037 | VPRM | 验证排队、停止、附件与无转向入口或派发 |
+| 根入口三栏全模块跨屏串联闭环、桌面生命周期守护与双视口双内核零溢出 | WKBN-038、WKBN-039 | VPRD、VWIN | 在唯一 Vue 根验五区交互、真实桥与连续性 |
 | 假预设清理、目录面包屑纯模型、Mock 权限校验与双内核本机/远程目录浏览交互 | WKBN-043 | VFLD | 保留 |
 | 能力权威门控、四类目标受控弹窗与双内核全链路交互闭环 | WKBN-044 | VREV | 保留 |
 | 新建文件夹纯模型校验、Mock 权限/冲突处理与双内核本机/远程创建交互闭环 | WKBN-045 | VFLD | 保留 |
@@ -95,7 +95,7 @@
 
 ### Vue 源用例去向
 
-按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 先验证候选隔离，彻底清退检查留在第 6 批。VPRD-006、007 只用于追溯源用例。保留适用的实机和同版制品条件，不用模拟桥代签。按 [D-19](../frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue) 取消旧版迁移与回退，改验 IVS-016 首次使用和同版重开。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。
+按 `git show fc0232cf:testing/suites/desktop-workbench/tests.md` 的需求关联定位 30 个新增标题、87 个场景和 106 个新增本套件用例。另查该版本 `testing/suites/desktop-shell/tests.md` 中 VPRD-001、006、007。VPRD-001 由 IVS 核对单一 Vue 默认生产图与预览隔离。VPRD-006、007 只用于追溯源用例。保留适用的实机和同版制品条件，不用模拟桥代签。按 [D-19](../frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue) 取消旧版迁移与回退，改验 IVS-016 首次使用和同版重开。DESK-006、022 和 Windows 交付增量不退役。增量内新增的回执、恢复、详情、节点与窗口边界按[本次独立用例](../../../openspec/changes/integrate-vue-workbench/tests.md)执行。
 
 | 源需求 | 场景数 | 源编号 | 候选去向 |
 |---|---:|---|---|
@@ -128,7 +128,7 @@
 | Vue 主会话用户消息的工作区引用 | 2 | VREF-001、VREF-002 | 同名需求，适用于候选 |
 | Vue 主子时间线工具输出 | 2 | VTOOL-001、VTOOL-002 | 同名需求，适用于候选 |
 | Vue 时间线与协作区卡片联动 | 3 | VCARD-001、VCARD-002、VCARD-003 | 同名需求，适用于候选 |
-| Vue 五区生产工作台 | 2 | VPRD-003、VPRD-005、VPRD-006、VPRD-002、VPRD-004 | Vue 五区候选工作台，推迟唯一入口约束 |
+| Vue 五区生产工作台 | 2 | VPRD-003、VPRD-005、VPRD-006、VPRD-002、VPRD-004 | 唯一生产图和完整五区行为 |
 
 ## 候选实现与验证入口
 
@@ -136,7 +136,7 @@
 
 | 对照范围 | 候选实现 | 可执行检查入口 | 关联用例 |
 |---|---|---|---|
-| D-02 旧生产、候选与预览隔离 | [构建配置](../../../clients/apps/desktop/vite.vue.config.ts)、[窗口装配](../../../clients/apps/desktop/vue/App.vue) | [源码边界](../../../clients/tests/vue-boundaries.test.mjs)、[构建输出](../../../clients/tests/production-build.test.mjs)、[预览](../../../clients/tests/e2e/vue-preview.spec.ts) | IVS-002 至 004，VPRD-001 |
+| D-20 唯一生产与预览隔离 | [桌面配置](../../../clients/apps/desktop/package.json)、[窗口装配](../../../clients/apps/desktop/vue/App.vue) | [源码边界](../../../clients/tests/vue-boundaries.test.mjs)、[构建输出](../../../clients/tests/production-build.test.mjs)、[预览](../../../clients/tests/e2e/vue-preview.spec.ts) | IVS-002 至 004，VPRD-001 |
 | D-07 首次目标、手选与换连 | [目录模型](../../../clients/apps/desktop/vue/models/directory.ts)、[连接路由](../../../clients/apps/desktop/vue/backend/directory.ts) | [远程帧与退订](../../../clients/tests/unit/vue-directory-remote.test.ts)、[选点与断线](../../../clients/tests/e2e/vue-directory.spec.ts) | IVW-001、004，IVS-010、012 |
 | P-01 配对回执与授权清单 | [网关接口](../../../clients/apps/desktop/vue/backend/api/gateway.ts)、[设备复核](../../../clients/apps/desktop/vue/actions/gateway.ts) | [回执错配](../../../clients/tests/unit/vue-gateway.test.ts)、[撤销推送](../../../clients/tests/e2e/vue-gateway.spec.ts) | IVW-002，VGWY |
 | P-02、P-03 精简创建、改名和配置回执 | [会话操作](../../../clients/apps/desktop/vue/actions/management.ts)、[命令适配](../../../clients/apps/desktop/vue/backend/api/index.ts) | [会话](../../../clients/tests/unit/vue-management.test.ts)、[配置](../../../clients/tests/unit/vue-config.test.ts)、[派生](../../../clients/tests/unit/vue-fork.test.ts) | IVW-003、012，VSMS、VCFG、VFRK |

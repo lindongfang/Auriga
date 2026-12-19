@@ -37,7 +37,7 @@
 | [ADR-0016](#adr-0016-跨机或密钥丢失后的备份恢复身份语义) | 备份恢复与节点身份 | 已采纳 | ADR-0017 修订目录，ADR-0031 补充原生归属校验 |
 | [ADR-0017](#adr-0017-会话生命周期本地存储与跨端并发控制精简) | 会话、本地存储与并发 | 部分被取代 | ADR-0026、ADR-0028 修订生命周期，ADR-0031、ADR-0032 限定归属与恢复 |
 | [ADR-0018](#adr-0018-工作区包命名空间控制面分层目录与客户端形态枚举对齐) | 工作区命名与目录 | 已采纳 | 统一客户端类型和控制面分层 |
-| [ADR-0019](#adr-0019-桌面壳附着拓扑attachedownerpipe旁路鉴权与零运行时-mpl-20-供应链合规) | 桌面壳与工程基线 | 已采纳 | 旧入口沿用 SolidJS，Vue 目标见 ADR-0033，壳与安全约束沿用 |
+| [ADR-0019](#adr-0019-桌面壳附着拓扑attachedownerpipe旁路鉴权与零运行时-mpl-20-供应链合规) | 桌面壳与工程基线 | 已采纳 | 前端工具链由 ADR-0033 取代，壳与安全约束沿用 |
 | [ADR-0020](#adr-0020-三平台-p-256-密钥保管1a-es256-jws-短时断言与-2a-本地强交互配对模型) | 密钥保管与设备配对 | 已采纳 | 本机密钥、签名断言与配对模型 |
 | [ADR-0021](#adr-0021-单端口-direct-tls-13-纯协议远程网关blobs-旁路鉴权与-2a-在线配对窗口) | 远程网关与在线配对 | 已采纳 | 同端口 TLS、Blob 旁路与配对窗口 |
 | [ADR-0022](#adr-0022-桌面首次启动二选一引导纯远程模式多节点连接池与方案-a-网络路由探活) | 桌面首次引导与多节点 | 部分被取代 | ADR-0027 取代第 1 条，连接池、探活和客户端内核保留 |
@@ -51,7 +51,7 @@
 | [ADR-0030](#adr-0030-驱动能力六位细化声明扩展会话单轮选项模型与存活探针下沉) | 驱动能力与扩展选项 | 已采纳 | 能力声明、单轮选项与存活探测 |
 | [ADR-0031](#adr-0031-跨版本的会话驱动归属与迁移) | 跨版本会话归属 | 已采纳 | 约束 ADR-0016、ADR-0017 涉及的原生操作 |
 | [ADR-0032](#adr-0032-会话卸载与原生恢复能力) | 会话卸载与原生恢复 | 已采纳 | 限定 ADR-0017 中的透明唤醒范围 |
-| [ADR-0033](#adr-0033-桌面工作台重构采用-vue-3) | Vue 3 工作台重构 | 已采纳 | 目标选型，ADR-0019 的旧入口基线仍适用 |
+| [ADR-0033](#adr-0033-桌面工作台重构采用-vue-3) | Vue 3 工作台重构 | 已采纳 | 唯一桌面入口，沿用 ADR-0019 的双包和双内核要求 |
 | [ADR-0034](#adr-0034-vue-工作台的操作状态与后端通信边界) | Vue 操作、状态与通信 | 已采纳 | 适用于 ADR-0033 的目标架构 |
 | [ADR-0035](#adr-0035-桌面长期界面偏好由本机-rust-宿主管理) | 本机宿主管理界面偏好 | 已被取代 | 见 ADR-0047 |
 | [ADR-0036](#adr-0036-vue-工作台配套技术选型) | Vue 配套技术选型 | 已采纳 | 适用于 ADR-0033，依赖准入另行核对 |
@@ -324,7 +324,7 @@
   1. **桌面壳隔离特性与 `AttachedOwnerPipe` 默认拓扑**：在 `crates/node` 新增可选特性 `desktop-shell` 与独立二进制 `auri-desktop`，保持默认无头 `auri` 零 GUI 依赖传递；桌面壳启动后默认探测同用户数据目录 `LocalOwnerEndpoint`，未就绪时无 Shell 拉起同目录 `auri daemon` 并经受托路径白名单核验取得 `LocalOwner`（同时保留 `InProcessHost` 备选通道供后续评估）；关窗不中断后台活跃 `Run`，并由 `query_close_guard` 与异常失联事件承担提醒与故障报告（严禁私自删除 `host.lock`）。
   2. **可执行路径白名单 + `LocalBlobIngressEndpoint` + 封闭 `auriga-blob`**：`HeadlessHost` 仅将先规范化 `current_exe()` 后同级的官方 `auri-desktop` 纳入 `TrustGate` 受托白名单，未授权进程即使自报 `LocalWorkbench` 亦统一降权为 `LocalAdmin` 且受管子进程树被 `LocalOwnerListener` 拒绝；大体积临时附件走 `LocalBlobIngressEndpoint`（短标签 `b-{hash:016x}`、忽略客户端自报 `ownerClientId`、写令牌由 `TrustGate` 权威签发）；桌面主窗口启用零内联/零外部连接 CSP、最小 `capabilities` 权限白名单与仅放行当前平台 `MAIN_ORIGIN` 主窗口的 `auriga-blob`（魔数 MIME 白名单判定、主动载荷降级 `text/plain`、`open_readonly_share_delete` 与 `206 Range` 读完）。
   3. **冷启动优先监听与异步单次 `LoginEnvProvider`**：`HeadlessHost::start` 先绑定本机控制与旁路监听，再于后台通过 `OnceCell` 单次预热脱敏登录环境快照（3 秒有界超时回退 + 五步停机取消回收），`HostDoctor` 改为异步探针模型。
-  4. **零运行时 `MPL-2.0` 供应链 A 方案与双包/双内核前端基线**：锁定 `tauri = "=2.13.0"`（裁剪默认特性）与 `tauri-build = "=2.8.0"`，通过根 `[patch.crates-io]` 中的 `patches/dirs-sys/` 消除 `option-ext`，在 `deny.toml` 精确登记构建期四包 `MPL-2.0` 例外并在 `workspace_dependency_rules.rs` 对六大桌面目标实施运行时闭包静态清零守卫；`@auriga/clients-workspace` 回归 TypeScript `5.8.x`、在 `@auriga/desktop-workbench` 引入 SolidJS + `@kobalte/core` + `eslint-plugin-solid`、`vite`（`dist/web/`）与 `tsc`（`dist/main.js`）分离构建并落地五道跨桌面 WebView 样式防线与 Playwright `chromium` + `webkit` 自动化回归门禁。
+  4. **零运行时 `MPL-2.0` 供应链 A 方案与双包/双内核前端基线**：锁定 `tauri = "=2.13.0"`（裁剪默认特性）与 `tauri-build = "=2.8.0"`，通过根 `[patch.crates-io]` 中的 `patches/dirs-sys/` 消除 `option-ext`，在 `deny.toml` 精确登记构建期四包 `MPL-2.0` 例外并在 `workspace_dependency_rules.rs` 对六大桌面目标实施运行时闭包静态清零守卫。前端原选型由 ADR-0033 取代，保留纯协议客户端和桌面应用两包、五道跨桌面 WebView 样式防线与 Playwright `chromium`、`webkit` 自动化回归。
 - **影响**：
   - 彻底移除独立 S1 实验原型目录、探针工作流与原型专属连接门控入口；
   - 根 CI `.github/workflows/ci.yml` 在三平台全量开启 `--all-features` 编译测试、无头 `auri` 零 GUI 依赖校验、Ubuntu `xvfb-run` 桌面冒烟与 Chromium/WebKit 双内核门禁。
@@ -663,10 +663,10 @@
 
 ## ADR-0033 桌面工作台重构采用 Vue 3
 
-- **状态**　已采纳，生产入口尚未切换。
+- **状态**　已采纳。按 [D-20](../plans/frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 应用于唯一桌面入口。
 - **背景**　工作台按原型分区迁移，需要将视图交互与可复用的状态规则分开验证。
-- **决策**　目标视图采用 Vue 3，保留严格 TypeScript、两包边界及跨内核检查。技术选型见[桌面前端架构](frontend/overview.md#1-技术选型)。
-- **影响**　迁移需重写响应式绑定和组件测试。ADR-0019 中的 SolidJS 工程基线继续适用于旧入口，宿主拓扑、安全边界和供应链要求保持有效。配套库另行准入。
+- **决策**　桌面仅用 Vue 3，由默认构建输出 `dist/web`。预览为单独的开发构建，不进入桌面壳。保留严格 TypeScript、两包边界及跨内核检查。技术选型见[桌面前端架构](frontend/overview.md#1-技术选型)。
+- **影响**　取代 ADR-0019 的原前端框架、组件、插件与独立脚本产物约束，保留宿主拓扑、安全边界和供应链要求。清退旧入口不取消整合验收和发布验收。工作台选型和本机偏好分别遵循 ADR-0048、0047。
 
 ## ADR-0034 Vue 工作台的操作、状态与后端通信边界
 
@@ -687,7 +687,7 @@
 - **状态**　已采纳，适用于 Vue 目标架构。
 - **背景**　工作台需要共享低频状态、隔离高频时间线，并在三套主题下复用可访问控件。
 - **决策**　采用[前端选型表](frontend/overview.md#1-技术选型)中的状态、样式、组件和虚拟列表方案，沿用 ADR-0033 至 ADR-0035 的模块和数据边界。
-- **影响**　依赖版本、许可证、三平台兼容性与安全审查在引入时登记。旧入口继续执行 ADR-0019 的 SolidJS 基线。选型不改变长期规格、生产入口或默认主题。
+- **影响**　依赖版本、许可证、三平台兼容性与安全审查在引入时登记。生产入口按 ADR-0033，配套组件与样式按 ADR-0048。
 
 ## ADR-0037 缺陷防复发随修复落实
 
