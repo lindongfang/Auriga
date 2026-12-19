@@ -8,7 +8,6 @@ import {
   FrameSessionTransport,
   PROTOCOL_VERSION,
   type ClientFrame,
-  type HarnessCapabilities,
   type HelloFrame,
   type RawFrameChannel,
   type ServerFrame,
@@ -17,28 +16,9 @@ import {
   type TimelineGenerationToken,
   type WelcomeFrame,
 } from "@auriga/contract-client";
+import { capabilities } from "../support/contract-capabilities";
 
 const TEST_GEN = "gen-1" as TimelineGenerationToken;
-const capabilities: HarnessCapabilities = {
-  driverTrack: "unknown",
-  supportsEffort: false,
-  supportedEfforts: [],
-  supportsSteer: false,
-  supportsFork: false,
-  supportsRevert: false,
-  supportsReview: false,
-  supportsStructuredDiff: false,
-  supportsUsageTelemetry: false,
-  models: [],
-  permissionModes: [],
-  supportsInteractiveApproval: false,
-  supportsElicitation: false,
-  supportsNativeResume: false,
-  supportsExternalSessions: false,
-  supportsExternalPreview: false,
-  supportsImageAttachments: false,
-  optionDescriptors: [],
-};
 
 function createHello(): HelloFrame {
   return {

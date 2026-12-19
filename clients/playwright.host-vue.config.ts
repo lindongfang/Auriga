@@ -5,7 +5,7 @@ export default defineConfig({
   testDir: "./tests/host",
   testMatch: ["**/vue-edit.spec.mjs", "**/vue-history.spec.mjs", "**/vue-viewport.spec.mjs",
     "**/vue-external.spec.mjs", "**/vue-prompts.spec.mjs"],
-  // 既有脚本离线编译并核验两个测试程序。仅替代桌面壳，浏览器始终加载候选。
+  // 既有脚本离线编译并核验两个测试程序。仅替代桌面壳，浏览器始终加载生产版 Vue。
   globalSetup: "./tests/host/build.mjs",
   outputDir: "test-results/host-vue",
   workers: 1,
@@ -21,8 +21,7 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
   ],
   webServer: {
-    // vite.vue.config.ts 的 production 模式只提供 dist/vue-candidate。
-    command: "node ../../node_modules/vite/bin/vite.js preview --config vite.vue.config.ts --mode production --host 127.0.0.1 --port 4186 --strictPort",
+    command: "node ../../node_modules/vite/bin/vite.js preview --mode production --host 127.0.0.1 --port 4186 --strictPort",
     cwd: "./apps/desktop",
     url,
     reuseExistingServer: false,

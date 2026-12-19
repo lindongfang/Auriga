@@ -13,8 +13,6 @@ import {
   displayPath,
   extractModuleSpecifiers,
   findViolations,
-  findWorkbenchLayerViolations,
-  isDesktopPreviewOrMockFixture,
   listSourceFiles,
   loadWorkspaces,
 } from "./support/source-scan.mjs";
@@ -25,8 +23,7 @@ const workspaces = loadWorkspaces();
 
 function sources(ws) {
   if (ws.name === CONTRACT_PKG) return listSourceFiles(join(ws.dir, "src"));
-  const roots = ["src", "vue", "code", "markdown", "preview"];
-  return [join(ws.dir, "index.html"), ...roots.flatMap(folder => listSourceFiles(join(ws.dir, folder)))];
+  return ["vue", "code", "markdown", "preview"].flatMap(folder => listSourceFiles(join(ws.dir, folder)));
 }
 
 function scanWorkspaces(names, rules) {
@@ -66,46 +63,10 @@ test("扫描器自检：能识别危险 HTML 注入接口且忽略注释", () =>
   }
 });
 
-test("扫描器自检：能识别 Tauri 耦合与桌面工作台内部反向分层导入", () => {
+test("扫描器自检：能识别 Tauri 耦合", () => {
   assert.equal(findViolations('import { invoke } from "@tauri-apps/api/core";', FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("if (window.__TAURI_INTERNALS__) {}", FORBIDDEN_TAURI_MARKERS).length, 1);
   assert.equal(findViolations("// 零 @tauri-apps/ 依赖", FORBIDDEN_TAURI_MARKERS).length, 0);
-
-  const fakeSrc = join(workspaces.get(DESKTOP_APP).dir, "src");
-  const badStyleImport = findWorkbenchLayerViolations(
-    fakeSrc,
-    join(fakeSrc, "styles", "theme.ts"),
-    'import { DESKTOP_APP_ID } from "../workbench/shell.js";',
-  );
-  assert.equal(badStyleImport.length, 1);
-
-  const badTimelineImport = findWorkbenchLayerViolations(
-    fakeSrc,
-    join(fakeSrc, "components", "timeline", "model.ts"),
-    'import type { WorkbenchSessionPaneState } from "../../workbench/shell.js";',
-  );
-  assert.equal(badTimelineImport.length, 1);
-
-  const validTimelineImport = findWorkbenchLayerViolations(
-    fakeSrc,
-    join(fakeSrc, "components", "timeline", "model.ts"),
-    'import type { ThemeScheme } from "../../styles/theme.js";',
-  );
-  assert.equal(validTimelineImport.length, 0);
-  for (const [path, code, detail] of [
-    ["workbench/item.ts", "export { Item } from '../../vue/App.vue'", "不得越出"],
-    ["workbench/item.ts", "import('@/features/status')", "跨入口"],
-    ["workbench/item.ts", "import(target)", "无法静态解析"],
-    ["workbench/item.ts", "type T = typeof import('vue')", "跨入口"],
-    ["styles/item.css", "@import '../../vue/ui/theme.css';", "不得越出"],
-    ["styles/item.css", "@import '../workbench/app.css';", "禁止反向"],
-    ["components/item.ts", "const canReview = driver === 'codex'", "推断能力"],
-  ]) {
-    const errors = findWorkbenchLayerViolations(fakeSrc, join(fakeSrc, path), "\n" + code);
-    assert.equal(errors.length, 1, path);
-    assert.equal(errors[0].line, 2);
-    assert.ok(errors[0].detail.includes(detail), path + " " + errors[0].detail);
-  }
 });
 
 test("前端工作区精确收敛为 contract-client 与 desktop-workbench 两包结构", () => {
@@ -126,30 +87,6 @@ test("桌面工作台禁止使用原生 <select> 控件", () => {
   assert.equal(findViolations("// <select> 禁止使用", FORBIDDEN_NATIVE_SELECT).length, 0);
   const violations = scanWorkspaces([DESKTOP_APP], FORBIDDEN_NATIVE_SELECT);
   assert.deepEqual(violations, [], `发现原生 <select>：\n${violations.join("\n")}`);
-});
-
-test("ESLint SolidJS 规则负向自检：拦截 innerHTML、props 解构、响应式丢失与直接 map", async () => {
-  const { ESLint } = await import("eslint");
-  const eslint = new ESLint({ cwd: join(import.meta.dirname, "..") });
-  const results = await eslint.lintText(
-    [
-      "export function Bad({ label }: { label: string }) {",
-      '  return <div innerHTML={label} />;',
-      "}",
-      "export function BadList(props: { title: string; rows: string[] }) {",
-      "  const title = props.title;",
-      "  return <div>{title}{props.rows.map(row => <span>{row}</span>)}</div>;",
-      "}",
-    ].join("\n"),
-    { filePath: join(workspaces.get(DESKTOP_APP).dir, "src", "components", "__bad_sample__.tsx") },
-  );
-  const ruleIds = new Set(results.flatMap((r) => r.messages.map((m) => m.ruleId)));
-  assert.ok(ruleIds.has("solid/no-destructure"), `应拦截 props 解构，实际规则：${[...ruleIds]}`);
-  assert.ok(ruleIds.has("solid/no-innerhtml"), `应拦截 innerHTML，实际规则：${[...ruleIds]}`);
-  for (const [rule, line] of [["solid/no-destructure", 1], ["solid/no-innerhtml", 2],
-    ["solid/reactivity", 5], ["solid/prefer-for", 6]]) {
-    assert.ok(results[0].messages.some(m => m.ruleId === rule && m.severity === 2 && m.line === line), rule);
-  }
 });
 
 function contractImports(root, file, text) {
@@ -203,18 +140,6 @@ test("IVS-003 以真实协议包编译选项拒绝 DOM 类型和浏览器全局�
   assert.deepEqual(errors, [[2, 2584], [3, 2304]]);
 });
 
-test("桌面工作台 (@auriga/desktop-workbench) 内部遵守 styles -> components -> workbench 单向导入", () => {
-  const srcRoot = join(workspaces.get(DESKTOP_APP).dir, "src");
-  const violations = [];
-  for (const file of listSourceFiles(srcRoot)) {
-    if (file.endsWith(".html")) continue;
-    for (const hit of findWorkbenchLayerViolations(srcRoot, file, readFileSync(file, "utf8"))) {
-      violations.push(`${displayPath(file)}:${hit.line} ${hit.detail}`);
-    }
-  }
-  assert.deepEqual(violations, [], `发现违反桌面内部单向分层的反向导入：\n${violations.join("\n")}`);
-});
-
 test("工作区包依赖方向：共享包不得依赖应用，应用之间互不依赖", () => {
   const violations = [];
   for (const ws of workspaces.values()) {
@@ -253,32 +178,14 @@ test("扫描器自检：能拦截生产代码中硬编码厂商模型名，忽�
     );
   }
 
-  assert.equal(isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/mock-transport.ts"), true);
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/composer/ComposerPreview.tsx"),
-    true,
-  );
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/settings/SettingsCenterPreview.tsx"),
-    true,
-  );
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/sidebar/SidebarPreviewApp.tsx"),
-    true,
-  );
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/components/ExternalPreviewList.tsx"),
-    false,
-  );
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/components/external-preview-model.ts"),
-    false,
-  );
-  assert.equal(
-    isDesktopPreviewOrMockFixture("apps/desktop/src/workbench/settings/HarnessesTab.tsx"),
-    false,
-  );
+  assert.equal(isDesktopPreview("preview/bridge.ts"), true);
+  for (const file of ["vue/features/Preview.vue", "vue/preview/bridge.ts", "code/Preview.ts", "markdown/parser.ts"])
+    assert.equal(isDesktopPreview(file), false);
 });
+
+function isDesktopPreview(path) {
+  return path.startsWith("preview/");
+}
 
 test("前端生产源码禁止硬编码具体厂商模型名候选列表", () => {
   const violations = [];
@@ -288,8 +195,7 @@ test("前端生产源码禁止硬编码具体厂商模型名候选列表", () =>
     const ws = workspaces.get(name);
     for (const file of sources(ws)) {
       const path = displayPath(file, ws.dir);
-      if (name === DESKTOP_APP && (path.startsWith("preview/") ||
-          (path.startsWith("src/") && isDesktopPreviewOrMockFixture(file)))) continue;
+      if (name === DESKTOP_APP && isDesktopPreview(path)) continue;
       scannedCount += 1;
       for (const hit of findViolations(readFileSync(file, "utf8"), FORBIDDEN_HARDCODED_MODELS, file)) {
         violations.push(`${displayPath(file)}:${hit.line} ${hit.rule}`);

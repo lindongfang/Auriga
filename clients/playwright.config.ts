@@ -1,16 +1,26 @@
 import { defineConfig, devices } from "@playwright/test";
 
+function serve(port: number, mode: "production" | "preview") {
+  return {
+    command: `node ../../node_modules/vite/bin/vite.js preview --mode ${mode} --host 127.0.0.1 --port ${port} --strictPort`,
+    cwd: "./apps/desktop",
+    url: `http://127.0.0.1:${port}`,
+    reuseExistingServer: false,
+    timeout: 30_000,
+  };
+}
+
+const production = serve(4175, "production");
 export default defineConfig({
   testDir: "./tests/e2e",
-  testIgnore: "**/vue-*.spec.ts",
-  outputDir: "test-results/solid",
+  outputDir: "test-results/vue",
   fullyParallel: true,
-  workers: process.env["CI"] ? "100%" : 4,
+  workers: process.env["CI"] ? "50%" : 4,
   forbidOnly: !!process.env["CI"],
   retries: process.env["CI"] ? 1 : 0,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL: production.url,
     trace: "off",
   },
   projects: [
@@ -23,11 +33,5 @@ export default defineConfig({
       use: { ...devices["Desktop Safari"] },
     },
   ],
-  webServer: {
-    command: "npx vite preview --host 127.0.0.1 --port 4173 --strictPort",
-    cwd: "./apps/desktop",
-    url: "http://127.0.0.1:4173",
-    reuseExistingServer: false,
-    timeout: 30_000,
-  },
+  webServer: [production, serve(4176, "preview")],
 });

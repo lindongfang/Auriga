@@ -125,7 +125,6 @@ test("resolved imports, re-exports, types, dynamic paths, CSS and cycles", () =>
     ["models/index.ts", "const canSend = session.model.startsWith('gpt')", "vendor capability"],
     ["../preview/bridge.ts", "import { invoke } from '@tauri-apps/api/core'", "preview dependency"],
     ["../preview/bridge.ts", "window.__TAURI_INTERNALS__.invoke('read')", "__TAURI"],
-    ["../src/state.ts", "import '../vue/dev/main'", "framework"],
   ]) {
     const path = name.startsWith("../") ? name.slice(3) : "vue/" + name;
     const errors = inspectSources(new Map(graph).set(path, source), ports);
@@ -144,7 +143,7 @@ test("IVS-003 ESLint and vue-tsc reject errors in templates and both script bloc
     const file = join(dir, "ProbeSample.vue");
     const config = join(dir, "tsconfig.json");
     writeFileSync(config, JSON.stringify({
-      extends: join(root, "tsconfig.vue.json"), include: [], files: ["ProbeSample.vue", "ValidSample.vue"],
+      extends: join(root, "tsconfig.json"), include: [], files: ["ProbeSample.vue", "ValidSample.vue"],
     }));
     writeFileSync(join(dir, "ValidSample.vue"), '<template><p>{{ label }}</p></template>\n' +
       '<script lang="ts">export const title: string = "safe"</script>\n' +

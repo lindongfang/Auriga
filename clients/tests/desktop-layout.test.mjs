@@ -14,35 +14,26 @@ const app = join(CLIENTS_ROOT, "apps/desktop");
 
 test("Desktop keeps native and generated files outside the frontend toolchain", async () => {
   const lint = new ESLint({ cwd: CLIENTS_ROOT });
-  for (const file of ["src/main.ts", "src/app.tsx", "vue/main.ts", "vue/App.vue", "preview/bridge.ts"])
+  for (const file of ["vue/main.ts", "vue/App.vue", "code/density.ts", "markdown/parser.ts", "preview/bridge.ts"])
     assert.equal(await lint.isPathIgnored(join(app, file)), false, file);
   const native = ["src-tauri/src/probe.ts", "src-tauri/gen/probe.ts", "src-tauri/gen/Probe.vue"].map(p => join(app, p));
   for (const path of native) assert.equal(await lint.isPathIgnored(path), true);
   const sources = listSourceFiles(app);
   assert.ok(!sources.some(file => file.startsWith(join(app, "src-tauri"))));
-  for (const file of ["tsconfig.json", "tsconfig.app.json", "tsconfig.vue.json"]) {
-    const path = join(app, file);
-    const parsed = ts.getParsedCommandLineOfConfigFile(path, {}, {
-      ...ts.sys,
-      onUnRecoverableConfigFileDiagnostic: d => assert.fail(String(d.messageText)),
-    }, undefined, undefined, [{ extension: ".vue", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }]);
-    assert.deepEqual(parsed.errors, []);
-    const vue = file === "tsconfig.vue.json";
-    for (const option of ["strict", "noUncheckedIndexedAccess", "exactOptionalPropertyTypes", "verbatimModuleSyntax"])
-      assert.equal(parsed.options[option], true, file + " " + option);
-    const included = parsed.fileNames.map(file => resolve(file));
-    assert.ok(included.includes(join(app, vue ? "vue/main.ts" : "src/main.ts")));
-    assert.ok(!included.some(file => file.startsWith(join(app, vue ? "src/" : "vue/"))));
-    if (vue) {
-      assert.ok(included.includes(join(app, "preview/bridge.ts")));
-      assert.equal(parsed.raw.vueCompilerOptions.strictTemplates, true);
-      const components = sources.filter(path => path.endsWith(".vue"));
-      assert.ok(components.includes(join(app, "vue/App.vue")));
-      assert.deepEqual(components.filter(path => !included.includes(path)), []);
-    }
-    assert.ok(!parsed.fileNames.some(p => resolve(p).startsWith(join(app, "src-tauri"))));
-    assert.ok(parsed.raw.exclude.includes("src-tauri"));
-  }
+  const parsed = ts.getParsedCommandLineOfConfigFile(join(app, "tsconfig.json"), {}, {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic: d => assert.fail(String(d.messageText)),
+  }, undefined, undefined, [{ extension: ".vue", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }]);
+  assert.deepEqual(parsed.errors, []);
+  for (const option of ["strict", "noUncheckedIndexedAccess", "exactOptionalPropertyTypes", "verbatimModuleSyntax", "noEmit"])
+    assert.equal(parsed.options[option], true, option);
+  assert.equal(parsed.raw.vueCompilerOptions.strictTemplates, true);
+  const included = parsed.fileNames.map(file => resolve(file));
+  for (const file of ["vue/main.ts", "vue/App.vue", "code/density.ts", "markdown/parser.ts", "preview/bridge.ts"])
+    assert.ok(included.includes(join(app, file)), file);
+  const expected = sources.filter(path => /\.(?:ts|vue)$/.test(path) && path !== join(app, "vite.config.ts"));
+  assert.deepEqual(included.toSorted(), expected.toSorted());
+  assert.ok(parsed.raw.exclude.includes("src-tauri"));
 });
 
 test("IVS-005 only the main window and its registered desktop commands are authorized", async () => {
@@ -75,11 +66,11 @@ test("IVS-005 only the main window and its registered desktop commands are autho
   ].toSorted());
 });
 
-for (const config of ["vite.config.ts", "vite.vue.config.ts"]) {
-  test(config + " observes frontend updates without watching native rebuilds", t => checkWatcher(t, config));
+for (const mode of ["production", "preview"]) {
+  test(mode + " observes frontend updates without watching native rebuilds", t => checkWatcher(t, mode));
 }
 
-async function checkWatcher(t, config) {
+async function checkWatcher(t, mode) {
   const root = await mkdtemp(join(tmpdir(), "auriga-vite-"));
   let server;
   t.after(async () => {
@@ -95,7 +86,8 @@ async function checkWatcher(t, config) {
   for (const file of [rust, generated, ignored, web]) await writeFile(file, "");
   assert.deepEqual(listSourceFiles(root), [web]);
   server = await createServer({
-    configFile: join(app, config),
+    configFile: join(app, "vite.config.ts"),
+    mode,
     root,
     logLevel: "error",
     optimizeDeps: { noDiscovery: true },

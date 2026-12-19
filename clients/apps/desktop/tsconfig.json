@@ -1,21 +1,14 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist"
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true,
+    "types": ["vite/client"],
+    "paths": { "@/*": ["./vue/*"] }
   },
-  "references": [
-    { "path": "../../packages/contract-client" }
-  ],
-  "exclude": ["src-tauri"],
-  "include": [
-    "src/main.ts",
-    "src/styles/**/*.ts",
-    "src/components/harness-presentation.ts",
-    "src/components/timeline/*.ts",
-    "src/components/ui/icon-paths.ts",
-    "src/workbench/shell.ts",
-    "src/workbench/layout/escape-stack.ts",
-    "src/workbench/layout/layout-model.ts"
-  ]
+  "vueCompilerOptions": { "strictTemplates": true },
+  "include": ["vue/**/*.ts", "vue/**/*.vue", "code/**/*.ts", "markdown/**/*.ts", "preview/**/*.ts"],
+  "exclude": ["src-tauri"]
 }

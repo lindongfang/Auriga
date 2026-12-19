@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 import ts from "typescript";
@@ -15,7 +15,7 @@ const SKIPPED_DIRS = new Set(["node_modules", "dist", ".turbo", "coverage", "src
 
 /**
  * 会把字符串按 HTML 解析并注入 DOM 的危险接口。
- * 注意：SolidJS 的 JSX 支持 `innerHTML` 属性，因此按标识符匹配而非仅匹配属性赋值。
+ * 按标识符匹配，也拦截先读取危险属性再调用的写法。
  */
 export const FORBIDDEN_HTML_SINKS = Object.freeze([
   { name: "innerHTML", re: /\binnerHTML\b/ },
@@ -58,12 +58,6 @@ export const FORBIDDEN_HARDCODED_MODELS = Object.freeze([
     re: /["'`]gemini-(?:[123](?:\.\d+)?|pro|flash|ultra)(?:-[a-z0-9._-]+)?["'`]/i,
   },
 ]);
-
-/** 判断路径是否属于桌面工作台 Mock / 开发预览夹具文件（严禁误跳过生产组件如 ExternalPreviewList）。 */
-export function isDesktopPreviewOrMockFixture(filePath) {
-  const norm = normalize(filePath).split(sep).join("/");
-  return /(?:^|\/)mock-transport\.ts$/.test(norm) || /(?:^|\/)[^/]*(?:Preview|PreviewApp)\.tsx$/.test(norm);
-}
 
 /**
  * 去除 JS/TS 源码中的注释，保留字符串字面量与换行（便于按行号报告）。
@@ -206,59 +200,6 @@ export function extractModuleSpecifiers(source, filePath = "file.ts", onVendor) 
   }
   visit(ast);
   return specs;
-}
-
-/**
- * 判定 `desktop/src` 下的相对路径所属内部架构层：
- * 1 (`styles`) -> 2 (`components`) -> 3 (`workbench` 或入口)。
- */
-export function classifyWorkbenchLayer(relFromSrc) {
-  const norm = normalize(relFromSrc).split(sep).join("/");
-  if (norm === "styles" || norm.startsWith("styles/")) return { rank: 1, name: "styles" };
-  if (norm === "components" || norm.startsWith("components/")) {
-    return { rank: 2, name: "components" };
-  }
-  if (norm === "workbench" || norm.startsWith("workbench/")) {
-    return { rank: 3, name: "workbench" };
-  }
-  return { rank: 4, name: "entry" };
-}
-
-/** 扫描桌面工作台源码内部目录是否存在违反 `styles -> components -> workbench` 单向分层的反向相对导入。 */
-export function findWorkbenchLayerViolations(srcRoot, filePath, source) {
-  const fromRel = relative(srcRoot, filePath);
-  const fromLayer = classifyWorkbenchLayer(fromRel);
-  const violations = [];
-  const onVendor = isDesktopPreviewOrMockFixture(filePath) ? undefined :
-    line => violations.push({ line, detail: "禁止按厂商或模型推断能力" });
-  for (const { specifier, line } of extractModuleSpecifiers(source, filePath, onVendor)) {
-    if (!specifier) {
-      violations.push({ line, detail: "禁止无法静态解析的导入" });
-      continue;
-    }
-    if (!specifier.startsWith(".")) {
-      if (!/^(?:solid-js|@kobalte\/core|@tauri-apps\/api)(?:\/|$)/.test(specifier) && specifier !== "@auriga/contract-client")
-        violations.push({ line, detail: "禁止跨入口或未知别名导入 " + specifier });
-      continue;
-    }
-    const targetAbs = resolve(dirname(filePath), specifier);
-    const targetRel = relative(srcRoot, targetAbs);
-    if (targetRel.startsWith("..")) {
-      violations.push({
-        line,
-        detail: `${fromLayer.name} 不得越出 src 目录导入 "${specifier}"`,
-      });
-      continue;
-    }
-    const targetLayer = classifyWorkbenchLayer(targetRel);
-    if (targetLayer.rank > fromLayer.rank) {
-      violations.push({
-        line,
-        detail: `禁止反向导入 (${fromLayer.name} -> ${targetLayer.name}): "${specifier}"`,
-      });
-    }
-  }
-  return violations;
 }
 
 /** 递归列出目录下的源码文件（跳过构建产物与依赖目录）。 */

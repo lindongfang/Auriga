@@ -12,7 +12,7 @@ export default defineConfig({
     { name: "webkit", use: { browserName: "webkit" } },
   ],
   webServer: {
-    command: "npx vite preview --config vite.vue.config.ts --host 127.0.0.1 --port 15175 --strictPort",
+    command: "node ../../node_modules/vite/bin/vite.js preview --mode production --host 127.0.0.1 --port 15175 --strictPort",
     cwd: "../apps/desktop",
     url: baseURL,
     reuseExistingServer: false,

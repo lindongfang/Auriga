@@ -22,7 +22,7 @@ function runtimeIssues(packages) {
 test("工作台运行依赖均有准入许可和锁定摘要，原生 CSS 构建工具仅用于开发", () => {
   const { packages } = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
   const entry = packages["apps/desktop"];
-  for (const dep of ["vue", "pinia", "reka-ui", "solid-js", "@kobalte/core"]) {
+  for (const dep of ["vue", "pinia", "reka-ui", "@tauri-apps/api"]) {
     assert.ok(entry.dependencies[dep], dep);
     const pkg = packages["node_modules/" + dep];
     assert.ok(pkg?.version && !pkg.dev, dep);

@@ -15,6 +15,7 @@ import {
   type TimelineGenerationToken,
   type WelcomeFrame,
 } from "@auriga/contract-client";
+import { capabilities } from "../support/contract-capabilities";
 
 const GEN_LOCAL = "gen-local-1" as TimelineGenerationToken;
 const GEN_A = "gen-remote-a-1" as TimelineGenerationToken;
@@ -179,6 +180,9 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
                 pendingApprovals: 0,
                 queuedInputs: 0,
                 archived: false,
+                capabilities,
+                isWorktree: false,
+                worktreeCleaned: false,
               },
             ],
           },
@@ -204,6 +208,9 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
                 pendingApprovals: 0,
                 queuedInputs: 0,
                 archived: false,
+                capabilities,
+                isWorktree: false,
+                worktreeCleaned: false,
               },
             ],
           },
@@ -229,6 +236,9 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
                 pendingApprovals: 0,
                 queuedInputs: 0,
                 archived: false,
+                capabilities,
+                isWorktree: false,
+                worktreeCleaned: false,
               },
             ],
           },
@@ -248,9 +258,10 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
       frame: {
         streamId: "sess-shared",
         stamp: { generation: GEN_LOCAL, eventSeq: 1, anchorSeq: 1 },
-        turnIndex: 0,
         mergeMode: "append",
+        coalesced: false,
         delta: {
+          turnIndex: 0,
           itemKey: "m-1",
           kind: "assistant_message",
           isComplete: false,
@@ -264,9 +275,10 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
       frame: {
         streamId: "sess-shared",
         stamp: { generation: GEN_A, eventSeq: 1, anchorSeq: 1 },
-        turnIndex: 0,
         mergeMode: "append",
+        coalesced: false,
         delta: {
+          turnIndex: 0,
           itemKey: "m-1",
           kind: "assistant_message",
           isComplete: true,
@@ -360,9 +372,10 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
         frame: {
           streamId: "sess-shared",
           stamp: { generation: GEN_LOCAL, eventSeq: i, anchorSeq: 1 },
-          turnIndex: 0,
           mergeMode: "append",
+          coalesced: false,
           delta: {
+            turnIndex: 0,
             itemKey: "burst",
             kind: "assistant_message",
             isComplete: i === 10,
@@ -404,9 +417,10 @@ describe("WKBN-010: MultiNodeSessionManager 纯协议多节点隔离与断连分
       frame: {
         streamId: "sess-shared",
         stamp: { generation: GEN_LOCAL, eventSeq: 11, anchorSeq: 1 },
-        turnIndex: 0,
         mergeMode: "append",
+        coalesced: false,
         delta: {
+          turnIndex: 0,
           itemKey: "burst",
           kind: "assistant_message",
           isComplete: true,

@@ -52,11 +52,6 @@ function checkEdge(file, spec, symbols, files, ports, report) {
     return;
   }
   const from = layer(file);
-  if (file.startsWith("src/")) {
-    if (/^(?:vue|@vue\/|@\/|pinia|reka-ui)/.test(spec) ||
-        (spec.startsWith(".") && !posix.join(posix.dirname(file), spec).startsWith("src/"))) report("framework");
-    return;
-  }
   if (/^(?:solid-js|@kobalte\/|@solid-primitives\/|vite-plugin-solid)/.test(spec)) {
     report("framework");
     return;
