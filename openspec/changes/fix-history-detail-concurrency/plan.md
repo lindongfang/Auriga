@@ -41,7 +41,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、qa | [Lens-Security] 授权和只读边界，[Lens-Contract] 规格、时序、预算 | 两项结构校验及两视角独立审查通过，问题关闭 | passed | pre-code 2630944f，planning2.sha256 摘要 C55C7D78F328CB8C4D39C18005D6FCB8C687E7043BEA459203638ECB688BA52C。pre2 两校验通过。R1 tech、qa 分别 passed，核对双阶段、引用、权限与八例映射，均未提出有效问题，无需 R2 |
-| 集成交付门禁 | tech、qa | [Lens-Security] 失效及资源，[Lens-Contract] 双阶段、分页和逐例证据 | 全部必验通过、独立验收与审查通过且问题闭环 | pending | 待干净受测提交 |
+| 集成交付门禁 | tech、qa | [Lens-Security] 失效及资源，[Lens-Contract] 双阶段、分页和逐例证据 | 全部必验通过、独立验收与审查通过且问题闭环 | passed | 14e01aaa00ec24aad2e1c1587a927a0884629c38。独立 tester 8/8 passed。R1 tech（技术安全）与 qa（规格验收）分别 passed，两人均核验逐例报告、55 份文件和 35 条执行记录，核实授权、存储隔离、双阶段红灯、回放与固定分页。无有效问题，无需 R2 |
 
 ## Main E2E
 
@@ -66,7 +66,7 @@ mode: required
 
 ## Verification Results
 
-独立验收尚未开始。基线隔离导出追加 boundary-probe.rs，见 `probe.diff` 与 `base-*.log`。四组各 24 次未遇重读，不代表内部时序通过。仅在基线上叠加测试与一次性同步点（`red.patch`），宿主命令追加 `-- hdc_002_ --nocapture --test-threads=1`，初读、交付重验各命中一次，水位 1 → 2，偏移 65536，第二段原字节一致却均返回 Restart，退出 101，2 failed、1 ignored（计量另跑），见 `red.log`。
+基线隔离导出追加 boundary-probe.rs，见 `probe.diff` 与 `base-*.log`。四组各 24 次未遇重读，不代表内部时序通过。仅在基线上叠加测试与一次性同步点（`red.patch`），宿主命令追加 `-- hdc_002_ --nocapture --test-threads=1`，初读、交付重验各命中一次，水位 1 → 2，偏移 65536，第二段原字节一致却均返回 Restart，退出 101，2 failed、1 ignored（计量另跑），见 `red.log`。
 
 ### 开发验证
 
@@ -76,5 +76,30 @@ mode: required
 - 候选导出树 `d99e19e58eef476238e0d1b8f5ac7ff915e59a77`，开发版产品、测试和构建配置与受测提交一致。原探针 `fixed-*.log` 4/4，各 24 次零重读。联合副本首次缺少同目标目录下的模拟驱动，保留失败日志。为每份导出各编译一对替身后 `joint2-*.log` 2/2、`diag2-*.log` 4/4。普通助手交叠采到水位变化，截断组外层未采到，另按 `forced.diff` 在双方第二段已读、尚未交付时插入四条事件。两组均确证 514 → 518，双方原段一致，512 + 4 逐帧相等，重连收 8 帧及终态，业务派发 1 次。见 `forced-*-overlap.log`。正式 HDC-007 与旧诊断断言分开记录。
 - 未改动的 Vue 正式与预览均构建通过，仍提示大分块。四个文件 204 项单测通过。受控页面 Chromium、WebKit 各 14/14，见 `vue-unit.log`、`vue-controlled.log`。端口 4186 占用时推迟，空闲后原配置对接真实节点和受控驱动，Chromium、WebKit 各 19/19，无重试，见 `vue-bridge.log`。测试桥替代原生桌面壳。独立 auri 构建与 Node 文档测试 1 + 25 项通过。开发临时导出已清理。
 
+### 独立验收
+
+受测版本 `14e01aaa00ec24aad2e1c1587a927a0884629c38`，表内使用短号。2026-12-19，Windows，Rust 1.98.1，Node.js 22.20.0，npm 10.9.3。独立 tester 已在执行前后核实提交及干净状态，8/8 必验通过。日志相对 `testing/runs/fix-history-detail-concurrency/accept/`。主执行者重新核对 55/55 项摘要及 `execution.jsonl` 的 35 条命令与日志。4 次退出 101 均为基线预期失败，其余退出 0。独立报告 `summary.md` 的 SHA-256 为 `452A79DFE51EFB6A6A9C611B4B8265B60E6B0CFB6020EF0ABD86DBC3AD6D7D08`。开发证据另见上级目录 `developer.sha256`，92/92 匹配。测试结束独立临时根已移除，进程零残留。
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| HDC-001 | tester | 14e01aaa | passed | `probe-base-*.log` 两种顺序各 0/24、交叠各 2/24 重读。`probe-fix-*.log` 四组各 0/24，每组 25 次稳定与原字节复核 |
+| HDC-002 | tester | 14e01aaa | passed | `red-read.log`、`red-delivery.log` 各命中 1 项且失败。修后 `main-ordinary.log` 同两项通过。`main-budget.log` 独占 1/1，初读和交付重验均跨 1 → 2，偏移 65536，各解压 131072 |
+| HDC-003 | tester | 14e01aaa | passed | `main-ordinary.log` 同段字节不变但追加或替换使旧修订失效。删除、折叠、缺件、错配、跨节点、候选篡改均拒绝，其他共享引用保留 |
+| HDC-004 | tester | 14e01aaa | passed | `main-ordinary.log`、`main-hseg_002_003_scoped_message_updates.log` 覆盖换代、快照释放、水位倒退、稳定及变化缺口、授权失效、同键等待者与取消 |
+| HDC-005 | tester | 14e01aaa | passed | `main-imb_025_*.log` 两例、主子更新各 1/1，`foundation.log` 11/11。列表与页零解压，详情峰值 131072。Unknown 重开前后各 262141 字节，丢弃 437921 |
+| HDC-006 | tester | 14e01aaa | passed | `main-ordinary.log` 39/39，含 TSREF-001/002/003、主子各万项固定分页和 IMB-019 对应工具字段路径、位置及最小条目超限。`protocol.log` 45/45 |
+| HDC-007 | tester | 14e01aaa | passed | `joint-*.log` 2/2、`diag-*.log` 4/4、`forced-*-overlap.log` 2/2。助手双端及截断子域自然跨过 514 → 518，强制同步两组均双端在途。助手各 672096 字节，ToolCall、Unknown 各保留 104839 + 40 + 157262，丢弃 409995。217 暂停、512 + 4 逐帧、收 6 应用 5 续 8 及终态、派发一次全部符合 |
+| HDC-008 | tester | 14e01aaa | passed | `vue-unit.log` 4 文件 204/204。独立验收限单测，双内核另列开发工程证据 |
+
+### 复验入口和限制
+
+从独立导出执行，命令附加参数与环境矩阵见 `accept/execution.jsonl`。基线 `2630944f` 仅叠加 `accept/red-only.patch` 重现红灯，修后直接运行下列命令。原探针和两种联合用例按[独立用例](tests.md)分别接线，运行前为每份联合导出单独预编译两种模拟驱动。基线、候选、联合接线和强制同步分别记录，不合并计算通过率。
+
+```powershell
+. ./testing/ci/windows-owner.ps1
+cargo test --locked --offline -p auriga-node --all-features --test transcript_anti_bloat_host -- hdc_002_ --nocapture --test-threads=1
+cargo test --locked --offline -p auriga-node --all-features --test transcript_anti_bloat_host -- --exact barriers::history_matrix::budget::concurrency::hdc_002_budget --ignored --test-threads=1 --nocapture
+```
+
+- 适用独立验收无 failed 或 not-run。问题关闭依据为无有效问题。
+- 其他 not-run 项包括 Linux、macOS、原生实窗、完整全仓矩阵、跨版本互读、Release 压测、真实驱动与设备、在线供应链及整合发布。不对满队列撤权通知、其他节点和权限变化叠加在同一实窗的完整流程签字。接入时按 Handoff 在最终组合提交复验。

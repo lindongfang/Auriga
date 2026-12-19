@@ -11,7 +11,7 @@
 
 ## 3. 独立验收与交付检视
 
-- [ ] 3.1 WP3 tester 与双视角 reviewer 在同一干净提交验收及审查，必验项均通过，问题闭环且逐例结果写入 plan.md。
+- [x] 3.1 WP3 tester 与双视角 reviewer 在同一干净提交验收及审查，必验项均通过，问题闭环且逐例结果写入 plan.md。
 
 ## Workflow follow-up
 
