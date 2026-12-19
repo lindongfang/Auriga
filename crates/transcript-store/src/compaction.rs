@@ -247,29 +247,31 @@ pub fn truncate_head_tail(text: &str, limit: usize) -> (String, u64) {
     (format!("{head}{TRUNCATION_MARKER}{tail}"), dropped)
 }
 
-/// 在保留既有锁定头部前缀的前提下，对滑动窗口尾部执行 UTF-8 安全裁切。
-///
-/// 若因配置调小导致 `old_head + marker` 本身已达到或超出 `limit`，返回 `None` 以便退化为整段重截断。
+/// 保留已有的损失边界，不把旧头末尾拼进尾部，也不对标识重复计损。
 #[must_use]
 pub(crate) fn truncate_tail_keeping_head(
     old_head: &str,
     tail_combined: &str,
     limit: usize,
-) -> Option<(String, u64)> {
-    let prefix_len = old_head.len().checked_add(TRUNCATION_MARKER.len())?;
-    if prefix_len >= limit {
-        return None;
-    }
-    let available_tail_budget = limit - prefix_len;
-    if tail_combined.len() <= available_tail_budget {
-        return Some((format!("{old_head}{TRUNCATION_MARKER}{tail_combined}"), 0));
-    }
-
-    let raw_start = tail_combined.len() - available_tail_budget;
-    let tail_start = tail_combined.ceil_char_boundary(raw_start);
-    let kept_tail = &tail_combined[tail_start..];
-    let dropped = u64::try_from(tail_start).unwrap_or(u64::MAX);
-    Some((format!("{old_head}{TRUNCATION_MARKER}{kept_tail}"), dropped))
+) -> (String, usize, u64) {
+    let budget = limit - TRUNCATION_MARKER.len();
+    let head_len = if old_head.len() <= budget {
+        old_head.len()
+    } else {
+        // 调限后原头放不下。尾部不足时，剩余容量仍可保留原头。
+        let tail_budget = budget - budget * 40 / 100;
+        old_head.floor_char_boundary(budget - tail_budget.min(tail_combined.len()))
+    };
+    let start =
+        tail_combined.ceil_char_boundary(tail_combined.len().saturating_sub(budget - head_len));
+    let head = &old_head[..head_len];
+    let tail = &tail_combined[start..];
+    let dropped = (old_head.len() - head_len) as u64 + start as u64;
+    (
+        format!("{head}{TRUNCATION_MARKER}{tail}"),
+        head_len,
+        dropped,
+    )
 }
 
 /// 为外置至 `tz-*` 的正文构造总字节严格不超过 `max_bytes`（默认 `1024 B`）的 UTF-8 安全首尾紧凑预览。

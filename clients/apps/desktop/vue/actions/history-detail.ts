@@ -110,8 +110,11 @@ async function request(item: Message, reference: DetailRef, read: ReadHistoryDet
     return result;
   } catch (error) {
     if (error instanceof DetailFailure) throw error;
-    if (error && typeof error === "object" && "category" in error && error.category === "unauthorized") {
-      throw new DetailInvalidated();
+    if (error && typeof error === "object" && "category" in error) {
+      const restart = error.category === "internal_unavailable" &&
+        "action" in error && error.action === "history_detail" &&
+        "publicMessage" in error && error.publicMessage === "history_restart_required";
+      if (error.category === "unauthorized" || restart) throw new DetailInvalidated();
     }
     throw new DetailFailure(detailError(error));
   } finally {

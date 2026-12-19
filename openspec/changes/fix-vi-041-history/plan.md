@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 事务、窗口、旧件、消费者边界与验收断言 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | pre-code 86e8568f R1，design F0AED9A5、tests 9A6657A0、plan 7A6C10CC。tech 核事务、回收、解压重验与只读边界，qa 核授权、增量、红例与七项映射。两者均通过，无有效问题 |
-| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 5ce40515，tech 与 qa 均已核独立执行原件并阻断。六条 major 涉及四组边界，原提出者在 8957ec79 已复核关闭。新增 HSEG-TST-01 待复验及独立 R2 |
+| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 5ce40515，tech 与 qa 均已核独立执行原件并阻断。六条 major 涉及四组边界，原提出者在 8957ec79 已复核关闭。tester 关闭 HSEG-TST-01 后 tech 和 qa 在 045e9c97 确认 R1 闭环。全新 r2tech、r2qa 同轮发现两组局部遗漏，待复核 |
 
 ## Main E2E
 
@@ -81,7 +81,10 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 | HSEG-QA-03 | R1 qa | major | 5ce40515 | 65537 字节旧单块转段可能复用已损坏的同名文件，丢失原件 | 8957ec79 | closed | 复用前核元信息、物理长度和原字节，失败按行回滚 |
 | VI041-TS-01 | R1 tech | major | 5ce40515 | 同上，涉及 96 KiB 旧单块及普通新写 | 8957ec79 | closed | 同长错内容、错误登记和后续有效复用 |
 | HSEG-QA-04 | R1 qa | major | 5ce40515 | 过程快照在旧件转段后绕过较小的配置还原限额 | 8957ec79 | closed | 4096 字节限额预览、核心豁免与分段详情对照 |
-| HSEG-TST-01 | R1 tester | major | 8957ec79 | WebKit 长行只读自动展开反复刷新，2 MiB 子会话未在 30 秒内读完 | 待复核 | open | 保持原请求和时限，验证刷新、错误和取消 |
+| HSEG-TST-01 | R1 tester | major | 8957ec79 | WebKit 长行只读自动展开反复刷新，2 MiB 子会话未在 30 秒内读完 | 045e9c97 | closed | 保持原请求和时限，验证刷新、错误和取消 |
+| HSEG-QA-R2-01 | R2 r2qa | major | 045e9c97 | 连续缩容后旧头和标识恰等或超限，退化分支会丢失标识 | 待复核 | open | 分别验证 104881 与 104880 限额 |
+| VI041-R2-TS-02 | R2 r2tech | major | 045e9c97 | 同上，丢失标识后继续追加会产生缺口 | 待复核 | open | 旧头和尾部分开重划，复核再开和追加 |
+| VI041-R2-TS-01 | R2 r2tech | major | 045e9c97 | 宿主已要求重读、本地尚未换代时错误发布旧段 | 待复核 | open | 第三段失效与普通错误对照 |
 
 ## Verification Results
 
@@ -138,6 +141,32 @@ tech 和 qa 均已通过同轮规划修订，design A4A7179A、tests CE00FDAA、
 - 同源计时副本的 31 段宿主往返中位仍为 13 毫秒，页面交付中位为 4 毫秒，31 段交付累计从 21425 降至 5219 毫秒。2 MiB 合成裁剪正文的自动展开由 10818 降至 3813 毫秒。见 `latency/{before,after,big-checked,big-after}.log`，仅本机定位对照。
 - `latency/{client,preview,dual}.log` 前端 24 静态、976 单元、3 构建隔离，预览构建及 24 项双内核历史详情均通过。可控时钟验证待显示段在 119 / 120 毫秒的进度变化、取消、错段重试、撤权、修订替换和迟到段。
 - 原版真实宿主桥在 44186 单进程双内核运行 12/12，零自动重试。WebKit 子会话迟到成功整例 11.9 秒。核实际逐段渲染、顺序拼接、峰值四段、迟到回复隔离和最终驱动次数。见 `latency/official.log`。
+
+### R1 最终独立验收
+
+受测提交 `045e9c97e6703f552209fd8b7c4d82a5dd9b8e54`。tester 核对工作树干净并逐例判定通过。相对 8957ec79 仅更改 HistoryField.vue、双核测试与专项文档。依据 `final/unchanged.log`，展示库、宿主、测试及锁文件无变更，crates 树同为 255a3a3a。HSEG-001 至 006 采用 tester 本人在 8957ec79 的 `retest/` 原件，HSEG-007 在当前提交完整重跑。命令、退出码、输入和程序摘要、未变更证据及清理记录见这两个本地目录的日志和清单。两版清单分别核对 26/26、14/14，通过 SHA-256 一致性检查。下表列出摘要前 16 位。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HSEG-001 | tester | 045e9c97 | passed | `retest/run-imb_025_unknown_before_reopen.log` 37C3163C8C88D893，1/1。原库原连接和重开各读回 262141，丢弃 437921，解压峰值 131072，列表、页均为零 |
+| HSEG-002 | tester | 045e9c97 | passed | `retest/store.log`、主子更新独占 1/1，含正文标识字面量、追加与替换、跨段图片及伪图 |
+| HSEG-003 | tester | 045e9c97 | passed | `retest/run-hseg_002_003_scoped_message_updates.log`、`retest/host.log`，修订与主子隔离、撤权、缺口 |
+| HSEG-004 | tester | 045e9c97 | passed | `retest/{store,writer,reader,cross-sha,legacy-files}.log`，新旧各 1/1，旧件开库、调限和损坏保护。仅合成 v7 副本和固定基线读者 |
+| HSEG-005 | tester | 045e9c97 | passed | `retest/{host,store}.log`，IMB-026、共享段回收及故障回滚 |
+| HSEG-006 | tester | 045e9c97 | passed | `retest/run-imb_025_per_field_writes_list_page_and_detail.log` 和 `retest/profile.log`（22573C15E90F9C37）各 1/1。五轮十库，页零解压、封存段零重写。4096 限额对照为存储和宿主适配器 |
+| HSEG-007 | tester | 045e9c97 | passed | `final/browser.log` 84052F92F1F6F449，内存宿主 24/24。另见 `final/bridge.log` 13AAEC77E99436A7，实际宿主桥一次连跑 12/12，WebKit 子域迟到成功 11.5 秒、拒绝 11.6 秒 |
+
+- 真实宿主桥仍用仓库原用例 D282A4A921AA4B1E、生产资源、一个工作进程和零自动重试。30 秒完成断言、实际渲染段与请求一一比对、同时显示最多四段、逐字节拼接全过。两内核的裁剪正文交互采用内存宿主，实际宿主桥用普通主子长正文，真实裁剪字节和解压预算由 Node 协议用例核实。
+- `final/status.log` 的工程检查、正式与预览构建通过。前端静态 24、单元 976（含专项 61）、隔离 3。后端展示库 71、协议 45、工程规则 44、普通宿主 31 和四项独占全部通过。证据汇总辅助命令首次路径变量缺失，写入被系统拒绝，校验专项绝对路径后完成，未在卷根生成文件。
+- R1 原提出者分别复核关闭 Findings 的七条记录，tech 与 qa 均确认 R1 闭环。
+
+### R2 局部修复与开发复验
+
+R2 原审查者已在同轮核准补充规划，design A1E7B21D、tests E67BF86F、plan BCA9816C，两项编码前检查见 `r2dev/pre-{single,spec}.log`。以下修前运行保留 045e9c97 产品代码，仅增加回归。修后相同断言并入对应套件。
+
+- HSEG-004 运行 `cargo test --locked --offline -p auriga-transcript-store --all-features --test history_objects -- r2_ --test-threads=1`，命中 1 项失败，退出 101。104880 限额下丢弃量错误停在 457263，预期 457266。见 `r2dev/red.log` 2A7002CC22CC7186。修复按真实缺口分别取原头和新尾，精算两侧损失。复验 104880、104881 两支含第三次重开追加并刷净，无缺口。
+- HSEG-007 用专项复验入口的内存宿主配置追加 `--project=chromium -g "段 (restart|busy)"`，旧窗口残留 1 项失败，普通故障对照 1 项通过，退出 1。见 `r2dev/red-ui.log` 7540C4F0D25BEF45。只将详情命令指定的宿主重读码与失权一同作废。修后两内核核对失效计时器和重试偏移 0，普通传输故障仍从 131072 继续。
+- PV1–3 见 `r2dev/{single,spec,fmt,clippy,store,drivers,driver-hashes,host}.log` 和三个独占用例同名日志。展示库 72 项、普通宿主 31 项和 IMB-025 两例、主子更新各 1/1 通过。原例 AD66A4F4195739B6。PV4 见 `r2dev/{client,preview,dual}.log`，静态 24、单元 976、隔离 3、预览构建及 28 项双内核详情用例均通过。跨版本副本、Release 计量和真实宿主桥由独立验收复核。
 
 ### 开发复验
 

@@ -2983,7 +2983,6 @@ fn compact_and_extract_anchor_text(
                     reason: "旧正文截断位置无效".into(),
                 },
             )?;
-        state.head_bytes = Some(old_head.len());
         let tail_raw = format!("{old_tail}{}", item.text);
         let (tail_clean, new_media) =
             extract_inline_raster_media(&tail_raw, config.inline_media_min_bytes);
@@ -2995,14 +2994,8 @@ fn compact_and_extract_anchor_text(
             &new_media,
             &mut state.extracted_blobs,
         )?;
-        if let Some((out, dropped)) = truncate_tail_keeping_head(old_head, &tail_clean, limit) {
-            return Ok((out, state.old_truncated.saturating_add(dropped)));
-        }
-        // 配置缩小到连原头部都放不下时，用保留的原字节重新划窗。
-        let mut retained = old_head.to_owned();
-        retained.push_str(&tail_clean);
-        let (out, dropped) = truncate_head_tail(&retained, limit);
-        state.head_bytes = Some(crate::compaction::head_len(&retained, limit));
+        let (out, head_bytes, dropped) = truncate_tail_keeping_head(old_head, &tail_clean, limit);
+        state.head_bytes = Some(head_bytes);
         return Ok((out, state.old_truncated.saturating_add(dropped)));
     }
 

@@ -65,7 +65,7 @@ async function open(page: Page, scenario: Scenario) {
       ...(mode === "messages" ? [{ ...item(3, "user_prompt"), promptStatus: "cancelled_queued" }] : []),
     ];
     let stream = "", seq = mode === "retained" ? 4 : items.length, fault = "";
-    let release: ((deny?: boolean) => void) | undefined;
+    let release: ((failure?: string) => void) | undefined;
     function part(p: HistoryDetailParams) {
       const bytes = encoder.encode(bodies.get(p.revision)!);
       const end = Math.min(bytes.length, p.offset + 65536);
@@ -111,14 +111,18 @@ async function open(page: Page, scenario: Scenario) {
             outcome: { status: "ok", response: { action, data } } });
           if (detail && (fault === "delay" || (fault === "delay-end" && payload.offset > 0))) release = reply;
           else if (detail && fault === "hold-third" && payload.offset === 131072) {
-            release = deny => deny ? deliver({ type: "command_result", requestId: f.requestId,
-              outcome: { status: "err", category: "unauthorized", message: "private-marker" } }) : reply();
+            release = failure => failure ? deliver({ type: "command_result", requestId: f.requestId,
+              outcome: { status: "err", category: failure === "deny" ? "unauthorized" : "internal_unavailable",
+                message: failure === "restart" ? "history_restart_required" : "private-marker" } }) : reply();
           } else reply();
         },
       },
       detailProbe(command: string) {
-        if (command === "release" || command === "deny") { release?.(command === "deny"); release = undefined; fault = ""; }
-        else if (command === "append" || command === "replace" || command === "other") {
+        if (["release", "deny", "restart", "busy"].includes(command)) {
+          release?.(command === "release" ? undefined : command);
+          release = undefined;
+          fault = "";
+        } else if (command === "append" || command === "replace" || command === "other") {
           const anchorSeq = command === "other" ? 2 : 1;
           const eventSeq = ++seq;
           bodies.set([anchorSeq, eventSeq, 0].join("-"), raw(anchorSeq) + "新增");
@@ -244,7 +248,7 @@ test("HSEG-007 两类过程正文只读展开，错段不推进，裁剪提示�
   await check();
 });
 
-for (const path of ["timer", "cancel", "broken", "deny", "replace"] as const) {
+for (const path of ["timer", "cancel", "broken", "busy", "deny", "replace", "restart"] as const) {
   test("HSEG-007 自动展开的待显示段 " + path, async ({ page }) => {
     await page.clock.install({ time: new Date("2026-12-16T10:00:00Z") });
     const switching = path === "replace";
@@ -265,9 +269,11 @@ for (const path of ["timer", "cancel", "broken", "deny", "replace"] as const) {
       await page.clock.runFor(1);
       await expect(row).toContainText("已读 131072");
       await probe("release");
-    } else if (path === "cancel" || path === "broken") {
+    } else if (path === "cancel" || path === "broken" || path === "busy") {
       if (path === "cancel") await action(row, "取消读取").dispatchEvent("click");
-      await expect(row).toContainText(path === "cancel" ? "已取消读取" : "分段或字节位置不一致");
+      if (path === "busy") await probe("busy");
+      const reason = { cancel: "已取消读取", broken: "分段或字节位置不一致", busy: "原文传输失败" };
+      await expect(row).toContainText(reason[path]);
       await expect(row).toContainText("已读 131072");
       await probe(path === "cancel" ? "release" : "ok");
       await page.clock.runFor(150);
@@ -279,11 +285,16 @@ for (const path of ["timer", "cancel", "broken", "deny", "replace"] as const) {
         await probe("replace");
         await expect(row).toContainText("完整替换");
       }
-      await probe("deny");
+      await probe(path === "restart" ? "restart" : "deny");
       await page.clock.runFor(150);
       await expect(body).toHaveCount(0);
       await expect(row).toContainText(switching ? "完整替换" : "原消息或读取权限已变化");
       expect(await offsets()).toEqual(first);
+      if (path === "restart") {
+        await action(row, "重试").dispatchEvent("click");
+        await expect(row).toContainText("已读 65536");
+        expect(await offsets()).toEqual([...first, 0]);
+      }
       await check();
       return;
     }

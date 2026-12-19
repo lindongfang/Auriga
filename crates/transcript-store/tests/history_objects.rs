@@ -763,6 +763,51 @@ fn r1_segmented_process_snapshot_respects_configured_limit() -> Check {
     Ok(())
 }
 
+#[test]
+fn r2_lock_head_at_exact_boundary_and_retain_gap_on_further_shrink() -> Check {
+    #[cfg(feature = "performance-probe")]
+    let _counter = COUNTER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (limit, head_len, second, third, loss) in [
+        (104_880, 104_838, "!x", "xy", 457_266),
+        (104_881, 104_841, "", "", 457_265),
+    ] {
+        let root = Fixture::new()?;
+        let store = open(&root.0)?;
+        write(&store, "w", 1, Replace, "preview")?;
+        store.shutdown()?;
+        let head = "b".repeat(104_841);
+        let legacy = format!("{head}{MARK}{}", "t".repeat(157_263));
+        install_legacy(&root.0, "w", &legacy, 300_000)?;
+        let reopen = |bytes| {
+            TranscriptStore::open(
+                root.0.join("transcript.db"),
+                root.0.join("blobs"),
+                TranscriptStoreConfig {
+                    max_item_persist_bytes: bytes,
+                    ..Default::default()
+                },
+            )
+        };
+        let store = reopen(104_882)?;
+        write(&store, "w", 2, Append, "!")?;
+        verify(&store, "w", 2, &format!("{head}{MARK}!"), 457_263)?;
+        store.shutdown()?;
+        let store = reopen(limit)?;
+        write(&store, "w", 3, Append, "x")?;
+        let locked = &head[..head_len];
+        verify(&store, "w", 3, &format!("{locked}{MARK}{second}"), loss)?;
+        store.shutdown()?;
+        let store = reopen(limit)?;
+        write(&store, "w", 4, Append, "y")?;
+        verify(&store, "w", 4, &format!("{locked}{MARK}{third}"), loss + 1)?;
+        assert!(!store.history_view("w")?.expect("view").gap);
+        store.shutdown()?;
+    }
+    Ok(())
+}
+
 // 仅显式运行。双方共用同一测试源，外层在独占临时目录内复制已关闭的合成库。
 #[test]
 #[ignore = "HSEG-004 候选写入、固定基线读取；需要独立临时根和两次构建"]
