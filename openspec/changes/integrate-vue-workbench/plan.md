@@ -67,8 +67,8 @@ D-13 的判定顺序如下。
 
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
-| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech、d19_tech、d19_tech_r2、d20_tech | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | blocked | D-20 R1 d20_tech 检视 14da381a，1 major、1 minor。核对命令副作用、默认来源、隔离与真实控件，待原轮复核及 R2。原范围如下。D-19 受影响部分 R1 d19_tech D19-T01、02 在 47242afb 关闭，d19_tech_r2 在 395fb744 同轮确认 D19-T03 已关闭，独立复审通过。原范围继续有效。 D-14 至 D-16 编码前 R1 split_tech `37195d35` 复核 `d14-pre2` 双校验、七组消费者、端点派生、跨写法争锁和 EX-11 边界，无新增问题。原范围 passed。EX-06 R1 split_tech `43b8fa9d`，`ex06-pre1` 双校验通过，核对两组缺测、原计时起止点、退出记录及进程隔离，原视角无新增问题。D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
-| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa、d19_sqa、d19_sqa_r2、d20_sqa | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | blocked | D-20 R1 d20_sqa 检视 14da381a，2 major、1 minor。核对合同、用例与取代关系，待原轮复核及 R2。原范围如下。D-19 受影响部分 R1 d19_sqa D19-Q01、02 在 47242afb 关闭，d19_sqa_r2 同版确认修订和所有绑定 P0 通过，395fb744 局部补充经本轮再核对。原范围继续有效。 D-14 至 D-16 编码前 R1 split_sqa `37195d35` 复核 `d14-pre2` 双校验、797 条定义与原 796 行、冻结样例、长路径阻断和异根隔离，无新增问题。原范围 passed。EX-06 R1 split_sqa `43b8fa9d`，`ex06-pre1` 双校验通过，核对原 0/10、进程身份、日志边界、负例和逐轮判据，原视角无新增问题。D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
+| 编码前门禁 Tech/Sec | tech、tech_r2、brtech_r2、split_tech、d19_tech、d19_tech_r2、d20_tech、d20_tech_r2 | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 传输、窗口、身份与原生行为 | 双校验与技术方案独立通过，问题关闭 | passed | D-20 R1 d20_tech 14da381a，3d66bbe4 同轮复核关闭本视角问题。全新 d20_tech_r2 复审核实 3d66bbe4，核连接池与租约、逐层返回、字段及实际下行、Vite 构建图和默认组包，无新增问题，通过。原范围如下。D-19 受影响部分 R1 d19_tech D19-T01、02 在 47242afb 关闭，d19_tech_r2 在 395fb744 同轮确认 D19-T03 已关闭，独立复审通过。原范围继续有效。 D-14 至 D-16 编码前 R1 split_tech `37195d35` 复核 `d14-pre2` 双校验、七组消费者、端点派生、跨写法争锁和 EX-11 边界，无新增问题。原范围 passed。EX-06 R1 split_tech `43b8fa9d`，`ex06-pre1` 双校验通过，核对两组缺测、原计时起止点、退出记录及进程隔离，原视角无新增问题。D-13 编码前 R1 split_tech 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、制品分层、缓存与原生边界、租约、协议及原始判据通过，未见新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRT-01、02 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brtech_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、首帧和失效定序、写入点、幂等与旧行隔离，无新增高危或遗漏。原范围 passed。R1 tech 在 394bff9c 提出 T1-01 至 03，fa127a96 原提出者逐项复核关闭。R1 -> R2 tech_r2 于 bca00730 核实桥接代次、双锚、原文、驱动与逐轮计时，无新增高危或遗漏 |
+| 编码前门禁 Spec/QA | specqa、qa_r2、brqa_r2、split_sqa、d19_sqa、d19_sqa_r2、d20_sqa、d20_sqa_r2 | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 场景、退路、交付边界及 BR-02 身份隔离 | 双校验与覆盖独立通过，问题关闭 | passed | D-20 R1 d20_sqa 14da381a，3d66bbe4 同轮复核关闭本视角问题。全新 d20_sqa_r2 复审核实 3d66bbe4，核 24 个修订用例、7 条映射、持久记录与信任、焦点、零覆写和来源反例，无新增问题，通过。原范围如下。D-19 受影响部分 R1 d19_sqa D19-Q01、02 在 47242afb 关闭，d19_sqa_r2 同版确认修订和所有绑定 P0 通过，395fb744 局部补充经本轮再核对。原范围继续有效。 D-14 至 D-16 编码前 R1 split_sqa `37195d35` 复核 `d14-pre2` 双校验、797 条定义与原 796 行、冻结样例、长路径阻断和异根隔离，无新增问题。原范围 passed。EX-06 R1 split_sqa `43b8fa9d`，`ex06-pre1` 双校验通过，核对原 0/10、进程身份、日志边界、负例和逐轮判据，原视角无新增问题。D-13 编码前 R1 split_sqa 复核 `d1256f45`，`d13-pre1` 双校验通过。五个视角、150 项与 22 份定义、原 796 行及 418 个未过项承接无误，无新增问题，本次调整未触发编码前 R2。BR-02 追加 R1 `0f0ce2c7`，BRQ-01 至 03 在 `b6690172` 由原提出者复核关闭，wp8-pre2 双校验通过，R1 -> R2 brqa_r2 在 `0e0a465a` 核对 wp8-prer2 双校验、三序反例、失效、迟到、同号在途与重放、重开及单次实收，无新增高危或遗漏。原范围 passed。R1 specqa 在 394bff9c 提出 Q1-01 至 06，fa127a96 原提出者逐项复核关闭。R1 -> R2 qa_r2 于 bca00730 核实覆盖、声明与原生分层、双核和实机阈值，无新增高危或遗漏 |
 | 集成交付门禁 Tech/Sec | tech_gate、tech_resume | [Lens-Contract] [Lens-Security] [Lens-Platform] [Lens-Harness] [Lens-Frontend] 实际差异和原生证据、BR-02 租约交接及写线程定序 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | 4477b1b0 同轮复核暂停，待 WP9 交还唯一生产版本。R1 `0af4afe2`，tech_resume 核 5 项的原失败与当前对照，均具备关闭条件。复核 BR-02、双基准和同版原始清单。D-15、17、18 仍阻断，待核后续补证、新提交与更正表，未转 R2。 先前记录如下。`c6461c73` 同轮接替已核原五项分项对照，待复核新提交和独立验收表。原判如下。`974407c2d362eda6992742759153f4c44de6cd60` R1，同版独立逐例表、修前证据、输入与调用路径已查。T7-01 至 05 均 open，含 4 项 major。需原提出者复核和独立 R2。Windows 租约实证通过，两原生平台、实装、授权与其他门槛未齐 |
 | 集成交付门禁 Spec/QA | spec_gate、spec_resume | [Lens-Governance] [Lens-Frontend] [Lens-Harness] [Lens-Contract] [Lens-Security] 逐例证据和有效存量回归、BR-02 时序及失败证据 | 必验项全过、独立验收与审查通过、问题关闭 | blocked | 4477b1b0 同轮复核暂停，SQA-R1-10 待正式逐例表。R1 `0af4afe2`，spec_resume 核 9 项原触发，均有关闭依据。新增 SQA-R1-10 指首版漏证，已核 20 组双核补证、CTI、DAEM，确认 AT-R1-VTLM006。交回开发，待同轮复验新提交及更正表，未转 R2。 先前记录如下。`c6461c73` 同轮接替核对 37 项执行记录。04 与 07 提示未齐，保留 open。原判如下。`974407c2d362eda6992742759153f4c44de6cd60` R1，对齐 22 份用例正文的 796 项编号及标题、独立执行索引和实际断言。增量 108 过、28 败、14 未完整执行。SQA-R1-01 至 09 均 open，含 8 项 major，05 的 Windows 独立补验通过，仅待入库复核。R1-VIS-01 已复现。须原轮复核与一次 R2 |
 
@@ -288,6 +288,8 @@ mode: required
 
 ## Handoff
 
+- **6.13 完成，转 6.14 至 6.17**　2026-12-19 02:03 UTC。规划 R1 `14da381a` → 同轮修订和唯一 R2 `3d66bbe4`。两位原审查者已关闭五条记录，两位全新复审者均通过。按 EX-17 转守护，查 VI-069 和 VI-070，清退旧实现、依赖、选路和专用测试，核对窗口与生产包来源。7.1 仍须在新干净提交交回原轮。未新增后端产品修改。
+
 - **D-20 规划复核**　2026-12-19 01:54 UTC。受影响变更 `44a73619`、`14da381a` 经双校验交两位独立审查者。R1 [五条记录](#findings)对应断开与移除、Vue 协作区交互、字段缺省三处问题。只修订规格、设计和验收依据，待同轮复核及一次 R2。双校验原件 `resume-3e6a/d20-pre2-{suite,spec}.log`，测试者已核 58 项需求、138 场景、208 份当前用例。原 796 编号无变化。临时导出核对 2,283 件，离线两锁安装和两种 Vue 构建后均无差异，`d20-ref-14da381a` 12 份资源与 `child-green-d` 一致，浏览器工具 651 件校验通过，未运行旧界面。尚未开始实施。后端产品相对 `3e6a2c4a` 无新增修改。
 
 - **D-20 受影响规划**　2026-12-19。按用户最新明确要求立即剔除 SolidJS。同一变更新增 WP9，先通过受影响部分的双校验和独立编码前复核，再实施第 6 批。保留[过渡期最后一次交接](#wp7-子时间线修后同轮复核-4477b1b0)。SQA-R1-10、三个后端阻断和未验条件继续保留，唯一入口提交交原独立验收、两位 R1，按规则一次 R2。7.1 未通过，自恢复基线无新增后端产品改动。
@@ -343,17 +345,17 @@ mode: required
 | 3 | 恢复与编辑已接入，Windows 已验受控主链和重连，真实驱动只做不推理的探测 | `99b0850c`、`fa739884`、`02297e9e`、`3cbdb200`、`6c0e1f70`、`6812505f` | `3a538731` EX-02，跨进程审批序号重复，R-01 不移植，R-02 取证后未改原生 |
 | 4 | 已接入清单、远端首选与窄窗修复，双内核开发回归通过，待独立验收 | `777aa753`、`932b1bb0`、`11dff9dc`、`9b17d3d4`、`1ac904f6`，VI-006 至 009 双核专项复核通过 | 无，Vue 与验证资产 |
 | 5 | 候选开发完成，Windows 二进制、回退与生命周期已实测。待独立复核，发布实装及真机证据另列 | `wp6-candidate4.json`，`898e219c` 候选打包入口，`46d1d668` 附件测试与原裁决记录，`48c5aefa` 见 EX-04，`1407b066` 粘贴和草稿反例，`8ab6e363` 实包仅登记通过，`5d72d325` 复核 VI-021 及受影响回归 | EX-01 仅打包显式选项，EX-03 仅节点测试。EX-04 修复最后注销时未按组区分的旧临时附件清理，保留原授权与正式引用 |
-| 6 | D-20 已授权，正在修订受影响规划 | 过渡期最后受测 `4477b1b0`。详见 WP9 及[清退清单](../../../docs/plans/frontend-integration-prep/cutover-readiness.md) | EX-17 仅测试，未新增后端产品变动 |
+| 6 | D-20 已授权，6.13 编码前复核通过，待实施清退 | 过渡期最后受测 `4477b1b0`。详见 WP9 及[清退清单](../../../docs/plans/frontend-integration-prep/cutover-readiness.md) | EX-17 仅测试，未新增后端产品变动 |
 
 ## Findings
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| D20-TECH-R1-01 | d20_tech Tech/Sec R1 | major | pre-code 14da381a | 重述远程断开时误用删除桌面登记的命令，违背 remote_pool 两种操作边界 | 待复核 | open | 分开手动断开、重连和二次确认移除，核同根重开、信任不变与租约归属 |
-| D20-SQA-R1-01 | d20_sqa Spec/QA R1 | major | pre-code 14da381a | 同一场景把移除当成仅断开，会误删保存记录 | 待复核 | open | 补断开后可重连和移除取消、目标失效零派发 |
-| D20-TECH-R1-02 | d20_tech Tech/Sec R1 | minor | pre-code 14da381a | 审阅、外部浏览和溢出检查依赖旧模态框、内部栈和根选择器 | 待复核 | open | 按真实工作台外壳、协作区和可观测的返回与焦点复验 |
-| D20-SQA-R1-02 | d20_sqa Spec/QA R1 | minor | pre-code 14da381a | 同一旧控件依赖，子代理返回还漏了无搜索而有选区的层次 | 待复核 | open | 核搜索、选区和来源的顺序、焦点与窄窗可达 |
-| D20-SQA-R1-03 | d20_sqa Spec/QA R1 | major | pre-code 14da381a | 恢复的条款把新建默认模型、权限和普通消息默认强度强制为显式 null，与 Vue 缺省字段断言冲突 | 待复核 | open | 分开应用实际字段、协议可空、下行实收与运行期显式单维重置 |
+| D20-TECH-R1-01 | d20_tech Tech/Sec R1 | major | pre-code 14da381a | 重述远程断开时误用删除桌面登记的命令，违背 remote_pool 两种操作边界 | 3d66bbe4 | closed | d20_tech 同轮核设计 §窗口、remote_pool.rs:1097–1155、VNOD-003、IVS-012 和 WKBN-022，分列断开、确认移除、同根记录、对端信任及租约。VI-070 列为测试缺口。 |
+| D20-SQA-R1-01 | d20_sqa Spec/QA R1 | major | pre-code 14da381a | 同一场景把移除当成仅断开，会误删保存记录 | 3d66bbe4 | closed | d20_sqa 同轮核增量 819–821 与连接池、VNOD-003、WKBN-022 和 IVS-012。取消或失效不派发，确认才删桌面记录，手动断开可重连。 |
+| D20-TECH-R1-02 | d20_tech Tech/Sec R1 | minor | pre-code 14da381a | 审阅、外部浏览和溢出检查依赖旧模态框、内部栈和根选择器 | 3d66bbe4 | closed | d20_tech 同轮核增量 640–641、768–770、784、802、812 与 VFIL-003、VAGT-003、WKBN-029，按 Vue 实际根与协作区的可见结果核验。 |
+| D20-SQA-R1-02 | d20_sqa Spec/QA R1 | minor | pre-code 14da381a | 同一旧控件依赖，子代理返回还漏了无搜索而有选区的层次 | 3d66bbe4 | closed | d20_sqa 同轮核 VFIL-003、VAGT-003、VEXT-001，覆盖搜索、选区、直接返回、原位置及焦点和宽窄窗双轴溢出。 |
+| D20-SQA-R1-03 | d20_sqa Spec/QA R1 | major | pre-code 14da381a | 恢复的条款把新建默认模型、权限和普通消息默认强度强制为显式 null，与 Vue 缺省字段断言冲突 | 3d66bbe4 | closed | d20_sqa 同轮核设计的出站对照、VCFG-001 至 003、IVW-004、012、013，区分 Vue 实发省略、协议可空与原生默认值，运行期显式重置只改对应维度。 |
 | D19-T01 | d19_tech Tech/Sec R1 | major | pre-code ed80d237 | 仅核粘贴组热附着和新身份副本，不能发现节点重启导致原身份无法读取正式附件 | 47242afb | closed | d19_tech 核对 IVS-016、设计与指南、主窗来源限制及 `auriga-blob`。同版停机重开，核实权限和历史引用，逐件比较原始字节，禁止额外下行。 |
 | D19-Q01 | d19_sqa Spec/QA R1 | major | pre-code ed80d237 | 同 D19-T01，原根、身份和授权链缺严格附件实读 | 47242afb | closed | d19_sqa 核实原会话对应三份正式引用、旧进程退出和释放、原根冷重开及副本恢复分列，空授权不证明清除。 |
 | D19-T02 | d19_tech Tech/Sec R1 | minor | pre-code ed80d237 | 功能对照表仍以旧版本回退作为清退条件 | 47242afb | closed | d19_tech 复查功能对照表 98、226 行及文档入口。历史来源与 D-19 取代关系已明确。 |
@@ -397,6 +399,11 @@ mode: required
 首轮按 `974407c2` 锁定。原始位置、反例与复核约定在本机 `testing/runs/integrate-vue-workbench/lead-wp7-974407c2.json`。T7-05 与 SQA-R1-06 共用修复并分别复核。SQA-R1-05 仅缺入库覆盖。T7-04 的认领时点不能从错误分类反推，即便是 InvalidRequest、Unauthorized 或 HarnessAuthRequired 也须核对租约证据。SQA-R1-02 的实宿主旧用例将丢选区作为预期，须同步改以换代后保留选区、重建及拒收旧页为准。外部存量问题保持原编号和失败状态，不在本轮改动后端规则。
 
 ## Verification Results
+
+### 6.13 唯一 Vue 入口规划复核
+
+- `d20-pre1` 至 `d20-pre3` 的 `-suite.log` 和 `-spec.log` 均通过。最终受审 `3d66bbe4` 的增量与验收依据已对照，受影响 22 份文档中 1,046 条本地链接无缺失。独立测试者 `acceptance_resume` 起草并复核，`tests.md` 的 Git 对象为 `298ddaf9fb81a191acb65a2bdacb9047b4a7d8f9`。四组增量的 58 项需求、138 个场景、208 份当前用例均有映射。加上存量 646 份共 854 份定义，58 个编号各有两份，仍为原 796 个编号。
+- `d20_tech`、`d20_sqa` 分别在 R1 提出 2、3 条问题，均由各自原提出者核实 `3d66bbe4` 关闭。修订 24 个用例及 7 条映射，新增 15 个关联。两位独立复审者 `d20_tech_r2`、`d20_sqa_r2` 只核修复影响的上下游与绑定领域的 P0 风险，均判通过。这里仅记录编码前结论。过渡版本的实测状态、阻断和发布分项未改。
 
 ### WP7 子时间线修后同轮复核 4477b1b0
 
