@@ -30,6 +30,7 @@ let retry: Mode = "next";
 let lastTop = 0;
 
 function stop() {
+  if (controller && retry === "all") view.value = reader?.view();
   controller?.abort();
   controller = undefined;
   loading.value = false;
@@ -58,16 +59,32 @@ async function load(mode: Mode) {
   open.value = loading.value = true;
   error.value = "";
   retry = mode;
+  let buffered = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function publish() {
+    clearTimeout(timer);
+    buffered = 0;
+    if (!signal.aborted) view.value = session.view();
+  }
   try {
     do {
       const result = await session.move(mode === "previous" ? "previous" : "next", signal);
       if (signal.aborted) return;
+      // 自动展开时避免每段都重排长行。满窗先渲染再取下一段，慢回执不阻塞已有内容。
+      if (mode === "all" && result.pages.at(-1)?.more) {
+        buffered++;
+        if (buffered === 1) timer = setTimeout(publish, 120);
+        if (buffered === result.pages.length) {
+          publish();
+          await nextTick();
+        }
+        continue;
+      }
       // 换窗前后保持仍在窗口内的文本位置，避免前插或回收导致阅读位置跳动。
       const anchor = mode === "all" ? undefined :
         mode === "previous" ? body.value?.firstElementChild : body.value?.lastElementChild;
       const before = anchor?.getBoundingClientRect().top;
       view.value = result;
-      if (mode === "all" && result.pages.at(-1)?.more) continue;
       await nextTick();
       if (signal.aborted) return;
       const el = body.value;
@@ -84,9 +101,10 @@ async function load(mode: Mode) {
       reader = undefined;
       view.value = undefined;
       retry = "next";
-    }
+    } else if (buffered) publish();
     error.value = detailError(failure);
   } finally {
+    clearTimeout(timer);
     if (!signal.aborted) {
       loading.value = false;
       controller = undefined;

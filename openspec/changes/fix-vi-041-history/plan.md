@@ -42,7 +42,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 事务、窗口、旧件、消费者边界与验收断言 | 两项结构校验通过，独立审查通过，编码前问题已关闭 | passed | pre-code 86e8568f R1，design F0AED9A5、tests 9A6657A0、plan 7A6C10CC。tech 核事务、回收、解压重验与只读边界，qa 核授权、增量、红例与七项映射。两者均通过，无有效问题 |
-| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 5ce40515，tech 与 qa 均已核独立执行原件并阻断。六条 major 涉及四组边界，待原轮复核及独立 R2 |
+| 集成交付门禁 | tech、qa | [Lens-Security] [Lens-Contract] [Lens-Frontend] 实际差异、回滚、计量与独立证据 | 必验项全部通过，独立验收与审查均通过，问题已关闭 | blocked | R1 5ce40515，tech 与 qa 均已核独立执行原件并阻断。六条 major 涉及四组边界，原提出者在 8957ec79 已复核关闭。新增 HSEG-TST-01 待复验及独立 R2 |
 
 ## Main E2E
 
@@ -75,12 +75,13 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| HSEG-QA-01 | R1 qa | major | 5ce40515 | 无私有头长的旧行按新上限识别头部，调低上限遇标识字面量会错裁 | 待复核 | open | 以旧保留长度求边界，核调限后两组追加 |
-| HSEG-QA-02 | R1 qa | major | 5ce40515 | 过程正文的图像跨 64 KiB 封存边界后追加未提取 | 待复核 | open | 有界合并并核对图像、共享与伪图 |
-| VI041-TS-02 | R1 tech | major | 5ce40515 | 同上，整图追加时预览还会残留编码，未满尾段需验来源 | 待复核 | open | 页预览、详情与媒体引用逐项核 |
-| HSEG-QA-03 | R1 qa | major | 5ce40515 | 65537 字节旧单块转段可能复用已损坏的同名文件，丢失原件 | 待复核 | open | 复用前核元信息、物理长度和原字节，失败按行回滚 |
-| VI041-TS-01 | R1 tech | major | 5ce40515 | 同上，涉及 96 KiB 旧单块及普通新写 | 待复核 | open | 同长错内容、错误登记和后续有效复用 |
-| HSEG-QA-04 | R1 qa | major | 5ce40515 | 过程快照在旧件转段后绕过较小的配置还原限额 | 待复核 | open | 4096 字节限额预览、核心豁免与分段详情对照 |
+| HSEG-QA-01 | R1 qa | major | 5ce40515 | 无私有头长的旧行按新上限识别头部，调低上限遇标识字面量会错裁 | 8957ec79 | closed | 以旧保留长度求边界，核调限后两组追加 |
+| HSEG-QA-02 | R1 qa | major | 5ce40515 | 过程正文的图像跨 64 KiB 封存边界后追加未提取 | 8957ec79 | closed | 有界合并并核对图像、共享与伪图 |
+| VI041-TS-02 | R1 tech | major | 5ce40515 | 同上，整图追加时预览还会残留编码，未满尾段需验来源 | 8957ec79 | closed | 页预览、详情与媒体引用逐项核 |
+| HSEG-QA-03 | R1 qa | major | 5ce40515 | 65537 字节旧单块转段可能复用已损坏的同名文件，丢失原件 | 8957ec79 | closed | 复用前核元信息、物理长度和原字节，失败按行回滚 |
+| VI041-TS-01 | R1 tech | major | 5ce40515 | 同上，涉及 96 KiB 旧单块及普通新写 | 8957ec79 | closed | 同长错内容、错误登记和后续有效复用 |
+| HSEG-QA-04 | R1 qa | major | 5ce40515 | 过程快照在旧件转段后绕过较小的配置还原限额 | 8957ec79 | closed | 4096 字节限额预览、核心豁免与分段详情对照 |
+| HSEG-TST-01 | R1 tester | major | 8957ec79 | WebKit 长行只读自动展开反复刷新，2 MiB 子会话未在 30 秒内读完 | 待复核 | open | 保持原请求和时限，验证刷新、错误和取消 |
 
 ## Verification Results
 
@@ -113,6 +114,30 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 - 以 5ce40515 产品运行 `cargo test --locked --offline -p auriga-transcript-store --all-features --test history_objects -- r1_ --test-threads=1`，命中 4 项全败，退出 101。旧窗调限和媒体分别字节不符、合法旧单块被回收、直接快照解压 98304。修后同一组 4/4，退出 0。见 `revision/{red,green}.log` 及退出码。其后调整测试断言写法避免失败时打印正文，补充无法核实旧头部的拒绝对照。
 - `revision/store-guards.log` 普通 71/71，格式通过，首次测试静态警告已修正，见 `revision/{clippy,clippy-final}.log`。普通宿主 31/31、默认协议主例、分字段和主子独占均各 1/1，见 `revision/host.log` 及各自末级名日志。HSEG-006 在分字段程序内另用独立库和宿主读适配器验证 4096 限额，过程和核心各读完 98304 字节，页零解压，单次适配器详情峰值 65536。真实 Node 协议仍用默认配置。
 - 修订仅涉及展示库三处源文件、两份回归及专项记录。独立复测需重建两种受控驱动、复跑宿主桥和合成计量，按受测文件内容核定可沿用证据。
+
+### 首轮修订独立复验
+
+受测提交 `8957ec79ee1c6e06fb14beb37634e763f3191330`，tester 重跑受影响路径。技术与规格两位原审查人均核过执行证据，共关闭六条审查记录。见 `retest/` 下的 `status.log`、`manifest.csv`、`programs.csv`、`sources.csv` 与各日志首行。PV1 通过，协议 45、分层等 44 通过。HSEG-007 仍未通过。
+
+| Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
+| --- | --- | --- | --- | --- |
+| HSEG-001 | tester | 8957ec79 | passed | `run-imb_025_unknown_before_reopen.log` 1/1，262141 / 437921，峰值 131072 |
+| HSEG-002 | tester | 8957ec79 | passed | `run-hseg_002_003_scoped_message_updates.log` 1/1，`store.log` 71 含跨段图像及预览 |
+| HSEG-003 | tester | 8957ec79 | passed | 主子独占及 `host.log` 31，修订、缺口和隔离 |
+| HSEG-004 | tester | 8957ec79 | passed | `store.log` 调限、字面量和无效窗口保护，`writer.log`、`reader.log` 各 1/1，同源 97D2E748FF072E28，`cross-sha.log`、`legacy-files.log` |
+| HSEG-005 | tester | 8957ec79 | passed | `store.log` 含同长错误内容、元信息损坏和正常复用，`host.log` 含分叉与共享回收 |
+| HSEG-006 | tester | 8957ec79 | passed | 分字段与 `profile.log` 各 1/1。4096 适配器两类各 98304，页 0，详情峰值 65536。五轮各 6968032 / 13935879，零重写，宿主首屏 4496–6317 微秒 |
+| HSEG-007 | tester | 8957ec79 | failed | `unchanged.log` 核客户端沿用首轮 14/14 等。真实桥分进程 11/12。WebKit 子域迟到成功 30 秒仅读到 1966079 / 2097191，见 `webkit-child-success.log` |
+
+HSEG-TST-01 定位使用忽略目录的计时副本，单列诊断，不代替正式用例。见 `latency/before.log` 与 `*-instrument*.log`。同一子域样本的后续 31 段，宿主往返中位 13 毫秒、向 WebKit 交付中位 799 毫秒。该次完成，仍保留独立失败。相同只读路径的合成 2 MiB 裁剪对照中，窗口满后 15 毫秒回执延迟到约 400 毫秒。首次诊断把末四段按字符而非字节比较导致失败，修正诊断以 UTF-8 字节核对后耗时 10818 毫秒，见 `latency/big-checked.log`。
+
+### 只读展开刷新复验
+
+tech 和 qa 均已通过同轮规划修订，design A4A7179A、tests CE00FDAA、plan B56EF8CF，两项结构检查见 `latency/pre-*.log`。保持原桥、权限、超时、段长及单步操作。仅对自动展开合并已验证段的显示，刷新计时器随每次操作单独释放。
+
+- 同源计时副本的 31 段宿主往返中位仍为 13 毫秒，页面交付中位为 4 毫秒，31 段交付累计从 21425 降至 5219 毫秒。2 MiB 合成裁剪正文的自动展开由 10818 降至 3813 毫秒。见 `latency/{before,after,big-checked,big-after}.log`，仅本机定位对照。
+- `latency/{client,preview,dual}.log` 前端 24 静态、976 单元、3 构建隔离，预览构建及 24 项双内核历史详情均通过。可控时钟验证待显示段在 119 / 120 毫秒的进度变化、取消、错段重试、撤权、修订替换和迟到段。
+- 原版真实宿主桥在 44186 单进程双内核运行 12/12，零自动重试。WebKit 子会话迟到成功整例 11.9 秒。核实际逐段渲染、顺序拼接、峰值四段、迟到回复隔离和最终驱动次数。见 `latency/official.log`。
 
 ### 开发复验
 

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { HistoryDetailParams } from "@auriga/contract-client";
 
-type Scenario = "retained" | "long" | "facts" | "messages" | "live" | "inline" | "reference";
+type Scenario = "batch" | "retained" | "long" | "facts" | "messages" | "live" | "inline" | "reference";
 type Probe = { calls: HistoryDetailParams[]; copies: number[]; writes: string[] };
 const action = (root: Page | Locator, name: string) => root.getByRole("button", { name, exact: true });
 
@@ -13,7 +13,7 @@ async function open(page: Page, scenario: Scenario) {
     const events = new Map<string, number>();
     const listeners = new Map<number, (event: object) => void>();
     const deliver = (payload: object) => listeners.get(events.get("auriga://server-frame")!)!({ payload });
-    const row = { sessionId: "s", title: "Atlas", isRunning: mode === "live", generation: "g",
+    const row = { sessionId: "s", title: "Atlas", isRunning: mode === "live" || mode === "batch", generation: "g",
       capabilities: { supportsRevert: true } };
     const calls: HistoryDetailParams[] = [];
     const copies: number[] = [];
@@ -28,7 +28,7 @@ async function open(page: Page, scenario: Scenario) {
         return head + "y".repeat(size - encoder.encode(head + tail).length) + tail;
       }
       return "  " + "x".repeat(65533) + "🌳中段" + n + "\n<img src=x onerror=alert(1)>" +
-        (mode === "long" && n === 1 ? "y".repeat(3 * 65536) : "") + "\n末尾" + n + "  ";
+        ((mode === "long" || mode === "batch") && n === 1 ? "y".repeat(3 * 65536) : "") + "\n末尾" + n + "  ";
     };
     const item = (n: number, kind: string, field: HistoryDetailParams["field"] = "message", text = raw(n)) => {
       const revision = [n, n, 0].join("-");
@@ -60,12 +60,12 @@ async function open(page: Page, scenario: Scenario) {
           outputLoss: { field: "tool_output", revision: "2-2-0", status: "truncated", discardedBytes: 7 } } },
       item(3, "file_diff", "diff_text", "历史补丁"),
     ] : [
-      item(1, mode === "live" ? "assistant_message" : "user_prompt"),
+      item(1, mode === "live" || mode === "batch" ? "assistant_message" : "user_prompt"),
       item(2, "assistant_message"),
       ...(mode === "messages" ? [{ ...item(3, "user_prompt"), promptStatus: "cancelled_queued" }] : []),
     ];
     let stream = "", seq = mode === "retained" ? 4 : items.length, fault = "";
-    let release: (() => void) | undefined;
+    let release: ((deny?: boolean) => void) | undefined;
     function part(p: HistoryDetailParams) {
       const bytes = encoder.encode(bodies.get(p.revision)!);
       const end = Math.min(bytes.length, p.offset + 65536);
@@ -74,7 +74,7 @@ async function open(page: Page, scenario: Scenario) {
       if (fault === "empty") return { status: "complete", dataBase64: "" };
       if (fault === "short") return { status: "complete", dataBase64: btoa(binary) };
       return { status: fault === "available" ? "available" : "complete", dataBase64: btoa(binary),
-        ...(end < bytes.length && { nextOffset: fault === "skip" ? end + 1 : end }) };
+        ...(end < bytes.length && { nextOffset: fault === "skip" || (fault === "broken-third" && p.offset === 131072) ? end + 1 : end }) };
     }
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
       async writeText(value: string) {
@@ -110,11 +110,14 @@ async function open(page: Page, scenario: Scenario) {
           const reply = () => deliver({ type: "command_result", requestId: f.requestId,
             outcome: { status: "ok", response: { action, data } } });
           if (detail && (fault === "delay" || (fault === "delay-end" && payload.offset > 0))) release = reply;
-          else reply();
+          else if (detail && fault === "hold-third" && payload.offset === 131072) {
+            release = deny => deny ? deliver({ type: "command_result", requestId: f.requestId,
+              outcome: { status: "err", category: "unauthorized", message: "private-marker" } }) : reply();
+          } else reply();
         },
       },
       detailProbe(command: string) {
-        if (command === "release") { release?.(); release = undefined; fault = ""; }
+        if (command === "release" || command === "deny") { release?.(command === "deny"); release = undefined; fault = ""; }
         else if (command === "append" || command === "replace" || command === "other") {
           const anchorSeq = command === "other" ? 2 : 1;
           const eventSeq = ++seq;
@@ -240,6 +243,58 @@ test("HSEG-007 两类过程正文只读展开，错段不推进，裁剪提示�
   expect((await probe()).copies).toEqual([]);
   await check();
 });
+
+for (const path of ["timer", "cancel", "broken", "deny", "replace"] as const) {
+  test("HSEG-007 自动展开的待显示段 " + path, async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-16T10:00:00Z") });
+    const switching = path === "replace";
+    const { article, probe, check } = await open(page, switching ? "batch" : "retained");
+    const row = article(1);
+    const body = row.getByLabel(switching ? "正文原文" : "保留正文", { exact: true });
+    await action(row, switching ? "展开正文" : "展开保留正文").click();
+    await expect(row).toContainText("已读 65536");
+    await page.clock.pauseAt(new Date("2026-12-16T10:00:30Z"));
+    await probe(path === "broken" ? "broken-third" : "hold-third");
+    await action(row, switching ? "完整展开" : "展开全部保留内容").dispatchEvent("click");
+    const offsets = async () => (await probe()).calls.map(call => call.offset);
+    const first = [0, 65536, 131072];
+    await expect.poll(offsets).toEqual(first);
+    if (path === "timer") {
+      await page.clock.runFor(119);
+      await expect(row).toContainText("已读 65536");
+      await page.clock.runFor(1);
+      await expect(row).toContainText("已读 131072");
+      await probe("release");
+    } else if (path === "cancel" || path === "broken") {
+      if (path === "cancel") await action(row, "取消读取").dispatchEvent("click");
+      await expect(row).toContainText(path === "cancel" ? "已取消读取" : "分段或字节位置不一致");
+      await expect(row).toContainText("已读 131072");
+      await probe(path === "cancel" ? "release" : "ok");
+      await page.clock.runFor(150);
+      expect(await offsets()).toEqual(first);
+      await expect(row).toContainText("已读 131072");
+      await action(row, "重试").dispatchEvent("click");
+    } else {
+      if (switching) {
+        await probe("replace");
+        await expect(row).toContainText("完整替换");
+      }
+      await probe("deny");
+      await page.clock.runFor(150);
+      await expect(body).toHaveCount(0);
+      await expect(row).toContainText(switching ? "完整替换" : "原消息或读取权限已变化");
+      expect(await offsets()).toEqual(first);
+      await check();
+      return;
+    }
+    await expect(row).toContainText("保留内容读取完成 · 262141 字节");
+    await expect(row).toContainText("原文已裁剪 · 丢弃 437921 字节");
+    expect(await offsets()).toEqual([...first, ...(path === "timer" ? [] : [131072]), 196608]);
+    expect(await body.evaluate(el => (window as typeof window & { matchesBody(text: string, rev: string): boolean })
+      .matchesBody(el.textContent ?? "", "1-2-0"))).toBe(true);
+    await check();
+  });
+}
 
 test("IVW-007 取消和错段不推进，无关锚点更新保留进度，追加和替换废弃迟到段", async ({ page }) => {
   const { article, probe, check } = await open(page, "live");
