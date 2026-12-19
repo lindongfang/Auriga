@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 function hasWindowMetadata(): boolean {
-  if (typeof window === "undefined") return false;
+  if (import.meta.env.MODE === "preview" || typeof window === "undefined") return false;
   const internals = (window as Window & { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__;
   return typeof internals?.metadata?.currentWindow?.label === "string";
 }

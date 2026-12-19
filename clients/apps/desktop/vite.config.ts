@@ -55,7 +55,6 @@ export default defineConfig(({ mode }) => {
     plugins: [vue(), tailwindcss(), !preview && recordWebBuild()],
     define: {
       "import.meta.env.AURIGA_UI_VERSION": JSON.stringify(metadata.version),
-      ...(preview && { "window.__TAURI_INTERNALS__": "undefined" }),
     },
     resolve: {
       alias: [

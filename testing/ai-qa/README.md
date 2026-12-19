@@ -60,7 +60,7 @@ npm --prefix clients run dev:preview
 | 场景 | 入口与证据 |
 |---|---|
 | 只读界面探索 | 使用上面的开发预览，检查 S1、S3、S5、S6、S7 和 S9 中示例实际具备的步骤。可复核[固定预览回归](../../clients/tests/e2e/vue-preview.spec.ts) |
-| 受控交互 | 按[工作台指南](../guides/vue-workbench.md#本地运行)分别构建生产与预览，运行 `npm --prefix clients run test:e2e`。Playwright 独占 4175、4176，生产页面由测试进程注入受控对端。按[各场景](scenarios/workbench-exploratory.md)所列测试复核权限、排队、长历史、子代理与故障 |
+| 受控交互 | 按[工作台指南](../guides/vue-workbench.md#本地运行)分别构建生产与预览，运行 `npm --prefix clients run test:e2e`。Playwright 独占 4175、4176、4177，生产页面由测试进程注入受控对端。按[各场景](scenarios/workbench-exploratory.md)所列测试复核权限、排队、长历史、子代理与故障 |
 | 宿主与下行 | 用[浏览器直连宿主](../guides/transcript-store.md#tsref-008-至-tsref-010-真实宿主与浏览器)和[独立节点与 Windows 实窗](../guides/vue-workbench.md#独立节点与-windows-实窗)核对授权、实际请求、重开与清理。只用隔离合成环境，真实设备和外部账号另按授权范围执行 |
 
 ## 5. 大文件与长正文

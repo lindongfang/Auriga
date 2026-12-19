@@ -2,29 +2,42 @@ import { expect, test, type Page } from "@playwright/test";
 import type { PreviewCounts } from "../../apps/desktop/preview/bridge";
 
 const origin = "http://127.0.0.1:4176";
+const devOrigin = "http://127.0.0.1:4177";
 type PreviewWindow = typeof window & {
   __AURIGA_PREVIEW__(): PreviewCounts;
-  previewSentinel(): { hostReads: number; shortcuts: number };
+  previewSentinel(): { hostReads: number; hostWrites: number; shortcuts: number };
 };
 
-async function guard(page: Page) {
+async function guard(page: Page, base = origin) {
   const errors: string[] = [];
   page.on("pageerror", () => errors.push("pageerror"));
   page.on("console", message => { if (message.type() === "error") errors.push("console"); });
-  page.on("websocket", () => errors.push("websocket"));
+  page.on("websocket", socket => {
+    const url = new URL(socket.url());
+    // 仅开发服务器会为热更新连接本机根路径。
+    if (base === devOrigin && url.origin === devOrigin.replace("http:", "ws:") && url.pathname === "/") return;
+    errors.push("websocket");
+  });
   await page.route("**/*", route => {
     const request = route.request();
-    if (new URL(request.url()).origin === origin && request.method() === "GET") return route.continue();
+    if (new URL(request.url()).origin === base && request.method() === "GET") return route.continue();
     errors.push(request.resourceType());
     return route.abort();
   });
   await page.addInitScript(() => {
     let hostReads = 0;
+    let hostWrites = 0;
     for (const key of ["__TAURI_INTERNALS__", "__TAURI_EVENT_PLUGIN_INTERNALS__", "__TAURI__", "isTauri"]) {
-      Object.defineProperty(window, key, { get() {
-        hostReads++;
-        throw new Error("独立预览访问了真实桌面桥");
-      } });
+      Object.defineProperty(window, key, {
+        get() {
+          hostReads++;
+          throw new Error("独立预览访问了真实桌面桥");
+        },
+        set() {
+          hostWrites++;
+          throw new Error("独立预览覆盖了真实桌面桥");
+        },
+      });
     }
     const shortcuts = new Set<EventListenerOrEventListenerObject>();
     const target: EventTarget = window;
@@ -38,7 +51,7 @@ async function guard(page: Page) {
       if (name === "keydown" && fn) shortcuts.delete(fn);
       remove(name, fn, options);
     };
-    Object.assign(window, { previewSentinel: () => ({ hostReads, shortcuts: shortcuts.size }) });
+    Object.assign(window, { previewSentinel: () => ({ hostReads, hostWrites, shortcuts: shortcuts.size }) });
   });
   return errors;
 }
@@ -49,6 +62,27 @@ function counts(page: Page) {
     return { ...view.__AURIGA_PREVIEW__(), ...view.previewSentinel() };
   });
 }
+
+test("IVS-002 开发预览加载和卸载均不读写原生桥", async ({ page }) => {
+  const errors = await guard(page, devOrigin);
+  await page.goto(devOrigin + "/?smoke=1");
+  const sentinel = () => page.evaluate(() => (window as PreviewWindow).previewSentinel());
+  await expect(sentinel()).resolves.toMatchObject({ hostReads: 0, hostWrites: 0 });
+  const session = page.getByRole("button", { name: "只读预览 · 项目概览", exact: true });
+  await expect(session).toBeVisible({ timeout: 15_000 });
+  await session.click();
+  await expect(page.locator(".reader")).toContainText("浏览会话记录和文件变更");
+  await expect(page.getByRole("group", { name: "窗口控制" })).toHaveCount(0);
+  expect(await counts(page)).toMatchObject({ bootstraps: 1, blockedNative: 0, hostReads: 0, hostWrites: 0 });
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await expect.poll(() => counts(page)).toMatchObject({
+    listeners: 0, subscriptions: 0, shortcuts: 0, blockedNative: 0, hostReads: 0, hostWrites: 0,
+  });
+  expect(errors).toEqual([]);
+  await expect(page.evaluate(() => Reflect.set(window, "__TAURI_INTERNALS__", undefined)))
+    .rejects.toThrow("覆盖了真实桌面桥");
+  expect((await sentinel()).hostWrites).toBe(1);
+});
 
 for (const width of [1280, 390]) {
   test("IVS-002 独立预览只读浏览、快捷键与重复装卸 " + width, async ({ page }) => {
@@ -68,7 +102,7 @@ for (const width of [1280, 390]) {
       await expect(page.getByRole("group", { name: "窗口控制" })).toHaveCount(0);
       const initial = await counts(page);
       expect(initial).toMatchObject({ bootstraps: 1, listeners: 5, subscriptions: 2, reads: 1,
-        rejected: 0, blockedNative: 0, hostReads: 0 });
+        rejected: 0, blockedNative: 0, hostReads: 0, hostWrites: 0 });
       shortcuts ??= initial.shortcuts;
       expect(shortcuts).toBeGreaterThan(0);
       expect(initial.shortcuts).toBe(shortcuts);
@@ -94,7 +128,7 @@ for (const width of [1280, 390]) {
       await expect(page.locator(".stage .code")).toContainText("浏览会话记录和文件变更");
 
       const open = await counts(page);
-      expect(open).toMatchObject({ bootstraps: 1, rejected: 1, blockedNative: 0, hostReads: 0, subscriptions: 3 });
+      expect(open).toMatchObject({ bootstraps: 1, rejected: 1, blockedNative: 0, hostReads: 0, hostWrites: 0, subscriptions: 3 });
       await hide(true);
       expect(await counts(page)).toEqual(open);
       await hide(false);

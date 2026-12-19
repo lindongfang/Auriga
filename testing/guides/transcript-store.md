@@ -54,7 +54,7 @@ cargo test --locked --offline -p auriga-node --lib tsref_010
 
 ### TSREF-008
 
-使用受控内存宿主和真实客户端帧传输。预先安装客户端依赖及匹配的 Playwright 浏览器。按[本地运行](vue-workbench.md#本地运行)构建生产与预览，独占本机 4175 和 4176 端口。从仓库根执行 `npm --prefix clients run test:e2e -- vue-history-detail.spec.ts vue-messages.spec.ts`，核对两个内核的分段与消息行为。这组受控页面不覆盖完整的 2 MiB 主子历史和实际传输，以下原条件另按[真实宿主专项](#tsref-008-至-tsref-010-真实宿主与浏览器)核实。
+使用受控内存宿主和真实客户端帧传输。预先安装客户端依赖及匹配的 Playwright 浏览器。按[本地运行](vue-workbench.md#本地运行)构建生产与预览，独占本机 4175、4176 和 4177 端口。从仓库根执行 `npm --prefix clients run test:e2e -- vue-history-detail.spec.ts vue-messages.spec.ts`，核对两个内核的分段与消息行为。这组受控页面不覆盖完整的 2 MiB 主子历史和实际传输，以下原条件另按[真实宿主专项](#tsref-008-至-tsref-010-真实宿主与浏览器)核实。
 
 两端使用独立生成的 2 MiB 夹具，先断开再重建连接，子会话先展开。浏览器测试直接读取打开中的检查器，逐段滚动遍历窗口，与宿主之外生成的预期字节比对。迟到交付计数、暂停时的非零位置、完整状态和回看请求均须命中断言。该用例不访问真实账号或调用模型。
 

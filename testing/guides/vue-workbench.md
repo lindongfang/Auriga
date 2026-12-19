@@ -24,7 +24,7 @@
 | Vue 生产 | `npm run build:web` | `dist/web`，来源记录为同级的 `dist/web-build.json` | 真实窗口、普通安装包。无宿主时明确提示不可用。浏览器联调用测试进程注入的受控对端 |
 | Vue 只读预览 | `npm --prefix clients run build:preview` | `dist/vue-preview` | 仅合成数据。开发时用 `npm --prefix clients run dev:preview` 监听 [127.0.0.1:5175](http://127.0.0.1:5175/) |
 
-运行 `npm run check:web` 核对严格类型、扫描边界、锁文件中运行依赖的许可证与完整性字段、单元、构建隔离和双内核。单独执行端到端回归前先构建上表两份产物，再运行 `npm --prefix clients run test:e2e`。[Playwright 配置](../../clients/playwright.config.ts)分别在回环端口 4175、4176 托管生产和预览，不复用已运行的服务。端口冲突时先核实占用者。真实宿主与浏览器专项另用 [4186](transcript-store.md#tsref-008-至-tsref-010-真实宿主与浏览器)。
+运行 `npm run check:web` 核对严格类型、扫描边界、锁文件中运行依赖的许可证与完整性字段、单元、构建隔离和双内核。单独执行端到端回归前先构建上表两份产物，再运行 `npm --prefix clients run test:e2e`。[Playwright 配置](../../clients/playwright.config.ts)分别在回环端口 4175、4176、4177 启动生产、构建预览和开发预览服务，不复用已运行的服务。开发预览允许本机热更新连接，两个预览入口均不得读写原生桥。端口冲突时先核实占用者。真实宿主与浏览器专项另用 [4186](transcript-store.md#tsref-008-至-tsref-010-真实宿主与浏览器)。
 
 性能命令为 `npm --prefix clients run bench:timeline`、`npm --prefix clients run bench:workbench` 和 `npm --prefix clients run bench:soak`。后两项使用正式构建与回环端口 15175，顺序执行。浏览器数据不能证明原生窗口和真实驱动已验收。
 

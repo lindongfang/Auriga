@@ -1,8 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
-function serve(port: number, mode: "production" | "preview") {
+function serve(port: number, mode: "production" | "preview" | "dev-preview") {
+  const action = mode === "dev-preview" ? "--mode preview" : `preview --mode ${mode}`;
   return {
-    command: `node ../../node_modules/vite/bin/vite.js preview --mode ${mode} --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `node ../../node_modules/vite/bin/vite.js ${action} --host 127.0.0.1 --port ${port} --strictPort`,
     cwd: "./apps/desktop",
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
@@ -33,5 +34,5 @@ export default defineConfig({
       use: { ...devices["Desktop Safari"] },
     },
   ],
-  webServer: [production, serve(4176, "preview")],
+  webServer: [production, serve(4176, "preview"), serve(4177, "dev-preview")],
 });
