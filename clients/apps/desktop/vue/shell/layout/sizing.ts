@@ -1,3 +1,5 @@
+export const defaultWidths = { sidebar: 264, stage: 340, review: 660 } as const;
+
 export function sizes(width: number, left: number, right: number, sidebar: boolean, stage: boolean) {
   const dockLeft = width >= 809;
   const dockRight = width >= 1140;

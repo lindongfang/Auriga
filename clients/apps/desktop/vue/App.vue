@@ -20,7 +20,7 @@ import { sameRegistration, type DirectoryNode } from "./shared/directory";
 import NodeSwitcher from "./shell/NodeSwitcher.vue";
 import SessionWorkspace from "./shell/SessionWorkspace.vue";
 import WorkbenchLayout from "./shell/layout/WorkbenchLayout.vue";
-import { sizes } from "./shell/layout/sizing";
+import { defaultWidths, sizes } from "./shell/layout/sizing";
 import { desktopBridge } from "./backend/desktop";
 import { startDirectory } from "./app/runtime/directory";
 import { createWindowControls, detectInitialPlatform } from "./services/window";
@@ -91,8 +91,8 @@ const readyFallback = computed<DirectoryNode | null>(() =>
   nodes.value.find(n => n.status === "ready" && n !== selected.value) ?? null);
 
 const shellWidth = ref(window.innerWidth);
-const shellLeft = ref(264);
-const shellGeometry = computed(() => sizes(shellWidth.value, shellLeft.value, 340, true, false));
+const shellLeft = ref<number>(defaultWidths.sidebar);
+const shellGeometry = computed(() => sizes(shellWidth.value, shellLeft.value, defaultWidths.stage, true, false));
 function onResize() { shellWidth.value = window.innerWidth; }
 
 const connections = nodeActions(nodeApi, id => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { ClientFrame } from "@auriga/contract-client";
+import { MultiNodeSessionManager, PROTOCOL_VERSION, type ClientFrame } from "@auriga/contract-client";
 import { desktopBridge } from "../../apps/desktop/vue/backend/desktop";
 import { startDirectory } from "../../apps/desktop/vue/app/runtime/directory";
 
@@ -84,6 +84,27 @@ async function setup() {
     .findLast((item): item is Extract<ClientFrame, { type: T }> => item.type === type)!;
   return { app, packets, node, api, frame };
 }
+
+it("DESK-006 复用桌面宿主已完成的握手，区分本机和远程身份", async () => {
+  const connect = vi.spyOn(MultiNodeSessionManager.prototype, "connectNode");
+  const f = await setup();
+  try {
+    expect(connect).toHaveBeenCalledTimes(3);
+    for (const nodeId of ["L", "A", "B"]) {
+      const local = nodeId === "L";
+      const config = connect.mock.calls.find(([row]) => row.nodeId === nodeId)?.[0];
+      expect(config?.kind).toBe(local ? "local" : "remote");
+      expect(config?.hello).toEqual({
+        protocolVersion: PROTOCOL_VERSION, productVersion: local ? "test" : "",
+        clientKind: local ? "local_workbench" : "remote_session_client", features: ["sessions_summary"],
+      });
+      expect(f.frame("subscribe", nodeId)).toBeDefined();
+    }
+    expect(f.packets.some(({ frame }) => frame.type === "hello")).toBe(false);
+  } finally {
+    f.app.dispose();
+  }
+});
 
 it("IVW-004 上行缺节点、连接代次或帧不进入原生桥，保留本机原形", async () => {
   const bridge = desktopBridge(vi.fn());

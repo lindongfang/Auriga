@@ -29,7 +29,7 @@ import HarnessIcon from "../ui/HarnessIcon.vue";
 import WorkbenchIcon, { type WorkbenchIconName } from "../ui/WorkbenchIcon.vue";
 import NodeSwitcher from "./NodeSwitcher.vue";
 import WorkbenchLayout from "./layout/WorkbenchLayout.vue";
-import { sizes } from "./layout/sizing";
+import { defaultWidths, sizes } from "./layout/sizing";
 
 const props = defineProps<{ node: DirectoryNode; nodes: readonly DirectoryNode[]; remoteError?: boolean; platform?: string | undefined; actions: Management }>();
 const nodeMenuOpen = defineModel<boolean>("nodeMenuOpen", { default: false });
@@ -52,9 +52,9 @@ watch(chatHeader, (header, _, onCleanup) => {
     host.style.removeProperty("--chat-header-height");
   });
 }, { flush: "post" });
-const left = ref(264);
-const right = ref(340);
-const codeRight = ref(660);
+const left = ref<number>(defaultWidths.sidebar);
+const right = ref<number>(defaultWidths.stage);
+const codeRight = ref<number>(defaultWidths.review);
 const codeStage = ref(false);
 const autoFoldedLeft = ref(false);
 const page = ref("");
@@ -555,7 +555,7 @@ const chatStatusDot = computed(() => {
 
 <template>
   <div ref="root" class="workspace" :class="{ reading }" @keydown.esc.stop="!$event.isComposing && back()">
-    <WorkbenchLayout modal-stage :geometry="geometry" :sidebar="side" :stage="!!page" :list-only="!geometry.dockLeft && !reading"
+    <WorkbenchLayout modal-stage :review="codeStage" :geometry="geometry" :sidebar="side" :stage="!!page" :list-only="!geometry.dockLeft && !reading"
                      @left="left = $event" @right="codeStage ? (codeRight = $event) : (right = $event)" @dismiss="closeStage">
       <template #rail>
         <div class="brand-anchor" aria-label="Auriga"

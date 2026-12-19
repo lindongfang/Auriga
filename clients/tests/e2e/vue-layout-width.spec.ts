@@ -35,6 +35,60 @@ test("VPRD-002 D-08 独立调宽协作区与审阅，临时缩窗保留宽度", 
   expect(errors).toEqual([]);
 });
 
+test("WKBN-020 VI-069 双击只复位当前栏，普通协作和审阅各自记住宽度", async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 900 });
+  const { open, button, stage, errors } = await candidate(page);
+  await open();
+  const left = page.getByRole("separator", { name: "调整会话栏" });
+  const right = page.getByRole("separator", { name: "调整协作区" });
+  const sidebar = page.getByRole("complementary", { name: "会话列表" });
+  await left.press("ArrowRight");
+  await right.press("ArrowLeft");
+  await expect(sidebar).toHaveCSS("width", "272px");
+  await expect(stage).toHaveCSS("width", "348px");
+  await left.dblclick();
+  await expect(sidebar).toHaveCSS("width", "264px");
+  await expect(left).toHaveAttribute("aria-valuenow", "264");
+  await expect(stage).toHaveCSS("width", "348px");
+  await button("src/a.ts").click();
+  await right.press("ArrowRight");
+  await expect(stage).toHaveCSS("width", "652px");
+  await button("返回文件列表").click();
+  await right.dblclick();
+  await expect(stage).toHaveCSS("width", "340px");
+  await button("src/a.ts").click();
+  await expect(stage).toHaveCSS("width", "652px");
+  await right.dblclick();
+  await expect(stage).toHaveCSS("width", "660px");
+  await expect(right).toHaveAttribute("aria-valuenow", "660");
+  await button("返回文件列表").click();
+  await expect(stage).toHaveCSS("width", "340px");
+  expect(errors).toEqual([]);
+});
+
+test("WKBN-020 VI-069 缩窗时双击审阅分隔条，恢复宽窗使用审阅默认值", async ({ page }) => {
+  const resize = (width: number) => page.setViewportSize({ width, height: 800 });
+  await resize(1800);
+  const { open, button, stage, errors } = await candidate(page);
+  const right = page.getByRole("separator", { name: "调整协作区" });
+  await open();
+  await right.press("ArrowLeft");
+  await button("src/a.ts").click();
+  await right.press("ArrowRight");
+  await expect(stage).toHaveCSS("width", "652px");
+  await resize(1140);
+  await expect(stage).toHaveCSS("width", "306px");
+  await right.dblclick();
+  await expect(right).toHaveAttribute("aria-valuenow", "306");
+  await resize(390);
+  await expect(right).toHaveCount(0);
+  await resize(1800);
+  await expect(stage).toHaveCSS("width", "660px");
+  await button("返回文件列表").click();
+  await expect(stage).toHaveCSS("width", "348px");
+  expect(errors).toEqual([]);
+});
+
 test("VPRD-002 VI-059 目录栏不会盖住文件抽屉及其返回焦点", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   const { open, button, stage, errors } = await candidate(page);

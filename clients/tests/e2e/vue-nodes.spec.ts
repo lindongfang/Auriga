@@ -31,6 +31,11 @@ async function setup(page: Page) {
         if (stage === "approve") approved = true;
         if (stage === "paste" || stage === "self") paste(stage === "paste");
         if (stage === "late") emit("remote-node-state", node("R"));
+        if (stage === "network" || stage === "revoked") {
+          emit("remote-node-state", { ...node("R"), status: "disconnected",
+            disconnectCategory: stage === "revoked" ? "auth_rejected" : "network_unreachable" });
+        }
+        if (stage === "replaced") emit("remote-node-state", { ...node("R", "remote_client", 2), addedAtMs: 101 });
         if (stage === "probe") for (const event of ["online", "focus", "online"]) window.dispatchEvent(new Event(event));
         return calls;
       },
@@ -56,7 +61,7 @@ async function setup(page: Page) {
           const id = args.nodeId;
           if (cmd === "desktop_disconnect_remote_node") {
             calls.push("disconnect/" + id);
-            emit("remote-node-state", { ...node(id, "remote_client", 2), status: "disconnected", disconnectCategory: "auth_rejected" });
+            emit("remote-node-state", { ...node(id), status: "disconnected", disconnectCategory: "user_disconnected" });
             return;
           }
           if (cmd === "desktop_connect_remote_node") { calls.push("connect/" + id); return node(id, "remote_client", 3); }
@@ -124,16 +129,35 @@ for (const width of [1280, 390]) test.describe(String(width), () => {
     expect((await probe()).filter(c => ["submitted", "invalid", "P/session_list"].includes(c))).toEqual(["submitted", "P/session_list"]);
     await check();
   });
-  test("VNOD-003 连接、移除与窗口探活", async ({ page }) => {
+  test("VNOD-003 VI-070 网络断连、认证失效和过时的移除确认分别处理", async ({ page }) => {
+    const { button, probe, check } = await setup(page);
+    const row = page.getByRole("article").filter({ hasText: "R · R" });
+    await probe("network");
+    await expect(row).toContainText("网络不可达");
+    await probe("revoked");
+    await expect(row).toContainText("认证失败或授权被撤销");
+    await row.getByText("移除节点").click();
+    await expect(button("确认移除")).toBeVisible();
+    await probe("replaced");
+    await button("确认移除").click();
+    await expect(page.getByText("目标已变化，请重新选择")).toBeVisible();
+    await expect(row).toContainText("在线");
+    expect((await probe()).filter(c => /^(disconnect|connect|remove)\//.test(c))).toEqual([]);
+    await check();
+  });
+
+  test("VNOD-003 VI-070 手动断开、重连、移除与窗口探活", async ({ page }) => {
     const { button, probe, check } = await setup(page);
     const row = page.getByRole("article").filter({ hasText: "R · R" });
     await row.getByText("断开连接").click();
-    await expect(row).toContainText("认证失败或授权被撤销");
+    await expect(row).toContainText("手动断开");
+    await expect(row).not.toContainText("认证失败或授权被撤销");
     await row.getByText("重新连接").click();
     await expect(row).toContainText("在线");
     await row.getByText("移除节点").click();
     await expect(page.getByText(/不会撤销对端信任/)).toBeVisible();
     await button("取消").click();
+    expect((await probe()).filter(c => c.startsWith("remove/"))).toEqual([]);
     await row.getByText("移除节点").click();
     await button("确认移除").click();
     await expect(row).toHaveCount(0);

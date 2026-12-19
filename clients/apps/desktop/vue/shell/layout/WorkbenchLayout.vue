@@ -2,9 +2,9 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import FocusLoop from "../../ui/FocusLoop.vue";
 import PanelDivider from "./PanelDivider.vue";
-import type { sizes } from "./sizing";
+import { defaultWidths, type sizes } from "./sizing";
 
-defineProps<{ geometry: ReturnType<typeof sizes>; sidebar: boolean; stage: boolean; listOnly?: boolean; modalStage?: boolean }>();
+defineProps<{ geometry: ReturnType<typeof sizes>; sidebar: boolean; stage: boolean; listOnly?: boolean; modalStage?: boolean; review?: boolean }>();
 defineEmits<{ left: [number]; right: [number]; dismiss: [] }>();
 
 interface RailTooltipState {
@@ -99,10 +99,11 @@ onBeforeUnmount(() => {
            :style="{ width: listOnly ? 'auto' : geometry.side + 'px', flex: listOnly ? '1' : undefined }" aria-label="会话列表"
            @mouseover="onSideOver" @mouseleave="hideTip" @pointerdown="hideTip" @wheel.passive="hideTip"><slot name="sidebar" /></aside>
     <PanelDivider v-if="sidebar && geometry.dockLeft" :inert="stage && !geometry.dockRight" side="left" :width="geometry.side"
-                  :max="geometry.maxLeft" @change="$emit('left', $event)" />
+                  :reset-width="defaultWidths.sidebar" :max="geometry.maxLeft" @change="$emit('left', $event)" />
     <section v-show="!listOnly" aria-label="主协调对话流" class="chat"
              :inert="(sidebar && !geometry.dockLeft) || (stage && !geometry.dockRight)"><slot /></section>
     <PanelDivider v-if="stage && geometry.dockRight" side="right" :width="geometry.panel"
+                  :reset-width="review ? defaultWidths.review : defaultWidths.stage"
                   :max="geometry.maxRight" @change="$emit('right', $event)" />
     <aside v-if="stage" class="stage" :class="{ drawer: !geometry.dockRight }"
            :style="{ width: geometry.panel + 'px' }" aria-label="协作区">
