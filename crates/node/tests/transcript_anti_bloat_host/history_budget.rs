@@ -12,6 +12,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+#[path = "history_concurrency.rs"]
+mod concurrency;
+
 fn piece(tag: &str, index: usize) -> String {
     let mut text = format!("{tag}:{index}-");
     text.push_str(&"中🌱".repeat((CHUNK - text.len()) / 7));
