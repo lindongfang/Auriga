@@ -62,13 +62,20 @@ impl Subscriber {
     }
 }
 
+enum State {
+    Receiving,
+    LaggedAfterReset(StreamLaggedNotice),
+    Ended,
+}
+
 /// 单个订阅独占消费端。快照只保存提交分界时的环内引用。
 pub struct CursorEvents {
     initial_reset: Option<TimelineGeneration>,
+    live_generation: TimelineGeneration,
     replay: VecDeque<Arc<Frame>>,
     live: mpsc::Receiver<Arc<Frame>>,
     control: watch::Receiver<Control>,
-    ended: bool,
+    state: State,
 }
 
 impl CursorEvents {
@@ -93,7 +100,7 @@ impl CursorEvents {
             return self.initial_reset.take().map(SessionStreamEvent::Reset);
         }
         self.replay.clear();
-        self.initial_reset = None;
+        let reset_pending = self.initial_reset.take().is_some();
         match &*update {
             Control::Open => None,
             Control::Reset(generation, next) => {
@@ -102,14 +109,22 @@ impl CursorEvents {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()?;
+                self.live_generation = *generation;
                 Some(SessionStreamEvent::Reset(*generation))
             }
+            Control::Lagged(notice)
+                if reset_pending || notice.generation != self.live_generation =>
+            {
+                // 首次跨代或换代后还没取走新邮箱就已溢出，不能沿用旧代游标补新代缺口。
+                self.state = State::LaggedAfterReset(*notice);
+                Some(SessionStreamEvent::Reset(notice.generation))
+            }
             Control::Lagged(notice) => {
-                self.ended = true;
+                self.state = State::Ended;
                 Some(SessionStreamEvent::Lagged(*notice))
             }
             Control::Deleted => {
-                self.ended = true;
+                self.state = State::Ended;
                 Some(SessionStreamEvent::Deleted)
             }
         }
@@ -117,8 +132,13 @@ impl CursorEvents {
 
     /// 重置与终止优先于尚未交付的数据。正常源结束仍排空已接收的帧。
     pub async fn recv(&mut self) -> Option<SessionStreamEvent> {
-        if self.ended {
-            return None;
+        match self.state {
+            State::Receiving => {}
+            State::LaggedAfterReset(notice) => {
+                self.state = State::Ended;
+                return Some(SessionStreamEvent::Lagged(notice));
+            }
+            State::Ended => return None,
         }
         if let Some(event) = self.take_control() {
             return Some(event);
@@ -342,10 +362,11 @@ impl ActorContext {
             generation: current_gen,
             events: CursorEvents {
                 initial_reset: reset.then_some(current_gen),
+                live_generation: current_gen,
                 replay,
                 live,
                 control: updates,
-                ended: false,
+                state: State::Receiving,
             },
         }
     }

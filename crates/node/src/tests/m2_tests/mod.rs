@@ -1548,14 +1548,16 @@ async fn cstr_015_repair_checks_current_permission_and_public_key_before_replay(
 #[tokio::test]
 async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
     let env = build_env(
-        InteractiveScript::Immediate,
+        InteractiveScript::BlockUntilSignal {
+            release_queue: Arc::new(Mutex::new(VecDeque::new())),
+        },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
     );
     let _listener = env
         .registry
         .spawn_invalidation_listener(Arc::clone(&env.app).trust_arc(), env.shutdown.child_token());
-    let (_local_tx, mut local_rx) = connect_local_owner(&env).await;
+    let (local_tx, mut local_rx) = connect_local_owner(&env).await;
     let (admin_tx, _admin_rx) = connect_local_admin(&env).await;
     let admin_tok = env
         .app
@@ -1566,20 +1568,82 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
 
+    let sid = create_session_via_client(&local_tx, &mut local_rx, "create-008").await;
+    let release = env.harness_probe.push_release_gate();
     let g1 = pair_and_admit_remote(&env, "dev-1", PairedDeviceKind::Client);
+    let client_id = g1.client_id().to_owned();
     let (d1_tx, mut d1_rx) =
         connect_remote_with_grant(&env, g1, ClientKind::RemoteSessionClient).await;
-    let _ = d1_tx
+    assert_eq!(
+        env.registry
+            .active_client_connection_count(&client_id)
+            .await,
+        1
+    );
+
+    // 同一连接先挂接时间线再发送输入，驱动等撤权完成后才回复。
+    let cursor = ClientFrame::Subscribe {
+        subscription_id: "cursor-008".into(),
+        target: SubscriptionTarget::CursorStream {
+            stream_id: sid.clone(),
+            resume_cursor: None,
+        },
+    };
+    d1_tx.send(cursor.clone()).await.unwrap();
+    d1_tx
+        .send(ClientFrame::Command {
+            request_id: "prompt-008".into(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "input-008".into(),
+                attachment_blob_ids: vec![],
+                effort: None,
+                turn_options: std::collections::BTreeMap::new(),
+            }),
+        })
+        .await
+        .unwrap();
+    let timeout = Duration::from_secs(2);
+    let mut received = None;
+    let mut accepted = false;
+    // 首条实时增量与命令回执可以任意先后到达。
+    for _ in 0..2 {
+        match tokio::time::timeout(timeout, d1_rx.recv()).await {
+            Ok(Some(ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            })) if subscription_id == "cursor-008"
+                && frame.stream_id == sid
+                && frame.delta.kind == TimelineItemKind::UserPrompt =>
+            {
+                received = Some(frame.stamp);
+            }
+            Ok(Some(ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionPrompt(_),
+                    },
+            })) if request_id == "prompt-008" => accepted = true,
+            _ => panic!("撤权前应收到输入回执和首条增量"),
+        }
+    }
+    assert!(accepted);
+    let stamp = received.expect("撤权前未收到时间线事件");
+    d1_tx
         .send(ClientFrame::Subscribe {
             subscription_id: "sub-d1".to_owned(),
             target: SubscriptionTarget::Watch {
                 topic: WatchTopic::SessionsSummary,
             },
         })
-        .await;
+        .await
+        .unwrap();
     assert!(matches!(
-        d1_rx.recv().await,
-        Some(ServerFrame::WatchUpdate { .. })
+        tokio::time::timeout(timeout, d1_rx.recv()).await,
+        Ok(Some(ServerFrame::WatchUpdate {
+            subscription_id, state: WatchState::SessionsSummary(items), ..
+        })) if subscription_id == "sub-d1" && items.iter().any(|s| s.session_id == sid && s.is_running)
     ));
 
     let g2 = pair_and_admit_remote(&env, "dev-2", PairedDeviceKind::Client);
@@ -1604,6 +1668,19 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
             reason: DisconnectReason::DeviceRevoked
         }))
     ));
+    // Goodbye 后不再有增量、滞后或订阅关闭帧，登记与双向通道均释放。
+    assert!(matches!(
+        tokio::time::timeout(timeout, d1_rx.recv()).await,
+        Ok(None)
+    ));
+    tokio::time::timeout(timeout, d1_tx.closed()).await.unwrap();
+    assert_eq!(
+        env.registry
+            .active_client_connection_count(&client_id)
+            .await,
+        0
+    );
+
     // LocalOwner 不受影响。
     let _ = admin_tx
         .send(ClientFrame::Command {
@@ -1612,6 +1689,22 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         })
         .await;
     assert!(local_rx.try_recv().is_err());
+    local_tx.send(cursor).await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(timeout, local_rx.recv()).await,
+        Ok(Some(ServerFrame::StreamDelta { subscription_id, frame }))
+            if subscription_id == "cursor-008" && frame.stream_id == sid && frame.stamp == stamp
+    ));
+    release.notify_one();
+    assert!(matches!(
+        tokio::time::timeout(timeout, local_rx.recv()).await,
+        Ok(Some(ServerFrame::StreamDelta { subscription_id, frame }))
+            if subscription_id == "cursor-008" && frame.stream_id == sid
+                && frame.stamp.generation() == stamp.generation()
+                && frame.stamp.event_seq().get() == stamp.event_seq().get() + 1
+                && frame.delta.kind == TimelineItemKind::AssistantMessage
+                && frame.delta.text_delta.as_deref() == Some("input-008")
+    ));
 
     // 2. 重配对 dev-2 推进代际，旧连接立即收到 Goodbye(RepairingInvalidated)。
     let _ = pair_and_admit_remote(&env, "dev-2", PairedDeviceKind::Client);

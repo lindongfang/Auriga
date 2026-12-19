@@ -1,5 +1,6 @@
 //! VIREP-003 至 005：按真实连接收件核对回放、换代和首次积压缺口。
 use super::*;
+use crate::domain::session_hub::SessionStreamEvent;
 use auriga_protocol::{
     CursorStreamFrame, SessionRevertParams, StreamResumeCursor, SubscriptionCloseReason,
 };
@@ -60,6 +61,23 @@ async fn expect_reset(client: &mut TestClient, id: &str, expected: TimelineGener
         next(client).await,
         ServerFrame::StreamReset { subscription_id, generation }
             if subscription_id == id && generation == expected
+    ));
+}
+
+async fn expect_lagged(client: &mut TestClient, id: &str, missing: TimelineEventStamp) {
+    assert!(matches!(
+        next(client).await,
+        ServerFrame::StreamLagged { subscription_id, notice }
+            if subscription_id == id
+                && notice.generation == missing.generation()
+                && notice.watermark_event_seq == missing.event_seq().get()
+    ));
+    assert!(matches!(
+        next(client).await,
+        ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason: SubscriptionCloseReason::Lagged
+        } if subscription_id == id
     ));
 }
 
@@ -126,6 +144,38 @@ impl Feed {
             CommandResponse::SessionPrompt(_)
         ));
         self.recorded().await
+    }
+
+    async fn start_turn(&self) {
+        let tx = self.env.harness.sender();
+        tx.send(HarnessStreamEvent::TurnStarted {
+            native_turn_id: "turn-0".into(),
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn finish_and_revert(&mut self, previous: TimelineGeneration) -> TimelineGeneration {
+        let tx = self.env.harness.sender();
+        tx.send(HarnessStreamEvent::TurnFinished {
+            stop_reason: "end_turn".into(),
+        })
+        .await
+        .unwrap();
+        assert!(delta(&mut self.healthy, HEALTHY).await.delta.is_complete);
+
+        let revert = CommandPayload::SessionRevert(SessionRevertParams {
+            session_id: self.root.clone(),
+            before_turn_index: 0,
+        });
+        let CommandResponse::SessionRevert(result) = self.command("revert", revert).await else {
+            panic!("未取得实际回退结果");
+        };
+        assert_eq!(*self.env.harness.calls.reverts.lock().unwrap(), ["turn-0"]);
+        let generation = result.generation;
+        assert_ne!(generation, previous);
+        expect_reset(&mut self.healthy, HEALTHY, generation).await;
+        generation
     }
 
     // 每次只发布一条，健康端确认后才继续，且用独立写入端核对原始内容和定序。
@@ -260,34 +310,12 @@ async fn vi040_revert_discards_pending_replay_and_live_before_new_generation() {
         let first = feed.prompt("old-input").await;
         // 实时端仅有首帧已交给传输，之后发布的分片均在订阅侧积压。
         let mut live = feed.subscribe("live", None).await;
-        let tx = feed.env.harness.sender();
-        tx.send(HarnessStreamEvent::TurnStarted {
-            native_turn_id: "turn-0".into(),
-        })
-        .await
-        .unwrap();
+        feed.start_turn().await;
         let old = feed.emit("same".into(), 0).await;
         feed.emit("same".into(), 2).await;
         // 回放端也只有首帧已交给传输，但上述两个分片还在回放中。
         let mut replay = feed.subscribe("replay", None).await;
-        tx.send(HarnessStreamEvent::TurnFinished {
-            stop_reason: "end_turn".into(),
-        })
-        .await
-        .unwrap();
-        assert!(delta(&mut feed.healthy, HEALTHY).await.delta.is_complete);
-
-        let revert = CommandPayload::SessionRevert(SessionRevertParams {
-            session_id: feed.root.clone(),
-            before_turn_index: 0,
-        });
-        let CommandResponse::SessionRevert(result) = feed.command("revert", revert).await else {
-            panic!("未取得实际回退结果");
-        };
-        assert_eq!(*feed.env.harness.calls.reverts.lock().unwrap(), ["turn-0"]);
-        let generation = result.generation;
-        assert_ne!(generation, first.stamp.generation());
-        expect_reset(&mut feed.healthy, HEALTHY, generation).await;
+        let generation = feed.finish_and_revert(first.stamp.generation()).await;
         let prompt = feed.prompt("new-input").await;
         let new = feed.emit("same".into(), 4).await;
         assert_eq!(prompt.stamp.generation(), generation);
@@ -309,6 +337,48 @@ async fn vi040_revert_discards_pending_replay_and_live_before_new_generation() {
     .await;
 }
 
+// VI040-TECH-01：新代积压触顶不能覆盖尚未送达的换代通知。
+#[tokio::test]
+async fn vi040_pending_reset_precedes_lagged_on_257th_new_generation_frame() {
+    exercise(manual_env(true), |env| async move {
+        let mut feed = Feed::new(env).await;
+        let first = feed.prompt("old-input").await;
+        feed.start_turn().await;
+        feed.emit("old-pending".into(), 0).await;
+        let mut full = feed.subscribe("full", None).await;
+        let mut slow = feed.subscribe("slow", None).await;
+        let generation = feed.finish_and_revert(first.stamp.generation()).await;
+
+        // 两条连接各有一条旧帧占满出站队列，新代提示词计入 256 格。
+        let mut fresh = vec![feed.prompt("new-input").await];
+        for i in 2..=256 {
+            fresh.push(feed.emit(format!("fresh-{i}"), i).await);
+        }
+        for (seq, frame) in (1_u64..).zip(&fresh) {
+            assert_eq!(frame.stamp.generation(), generation);
+            assert_eq!(frame.stamp.event_seq().get(), seq);
+            assert_eq!(frame.stamp.anchor_seq().get(), seq);
+        }
+        expect_deltas(&mut full, "full", std::slice::from_ref(&first)).await;
+        expect_reset(&mut full, "full", generation).await;
+        expect_deltas(&mut full, "full", &fresh).await;
+
+        let missing = feed.emit("fresh-257".into(), 257).await;
+        assert_eq!(missing.stamp.generation(), generation);
+        assert_eq!(missing.stamp.event_seq().get(), 257);
+        assert_eq!(missing.stamp.anchor_seq().get(), 257);
+        expect_deltas(&mut full, "full", std::slice::from_ref(&missing)).await;
+        let later = feed.emit("fresh-258".into(), 258).await;
+        expect_deltas(&mut full, "full", &[later]).await;
+        expect_deltas(&mut slow, "slow", &[first]).await;
+        expect_reset(&mut slow, "slow", generation).await;
+        expect_lagged(&mut slow, "slow", missing.stamp).await;
+        drop(slow.tx);
+        assert!(slow.rx.recv().await.is_none());
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn vi040_slow_replay_lags_on_257th_live_frame_only() {
     exercise(build_manual_env(), |env| async move {
@@ -322,6 +392,23 @@ async fn vi040_slow_replay_lags_on_257th_live_frame_only() {
         let cut = prefix[2].stamp;
         expect_deltas(&mut slow, "slow", &prefix[..1]).await;
         wait_full(&slow).await;
+
+        // 旧游标触发的重置已交付，同代积压只需滞后与关闭。
+        let cursor = StreamResumeCursor {
+            generation: TimelineGeneration::new(0xFEED, 7),
+            last_event_seq: 0,
+        };
+        // 对照从未取走初始重置的接收者，直到超限才开始读取。
+        let mut deferred = feed
+            .env
+            .app
+            .session_hub()
+            .subscribe_session(&feed.root, Some(cursor))
+            .await
+            .unwrap();
+        let mut crossed = feed.subscribe("crossed", Some(cursor)).await;
+        expect_reset(&mut crossed, "crossed", cut.generation()).await;
+        wait_full(&crossed).await;
 
         // 同一分界另挂一个恰好在第 256 条恢复读的对照端。
         let mut full = feed.subscribe("full", None).await;
@@ -347,20 +434,20 @@ async fn vi040_slow_replay_lags_on_257th_live_frame_only() {
             expect_deltas(&mut full, "full", &[later]).await;
         }
         expect_deltas(&mut slow, "slow", &prefix[1..2]).await;
+        expect_lagged(&mut slow, "slow", missing.stamp).await;
+        expect_deltas(&mut crossed, "crossed", &prefix[..1]).await;
+        expect_lagged(&mut crossed, "crossed", missing.stamp).await;
+        assert_eq!(
+            deferred.events.recv().await,
+            Some(SessionStreamEvent::Reset(cut.generation()))
+        );
         assert!(matches!(
-            next(&mut slow).await,
-            ServerFrame::StreamLagged { subscription_id, notice }
-                if subscription_id == "slow"
-                    && notice.generation == missing.stamp.generation()
+            deferred.events.recv().await,
+            Some(SessionStreamEvent::Lagged(notice))
+                if notice.generation == cut.generation()
                     && notice.watermark_event_seq == missing.stamp.event_seq().get()
         ));
-        assert!(matches!(
-            next(&mut slow).await,
-            ServerFrame::SubscriptionClosed {
-                subscription_id,
-                reason: SubscriptionCloseReason::Lagged
-            } if subscription_id == "slow"
-        ));
+        assert!(deferred.events.recv().await.is_none());
 
         // 健康订阅仍在推进，慢端连接可用且没有迟到增量或重复关闭。
         let after = feed.emit("after-close".into(), 261).await;

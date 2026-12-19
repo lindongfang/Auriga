@@ -63,6 +63,8 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| VI040-TECH-01 | tech R1 | major | 8f5a1113 | 旧回放占满下行，回退后第 257 条新代实时事件使未交付重置被积压终态覆盖 | 待提交 | open | reset-red.log，已补原触发与对照，待原审查者复核及 R2 |
+| VIREP-T01 | tester R1 | minor | 8f5a1113 | DAEM-029 在 daem029-client-p1 等待响应期间失败，未执行到满环 | 无产品归因 | open | accept/pv2-daem.log，需独立重验 |
 
 ## Verification Results
 
@@ -81,3 +83,11 @@ mode: required
 - PV2、PV3 先构建两个受控程序，再用 `cargo test --locked --offline --all-features -p auriga-node --no-fail-fast --test m5_remote_notifier_and_hpke --test transcript_anti_bloat_host --test m5_probe_and_cross_client_e2e -- dreg_012_real_clients ivw_008_ordinary_cursor daem_029 --test-threads=1 --nocapture`，channels2.log 3/3 通过。首次 DAEM-029 前置步骤超时留在 channels.log。真实加密回环核验 512 条回放再接 3 条实时及正常退订，双通道已收 5、已应用 4，重连不重发。frames.log 直连整帧 4/4 通过，含转义标识。
 - PV4 工程分项 fmt、节点全目标全特性 Clippy、auri 构建、协议 45 项、工作区依赖与分层及驱动治理 44 项通过，见 fmt.log、clippy2.log、nodebuild.log、protocol.log、guard.log。未改前端，web.log 记录 check:web 的 966 项单测和 682 项双核用例通过。deny.log 记录锁定依赖的离线 Rust 审计通过，不能代表在线最新公告。未运行在线 npm audit。
 - 扩展检查的首轮节点全库两次各为 310 passed、1 failed、1 ignored，分别见 library.log 和 lib2.log。失败涉及 DREG-008 和进程回收超时，保留原记录。工作区全量与 Vue 宿主结果在本地交付时补记。当前 Windows 无 Linux、macOS 原生环境，三平台实际结果分列。未做真实用户、付费驱动或原生桌面整合验收。
+
+### 交付 R1 初审及增量修正
+
+- 原受测提交 `8f5a1113dc2e5ed26b6a6bb2192806913991a19f` 在初审暂停，未放行。tester 独立证据在 accept/。PV0 通过，满环 1/1、库定向 24/24、DREG-012 1/1、Vue 单测 121/121、普通游标 1/1。VIREP-001 至 003 passed，004、005 的换代交叉条件、006 时间线撤权和 008 宿主双核 not-run，007 的附加通道检查 DAEM-029 failed。tech 报 VI040-TECH-01，spec 复核交叉场景及覆盖缺口，要求补充实收。
+- R1 按原触发用 `cargo test --locked --offline -p auriga-node --lib --all-features vi040_pending_reset_precedes_lagged_on_257th_new_generation_frame -- --test-threads=1 --nocapture` 各命中 1。原产品缺重置，reset-red.log 退出 101。修正后 reset-green.log 退出 0。第 256 条可取全量，第 257 条先通知新代再报告准确的缺口并关闭。同时核对首次跨代重置未取、已取的差异。
+- 补强 SESS-008 真实活动时间线与 Watch 同连接撤权，SESS-006 核验 A、B 均收到停机告别和注销。regress-r1b.log 25/25，channels-r1.log 3/3，clippy-r1.log、fmt-r1.log 通过。开发验证与独立结论分列。
+- 早期宿主 4186 被占用，备用端口与桥接来源不一致。原配置恢复后 host-vue3.log 为 36/38，Chromium 宿主退出与 WebKit 子会话详情各超时一次，保留证据并在交付提交独立重跑。rust.log 的工作区 Clippy 通过，节点库 311 passed、1 ignored。工作区 Git 测试 2 项失败使后续集成与文档测试未启动，临时目录位于专项仓库内导致非仓库样本向上探测到了仓库。改用专项仓库外独享临时目录后，同一测试程序的两项均通过，见 workspace-r1.log。
+- 修复后用 `cargo test --locked --offline -p auriga-node --lib --all-features -- --test-threads=2` 复验节点全库，lib-r1.log 为 312 passed、1 ignored。build-r1.log 的 auri 重建成功。

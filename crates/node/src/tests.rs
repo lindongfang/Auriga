@@ -2455,7 +2455,7 @@ mod runtime_tests {
         // 连接 B（极小出站通道容量 = 2 且停止消费）作为慢连接。
         let (tx_b_in, rx_b_in) = mpsc::channel(16);
         let (tx_b_out, mut rx_b_out) = mpsc::channel(2);
-        tokio::spawn(serve_connection(
+        let task_b = tokio::spawn(serve_connection(
             Arc::clone(&app),
             Arc::clone(&registry),
             IngressPeerAuth::Local(LocalPeerEvidence::InProcessChannel),
@@ -2578,7 +2578,8 @@ mod runtime_tests {
             .await
             .unwrap();
 
-        // 广播停机 Goodbye。
+        // B 已读完滞后通知并恢复可写。停机必须分别告别两条连接。
+        assert_eq!(registry.active_count().await, 2);
         registry
             .broadcast_goodbye_and_drain(DisconnectReason::HostShutdown, Duration::from_millis(100))
             .await;
@@ -2586,17 +2587,43 @@ mod runtime_tests {
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await
         {
-            if matches!(
-                frame,
+            match frame {
                 ServerFrame::Goodbye {
-                    reason: DisconnectReason::HostShutdown
+                    reason: DisconnectReason::HostShutdown,
+                } => {
+                    saw_goodbye = true;
+                    break;
                 }
-            ) {
-                saw_goodbye = true;
-                break;
+                ServerFrame::StreamLagged { .. }
+                | ServerFrame::SubscriptionClosed {
+                    reason: SubscriptionCloseReason::Lagged,
+                    ..
+                } => panic!("健康连接 A 停机时误报滞后"),
+                _ => {}
             }
         }
         assert!(saw_goodbye, "活跃连接必须收到停机 Goodbye 帧");
+        let timeout = Duration::from_secs(1);
+        assert!(
+            matches!(
+                tokio::time::timeout(timeout, rx_b_out.recv()).await,
+                Ok(Some(ServerFrame::Goodbye {
+                    reason: DisconnectReason::HostShutdown,
+                }))
+            ),
+            "B 的滞后订阅关闭后，下一帧必须是停机 Goodbye"
+        );
+        for rx in [&mut rx_a, &mut rx_b_out] {
+            assert!(matches!(
+                tokio::time::timeout(timeout, rx.recv()).await,
+                Ok(None)
+            ));
+        }
+        tokio::time::timeout(timeout, task_b)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(registry.active_count().await, 0);
 
         shutdown.cancel();
         app.shutdown_sessions().await;
