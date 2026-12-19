@@ -98,6 +98,40 @@ fn exactly_once(pair: &Pair) {
     );
 }
 
+fn check_observed_frame(
+    received: Option<ServerFrame>,
+    sid: &str,
+    generation: TimelineGeneration,
+    seq: u64,
+    turn: u32,
+    input: Option<&str>,
+) {
+    let Some(ServerFrame::StreamDelta {
+        subscription_id,
+        frame,
+    }) = received
+    else {
+        panic!("缺少第 {turn} 轮第 {seq} 条时间线事件");
+    };
+    assert_eq!(subscription_id, "watch");
+    assert!(frame.stream_id == sid && frame.delta.is_complete && !frame.coalesced);
+    assert_eq!(frame.stamp.generation(), generation);
+    assert_eq!(frame.stamp.event_seq().get(), seq);
+    assert_eq!(frame.delta.turn_index, turn);
+    assert!(frame.delta.subagent_session_id.is_none());
+    if let Some(text) = input {
+        assert_eq!(
+            frame.delta.kind,
+            auriga_protocol::TimelineItemKind::UserPrompt
+        );
+        assert!(matches!(frame.delta.text_delta.as_deref(), Some(actual) if actual == text));
+    } else {
+        assert_eq!(frame.delta.item_key, format!("t{turn}:turn_end"));
+        // 正常 end_turn 原帧无文本，取消才带显式空串。
+        assert!(frame.delta.text_delta.is_none());
+    }
+}
+
 async fn detach(
     host: &HeadlessHost,
     root: &TempTestDir,
@@ -112,7 +146,13 @@ async fn detach(
     );
     connections(host, 2).await;
     let generation = c.read_summary(sid).await.generation;
-    c.subscribe_cursor("watch", sid, None).await;
+    // 先读完第 0 轮回放，避免旧终态替代发起方断开后的实时终态。
+    let mut first = c.subscribe_cursor("watch", sid, None).await;
+    if first.is_none() {
+        first = c.next_frame(WAIT).await;
+    }
+    check_observed_frame(first, sid, generation, 1, 0, Some("bound"));
+    check_observed_frame(c.next_frame(WAIT).await, sid, generation, 2, 0, None);
     let mut trace = host.connection_registry().observe_frames();
     let mut cleanups = || {
         let mut seen = vec![];
@@ -133,31 +173,14 @@ async fn detach(
     o.submit(sid, "one", "one").await;
     until(|| pair.driver.paused()).await;
     assert!(c.read_summary(sid).await.is_running);
+    check_observed_frame(c.next_frame(WAIT).await, sid, generation, 3, 1, Some("one"));
     drop(o.tx);
     end(o.rx).await;
     connections(host, 1).await;
     assert!(cleanups().is_empty());
     assert_eq!(pair.driver.calls().completed, 1);
     pair.driver.proceed().await;
-    tokio::time::timeout(WAIT, async {
-        loop {
-            if let ServerFrame::StreamDelta {
-                subscription_id,
-                frame,
-            } = c.recv_frame().await.unwrap()
-                && frame.delta.item_key.ends_with(":turn_end")
-            {
-                assert_eq!(subscription_id, "watch");
-                assert!(frame.stream_id == sid && frame.delta.is_complete && !frame.coalesced);
-                // 正常 end_turn 原帧无文本，取消才带显式空串。
-                assert!(frame.delta.text_delta.is_none());
-                assert_eq!(frame.stamp.generation(), generation);
-                break;
-            }
-        }
-    })
-    .await
-    .expect("observed terminal");
+    check_observed_frame(c.next_frame(WAIT).await, sid, generation, 4, 1, None);
     assert_confirmed(host, root, pair, 3).await;
     pair.driver.pause_next();
     let cmd = CommandPayload::SessionPrompt(SessionPromptParams {
@@ -170,6 +193,15 @@ async fn detach(
     assert!(c.send_command_with_id("last", cmd).await.is_ok());
     until(|| pair.driver.paused()).await;
     assert!(c.read_summary(sid).await.is_running);
+    // 下一条必须是第 2 轮输入，排除缓冲中重复的第 1 轮终态。
+    check_observed_frame(
+        c.next_frame(WAIT).await,
+        sid,
+        generation,
+        5,
+        2,
+        Some("none"),
+    );
     let tail = c.finish_sending();
     connections(host, 0).await;
     end(tail).await;
