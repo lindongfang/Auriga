@@ -9,7 +9,7 @@
 | 多次验收共用外部输入或遇到网络故障 | [复用条件与验收记录](../docs/architecture/operations.md#4-验收中的外部数据复用)、[供应链数据要求](../docs/architecture/dependencies.md#供应链检查的数据要求) |
 | 用受管测试程序检查驱动行为，无需登录真实 CLI | [跨驱动一致性测试](guides/driver-conformance.md) |
 | 验证真实 Codex 或标准 ACP 命令行程序 | [实机验收](guides/harness-verification.md) |
-| 检查 Vue 工作台的构建隔离、性能与回退 | [Vue 工作台验证](guides/vue-workbench.md)、[整合与发布证据](guides/vue-workbench.md#整合与发布证据)、[发布验收](../docs/plans/product-release-acceptance/overview.md) |
+| 检查 Vue 工作台的构建隔离、性能、首次使用与同版重开 | [Vue 工作台验证](guides/vue-workbench.md)、[整合与发布证据](guides/vue-workbench.md#整合与发布证据)、[发布验收](../docs/plans/product-release-acceptance/overview.md) |
 | 探索桌面交互、检查视觉问题并整理缺陷 | [AI 探索与视觉验收](ai-qa/README.md) |
 
 ## 区分用例和结果

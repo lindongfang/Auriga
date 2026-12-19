@@ -5,69 +5,59 @@ description: 使用 Playwright MCP 对 Auriga 桌面工作台执行探索性交�
 
 # Auriga 前端 AI 探索与视觉验收协议
 
-本技能用于在 Clean-Room 独立会话中，驱动挂载 Playwright MCP 的 QA Agent 对 `clients/apps/desktop-workbench` 执行探索性交互验证与极简留白视觉审图。
+在没有开发会话历史的独立环境中，用 Playwright MCP 操作 `clients/apps/desktop/vue/` 的 Vue 工作台，检查交互、视觉和权限边界。只使用合成数据，产出供人工复核的本地报告。
 
 ## 执行前置
 
-1. 确认目标前端 URL 已可访问（默认读取用户提供的本地地址，如 `http://localhost:5173`，可由 Web Mock 模式或本地真实 Host 启动；执行包含 `S9` 的全量 Harness 行为样式验收时使用 `/?multinode=1&showcase=1`，只读权限边界补充使用 `&scope=local_admin`）。
-2. 在 `testing/ai-qa/artifacts/<YYYYMMDD-HHMM>/` 下建立本次运行产物目录（该目录已被 `testing/ai-qa/.gitignore` 忽略，不得提交进 Git）。
-3. 依次读取以下基线文件：
-   - `testing/ai-qa/scenarios/workbench-exploratory.md`（探索剧本与不变量）
-   - `.agents/skills/design-system/SKILL.md`（极简留白与视觉规范）
-   - `openspec/specs/desktop-workbench/spec.md`（按需查证具体交互条款）
+1. 阅读 [AI QA 指南](../../../testing/ai-qa/README.md)、[S1 至 S9 探索剧本](../../../testing/ai-qa/scenarios/workbench-exploratory.md)和[设计系统](../design-system/SKILL.md)。按剧本所引工作台规格、活动增量和功能对照表确认断言。
+2. 按指南从仓库根运行 `npm --prefix clients run dev:preview`。访问 [http://127.0.0.1:5175/](http://127.0.0.1:5175/)，核对标题“Auriga · 只读预览”和唯一会话“只读预览 · 项目概览”。不要附加启动参数或通过 URL 注入身份、权限和数据。
+3. 在 `testing/ai-qa/artifacts/<YYYYMMDD-HHMM>/` 建立本轮产物目录。报告、清单和截图均保存在目录内，不提交进 Git。
 
-## 执行纪律（必须严格遵守）
+## 按场景选择环境
 
-1. **全程监听异常**：打开页面后持续采集浏览器 `console.error`、`pageerror` 与失败的网络/IPC 请求。任何未预期报错直接计入至少 `P1`。
-2. **真操作，不靠读代码脑补**：必须通过 Playwright MCP 真实点击、输入、按键（含 `Escape`、`⌘K`/`Ctrl+K`、方向键）和缩放视口；禁止跳过实操仅靠读源码推断“应该没问题”。
-3. **关键态必截屏**：严格按剧本的“必截屏节点”保存 PNG 截图至本次产物目录，至少覆盖：
-   - 默认与正常交互完成态（`1440x900`）
-   - 浮层/弹窗展开态（`@` 浮层、`⌘K`、设置弹窗、审批卡、Diff 审阅、子代理弹窗）
-   - 窄屏临界态（`1024x700`）与宽屏态（`1920x1080`）
-4. **多模态视觉审图清单**：必须实际查看每一张保存的截图，逐项对照 `design-system` 与剧本全局不变量核查：
-   - 是否出现文字截断异常、按钮挤压、元素重叠或根节点意外横向滚动条；
-   - 留白密度、分割线/边框层级、对齐基准线是否保持极简留白风格；
-   - 是否出现已清退元素的回流（左栏代码行数、顶栏 Commit/PR、右栏冗余计数/Discard/子代理独立停止、设置与输入坞历史并发池/熔断/预热脉冲文案）。
-5. **零幻觉定证**：每一条缺陷必须附带**截图相对路径、Console/DOM 原始报错摘录或明确可复现操作序列**；没有实证的“疑似风险”严禁写入报告。
-6. **只测不改、不直接发单**：本技能仅负责本地探索取证并产出报告与结构化清单，不直接修改业务源码，也不直接调用 `gh issue create` 提交未筛选 Issue；确认后的缺陷由人工复核后通过 `testing/ai-qa/publish-issues.mjs` 原子发布，再交独立修复会话处理并固化进 `clients/tests/e2e/`。
+- **只读预览**　实测 S1 的布局、S3 的拒绝保稿、S5 的示例消息、S6 的单文件审阅、S7 的命令搜索和主题、S9 的基础消息与窄窗布局。用 Ctrl/⌘+K 搜索 `src/overview.ts`。对照[预览回归](../../../clients/tests/e2e/vue-preview.spec.ts)核对可见结果。
+- **受控交互**　S2、S4、S8 和其余剧本中需要多节点、审批、运行中回合、权限或长历史的步骤，按剧本列出的夹具复核。按[工作台指南](../../../testing/guides/vue-workbench.md#本地运行)构建正式页和预览页，再以 `npm --prefix clients run test:e2e` 运行 Chromium 与 WebKit。测试进程独占 4175 和 4176，分别服务注入受控对端的正式页和只读预览页。按内核和用例分别报告结果。
+- **宿主与实窗**　实际下行、授权、持久化、重开与清理按[验证环境](../../../testing/ai-qa/README.md#4-选择验证环境)在已获准的隔离环境取证。禁止连接个人数据、私人账号或未经授权的设备。
+
+## 执行纪律
+
+1. 从打开页面起监听 `console.error`、`pageerror`、未处理的异步异常及网络或宿主请求失败。明确区分预期拒绝、环境不足与产品报错。未预期的产品报错至少记为 P1。
+2. 通过 Playwright MCP 实际点击、输入、按键和缩放。核对 Esc 关闭次序、焦点恢复、方向键、Ctrl/⌘+K 和组合输入。分开记录人工探索、自动用例和实窗观察。没有样本或环境时记为未执行并注明原因。
+3. 按各剧本的截图要求保存 PNG。覆盖 390×600、1024×700、1440×900、1920×1080 和相应断点。在可用环境保留默认、完成、展开、窄窗收起等关键状态。不得用未观察到的场景推断通过。
+4. 逐张审图，对照设计系统和剧本全局不变量，检查溢出、截断、遮挡、挤压、留白、对齐、分割线及已清退操作是否重新出现。仅保存脱敏证据。报告禁止包含真实会话、凭据或原始报文。
+5. 缺陷须有可复现步骤和可核查的截图或错误证据。仅记录已观察到的偏差。禁止直接修改业务源码、调用发布脚本、上传截图或创建 Issue。外部发布须经人工复核和明确授权。
 
 ## 输出格式
 
-在 `testing/ai-qa/artifacts/<YYYYMMDD-HHMM>/report.md` 输出结构化验收报告，包含：
+将以下内容写入本轮目录的 `report.md`。
 
-1. **执行摘要**：目标 URL、执行时间、覆盖剧本（`S1`~`S9`）、通过/失败统计、总览结论。
-2. **Harness 行为样式覆盖矩阵**（执行 `S9` 或对话区专项验收时必填）：逐项列出全部 13 类对话区行为样式（11 类协议 `TimelineItemKind` + 连续只读工具组 + 精简工作流折叠条）及多 Harness 能力退化/只读边界的实测状态（`PASS` / `FAIL`）、对应截图与关联缺陷 ID。
-3. **缺陷清单（按 `P0` → `P1` → `P2` 排序）**，每条必须包含：
-   - **ID 与严重度**：`P0`（阻断/崩溃/数据或权限串台）| `P1`（交互错位/焦点丢失/Console 报错/明显视觉破损）| `P2`（留白/对齐/微调瑕疵）
-   - **所属剧本与视口**：例如 `S3 / 1024x700`
-   - **复现步骤**：编号列出每一步点击、输入与按键
-   - **实际结果 vs 预期不变量**：对照剧本不变量写出偏差
-   - **客观证据**：截图相对路径（如 `./s3-at-popover-narrow.png`）+ Console/DOM 关键摘录
-   - **疑似模块**：指向 `clients/apps/desktop-workbench/src/` 下的具体目录或文件
-4. **建议固化至 E2E 的回归用例**：为每条确认的 `P0`/`P1` 给出目标测试文件（`clients/tests/e2e/workbench-*.spec.ts`）与最小断言要点。
+1. **执行摘要**　列出受测版本、入口、内核或平台、时间、S1 至 S9 各步骤的通过、失败和未执行数，以及缺少的条件。
+2. **驱动行为样式矩阵**　执行 S9 或对话区专项时，按剧本的 13 组操作逐项取证。12 种协议条目、连续只读工具组和精简步骤折叠分别列行，诊断通知与未知条目分开。另列多驱动能力差异、受限角色和只读边界。每项记录环境、视口、断言、结果（`PASS`、`FAIL` 或 `NOT-RUN`）、截图路径或缺口及关联缺陷 ID。
+3. **缺陷清单**　按 P0（阻断、崩溃、数据或权限串台）、P1（交互错位、焦点丢失、报错或明显视觉破损）、P2（留白、对齐等细节）排序。逐条列出 ID、剧本、视口、受测入口、编号步骤、实际与预期结果、截图相对路径、脱敏摘录及疑似模块。模块未定位时标明待定位。
+4. **回归建议**　为确认的 P0 和 P1 指明匹配 `clients/tests/e2e/vue-*.spec.ts` 的实际测试文件和最小断言。实窗专属证据另列。
 
-同时在同一产物目录生成机器可读清单 `testing/ai-qa/artifacts/<YYYYMMDD-HHMM>/issues.json`，供 `testing/ai-qa/publish-issues.mjs` 原子建单（**原子化原则：1 个独立根因 = 1 条 `issues` 对象**，同一问题影响多视口合并为 1 条；`screenshots` 仅填写相对当前产物目录的图片文件名或子路径，禁止越界路径）：
+在同一目录写入 `issues.json`，供后续人工复核。每个独立根因写一条对象，同一问题影响多个视口时合并。批次的 `targetUrl` 填实际入口，单项入口不同时在该项填写 `targetUrl` 覆盖。截图路径必须相对于本轮目录且不得越界。下例仅说明格式，未发现缺陷时将 `issues` 写为空数组。
 
 ```json
 {
   "runId": "<YYYYMMDD-HHMM>",
-  "targetUrl": "http://localhost:4174/?multinode=1",
-  "baseCommit": "<当前 git HEAD 短哈希>",
+  "targetUrl": "http://127.0.0.1:5175/",
+  "baseCommit": "<受测提交短哈希>",
   "issues": [
     {
       "id": "BUG-01",
       "severity": "P1",
       "scenario": "S3",
-      "viewport": "1024x700",
-      "title": "窄屏多行输入时 @ 提及浮层被顶部边界遮挡",
-      "steps": ["打开 ...", "切换视口 1024x700 并输入 ..."],
-      "actual": "浮层顶部超出视口，首项不可点",
-      "expected": "浮层紧贴输入框或光标且完全位于可视区域内",
-      "consoleEvidence": "无或原始 Console/DOM 摘录",
-      "screenshots": ["s3-at-popover-narrow.png"],
-      "suspectedModule": "clients/apps/desktop-workbench/src/workbench/composer/",
-      "e2eTarget": "clients/tests/e2e/workbench-composer.spec.ts",
-      "e2eAssertion": "窄屏输入 6 行文本后触发 @ 浮层，断言浮层 boundingBox.y >= 0"
+      "viewport": "390x600",
+      "title": "只读预览拒绝发送后清空草稿",
+      "steps": ["在 390x600 视口打开“只读预览 · 项目概览”", "在“消息正文”中输入“只保留为草稿”并按 Enter"],
+      "actual": "显示拒绝提示后输入框被清空",
+      "expected": "显示拒绝提示，输入框保留原草稿",
+      "consoleEvidence": "无额外报错",
+      "screenshots": ["s3-preview-draft.png"],
+      "suspectedModule": "clients/apps/desktop/vue/features/conversation/composer/ComposerDock.vue",
+      "e2eTarget": "clients/tests/e2e/vue-preview.spec.ts",
+      "e2eAssertion": "核对拒绝提示出现后消息正文仍为“只保留为草稿”"
     }
   ]
 }

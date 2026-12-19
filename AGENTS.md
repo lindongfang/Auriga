@@ -53,7 +53,7 @@
 
 - 修改[客户端协议](docs/architecture/protocol.md#5-演进规则)时以 `auriga-protocol` 为准，同步生成 TypeScript 类型和 JSON Schema，核对兼容样本及直接消费者。重连只恢复同节点仍获授权的订阅，按已应用游标续接，不自动重发结果未知的命令。
 - 对接原生驱动时保留 ACP 语义和结构化内容，原样传递原生审批选项、未知扩展字段和大整数。未知或不支持的能力按协议明确处理，不静默丢弃、降为文本或虚报支持。按[驱动能力的前后端分工](docs/architecture/backend/harness.md#驱动能力的前后端分工)核对能力来源及节点、驱动、会话隔离，前端禁止按厂商或模型特判。
-- 当前桌面入口使用 SolidJS 和严格模式 TypeScript，按[前端重构方案](docs/plans/frontend-refactor/overview.md)维护兼容性。后端改动按需联调协议、桌面壳和工作台。Vue 3 迁移按[前端架构](docs/architecture/frontend/overview.md)和[编码规范](docs/architecture/frontend/coding.md)单独推进。
+- 桌面工作台仅用 Vue 3 和严格模式 TypeScript，按[前端架构](docs/architecture/frontend/overview.md)与[编码规范](docs/architecture/frontend/coding.md)开发。保持[正式构建与只读预览隔离](testing/guides/vue-workbench.md#生产与预览构建隔离)。后端改动按需联调协议、桌面壳和工作台。
 - 遵守[设计系统](docs/architecture/frontend/design-system.md)的跨桌面 WebView 样式约束。严禁使用 `innerHTML` 渲染不可信内容。Tauri 保持严格的内容安全策略（CSP）和最小窗口能力白名单。
 
 ### 敏感数据与依赖

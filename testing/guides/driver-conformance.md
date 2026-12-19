@@ -58,7 +58,7 @@ cargo test --locked -p auriga-platform --features test-support --lib plat_104_al
 
 在[平台监督测试](../../crates/platform/tests/supervision.rs)中单独核对 `hintg_003_`。B 先取得一组管道。A 占住四条创建线程并排入 60 件后，B 的下一件原样退回。关闭 A 但还没放行创建线程时，另一枚探针仍须得到 `Busy`，B 用原管道发 42 并实际收到回显。仅放开一条线程，等 60 件取消项离队，再重投带标记的原请求。第二次回显应带原标记。检查 A 的 4 件迟到创建均回收、队列零启动，B 实际创建 2 次，两个实例最终排空。128 槽的交接和失败回收另进程执行，不能由启动饱和结果推断。
 
-核对消费者时，分别执行 `cargo tree --locked -e normal -p <包>` 和 `cargo check --locked -p <包>`，保留默认、关闭默认及全部特性三组。平台和驱动 API 无工作区生产依赖，驱动协议仅依赖平台，驱动运行库只引入平台、驱动 API 和驱动协议。客户端与节点互不可达，常规桌面无节点。按[依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs)同时核对常规节点与桌面的展示库测试特性隔离。旧工厂、旧通知接收方式及[旧目录清扫](harness-verification.md#Windows-旧目录升级验证)各有兼容用途，分别按公开调用、实收路由和目录归属判定。
+核对消费者时，分别执行 `cargo tree --locked -e normal -p <包>` 和 `cargo check --locked -p <包>`，保留默认、关闭默认及全部特性三组。平台和驱动 API 无工作区生产依赖，驱动协议仅依赖平台，驱动运行库只引入平台、驱动 API 和驱动协议。客户端与节点互不可达，常规桌面无节点。按[依赖门禁](../../crates/node/tests/workspace_dependency_rules.rs)同时核对常规节点与桌面的展示库测试特性隔离。旧工厂、旧通知接收方式及[旧目录清扫](harness-verification.md#windows-旧目录升级验证)各有兼容用途，分别按公开调用、实收路由和目录归属判定。
 
 ## Codex 共享连接的委派归属
 
@@ -141,7 +141,7 @@ cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app
 
 - [工作区外消费者](../ci/extension-consumers.mjs)使用已缓存依赖。默认及启用 `runtime` 时均运行订阅示例，后者才能导入注册表。普通节点先编译合法入口，再逐项核对不可用的测试接口、错误位置及诊断号，最后用单独的测试特性程序验证相应符号。
 - [双注册](../../crates/node/tests/read_only_extensions/dual.rs)分别让驱动与订阅先登记。核对两名接收者的实际回调和确认记录。[最后连接](../../crates/node/tests/read_only_extensions/lifecycle.rs)在通道结束后、重连前检查唯一终态。[附件对照](../../crates/node/tests/driver_model_permission_switch/bindings/owner.rs)将旧清理返回前的并发接入另列，记录新暂存的行和文件是否仍在。
-- [共享进程](../../crates/node/tests/harness_governance_d1_d11_e2e/extension_traffic.rs)分别检查容量两侧的注销顺序、线程回收和守护休眠。核对两组实收、确认和原定时点。等待超过判别窗口时保留失败或缺证原因，禁止扩大容差。[输入对照](../../crates/node/tests/driver_model_permission_switch/acp_subscriptions.rs)与[双内核工作台](../../clients/tests/e2e/workbench-composer.spec.ts)共享两份正文，分别检查工作台提交和受控子进程实收。命令、角色选择只由测试替身提供。
+- [共享进程](../../crates/node/tests/harness_governance_d1_d11_e2e/extension_traffic.rs)分别检查容量两侧的注销顺序、线程回收和守护休眠。核对两组实收、确认和原定时点。等待超过判别窗口时保留失败或缺证原因，禁止扩大容差。[输入对照](../../crates/node/tests/driver_model_permission_switch/acp_subscriptions.rs)与[Vue 双内核工作台](../../clients/tests/e2e/vue-dreg.spec.ts)共享 [DREG-012 的两份正文](../../clients/tests/e2e/dreg-composer.json)，分别检查工作台提交和受控子进程实收。命令、角色选择只由测试替身提供。
 
 ## 同进程重复创建和释放
 

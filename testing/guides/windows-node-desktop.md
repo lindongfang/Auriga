@@ -36,32 +36,13 @@ npm run check:package:windows -- --out "$area\a" --sha256 $hashA --scratch "$are
 
 单包检查省略两个重复参数。独立读取 MSI 摘要、表结构和行、两种入口读出的嵌入 DLL、导出、CAB 成员及其实际字节。用 dumpbin 分别检查 x64 架构、子系统与导入，拒绝开发库、调试库和未知库。核验不运行待核程序。查看 `read\checked.json`、`read\repeat\checked.json`、两边的 `controls\rejections.json` 和 `read\comparison.json`。交叉核对相同来源、特性、版本、工具与资源，另列每次程序、各节、CAB、DLL、整包摘要、时间戳和 PackageCode。程序摘要有差异须定位并记录，不能用时间戳取代来源核验。每件实物必须与所属构建的输入字节相同。两次构建的文件不要混用。未完成检查的 `unverified` 不可作为候选。
 
-### 单独核验 Vue 候选
+### 核验 Vue 生产资源来源
 
-仅按[集成变更的 EX-01](../../openspec/changes/integrate-vue-workbench/plan.md#ex-01-windows-测试包选择候选实施前记录)在隔离环境使用。上面的两次默认组包与复核照常执行。候选与默认包的文件名、版本和安装身份相同，务必另用两个尚不存在的输出目录和两份可信摘要，禁止覆盖原包、装入现有用户环境或发布。
+上述两次独立构建都使用默认 Vue 工作台。核对 `pair.json`、`assembly.json`、每份 MSI 相邻清单和 `checked.json` 的 `workbench` 均为 `vue`，不传选包参数或覆盖 Tauri 配置。
 
-```powershell
-node --test testing/ci/windows/workbench.test.mjs
-npm run package:windows -- --vue-candidate --out "$area\vue-a" --samples --offline
-npm run package:windows -- --vue-candidate --out "$area\vue-b" --samples --offline
-```
-
-按前述方式单独交接两次成功输出的 `Assembly SHA-256`，分别设为 `$vueHashA`、`$vueHashB`。同一条复核命令的两个制品必须对应同一入口。
-
-```powershell
-npm run check:package:windows -- --vue-candidate --out "$area\vue-a" --sha256 $vueHashA --scratch "$area\vue-read" --repeat "$area\vue-b" --repeat-sha256 $vueHashB
-```
-
-候选通过 `npm --prefix clients run build:vue` 生成独立的 `dist/vue-candidate`，只在桌面 Cargo 构建时传入对应的 `TAURI_CONFIG`。核对 `pair.json`、`assembly.json`、每份 MSI 相邻清单和 `checked.json` 的 `workbench` 均为 `vue-candidate`。核验器将 `pair.json` 的 `desktop.frontendDist`、`desktop.depInfo` 与发行目标 `auri-desktop.d` 中的实际程序路径和资源逐项核对，保留原构建目录供复读。默认包沿用原清单，不补标记。
-
-再分别执行以下反例，各自应以 `wrong-workbench` 拒绝。使用正确交接的摘要，避免因其他原因失败而误判。
-
-```powershell
-npm run check:package:windows -- --out "$area\vue-a" --sha256 $vueHashA --scratch "$area\reject-vue"
-npm run check:package:windows -- --vue-candidate --out "$area\a" --sha256 $hashA --scratch "$area\reject-default"
-```
-
-按[IVS-013 至 016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-013-windows-默认安装包构建和来源回读)分列默认与候选证据。来源核验后，候选实际装载、安装及维护仍须在独立的授权可还原快照上验证。
+1. 核对 `pair.json` 中 `desktop.frontendDist` 固定为 `../dist/web`。`webBuild` 记录 [Vite 构建](../../clients/apps/desktop/vite.config.ts)在网页目录外生成的 `clients/apps/desktop/dist/web-build.json` 的文件名、字节数和 SHA-256。按该记录核实正式模块图与输出，逐一回读 `web` 记录的所有网页、静态和异步资源。
+2. 用 `desktop.depInfo` 和发行目标 `auri-desktop.d` 核实实际程序路径和网页来源。对照同一目标的 `tauri-codegen-assets` 缓存及[程序中实际嵌入的资源](../ci/windows/embedded-assets.mjs)，逐一核实 `desktop.embedded` 中的名称、字节数和 SHA-256。HTML 经 Tauri 处理内容安全策略后重新序列化，原始与嵌入摘要分别保存。其他资源核对原始字节。保留原构建目录供复读。任一制品来源不符、资源缺失、目录错误、混入预览或摘要不一致时均须拒绝。
+3. 运行 `node --test testing/ci/windows/workbench.test.mjs` 验证已撤销选项、预览混入等拒绝条件。按 [IVS-013 至 016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-013-windows-默认安装包构建和来源回读)分别保存普通程序、解包启动、首次使用及同版重开的证据。实装与维护只在获授权且可还原的独立环境验证。
 
 ## 2. 独立客户端与本人授权
 
@@ -120,7 +101,7 @@ cargo test --locked --release --target x86_64-pc-windows-msvc -p auriga-node --t
 
 从本次 Cargo 的 `compiler-artifact` 精确取两个 executable，分别记为 `$acp`、`$codex`。另在无上述设置的构建进程按 README 准备工作台和同目录节点，用 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell --no-run --message-format=json-render-diagnostics` 取 `$peer`。逐一用 `dumpbin /headers`、`dumpbin /imports` 和 `Get-FileHash` 核实架构、依赖及来源。任何测试工具缺运行库都要单列，不能把依赖复制到安装目录。夹具、进程观察器、证据和安装目录保持分离。
 
-在无人使用的交互桌面运行，每次新起 pwsh，不与其他 UI 测试或真人操作并行。脚本只控制自己启动并核实的窗口。每个 EvidenceRoot 要求是绝对路径且尚未创建。Node.js 只供测试工具分段审计替身和停机后只读对账。`$nodejs` 用挂载的 x64 `node.exe` 绝对路径，`$nodejsSha` 和 `$nodejsVersion` 从受信构建机独立留存的清单取对应 SHA-256 及带 `v` 的精确版本，例如 `v22.20.0`。每次调用都重新验摘要与版本。不可改全局 PATH 或由待验文件自报摘要。正式启动门禁另运行 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell desk_003_ -- --ignored --test-threads=1`，每轮先保留独立结果。
+在无人使用的交互桌面运行，每次新起 pwsh，不与其他 UI 测试或真人操作并行。脚本只控制自己启动并核实的窗口。先核验窗口和程序身份，再用可访问的“新建会话”按钮及同名表单核实可交互状态。每个 EvidenceRoot 要求是绝对路径且尚未创建。Node.js 只供测试工具分段审计替身和停机后只读对账。`$nodejs` 用挂载的 x64 `node.exe` 绝对路径，`$nodejsSha` 和 `$nodejsVersion` 从受信构建机独立留存的清单取对应 SHA-256 及带 `v` 的精确版本，例如 `v22.20.0`。每次调用都重新验摘要与版本。不可改全局 PATH 或由待验文件自报摘要。正式启动门禁另运行 `cargo test --locked --release -p auriga-desktop --test m3_desktop_shell desk_003_ -- --ignored --test-threads=1`，每轮先保留独立结果。
 
 ```powershell
 $common = @('-ReleaseDir',$pair,'-AcpMock',$acp,'-CodexMock',$codex)
@@ -152,7 +133,7 @@ foreach ($scenario in 'active','approval','shared') {
 - [窗口身份对照](../ci/windows/workbench-window-tests.ps1)在取控件和调用对象期间改变窗口、进程或会话。只允许本次启动时记录的进程对象、进程号、窗口句柄和控件树。查询返回、接受计时或选中值以及写入和点击前重新核对。实际输入、发送、审批和停止须核对目标会话，不重发。
 - 三组窗口计时沿用创建进程前的同一起点。分别保留首次识别主窗口 `windowMs`、取得自动化根控件 `automationMs`、“新建”可用 `enabledMs` 与对话框实收 `dialogMs`。前两项只定位等待阶段，不能替代可操作判据或已有节点握手。
 - 每阶段将[匿名作业的内核通知](../ci/windows/driver-processes.cs)与累计创建数对账。要求 `jobObserved` 等于 `jobTotal`，`checkedLaunches` 与专用映像、摘要、进程号、系统创建时间及全部启动记录逐件对应。停机、再启前和结束时 `liveDrivers` 为零，最终核实 `driverExitConfirmed`。通知丢失、无法读取身份、异常收尾或强制清理都不能通过。观察范围只包含专用验收进程及其本轮后代。
-- 关窗前后核实 `progress.jsonl`、两份进程实收及停机后两库对账。active 与 approval 走 ACP，shared 要在同一 Codex 进程有两个独立回合。核实关窗取消与确认、窗口关闭期间的新增进度、原生代际、重开后无重复发送、只取消第一轮与另一轮最终完成。恢复单测两类原生入口和未改项，配置不得变化。
+- 关窗前后核实 `progress.jsonl`、两份进程实收及停机后两库对账。active 与 approval 走 ACP，shared 要在同一 Codex 进程有两个独立回合。核实关窗取消与确认、窗口关闭期间的新增进度、原生代际、重开后无重复发送、只取消第一轮与另一轮最终完成。将只读历史重开、显式新建和原生恢复的探测次数分列。只重读历史不得拉起新驱动。恢复单测两类原生入口和未改项，配置不得变化。
 - 按节点启动、首次配置、活跃、关窗、重开、完成、停机、再启、重载、恢复及结束分段核实两份替身的完整记录，包含无会话号的探测。核对共享进程的空目录、每个工作区、两种原生参数、非敏感环境字段和宿主私有通道隔离。每次只读取本窗口当前会话的模型触发器值，核对共享会话间隔离及恢复新值。多进程、多探测、观测歧义、无结果和错误绑定均不能通过。
 - 启动、失败退出和停止均限时核实。核对进程号和系统创建标识，遇到同号替换、身份未知、未清端点或持锁都须留证。清理仅允许使用本轮保留的进程句柄或已核实作业与端点的同一节点，禁止按名称终止。
 - 失联分列关闭及同窗显式重连。持锁无监听、身份不符及协议不符各核一次可见提示与独立冒烟错误，不能出现替代节点、业务库或残留。独立部署时使用新建的图形快捷方式。实装入口见下一节。

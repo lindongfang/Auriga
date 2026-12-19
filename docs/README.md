@@ -6,7 +6,7 @@
 
 - **产品行为**以[长期规格](../openspec/specs/)和适用的[活动变更](../openspec/changes/)为准。先确认变更范围和取代关系。
 - **技术设计**查对应架构专题，决策记录用于追溯取舍。确认当前是否已实现，还需核对实际入口、代码和测试。
-- **阶段性方案与原型**用于协调实施和对照设计。涉及工作台时先区分现行 SolidJS 入口与 Vue 目标架构。
+- **阶段性方案与原型**用于协调实施和对照设计。工作台仅用 Vue，区分正式构建与独立只读预览。
 
 ## 按任务阅读
 
@@ -46,7 +46,7 @@
 |---|---|---|
 | 开发 Vue 功能模块 | [模块依赖方向](architecture/frontend/overview.md#21-依赖方向)与[编码规范](architecture/frontend/coding.md) | 共享数据查[状态归属](architecture/frontend/state.md#状态归属与更新路径)，新增界面查[设计系统](architecture/frontend/design-system.md)，调用宿主查[通信入口](architecture/frontend/overview.md#25-后端通信统一入口) |
 | 开发通用组件、调整样式与键盘交互 | [设计系统](architecture/frontend/design-system.md)与[组件编码规范](architecture/frontend/coding.md#组件与组合式函数) | 提取公共组件查[组件归属与复用](architecture/frontend/overview.md#32-组件归属与复用)，跨区域焦点查[浮层调度](architecture/frontend/overview.md#33-浮层与焦点调度) |
-| 调查会话切换异常 | [工作台规格](../openspec/specs/desktop-workbench/spec.md)与当前入口实现，Vue 入口另查[会话切换](architecture/frontend/state.md#会话-a-输出时切到-b) | 旧请求覆盖新视图查[过期结果处理](architecture/frontend/state.md#异步并发与过期结果处理)，事件缺失查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
+| 调查会话切换异常 | [工作台规格](../openspec/specs/desktop-workbench/spec.md)、[工作台增量](../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)与[会话切换](architecture/frontend/state.md#会话-a-输出时切到-b) | 旧请求覆盖新视图查[过期结果处理](architecture/frontend/state.md#异步并发与过期结果处理)，事件缺失查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
 | 状态管理、异步并发与会话切换 | [状态归属与更新路径](architecture/frontend/state.md#状态归属与更新路径)与[异步处理](architecture/frontend/state.md#异步并发与过期结果处理) | 跨模块写入查[模型读写权限](architecture/frontend/overview.md#23-模型读写权限)与[写入规范](architecture/frontend/coding.md#状态与写入)，局部刷新查[订阅粒度](architecture/frontend/state.md#vue-响应式与订阅粒度)，换代或跳号查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
 
 ### 测试与专项工作
@@ -56,7 +56,7 @@
 | 定位性能瓶颈或优化性能 | [性能基线](architecture/operations.md#3-性能与资源质量基线)与受影响的[架构专题](#文件职责) | 采集运行证据查[诊断](architecture/operations.md#23-诊断)，Vue 工作台查[性能验收场景](../testing/guides/vue-workbench.md#性能验收场景) |
 | 设计回归测试或执行验收 | 对应[产品规格](../openspec/specs/)与[长期用例](../testing/suites/) | 按环境选择[实机验收](../testing/guides/harness-verification.md)、[Vue 验证](../testing/guides/vue-workbench.md)或[视觉验收](../testing/ai-qa/README.md) |
 | 验收依赖外部数据或遇到网络故障 | [外部数据复用](architecture/operations.md#4-验收中的外部数据复用) | [供应链检查](architecture/dependencies.md#供应链检查的数据要求)与[验收工具](../testing/README.md#自动化检查) |
-| 建立 Vue 工程基座 | [首批变更范围](plans/frontend-refactor/overview.md#首批变更范围)与[规格取代顺序](plans/frontend-refactor/differences.md#规格取代顺序) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#双入口与构建隔离) |
+| 维护 Vue 构建与检查 | [两包边界与目录](architecture/frontend/overview.md#2-两包边界与目录)及[本地运行](../testing/guides/vue-workbench.md#本地运行) | 接入工具链时核对[工程门禁](architecture/frontend/coding.md#工程门禁与反例)与[构建隔离](../testing/guides/vue-workbench.md#生产与预览构建隔离) |
 | 推进 Vue 工作台重构 | [专项方案](plans/frontend-refactor/overview.md)与[功能对照](plans/frontend-refactor/mapping.md) | 原型与现行入口不同，先核对[产品差异](plans/frontend-refactor/differences.md)和[工作台规格](../openspec/specs/desktop-workbench/spec.md) |
 | 切换生产入口与清退旧前端 | [切换准备](plans/frontend-integration-prep/cutover-readiness.md)、[清退验收](plans/frontend-refactor/overview.md#旧前端清退验收)与[逐项核销](plans/frontend-refactor/mapping.md#逐项核销) | 按[整合验收](plans/frontend-integration-prep/integration-plan.md#前端整合验收)和[发布验收](plans/product-release-acceptance/overview.md)分开核对，正式切换查[清退与首次使用](../testing/guides/vue-workbench.md#旧前端清退与首次使用) |
 
@@ -89,7 +89,7 @@
 
 | 文件 | 维护内容 | 边界 |
 |---|---|---|
-| [前端架构](architecture/frontend/overview.md) | Vue 目标选型、包与模块划分、依赖方向、应用装配、组件归属、工作台布局、导航与焦点调度、跨模块通信、后端通信与宿主安全边界 | 状态更新归状态管理，视觉与交互规范归设计系统，迁移安排归专项方案 |
+| [前端架构](architecture/frontend/overview.md) | Vue 选型、包与模块划分、依赖方向、应用装配、组件归属、工作台布局、导航与焦点调度、跨模块通信、后端通信与宿主安全边界 | 状态更新归状态管理，视觉与交互规范归设计系统，迁移安排归专项方案 |
 | [状态管理与数据流](architecture/frontend/state.md) | Pinia 与独立高频模型的分工、状态归属、数据流与更新路径、异步并发、错误恢复、缓存、订阅粒度、偏好恢复与资源生命周期 | 模块依赖归前端架构，实现约束归前端编码规范，偏好验证归专项方案 |
 | [前端编码](architecture/frontend/coding.md) | 命名、类型、组件接口与组合式函数、响应式、异步清理、安全编码与工程检查 | 视觉参数归设计系统 |
 | [设计系统](architecture/frontend/design-system.md) | 样式框架、设计变量与主题、组件体系与变体、排版间距、图标动效、交互状态、无障碍与平台适配 | 组件归属归前端架构，组件接口约束归前端编码规范，业务行为归产品规格 |
@@ -105,11 +105,11 @@
 | [后端整合候选基线](plans/backend-refactor/integration-baseline.md) | 第 0 至 8 批的实施、验证、受测版本、Vue 接入条件及限制 |
 | [后端遗留问题与环境验证](plans/backend-refactor/remaining-issues.md) | 跨批问题编号、影响、原始证据、建议处理阶段和环境缺口，问题签字保留在原活动变更 |
 | [harness-protocol 与 harness-runtime 联合调整方案](plans/backend-refactor/harness-protocol-runtime.md) | 平台资源复核、原生路由归属、消息保真、运行库执行契约及跨模块验收 |
-| [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、过渡目录、实施顺序、偏好恢复、唯一入口切换与旧前端清退条件 |
-| [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联现有实现、Vue 目标、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
+| [前端重构方案](plans/frontend-refactor/overview.md) | 框架实验与原型映射、复用边界、生产与预览目录、实施顺序、偏好恢复、唯一入口切换与旧前端清退条件 |
+| [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联原实现、Vue 实现、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
 | [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |
-| [前后端整合与切换](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-19 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证与首次使用。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
+| [前后端整合与切换](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-20 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证与首次使用。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
 
 ## 其他依据

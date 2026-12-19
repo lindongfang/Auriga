@@ -1,12 +1,12 @@
 # 桌面前端架构
 
-本文定义 Vue 3 工作台的目标架构，相关决策见 [ADR-0033 至 ADR-0036 及 ADR-0047、0048](../decisions.md)。产品行为以[工作台规格](../../../openspec/specs/desktop-workbench/spec.md)及活动变更增量规格为准。
+本文定义 Vue 3 工作台的架构，相关决策见 [ADR-0033 至 ADR-0036 及 ADR-0047、0048](../decisions.md)。产品行为以[工作台规格](../../../openspec/specs/desktop-workbench/spec.md)及活动变更增量规格为准。
 
 [编码规范](coding.md)约束实现与工程检查，[设计系统](design-system.md)维护控件与样式，[验证指南](../../../testing/guides/vue-workbench.md)提供复测方法。系统拓扑见[总体架构](../overview.md)，依赖引入遵循[准入规则](../dependencies.md)。
 
 状态写入、异步并发、缓存和订阅规则见[状态管理与数据流](state.md)。
 
-**整合期的适用范围**　[旧入口](../../../clients/apps/desktop/index.html)继续交付 SolidJS 工作台。[Vue 候选](../../../clients/apps/desktop/vue/index.html)与独立预览按[双入口约束](../../plans/frontend-refactor/overview.md#双入口期间的约束)分别构建。本文的目标目录和接口示例用于说明职责。核对当前代码时看下文的候选装配位置，切换条件仍按[清退验收](../../plans/frontend-refactor/overview.md#旧前端清退验收)执行。
+**生产与预览**　[Vue 入口](../../../clients/apps/desktop/vue/index.html)是唯一桌面入口。[Vite 配置](../../../clients/apps/desktop/vite.config.ts)默认构建正式页面，独立预览只用于开发。详见[构建隔离](../../../testing/guides/vue-workbench.md#生产与预览构建隔离)和[清退验收](../../plans/frontend-refactor/overview.md#旧前端清退验收)。
 
 ## 1. 技术选型
 
@@ -21,60 +21,40 @@
 
 ## 2. 两包边界与目录
 
-[协议客户端](../../../clients/packages/contract-client/src/index.ts)继续提供 Rust 生成的类型、握手、连接恢复、多节点协调和时间线投影，保持零 DOM、零 Vue、零 Tauri 依赖。桌面工作台以 Vue 3 为唯一目标视图运行时，生产窗口只装配一套应用、协议客户端与生命周期管理。预览可以替换传输端口，生产入口不能通过运行时开关加载其他视图框架或模拟实现。
+[协议客户端](../../../clients/packages/contract-client/src/index.ts)继续提供 Rust 生成的类型、握手、连接恢复、多节点协调和时间线投影，保持零 DOM、零 Vue、零 Tauri 依赖。桌面工作台以 Vue 3 为唯一视图运行时，生产窗口只装配一套应用、协议客户端与生命周期管理。预览可以替换传输端口，生产入口不能通过运行时开关加载其他视图框架或模拟实现。
 
 [Desktop 工作台](../../../clients/apps/desktop/) 与 [Tauri 壳](../../../clients/apps/desktop/src-tauri/) 共用应用根目录。原生壳保持独立 Rust 包，使用相邻的 `dist/web` 构建产物。下列两包指前端工作区的工作台和协议客户端，原生壳仍由 Cargo 构建。
 
 工作台负责视图、用户操作和窗口内状态。原生壳负责窗口权限、系统通知、文件选择、附件代理和本机节点拉起。通用连接逻辑按[客户端访问边界](../backend/overview.md#客户端访问边界)复用。界面可汇总多节点信息，远程业务数据只驻留内存。
 
-下列目录描述目标 `clients/apps/desktop/src/`，不增加前端工作区包。
+[Vue 应用目录](../../../clients/apps/desktop/vue/)按职责组织，不增加前端工作区包。
 
 ```text
-main.ts                       创建应用并启动
-App.vue                       装配工作台、浮层和通知
-app/                          bootstrap、providers、lifecycle、错误处理
-  runtime/                    绑定通信事件与模型，协调窗口资源回收
-shell/
-  layout/  navigation/        五区布局、当前节点与会话键、返回记录
-  overlays/  notifications/   浮层栈、焦点、窗口内通知
-  window/  shortcuts/         窗口控件与快捷键分发
+index.html → main.ts → App.vue   启动及窗口装配
+app/runtime/                   目录事件绑定、窗口生命周期
+shell/                         会话工作台、节点选择与命令中心
+  layout/                      五区布局、面板尺寸与分隔条
 features/
-  sidebar/                    会话树、状态筛选与归档导航
-  session/                    新建、重命名、派生、恢复与删除对话框
-  conversation/
-    composer/                 输入、引用、附件与排队交互
-  timeline/                   主子会话共用的消息、工具、审批与提问卡
-  stage/
-    files/  code-review/      文件树、源码与差异审阅
-    plan/  subagents/  raw-inspector/
-  settings/
-    workbench/  environment/  remote/  system/
-  command-center/  usage/
-actions/
-  session/  turn/  approval/  attachment/
-  workspace/  node/  settings/
-models/
-  nodes/  sessions/  timeline/  workspace/
-  permissions/  capabilities/  drafts/  attachments/  preferences/
-backend/
-  index.ts  client.ts         公共入口与窗口级客户端工厂
-  api/                        会话、回合、审批、历史等受限接口
-  events/                     类型化快照、增量与连接事件
-  runtime/                    连接、订阅和通信资源管理
-  transport/                  Tauri 通道与 Blob 旁路适配
-services/
-  platform/                   本地窗口、对话框与通知
-ui/
-  primitives/  overlays/  feedback/  content/  icons/  styles/
-shared/                       无业务含义的纯函数和基础类型
-dev/                          预览入口、模拟传输和固定数据
+  sessions/                    会话操作、目录选择与外部会话浏览
+  conversation/                原生代码审查与输入区
+    composer/                  输入、引用、附件与排队
+  timeline/                    主子阅读器、消息、工具、审批与提问
+  stage/                       文件、审阅、任务、子代理与载荷检查
+  settings/                    设置中心与各分组页面
+actions/                       会话、回合、审批、跟随、节点与设置操作
+models/                        窗口模型、各域状态与规则
+backend/                       桌面通信、连接目录与资源旁路
+  api/                         按领域提供的受限接口
+services/                      窗口平台能力
+ui/                            通用控件、图标和主题
+shared/                        共享类型与纯函数
 ```
 
 目录表示职责归属。简单操作可用单个 TypeScript 文件实现。仅在测量表明主线程计算影响交互时，在对应功能内引入 Worker，由使用方负责取消、忽略过期结果和关闭。
 
-整合期源码在 [`vue/`](../../../clients/apps/desktop/vue/)。[代码与差异处理](../../../clients/apps/desktop/code/)和 [Markdown 解析](../../../clients/apps/desktop/markdown/)是同一工作台包内的无框架代码。当前文件与目标分工的对应关系如下。
+[代码与差异处理](../../../clients/apps/desktop/code/)和 [Markdown 解析](../../../clients/apps/desktop/markdown/)是同一工作台包内的无框架代码。[只读预览桥](../../../clients/apps/desktop/preview/bridge.ts)与 Vue 源码目录平级，只有独立预览构建可以替换宿主模块。
 
-| 职责 | 候选装配位置 |
+| 职责 | 装配位置 |
 |---|---|
 | 窗口与连接 | [main.ts](../../../clients/apps/desktop/vue/main.ts) 创建 Vue 和 Pinia。[App.vue](../../../clients/apps/desktop/vue/App.vue) 为本窗装配目录、操作和关窗守护。[目录运行时](../../../clients/apps/desktop/vue/app/runtime/directory.ts) 把目录模型的事件接收函数交给通信层 |
 | 宿主与协议 | [desktop.ts](../../../clients/apps/desktop/vue/backend/desktop.ts) 封装 Tauri 调用与事件。[directory.ts](../../../clients/apps/desktop/vue/backend/directory.ts) 管理连接和监听，按节点及连接实例提供[受限接口](../../../clients/apps/desktop/vue/backend/api/index.ts)。[blob.ts](../../../clients/apps/desktop/vue/backend/blob.ts) 处理资源旁路 |
@@ -86,7 +66,7 @@ dev/                          预览入口、模拟传输和固定数据
 
 | 导入方 | 允许依赖 | 边界 |
 |---|---|---|
-| `app` 装配入口 | 生产模块 | 创建模型、运行时和适配器，注入操作接口。生产入口不导入 `dev` |
+| `app` 装配入口 | 生产模块 | 创建模型、运行时和适配器，注入操作接口。生产入口不导入 `preview` |
 | `app/runtime` | `backend`、`models`、`shared` | 绑定事件与模型写入入口，协调启停，不构造协议命令或决定业务动作 |
 | `shell` | `features`、`models` 只读接口、`ui`、`shared` | 管理窗口位置和交互。快捷键调用注入的操作接口，不裁决业务 |
 | `features` | `actions`、`models`、`ui`、`shared`、明确复用的功能 | 视图读取状态并触发操作，禁止直接访问 `backend`、协议传输或 Tauri |
@@ -96,7 +76,7 @@ dev/                          预览入口、模拟传输和固定数据
 | `services` | `shared`、获准的本地平台 API | 只提供本地系统能力，不读写长期偏好或执行 Auriga 业务通信 |
 | `ui` | `shared`、Vue、获准的 UI 依赖 | 只通过属性、事件和插槽交互，不读取业务模型 |
 | `shared` | 无业务依赖 | 不放会话键、权限判断或协议副本 |
-| `dev` | 预览所需的公开入口与模拟端口 | 仅独立预览入口可装配模拟传输，生产模块不得反向导入 |
+| `preview` | 预览所需的公开入口与模拟端口 | 仅独立预览入口可装配模拟传输，生产模块不得反向导入 |
 
 菜单展开、局部搜索、拖拽等交互由组件或 Shell 直接处理，无需创建转发操作。
 
@@ -104,13 +84,13 @@ dev/                          预览入口、模拟传输和固定数据
 
 每个窗口由 `app` 创建一套模型、操作和通信实例。`app/runtime` 先绑定事件接收函数，再启动通信，按节点和会话将快照、增量及连接状态交给受限的模型写入入口。`backend` 不持有模型引用。
 
-`backend/runtime` 持有连接与协议订阅句柄，复用[多节点协调器](../../../clients/packages/contract-client/src/multinode.ts)和[恢复状态机](../../../clients/packages/contract-client/src/recovery.ts)。视图切换只替换模型的视图订阅，不能取消后台会话订阅或其他调用方仍在等待的共享探测。
+`backend/directory.ts` 管理连接与协议订阅句柄，复用[多节点协调器](../../../clients/packages/contract-client/src/multinode.ts)和[恢复状态机](../../../clients/packages/contract-client/src/recovery.ts)。视图切换只替换模型的视图订阅，不能取消后台会话订阅或其他调用方仍在等待的共享探测。
 
-[时间线模型](../../../clients/apps/desktop/vue/models/timeline.ts) 为每个节点上的根会话持有一个 [TimelineIndex](../../../clients/packages/contract-client/src/timeline-index.ts)。索引在协议客户端内复用[时间线投影](../../../clients/packages/contract-client/src/timeline.ts)的合并、排序和待决聚合。候选的[跟随操作](../../../clients/apps/desktop/vue/actions/streams.ts)持有受限订阅句柄，协调[历史提交与恢复](state.md#展示历史的连续恢复)。[阅读窗口](../../../clients/apps/desktop/vue/features/timeline/window.ts)只订阅投影变化。禁止在 Vue 中重复实现定序、恢复和审批计数规则。
+[时间线模型](../../../clients/apps/desktop/vue/models/timeline.ts) 为每个节点上的根会话持有一个 [TimelineIndex](../../../clients/packages/contract-client/src/timeline-index.ts)。索引在协议客户端内复用[时间线投影](../../../clients/packages/contract-client/src/timeline.ts)的合并、排序和待决聚合。[跟随操作](../../../clients/apps/desktop/vue/actions/streams.ts)持有受限订阅句柄，协调[历史提交与恢复](state.md#展示历史的连续恢复)。[阅读窗口](../../../clients/apps/desktop/vue/features/timeline/window.ts)只订阅投影变化。禁止在 Vue 中重复实现定序、恢复和审批计数规则。
 
 `app/runtime` 协调关闭顺序。关窗守护允许关闭后，先停止接收新操作，取消临时读取、定时器和监听，再由 `backend` 取消协议订阅并在连接可用期间处理仍归本窗口的资源，最后关闭传输、解除事件绑定并销毁运行时。释放操作应可重复调用，窗口关闭不得误停宿主托管的执行任务。
 
-候选页面收到 `pagehide` 且浏览器不保留页面缓存时卸载应用，根组件依次释放窗口操作、跟随和目录资源。每次装载使用独立的订阅标识前缀，隔离迟到的订阅事件。真实壳刷新时旧订阅能否及时清理，仍须按[窗口和连接专项](../../../openspec/changes/integrate-vue-workbench/tests.md)中的 IVS-010 与 IVW-018 复核。
+工作台页面收到 `pagehide` 且浏览器不保留页面缓存时卸载应用，根组件依次释放窗口操作、跟随和目录资源。每次装载使用独立的订阅标识前缀，隔离迟到的订阅事件。真实壳刷新时旧订阅能否及时清理，仍须按[窗口和连接专项](../../../openspec/changes/integrate-vue-workbench/tests.md)中的 IVS-010 与 IVW-018 复核。
 
 ### 2.3 模型读写权限
 
@@ -139,10 +119,10 @@ dev/                          预览入口、模拟传输和固定数据
 
 Vue 工作台生产代码中，只有 `backend` 可以直接建立协议连接、执行原始命令、管理协议订阅或访问宿主资源传输通道。其他模块按第 2.1 节复用数据类型与投影，不得取得可执行通信的端口。
 
-- **装配**　`backend/index.ts` 公开工厂和受限接口。仅装配层创建实例并持有完整生命周期控制权。禁止全局单例、导入时连接及向组件注入完整客户端。
+- **装配**　`backend/directory.ts` 提供连接工厂，`backend/api/` 提供受限接口。仅装配层创建实例并持有完整生命周期控制权。禁止全局单例、导入时连接及向组件注入完整客户端。
 - **命令**　`actions` 只接收所需的领域方法，例如发送和取消。按已批准的协议能力逐步建立接口，不公开通用 `sendCommand`。发送目标由操作发起时固定，`backend/api` 使用该目标调用多节点协调器，禁止从当前视图重新选取节点。执行或排队由宿主裁决。
-- **事件**　`backend/events` 保留来源、协议代际和结构化内容，按协议区分快照、增量、关闭与错误。事件绑定由第 2.2 节的装配层负责。不得另建恢复、定序或审批聚合算法。
-- **平台**　`backend` 内部复用 [SessionTransportPort 与 HostPlatformPort](../../../clients/packages/contract-client/src/index.ts)。按用途拆分混合平台能力，Blob 地址解析、分段读取和临时附件传输归 `backend/transport`，本地目录选择与系统通知归 `services`。宿主工作区查询和宿主配置走领域接口。远程资源仍由桌面 Rust 侧代理，遵守[客户端协议](../protocol.md)。
+- **事件**　`backend/desktop.ts` 和 `backend/directory.ts` 保留来源、协议代际和结构化内容，按协议区分快照、增量、关闭与错误。事件绑定由第 2.2 节的装配层负责。不得另建恢复、定序或审批聚合算法。
+- **平台**　`backend` 内部复用 [SessionTransportPort 与 HostPlatformPort](../../../clients/packages/contract-client/src/index.ts)。按用途拆分混合平台能力，Blob 地址解析、分段读取和临时附件传输归 `backend` 的 `blob.ts` 与相应接口，本地目录选择与系统通知归 `services`。宿主工作区查询和宿主配置走领域接口。远程资源仍由桌面 Rust 侧代理，遵守[客户端协议](../protocol.md)。
 
 ### 2.6 接口与依赖注入示例
 
@@ -200,23 +180,15 @@ const enabled = computed(() => queries.canSubmit(props.target));
 
 ## 3. 工作台组件与导航
 
-`WorkbenchShell` 选择主视图并装配插槽。`WorkbenchLayout` 只接收尺寸、开关和插槽，发出拖拽和抽屉事件。窗口安全区由平台样式统一提供。布局模型读取窗口面板宽度与本机阅读宽度，结合视口约束计算实际宽度，缩窗时不覆盖偏好。
+`App.vue` 和 `SessionWorkspace.vue` 选择主视图并装配插槽。`WorkbenchLayout` 只接收尺寸、开关和插槽，发出拖拽和抽屉事件。窗口安全区由平台样式统一提供。布局模型读取窗口面板宽度与本机阅读宽度，结合视口约束计算实际宽度，缩窗时不覆盖偏好。
 
-设置中心由 `SettingsDialog`、导航注册表和独立页面组成。配对与设备管理界面归相应的环境和远程接入页面，运行诊断归系统页面。各页维护表单与错误展示，提交交给 `actions/node` 或 `actions/settings`。导航可见性与实际操作权限都依据宿主授予的范围，保留仅通知角色的受限入口。
+设置中心由 `SettingsCenter.vue` 与各设置面板组成，分组见 `shared/settings.ts`。配对与设备管理分别归连接和网关页面，运行诊断归系统页面。各页维护表单与错误展示，提交交给 `actions` 内对应的节点、网关、驱动或系统操作。导航可见性与实际操作权限都依据宿主授予的范围，保留仅通知角色的受限入口。
 
 ### 3.1 功能模块示例
 
-```text
-features/conversation/composer/
-  index.ts                    仅导出 ComposerDock 和公开事件类型
-  ComposerDock.vue            输入区装配
-  components/                 编辑器、附件、引用菜单、模型选择
-  composables/                输入法组合、键盘、尺寸和清理
-  model/                      输入语法和引用解析，业务条件取自 models
-  tests/                      纯逻辑和组件交互测试
-```
+[输入区](../../../clients/apps/desktop/vue/features/conversation/composer/)由 `ComposerDock.vue` 装配，模型选择、运行选项与附件预览分由 `ComposerSelect.vue`、`RunOptions.vue` 和 `AttachmentPreview.vue` 承担。对外使用 [conversation 公开入口](../../../clients/apps/desktop/vue/features/conversation/index.ts)。引用解析与草稿状态分别见 `shared/references.ts` 和 `models/draft.ts`。
 
-主对话与 `stage/subagents` 均通过 `features/timeline` 的公开入口渲染时间线。`stage` 仅装配页面，`files` 管理列表、筛选和选择，`code-review` 管理源码、差异、搜索与选区。`models/workspace` 保存索引，`actions/workspace` 通过 `backend` 请求分段读取。原始载荷由 `stage/raw-inspector` 按授权范围展示，Shell 只记录来源位置。
+主对话与 [AgentBrowser](../../../clients/apps/desktop/vue/features/stage/AgentBrowser.vue) 均通过 `features/timeline` 的公开入口渲染时间线。`features/stage` 中的 `files.ts` 管理文件列表、筛选和选择，`CodeReview.vue` 管理源码、差异、搜索与选区，`SessionStage.vue` 按授权展示原始载荷。资源分段读取使用 `backend` 的受限接口，Shell 只记录来源位置。
 
 ### 3.2 组件归属与复用
 
@@ -224,13 +196,13 @@ features/conversation/composer/
 
 ### 3.3 浮层与焦点调度
 
-- `ui/overlays` 提供对话框、菜单等控件的视觉与局部键盘行为。`shell/overlays` 注册活动层，统一调度 Esc、层级和跨区焦点恢复。具体表单与关闭前确认由功能模块处理。
-- `ui/feedback` 渲染提示、空态和加载状态。`shell/notifications` 管理窗口内通知队列、去重和时长。`services/platform` 只执行已授权的系统通知请求。
+- `ui` 内的 [ModalFrame](../../../clients/apps/desktop/vue/ui/ModalFrame.vue) 和 [FocusLoop](../../../clients/apps/desktop/vue/ui/FocusLoop.vue) 处理对话框和局部焦点。`shell` 协调 Esc、层级和跨区焦点恢复。具体表单与关闭前确认由功能模块处理。
+- 提示、空态和加载状态由界面组件渲染。窗口层负责通知队列、去重和时长，平台服务只执行已授权的系统通知请求。
 - 每次 Esc 最多由一个有效处理方消费。遵守现行后进先出焦点栈，已被输入法或控件消费的按键不再触发全局返回。
 
 ### 3.4 导航与焦点状态转换
 
-`shell/navigation` 按窗口记录主视图、目标复合键、协作区位置、返回栈和布局模式。浮层栈独立管理。返回记录使用稳定的焦点标识和阅读锚点，不保存 DOM 节点、文件内容或权限副本。下表约束转换过程，交互顺序与断点由工作台规格确定。
+`shell` 按窗口记录主视图、目标复合键、协作区位置、返回栈和布局模式。浮层栈独立管理。返回记录使用稳定的焦点标识和阅读锚点，不保存 DOM 节点、文件内容或权限副本。下表约束转换过程，交互顺序与断点由工作台规格确定。
 
 | 事件 | 转换与副作用 | 状态约束 |
 |---|---|---|

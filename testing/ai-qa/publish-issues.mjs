@@ -331,7 +331,7 @@ export function findDuplicateIssue(title, existingIssues) {
 export function renderIssueBody(issue, meta, screenshots) {
   const scenario = String(issue.scenario || '未知剧本').trim();
   const viewport = String(issue.viewport || '未指定').trim();
-  const targetUrl = String(issue.targetUrl || meta.targetUrl || 'http://localhost:4174/?multinode=1').trim();
+  const targetUrl = String(issue.targetUrl || meta.targetUrl || 'http://127.0.0.1:5175/').trim();
   const baseCommit = String(meta.baseCommit || 'unknown').trim();
   const runId = String(meta.runId || 'unknown').trim();
 
@@ -343,7 +343,7 @@ export function renderIssueBody(issue, meta, screenshots) {
   const expectedText = String(issue.expected || '（未提供预期不变量）').trim();
   const consoleText = String(issue.consoleEvidence || '').trim();
   const suspectedModule = String(issue.suspectedModule || '待定位').trim();
-  const e2eTarget = String(issue.e2eTarget || 'clients/tests/e2e/workbench-*.spec.ts').trim();
+  const e2eTarget = String(issue.e2eTarget || 'clients/tests/e2e/vue-*.spec.ts').trim();
   const e2eAssertion = String(issue.e2eAssertion || '待补充最小回归断言').trim();
 
   const screenshotBlocks =
@@ -367,7 +367,7 @@ export function renderIssueBody(issue, meta, screenshots) {
     '### 基本信息',
     `- **严重度**：\`${issue.severity}\``,
     `- **所属剧本与视口**：\`${scenario} / ${viewport}\``,
-    `- **入口 URL**：\`${targetUrl}\``,
+    `- **受测入口**：\`${targetUrl}\``,
     `- **基线 Commit**：\`${baseCommit}\``,
     '',
     '### 复现步骤',
