@@ -486,3 +486,40 @@ async fn rvgb_003_host_shutdown_while_uplink_is_full_preserves_goodbye() {
         .await;
     }
 }
+
+tokio::task_local! {
+    pub(super) static BEFORE_HANDOFF: Box<dyn Fn()>;
+}
+
+#[tokio::test]
+async fn rvgb_003_shutdown_between_stop_poll_and_failed_handoff() {
+    for revoked in [false, true] {
+        let mut conn = Connection::new(512, 2).await;
+        let host = conn.host.clone();
+        let down = conn.down.clone();
+        let cause = conn.revoked.clone();
+        // 只推进对端。上行发送必失败，在停机分支刚返回 Pending 后才发布截止点。
+        conn.peer
+            .send(text(&ClientFrame::Unsubscribe {
+                subscription_id: "pending".into(),
+            }))
+            .await
+            .unwrap();
+        conn.up.close();
+        let race = move || {
+            host.send(Some(Instant::now() + GRACE)).unwrap();
+            down.try_send(summary(1)).unwrap();
+            down.try_send(goodbye(DisconnectReason::HostShutdown))
+                .unwrap();
+            if revoked {
+                cause.set(Instant::now()).unwrap();
+            }
+        };
+        let expected = if revoked {
+            conn.receive(None, DisconnectReason::DeviceRevoked)
+        } else {
+            conn.receive(Some(text(&summary(1))), DisconnectReason::HostShutdown)
+        };
+        BEFORE_HANDOFF.scope(Box::new(race), expected).await;
+    }
+}

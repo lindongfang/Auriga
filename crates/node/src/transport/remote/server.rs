@@ -627,6 +627,12 @@ async fn host_expiry(shutdown: watch::Receiver<Option<std::time::Instant>>) {
     }
 }
 
+async fn handoff_frame(sender: &mpsc::Sender<ClientFrame>, frame: ClientFrame) -> bool {
+    #[cfg(test)]
+    let _ = revoke_tests::BEFORE_HANDOFF.try_with(|run| run());
+    sender.send(frame).await.is_ok()
+}
+
 fn queued_goodbye(rx: &mut mpsc::Receiver<ServerFrame>) -> Option<DisconnectReason> {
     match rx.try_recv() {
         Ok(ServerFrame::Goodbye { reason }) => Some(reason),
@@ -646,7 +652,7 @@ async fn pump_ws<S>(
     let expired = close_deadline(&channel.invalidated, shutdown, channel.check.as_ref());
     let host_expired = host_expiry(channel.host_shutdown.clone());
     let pump = async {
-        let mut stopping = pin!(host_deadline(channel.host_shutdown));
+        let mut stopping = pin!(host_deadline(channel.host_shutdown.clone()));
         let mut tx = Some(channel.tx);
         let mut rx = channel.rx;
         let mut last_activity = tokio::time::Instant::now();
@@ -657,7 +663,11 @@ async fn pump_ws<S>(
 
         let reason = loop {
             let outbound = if tx.is_none() {
-                // 网关停机时保留原有短暂排空，但失效优先于任何待发业务。
+                // 上行交接失败可能发生在轮询停机信号之后，须重新核对再处理队首。
+                if !shutdown.is_cancelled() && channel.host_shutdown.borrow().is_none() {
+                    break queued_goodbye(&mut rx);
+                }
+                // 停机时保留原有短暂排空，但失效优先于任何待发业务。
                 tokio::select! {
                     biased;
                     () = channel.invalidated.cancelled() => break None,
@@ -701,8 +711,8 @@ async fn pump_ws<S>(
                                         () = channel.invalidated.cancelled() => break None,
                                         _ = &mut stopping => {drop(tx.take());}
                                         () = shutdown.cancelled() => {drop(tx.take());}
-                                        result = sender.send(frame) => {
-                                            if result.is_err() {break queued_goodbye(&mut rx);}
+                                        delivered = handoff_frame(sender, frame) => {
+                                            if !delivered {drop(tx.take());}
                                         }
                                     }
                                 }
