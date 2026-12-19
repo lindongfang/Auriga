@@ -283,7 +283,7 @@ Vue MUST 通过桌面宿主进行配对与节点池管理，不改变权限来�
 #### Scenario: 连接操作与恢复
 
 - **WHEN** 用户断开、重连、移除已保存远程项或桌面恢复可用
-- **THEN** MUST 核对目标，移除需二次确认，隔离旧事件，区分网络及认证失败，按窗口节流触发连接探活并在释放时清理。
+- **THEN** MUST 核对目标，区分仅断开与移除，按「四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除」核验保存记录和命令。隔离旧事件，区分网络及认证失败，按窗口节流触发连接探活并在释放时清理。
 
 ### Requirement: Vue 关窗和本机运维
 
@@ -637,8 +637,8 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 - **AND** 子代理详情内 MUST NOT 提供独立的子代理停止按钮，当子 Agent 处于 `running` 状态时详情 MUST 显式提示「随主回合统一取消」
 
 #### Scenario: 关联文件跳转代码审阅窗、「返回子 Agent」按钮与 `Esc` 往返栈及窄视口零溢出
-- **WHEN** 用户在子代理详情中点击关联文件（或子代理时间线内的文件变更卡）打开代码审阅窗，随后使用返回操作或按 `Esc` 键；并在 Obsidian / Slate / Daylight 三主题与 `390x600` 窄视口及 `chromium` / `webkit` 双内核下执行上述交互
-- **THEN** 打开审阅时 MUST 记录来源，返回或在无更高层搜索时按 `Esc`，回到原子代理并恢复焦点。再按 `Esc` 逐层返回
+- **WHEN** 用户在子代理详情中点击关联文件（或子代理时间线内的文件变更卡）打开协作区文件审阅，随后使用返回操作或按 `Esc` 键。在 Obsidian / Slate / Daylight 三主题与 `390x600` 窄视口及 `chromium` / `webkit` 双内核下执行上述交互
+- **THEN** 打开审阅时 MUST 记住原先的子代理、位置和焦点。按 `Esc` 时，搜索打开则只关闭搜索，无搜索而有选区则只清除选区。无搜索和选区时按 `Esc` 或直接使用返回操作，MUST 回到原先的子代理并恢复原位置和焦点。再按 `Esc` 逐层返回
 - **AND** 全部新增源码 MUST 严格零 `innerHTML`、零反向层导入，且在 `chromium` 与 `webkit` 双内核的常规与 `390x600` 窄视口下均保持零水平溢出（`scrollWidth <= clientWidth`）与零控制台未捕获错误
 
 ### Requirement: 单一事实源 @ 文件引用、附件租约与活跃回合排队停止
@@ -683,7 +683,7 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 #### Scenario: 关窗活跃确认弹窗、异常断连显式重连与双内核新面板防溢出零退化
 
 - **WHEN** 在 Playwright `chromium`（Blink）与 `webkit`（WebKit）双内核窄视口与标准多栏视口下分别触发 `auriga://close-guard-active` 关窗拦截事件并点击确认关闭按钮、注入 `auriga://host-disconnected` 断连通知随后点击“重新连接宿主”并完成握手、以及打开设置中心、代码与子代理详情、含超宽 JSON 的原始载荷检查器，并复跑生产首页与隔离预览冒烟用例时
-- **THEN** 收到关窗拦截事件 MUST 弹出受控确认弹窗且点击确认后触发桥接确认关窗，点击取消则保持打开；断连重连点击后 MUST 先清理旧流与状态、重新引导建连并恢复 `HostStatus` / `SessionsSummary` 订阅与已连接状态；全部面板、抽屉与检查器在双内核窄视口下根文档 `document.documentElement` 与外层工作台壳层 MUST 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight` 零水平/垂直溢出（且内部 受限滚动区 保持 `scrollWidth <= clientWidth` 零水平外溢），预览与生产 `/` 核心用例全部通过且零 `console.error`/`pageerror`
+- **THEN** 收到关窗拦截事件 MUST 弹出受控确认弹窗且点击确认后触发桥接确认关窗，点击取消则保持打开；断连重连点击后 MUST 先清理旧流与状态、重新引导建连并恢复 `HostStatus` / `SessionsSummary` 订阅与已连接状态；全部面板、抽屉与检查器在双内核窄视口下根文档 `document.documentElement` 与外层工作台壳层 MUST 满足 `scrollWidth <= clientWidth`、`scrollHeight <= clientHeight` 零水平/垂直溢出（且内部受限滚动区保持 `scrollWidth <= clientWidth` 零水平外溢），预览与生产 `/` 核心用例全部通过且零 `console.error`/`pageerror`
 
 ### Requirement: 三主题语义设计令牌、分模块样式隔离与受控单色矢量图标体系
 
@@ -723,14 +723,14 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 - **AND** `zen` MUST 隐藏中间思考/工具/变更/用量卡片与被同轮后续回复取代的中间助手消息，但待决审批、待决提问、带待决冒泡门禁的子代理、运行中与失败工具调用及错误提示条目（含错误状态工具或失败 `unknown` 提示）在 `zen` 模式下 MUST 永不隐藏
 
 #### Scenario: 多题左右翻页 `ElicitationCard` 推荐预选计数隔离、自由取消与终态锁定回显
-- **WHEN** 渲染多子题结构化提问卡 `ElicitationCard`（含 `recommended` 默认预选项与 `allowCustomInput` 门控）并执行切题、取消选中最后一项、填写补充说明及提交或跳过裁决
+- **WHEN** 渲染多子题结构化提问卡（含 `recommended` 默认预选项与 `allowCustomInput` 门控）并执行切题、取消选中最后一项、填写补充说明及提交或跳过裁决
 - **THEN** 卡片 MUST 严格区分「推荐预选」与「已确认」进度计数，支持顶部题号 Tab 与底部上一题/下一题左右翻页，单选与多选点击已选项时 MUST 允许自由取消最后一项，且自定义补充说明输入与提交载荷 MUST 受 `allowCustomInput` 严格门控
 - **AND** 提交或跳过成功后卡片 MUST 立即终态锁定，并提供「全部对照 / 左右翻看」两种只读模式完整回显每道题干、所选答案及自定义补充说明（跳过态明确标识已跳过）
 
 #### Scenario: 双形态 `ApprovalCard`、只读 `PlanChecklistCard`、`TurnFileChangesCard` 与气泡非对称操作
-- **WHEN** 时间线渲染命令/补丁双形态 `ApprovalCard`（覆盖 ≤ 4 项与 > 4 项动态选项列表，含未知自定义规则与 `kind` 混合排位）、`PlanChecklistCard`、`TurnFileChangesCard`、`SubagentDelegationCard` 及带能力门控的用户/助手气泡
-- **THEN** `ApprovalCard` MUST 区分命令与补丁预览形态、100% 依据服务端 `options` 零截断动态渲染按钮（按标准 `kind` 语义统一排位配色并在超过 4 项时优雅收纳折叠而非丢弃，回送原始精确 `optionId`）并保留显式「取消本轮」语义，子代理冒泡审批 MUST 标注来源并提供跳转查看子 Agent；`PlanChecklistCard` MUST 保持纯单向只读且禁止任何假勾选控件；`TurnFileChangesCard` MUST 展示文件增删统计并触发点击审阅回调；`SubagentDelegationCard` 折叠态 MUST 同步呈现子代理待审/待答/运行冒泡计数徽章并在展开后 1:1 复用共用时间线渲染器
-- **AND** 用户气泡 MUST 保留 `cancelled_queued`「已取消（未派发）」徽章。该类回填只写入同会话空草稿，不触发回退。对已派发的普通正文按 `supportsRevert` 和当前状态门控编辑重发（二次确认明确仅回退对话、不改动磁盘文件），且底部操作栏不展示轮次序号或常驻 `</>` 原始载荷图标；已完成助手气泡 MUST 左对齐展示模型（取自会话 `model` 或条目可选覆盖）、可选运行时耗时、「复制」与按 `supportsFork` 门控单条 `Fork`，并在用户操作栏左侧（操作按钮前）与已完成助手底栏右侧（紧跟操作按钮后）形成镜像排布，以本地 `MM-DD HH:mm` 格式展示持久化时间戳 `createdAtMs`（无时间戳的旧库历史条目优雅省略），上述输入/回复底栏默认隐藏，鼠标悬停或键盘聚焦对应消息块时展示（触屏设备常显）；对话区正文对齐 `14px / 1.65`，不在对话消息底栏或独立时间线行渲染 `Tokens ...` 遥测文本（底层 `turnUsage` 与 `createdAtMs` 字段保留在原始载荷中），同时过滤后端空正文 `:turn_end` 哨兵条目并将全部条目的 `RawInspector` 原始载荷检查入口统一收纳至受控右键上下文菜单
+- **WHEN** 时间线渲染命令/补丁双形态审批卡（覆盖 ≤ 4 项与 > 4 项动态选项列表，含未知自定义规则与 `kind` 混合排位）、任务清单、文件变更卡、子代理卡及带能力门控的用户/助手气泡
+- **THEN** 审批卡 MUST 区分命令与补丁预览形态、100% 依据服务端 `options` 零截断动态渲染按钮（按标准 `kind` 语义统一排位配色并在超过 4 项时优雅收纳折叠而非丢弃，回送原始精确 `optionId`）并保留显式「取消本轮」语义，子代理冒泡审批 MUST 标注来源并提供跳转查看子 Agent。任务清单 MUST 保持纯单向只读且禁止任何假勾选控件。文件变更卡 MUST 展示文件增删统计并触发点击审阅回调。子代理卡折叠态 MUST 同步呈现子代理待审/待答/运行冒泡计数徽章并在展开后 1:1 复用共用时间线渲染器
+- **AND** 用户气泡 MUST 保留 `cancelled_queued`「已取消（未派发）」徽章。该类回填只写入同会话空草稿，不触发回退。对已派发的普通正文按 `supportsRevert` 和当前状态门控编辑重发（二次确认明确仅回退对话、不改动磁盘文件），且底部操作栏不展示轮次序号或常驻 `</>` 原始载荷图标。已完成助手气泡 MUST 左对齐展示模型（取自会话 `model` 或条目可选覆盖）、可选运行时耗时、「复制」与按 `supportsFork` 门控单条 `Fork`，并在用户操作栏左侧（操作按钮前）与已完成助手底栏右侧（紧跟操作按钮后）形成镜像排布，以本地 `MM-DD HH:mm` 格式展示持久化时间戳 `createdAtMs`（无时间戳的旧库历史条目优雅省略），上述输入/回复底栏默认隐藏，鼠标悬停或键盘聚焦对应消息块时展示（触屏设备常显）。对话区正文对齐 `14px / 1.65`，不在对话消息底栏或独立时间线行渲染 `Tokens ...` 遥测文本（底层 `turnUsage` 与 `createdAtMs` 字段保留在原始载荷中），同时过滤后端空正文 `:turn_end` 哨兵条目并将全部条目的原始载荷检查入口统一收纳至受控右键上下文菜单
 
 ### Requirement: 会话顶栏工作区拓扑胶囊、顶部唯一待介入聚合提醒条与冷历史锚点分页画布
 
@@ -752,7 +752,7 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 
 #### Scenario: 单击文件行直达代码审阅窗与悬浮 `@` 一键加入输入框引用芯片
 - **WHEN** 用户在右侧文件树单击任意文件行（或触发键盘激活），或点击文件行尾的 `@` 引用按钮
-- **THEN** 单击文件行 MUST 直接在代码审阅窗打开对应文件（不额外嵌套二次确认）
+- **THEN** 单击文件行 MUST 直接在协作区打开对应文件供审阅（不额外嵌套二次确认）
 - **AND** 点击行尾 `@` 按钮 MUST 阻止冒泡（不触发打开代码审阅窗）并将该工作区相对路径注入当前会话的输入框引用芯片
 
 #### Scenario: 右侧子 Agent 标签页展示委派列表、状态圆点、驱动徽章与详情入口
@@ -765,9 +765,9 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 桌面工作台的代码组件与审阅界面 SHALL 在严守基础样式、受控组件、工作台装配的单向分层与零 `innerHTML` 的前提下，提供兼容「内联直返 + `auriga-blob` 旁路双源」和「不可变历史轮次快照」的只读 `源码 / Split Diff` 双栏审阅工作台，并支持新版行号区间连选与 `@relative/path:Lstart-Lend` 引用回填。
 
 #### Scenario: 顶栏仅保留源码与 Split 双视图及变更导航、上下文折叠、换行、搜索与 `[`/`]` 切换
-- **WHEN** 用户打开代码审阅模态框并在顶栏切换视图模式、步进变更块、折叠或展开未修改上下文、开关自动换行、按 `⌘F`/`Ctrl+F`（或点击搜索图标）执行页内搜索并以 `Enter`/`Shift+Enter` 跳转、或按 `[` / `]` 切换文件
-- **THEN** 顶栏 MUST 仅保留 `源码`（默认）与 `Split` 双视图切换及增删行数与受控 5 格 `DiffStatMeter` 比例条，严禁出现单栏 Unified Diff 视图或任何工作区文件还原/写入按钮；底栏 MUST 展示文件总行数（`N lines`）及「复制全文」「引用整份文件」快捷按钮；当在实时模式从 `Split` 视图切换至无变更文件时 MUST 自动切回 `源码` 视图
-- **AND** 变更块步进 MUST 定位至上一个/下一个变更块并显示游标计数；Split 视图在非搜索态下 MUST 自动折叠超过 5 行的连续未修改上下文并允许逐块或全量展开/收起；`⌘F`/`Ctrl+F` MUST 激活页内搜索框并按全局命中序号高亮定位，且搜索框打开时首按 `Esc` MUST 经 LIFO 焦点栈优先关闭搜索框而非关闭审阅窗
+- **WHEN** 用户在协作区打开文件审阅并在顶栏切换视图模式、步进变更块、折叠或展开未修改上下文、开关自动换行、按 `⌘F`/`Ctrl+F`（或点击搜索图标）执行页内搜索并以 `Enter`/`Shift+Enter` 跳转、或按 `[` / `]` 切换文件
+- **THEN** 顶栏 MUST 仅保留 `源码`（默认）与 `Split` 双视图切换及增删行数与受控 5 格比例条，严禁出现单栏 Unified Diff 视图或任何工作区文件还原/写入按钮。底栏 MUST 展示文件总行数（`N lines`）及「复制全文」「引用整份文件」快捷按钮。在实时模式从 `Split` 视图切换至无变更文件时 MUST 自动切回 `源码` 视图
+- **AND** 变更块步进 MUST 定位至上一个/下一个变更块并显示游标计数。Split 视图在非搜索态下 MUST 自动折叠超过 5 行的连续未修改上下文并允许逐块或全量展开/收起。`⌘F`/`Ctrl+F` MUST 激活页内搜索框并按全局命中序号高亮定位，且搜索框打开时首按 `Esc` MUST 先关闭搜索框并将焦点恢复到审阅区，保留选区和文件
 
 #### Scenario: 实时工作区双源透明加载、并发竞态隔离、安全拦截与已删文件引导
 - **WHEN** 在实时工作区模式核对当前内容与可选基线的 UTF-8 总字节数等于及刚超过 `128 KiB`、总量未超但编码后超过内联预算、单件等于及刚超过 `512 KiB`、二进制和已删除文件，或在加载未完成时快速切换至另一文件
@@ -781,7 +781,7 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 
 #### Scenario: 新版行号单击与 `Shift + 单击` 区间连选生成 `@relative/path:Lstart-Lend` 引用且禁止旧版坐标引用
 - **WHEN** 用户在 `源码` 视图或 `Split` 视图右栏（Working Tree / New）点击行号并配合 `Shift + 单击` 连选行区间，或尝试点击 `Split` 视图左栏（Base / Old）旧版删除行号
-- **THEN** 点击与 `Shift + 单击` 新版行号 MUST 选中规范化后的闭区间并在底部弹出选区胶囊，展示 `@relative/path:Lstart` 或 `@relative/path:Lstart-Lend` 与选中行数，支持再次单击已选单行取消选区、「复制选区」、「引用回对话」（注入 `@relative/path:Lstart-Lend` 芯片、关闭弹窗并聚焦主输入框）与「追问选区 → 带选区填入对话」（将 `@relative/path:Lstart-Lend` 芯片与追问问题合并填入主对话输入坞草稿、关闭弹窗并聚焦输入框而不直接发出请求）；点击主输入坞中带 `:Lstart-Lend` 后缀的引用芯片重新打开代码审阅窗时 MUST 自动高亮目标行区间并平滑滚动可见；活跃行选区 MUST 注册到 `EscapeStack`（`modal_substate` 层），使首次按 `Esc` 优先清除行选区而非直接关闭弹窗
+- **THEN** 新版行号单选和 `Shift + 单击` 连选 MUST 得到规范化闭区间，在选区栏展示 `@relative/path:Lstart` 或 `@relative/path:Lstart-Lend` 及行数，支持再点已选单行取消、复制选区、引用回对话及追问。引用和追问 MUST 只向当前可编辑草稿加入引用与用户主动填写的问题，成功后关闭协作区并聚焦输入框，不直接派发。再次打开输入区的行号引用 MUST 定位实时文件，目标有效时滚动至对应区间并高亮。按 `Esc` MUST 从最上层开始，依次关闭搜索、清除选区、返回文件列表或之前查看的子代理。退出协作区时恢复来源焦点或可用的后备焦点，窄窗抽屉同样逐层处理
 - **AND** `Split` 视图左栏旧版行号 MUST 保持不可交互的只读坐标展示，严禁将其作为 `@relative/path:L...` 当前文件引用坐标
 
 ### Requirement: 左侧「节点-目录-会话」三级可折叠导航树、筛选与断连重连
@@ -799,25 +799,26 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 
 #### Scenario: 零自动扫描、单驱动懒加载与不支持降级、零落库预览与双路径接管
 
-- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核中使用隔离桥操作 Vue 侧栏：先观测首屏加载及切换节点范围选择器后的命令调用记录，核实目录底部无常驻外部会话按钮且离线节点目录菜单中的「浏览 / 导入外部会话…」为禁用态；随后通过在线目录右侧「更多」菜单点击「浏览 / 导入外部会话…」打开接入 `EscapeStack` 的受控弹窗、点击「加载更多」游标分页、切换至不支持枚举的 `Pi` 驱动、切回 `Codex` 点击两条外部会话分别查看只读预览（含超长早期截断提示）并分别通过「登记并接管」与「直接发消息接管」完成接管时
-- **THEN** 首屏启动与节点范围切换期间 `external_sessions_list` 调用次数 MUST 严格为 `0`，弹窗内不含「单驱动查询」技术文案；显式点击打开弹窗与切驱动每次 MUST 仅请求单个 Harness；`Pi` 返回 `capability_unsupported` 时 MUST 呈现明确友好提示；点击预览 MUST 自动关闭弹窗、写入只读预览槽位并显示截断提醒而不写入已登记会话列表；两条接管路径均 MUST 准确调用 `external_session_prompt`（无文本路径传 `text: null`，直发路径传非空 `text`）并将新登记会话切入常规会话列表
+- **WHEN** 在 Playwright `chromium` 与 `webkit` 双内核中使用隔离桥操作 Vue 侧栏：先观测首屏加载及切换节点范围选择器后的命令调用记录，核实目录底部无常驻外部会话按钮且离线节点目录菜单中的「浏览 / 导入外部会话…」为禁用态。随后通过在线目录右侧「更多」菜单点击「浏览 / 导入外部会话…」打开可逐层返回并向来源还焦的受控弹窗、点击「加载更多」游标分页、切换至不支持枚举的 `Pi` 驱动、切回 `Codex` 点击两条外部会话分别查看只读预览（含超长早期截断提示）并分别通过「登记并接管」与「直接发消息接管」完成接管时
+- **THEN** 首屏启动与节点范围切换期间 `external_sessions_list` 调用次数 MUST 严格为 `0`，弹窗内不含「单驱动查询」技术文案。显式点击打开弹窗与切驱动每次 MUST 仅请求单个 Harness。`Pi` 返回 `capability_unsupported` 时 MUST 呈现明确友好提示。点击预览 MUST 自动关闭弹窗、写入只读预览槽位并显示截断提醒而不写入已登记会话列表。两条接管路径均 MUST 准确调用 `external_session_prompt`（无文本路径传 `text: null`，直发路径传非空 `text`）并将新登记会话切入常规会话列表
 
 ### Requirement: 会话上下文菜单与四类受控生命周期弹窗（重命名/新建/Fork/归档硬删除）
 
-桌面工作台会话行 MUST 提供防溢出上下文菜单及四类 受控对话框与逐层 `Escape` 栈：① 重命名对接 `session_rename`；② 新建按 `canWriteSessions` 过滤并拦截无写权限节点、按 `(nodeId, harnessId)` 隔离能力与禁用驱动、遵守零隐式覆写（未主动修改或等于驱动原生默认项时 `model` 与 `permissionMode` 下发 `null`）、`~/`/目录浏览/目录行 `+` 预填（零预设芯片）与离线拦截，失败仅弹窗内回显；③ Fork 锁定外部预览、异构降级 Worktree；④ 归档/硬删除默认 `cleanupWorktree: false`；双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
+桌面工作台会话行 MUST 提供防溢出上下文菜单及四类受控对话框与逐层 `Escape` 栈：① 重命名对接 `session_rename`。② 新建按 `canWriteSessions` 过滤并拦截无写权限节点、按 `(nodeId, harnessId)` 隔离能力与禁用驱动、遵守零隐式覆写（未改、选默认或选回默认时，Vue 在创建命令中省略对应的 `model` 或 `permissionMode`）、`~/`/目录浏览/目录行 `+` 预填（零预设芯片）与离线拦截，失败仅弹窗内回显。③ 外部预览禁止派生，异构或不支持原生派生时明确改为新建独立工作树。④ 归档/硬删除默认 `cleanupWorktree: false`。双内核 `390×600` 零原生 `<select>`、零 `innerHTML` 与零溢出。
 
 #### Scenario: 上下文菜单、四类受控弹窗生命周期、Fork 降级护栏、默认不清理 Worktree 与 390×600 双内核零溢出
 
-- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗验证无写权限节点（如 `remote_notifier`）已被过滤且不渲染预设芯片列表、支持手动路径输入与目录行 `+` 自动预填、Worktree 切换、在未主动改选或选中驱动原生默认项 vs 显式改选非默认 `model` / `permissionMode`（覆盖无权限枚举 `pi` 与有枚举 `codex`/`agy`）提交 `session_create`，切换异构多节点、无历史会话远程节点、停用单个/全部驱动与离线节点回调；③ 分别在外部只读预览、支持原生分叉的 `Codex` 会话及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗与彻底删除弹窗，以及对已归档会话取消归档时
-- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（其中未主动修改或等于驱动默认项时 `model: null`、`permissionMode: null` 零隐式覆写交由原生决策，仅显式选择非默认项时透传目标值）；跨节点切换与无历史会话远程节点新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转；外部预览 MUST 无法触发分叉；异构或不支持原生分叉 MUST 自动降级为独立 Worktree 新建且重名/非法分支 MUST 被拦截；`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）；双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与 `[data-testid="workbench-shell"]` 零水平/垂直溢出
+- **WHEN** 在单元测试与 Playwright `chromium` / `webkit` 双内核（含 `1280×800` 与 `390×600` 窄视口及抽屉/弹窗打开态）中依次验证：① 打开上下文菜单执行重命名；② 打开新建会话弹窗验证无写权限节点（如 `remote_notifier`）已被过滤且不渲染预设芯片列表、支持手动路径输入与目录行 `+` 自动预填、Worktree 切换、分别在未选、选默认、选回默认或显式改选非默认 `model` / `permissionMode` 时（覆盖有和没有权限枚举的驱动）提交 `session_create`，切换异构多节点、无历史会话远程节点、停用单个/全部驱动与离线节点回调；③ 分别在外部只读预览、支持和不支持原生分叉的普通会话及重名分支输入下触发 Fork 弹窗；④ 对含受管未清理 Worktree 的会话先后打开归档弹窗与彻底删除弹窗，以及对已归档会话取消归档时
+- **THEN** `session_rename`、`session_create`、`session_fork`、`session_archive` 与 `session_delete_hard` 均 MUST 按精确参数发出（Vue 的 `session_create` 仅发送仍有效的显式非默认项，分别断言未选及默认字段缺省。协议在这些可选可空字段接受省略或 `null`，都不得导致实际下行覆写）。跨节点切换与无历史会话远程节点新建 MUST 严格按目标 `nodeId` 隔离展示已启用驱动芯片、候选模型与权限档位（零跨节点污染），被禁用驱动 MUST 被过滤且全禁用时 MUST 阻断提交并引导跳转「Harness」设置，离线节点新建 MUST 禁点提交且回调环境设置跳转。外部预览 MUST 无法触发分叉。异构或不支持原生分叉 MUST 明确提示将新建独立工作树并只在用户确认后执行且重名/非法分支 MUST 被拦截。`cleanupWorktree` 复选框每次打开 MUST 默认为 `false`（未勾选传 `false`，显式勾选传 `true`）。双视口全流程 MUST 零原生 `<select>`、零 `innerHTML`、零 `backdrop-filter: blur()`、零 `console.error`/`pageerror` 且 `document.documentElement` 与实际已挂载的 Vue 五区工作台外壳均无水平和垂直溢出。宽窄窗口的操作均须可达
 
 ### Requirement: 分组设置中心、环境节点运维、失败关闭配对与本机 2A 角色降级治理
 
 工作台设置中心 MUST 按四组十二页组织管理导航，宽屏分区、窄屏逐层返回，`390×600` 零溢出，按四级 `AccessScope` 裁剪入口，并在粘贴配对码后立即擦除密码框 DOM 值及支持 2A 批准时单向降级为 `RemoteNotifier`（禁止越权提级与泄露原始 HPKE 公钥或 `pt_*`）。
 
 #### Scenario: 四级 `AccessScope` 裁剪、环境节点启停与失败关闭配对码擦除
-- **WHEN** 用户在 `local_owner` 模式下二次确认停机（`host_shutdown`）或重连本机宿主，或在远程节点详情页二次确认仅断开本地连接并释放暂存附件租约（`desktop_remove_remote_node`），以及在配对抽屉密码框粘贴或输入 `auriga-pair:v1:` 配对码
-- **THEN** 合法配对码仅接受 `https://` 或 `wss://` 无参数端点与 64 位十六进制 SPKI 指纹并立即令 DOM 密码框 `input.value === ""`，非法格式失败关闭阻断提交；`remote_client` 与 `remote_notifier` 物理隐藏本机运维及网关管理入口。
+- **WHEN** 本机所有者确认 `host_shutdown` 或重连本机宿主，用户对已保存的远程节点执行断开、重新连接、取消移除或确认移除，在同一测试根重开后核对保存的节点，或在配对界面粘贴或输入 `auriga-pair:v1:` 配对码
+- **THEN** 仅断开 MUST 只对原目标发 `desktop_disconnect_remote_node`，按 `user_disconnected` 展示手动断开，保留桌面保存记录及重新连接入口，不能误报认证失效。重连 MUST 使用 `desktop_connect_remote_node`。仅在明确说明影响、二次确认且目标仍有效时才可发 `desktop_remove_remote_node`，成功后本机不再保存该项。取消或目标失效 MUST 零派发。两种操作均不得撤销对端信任，重开后的目录须与成功操作一致。主动断开和移除按原连接清理暂存租约，短暂断线保留草稿，不在新连接补发释放或删除正式附件。
+- **AND** 合法配对码仅接受 `https://` 或 `wss://` 无参数端点与 64 位十六进制 SPKI 指纹并立即令 DOM 密码框 `input.value === ""`，非法格式失败关闭阻断提交。`remote_client` 与 `remote_notifier` 物理隐藏本机运维及网关管理入口。
 
 #### Scenario: 本机远程网关热启确认、配对码倒计时与 2A 最小权限角色降级及分级撤销
 - **WHEN** `local_owner` 或 `local_admin` 确认网关热启回显信息（监听地址、TLS 模式、分组 SPKI 指纹）、刷新单次配对码倒计时、对 `client` 申请的待审 2A 请求选择确认原角色或单向降级为 `notifier` 提交 `pairing_request_decide`、对 `notifier` 申请核验禁提级警示，或按角色分级二次确认撤销已配对设备
@@ -825,12 +826,13 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 
 ### Requirement: 能力驱动的悬浮弹性输入坞、零预热状态栈与归档离线保护
 
-桌面工作台输入坞 MUST 按需挂载可展开的只读 `PlanChecklist` 进度条（全部完成且回合结束后自动收起隐藏）、服务端只读排队展示（禁前端 `splice` 撤回）及离线重连横幅（离线锁定发送）；程序性聚焦、用户主动聚焦与键入草稿全过程均 MUST NOT 发送 `session_prewarm`；`archived === true` 时 MUST 禁用输入框及工具栏并提供「取消归档后继续」；工具栏 MUST 展示锁定驱动徽章与分叉菜单，并使用可访问的 Vue 受控控件，零原生 `<select>`、零硬编码 CLI 标志按 `HarnessCapabilities` 与观测态（Observed）动态显隐模型、推理强度与权限模式选择器（冷态空模型列表自然隐藏不展示伪造名单，展示观测态绝不自动触发 `session_config_update` 覆写，高危档显式警示）。
+桌面工作台输入坞 MUST 按需挂载可展开的只读任务清单进度条（全部完成且回合结束后自动收起隐藏）、服务端只读排队展示（禁前端 `splice` 撤回）及离线重连横幅（离线锁定发送）。程序性聚焦、用户主动聚焦与键入草稿全过程均 MUST NOT 发送 `session_prewarm`。`archived === true` 时 MUST 禁用输入框及工具栏并提供「取消归档后继续」。工具栏 MUST 展示锁定驱动徽章与分叉菜单，并使用可访问的 Vue 受控控件，零原生 `<select>`、零硬编码 CLI 标志按 `HarnessCapabilities` 与观测态（Observed）动态显隐模型、推理强度与权限模式选择器（冷态空模型列表自然隐藏不展示伪造名单，展示观测态绝不自动触发 `session_config_update` 覆写，高危档显式警示）。
 
 #### Scenario: 能力组合动态显隐、配置更新、任务进度条状态、零预热脉冲及归档离线保护
 
-- **WHEN** 在 Vitest 纯模型单测及 Playwright `chromium` / `webkit` 双内核生产工作台的隔离夹具中依次验证：① 切换全能力预设（`codex`）、冷态空模型列表预设（`models: []`）、无推理强度能力预设与无推理/无权限预设（`pi`），核查仅展示 `observedModel` / `observedPermissionMode` 而不自动触发覆写，且仅在用户显式切换模型/权限模式时派发 `session_config_update`（含切换至默认档位，选回默认推理强度时在 `session_prompt` 透传 `effort: null`）；② 注入进行中与“全部完成 + 回合结束”的 `PlanChecklist` 及服务端只读排队展示；③ 触发程序性自动聚焦、用户主动点击聚焦与连续键入草稿字符；④ 切换至离线节点会话点击「立即重连」，以及切换至 `archived: true` 已归档会话并点击「取消归档后继续」时
-- **THEN** 模型、推理强度与权限模式三类选择器 MUST 精确按 `HarnessCapabilities` 显隐（冷态空模型表自然隐藏不伪造静态名单，`supportsEffort` 为假或 `supportedEfforts` 为空时隐藏推理强度，`permissionModes` 为空时隐藏权限模式），观测态展示绝不引发自动 `session_config_update` 覆写，高危权限档 MUST 呈现警示样式；`PlanChecklist` MUST 支持原地展开/收起并在全部完成且回合结束后自动收起隐藏；聚焦与输入草稿期间 `session_prewarm` 观测次数 MUST 严格为 `0`；离线态 MUST 锁定发送并允许重连恢复，归档态 MUST 禁用编辑与工具栏并在点击恢复后派发 `session_archive(archived=false)` 解锁
+- **WHEN** 在 Vitest 纯模型单测及 Playwright `chromium` / `webkit` 双内核生产工作台的隔离夹具中依次验证：① 对照全能力、冷态空模型列表（`models: []`）、无推理强度、无推理也无权限选项四种声明，核查仅展示 `observedModel` / `observedPermissionMode` 而不自动触发覆写，且仅在用户显式切换模型/权限模式时派发 `session_config_update`。对照恢复默认模型或权限、显式非默认强度、手动选回默认强度、切换会话、声明失效后的普通消息实际参数。② 注入进行中与“全部完成 + 回合结束”的任务清单及服务端只读排队展示。③ 触发程序性自动聚焦、用户主动点击聚焦与连续键入草稿字符。④ 切换至离线节点会话点击「立即重连」，以及切换至 `archived: true` 已归档会话并点击「取消归档后继续」时
+- **THEN** 模型、推理强度与权限模式三类选择器 MUST 精确按 `HarnessCapabilities` 显隐（冷态空模型表自然隐藏不伪造静态名单，`supportsEffort` 为假或 `supportedEfforts` 为空时隐藏推理强度，`permissionModes` 为空时隐藏权限模式），观测态展示绝不引发自动 `session_config_update` 覆写，高危权限档 MUST 有可见警示。运行期显式切回默认模型或权限 MUST 按会话标识发送一次对应维度的目标值，其他维度缺省。强度选择不触发配置更新。Vue 的 `session_prompt` 仅携带当前会话仍有效的显式非默认 `effort`，其余情况省略。协议允许该字段省略或为空，原生回合不得据此注入覆写。
+- **AND** 只读任务清单 MUST 支持原地展开/收起并在全部完成且回合结束后自动收起隐藏。聚焦与输入草稿期间 `session_prewarm` 观测次数 MUST 严格为 `0`。离线态 MUST 锁定发送并允许重连恢复，归档态 MUST 禁用编辑与工具栏并在点击恢复后派发 `session_archive(archived=false)` 解锁
 
 ### Requirement: 本机与远程节点统一受控目录浏览弹窗与假预设清理
 
@@ -870,7 +872,7 @@ Vue MUST 保留结构化展示事实，区分探测失败、未知及确实空�
 
 ### Requirement: 桌面工作台接入图像/外部会话能力边界并清除非图标领域硬编码 `"codex"` 特判
 
-桌面工作台 `@auriga/desktop-workbench` MUST 保守默认新增能力位为 `false`：`ComposerDock` 依据 `supportsImageAttachments` 前置过滤与拒收图片同时放行文档附件；外部会话弹窗以非阻断态势标识支持与不支持列举/预览/恢复的驱动并兼容既有 `WKBN-029` 切换降级检查；除品牌视觉图标映射与测试夹具外，全工作台非图标业务源码 MUST 消除 `"codex"` 硬编码特判，改由公共通用驱动解析与首项可用驱动推导。
+桌面工作台 `@auriga/desktop-workbench` MUST 保守默认新增能力位为 `false`：输入区依据 `supportsImageAttachments` 前置过滤与拒收图片同时放行文档附件。外部会话弹窗以非阻断态势标识支持与不支持列举/预览/恢复的驱动并兼容既有 `WKBN-029` 切换降级检查。除品牌视觉图标映射与测试夹具外，全工作台非图标业务源码 MUST 消除 `"codex"` 硬编码特判，改由公共通用驱动解析与首项可用驱动推导。
 
 #### Scenario: 图像附件能力边界前端拦截、外部会话能力提示及全组件去 `"codex"` 特判验证
 
