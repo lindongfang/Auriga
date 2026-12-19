@@ -1877,7 +1877,10 @@ fn decode_turn_row(
     } else {
         match raw.payload_blob_id.as_deref() {
             Some(blob_id) if segments::is_segment(blob_id) => {
-                if payload_raw_bytes <= auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES as u64 {
+                if payload_raw_bytes <= auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES as u64
+                    && (!is_truncatable_kind(kind)
+                        || payload_raw_bytes <= max_decompress_bytes as u64)
+                {
                     segments::read_all(
                         conn,
                         blobs_dir,
@@ -1885,6 +1888,7 @@ fn decode_turn_row(
                         &generation.encode_token(),
                         raw.anchor_i64,
                         payload_raw_bytes,
+                        blob_id,
                     )
                     .unwrap_or(inline_preview)
                 } else {
@@ -2560,8 +2564,8 @@ fn apply_batch_tx(
         }
         Err(err) => {
             for id in &tracker.newly_written_files {
-                if validate_blob_id(id).is_ok() {
-                    let _ = remove_blob_file(blobs_dir, id);
+                if remove_blob_file(blobs_dir, id).is_ok() {
+                    confirm_publication(blobs_dir, id);
                 }
             }
             Err(err)
@@ -2633,7 +2637,6 @@ fn decode_optional_json_field<T: serde::de::DeserializeOwned>(
 
 struct ExistingAnchorRow {
     merge_mode: String,
-    item_kind: String,
     payload_json: String,
     card_json: Option<String>,
     subagent_str: String,
@@ -2642,10 +2645,20 @@ struct ExistingAnchorRow {
     payload_raw_bytes: i64,
     truncated_bytes: i64,
     extracted_blobs_json: Option<String>,
-    blob_raw_byte_len: Option<i64>,
+    restored_text: Option<String>,
+    head_bytes: Option<usize>,
     file_diff_json: Option<String>,
     usage_json: Option<String>,
     created_at_ms: Option<i64>,
+}
+
+// 仅存储层保留窗口位置，旧读者可继续按 TimelineDelta 解码。
+#[derive(serde::Serialize)]
+struct StoredPayload {
+    #[serde(flatten)]
+    delta: TimelineDelta,
+    #[serde(rename = "retainedHeadBytes", skip_serializing_if = "Option::is_none")]
+    head_bytes: Option<usize>,
 }
 
 struct MergedAnchorPayload {
@@ -2655,6 +2668,7 @@ struct MergedAnchorPayload {
     payload_blob_id: Option<String>,
     payload_raw_bytes: u64,
     truncated_bytes: u64,
+    head_bytes: Option<usize>,
     extracted_blobs: Vec<ExtractedBlobRef>,
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
@@ -2687,29 +2701,47 @@ fn ensure_cas_blob_persisted(
     spec: CasBlobWriteSpec<'_>,
 ) -> Result<(), TranscriptError> {
     let raw_len_i64 = i64::try_from(spec.raw_bytes.len()).unwrap_or(i64::MAX);
-    let existing: Option<(i64, String, String, String, i64)> = tx
+    let existing = tx
         .query_row(
-            "SELECT is_ephemeral, storage_kind, compression, sha256_hex, raw_byte_len
-             FROM blobs WHERE blob_id = ?1",
-            params![spec.blob_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            "SELECT is_ephemeral=0 AND storage_kind=?2 AND compression=?3 AND sha256_hex=?4
+                AND raw_byte_len=?5, byte_len FROM blobs WHERE blob_id=?1",
+            params![
+                spec.blob_id,
+                spec.storage_kind,
+                spec.compression,
+                spec.raw_sha256_hex,
+                raw_len_i64
+            ],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()
         .map_err(|err| TranscriptError::sqlite("查询 CAS Blob 元数据", err))?;
 
     let disk_path = blob_file_path(blobs_dir, spec.blob_id)?;
-    let existed_on_disk = disk_path.is_file();
+    let disk_len = disk_path
+        .metadata()
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len());
+    let existed_on_disk = disk_len.is_some();
 
     let need_write = match existing {
-        Some((is_eph, sk, comp, sha, rlen)) => {
-            if is_eph != 0
-                || sk != spec.storage_kind
-                || comp != spec.compression
-                || sha != spec.raw_sha256_hex
-                || rlen != raw_len_i64
-            {
+        Some((matches, stored_len)) => {
+            if !matches {
                 return Err(TranscriptError::BlobConflict {
                     blob_id: spec.blob_id.to_owned(),
+                });
+            }
+            // 转段提交后可能回收完好的旧单块，不能只凭目标段存在就复用。
+            if spec.storage_kind == "offload_text"
+                && (!existed_on_disk
+                    || disk_len != u64::try_from(stored_len).ok()
+                    || spec.raw_bytes.len() > auriga_protocol::HISTORY_DETAIL_BYTES
+                    || !decompress_tz_blob_bounded(blobs_dir, spec.blob_id, spec.raw_bytes.len())
+                        .is_ok_and(|text| text.as_bytes() == spec.raw_bytes))
+            {
+                return Err(TranscriptError::CorruptDatabase {
+                    reason: "待复用的外置正文校验失败".into(),
                 });
             }
             !existed_on_disk
@@ -2809,6 +2841,7 @@ struct ExistingAnchorState {
     sticky_merge: String,
     old_text: String,
     old_truncated: u64,
+    head_bytes: Option<usize>,
     extracted_blobs: Vec<ExtractedBlobRef>,
     subagent_session_id: Option<String>,
     delegation: Option<SubagentDelegationPayload>,
@@ -2825,8 +2858,6 @@ struct ExistingAnchorState {
 
 #[allow(clippy::too_many_lines)]
 fn load_existing_anchor_state(
-    blobs_dir: &Path,
-    config: &TranscriptStoreConfig,
     existing: Option<ExistingAnchorRow>,
     merge_mode: DeltaMergeMode,
     merge_str: String,
@@ -2837,6 +2868,7 @@ fn load_existing_anchor_state(
             sticky_merge: merge_str,
             old_text: String::new(),
             old_truncated: 0,
+            head_bytes: None,
             extracted_blobs: Vec::new(),
             subagent_session_id: None,
             delegation: None,
@@ -2889,6 +2921,7 @@ fn load_existing_anchor_state(
             sticky_merge: "replace".to_owned(),
             old_text: String::new(),
             old_truncated: 0,
+            head_bytes: None,
             extracted_blobs: Vec::new(),
             subagent_session_id,
             delegation,
@@ -2904,24 +2937,10 @@ fn load_existing_anchor_state(
         });
     }
 
-    let inline_preview = old_delta.text_delta.unwrap_or_default();
-    let old_kind = parse_item_kind(&old.item_kind);
-    let old_text = match old.payload_blob_id.as_deref() {
-        Some(old_tz_id) => {
-            let effective_limit = compute_effective_decompress_limit(
-                old_kind,
-                u64::try_from(old.payload_raw_bytes).unwrap_or(0),
-                old.blob_raw_byte_len.and_then(|v| u64::try_from(v).ok()),
-                config.max_decompress_bytes,
-            );
-            decompress_tz_blob_bounded(blobs_dir, old_tz_id, effective_limit).map_err(|_| {
-                TranscriptError::CorruptDatabase {
-                    reason: "旧正文还原失败，已保留原引用".into(),
-                }
-            })?
-        }
-        None => inline_preview,
-    };
+    let old_text = old
+        .restored_text
+        .or(old_delta.text_delta)
+        .unwrap_or_default();
     let sticky_merge = if old.merge_mode == "replace" {
         "replace".to_owned()
     } else {
@@ -2931,6 +2950,7 @@ fn load_existing_anchor_state(
         sticky_merge,
         old_text,
         old_truncated: u64::try_from(old.truncated_bytes).unwrap_or(0),
+        head_bytes: old.head_bytes,
         extracted_blobs: decode_extracted_blobs(old.extracted_blobs_json.as_deref()),
         subagent_session_id,
         delegation,
@@ -2955,12 +2975,14 @@ fn compact_and_extract_anchor_text(
     item: &PendingAnchor,
     state: &mut ExistingAnchorState,
 ) -> Result<(String, u64), TranscriptError> {
-    if item.merge_mode != DeltaMergeMode::Replace
-        && is_truncatable_kind(item.item_kind)
-        && state.old_truncated > 0
-        && let Some((old_head, old_tail)) = state.old_text.split_once(TRUNCATION_MARKER)
-        && old_head.len().saturating_add(TRUNCATION_MARKER.len()) < config.max_item_persist_bytes
-    {
+    let limit = config.max_item_persist_bytes;
+    if is_truncatable_kind(item.item_kind) && state.old_truncated > 0 {
+        let (old_head, old_tail) =
+            crate::compaction::retained_window(&state.old_text, state.head_bytes).ok_or_else(
+                || TranscriptError::CorruptDatabase {
+                    reason: "旧正文截断位置无效".into(),
+                },
+            )?;
         let tail_raw = format!("{old_tail}{}", item.text);
         let (tail_clean, new_media) =
             extract_inline_raster_media(&tail_raw, config.inline_media_min_bytes);
@@ -2972,10 +2994,9 @@ fn compact_and_extract_anchor_text(
             &new_media,
             &mut state.extracted_blobs,
         )?;
-        let (out, added_drop) =
-            truncate_tail_keeping_head(old_head, &tail_clean, config.max_item_persist_bytes)
-                .unwrap_or_else(|| truncate_head_tail(&tail_clean, config.max_item_persist_bytes));
-        return Ok((out, state.old_truncated.saturating_add(added_drop)));
+        let (out, head_bytes, dropped) = truncate_tail_keeping_head(old_head, &tail_clean, limit);
+        state.head_bytes = Some(head_bytes);
+        return Ok((out, state.old_truncated.saturating_add(dropped)));
     }
 
     let combined = if item.merge_mode == DeltaMergeMode::Replace || state.old_text.is_empty() {
@@ -2993,8 +3014,9 @@ fn compact_and_extract_anchor_text(
         &mut state.extracted_blobs,
     )?;
     if is_truncatable_kind(item.item_kind) {
-        let (out, added_drop) = truncate_head_tail(&clean, config.max_item_persist_bytes);
-        Ok((out, state.old_truncated.saturating_add(added_drop)))
+        let (out, dropped) = truncate_head_tail(&clean, limit);
+        state.head_bytes = (dropped > 0).then(|| crate::compaction::head_len(&clean, limit));
+        Ok((out, dropped))
     } else {
         Ok((clean, 0))
     }
@@ -3045,8 +3067,7 @@ fn resolve_merged_anchor_payload(
 ) -> Result<MergedAnchorPayload, TranscriptError> {
     segments::diff(tx, blobs_dir, config, tracker, item)?;
     let prefix = segments::convert_legacy(tx, blobs_dir, config, tracker, item, &mut existing)?;
-    let mut state =
-        load_existing_anchor_state(blobs_dir, config, existing, item.merge_mode, merge_str)?;
+    let mut state = load_existing_anchor_state(existing, item.merge_mode, merge_str)?;
     let (final_text, total_truncated) =
         compact_and_extract_anchor_text(tx, blobs_dir, config, tracker, item, &mut state)?;
     let (stored_text, new_payload_blob_id, new_payload_raw_bytes) =
@@ -3066,6 +3087,7 @@ fn resolve_merged_anchor_payload(
         payload_blob_id: new_payload_blob_id,
         payload_raw_bytes: new_payload_raw_bytes,
         truncated_bytes: total_truncated,
+        head_bytes: state.head_bytes,
         extracted_blobs: state.extracted_blobs,
         subagent_session_id: state.subagent_session_id,
         delegation: state.delegation,
@@ -3086,13 +3108,11 @@ fn query_existing_anchor_row(
     item: &PendingAnchor,
 ) -> Result<Option<ExistingAnchorRow>, TranscriptError> {
     tx.query_row(
-        "SELECT te.merge_mode, te.item_kind, te.payload_json, te.approval_card_json,
+        "SELECT te.merge_mode, json_extract(te.payload_json,'$.retainedHeadBytes'), te.payload_json, te.approval_card_json,
                 te.subagent_session_id, te.delegation_json,
                 te.payload_blob_id, te.payload_raw_bytes, te.truncated_bytes,
-                te.extracted_blobs_json, b.raw_byte_len,
-                te.file_diff_json, te.usage_json, te.created_at_ms
+                te.extracted_blobs_json, te.file_diff_json, te.usage_json, te.created_at_ms
          FROM transcript_events te
-         LEFT JOIN blobs b ON b.blob_id = te.payload_blob_id
          WHERE te.root_session_id = ?1 AND te.generation = ?2 AND te.anchor_seq = ?3",
         params![
             item.root_session_id,
@@ -3102,7 +3122,7 @@ fn query_existing_anchor_row(
         |r| {
             Ok(ExistingAnchorRow {
                 merge_mode: r.get(0)?,
-                item_kind: r.get(1)?,
+                head_bytes: r.get::<_, Option<u32>>(1)?.map(|n| n as usize),
                 payload_json: r.get(2)?,
                 card_json: r.get(3)?,
                 subagent_str: r.get(4)?,
@@ -3111,10 +3131,10 @@ fn query_existing_anchor_row(
                 payload_raw_bytes: r.get(7)?,
                 truncated_bytes: r.get(8)?,
                 extracted_blobs_json: r.get(9)?,
-                blob_raw_byte_len: r.get(10)?,
-                file_diff_json: r.get(11)?,
-                usage_json: r.get(12)?,
-                created_at_ms: r.get(13)?,
+                restored_text: None,
+                file_diff_json: r.get(10)?,
+                usage_json: r.get(11)?,
+                created_at_ms: r.get(12)?,
             })
         },
     )
@@ -3204,10 +3224,13 @@ fn upsert_single_anchor_event(
         diagnostic_notice: final_diagnostic_notice,
         created_at_ms: final_created_at_ms,
     };
-    let payload_json =
-        serde_json::to_string(&delta_payload).map_err(|_| TranscriptError::InvalidArgument {
-            context: "序列化 TimelineDelta 失败",
-        })?;
+    let payload_json = serde_json::to_string(&StoredPayload {
+        delta: delta_payload,
+        head_bytes: merged.head_bytes,
+    })
+    .map_err(|_| TranscriptError::InvalidArgument {
+        context: "序列化 TimelineDelta 失败",
+    })?;
     let subagent_col = final_subagent.as_deref().unwrap_or("");
     let payload_raw_bytes_i64 = i64::try_from(merged.payload_raw_bytes).unwrap_or(i64::MAX);
     let truncated_bytes_i64 = i64::try_from(merged.truncated_bytes).unwrap_or(i64::MAX);
@@ -4785,6 +4808,7 @@ fn cleanup_compacted_tz_blobs_in_tx(
             .query_row(
                 "SELECT 1 FROM transcript_events
                  WHERE root_session_id = ?1 AND payload_blob_id = ?2
+                 UNION ALL SELECT 1 FROM history_segments WHERE root_session_id=?1 AND blob_id=?2
                  LIMIT 1",
                 params![sid, old_tz_id],
                 |r| r.get(0),
@@ -4840,7 +4864,8 @@ fn compact_single_candidate_row(
     root_session_id: &str,
     row: ColdCandidateEventRow,
     now_ms: i64,
-) -> Result<(u64, Option<String>), TranscriptError> {
+    obsolete: &mut HashSet<(String, String)>,
+) -> Result<u64, TranscriptError> {
     let mut delta: TimelineDelta =
         serde_json::from_str(&row.payload_json).map_err(|_| TranscriptError::CorruptDatabase {
             reason: "冷态折叠反序列化 payload_json 失败".to_owned(),
@@ -4884,7 +4909,19 @@ fn compact_single_candidate_row(
     )
     .map_err(|err| TranscriptError::sqlite("更新冷态折叠时间线条目", err))?;
 
-    Ok((freed_logical, row.payload_blob_id))
+    if let Some(id) = row.payload_blob_id {
+        if segments::is_segment(&id) {
+            segments::detach_text(
+                tx,
+                root_session_id,
+                &row.generation,
+                row.anchor_seq_i64,
+                obsolete,
+            )?;
+        }
+        obsolete.insert((root_session_id.to_owned(), id));
+    }
+    Ok(freed_logical)
 }
 
 fn run_bounded_vacuum_after_compaction(
@@ -5007,17 +5044,19 @@ fn exec_compact_cold_history(
             if !in_scope {
                 continue;
             }
-            let (freed_logical, old_blob_opt) =
-                compact_single_candidate_row(&tx, root_sid, row, request.now_ms)?;
+            let freed_logical = compact_single_candidate_row(
+                &tx,
+                root_sid,
+                row,
+                request.now_ms,
+                &mut obsolete_tz_candidates,
+            )?;
             compacted_items = compacted_items.saturating_add(1);
             compacted_roots.insert(root_sid.clone());
             if !sub_copy.is_empty() {
                 compacted_subagents.insert((root_sid.clone(), gen_copy, sub_copy));
             }
             freed_logical_bytes = freed_logical_bytes.saturating_add(freed_logical);
-            if let Some(old_tz) = old_blob_opt {
-                obsolete_tz_candidates.insert((root_sid.clone(), old_tz));
-            }
         }
     }
 

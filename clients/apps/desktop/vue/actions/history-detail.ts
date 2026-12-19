@@ -64,7 +64,20 @@ export function detailBlock(reference: DetailRef): string {
   return "";
 }
 
-function check(item: Message, reference: DetailRef, signal: AbortSignal) {
+// 只有过程条目的正文引用以 rawBytes 描述保留窗口。工具输入输出的损失区间仍按原规则拒绝。
+export function isRetainedMessage(item: Message, reference: DetailRef) {
+  const { field, status, rawBytes, discardedBytes, discardedFrom, discardedThrough } = reference;
+  return (item.kind === "unknown" || item.kind === "tool_call") && item.compactedAtMs == null &&
+    field === "message" && status === "truncated" &&
+    reference.revision === [item.anchorSeq, item.lastItemEventSeq, 0].join("-") &&
+    rawBytes != null && validOffset(rawBytes) && rawBytes > 0 &&
+    discardedBytes != null && validOffset(discardedBytes) && discardedBytes > 0 &&
+    discardedFrom == null && discardedThrough == null;
+}
+
+type Access = "original" | "browse";
+
+function check(item: Message, reference: DetailRef, signal: AbortSignal, access: Access) {
   if (signal.aborted) throw new DetailFailure("已取消读取。");
   const scope = item.subagentSessionId;
   if (!item.details?.includes(reference) || typeof item.itemKey !== "string" || !item.itemKey.trim() ||
@@ -73,13 +86,15 @@ function check(item: Message, reference: DetailRef, signal: AbortSignal) {
       item.details.filter(other => other.field === reference.field).length !== 1) {
     throw new DetailInvalidated();
   }
+  if (access === "browse" && isRetainedMessage(item, reference)) return;
   const reason = detailBlock(reference);
   if (reason) throw new DetailFailure(reason);
 }
 
 // 连接与目标归属由注入端逐段复核。即使底层命令不能中断，取消也要立即结束本次等待。
-async function request(item: Message, reference: DetailRef, read: ReadHistoryDetail, offset: number, signal: AbortSignal) {
-  check(item, reference, signal);
+async function request(item: Message, reference: DetailRef, read: ReadHistoryDetail, offset: number,
+  signal: AbortSignal, access: Access) {
+  check(item, reference, signal, access);
   const part = new AbortController();
   const cancel = () => part.abort();
   const timer = setTimeout(cancel, timeoutMs);
@@ -91,12 +106,15 @@ async function request(item: Message, reference: DetailRef, read: ReadHistoryDet
       ));
     });
     const result = await Promise.race([read(item, reference, offset, part.signal), stopped]);
-    check(item, reference, signal);
+    check(item, reference, signal, access);
     return result;
   } catch (error) {
     if (error instanceof DetailFailure) throw error;
-    if (error && typeof error === "object" && "category" in error && error.category === "unauthorized") {
-      throw new DetailInvalidated();
+    if (error && typeof error === "object" && "category" in error) {
+      const restart = error.category === "internal_unavailable" &&
+        "action" in error && error.action === "history_detail" &&
+        "publicMessage" in error && error.publicMessage === "history_restart_required";
+      if (error.category === "unauthorized" || restart) throw new DetailInvalidated();
     }
     throw new DetailFailure(detailError(error));
   } finally {
@@ -122,13 +140,14 @@ interface Position { readonly offset: number; readonly carry: Uint8Array }
 const start: Position = { offset: 0, carry: new Uint8Array() };
 
 async function segment(item: Message, reference: DetailRef, read: ReadHistoryDetail, position: Position,
-  signal: AbortSignal) {
+  signal: AbortSignal, access: Access) {
   const { offset, carry } = position;
   const total = reference.rawBytes;
-  const result = await request(item, reference, read, offset, signal);
+  const result = await request(item, reference, read, offset, signal, access);
   if (!result) throw invalid();
   const reason = unavailable(result.status);
   if (reason) throw new DetailFailure(reason);
+  if (reference.status === "truncated" && result.status !== "complete") throw invalid();
   const bytes = bytesOf(result.dataBase64);
   const end = offset + bytes.length;
   const more = result.nextOffset != null;
@@ -151,7 +170,7 @@ export async function readMessageText(item: Message, read: ReadHistoryDetail | u
   purpose: "copy" | "edit" | "refill", signal: AbortSignal = new AbortController().signal): Promise<string> {
   if (signal.aborted) throw new DetailFailure("已取消读取。");
   const reference = messageReference(item);
-  if (reference) check(item, reference, signal);
+  if (reference) check(item, reference, signal, "original");
   if (purpose === "edit") {
     const bytes = reference ? reference.rawBytes : new TextEncoder().encode(item.text).length;
     if (bytes == null) throw new DetailFailure("原文长度未知，无法编辑。");
@@ -162,8 +181,8 @@ export async function readMessageText(item: Message, read: ReadHistoryDetail | u
   let position = start;
   const parts: string[] = [];
   for (;;) {
-    const part = await segment(item, reference, read, position, signal);
-    check(item, reference, signal);
+    const part = await segment(item, reference, read, position, signal, "original");
+    check(item, reference, signal, "original");
     parts.push(part.text);
     if (!part.more) return parts.join("");
     position = part.next;
@@ -188,7 +207,7 @@ export function detailWindow(item: Message, reference: DetailRef, read: ReadHist
   async function previous(first: Position, signal: AbortSignal) {
     let cursor = positions.get(first.offset) ?? start;
     for (;;) {
-      const part = await segment(item, reference, read, cursor, signal);
+      const part = await segment(item, reference, read, cursor, signal, "browse");
       if (!part.more || part.next.offset > first.offset) throw invalid();
       if (part.next.offset === first.offset) {
         const tail = part.next.carry;
@@ -218,9 +237,9 @@ export function detailWindow(item: Message, reference: DetailRef, read: ReadHist
       part = await previous(first, signal);
     } else {
       if (last && !last.more) return view();
-      part = await segment(item, reference, read, last?.next ?? start, signal);
+      part = await segment(item, reference, read, last?.next ?? start, signal, "browse");
     }
-    check(item, reference, signal);
+    check(item, reference, signal, "browse");
     if (!back && last && last.next.offset < progress &&
         (part.next.offset > progress || part.more !== (!done || part.next.offset < progress))) throw invalid();
     remember(part);

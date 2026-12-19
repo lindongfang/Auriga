@@ -110,6 +110,50 @@ describe("IVW-006 完整原文", () => {
   });
 });
 
+describe("HSEG-007 裁剪后的过程正文只供浏览", () => {
+  function retained(patch: Partial<DetailRef> = {}): Message {
+    return { ...message({ status: "truncated", rawBytes: 2, discardedBytes: 40, ...patch }), kind: "unknown" };
+  }
+
+  it.each(["unknown", "tool_call"] as const)("%s 只允许展开保留正文", async kind => {
+    const item = { ...retained(), kind };
+    const read = vi.fn<ReadHistoryDetail>(async () => ({ dataBase64: "YWI=", status: "complete" }));
+    for (const purpose of ["copy", "edit", "refill"] as const) {
+      await expect(readMessageText(item, read, purpose)).rejects.toThrow("裁剪");
+    }
+    expect(read).not.toHaveBeenCalled();
+    const view = await detailWindow(item, messageReference(item)!, read).move("next", signal);
+    expect(view).toMatchObject({ progress: 2, done: true, pages: [{ text: "ab" }] });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("其他字段、过期修订和不明确的保留范围拒绝读取", async () => {
+    const read = vi.fn();
+    const patches: Partial<DetailRef>[] = [
+      { rawBytes: null }, { rawBytes: 0 }, { rawBytes: 1.5 }, { discardedBytes: 0 }, { discardedBytes: null },
+      { discardedBytes: -1 }, { discardedBytes: Number.MAX_SAFE_INTEGER + 1 }, { discardedFrom: 0 },
+      { discardedThrough: 1 }, { revision: "8-9-0" }, { revision: "9-10-0" }, { revision: " " },
+      { status: "available" }, { field: "tool_input" }, { field: "tool_output" }, { field: "reasoning" },
+    ];
+    const items: Message[] = [...patches.map(retained), { ...retained(), kind: "assistant_message" },
+      { ...retained(), kind: "user_prompt" }, { ...retained(), compactedAtMs: 9 }];
+    for (const item of items) {
+      await expect(detailWindow(item, item.details![0]!, read).move("next", signal)).rejects.toThrow();
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each(["available", "write_gap", "truncated", "compacted", "read_failed", "source_missing", "unknown"] as const)(
+    "保留正文拒绝 %s 响应，不提交内容或推进偏移", async status => {
+      const item = retained();
+      const read: ReadHistoryDetail = async () => ({ dataBase64: "YWI=", status });
+      const window = detailWindow(item, messageReference(item)!, read);
+      await expect(window.move("next", signal)).rejects.toThrow();
+      expect(window.view()).toMatchObject({ progress: 0, done: false, pages: [] });
+    },
+  );
+});
+
 describe("IVW-007 非法片段、失效与重试", () => {
   it.each([
     ["source_missing", "来源缺失"], ["write_gap", "写入缺口"], ["truncated", "裁剪"],

@@ -122,7 +122,14 @@ impl ReadView {
         while let Some(row) = rows.next().map_err(failed)? {
             let raw = map_turn_raw_row(row).map_err(failed)?;
             let pos = (raw.turn_idx, raw.anchor_i64);
-            let item = decode_turn_row(&self.db, raw, &self.dir, 0, &self.root, self.generation)?;
+            let mut item =
+                decode_turn_row(&self.db, raw, &self.dir, 0, &self.root, self.generation)?;
+            if item.payload_blob_id.is_none()
+                && item.compacted_at_ms.is_none()
+                && item.truncated_bytes > 0
+            {
+                item.payload_raw_bytes = item.text.len() as u64;
+            }
             if !visit(item) {
                 return Ok(Some(pos));
             }
@@ -189,6 +196,10 @@ impl ReadView {
                     if segments::is_segment(id) {
                         return self.piece(anchor, "text", p.offset, item.payload_raw_bytes);
                     }
+                    // 交付前会重验一次。大于一段的单块若未成功整理，不能按整块读取。
+                    if item.payload_raw_bytes > SIZE as u64 {
+                        return Err(stale());
+                    }
                     let digest = segments::verified_source(
                         &self.db,
                         &self.root,
@@ -196,9 +207,10 @@ impl ReadView {
                         "offload_text",
                         item.payload_raw_bytes,
                     )?;
-                    let s =
-                        decompress_tz_blob_bounded(&self.dir, id, SIZE * 2).map_err(|_| stale())?;
-                    if super::sha256_hex(s.as_bytes()) != digest {
+                    let s = decompress_tz_blob_bounded(&self.dir, id, SIZE).map_err(|_| stale())?;
+                    if s.len() as u64 != item.payload_raw_bytes
+                        || super::sha256_hex(s.as_bytes()) != digest
+                    {
                         return Err(stale());
                     }
                     return slice(s.as_bytes(), p.offset);

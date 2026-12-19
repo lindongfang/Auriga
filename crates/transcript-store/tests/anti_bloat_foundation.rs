@@ -1124,6 +1124,10 @@ fn verify_trns_013_l0_delegation_approval_and_inline_bounds(
     assert_eq!(turn5.items[1].text.len(), 8200);
     assert_eq!(turn5.items[1].truncated_bytes, 0);
 
+    verify_inline_window(root, gen_val);
+}
+
+fn verify_inline_window(root: &Path, gen_val: TimelineGeneration) {
     // 另一组边界：inline_offload_threshold_bytes = 8192，超 4096 过程条目纯行内截断且不外置 tz-*
     let inline_dir = root.join("inline-only");
     let inline_store = TranscriptStore::open(
@@ -1162,6 +1166,17 @@ fn verify_trns_013_l0_delegation_approval_and_inline_bounds(
     assert!(inline_page.items[0].text.len() <= 4096);
     assert!(inline_page.items[0].payload_blob_id.is_none());
     assert!(inline_page.items[0].truncated_bytes > 0);
+    let mut inline_len = None;
+    inline_store
+        .history_view("s-inline")
+        .expect("view")
+        .expect("root")
+        .scan(None, true, (0, 0), (0, 0), |item| {
+            inline_len = Some(item.payload_raw_bytes);
+            true
+        })
+        .expect("scan");
+    assert_eq!(inline_len, Some(inline_page.items[0].text.len() as u64));
     inline_store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -1973,6 +1988,110 @@ fn trns_035_segment_append_revert_and_damaged_tail() -> Result<(), Box<dyn std::
         store.shutdown(),
         Err(TranscriptError::DrainIncomplete { .. })
     ));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn hseg_002_process_segment_boundaries_and_literal_markers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_protocol::HISTORY_DETAIL_BYTES as CHUNK;
+    use auriga_transcript_store::DEFAULT_MAX_ITEM_PERSIST_BYTES as LIMIT;
+
+    let root = unique_temp_dir("windows");
+    let db = root.join("transcript.db");
+    let blobs = root.join("blobs");
+    let g = TimelineGeneration::new(41, 1);
+    let open = || TranscriptStore::open(&db, &blobs, TranscriptStoreConfig::default());
+    let mut store = open()?;
+    let marker = TRUNCATION_MARKER;
+    let budget = LIMIT - marker.len();
+    let head = budget * 40 / 100;
+    for (sid, kind) in [
+        ("unknown", TimelineItemKind::Unknown),
+        ("tool", TimelineItemKind::ToolCall),
+    ] {
+        let mut raw = String::new();
+        for (i, size) in [
+            CHUNK - 1,
+            CHUNK,
+            CHUNK + 1,
+            LIMIT - 1,
+            LIMIT,
+            LIMIT + 1,
+            LIMIT + 8,
+            LIMIT + 15,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seq = u64::try_from(i)? + 1;
+            let mut part = String::new();
+            if i == 0 {
+                part.push_str(marker);
+            } else if size == LIMIT - 1 {
+                // 头部切点落在四字节字符中，头尾都含有与系统标识相同的字面量。
+                part.push_str(&"x".repeat(head - 1 - raw.len()));
+                part.push_str("🌱界");
+                part.push_str(&"y".repeat(128));
+                part.push_str(marker);
+            } else if size > LIMIT + 1 {
+                part.push_str("界🌱");
+            }
+            part.push_str(&"t".repeat(size - raw.len() - part.len()));
+            raw.push_str(&part);
+            store.append_delta(make_entry(
+                sid,
+                make_stamp(g, seq, 1),
+                0,
+                kind,
+                DeltaMergeMode::Append,
+                &part,
+            ))?;
+            store.flush_session_clean(sid)?;
+            if size == LIMIT + 1 {
+                store.shutdown()?;
+                store = open()?;
+            }
+            let (expected, lost) = if size > LIMIT {
+                let keep = raw.floor_char_boundary(head);
+                let tail_budget = if size == LIMIT + 1 {
+                    budget - head
+                } else {
+                    budget - keep
+                };
+                let start = raw.ceil_char_boundary(size - tail_budget);
+                (
+                    format!("{}{marker}{}", &raw[..keep], &raw[start..]),
+                    start - keep,
+                )
+            } else {
+                (raw.clone(), 0)
+            };
+            let page =
+                store.query_turns_page(sid, g, TurnPageDirection::ForwardFromFirst, None, 1)?;
+            let [row] = page.items.as_slice() else {
+                panic!("one anchor")
+            };
+            assert_eq!((row.event_seq, row.truncated_bytes), (seq, lost as u64));
+            assert!(row.text.eq(&expected), "window mismatch at {size}");
+            let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let mut stmt = conn.prepare(
+                "SELECT byte_offset, byte_len FROM history_segments WHERE root_session_id=?1 AND field='text' ORDER BY byte_offset"
+            )?;
+            let mut rows = stmt.query([sid])?;
+            let mut offset = 0;
+            while let Some(r) = rows.next()? {
+                assert_eq!(r.get::<_, i64>(0)?, i64::try_from(offset)?);
+                let len = usize::try_from(r.get::<_, i64>(1)?)?;
+                assert!((1..=CHUNK).contains(&len));
+                offset += len;
+                assert!(expected.is_char_boundary(offset));
+            }
+            assert_eq!(offset, if size < CHUNK { 0 } else { expected.len() });
+        }
+    }
+    store.shutdown()?;
     fs::remove_dir_all(root)?;
     Ok(())
 }

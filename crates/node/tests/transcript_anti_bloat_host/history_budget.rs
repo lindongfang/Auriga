@@ -1,8 +1,9 @@
 //! 复用现有进程级计数器，每个样本独占测试进程。只生成合成输入。
 use super::*;
 use auriga_protocol::{
-    DisplayFacts, HISTORY_DETAIL_BYTES as CHUNK, HISTORY_DETAIL_DECOMPRESSED_BYTES,
-    HISTORY_PAGE_DECOMPRESSED_BYTES, HistoryDetailParams, HistoryFieldRef, TimelineHistoryItem,
+    ContractErrorCategory, DisplayFacts, HISTORY_DETAIL_BYTES as CHUNK,
+    HISTORY_DETAIL_DECOMPRESSED_BYTES, HISTORY_RESTART_REQUIRED, HistoryDetailParams,
+    HistoryFieldRef, TimelineHistoryItem,
 };
 use auriga_transcript_store::{
     DEFAULT_MAX_ITEM_PERSIST_BYTES, TRUNCATION_MARKER, blob_file_path, performance,
@@ -79,7 +80,7 @@ fn large(
         store.flush_session_clean(sid)?;
     }
     report(store, kind, N)?;
-    assert!(raw.len() > HISTORY_PAGE_DECOMPRESSED_BYTES);
+    assert!(raw.len() > auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES);
     Ok(raw)
 }
 
@@ -99,6 +100,7 @@ async fn measure_page(
     owner: &mut InProcessProtocolClient,
     sid: &str,
     g: TimelineGeneration,
+    scope: Option<&str>,
 ) -> SessionHistoryPageResult {
     performance::begin();
     let row = owner.read_summary(sid).await;
@@ -108,14 +110,17 @@ async fn measure_page(
     assert_eq!(decoded, 0);
     performance::begin();
     let CommandResponse::SessionHistoryPage(p) = owner
-        .send_command(CommandPayload::SessionHistoryPage(request(sid, g, None)))
+        .send_command(CommandPayload::SessionHistoryPage(request(sid, g, scope)))
         .await
         .expect("page")
     else {
         panic!("history page")
     };
     let (writes, page_bytes) = performance::finish();
-    assert!(writes.is_empty() && page_bytes <= HISTORY_PAGE_DECOMPRESSED_BYTES);
+    assert!(writes.is_empty());
+    assert_eq!(page_bytes, 0);
+    assert_eq!(p.subagent_session_id.as_deref(), scope);
+    assert_eq!(p.session_id, sid);
     assert!(p.next_continuation.is_none() && !p.has_write_gap);
     assert_eq!(p.generation, Some(g));
     println!(
@@ -132,21 +137,24 @@ async fn details(
     field: &HistoryFieldRef,
     expected: &str,
     status: HistoryStatus,
-) {
+) -> HistoryDetailParams {
     let mut offset = 0;
+    let mut q = HistoryDetailParams {
+        session_id: p.session_id.clone(),
+        generation: p.generation.expect("generation"),
+        subagent_session_id: row.subagent_session_id.clone(),
+        item_key: row.item_key.clone(),
+        field: field.field,
+        revision: field.revision.clone(),
+        offset: 0,
+    };
     let mut peak = 0;
     while offset < expected.len() {
-        let q = HistoryDetailParams {
-            session_id: p.session_id.clone(),
-            generation: p.generation.expect("generation"),
-            subagent_session_id: None,
-            item_key: row.item_key.clone(),
-            field: field.field,
-            revision: field.revision.clone(),
-            offset: offset as u64,
-        };
+        q.offset = offset as u64;
         performance::begin();
-        let response = owner.send_command(CommandPayload::HistoryDetail(q)).await;
+        let response = owner
+            .send_command(CommandPayload::HistoryDetail(q.clone()))
+            .await;
         let (writes, decoded) = performance::finish();
         assert!(writes.is_empty());
         peak = peak.max(decoded);
@@ -182,6 +190,7 @@ async fn details(
         "IMB-025 kind={:?} field={:?} returned={offset} detail_decoded_peak={peak}",
         row.kind, field.field
     );
+    q
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -219,7 +228,7 @@ async fn imb_025_per_field_writes_list_page_and_detail() -> Check {
     append(store, tool);
     store.flush_session_clean(&sid)?;
     report(store, Kind::ToolCall, 0)?;
-    let p = measure_page(&mut owner, &sid, g).await;
+    let p = measure_page(&mut owner, &sid, g, None).await;
     assert_eq!(p.items.len(), expected.len() + 1);
     for (row, (kind, field, raw)) in p.items.iter().zip(expected) {
         assert!(row.kind == kind && row.text.len() <= 1024 && row.is_complete);
@@ -258,6 +267,84 @@ async fn imb_025_per_field_writes_list_page_and_detail() -> Check {
     }
     assert_eq!(probe.prompts(), 0);
     host.shutdown().await;
+    small_limit_adapter()
+}
+
+// 自设还原限额仅在独立展示库和宿主适配器上核对。上面的同版 Node 仍用默认配置。
+fn small_limit_adapter() -> Check {
+    let tmp = TempTestDir::new_private("hseg006");
+    let open_store =
+        |cfg| TranscriptStore::open(tmp.path.join("transcript.db"), tmp.path.join("blobs"), cfg);
+    let g = TimelineGeneration::new(41, 6);
+    let inputs = [
+        (Kind::ToolCall, "p".repeat(96 * 1024)),
+        (Kind::AssistantMessage, "c".repeat(96 * 1024)),
+    ];
+    let store = open_store(TranscriptStoreConfig::default())?;
+    for (i, (kind, text)) in inputs.iter().enumerate() {
+        append(&store, entry("r", g, i as u64 + 1, *kind, text));
+    }
+    store.flush_session_clean("r")?;
+    store.shutdown()?;
+    drop(store);
+    let store = Arc::new(open_store(TranscriptStoreConfig {
+        max_item_persist_bytes: 4096,
+        max_decompress_bytes: 4096,
+        ..Default::default()
+    })?);
+    let reader = HostSnapshotReadAdapter::new(store.clone());
+    let owner = Arc::new(());
+    performance::begin();
+    let p = reader
+        .bound_page(Arc::downgrade(&owner), &request("r", g, None))
+        .expect("page");
+    let (writes, decoded) = performance::finish();
+    assert!(writes.is_empty() && decoded == 0 && !p.has_write_gap);
+    assert_eq!(p.items.len(), inputs.len());
+    for (item, (kind, text)) in p.items.iter().zip(inputs) {
+        assert!(item.kind == kind && item.text.len() <= 1024);
+        let [field] = item.details.as_deref().expect("details") else {
+            panic!("single field")
+        };
+        assert_eq!(
+            (field.field, field.status, field.raw_bytes),
+            (
+                HistoryField::Message,
+                HistoryStatus::Available,
+                Some(text.len() as u64)
+            )
+        );
+        let mut q = HistoryDetailParams {
+            session_id: "r".into(),
+            generation: g,
+            subagent_session_id: None,
+            item_key: item.item_key.clone(),
+            field: field.field,
+            revision: field.revision.clone(),
+            offset: 0,
+        };
+        let mut peak = 0;
+        let mut offset = 0;
+        while offset < text.len() {
+            q.offset = offset as u64;
+            performance::begin();
+            let result = reader.detail(Arc::downgrade(&owner), &q).expect("detail");
+            let (writes, bytes) = performance::finish();
+            assert!(writes.is_empty() && bytes <= CHUNK);
+            peak = peak.max(bytes);
+            let part = STANDARD.decode(result.data_base64)?;
+            assert_eq!(result.status, HistoryStatus::Complete);
+            assert!((1..=CHUNK).contains(&part.len()));
+            let end = offset + part.len();
+            assert!(part.eq(&text.as_bytes()[offset..end]));
+            assert_eq!(result.next_offset, (end < text.len()).then_some(end as u64));
+            offset = end;
+        }
+        println!(
+            "HSEG-006 adapter limit=4096 kind={kind:?} page_decoded={decoded} detail_peak={peak} returned={offset}"
+        );
+    }
+    store.shutdown()?;
     Ok(())
 }
 
@@ -288,7 +375,7 @@ async fn imb_025_unknown_before_reopen() -> Check {
             "IMB-025 kind=Unknown batch={seq} object_writes_bytes={bytes} write_decoded={decoded}"
         );
     }
-    let p = measure_page(&mut owner, &sid, g).await;
+    let p = measure_page(&mut owner, &sid, g, None).await;
     let [row] = p.items.as_slice() else {
         panic!("single anchor")
     };
@@ -312,7 +399,202 @@ async fn imb_025_unknown_before_reopen() -> Check {
         Some((raw.len() - head.len() - tail.len()) as u64)
     );
     assert_eq!(probe.prompts(), 0);
+    assert_eq!(
+        (raw.len(), head.len(), tail.len()),
+        (700_022, 104_841, 157_260)
+    );
+    assert_eq!(meta.raw_bytes, Some(262_141));
+    assert_eq!(meta.discarded_bytes, Some(437_921));
+    let observer = db(store.db_path());
+    let version = count(&observer, "PRAGMA data_version");
     details(&mut owner, &p, row, meta, retained, HistoryStatus::Complete).await;
+    assert_eq!(count(&observer, "PRAGMA data_version"), version);
+    drop(observer);
+    drop(owner);
+    host.shutdown().await;
+    drop(host);
+
+    let (host, probe) = super::super::start_host(&tmp);
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let p = measure_page(&mut owner, &sid, g, None).await;
+    let [row] = p.items.as_slice() else {
+        panic!("reopened anchor")
+    };
+    assert_eq!(row.stamp.event_seq().get(), 2);
+    assert_eq!(row.details.as_deref(), Some(std::slice::from_ref(meta)));
+    details(&mut owner, &p, row, meta, retained, HistoryStatus::Complete).await;
+    assert_eq!(probe.prompts(), 0);
+    host.shutdown().await;
+    Ok(())
+}
+
+async fn check_message(
+    owner: &mut InProcessProtocolClient,
+    store: &TranscriptStore,
+    event: &Entry,
+    raw: &str,
+    sliding: bool,
+) -> HistoryDetailParams {
+    let sid = &event.root_session_id;
+    let g = event.stamp.generation();
+    let scope = event.delta.subagent_session_id.as_deref();
+    let p = measure_page(owner, sid, g, scope).await;
+    let row = p
+        .items
+        .iter()
+        .find(|r| r.item_key == event.delta.item_key)
+        .expect("message");
+    assert_eq!(row.kind, event.delta.kind);
+    assert_eq!(row.stamp, event.stamp);
+    assert_eq!(row.subagent_session_id.as_deref(), scope);
+    let [meta] = row.details.as_deref().expect("reference") else {
+        panic!("single field")
+    };
+    assert_eq!(meta.field, HistoryField::Message);
+
+    // 首次按预算取尾，后续按实际锁定的头长取尾。正文中也含同名字面量。
+    let expected = if raw.len() > DEFAULT_MAX_ITEM_PERSIST_BYTES {
+        let (mut text, head, mut end) = retain(raw);
+        if sliding {
+            let available = DEFAULT_MAX_ITEM_PERSIST_BYTES - TRUNCATION_MARKER.len() - head;
+            end = raw.ceil_char_boundary(raw.len() - available);
+            text = format!("{}{TRUNCATION_MARKER}{}", &raw[..head], &raw[end..]);
+        }
+        assert_eq!(meta.status, HistoryStatus::Truncated);
+        assert_eq!(meta.discarded_bytes, Some((end - head) as u64));
+        text
+    } else {
+        assert_eq!(meta.status, HistoryStatus::Available);
+        assert_eq!(meta.discarded_bytes, None);
+        raw.to_owned()
+    };
+    assert_eq!(meta.raw_bytes, Some(expected.len() as u64));
+    let snapshot = store
+        .query_turns_page_scoped(sid, g, scope, TurnPageDirection::ForwardFromFirst, None, 1)
+        .expect("snapshot");
+    let anchor = snapshot
+        .items
+        .iter()
+        .find(|i| i.item_key == row.item_key)
+        .expect("stored");
+    assert!(anchor.text.eq(&expected));
+    assert_eq!(
+        anchor.truncated_bytes,
+        meta.discarded_bytes.unwrap_or_default()
+    );
+    let observer = db(store.db_path());
+    let version = count(&observer, "PRAGMA data_version");
+    let pending = details(owner, &p, row, meta, &expected, HistoryStatus::Complete).await;
+    assert_eq!(count(&observer, "PRAGMA data_version"), version);
+    assert!(pending.offset > 0);
+    pending
+}
+
+async fn expect_restart(owner: &mut InProcessProtocolClient, q: HistoryDetailParams) {
+    assert!(matches!(
+        owner.send_command(CommandPayload::HistoryDetail(q)).await,
+        Err((ContractErrorCategory::InternalUnavailable, reason)) if reason == HISTORY_RESTART_REQUIRED
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "进程级计量，按完整用例名独占执行"]
+async fn hseg_002_003_scoped_message_updates() -> Check {
+    let tmp = TempTestDir::new_private("hseg");
+    let (host, probe, mut owner, sid) = setup(&tmp).await;
+    let store = host.transcript_store().expect("store");
+    let g = TimelineGeneration::new(41, 1);
+    append(
+        store,
+        delegation(&sid, g, 1, "child", SubagentStatus::Running),
+    );
+    let mut raw = format!("首{TRUNCATION_MARKER}{}", "界🌱".repeat(12_000));
+    let mut parent = entry(&sid, g, 2, Kind::ToolCall, &raw);
+    let child_raw = "子域🌱".repeat(35_000);
+    let mut child = entry(&sid, g, 3, Kind::Unknown, &child_raw);
+    child.delta.item_key.clone_from(&parent.delta.item_key);
+    child.delta.subagent_session_id = Some("child".into());
+    append(store, parent.clone());
+    append(store, child.clone());
+    store.flush_session_clean(&sid)?;
+    let mut previous = check_message(&mut owner, store, &parent, &raw, false).await;
+    let other = check_message(&mut owner, store, &child, &child_raw, false).await;
+    expect_restart(
+        &mut owner,
+        HistoryDetailParams {
+            subagent_session_id: None,
+            ..other.clone()
+        },
+    )
+    .await;
+    expect_restart(
+        &mut owner,
+        HistoryDetailParams {
+            field: HistoryField::Reasoning,
+            ..previous.clone()
+        },
+    )
+    .await;
+
+    for (seq, mode, text) in [
+        (
+            4,
+            DeltaMergeMode::Append,
+            format!("{}{TRUNCATION_MARKER}尾", "🌱文".repeat(30_000)),
+        ),
+        (5, DeltaMergeMode::Append, "小步追加🌱".to_string()),
+        (6, DeltaMergeMode::Append, "再追加".repeat(35_000)),
+        (7, DeltaMergeMode::Replace, "换新🍀".repeat(30_000)),
+    ] {
+        let sliding = mode == DeltaMergeMode::Append && raw.len() > DEFAULT_MAX_ITEM_PERSIST_BYTES;
+        if mode == DeltaMergeMode::Replace {
+            raw.clear();
+        }
+        raw.push_str(&text);
+        update(&mut parent, seq, mode);
+        parent.delta.text_delta = Some(text);
+        append(store, parent.clone());
+        store.flush_session_clean(&sid)?;
+        expect_restart(&mut owner, previous).await;
+        previous = check_message(&mut owner, store, &parent, &raw, sliding).await;
+    }
+    update(&mut parent, 8, DeltaMergeMode::Replace);
+    parent.delta.text_delta = Some("短".into());
+    append(store, parent);
+    store.flush_session_clean(&sid)?;
+    expect_restart(&mut owner, previous).await;
+    let p = measure_page(&mut owner, &sid, g, None).await;
+    let short = p
+        .items
+        .iter()
+        .find(|r| r.kind == Kind::ToolCall)
+        .expect("short");
+    assert!(short.text == "短" && short.details.is_none());
+    assert_eq!(
+        check_message(&mut owner, store, &child, &child_raw, false).await,
+        other
+    );
+
+    let next = TimelineGeneration::new(41, 2);
+    store.revert_session_turns(&sid, next, 1)?;
+    expect_restart(&mut owner, other.clone()).await;
+    store.inject_fail_next_write_for_test();
+    append(store, entry(&sid, next, 9, Kind::Unknown, "gap"));
+    assert!(store.flush_session_clean(&sid).is_err());
+    let query = CommandPayload::SessionHistoryPage(request(&sid, next, Some("child")));
+    let Ok(CommandResponse::SessionHistoryPage(page)) = owner.send_command(query).await else {
+        panic!("gap page")
+    };
+    assert!(page.has_write_gap);
+    let q = HistoryDetailParams {
+        generation: next,
+        ..other
+    };
+    assert!(matches!(
+        owner.send_command(CommandPayload::HistoryDetail(q)).await,
+        Ok(CommandResponse::HistoryDetail(d)) if d.status == HistoryStatus::WriteGap
+    ));
+    assert_eq!(probe.prompts(), 0);
     host.shutdown().await;
     Ok(())
 }
