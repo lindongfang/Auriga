@@ -627,6 +627,12 @@ mod tests {
                     Kind::Permission
                 );
             }
+            std::fs::remove_dir(&path).unwrap();
+            root.directory()
+                .private(name)
+                .unwrap()
+                .check_empty()
+                .unwrap();
             std::fs::remove_dir(path).unwrap();
         }
         root.remove_empty().unwrap();

@@ -6,11 +6,12 @@ pub mod codex;
 mod reverse_receipt_tests;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::model::DriverError;
 use auriga_platform::env::LoginEnvSnapshot;
+use auriga_platform::fs::controlled::{Directory, Exclusive};
 
 use crate::harness_adapter::descriptor::{
     HarnessDescriptor, NativeLifecycle, declarative_builtin_descriptors,
@@ -20,6 +21,36 @@ use crate::harness_adapter::registry::{DriverPluginRegistry, RegistrationError};
 use crate::harness_adapter::spi::{DriverTrack, HarnessDriverPlugin};
 use crate::harness_adapter::{HarnessCommandSpec, HarnessRegistryConfig, PluginDescriptorProxy};
 use crate::harness_guardrails::HarnessRuntimeStore;
+
+async fn prepare_neutral_cwd(
+    base: Option<&Path>,
+    name: &'static str,
+    fallback: &OnceLock<Exclusive>,
+) -> Result<Arc<Directory>, DriverError> {
+    // Windows 同名目录准备可能互等。阻塞任务只持有路径，等待者取消后不会启动驱动。
+    if cfg!(windows)
+        && let Some(base) = base
+    {
+        let base = base.to_owned();
+        #[cfg(all(windows, test))]
+        let pause = tests::CWD_READY
+            .try_with(std::cell::Cell::take)
+            .ok()
+            .flatten();
+        return tokio::task::spawn_blocking(move || {
+            let dir = Directory::neutral(Some(&base), name, &OnceLock::new())?;
+            #[cfg(all(windows, test))]
+            if let Some(pause) = pause {
+                pause();
+            }
+            Ok(dir)
+        })
+        .await
+        .map_err(|_| DriverError::InternalUnavailable)?
+        .map_err(crate::failure::directory);
+    }
+    Directory::neutral(base, name, fallback).map_err(crate::failure::directory)
+}
 
 /// 尚无驱动接收的会话前缀。正式接入时在同一变更中移除对应项，
 /// 由所属插件声明前缀并在下方工厂注册。仍在清单中的值禁止直接登记。
@@ -184,6 +215,42 @@ pub fn builtin_catalog_descriptors() -> Result<Vec<Arc<dyn HarnessDescriptor>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    tokio::task_local! {
+        pub(super) static CWD_READY: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>>;
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn cancel_during_preparation(
+        probe: impl Future<Output = ()>,
+        stop: &tokio_util::sync::CancellationToken,
+    ) {
+        use std::time::Duration;
+
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let (exited, finished) = tokio::sync::oneshot::channel();
+        let pause = move || {
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(20)).unwrap();
+            exited.send(()).unwrap();
+        };
+        let probe = CWD_READY.scope(std::cell::Cell::new(Some(Box::new(pause))), probe);
+        tokio::pin!(probe);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                result = started => result.unwrap(),
+                () = &mut probe => panic!("探测提前结束"),
+            }
+            stop.cancel();
+            probe.await;
+            resume.send(()).unwrap();
+            finished.await.unwrap();
+        })
+        .await
+        .expect("取消不能等待阻塞任务");
+    }
 
     #[test]
     fn validated_catalog_is_stable_but_runtime_backends_are_per_host() {
