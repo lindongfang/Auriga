@@ -38,7 +38,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | tech、spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 授权即时失效、边界、终止时序及用例有效性 | 结构与双视角审查通过，问题闭环 | passed | pre-code 6eabc934cc4210b75ac59c05eec5f8ab45ed7d38。PV1 两项退出 0，7 例、376/376。R1 tech 与 spec 分别通过，均核实基线失败、可写对照、授权边界、500 ms 总额及可观测验收，无问题，无须 R2 |
-| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 实现差异、并发、超时、真实收件与独立证据 | 全部必验、独立验收和双视角审查通过，问题闭环 | pending | 等待受测提交 |
+| 集成交付门禁 | tech、spec | [Lens-Security] [Lens-Platform] [Lens-Contract] 实现差异、并发、超时、真实收件与独立证据 | 全部必验、独立验收和双视角审查通过，问题闭环 | blocked | R1 5a4962037834cb284216181559766d90825c9290，tech、spec 均 blocked，tester 的 003、004 失败。RVGB-TECH-001 等待原轮复核及独立 R2 |
 
 ## Main E2E
 
@@ -60,12 +60,13 @@ mode: required
 
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| RVGB-TECH-001 | tech R1 Tech/Sec | major | 5a4962037834cb284216181559766d90825c9290 | 宿主先停时，上行转交失败可能丢停机告别，等待下行槽位时迟到撤权不能立即注销，写端还可能超出宿主期限 | 待复核 | open | dev/tech-red.log 两项失败，accept/extra.log 独立反例。按 design.md 共用宿主截止点并监听迟到失效 |
 
 ## Verification Results
 
 基线 Windows 反向验证。两个模拟驱动同版离线构建。独立导出的 `m2_tests::review_revoke_queue_control` 命中 1，剩一格 true、满队列 false，活动数均归零，退出 101。DAEM-029 观察段两次各命中 1，自然组取消时 0/64 空位，实收 448 帧及 0 告别，退出 101。可写组 63/64 空位，实收 2 帧及 1 告别，退出 0。两组均实收 Close，连接 2 降 1，所有者可用。详见 `dev/red-*.log`。原始严格摘要顺序只作对照。
 
-### 开发自测
+### 首版开发自测（5a496203）
 
 - 执行环境为 Windows、Cargo 1.98.1，受控驱动离线同版构建，私有临时数据与回环端口。命令及退出码见 `dev/commands.log`，以 `final-*` 复测为准。未变更协议、存储、依赖或前端。回退见 [design.md](design.md)。
 - PV2 新增库测 15/15。容量 2 和 1 仅排入一个摘要，旧授权立即失效。实际预认证通道由生产 WebSocket 帧泵读取，均只实收一次撤权告别和关闭。旧代拒绝，停机与撤权按发送边界仲裁。停读时注册表注销和健康端不等待网络，原写操作和收尾共用 500 ms 预算，计入 150 ms 应答窗口。实测 Windows 计时器调度最大超出约 13.3 ms，阈值容差 60 ms，未增加写入轮次。
@@ -74,14 +75,21 @@ mode: required
 - PV4 无头节点构建、格式、Node 全目标全特性 Clippy、规则 44/44、协议 45/45、离线 cargo deny、差异检查通过。开发首轮发现默认构建不可调用测试专用方法、测试字段所有权和静态规则问题，已修复并复测，首轮证据保留。Linux 交叉检查缺 x86_64-linux-gnu-gcc，macOS 交叉检查的 C 编译器不支持 -arch 及 Apple SDK 参数，均退出 101，两个原生平台测试 not-run。未使用真实付费驱动、用户数据或在线审计。
 - 附加回归在 clients 使用 Playwright 单工作进程、零重试。真实节点测试桥（playwright.host-vue.config.ts）双内核各 31 项通过，覆盖本机路径，使用拆分截止函数前的开发版。网关与会话恢复（vue-gateway.spec.ts、vue-session-recovery.spec.ts）双内核各 20 项通过，使用测试桥替身。见 `dev/browser.log` 和 `dev/desktop.log`。未运行原生实窗，不以此代替撤权回环。
 
+### RVGB-TECH-001 修复与复测
+
+- 在首版独立导出补入 `rvgb_003_host_`，两项均失败，退出 101。下行满时撤权后 150 ms 仍有一条登记，宿主期限过后 66.56 ms 写端仍阻塞。上行满时先关入口则丢失已排队告别。另见独立反例 `accept/extra.log`。这是两个停机阶段不同步造成的缺口，未观察到旧代取回权限。
+- 修正后 `dev/fixed-rvgb.log` 17/17。宿主登记停机后撤权中断槽位等待，及时注销，停读写端沿用原截止点，实测调度多 13.16 ms。上行满时分别验证入口先关、宿主先通知两种顺序。停机对照授权有效时按序读取已排队摘要和唯一 HostShutdown。
+- 从受测源码另行导出、逐文件核对节点源码后只接入原始观察段。两组各命中 1，退出 0。自然组 0/64 空位、384 个候选、实收 320 条增量，四线程组 63/64 空位、3 个候选、实收 2 条。均实收一次 DeviceRevoked、ws_close、清理、2→1、所有者可读。见 `dev/fixed-{natural,writable}.log`。
+- 修复后重跑 PV1 两项、格式、Clippy、节点构建、规则 44/44、全库 329 通过并单独跑默认忽略项 SESS-003 1/1、文档测试 26/26。相邻库测 29/29、网关 14/14、停机 2/2、DAEM-029 及 DREG-012 原例各 1/1。见 `dev/commands.log` 和 `dev/fixed-*.log`。一次 Clippy 报冗余 continue，删去后复验通过。协议、依赖、前端无修改，沿用前述补充检查范围。
+
 ### 独立验收
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
-| RVGB-001 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-002 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-003 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-004 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-005 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-006 | tester | 待锁定 | not-run | 待独立验收 |
-| RVGB-007 | tester | 待锁定 | not-run | 待独立验收 |
+| RVGB-001 | tester | 5a4962037834cb284216181559766d90825c9290 | passed | accept/ 容量 2、1 各收一次撤权告别及 Close，extra.log 另验两组摘要类型 |
+| RVGB-002 | tester | 5a4962037834cb284216181559766d90825c9290 | passed | accept/ 旧代拒绝、回执、重配对及多路失效，safety 5/5 |
+| RVGB-003 | tester | 5a4962037834cb284216181559766d90825c9290 | failed | accept/ 宿主先停、上行受阻时可能丢 HostShutdown，见 RVGB-TECH-001 |
+| RVGB-004 | tester | 5a4962037834cb284216181559766d90825c9290 | failed | accept/ 宿主开始停机后 196.437 ms 撤权，已注销，停读至 566.529 ms 写端仍未退出，extra.log |
+| RVGB-005 | tester | 5a4962037834cb284216181559766d90825c9290 | passed | accept/ 自然组 0/64 空位、实收 320，四线程 63/64 空位、实收 2。均告别一次、ws_close、清理、2→1、所有者可读 |
+| RVGB-006 | tester | 5a4962037834cb284216181559766d90825c9290 | passed | accept/ 回放与订阅回归 replay 22/22 |
+| RVGB-007 | tester | 5a4962037834cb284216181559766d90825c9290 | passed | accept/ daem 和 client 各 1，gateway-lib 2、gateway 3、shutdown 2。两路恢复均收 5、应用 4、恢复 2、派发 1、重发 0 |

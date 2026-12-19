@@ -128,7 +128,7 @@ pub type FrameSample = (Instant, std::thread::ThreadId, &'static str, usize, usi
 pub struct ConnectionRegistry {
     next_id: AtomicU64,
     state: tokio::sync::Mutex<RegistryState>,
-    shutdown_deadline: OnceLock<Instant>,
+    shutdown_deadline: watch::Sender<Option<Instant>>,
     #[cfg(feature = "test-support")]
     samples: OnceLock<broadcast::Sender<FrameSample>>,
     #[cfg(test)]
@@ -369,19 +369,23 @@ impl ConnectionRegistry {
 
     /// 全部连接和帧泵共用取消起点。迟到的广播或重复关闭不延长期限。
     pub(crate) fn begin_shutdown(&self) {
-        self.shutdown_deadline.get_or_init(|| {
+        self.shutdown_deadline.send_if_modified(|deadline| {
+            if deadline.is_some() {
+                return false;
+            }
             let start = Instant::now();
             #[cfg(feature = "test-support")]
             self.sample_at(start, "shutdown", 0, 0);
             let end = start + Duration::from_millis(500);
             #[cfg(feature = "test-support")]
             self.sample_at(end, "shutdown_until", 0, 0);
-            end
+            *deadline = Some(end);
+            true
         });
     }
 
     pub(crate) fn shutdown_deadline(&self) -> Option<Instant> {
-        self.shutdown_deadline.get().copied()
+        *self.shutdown_deadline.borrow()
     }
 
     /// 向当前全部活跃连接广播停机 `Goodbye` 并等待排空退出。
@@ -557,6 +561,7 @@ pub async fn serve_connection(
 pub(crate) struct PreAuthenticatedChannel {
     pub tx: mpsc::Sender<ClientFrame>,
     pub rx: mpsc::Receiver<ServerFrame>,
+    pub host_shutdown: watch::Receiver<Option<Instant>>,
     pub invalidated: CancellationToken,
     pub check: Box<dyn Fn() -> Option<(DisconnectReason, Instant)> + Send + Sync>,
 }
@@ -589,15 +594,50 @@ pub(crate) async fn open_pre_authenticated_channel(
     let end = Arc::clone(&active.end);
     let grant = Arc::clone(&active.grant);
     let authority = Arc::clone(&app);
+    let host_shutdown = registry.shutdown_deadline.subscribe();
     tokio::spawn(run_authenticated_connection_loop(
         app, registry, active, server_rx, server_tx, true,
     ));
     Ok(PreAuthenticatedChannel {
         tx: client_tx,
         rx: client_rx,
+        host_shutdown,
         invalidated: end.invalidated.clone(),
         check: Box::new(move || end.check(authority.trust(), &grant)),
     })
+}
+
+// 宿主取消时注册表监听可能已经退出。连接自己仍须观察正在提交的撤销。
+async fn next_invalidation(
+    rx: &mut Option<broadcast::Receiver<crate::domain::trust::AuthInvalidationEvent>>,
+    trust: &TrustGate,
+    grant: &ConnectionGrant,
+) -> DisconnectReason {
+    let Some(events) = rx else {
+        return std::future::pending().await;
+    };
+    loop {
+        match events.recv().await {
+            Ok(ev)
+                if grant.device_id() == Some(ev.device_id.as_str())
+                    && grant.auth_generation() < ev.min_valid_generation =>
+            {
+                return ev.reason;
+            }
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                if let Some(reason) = trust.check_grant_invalidation(grant) {
+                    return reason;
+                }
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                if let Some(reason) = trust.check_grant_invalidation(grant) {
+                    return reason;
+                }
+                return std::future::pending().await;
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -637,38 +677,22 @@ async fn run_authenticated_connection_loop(
                 registry.sample("cancelled",tx_frames.max_capacity(),tx_frames.capacity());
                 invalidation = flush_shutdown_results(&mut cmd_done_rx, &tx_frames, || end.check(app.trust(), &grant));
                 if invalidation.is_none() {
-                    host_shutdown = finish_shutdown(
-                        &tx_frames, &goodbye_sent, &end.invalidated, &registry,
-                        #[cfg(feature = "test-support")]
-                        order,
-                    ).await;
+                    tokio::select! {
+                        biased;
+                        reason = next_invalidation(&mut invalidation_rx, app.trust(), &grant) => {
+                            invalidation = Some(end.invalidate(reason).0);
+                        }
+                        stopped = finish_shutdown(
+                            &tx_frames, &goodbye_sent, &end.invalidated, &registry,
+                            #[cfg(feature = "test-support")]
+                            order,
+                        ) => host_shutdown = stopped,
+                    }
                 }
                 break;
             }
-            ev_res = async {
-                match invalidation_rx.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            }, if invalidation_rx.is_some() => {
-                let reason_opt = match ev_res {
-                    Ok(ev) if grant.device_id() == Some(ev.device_id.as_str())
-                        && grant.auth_generation() < ev.min_valid_generation =>
-                    {
-                        Some(ev.reason)
-                    }
-                    Ok(_) => None,
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        app.trust().check_grant_invalidation(&grant)
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        invalidation_rx = None;
-                        app.trust().check_grant_invalidation(&grant)
-                    }
-                };
-                if let Some(reason) = reason_opt {
-                    end.invalidate(reason);
-                }
+            reason = next_invalidation(&mut invalidation_rx, app.trust(), &grant) => {
+                end.invalidate(reason);
             }
             // 分支内也可能因客户端停读而阻塞。取消后回到循环顶部，统一注销并释放租约。
             done = cmd_done_rx.recv() => {

@@ -112,6 +112,7 @@ impl From<crate::ingress::session::PreAuthenticatedChannel> for RemoteWsChannel 
         Self {
             tx: channel.tx,
             rx: channel.rx,
+            host_shutdown: channel.host_shutdown,
             invalidated: channel.invalidated,
             check: channel.check,
         }

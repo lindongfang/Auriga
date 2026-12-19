@@ -110,6 +110,8 @@ pub struct RemoteWsChannel {
     pub tx: mpsc::Sender<ClientFrame>,
     /// 从控制面接收下行服务端协议帧（首帧已预置 `Welcome`）。
     pub rx: mpsc::Receiver<ServerFrame>,
+    /// 宿主共用的绝对截止点，独立于网关热关闭。
+    pub host_shutdown: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
     /// 仅表示本连接授权失效，不随普通传输关闭触发。
     pub invalidated: tokio_util::sync::CancellationToken,
     /// 由入口在发送前复核，返回首次失效原因和收尾计时起点。

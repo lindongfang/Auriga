@@ -87,6 +87,7 @@ struct Connection {
     peer: WebSocketStream<DuplexStream>,
     up: mpsc::Receiver<ClientFrame>,
     down: mpsc::Sender<ServerFrame>,
+    host: watch::Sender<Option<Instant>>,
     shutdown: CancellationToken,
     invalidated: CancellationToken,
     revoked: Arc<OnceLock<Instant>>,
@@ -111,9 +112,11 @@ impl Connection {
         let invalidated = CancellationToken::new();
         let revoked = Arc::new(OnceLock::new());
         let state = revoked.clone();
+        let (host, host_shutdown) = watch::channel(None);
         let channel = RemoteWsChannel {
             tx,
             rx,
+            host_shutdown,
             invalidated: invalidated.clone(),
             check: Box::new(move || state.get().map(|&at| (DisconnectReason::DeviceRevoked, at))),
         };
@@ -133,6 +136,7 @@ impl Connection {
             peer,
             up,
             down,
+            host,
             shutdown,
             invalidated,
             revoked,
@@ -449,4 +453,36 @@ async fn rvgb_004_partial_data_goodbye_and_close_share_the_original_deadline() {
         );
     }
     conn.stalled("close-after-resume", start, GRACE).await;
+}
+
+#[tokio::test]
+async fn rvgb_003_host_shutdown_while_uplink_is_full_preserves_goodbye() {
+    for signal_first in [false, true] {
+        let mut conn = Connection::new(512, 2).await;
+        for id in ["first", "blocked"] {
+            let before = conn.progress.read.load(Ordering::Relaxed);
+            conn.send(text(&ClientFrame::Unsubscribe {
+                subscription_id: id.into(),
+            }))
+            .await;
+            conn.pending(0);
+            assert!(conn.progress.read.load(Ordering::Relaxed) > before);
+            assert_eq!(conn.up.len(), 1);
+        }
+        // 网关仍在运行。分别模拟入口先关闭上行、宿主先唤醒受阻写端。
+        if signal_first {
+            conn.host.send(Some(Instant::now() + GRACE)).unwrap();
+            conn.down.try_send(summary(1)).unwrap();
+        } else {
+            conn.up.close();
+        }
+        conn.down
+            .try_send(goodbye(DisconnectReason::HostShutdown))
+            .unwrap();
+        conn.receive(
+            signal_first.then(|| text(&summary(1))),
+            DisconnectReason::HostShutdown,
+        )
+        .await;
+    }
 }

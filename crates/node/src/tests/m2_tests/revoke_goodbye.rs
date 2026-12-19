@@ -258,3 +258,56 @@ async fn rvgb_004_unread_transport_does_not_own_registration() {
         }).await.unwrap();
     }
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn rvgb_003_host_deadline_interrupts_full_queue_before_gateway_stop() {
+    timeout(WAIT, async {
+        let (env, owner) = setup();
+        let (connection, old) = queued_summary(&env, 1).await;
+        let tx = connection.tx.clone();
+        let mut trace = env.registry.observe_frames();
+        let (server, peer) = tokio::io::duplex(1);
+        let mut pump = std::pin::pin!(pump_test_channel(server, connection));
+        std::future::poll_fn(|cx| {
+            assert!(pump.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        }).await;
+        // 首个摘要已在途，下一条结果占满唯一空位。
+        tx.send(ClientFrame::Command {
+            request_id: "pending".into(),
+            command: CommandPayload::HostStatus(EmptyCommandParams {}),
+        }).await.unwrap();
+        loop {
+            let (_, _, stage, capacity, free) = trace.recv().await.unwrap();
+            if stage == "result" {
+                assert_eq!((capacity, free), (1,0));
+                break;
+            }
+        }
+        env.registry.begin_shutdown();
+        env.shutdown.cancel();
+        let until = env.registry.shutdown_deadline().unwrap();
+        loop {
+            let (at, _, stage, _, free) = trace.recv().await.unwrap();
+            if stage == "reserve_until" {
+                assert_eq!(at, until);
+                assert_eq!(free, 0);
+                break;
+            }
+        }
+        // 宿主已停监听，模拟先前受理的撤销在停机窗口内提交，网关仍未取消。
+        assert!(timeout(Duration::from_millis(150), &mut pump).await.is_err());
+        assert_eq!(env.app.trust().revoke_device(owner.admin_token().unwrap(), DEVICE), Ok(true));
+        assert!(!env.app.trust().is_grant_current(&old));
+        let prompt = timeout(Duration::from_millis(150), tx.closed()).await.is_ok();
+        let active = env.registry.active_count().await;
+        let limit = until + Duration::from_millis(60);
+        let ended = tokio::time::timeout_at(limit.into(), &mut pump).await.is_ok();
+        eprintln!("host_shutdown late_revoke prompt={prompt} active={active} bounded={ended} overshoot={:?}",until.elapsed());
+        drop(peer);
+        env.app.shutdown_sessions().await;
+        assert!(prompt && active == 0, "失效未中断停机占位等待");
+        assert!(ended, "写端未遵守宿主原始截止点");
+    }).await.unwrap();
+}

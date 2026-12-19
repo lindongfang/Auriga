@@ -26,7 +26,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::WebSocketStream;
@@ -605,6 +605,35 @@ async fn close_deadline(
     tokio::time::sleep_until((start + INVALIDATION_GRACE).into()).await;
 }
 
+// 宿主开始排空比网关停止更早。不能等到网关热关闭时才重新计时。
+async fn host_deadline(
+    mut shutdown: watch::Receiver<Option<std::time::Instant>>,
+) -> std::time::Instant {
+    let until = shutdown
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|at| *at);
+    match until {
+        Some(at) => at,
+        None => std::future::pending().await,
+    }
+}
+
+async fn host_expiry(shutdown: watch::Receiver<Option<std::time::Instant>>) {
+    let at = host_deadline(shutdown).await;
+    if at > std::time::Instant::now() {
+        tokio::time::sleep_until(at.into()).await;
+    }
+}
+
+fn queued_goodbye(rx: &mut mpsc::Receiver<ServerFrame>) -> Option<DisconnectReason> {
+    match rx.try_recv() {
+        Ok(ServerFrame::Goodbye { reason }) => Some(reason),
+        _ => None,
+    }
+}
+
 async fn pump_ws<S>(
     ws: &mut WebSocketStream<S>,
     channel: RemoteWsChannel,
@@ -615,7 +644,9 @@ async fn pump_ws<S>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let expired = close_deadline(&channel.invalidated, shutdown, channel.check.as_ref());
+    let host_expired = host_expiry(channel.host_shutdown.clone());
     let pump = async {
+        let mut stopping = pin!(host_deadline(channel.host_shutdown));
         let mut tx = Some(channel.tx);
         let mut rx = channel.rx;
         let mut last_activity = tokio::time::Instant::now();
@@ -639,6 +670,7 @@ async fn pump_ws<S>(
                 tokio::select! {
                     biased;
                     () = channel.invalidated.cancelled() => break None,
+                    _ = &mut stopping => { drop(tx.take()); continue; }
                     () = shutdown.cancelled() => {
                         drop(tx.take());
                         continue;
@@ -667,9 +699,10 @@ async fn pump_ws<S>(
                                     tokio::select! {
                                         biased;
                                         () = channel.invalidated.cancelled() => break None,
+                                        _ = &mut stopping => {drop(tx.take());}
                                         () = shutdown.cancelled() => {drop(tx.take());}
                                         result = sender.send(frame) => {
-                                            if result.is_err() {break None;}
+                                            if result.is_err() {break queued_goodbye(&mut rx);}
                                         }
                                     }
                                 }
@@ -705,6 +738,7 @@ async fn pump_ws<S>(
     };
     tokio::select! {
         biased;
+        () = host_expired => {}
         () = expired => {}
         () = pump => {}
     }
@@ -1230,6 +1264,7 @@ mod tests {
                     RemoteWsChannel {
                         tx: in_tx,
                         rx: out_rx,
+                        host_shutdown: watch::channel(None).1,
                         invalidated: CancellationToken::new(),
                         check: Box::new(|| None),
                     },
