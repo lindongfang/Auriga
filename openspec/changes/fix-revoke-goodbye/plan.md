@@ -65,6 +65,17 @@ mode: required
 
 基线 Windows 反向验证。两个模拟驱动同版离线构建。独立导出的 `m2_tests::review_revoke_queue_control` 命中 1，剩一格 true、满队列 false，活动数均归零，退出 101。DAEM-029 观察段两次各命中 1，自然组取消时 0/64 空位，实收 448 帧及 0 告别，退出 101。可写组 63/64 空位，实收 2 帧及 1 告别，退出 0。两组均实收 Close，连接 2 降 1，所有者可用。详见 `dev/red-*.log`。原始严格摘要顺序只作对照。
 
+### 开发自测
+
+- 执行环境为 Windows、Cargo 1.98.1，受控驱动离线同版构建，私有临时数据与回环端口。命令及退出码见 `dev/commands.log`，以 `final-*` 复测为准。未变更协议、存储、依赖或前端。回退见 [design.md](design.md)。
+- PV2 新增库测 15/15。容量 2 和 1 仅排入一个摘要，旧授权立即失效。实际预认证通道由生产 WebSocket 帧泵读取，均只实收一次撤权告别和关闭。旧代拒绝，停机与撤权按发送边界仲裁。停读时注册表注销和健康端不等待网络，原写操作和收尾共用 500 ms 预算，计入 150 ms 应答窗口。实测 Windows 计时器调度最大超出约 13.3 ms，阈值容差 60 ms，未增加写入轮次。
+- PV3 以相同诊断段复验。自然组取消时 0/64 空位，448 个候选、客户端实收 384 条增量。可写组 63/64 空位，3 个候选、实收 2 条。均实收一次 DeviceRevoked、ws_close、清理及 2→1、所有者可读，两次各命中 1 且退出 0。证据 `dev/candidate-{natural,writable}.log`。未将撤销发起时间当作生效时刻。
+- 原 DAEM-029 1/1，DREG-012 1/1（两路均收 5、应用 4、恢复 2 项，派发 1、重发 0），网关 14/14，慢端和停机 2/2，订阅及相邻库测 29/29。分别见 `dev/final-{daem,recovery,gateway,shutdown,regression}.log`。Node 全库 327 通过，默认忽略的 SESS-003 单独 1/1，不重复合计。文档测试 26/26。
+- PV4 无头节点构建、格式、Node 全目标全特性 Clippy、规则 44/44、协议 45/45、离线 cargo deny、差异检查通过。开发首轮发现默认构建不可调用测试专用方法、测试字段所有权和静态规则问题，已修复并复测，首轮证据保留。Linux 交叉检查缺 x86_64-linux-gnu-gcc，macOS 交叉检查的 C 编译器不支持 -arch 及 Apple SDK 参数，均退出 101，两个原生平台测试 not-run。未使用真实付费驱动、用户数据或在线审计。
+- 附加回归在 clients 使用 Playwright 单工作进程、零重试。真实节点测试桥（playwright.host-vue.config.ts）双内核各 31 项通过，覆盖本机路径，使用拆分截止函数前的开发版。网关与会话恢复（vue-gateway.spec.ts、vue-session-recovery.spec.ts）双内核各 20 项通过，使用测试桥替身。见 `dev/browser.log` 和 `dev/desktop.log`。未运行原生实窗，不以此代替撤权回环。
+
+### 独立验收
+
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
 | RVGB-001 | tester | 待锁定 | not-run | 待独立验收 |

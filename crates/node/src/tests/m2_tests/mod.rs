@@ -18,6 +18,7 @@ mod recovery_tests;
 mod recovery_watermark;
 mod replay_boundaries;
 mod replay_handoff;
+mod revoke_goodbye;
 mod watch_summary;
 
 use std::collections::VecDeque;

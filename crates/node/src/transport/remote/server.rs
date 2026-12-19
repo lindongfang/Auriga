@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use auriga_protocol::{
@@ -528,124 +528,185 @@ where
         }
     };
 
-    let RemoteWsChannel {
-        tx: cp_tx,
-        rx: mut cp_rx,
-    } = admitted.into_session().into();
-    let mut cp_tx = Some(cp_tx);
+    pump_ws(
+        &mut ws,
+        admitted.into_session().into(),
+        &ctx.conn_cancel,
+        ctx.config,
+        #[cfg(feature = "test-support")]
+        &peer_id,
+    )
+    .await;
+}
 
-    // 2. 双向帧泵 + 心跳保活探测。
-    let mut last_activity = tokio::time::Instant::now();
-    let ping_interval = ctx.config.ping_interval.max(Duration::from_millis(10));
-    let pong_timeout = ctx.config.pong_timeout.max(Duration::from_millis(20));
-    let mut ping_ticker =
-        tokio::time::interval_at(tokio::time::Instant::now() + ping_interval, ping_interval);
-    ping_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let goodbye_forwarded = AtomicBool::new(false);
+#[cfg(test)]
+mod revoke_tests;
 
-    loop {
-        let pong_deadline = last_activity + pong_timeout;
-        tokio::select! {
-            biased;
-            () = ctx.conn_cancel.cancelled() => {
-                drop(cp_tx.take());
-                // 短暂尝试冲刷控制面广播出的 Goodbye(HostShutdown)
-                while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(40), cp_rx.recv()).await {
-                    if matches!(frame, ServerFrame::Goodbye { .. }) {
-                        goodbye_forwarded.store(true, Ordering::Release);
-                    }
-                    if !send_ws_server_frame(&mut ws, &frame).await {
-                        break;
-                    }
-                    if goodbye_forwarded.load(Ordering::Acquire) {
-                        break;
-                    }
-                }
-                if !goodbye_forwarded.load(Ordering::Acquire) {
-                    let _ = send_ws_server_frame(&mut ws, &ServerFrame::Goodbye {
-                        reason: DisconnectReason::HostShutdown,
-                    }).await;
-                }
-                close_ws_gracefully(&mut ws).await;
-                break;
+#[cfg(test)]
+pub(crate) async fn pump_test_channel(stream: tokio::io::DuplexStream, channel: RemoteWsChannel) {
+    let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    pump_ws(
+        &mut ws,
+        channel,
+        &CancellationToken::new(),
+        RemoteGatewayConfig::default(),
+        #[cfg(feature = "test-support")]
+        "test",
+    )
+    .await;
+}
+
+const INVALIDATION_GRACE: Duration = Duration::from_millis(500);
+
+async fn finish_ws<S>(
+    ws: &mut WebSocketStream<S>,
+    reason: Option<DisconnectReason>,
+    check: impl Fn() -> Option<(DisconnectReason, std::time::Instant)>,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    // 停机、心跳等候选原因也须在实际写之前让位于已经发生的失效。
+    let candidate =
+        reason.and_then(|reason| serde_json::to_string(&ServerFrame::Goodbye { reason }).ok());
+    let cause = check();
+    let until = cause.map_or_else(std::time::Instant::now, |(_, start)| start) + INVALIDATION_GRACE;
+    if std::time::Instant::now() >= until {
+        return;
+    }
+    let _ = tokio::time::timeout_at(until.into(), async {
+        if let Some((reason, _)) = cause {
+            if !send_ws_server_frame(ws, &ServerFrame::Goodbye { reason }).await {
+                return;
             }
-            () = tokio::time::sleep_until(pong_deadline) => {
-                let _ = send_ws_server_frame(&mut ws, &ServerFrame::Goodbye {
-                    reason: DisconnectReason::HeartbeatTimeout,
-                }).await;
-                close_ws_gracefully(&mut ws).await;
-                break;
-            }
-            _ = ping_ticker.tick() => {
-                if last_activity.elapsed() >= pong_timeout {
-                    let _ = send_ws_server_frame(&mut ws, &ServerFrame::Goodbye {
-                        reason: DisconnectReason::HeartbeatTimeout,
-                    }).await;
-                    close_ws_gracefully(&mut ws).await;
-                    break;
-                }
-                if ws.send(Message::Ping(Bytes::new())).await.is_err() {
-                    break;
-                }
-            }
-            maybe_out = cp_rx.recv() => {
-                let Some(frame) = maybe_out else {
-                    close_ws_gracefully(&mut ws).await;
-                    break;
-                };
-                let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
-                if !send_ws_server_frame(&mut ws, &frame).await || is_goodbye {
-                    close_ws_gracefully(&mut ws).await;
-                    break;
-                }
-            }
-            maybe_in = ws.next() => {
-                match maybe_in {
-                    Some(Ok(Message::Text(text))) => {
-                        last_activity = tokio::time::Instant::now();
-                        let Ok(frame) = serde_json::from_str::<ClientFrame>(text.as_str()) else {
-                            let _ = send_ws_server_frame(&mut ws, &ServerFrame::Goodbye {
-                                reason: DisconnectReason::Unauthorized,
-                            }).await;
-                            let _ = ws.close(None).await;
-                            break;
-                        };
-                        #[cfg(feature="test-support")]
-                        if let Some(observe)=FRAME_OBSERVER.get(){observe(&peer_id);}
-                        if matches!(frame, ClientFrame::Hello { .. }) {
-                            // 建连后发送二次 Hello：移交控制面或立即断开处理；这里发送至 cp_tx（控制面回送 Unauthorized Goodbye）
-                            if let Some(tx) = &cp_tx {
-                                let _ = tx.send(frame).await;
-                            }
-                        } else if let Some(tx) = &cp_tx
-                            && tx.send(frame).await.is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        last_activity = tokio::time::Instant::now();
-                        if ws.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_activity = tokio::time::Instant::now();
-                    }
-                    Some(Ok(Message::Binary(_))) => {
-                        let _ = send_ws_server_frame(&mut ws, &ServerFrame::Goodbye {
-                            reason: DisconnectReason::Unauthorized,
-                        }).await;
-                        let _ = ws.close(None).await;
-                        break;
-                    }
-                    Some(Ok(Message::Frame(_))) => {}
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => {
-                        break;
-                    }
-                }
-            }
+        } else if let Some(json) = candidate
+            && ws.send(Message::Text(json.into())).await.is_err()
+        {
+            return;
         }
+        close_ws_gracefully(ws).await;
+    })
+    .await;
+}
+
+// 不取消再重试可能已经部分写出的帧。失效前已开始的写、告别和 Close 共用一个截止点。
+async fn close_deadline(
+    invalidated: &CancellationToken,
+    shutdown: &CancellationToken,
+    check: impl Fn() -> Option<(DisconnectReason, std::time::Instant)>,
+) {
+    let start = tokio::select! {
+        biased;
+        () = invalidated.cancelled() => {
+            let Some((_, at)) = check() else { return };
+            at
+        }
+        () = shutdown.cancelled() => std::time::Instant::now(),
+    };
+    tokio::time::sleep_until((start + INVALIDATION_GRACE).into()).await;
+}
+
+async fn pump_ws<S>(
+    ws: &mut WebSocketStream<S>,
+    channel: RemoteWsChannel,
+    shutdown: &CancellationToken,
+    config: RemoteGatewayConfig,
+    #[cfg(feature = "test-support")] peer_id: &str,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let expired = close_deadline(&channel.invalidated, shutdown, channel.check.as_ref());
+    let pump = async {
+        let mut tx = Some(channel.tx);
+        let mut rx = channel.rx;
+        let mut last_activity = tokio::time::Instant::now();
+        let interval = config.ping_interval.max(Duration::from_millis(10));
+        let timeout = config.pong_timeout.max(Duration::from_millis(20));
+        let mut ping = tokio::time::interval_at(last_activity + interval, interval);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let reason = loop {
+            let outbound = if tx.is_none() {
+                // 网关停机时保留原有短暂排空，但失效优先于任何待发业务。
+                tokio::select! {
+                    biased;
+                    () = channel.invalidated.cancelled() => break None,
+                    result = tokio::time::timeout(Duration::from_millis(40), rx.recv()) => {
+                        let Ok(Some(frame)) = result else {break Some(DisconnectReason::HostShutdown)};
+                        frame
+                    }
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    () = channel.invalidated.cancelled() => break None,
+                    () = shutdown.cancelled() => {
+                        drop(tx.take());
+                        continue;
+                    }
+                    () = tokio::time::sleep_until(last_activity + timeout) => break Some(DisconnectReason::HeartbeatTimeout),
+                    _ = ping.tick() => {
+                        if ws.send(Message::Ping(Bytes::new())).await.is_err() {return;}
+                        continue;
+                    }
+                    next = rx.recv() => {
+                        let Some(frame) = next else {break None};
+                        frame
+                    }
+                    message = ws.next() => {
+                        let Some(Ok(message)) = message else {return};
+                        last_activity = tokio::time::Instant::now();
+                        match message {
+                            Message::Text(text) => {
+                                let Ok(frame) = serde_json::from_str::<ClientFrame>(text.as_str()) else {
+                                    break Some(DisconnectReason::Unauthorized);
+                                };
+                                #[cfg(feature="test-support")]
+                                if let Some(observe) = FRAME_OBSERVER.get() {observe(peer_id);}
+                                if (channel.check)().is_some() {break None;}
+                                if let Some(sender) = &tx {
+                                    tokio::select! {
+                                        biased;
+                                        () = channel.invalidated.cancelled() => break None,
+                                        () = shutdown.cancelled() => {drop(tx.take());}
+                                        result = sender.send(frame) => {
+                                            if result.is_err() {break None;}
+                                        }
+                                    }
+                                }
+                            }
+                            Message::Ping(payload) => {
+                                if ws.send(Message::Pong(payload)).await.is_err() {return;}
+                            }
+                            Message::Binary(_) => break Some(DisconnectReason::Unauthorized),
+                            Message::Close(_) => return,
+                            Message::Pong(_) | Message::Frame(_) => {}
+                        }
+                        continue;
+                    }
+                }
+            };
+            if let ServerFrame::Goodbye { reason } = outbound {
+                break Some(reason);
+            }
+            let Ok(json) = serde_json::to_string(&outbound) else {
+                return;
+            };
+            // 业务交付边界放在编码之后，失效广播还在排队时也不能把旧业务交给网络。
+            if (channel.check)().is_some() {
+                break None;
+            }
+            if ws.send(Message::Text(json.into())).await.is_err() {
+                return;
+            }
+        };
+
+        drop((tx, rx));
+        finish_ws(ws, reason, channel.check.as_ref()).await;
+    };
+    tokio::select! {
+        biased;
+        () = expired => {}
+        () = pump => {}
     }
 }
 
@@ -1169,6 +1230,8 @@ mod tests {
                     RemoteWsChannel {
                         tx: in_tx,
                         rx: out_rx,
+                        invalidated: CancellationToken::new(),
+                        check: Box::new(|| None),
                     },
                 )
             })

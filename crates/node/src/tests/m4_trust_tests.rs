@@ -2151,16 +2151,18 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             "ws",
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-    let (in_tx, mut out_rx) = crate::ingress::open_pre_authenticated_channel(
+    let channel = crate::ingress::open_pre_authenticated_channel(
         Arc::clone(&app),
         Arc::clone(&registry),
         remote_grant,
         &ws_hello,
         shutdown.clone(),
+        64,
     )
     .await
     .unwrap_or_else(|e| panic!("{e:?}"));
 
+    let (in_tx, mut out_rx) = (channel.tx, channel.rx);
     // 首帧必须直接是 Welcome，无需客户端发第二次 Hello。
     let first_frame = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
         .await
@@ -2200,16 +2202,17 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
     )
     .await
     .unwrap_or_else(|e| panic!("{e:?}"));
-    let bye = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+    tokio::time::timeout(Duration::from_secs(1), channel.invalidated.cancelled())
         .await
-        .unwrap_or_else(|_| panic!("timeout waiting goodbye"))
-        .unwrap_or_else(|| unreachable!());
+        .unwrap();
     assert_eq!(
-        bye,
-        ServerFrame::Goodbye {
-            reason: DisconnectReason::DeviceRevoked
-        }
+        (channel.check)().map(|v| v.0),
+        Some(DisconnectReason::DeviceRevoked)
     );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), out_rx.recv()).await,
+        Ok(None)
+    ));
 
     // 5. 推进时钟越过 TTL 验证所有配对窗口关闭后提交返 WindowClosed (404)，且超过滑窗限流返 RateLimitedOrFull。
     now_ms.fetch_add(40_000, Ordering::AcqRel);

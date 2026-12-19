@@ -197,7 +197,15 @@ async fn invalidate(pause: &'static str, repair: bool, shared: bool, gateway: bo
     let channel = tokio::spawn(async move {
         let hello = HelloFrame::current(ClientKind::RemoteSessionClient);
         if gateway {
-            open_pre_authenticated_channel(app, registry, grant, &hello, stop).await
+            open_pre_authenticated_channel(app, registry, grant, &hello, stop, 64)
+                .await
+                .map(|channel| {
+                    (
+                        channel.tx,
+                        channel.rx,
+                        Some((channel.invalidated, channel.check)),
+                    )
+                })
         } else {
             let (tx, rx) = mpsc::channel(4);
             let (out, frames) = mpsc::channel(4);
@@ -215,7 +223,7 @@ async fn invalidate(pause: &'static str, repair: bool, shared: bool, gateway: bo
                 out,
                 stop,
             ));
-            Ok((tx, frames))
+            Ok((tx, frames, None))
         }
     });
     let (first, id) = observed.recv().await.unwrap();
@@ -249,8 +257,23 @@ async fn invalidate(pause: &'static str, repair: bool, shared: bool, gateway: bo
     if gateway && pause == "registered" {
         assert_eq!(frames.err(), Some(ContractErrorCategory::Unauthorized));
     } else {
-        let (tx, rx) = frames.unwrap();
-        drain_invalidated(&tx, rx, reason, pause == "checked").await;
+        let (tx, mut rx, signal) = frames.unwrap();
+        if let Some((invalidated, check)) = signal {
+            assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+            invalidated.cancelled().await;
+            assert_eq!(check().map(|v| v.0), Some(reason));
+            closed(&mut rx).await;
+            tx.closed().await;
+            assert!(matches!(
+                tx.try_send(ClientFrame::Command {
+                    request_id: "after-invalidation".into(),
+                    command: release_file(),
+                }),
+                Err(mpsc::error::TrySendError::Closed(_))
+            ));
+        } else {
+            drain_invalidated(&tx, rx, reason, pause == "checked").await;
+        }
     }
     if let Some((tx, rx)) = sibling {
         drain_invalidated(&tx, rx, reason, false).await;

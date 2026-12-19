@@ -107,6 +107,25 @@ impl HostRemoteBackend {
     }
 }
 
+impl From<crate::ingress::session::PreAuthenticatedChannel> for RemoteWsChannel {
+    fn from(channel: crate::ingress::session::PreAuthenticatedChannel) -> Self {
+        Self {
+            tx: channel.tx,
+            rx: channel.rx,
+            invalidated: channel.invalidated,
+            check: channel.check,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn pump_test_channel(
+    stream: tokio::io::DuplexStream,
+    channel: crate::ingress::session::PreAuthenticatedChannel,
+) {
+    super::super::transport::remote::server::pump_test_channel(stream, channel.into()).await;
+}
+
 impl RemoteBackend for HostRemoteBackend {
     type Session = RemoteWsChannel;
     type BlobWriteTicket = (ConnectionGrant, crate::ports::blob::LeaseOwner);
@@ -127,7 +146,7 @@ impl RemoteBackend for HostRemoteBackend {
             let role = grant
                 .remote_role()
                 .ok_or(ContractErrorCategory::InternalUnavailable)?;
-            let (tx, rx) = open_pre_authenticated_channel(
+            let channel = open_pre_authenticated_channel(
                 self.app
                     .upgrade()
                     .ok_or(ContractErrorCategory::InternalUnavailable)?,
@@ -135,9 +154,10 @@ impl RemoteBackend for HostRemoteBackend {
                 grant,
                 &hello,
                 self.shutdown_token.child_token(),
+                64,
             )
             .await?;
-            AdmittedRemotePeer::try_new(role, RemoteWsChannel { tx, rx })
+            AdmittedRemotePeer::try_new(role, channel.into())
         })
     }
 

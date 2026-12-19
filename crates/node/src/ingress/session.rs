@@ -44,12 +44,40 @@ pub enum IngressPeerAuth {
     PreAuthorized(ConnectionGrant),
 }
 
+// 失效记录不占用任何普通出站槽位。唤醒写端和停止业务均不依赖对端读取。
+struct ConnectionEnd {
+    cancel: CancellationToken,
+    invalidated: CancellationToken,
+    cause: OnceLock<(DisconnectReason, Instant)>,
+}
+
+impl ConnectionEnd {
+    fn invalidate(&self, reason: DisconnectReason) -> (DisconnectReason, Instant) {
+        let first = *self.cause.get_or_init(|| (reason, Instant::now()));
+        self.invalidated.cancel();
+        self.cancel.cancel();
+        first
+    }
+
+    fn check(
+        &self,
+        trust: &TrustGate,
+        grant: &ConnectionGrant,
+    ) -> Option<(DisconnectReason, Instant)> {
+        self.cause.get().copied().or_else(|| {
+            trust
+                .check_grant_invalidation(grant)
+                .map(|reason| self.invalidate(reason))
+        })
+    }
+}
+
 struct RegisteredConnection {
     owner: LeaseOwner,
     device_id: Option<String>,
     auth_generation: u64,
     tx_frames: mpsc::Sender<ServerFrame>,
-    conn_cancel: CancellationToken,
+    end: Arc<ConnectionEnd>,
     goodbye_sent: Arc<AtomicBool>,
 }
 
@@ -66,7 +94,7 @@ struct ActiveConnection {
     grant: Arc<ConnectionGrant>,
     owner: LeaseOwner,
     extensions: bool,
-    conn_cancel: CancellationToken,
+    end: Arc<ConnectionEnd>,
     goodbye_sent: Arc<AtomicBool>,
     invalidation_rx: Option<broadcast::Receiver<crate::domain::trust::AuthInvalidationEvent>>,
 }
@@ -134,7 +162,11 @@ impl ConnectionRegistry {
         let invalidation_rx = grant
             .device_id()
             .map(|_| app.trust().subscribe_invalidations());
-        let conn_cancel = shutdown.child_token();
+        let end = Arc::new(ConnectionEnd {
+            cancel: shutdown.child_token(),
+            invalidated: CancellationToken::new(),
+            cause: OnceLock::new(),
+        });
         let goodbye_sent = Arc::new(AtomicBool::new(false));
         let welcome = WelcomeFrame {
             node_id: app.config().node_id.clone(),
@@ -155,7 +187,7 @@ impl ConnectionRegistry {
             device_id: grant.device_id().map(str::to_owned),
             auth_generation: grant.auth_generation(),
             tx_frames: tx_frames.clone(),
-            conn_cancel: conn_cancel.clone(),
+            end: Arc::clone(&end),
             goodbye_sent: Arc::clone(&goodbye_sent),
         };
         guard.conns.insert(id, entry);
@@ -189,7 +221,7 @@ impl ConnectionRegistry {
         if let Err(err) = result {
             let last = guard.unregister(app, id);
             drop(guard);
-            conn_cancel.cancel();
+            end.cancel.cancel();
             if let Some(sealed) = last {
                 let _ = app.release_owner_leases(&sealed).await;
             }
@@ -202,7 +234,7 @@ impl ConnectionRegistry {
             grant: Arc::new(grant),
             owner,
             extensions,
-            conn_cancel,
+            end,
             goodbye_sent,
             invalidation_rx,
         })
@@ -239,66 +271,42 @@ impl ConnectionRegistry {
         min_valid_generation: u64,
         reason: DisconnectReason,
     ) -> usize {
-        let targets: Vec<(
-            mpsc::Sender<ServerFrame>,
-            CancellationToken,
-            Arc<AtomicBool>,
-        )> = {
-            let guard = self.state.lock().await;
-            guard
-                .conns
-                .values()
-                .filter(|c| {
-                    c.device_id.as_deref() == Some(device_id)
-                        && c.auth_generation < min_valid_generation
-                })
-                .map(|c| {
-                    (
-                        c.tx_frames.clone(),
-                        c.conn_cancel.clone(),
-                        Arc::clone(&c.goodbye_sent),
-                    )
-                })
-                .collect()
-        };
-        let count = targets.len();
-        for (tx, cancel, goodbye_sent) in targets {
-            send_goodbye_once(&tx, &goodbye_sent, reason);
-            cancel.cancel();
+        let targets: Vec<_> = self
+            .state
+            .lock()
+            .await
+            .conns
+            .values()
+            .filter(|c| {
+                c.device_id.as_deref() == Some(device_id)
+                    && c.auth_generation < min_valid_generation
+            })
+            .map(|c| Arc::clone(&c.end))
+            .collect();
+        for end in &targets {
+            end.invalidate(reason);
         }
-        count
+        targets.len()
     }
 
     /// 全量扫除连接注册表中已受撤销或重配对淘汰的远程连接（应对 `broadcast` `Lagged` 兜底）。
     pub async fn sweep_revoked_connections(&self, trust: &TrustGate) -> usize {
-        let targets: Vec<(
-            mpsc::Sender<ServerFrame>,
-            CancellationToken,
-            Arc<AtomicBool>,
-            DisconnectReason,
-        )> = {
-            let guard = self.state.lock().await;
-            guard
-                .conns
-                .values()
-                .filter_map(|c| {
-                    let dev_id = c.device_id.as_deref()?;
-                    let reason = trust.check_device_invalidation(dev_id, c.auth_generation)?;
-                    Some((
-                        c.tx_frames.clone(),
-                        c.conn_cancel.clone(),
-                        Arc::clone(&c.goodbye_sent),
-                        reason,
-                    ))
-                })
-                .collect()
-        };
-        let count = targets.len();
-        for (tx, cancel, goodbye_sent, reason) in targets {
-            send_goodbye_once(&tx, &goodbye_sent, reason);
-            cancel.cancel();
+        let targets: Vec<_> = self
+            .state
+            .lock()
+            .await
+            .conns
+            .values()
+            .filter_map(|c| {
+                let reason =
+                    trust.check_device_invalidation(c.device_id.as_deref()?, c.auth_generation)?;
+                Some((Arc::clone(&c.end), reason))
+            })
+            .collect();
+        for (end, reason) in &targets {
+            end.invalidate(*reason);
         }
-        count
+        targets.len()
     }
 
     /// 启动后台监听任务，实时将 `TrustGate` 的设备撤销与重配对广播转化为连接 `Goodbye` 断连。
@@ -397,7 +405,7 @@ impl ConnectionRegistry {
                 .values()
                 .map(|c| {
                     (
-                        c.conn_cancel.clone(),
+                        c.end.cancel.clone(),
                         c.tx_frames.clone(),
                         Arc::clone(&c.goodbye_sent),
                     )
@@ -444,24 +452,45 @@ fn send_reserved_goodbye(
     false
 }
 
+// 只有授权仍有效的停机连接可以冲刷完成队列。
+fn flush_shutdown_results(
+    pending: &mut mpsc::Receiver<(String, CommandOutcome)>,
+    tx: &mpsc::Sender<ServerFrame>,
+    check: impl Fn() -> Option<(DisconnectReason, Instant)>,
+) -> Option<DisconnectReason> {
+    loop {
+        if let Some((reason, _)) = check() {
+            return Some(reason);
+        }
+        let (request_id, outcome) = pending.try_recv().ok()?;
+        let _ = tx.try_send(ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        });
+    }
+}
+
 /// 仅在实际进入宿主停机分支时返回 true，此时收尾不能让租约清理阻塞通道关闭。
-async fn finish_connection(
+async fn finish_shutdown(
     tx: &mpsc::Sender<ServerFrame>,
     sent: &AtomicBool,
-    reason: DisconnectReason,
+    invalidated: &CancellationToken,
     registry: &ConnectionRegistry,
     #[cfg(feature = "test-support")] order: usize,
 ) -> bool {
-    let deadline = registry.shutdown_deadline();
+    let reason = DisconnectReason::HostShutdown;
     // 撤权与重配对立即生效。只有宿主停机才等接收端腾出容量。
-    if let (DisconnectReason::HostShutdown, Some(end)) = (reason, deadline) {
+    if let Some(end) = registry.shutdown_deadline() {
         #[cfg(feature = "test-support")]
         let initial_capacity = tx.capacity();
         #[cfg(feature = "test-support")]
         registry.sample_at(end, "reserve_until", order, initial_capacity);
         if !sent.load(Ordering::Acquire)
             && Instant::now() < end
-            && let Ok(Ok(slot)) = tokio::time::timeout_at(end.into(), tx.reserve()).await
+            && let Some(Ok(Ok(slot))) = invalidated
+                .run_until_cancelled(tokio::time::timeout_at(end.into(), tx.reserve()))
+                .await
+            && !invalidated.is_cancelled()
             && Instant::now() < end
         {
             #[cfg(feature = "test-support")]
@@ -521,7 +550,15 @@ pub async fn serve_connection(
     else {
         return;
     };
-    run_authenticated_connection_loop(app, registry, active, rx_frames, tx_frames).await;
+    run_authenticated_connection_loop(app, registry, active, rx_frames, tx_frames, false).await;
+}
+
+/// 仅向装配层交出帧和终止接口，授权仍由接入层持有。
+pub(crate) struct PreAuthenticatedChannel {
+    pub tx: mpsc::Sender<ClientFrame>,
+    pub rx: mpsc::Receiver<ServerFrame>,
+    pub invalidated: CancellationToken,
+    pub check: Box<dyn Fn() -> Option<(DisconnectReason, Instant)> + Send + Sync>,
 }
 
 /// 打开一条已由外围网关完成首帧 `Hello` 握手与身份核验的预认证帧通道（直接发送 `Welcome` 并复用主循环，不再等待二次 `Hello`）。
@@ -531,27 +568,36 @@ pub async fn serve_connection(
 /// 协议主版本不兼容返回 [`ContractErrorCategory::ProtocolIncompatible`]；
 /// 授权范围未知或设备已在入网前被撤销/淘汰返回 [`ContractErrorCategory::Unauthorized`]；
 /// 通道初始化异常返回 [`ContractErrorCategory::InternalUnavailable`]。
-pub async fn open_pre_authenticated_channel(
+pub(crate) async fn open_pre_authenticated_channel(
     app: Arc<ControlPlaneApp>,
     registry: Arc<ConnectionRegistry>,
     grant: ConnectionGrant,
     hello: &HelloFrame,
     shutdown: CancellationToken,
-) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), ContractErrorCategory> {
+    capacity: usize,
+) -> Result<PreAuthenticatedChannel, ContractErrorCategory> {
     hello.validate_version()?;
     if !grant.access_scope().is_known() || app.trust().check_grant_invalidation(&grant).is_some() {
         return Err(ContractErrorCategory::Unauthorized);
     }
 
     let (client_tx, server_rx) = mpsc::channel(64);
-    let (server_tx, client_rx) = mpsc::channel(64);
+    let (server_tx, client_rx) = mpsc::channel(capacity);
     let active = registry
         .register(&app, grant, hello, &server_tx, &shutdown)
         .await?;
+    let end = Arc::clone(&active.end);
+    let grant = Arc::clone(&active.grant);
+    let authority = Arc::clone(&app);
     tokio::spawn(run_authenticated_connection_loop(
-        app, registry, active, server_rx, server_tx,
+        app, registry, active, server_rx, server_tx, true,
     ));
-    Ok((client_tx, client_rx))
+    Ok(PreAuthenticatedChannel {
+        tx: client_tx,
+        rx: client_rx,
+        invalidated: end.invalidated.clone(),
+        check: Box::new(move || end.check(authority.trust(), &grant)),
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -561,16 +607,18 @@ async fn run_authenticated_connection_loop(
     active: ActiveConnection,
     mut rx_frames: mpsc::Receiver<ClientFrame>,
     tx_frames: mpsc::Sender<ServerFrame>,
+    remote_writer: bool,
 ) {
     let ActiveConnection {
         id: conn_id,
         grant,
         owner,
         extensions,
-        conn_cancel,
+        end,
         goodbye_sent,
         mut invalidation_rx,
     } = active;
+    let conn_cancel = &end.cancel;
     #[cfg(feature = "test-support")]
     let order = usize::try_from(conn_id).unwrap_or(usize::MAX);
 
@@ -579,28 +627,22 @@ async fn run_authenticated_connection_loop(
     let (sub_done_tx, mut sub_done_rx) = mpsc::channel::<Finished>(32);
     let mut subscriptions: HashMap<String, ActiveSubscription> = HashMap::new();
     let mut host_shutdown = false;
+    let mut invalidation = None;
 
     loop {
         tokio::select! {
             biased;
             () = conn_cancel.cancelled() => {
-                while let Ok((req_id, outcome)) = cmd_done_rx.try_recv() {
-                    let _ = tx_frames.try_send(ServerFrame::CommandResult {
-                        request_id: req_id,
-                        outcome,
-                    });
-                }
-                let reason = app
-                    .trust()
-                    .check_grant_invalidation(&grant)
-                    .unwrap_or(DisconnectReason::HostShutdown);
                 #[cfg(feature = "test-support")]
                 registry.sample("cancelled",tx_frames.max_capacity(),tx_frames.capacity());
-                host_shutdown = finish_connection(
-                    &tx_frames, &goodbye_sent, reason, &registry,
-                    #[cfg(feature = "test-support")]
-                    order,
-                ).await;
+                invalidation = flush_shutdown_results(&mut cmd_done_rx, &tx_frames, || end.check(app.trust(), &grant));
+                if invalidation.is_none() {
+                    host_shutdown = finish_shutdown(
+                        &tx_frames, &goodbye_sent, &end.invalidated, &registry,
+                        #[cfg(feature = "test-support")]
+                        order,
+                    ).await;
+                }
                 break;
             }
             ev_res = async {
@@ -625,9 +667,7 @@ async fn run_authenticated_connection_loop(
                     }
                 };
                 if let Some(reason) = reason_opt {
-                    send_goodbye_once(&tx_frames, &goodbye_sent, reason);
-                    conn_cancel.cancel();
-                    break;
+                    end.invalidate(reason);
                 }
             }
             // 分支内也可能因客户端停读而阻塞。取消后回到循环顶部，统一注销并释放租约。
@@ -651,6 +691,9 @@ async fn run_authenticated_connection_loop(
                 let Some(frame) = maybe_frame else {
                     break;
                 };
+                if end.check(app.trust(), &grant).is_some() {
+                    continue;
+                }
                 match frame {
                     ClientFrame::Hello { .. } => {
                         send_goodbye_once(&tx_frames, &goodbye_sent, DisconnectReason::Unauthorized);
@@ -687,7 +730,7 @@ async fn run_authenticated_connection_loop(
                             &mut subscriptions,
                             &sub_done_tx,
                             &tx_frames,
-                            &conn_cancel,
+                            conn_cancel,
                             subscription_id,
                             target,
                         )).await;
@@ -709,6 +752,10 @@ async fn run_authenticated_connection_loop(
     conn_cancel.cancel();
     for (_, sub_cancel) in subscriptions.drain() {
         sub_cancel.stop().await;
+    }
+    // 远程写端独立取得原因。裸帧测试通道在订阅全部退出后才尝试写告别。
+    if !remote_writer && let Some(reason) = invalidation {
+        send_goodbye_once(&tx_frames, &goodbye_sent, reason);
     }
     let last = registry.state.lock().await.unregister(&app, conn_id);
     if let Some(sealed) = last {
@@ -1830,6 +1877,36 @@ mod c02_stream_tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn rvgb_002_pending_results_are_not_flushed_on_invalidation() {
+        for revoked in [true, false] {
+            let (done, mut pending) = mpsc::channel(1);
+            let (tx, mut peer) = mpsc::channel(1);
+            done.try_send((
+                "id".to_owned(),
+                CommandOutcome::Err {
+                    category: ContractErrorCategory::InvalidRequest,
+                    message: String::new(),
+                },
+            ))
+            .unwrap();
+            let cause = revoked.then(|| (DisconnectReason::DeviceRevoked, Instant::now()));
+            assert_eq!(
+                flush_shutdown_results(&mut pending, &tx, || cause),
+                cause.map(|v| v.0)
+            );
+            assert_eq!(pending.len(), usize::from(revoked));
+            drop(tx);
+            if !revoked {
+                assert!(matches!(
+                    peer.recv().await,
+                    Some(ServerFrame::CommandResult { .. })
+                ));
+            }
+            assert!(peer.recv().await.is_none());
+        }
+    }
 
     #[tokio::test]
     async fn vi040_late_completion_cannot_retire_reused_id() {

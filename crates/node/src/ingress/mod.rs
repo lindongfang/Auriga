@@ -9,10 +9,8 @@ pub mod session;
 
 #[cfg(test)]
 pub use coalescer::{CoalesceOutcome, IndexedStreamCoalescer};
-pub use session::{
-    ConnectionRegistry, IngressPeerAuth, open_in_process_channel, open_pre_authenticated_channel,
-    serve_connection,
-};
+pub(crate) use session::open_pre_authenticated_channel;
+pub use session::{ConnectionRegistry, IngressPeerAuth, open_in_process_channel, serve_connection};
 #[cfg(test)]
 pub use session::{
     HANDSHAKE_TIMEOUT, MAX_CONCURRENT_SUBSCRIPTIONS_PER_CONN, MAX_IN_FLIGHT_COMMANDS_PER_CONN,
