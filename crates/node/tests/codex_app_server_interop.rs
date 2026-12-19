@@ -6411,6 +6411,18 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemon_idle_sleep() {
+    // 空闲卸载现在会明确关闭时间线。核收上一条恢复订阅的终态后，再断言新会话静默挂接。
+    async fn expect_idle_end(client: &mut InProcessProtocolClient, sid: &str) {
+        let expected = format!("{SUBSCRIPTION}-resumed-{sid}");
+        assert!(matches!(
+            client.next_frame(Duration::from_secs(4)).await,
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: auriga_protocol::SubscriptionCloseReason::StreamEnded,
+            }) if subscription_id == expected
+        ));
+    }
+
     let tmp = TempTestDir::new("codex-461-retain");
     let wire_log = tmp.sub("wire.log");
     let thread_seq_file = tmp.sub("thread-seq.txt");
@@ -6545,6 +6557,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
         .expect("prompt 2 after sleep");
     let (_, _, term2) = collect_until_turn_end(&mut client, &sid_model, WAIT).await;
     assert!(term2.delta.item_key.ends_with(":turn_end"));
+    expect_idle_end(&mut client, &sid_model).await;
 
     // 会话 2：运行期仅切换 permissionMode，触发卸载后恢复，验证仅 sandboxPolicy 保持、model/approvalPolicy 严格为 null。
     let sid_mode = create_codex_session(&mut client, &ws).await;
@@ -6594,6 +6607,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
         .await
         .expect("mode prompt 2");
     let _ = collect_until_turn_end(&mut client, &sid_mode, WAIT).await;
+    expect_idle_end(&mut client, &sid_mode).await;
 
     // 会话 3（对照组）：纯未修改会话，经历卸载 + resume（即使 resume 返回 Observed model/sandbox）后 turn/start 仍保持 100% 零覆写。
     let sid_clean = create_codex_session(&mut client, &ws).await;
