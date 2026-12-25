@@ -13,6 +13,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
+const DIRTY_HOLD_PROMPT: &str = "[DIRTY_HOLD_UNTIL_EOF] keep active";
 const NEW_PERMISSION_ID: &str = "new-root-approval";
 
 use auriga_node::test_support::host_paths::HostPaths;
@@ -191,14 +192,7 @@ fn run_crash_worker(distinct_workspace: bool) {
         // 会话 A：发送阻塞慢提示词，收到首条流式输出且确认落入 active_dirty_sessions 后挂起等待被强杀。
         let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &workspace, "dirty-a").await;
         sub_session_rpc(&tx, "sub-a", &sid_a, None).await;
-        send_prompt_rpc(
-            &tx,
-            &mut rx,
-            &mut buffered,
-            &sid_a,
-            "[SLOW_HOLD] keep active",
-        )
-        .await;
+        send_prompt_rpc(&tx, &mut rx, &mut buffered, &sid_a, DIRTY_HOLD_PROMPT).await;
         let last_a = loop {
             let next = if let Some(f) = buffered.pop_front() {
                 Some(f)
@@ -825,6 +819,8 @@ fn dispatch_mock_session_prompt(
             return false;
         }
         mock_after_v2_prompt(stdout, line_rx, sid, text, autonomous_active);
+    } else if text == DIRTY_HOLD_PROMPT {
+        hold_dirty_until_eof(sid, line_rx, stdout);
     } else {
         handle_mock_prompt(sid, text, id, line_rx, stdout);
     }
@@ -2790,6 +2786,12 @@ fn handle_ivw_023_scenario(
     );
     mock_result(stdout, id, &serde_json::json!({ "stopReason": "end_turn" }));
     true
+}
+
+fn hold_dirty_until_eof(sid: &str, line_rx: &mpsc::Receiver<String>, stdout: &mut impl Write) {
+    emit_chunk(stdout, sid, "holding-chunk-1");
+    // 崩溃前保持脏回合，不发送终态。宿主被强杀后由标准输入关闭结束替身。
+    while line_rx.recv().is_ok() {}
 }
 
 fn handle_mock_prompt(

@@ -17,6 +17,7 @@ fn exercise(root: &Path, other: &Path, expected_units: usize) -> Result<(), Faul
     assert!(identity.matches(second.path()));
     assert!(identity.matches(&other.join(r"runtime\acp-probe-cwd")));
     assert_eq!(units(first.path()), expected_units + 22);
+    assert_eq!(units(second.path()), expected_units + 22);
     assert!(fallback.get().is_none());
     assert!(fs::rename(first.path(), first.path().with_file_name("moved")).is_err());
     let child = first.exclusive("child")?;
@@ -38,6 +39,14 @@ fn windows_neutral_directory_crosses_create_and_open_limits() {
         auriga_platform::random::generate_host_boot_id().unwrap()
     ));
     fs::create_dir(&temp).unwrap();
+    // TEMP 可能含 8.3 短名。用普通物理根补齐样本，扩展前缀只在构造另一种输入时加入。
+    let physical = temp.canonicalize().unwrap();
+    let raw = physical.to_str().expect("Unicode test directory");
+    let temp = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{unc}"))
+    } else {
+        std::path::PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(raw))
+    };
     let mut failures = 0;
     for (target, wide) in [
         (64, false),
