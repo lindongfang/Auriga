@@ -1,4 +1,7 @@
-//! 每段独立寻址。只重新打开末段，前缀在事务提交前保持不变。
+//! 每段独立寻址。核心正文追加只打开末段，过程正文合并已保留的全部段。
+mod media_scan;
+pub(in crate::store) mod originals;
+pub(in crate::store) mod proofs;
 use super::{
     BatchWriteTracker, COMPACT_PREVIEW_MAX_BYTES, CasBlobWriteSpec, Connection, DeltaMergeMode,
     ExistingAnchorRow, Path, PendingAnchor, TimelineDelta, TranscriptError, TranscriptStoreConfig,
@@ -35,33 +38,36 @@ pub(super) fn read_all(
     generation: &str,
     anchor: i64,
     expected: u64,
+    last: &str,
 ) -> Result<String, TranscriptError> {
     let mut stmt = db
         .prepare(
             "SELECT s.byte_offset,s.byte_len,s.blob_id FROM history_segments s
         JOIN session_blob_refs r USING(root_session_id,blob_id) JOIN blobs b USING(blob_id)
         WHERE s.root_session_id=?1 AND generation=?2 AND anchor_seq=?3 AND field='text'
-        AND b.storage_kind='offload_text' AND b.compression='zstd' ORDER BY byte_offset",
+        AND b.storage_kind='offload_text' AND b.compression='zstd' AND b.is_ephemeral=0
+        AND b.raw_byte_len=s.byte_len AND b.blob_id='tz-seg-' || substr(b.sha256_hex,1,32)
+        ORDER BY byte_offset",
         )
         .map_err(|_| corrupt())?;
     let mut rows = stmt
         .query(params![root, generation, anchor])
         .map_err(|_| corrupt())?;
     let mut text = String::new();
+    let mut tail = None;
     while let Some(r) = rows.next().map_err(|_| corrupt())? {
         let offset: usize =
             usize::try_from(r.get::<_, i64>(0).map_err(|_| corrupt())?).map_err(|_| corrupt())?;
         let len: usize =
             usize::try_from(r.get::<_, i64>(1).map_err(|_| corrupt())?).map_err(|_| corrupt())?;
         let id: String = r.get(2).map_err(|_| corrupt())?;
-        if offset != text.len()
-            || offset.saturating_add(len) > auriga_protocol::HISTORY_PAGE_DECOMPRESSED_BYTES
-        {
+        if offset != text.len() || offset.saturating_add(len) as u64 > expected {
             return Err(corrupt());
         }
         text.push_str(&read_piece(dir, &id, len)?);
+        tail = Some(id);
     }
-    if text.len() as u64 != expected {
+    if text.len() as u64 != expected || tail.as_deref() != Some(last) {
         return Err(corrupt());
     }
     Ok(text)
@@ -74,9 +80,32 @@ pub(super) struct Prefix {
     last: Option<String>,
 }
 
-pub(super) fn prepare(
+pub(super) fn detach_text(
+    tx: &Connection,
+    root: &str,
+    generation: &str,
+    anchor: i64,
+    obsolete: &mut super::HashSet<(String, String)>,
+) -> Result<(), TranscriptError> {
+    let mut stmt = tx
+        .prepare(
+            "DELETE FROM history_segments WHERE root_session_id=?1 AND generation=?2
+         AND anchor_seq=?3 AND field='text' RETURNING blob_id",
+        )
+        .map_err(|e| TranscriptError::sqlite("撤销正文分段", e))?;
+    let mut rows = stmt
+        .query(params![root, generation, anchor])
+        .map_err(|_| corrupt())?;
+    while let Some(row) = rows.next().map_err(|_| corrupt())? {
+        obsolete.insert((root.to_owned(), row.get(0).map_err(|_| corrupt())?));
+    }
+    Ok(())
+}
+
+fn prepare(
     tx: &Connection,
     dir: &Path,
+    config: &TranscriptStoreConfig,
     item: &PendingAnchor,
     old: &mut Option<ExistingAnchorRow>,
     tracker: &mut BatchWriteTracker,
@@ -90,15 +119,32 @@ pub(super) fn prepare(
     };
     let anchor = i64::try_from(item.anchor_seq).map_err(|_| corrupt())?;
     let key = params![item.root_session_id, item.generation_token, anchor];
-    if item.merge_mode == DeltaMergeMode::Replace {
-        let mut stmt=tx.prepare("DELETE FROM history_segments WHERE root_session_id=?1 AND generation=?2 AND anchor_seq=?3 AND field='text' RETURNING blob_id").map_err(|_|corrupt())?;
-        let mut rows = stmt.query(key).map_err(|_| corrupt())?;
-        while let Some(row) = rows.next().map_err(|_| corrupt())? {
-            tracker.obsolete_tz_candidates.insert((
-                item.root_session_id.clone(),
-                row.get(0).map_err(|_| corrupt())?,
-            ));
+    let replace = item.replaces_body();
+    let size = usize::try_from(old.payload_raw_bytes).map_err(|_| corrupt())?;
+    // 过程正文即使尚未超限，追加也可能补全封存段中开始的图片。提取和预览均需完整窗口。
+    if replace || is_truncatable_kind(item.item_kind) {
+        if !replace {
+            if size > config.max_decompress_bytes {
+                return Err(corrupt());
+            }
+            old.restored_text = Some(read_all(
+                tx,
+                dir,
+                &item.root_session_id,
+                &item.generation_token,
+                anchor,
+                size as u64,
+                id,
+            )?);
+            old.payload_blob_id = None;
         }
+        detach_text(
+            tx,
+            &item.root_session_id,
+            &item.generation_token,
+            anchor,
+            &mut tracker.obsolete_tz_candidates,
+        )?;
         return Ok(prefix);
     }
     let (offset,len,tail):(i64,i64,String)=tx.query_row(
@@ -261,12 +307,9 @@ pub(super) fn convert_legacy(
         return Ok(Prefix::default());
     };
     if is_segment(id) {
-        return prepare(tx, dir, item, old, tracker);
+        return prepare(tx, dir, config, item, old, tracker);
     }
-    if item.merge_mode == DeltaMergeMode::Replace
-        || is_truncatable_kind(item.item_kind)
-        || row.payload_raw_bytes < 65536
-    {
+    if item.replaces_body() {
         return Ok(Prefix::default());
     }
     if !id.starts_with("tz-") {
@@ -274,6 +317,21 @@ pub(super) fn convert_legacy(
     }
     let size = u64::try_from(row.payload_raw_bytes).map_err(|_| corrupt())?;
     let digest = verified_source(tx, &item.root_session_id, id, "offload_text", size)?;
+    if is_truncatable_kind(item.item_kind) || size < SIZE as u64 {
+        if size == 0
+            || (is_truncatable_kind(item.item_kind) && size > config.max_decompress_bytes as u64)
+        {
+            return Err(corrupt());
+        }
+        let text =
+            decompress_tz_blob_bounded(dir, id, usize::try_from(size).map_err(|_| corrupt())?)
+                .map_err(|_| corrupt())?;
+        if text.len() as u64 != size || sha256_hex(text.as_bytes()) != digest {
+            return Err(corrupt());
+        }
+        row.restored_text = Some(text);
+        return Ok(Prefix::default());
+    }
     let file = auriga_platform::fs::open_sharded_file(dir, &id[..2], id).map_err(|_| corrupt())?;
     let decoder = zstd::stream::Decoder::new(file).map_err(|_| corrupt())?;
     let mut delta: TimelineDelta =
@@ -385,7 +443,7 @@ pub(super) fn store(
     mut prefix: Prefix,
     text: String,
 ) -> Result<(String, Option<String>, u64), TranscriptError> {
-    if prefix.bytes == 0 && (text.len() < SIZE || is_truncatable_kind(item.item_kind)) {
+    if prefix.bytes == 0 && text.len() < SIZE {
         return offload_text_if_needed(tx, dir, config, tracker, &item.root_session_id, text);
     }
     let mut rest = text.as_str();
@@ -426,10 +484,10 @@ pub(super) fn upgrade(
     loop {
         let row=conn.query_row("SELECT rowid,root_session_id,generation,anchor_seq,payload_blob_id,payload_raw_bytes,file_diff_json
             FROM transcript_events e WHERE rowid>?1 AND
-            ((payload_blob_id GLOB 'tz-*' AND payload_blob_id NOT GLOB 'tz-seg-*' AND payload_raw_bytes>131072)
+            ((payload_blob_id GLOB 'tz-*' AND payload_blob_id NOT GLOB 'tz-seg-*' AND payload_raw_bytes>?2)
               OR (file_diff_json IS NOT NULL AND NOT EXISTS(SELECT 1 FROM history_segments s WHERE
               s.root_session_id=e.root_session_id AND s.generation=e.generation AND s.anchor_seq=e.anchor_seq AND s.field='diff_text')))
-            ORDER BY rowid LIMIT 1",[cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,i64>(5)?,r.get::<_,Option<String>>(6)?))).optional().map_err(|e|TranscriptError::sqlite("查找旧正文",e))?;
+            ORDER BY rowid LIMIT 1",params![cursor, i64::try_from(SIZE).map_err(|_| corrupt())?],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,i64>(5)?,r.get::<_,Option<String>>(6)?))).optional().map_err(|e|TranscriptError::sqlite("查找旧正文",e))?;
         let Some((id, root, generation, anchor_seq, blob, size, diff)) = row else {
             return Ok(());
         };
@@ -441,17 +499,13 @@ pub(super) fn upgrade(
             generation_token: &generation,
             anchor_seq,
         };
-        let mut tracker = BatchWriteTracker {
-            now_ms: super::now_unix_ms(),
-            newly_written_files: vec![],
-            obsolete_tz_candidates: super::HashSet::new(),
-        };
+        let mut tracker = BatchWriteTracker::new(super::now_unix_ms());
         let tx = conn
             .transaction()
             .map_err(|e| TranscriptError::sqlite("开始旧正文转段", e))?;
         let result = (|| {
             if let Some(id) =
-                blob.filter(|b| b.starts_with("tz-") && !is_segment(b) && size > 131_072)
+                blob.filter(|b| b.starts_with("tz-") && !is_segment(b) && size > SIZE as u64)
             {
                 let digest = verified_source(&tx, &root, &id, "offload_text", size)?;
                 let file = auriga_platform::fs::open_sharded_file(dir, &id[..2], &id)
@@ -482,24 +536,24 @@ pub(super) fn upgrade(
                 write_diff(&tx, dir, config, &mut tracker, key, &payload)?;
             }
             let stale = super::cleanup_obsolete_tz_refs(&tx, &tracker.obsolete_tz_candidates)?;
+            tracker.publish_staged_blobs(dir)?;
             tx.commit()
                 .map_err(|e| TranscriptError::sqlite("提交旧正文转段", e))?;
             Ok::<_, TranscriptError>(stale)
         })();
         match result {
             Ok(stale) => {
-                for id in tracker.newly_written_files {
-                    super::confirm_publication(dir, &id);
-                }
+                tracker.confirm_committed(dir);
                 for id in stale {
                     let _ = super::remove_blob_file(dir, &id);
                 }
             }
             Err(err) => {
-                for id in tracker.newly_written_files {
-                    let _ = super::remove_blob_file(dir, &id);
-                }
-                if !matches!(err, TranscriptError::CorruptDatabase { .. }) {
+                tracker.rollback_files(dir);
+                if !matches!(
+                    err,
+                    TranscriptError::CorruptDatabase { .. } | TranscriptError::BlobConflict { .. }
+                ) {
                     return Err(err);
                 }
             }

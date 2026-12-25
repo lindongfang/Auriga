@@ -4,19 +4,44 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "codex_app_server_interop/routed_server.rs"]
+mod routed_server;
+
 type StdoutWriter = Arc<Mutex<std::io::Stdout>>;
+
+fn insert_observed_sandbox(result: &mut Value) {
+    if let Some(path) = env::var_os("AURIGA_MOCK_OBSERVED_SANDBOX_JSON") {
+        result["sandbox"] = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    }
+}
+
+fn history_items() -> Value {
+    if let Some(path) = env::var_os("AURIGA_MOCK_PREVIEW_ITEMS") {
+        return serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    }
+    json!([
+        { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "历史问题" }] },
+        { "type": "agentMessage", "id": "a1", "text": "历史回答" }
+    ])
+}
+
+#[path = "fixtures/desktop/mod.rs"]
+mod package_driver;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if package_driver::run_if_selected("codex", &args) {
+        return;
+    }
     if args.iter().any(|a| a == "--role=grandchild-sleep") {
         if let Some(pid_path) = env::var_os("AURIGA_GRANDCHILD_PID_FILE") {
             let _ = fs::write(pid_path, std::process::id().to_string());
@@ -35,12 +60,160 @@ fn main() {
     }
 }
 
-fn append_log(path: Option<&PathBuf>, line: &str) {
-    if let Some(p) = path
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p)
-    {
-        let _ = writeln!(f, "{line}");
+/// 跨进程与多线程安全的单次完整字节块追加写入。
+///
+/// 进程内通过静态互斥锁串行，跨进程通过同目录边车锁文件（`<path>.lock`）调用标准库
+/// `File::lock` 获取 OS 级排他锁：既满足 Windows `LockFileEx` 所需读写访问权限，
+/// 又避免 Windows 强制字节范围锁阻塞测试进程对目标日志的并发 `fs::read_to_string` 轮询。
+fn append_bytes_locked(path: &Path, bytes: &[u8]) {
+    static FILE_APPEND_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = FILE_APPEND_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let lock_path = path.with_added_extension("lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|err| panic!("open mock codex lock {}: {err}", lock_path.display()));
+    lock_file
+        .lock()
+        .unwrap_or_else(|err| panic!("lock mock codex lock {}: {err}", lock_path.display()));
+    let write_res = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.flush()));
+    let unlock_res = lock_file.unlock();
+    write_res.unwrap_or_else(|err| panic!("write mock codex log {}: {err}", path.display()));
+    unlock_res
+        .unwrap_or_else(|err| panic!("unlock mock codex lock {}: {err}", lock_path.display()));
+}
+
+fn append_log(path: Option<&Path>, line: &str) {
+    if let Some(p) = path {
+        let mut buf = Vec::with_capacity(line.len() + 1);
+        buf.extend_from_slice(line.as_bytes());
+        buf.push(b'\n');
+        append_bytes_locked(p, &buf);
     }
+}
+
+/// 线缆日志输出汇：支持按进程独占目录分片（`AURIGA_MOCK_CODEX_LOG_DIR`）与跨进程加锁单文件
+/// （`AURIGA_MOCK_CODEX_LOG`），确保两代模拟驱动并发运行时零行交错且完整留证。
+struct WireLogSink {
+    shared_file: Option<PathBuf>,
+    exclusive_dir: Option<PathBuf>,
+    exclusive_file: Option<File>,
+}
+
+impl WireLogSink {
+    fn from_env() -> Self {
+        Self {
+            shared_file: env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from),
+            exclusive_dir: env::var_os("AURIGA_MOCK_CODEX_LOG_DIR").map(PathBuf::from),
+            exclusive_file: None,
+        }
+    }
+
+    fn ensure_exclusive_file(&mut self) -> Option<&mut File> {
+        if self.exclusive_file.is_none()
+            && let Some(dir) = self.exclusive_dir.as_deref()
+        {
+            fs::create_dir_all(dir)
+                .unwrap_or_else(|err| panic!("create codex wire log dir {}: {err}", dir.display()));
+            let pid = std::process::id();
+            let created = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+            let mut opened = None;
+            for suffix in 0_u32..1000 {
+                let name = if suffix == 0 {
+                    format!("wire-pid-{pid}-{created}.jsonl")
+                } else {
+                    format!("wire-pid-{pid}-{created}-{suffix}.jsonl")
+                };
+                match File::create_new(dir.join(&name)) {
+                    Ok(file) => {
+                        opened = Some(file);
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(err) => panic!("create exclusive codex wire log {name}: {err}"),
+                }
+            }
+            self.exclusive_file = Some(opened.unwrap_or_else(|| {
+                panic!("无法在 {} 为进程 {pid} 创建独占线缆日志", dir.display())
+            }));
+        }
+        self.exclusive_file.as_mut()
+    }
+
+    fn write_record_line(&mut self, line: &str) {
+        if let Some(file) = self.ensure_exclusive_file() {
+            let mut buf = Vec::with_capacity(line.len() + 1);
+            buf.extend_from_slice(line.as_bytes());
+            buf.push(b'\n');
+            file.write_all(&buf)
+                .expect("write exclusive codex wire log");
+            file.flush().expect("flush exclusive codex wire log");
+        }
+        if let Some(path) = self.shared_file.as_deref() {
+            append_log(Some(path), line);
+        }
+    }
+
+    /// 记录入站 JSON-RPC 协议对象帧。
+    fn record_protocol(&mut self, json_line: &str) {
+        self.write_record_line(json_line);
+    }
+
+    /// 记录模拟驱动已知显式诊断行（`UNSUBSCRIBED=` / `OBSERVED_*=`）。
+    fn record_diagnostic(&mut self, diagnostic_line: &str) {
+        self.write_record_line(diagnostic_line);
+    }
+
+    /// 记录协议违规错误标志（`ERROR_*`），严格消费端遇到后必须报错拒绝。
+    fn record_error(&mut self, error_flag: &str) {
+        self.write_record_line(error_flag);
+    }
+}
+
+fn next_thread_seq_locked(seq_path: &Path, fallback: u64) -> u64 {
+    static SEQ_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = SEQ_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let lock_path = seq_path.with_added_extension("lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|err| panic!("open thread seq lock {}: {err}", lock_path.display()));
+    lock_file
+        .lock()
+        .unwrap_or_else(|err| panic!("lock thread seq lock {}: {err}", lock_path.display()));
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(seq_path)
+        .unwrap_or_else(|err| panic!("open thread seq file {}: {err}", seq_path.display()));
+    let mut raw = String::new();
+    let _ = file.read_to_string(&mut raw);
+    let next = raw.trim().parse::<u64>().unwrap_or(fallback) + 1;
+    let write_res = file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| file.set_len(0))
+        .and_then(|()| file.write_all(next.to_string().as_bytes()))
+        .and_then(|()| file.flush());
+    drop(file);
+    let unlock_res = lock_file.unlock();
+    write_res.unwrap_or_else(|err| panic!("write thread seq file {}: {err}", seq_path.display()));
+    unlock_res
+        .unwrap_or_else(|err| panic!("unlock thread seq lock {}: {err}", lock_path.display()));
+    next
 }
 
 fn write_frame(stdout: &StdoutWriter, val: &Value) {
@@ -128,6 +301,23 @@ fn maybe_crash_once_after_turn() {
     }
 }
 
+fn after_elicit_gate(name: &str, action: impl FnOnce() + Send + 'static) {
+    let Some(gate_dir) = env::var_os("AURIGA_MOCK_ELICIT_GATE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let gate = gate_dir.join(name);
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if gate.is_file() {
+                action();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
 fn after_attachment_gate(name: String, action: impl FnOnce() + Send + 'static) {
     let gate = PathBuf::from(
         env::var_os("AURIGA_MOCK_CODEX_ATTACHMENT_GATES").expect("attachment gates directory"),
@@ -158,6 +348,24 @@ fn complete_staged_attachment_turn(stdout: &StdoutWriter, thread_id: &str, turn_
             }
         }),
     );
+}
+
+fn unknown_between_deltas(out: &StdoutWriter, thread: &str, turn: &str) {
+    let visible = |text: &str| {
+        json!({"method":"item/agentMessage/delta",
+        "params":{"threadId":thread,"turnId":turn,"itemId":"visible","delta":text}})
+    };
+    let unknown = json!({"method":"ndc-private-method","ndc-private-top":true,
+        "params":{"threadId":thread,"turnId":turn,"delta":"ndc-private-body"}});
+    write_raw_line(
+        out,
+        &format!(
+            "{}\n{unknown}\n{}",
+            visible("first-part"),
+            visible("last-part")
+        ),
+    );
+    complete_staged_attachment_turn(out, thread, turn);
 }
 
 fn run_staged_attachment_turn(stdout: &StdoutWriter, thread_id: String, turn_seq: u64, text: &str) {
@@ -302,20 +510,32 @@ fn run_mock_codex_app_server(args: &[String]) {
     if let Some(meta_path) = env::var_os("AURIGA_MOCK_CODEX_META_LOG").map(PathBuf::from) {
         let cwd = env::current_dir().map_or_else(|_| String::new(), |p| p.display().to_string());
         let args_json = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_owned());
-        append_log(Some(&meta_path), &format!("PID={}", std::process::id()));
-        append_log(Some(&meta_path), &format!("CWD={cwd}"));
-        append_log(Some(&meta_path), &format!("ARGS={args_json}"));
+        let pid = std::process::id();
+        let time = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+        let mut block = format!("PID={pid}\nCREATED={pid} {time}\nCWD={cwd}\nARGS={args_json}\n");
+        if env::var_os("AURIGA_TEST_PASSTHROUGH").is_some() {
+            use std::fmt::Write as _;
+            let matches = env::var_os("AURIGA_LOCAL_IPC_ENDPOINT").is_none()
+                && env::var("AURIGA_TEST_OVERRIDE").as_deref() == Ok("hdzoverride")
+                && env::var("AURIGA_TEST_PASSTHROUGH").as_deref() == Ok("hdz透传");
+            let _ = writeln!(block, "ENV_MATCH={matches}");
+        }
+        append_bytes_locked(&meta_path, block.as_bytes());
     }
 
     let mode = env::var("AURIGA_MOCK_CODEX_MODE").unwrap_or_else(|_| "normal".to_owned());
     if mode == "browser_transcript" {
         let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("test gate"));
-        append_log(Some(&gate.join("drivers")), &std::process::id().to_string());
+        append_log(
+            Some(gate.join("drivers").as_path()),
+            &std::process::id().to_string(),
+        );
     }
     let delete_mode = env::var("AURIGA_MOCK_DELETE_MODE").unwrap_or_else(|_| "delete".to_owned());
     let unsubscribe_mode =
         env::var("AURIGA_MOCK_UNSUBSCRIBE_MODE").unwrap_or_else(|_| "ok".to_owned());
-    let log_path = env::var_os("AURIGA_MOCK_CODEX_LOG").map(PathBuf::from);
+    let mut wire_log = WireLogSink::from_env();
+    let wire_path = env::var_os("AURIGA_MOCK_CODEX_STDIN_LOG").map(PathBuf::from);
     // 仅测试副本旁的标记注入启动故障。旧进程不受影响。
     if let Ok(exe) = env::current_exe() {
         let marker = exe.with_extension("reject-start");
@@ -324,23 +544,27 @@ fn run_mock_codex_app_server(args: &[String]) {
                 .file_stem()
                 .is_some_and(|name| name == "mock-codex-gen2")
         {
-            if !marker.exists() {
-                fs::write(
-                    exe.with_extension("started"),
-                    serde_json::to_vec(args).expect("argv"),
-                )
-                .expect("record start");
-            } else if fs::read(&marker).is_ok_and(|v| v == b"pending") {
-                fs::write(marker, serde_json::to_vec(args).expect("argv"))
-                    .expect("record rejected start");
+            if marker.exists() {
+                // 只要 reject-start 标记尚未移除，任何启动尝试（含后台只读探测）均严格拒启，
+                // 避免在拒启阶段进入协议循环并产生新代协议日志。
+                if fs::read(&marker).is_ok_and(|v| v == b"pending") {
+                    fs::write(marker, serde_json::to_vec(args).expect("argv"))
+                        .expect("record rejected start");
+                }
                 return;
             }
+            fs::write(
+                exe.with_extension("started"),
+                serde_json::to_vec(args).expect("argv"),
+            )
+            .expect("record start");
         }
     }
     let mut first_model_gate = env::var_os("AURIGA_MOCK_CODEX_MODEL_LIST_GATE_FILE");
     let stdin = std::io::stdin();
     let stdout: StdoutWriter = Arc::new(Mutex::new(std::io::stdout()));
-    let mut lines = BufReader::new(stdin.lock()).lines();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut raw_line = String::new();
 
     let mut initialize_done = false;
     let mut initialized_notified = false;
@@ -351,19 +575,30 @@ fn run_mock_codex_app_server(args: &[String]) {
     let mut pending_multi_requests: HashMap<String, (String, String, String)> = HashMap::new();
     let mut pending_swap_requests: HashMap<String, (String, String)> = HashMap::new();
     let mut fault_hanging_threads: HashMap<String, String> = HashMap::new();
+    let mut routes = routed_server::Routes::default();
 
-    while let Some(Ok(raw_line)) = lines.next() {
+    loop {
+        raw_line.clear();
+        if reader.read_line(&mut raw_line).unwrap_or(0) == 0 {
+            break;
+        }
+        if let Some(path) = wire_path.as_deref() {
+            append_bytes_locked(
+                path,
+                format!("{}\t{raw_line}", std::process::id()).as_bytes(),
+            );
+        }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        append_log(log_path.as_ref(), trimmed);
+        wire_log.record_protocol(trimmed);
         let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
             break;
         };
         // 校验出站均省略 "jsonrpc" 字段。
         if msg.get("jsonrpc").is_some() {
-            append_log(log_path.as_ref(), "ERROR_UNEXPECTED_JSONRPC_FIELD");
+            wire_log.record_error("ERROR_UNEXPECTED_JSONRPC_FIELD");
         }
 
         let id = msg.get("id").cloned();
@@ -376,7 +611,7 @@ fn run_mock_codex_app_server(args: &[String]) {
         if id.is_none() {
             if method == "initialized" {
                 if !initialize_done {
-                    append_log(log_path.as_ref(), "ERROR_INITIALIZED_BEFORE_INITIALIZE");
+                    wire_log.record_error("ERROR_INITIALIZED_BEFORE_INITIALIZE");
                     break;
                 }
                 initialized_notified = true;
@@ -438,6 +673,17 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
             }
             "thread/start" => {
+                if mode == "browser_transcript"
+                    && try_trigger_browser_claim_barrier(
+                        &stdout,
+                        &req_id,
+                        "thread/start",
+                        None,
+                        None,
+                    )
+                {
+                    continue;
+                }
                 thread_start_call_idx += 1;
                 if let Ok(seq_raw) = env::var("AURIGA_MOCK_CODEX_THREAD_START_ERROR_SEQUENCE")
                     && let Some(token) = seq_raw
@@ -491,13 +737,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
                 thread_seq =
                     if let Some(seq_path) = env::var_os("AURIGA_MOCK_CODEX_THREAD_SEQ_FILE") {
-                        let next = fs::read_to_string(&seq_path)
-                            .ok()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .unwrap_or(thread_seq)
-                            + 1;
-                        let _ = fs::write(&seq_path, next.to_string());
-                        next
+                        next_thread_seq_locked(&PathBuf::from(seq_path), thread_seq)
                     } else {
                         thread_seq + 1
                     };
@@ -510,25 +750,21 @@ fn run_mock_codex_app_server(args: &[String]) {
                         "approvalPolicy": msg["params"].get("approvalPolicy").cloned().unwrap_or(Value::Null),
                         "sandbox": msg["params"].get("sandbox").cloned().unwrap_or(Value::Null),
                     });
-                    append_log(
-                        log_path.as_ref(),
-                        &format!("OBSERVED_THREAD_START_CONFIG={obs}"),
-                    );
+                    wire_log.record_diagnostic(&format!("OBSERVED_THREAD_START_CONFIG={obs}"));
                 }
-                write_frame(
-                    &stdout,
-                    &json!({
-                        "id": req_id,
-                        "result": {
-                            "thread": {
-                                "id": root_id,
-                                "cwd": msg["params"]["cwd"],
-                                "updatedAt": 1_764_900_000_i64,
-                                "x_pid": std::process::id()
-                            }
-                        }
-                    }),
-                );
+                let mut result = json!({
+                    "thread": {
+                        "id": root_id,
+                        "cwd": msg["params"]["cwd"],
+                        "updatedAt": 1_764_900_000_i64,
+                        "x_pid": std::process::id()
+                    }
+                });
+                insert_observed_sandbox(&mut result);
+                write_frame(&stdout, &json!({"id":req_id,"result":result}));
+                if mode == "routed-lifecycle" {
+                    routes.established(&stdout, &root_id, false);
+                }
                 if mode == "adjacent_approval" {
                     // 先发一条未绑定线程的越权审批，再发一条绑定根线程的紧邻审批。
                     write_frame(
@@ -566,6 +802,17 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("codex-raw-root-1")
                     .to_owned();
+                if mode == "browser_transcript"
+                    && try_trigger_browser_claim_barrier(
+                        &stdout,
+                        &req_id,
+                        "thread/resume",
+                        Some(&tid),
+                        None,
+                    )
+                {
+                    continue;
+                }
                 let req_cwd = msg["params"]["cwd"].as_str().unwrap_or("").to_owned();
                 thread_cwds.insert(tid.clone(), req_cwd);
                 let mut res_obj = serde_json::Map::new();
@@ -585,17 +832,25 @@ fn run_mock_codex_app_server(args: &[String]) {
                 if let Ok(re) = env::var("AURIGA_MOCK_CODEX_RESUME_OBSERVED_REASONING_EFFORT") {
                     res_obj.insert("reasoningEffort".to_owned(), json!(re));
                 }
+                let mut res_obj = Value::Object(res_obj);
+                insert_observed_sandbox(&mut res_obj);
                 write_frame(
                     &stdout,
                     &json!({
                         "id": req_id,
-                        "result": Value::Object(res_obj)
+                        "result": res_obj
                     }),
                 );
+                if mode == "routed-lifecycle" {
+                    routes.established(&stdout, &tid, true);
+                }
             }
             "thread/unsubscribe" => {
                 let tid = msg["params"]["threadId"].as_str().unwrap_or("").to_owned();
-                append_log(log_path.as_ref(), &format!("UNSUBSCRIBED={tid}"));
+                if mode == "routed-lifecycle" {
+                    routes.late(&stdout, &tid);
+                }
+                wire_log.record_diagnostic(&format!("UNSUBSCRIBED={tid}"));
                 match unsubscribe_mode.as_str() {
                     "unsupported" => write_frame(
                         &stdout,
@@ -694,10 +949,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                                     {
                                         "id": "turn-hist-1",
                                         "status": "completed",
-                                        "items": [
-                                            { "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": "历史问题" }] },
-                                            { "type": "agentMessage", "id": "a1", "text": "历史回答" }
-                                        ]
+                                        "items": history_items()
                                     }
                                 ]
                             }
@@ -707,6 +959,27 @@ fn run_mock_codex_app_server(args: &[String]) {
             }
             "thread/delete" => match delete_mode.as_str() {
                 "delete" => write_frame(&stdout, &json!({ "id": req_id, "result": {} })),
+                "null" => write_frame(&stdout, &json!({"id":req_id,"result":null})),
+                "conflict" => write_frame(&stdout, &json!({"id":req_id,"result":{},"error":null})),
+                "null_method" => {
+                    write_frame(&stdout, &json!({"id":req_id,"method":null,"result":{}}));
+                }
+                "array_error" => write_frame(
+                    &stdout,
+                    &json!({"id":req_id,"error":[-32601,"unsupported",null]}),
+                ),
+                "null_result_error" => write_frame(
+                    &stdout,
+                    &json!({
+                        "id":req_id,"result":null,"error":{"code":-32601,"message":"unsupported"}
+                    }),
+                ),
+                "null_method_error" => write_frame(
+                    &stdout,
+                    &json!({
+                        "id":req_id,"method":null,"error":{"code":-32601,"message":"unsupported"}
+                    }),
+                ),
                 "archive_only" | "none" => write_frame(
                     &stdout,
                     &json!({
@@ -836,12 +1109,16 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("codex-raw-root-1")
                     .to_owned();
-                let turn_id = format!("turn-{turn_seq}");
+                let turn_id = if mode == "codec_boundary" && turn_seq == 1 {
+                    env::var("AURIGA_MOCK_CODEX_FIRST_TURN").unwrap_or_else(|_| "turn-1".into())
+                } else {
+                    format!("turn-{turn_seq}")
+                };
                 let prompt_text = extract_prompt_text(&msg);
 
                 let effort = msg["params"]["effort"].as_str().unwrap_or("");
                 if !effort.is_empty() {
-                    append_log(log_path.as_ref(), &format!("OBSERVED_EFFORT={effort}"));
+                    wire_log.record_diagnostic(&format!("OBSERVED_EFFORT={effort}"));
                 }
                 if env::var_os("AURIGA_MOCK_CODEX_CAPTURE_TURN_CONFIG").is_some() {
                     let obs = json!({
@@ -850,7 +1127,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                         "approvalPolicy": msg["params"].get("approvalPolicy").cloned().unwrap_or(Value::Null),
                         "sandboxPolicy": msg["params"].get("sandboxPolicy").cloned().unwrap_or(Value::Null),
                     });
-                    append_log(log_path.as_ref(), &format!("OBSERVED_TURN_CONFIG={obs}"));
+                    wire_log.record_diagnostic(&format!("OBSERVED_TURN_CONFIG={obs}"));
                 }
                 if mode == "turn_start_hang" {
                     std::thread::sleep(Duration::from_secs(10));
@@ -889,6 +1166,17 @@ fn run_mock_codex_app_server(args: &[String]) {
                 if mode == "soft_cancel_reuse" && turn_seq == 1 {
                     wait_for_first_turn_response_release();
                 }
+                if mode == "browser_transcript"
+                    && try_trigger_browser_claim_barrier(
+                        &stdout,
+                        &req_id,
+                        "turn/start",
+                        Some(&tid),
+                        Some(&prompt_text),
+                    )
+                {
+                    continue;
+                }
                 write_frame(
                     &stdout,
                     &json!({
@@ -911,6 +1199,16 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
 
                 match mode.as_str() {
+                    "codec_unknown" => unknown_between_deltas(&stdout, &tid, &turn_id),
+                    "codec_boundary" if prompt_text == "hold-codec-turn" => {
+                        let output = Arc::clone(&stdout);
+                        after_attachment_gate(format!("finish-{turn_seq}"), move || {
+                            complete_staged_attachment_turn(&output, &tid, &turn_id);
+                        });
+                    }
+                    "codec_boundary" => complete_staged_attachment_turn(&stdout, &tid, &turn_id),
+                    "routed" => routes.start(&stdout, &tid, &turn_id, &prompt_text),
+                    "routed-lifecycle" => routes.turn(&stdout, tid, turn_id, &prompt_text),
                     "browser_transcript" => browser_turn(&stdout, &tid, &turn_id, &prompt_text),
                     "staged_attachment_lifecycle" => {
                         run_staged_attachment_turn(&stdout, tid, turn_seq, &prompt_text);
@@ -1411,6 +1709,108 @@ fn run_mock_codex_app_server(args: &[String]) {
                                 }
                             }),
                         );
+                    }
+                    "elicit_idle_warn_then_hold" => {
+                        if turn_seq == 1 {
+                            let out = Arc::clone(&stdout);
+                            let tid_bg = tid.clone();
+                            let turn_bg = turn_id.clone();
+                            after_elicit_gate("codex_emit_elicit_t1", move || {
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "id": 9301,
+                                        "method": "item/tool/requestUserInput",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "itemId": "codex-idle-warn-elicit-1",
+                                            "questions": [{
+                                                "id": "region",
+                                                "header": "目标区域",
+                                                "question": "请选择 Codex 软提示后的部署区域",
+                                                "isOther": false,
+                                                "options": [
+                                                    { "id": "us-east", "label": "美东集群" },
+                                                    { "id": "eu-west", "label": "欧洲集群" }
+                                                ]
+                                            }]
+                                        }
+                                    }),
+                                );
+                            });
+                        } else if turn_seq == 2 {
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": 9302,
+                                    "method": "item/commandExecution/requestApproval",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": "codex-concurrent-perm-2",
+                                        "startedAtMs": 20
+                                    }
+                                }),
+                            );
+                            write_frame(
+                                &stdout,
+                                &json!({
+                                    "id": 9303,
+                                    "method": "item/tool/requestUserInput",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turnId": turn_id,
+                                        "itemId": "codex-concurrent-elicit-2",
+                                        "questions": [{
+                                            "id": "concurrent_q",
+                                            "question": "将被对端撤回的并发提问",
+                                            "isOther": false,
+                                            "options": [{ "id": "ok", "label": "确认" }]
+                                        }]
+                                    }
+                                }),
+                            );
+                            let out = Arc::clone(&stdout);
+                            let tid_bg = tid.clone();
+                            after_elicit_gate("codex_resolve_elicit_t2", move || {
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "method": "serverRequest/resolved",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "requestId": 9303
+                                        }
+                                    }),
+                                );
+                            });
+                        } else {
+                            let out = Arc::clone(&stdout);
+                            let tid_bg = tid.clone();
+                            let turn_bg = turn_id.clone();
+                            after_elicit_gate("codex_emit_elicit_t3", move || {
+                                write_frame(
+                                    &out,
+                                    &json!({
+                                        "id": 9304,
+                                        "method": "item/tool/requestUserInput",
+                                        "params": {
+                                            "threadId": tid_bg,
+                                            "turnId": turn_bg,
+                                            "itemId": "codex-idle-warn-elicit-crash",
+                                            "questions": [{
+                                                "id": "region",
+                                                "header": "崩溃故障注入提问",
+                                                "question": "保持待决直至外部强杀目标进程",
+                                                "isOther": false,
+                                                "options": [{ "id": "us-east", "label": "美东集群" }]
+                                            }]
+                                        }
+                                    }),
+                                );
+                            });
+                        }
                     }
                     "elicit_subagent_and_unbound_and_resolved" => {
                         write_frame(
@@ -1936,6 +2336,9 @@ fn run_mock_codex_app_server(args: &[String]) {
                 }
             }
             "turn/interrupt" => {
+                if mode == "routed-lifecycle" {
+                    routes.finish_sibling(&stdout);
+                }
                 let tid = msg["params"]["threadId"]
                     .as_str()
                     .unwrap_or("codex-raw-root-1");
@@ -1970,7 +2373,10 @@ fn run_mock_codex_app_server(args: &[String]) {
                     .as_str()
                     .unwrap_or("turn-1")
                     .to_owned();
-                if mode == "staged_attachment_lifecycle" {
+                if matches!(
+                    mode.as_str(),
+                    "staged_attachment_lifecycle" | "codec_boundary"
+                ) {
                     reply_to_staged_attachment_steer(
                         &stdout,
                         &req_id,
@@ -2068,7 +2474,7 @@ fn run_mock_codex_app_server(args: &[String]) {
                 let mut browser_reject = false;
                 if mode == "browser_transcript" {
                     let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("gate"));
-                    append_log(Some(&gate.join("calls")), "revert");
+                    append_log(Some(gate.join("calls").as_path()), "revert");
                     browser_reject = gate.join("reject").exists();
                 }
                 if browser_reject
@@ -2149,6 +2555,10 @@ fn run_mock_codex_app_server(args: &[String]) {
                 );
             }
             "" => {
+                if mode == "routed" {
+                    routes.reply(&stdout, &req_id);
+                    continue;
+                }
                 let resp_id = req_id.clone();
                 if let Some(id_str) = resp_id.as_str()
                     && let Some((tid, t_id, kind)) = pending_multi_requests.remove(id_str)
@@ -2313,6 +2723,56 @@ fn run_mock_codex_app_server(args: &[String]) {
                             }
                         }),
                     );
+                } else if mode == "elicit_idle_warn_then_hold" && resp_id == json!(9301) {
+                    let out = Arc::clone(&stdout);
+                    let turn_bg = format!("turn-{turn_seq}");
+                    after_elicit_gate("codex_finish_after_rearm_t1", move || {
+                        write_frame(
+                            &out,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": "codex-raw-root-1",
+                                    "turnId": turn_bg,
+                                    "itemId": "codex-msg-after-rearm",
+                                    "delta": "codex-idle-warn-elicit-resumed"
+                                }
+                            }),
+                        );
+                        write_frame(
+                            &out,
+                            &json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "codex-raw-root-1",
+                                    "turn": { "id": turn_bg, "status": "completed" }
+                                }
+                            }),
+                        );
+                    });
+                } else if mode == "elicit_idle_warn_then_hold" && resp_id == json!(9302) {
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "item/agentMessage/delta",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turnId": format!("turn-{turn_seq}"),
+                                "itemId": "codex-msg-after-resolved-perm",
+                                "delta": "codex-peer-resolved-perm-kept"
+                            }
+                        }),
+                    );
+                    write_frame(
+                        &stdout,
+                        &json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": "codex-raw-root-1",
+                                "turn": { "id": format!("turn-{turn_seq}"), "status": "completed" }
+                            }
+                        }),
+                    );
                 } else if mode == "elicit_subagent_and_unbound_and_resolved"
                     && resp_id == json!("child-ui-live")
                 {
@@ -2444,90 +2904,134 @@ fn run_mock_codex_app_server(args: &[String]) {
     }
 }
 
-fn browser_delta(stdout: &StdoutWriter, tid: &str, turn: &str, text: &str) {
+fn browser_item_delta(stdout: &StdoutWriter, tid: &str, turn: &str, item: &str, text: &str) {
     write_frame(
         stdout,
         &json!({
             "method":"item/agentMessage/delta",
-            "params":{"threadId":tid,"turnId":turn,"itemId":format!("msg-{tid}"),"delta":text}
+            "params":{"threadId":tid,"turnId":turn,"itemId":item,"delta":text}
         }),
     );
+}
+
+fn browser_delta(stdout: &StdoutWriter, tid: &str, turn: &str, text: &str) {
+    browser_item_delta(stdout, tid, turn, &format!("msg-{tid}"), text);
+}
+
+fn browser_fill_ring(stdout: &StdoutWriter, scopes: &[(&str, &str, &str, u8); 2]) {
+    for i in 0..512 {
+        let (thread, turn_id, _, _) = scopes[i % 2];
+        browser_item_delta(stdout, thread, turn_id, "combo-ring", &format!("{i:03}"));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn browser_transcript(
+    stdout: &StdoutWriter,
+    tid: &str,
+    turn: &str,
+    gate: &std::path::Path,
+    combo: bool,
+) -> bool {
+    let body = |thread: &str, turn_id: &str, text: &str| {
+        if combo {
+            browser_item_delta(stdout, thread, turn_id, "combo-body", text);
+        } else {
+            browser_delta(stdout, thread, turn_id, text);
+        }
+    };
+    let child = "codex-child-thread-1";
+    write_frame(
+        stdout,
+        &json!({
+            "method":"item/started","params":{"threadId":tid,"turnId":turn,
+            "item":{"type":"collabAgentToolCall","id":"collab-1","tool":"spawnAgent",
+            "status":"inProgress","senderThreadId":tid,"receiverThreadIds":[child],
+            "prompt":"child","agentsStates":{child:{"status":"running","message":"working"}}}}
+        }),
+    );
+    let scopes = [
+        (tid, turn, "main", b'A'),
+        (child, "child-turn-1", "child", b'B'),
+    ];
+    for (thread, turn_id, scope, ch) in scopes {
+        let mut bytes = vec![ch; 2_097_151];
+        bytes[65535..65538].copy_from_slice("海".as_bytes());
+        let marker = format!("middle-{scope}");
+        bytes[1_048_576..1_048_576 + marker.len()].copy_from_slice(marker.as_bytes());
+        for chunk in bytes.chunks(131_072) {
+            body(
+                thread,
+                turn_id,
+                std::str::from_utf8(chunk).expect("fixture"),
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    for n in 0..=4 {
+        std::fs::write(gate.join(format!("ready-{n}")), []).expect("notify");
+        let started = Instant::now();
+        while !gate.join(format!("go-{n}")).exists() {
+            if started.elapsed() > Duration::from_secs(120) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if n == 0 {
+            for (thread, turn_id, _, ch) in scopes {
+                body(thread, turn_id, &char::from(ch).to_string());
+            }
+        } else if n == 1 && combo {
+            browser_fill_ring(stdout, &scopes);
+        } else if n == 2 && combo {
+            for (thread, turn_id, scope, _) in scopes {
+                browser_item_delta(
+                    stdout,
+                    thread,
+                    turn_id,
+                    "combo-ring",
+                    &format!("live-{scope}"),
+                );
+            }
+        } else if n < 4 {
+            for (thread, turn_id, scope, _) in scopes {
+                if n == 2 && gate.join("replace").exists() {
+                    write_frame(
+                        stdout,
+                        &json!({
+                            "method":"item/completed","params":{"threadId":thread,"turnId":turn_id,
+                            "item":{"type":"agentMessage","id":format!("msg-{thread}"),"text":format!("replacement-{scope}")}}
+                        }),
+                    );
+                } else {
+                    body(thread, turn_id, &format!("-{scope}-part-{n}"));
+                }
+                if n == 1 && gate.join("replace").exists() {
+                    for text in [format!("short-{scope}"), "-tail".to_owned()] {
+                        write_frame(
+                            stdout,
+                            &json!({"method":"item/agentMessage/delta",
+                            "params":{"threadId":thread,"turnId":turn_id,"itemId":format!("short-{thread}"),"delta":text}}),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn browser_turn(stdout: &StdoutWriter, tid: &str, turn: &str, prompt: &str) {
     use sha2::{Digest, Sha256};
     let gate = PathBuf::from(env::var_os("AURIGA_BROWSER_GATE").expect("isolated gate"));
     append_log(
-        Some(&gate.join("calls")),
+        Some(gate.join("calls").as_path()),
         &format!("turn {:x}", Sha256::digest(prompt.as_bytes())),
     );
-    if prompt == "browser-transcript-stream" {
-        let child = "codex-child-thread-1";
-        write_frame(
-            stdout,
-            &json!({
-                "method":"item/started","params":{"threadId":tid,"turnId":turn,
-                "item":{"type":"collabAgentToolCall","id":"collab-1","tool":"spawnAgent",
-                "status":"inProgress","senderThreadId":tid,"receiverThreadIds":[child],
-                "prompt":"child","agentsStates":{child:{"status":"running","message":"working"}}}}
-            }),
-        );
-        let scopes = [
-            (tid, turn, "main", b'A'),
-            (child, "child-turn-1", "child", b'B'),
-        ];
-        for (thread, turn_id, scope, ch) in scopes {
-            let mut bytes = vec![ch; 2_097_151];
-            bytes[65535..65538].copy_from_slice("海".as_bytes());
-            let marker = format!("middle-{scope}");
-            bytes[1_048_576..1_048_576 + marker.len()].copy_from_slice(marker.as_bytes());
-            for chunk in bytes.chunks(131_072) {
-                browser_delta(
-                    stdout,
-                    thread,
-                    turn_id,
-                    std::str::from_utf8(chunk).expect("fixture"),
-                );
-                std::thread::sleep(Duration::from_millis(15));
-            }
-        }
-        for n in 0..=4 {
-            std::fs::write(gate.join(format!("ready-{n}")), []).expect("notify");
-            let started = Instant::now();
-            while !gate.join(format!("go-{n}")).exists() {
-                if started.elapsed() > Duration::from_secs(120) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if n == 0 {
-                for (thread, turn_id, _, ch) in scopes {
-                    browser_delta(stdout, thread, turn_id, &char::from(ch).to_string());
-                }
-            } else if n < 4 {
-                for (thread, turn_id, scope, _) in scopes {
-                    if n == 2 && gate.join("replace").exists() {
-                        write_frame(
-                            stdout,
-                            &json!({
-                                "method":"item/completed","params":{"threadId":thread,"turnId":turn_id,
-                                "item":{"type":"agentMessage","id":format!("msg-{thread}"),"text":format!("replacement-{scope}")}}
-                            }),
-                        );
-                    } else {
-                        browser_delta(stdout, thread, turn_id, &format!("-{scope}-part-{n}"));
-                    }
-                    if n == 1 && gate.join("replace").exists() {
-                        for text in [format!("short-{scope}"), "-tail".to_owned()] {
-                            write_frame(
-                                stdout,
-                                &json!({"method":"item/agentMessage/delta",
-                            "params":{"threadId":thread,"turnId":turn_id,"itemId":format!("short-{thread}"),"delta":text}}),
-                            );
-                        }
-                    }
-                }
-            }
+    let combo = prompt == "browser-combo-stream";
+    if combo || prompt == "browser-transcript-stream" {
+        if !browser_transcript(stdout, tid, turn, &gate, combo) {
+            return;
         }
     } else if gate.join("staged").exists() && prompt.len() > 100_000 {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -2553,4 +3057,132 @@ fn browser_turn(stdout: &StdoutWriter, tid: &str, turn: &str, prompt: &str) {
         stdout,
         &json!({"method":"turn/completed","params":{"threadId":tid,"turn":{"id":turn,"status":"completed"}}}),
     );
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserClaimBarrier {
+    id: String,
+    phase: String,
+    native_thread_id: Option<String>,
+    #[serde(default)]
+    match_thread_start: bool,
+    #[serde(default)]
+    match_any_resume: bool,
+    prompt_contains: Option<String>,
+    #[serde(default)]
+    hold_until_release: bool,
+    #[serde(default = "default_barrier_once")]
+    once: bool,
+}
+
+const fn default_barrier_once() -> bool {
+    true
+}
+
+/// 在 `browser_transcript` 模式下按 `<gate>/claim-barriers/*.json` 规则决定是否注入 JSON-RPC `-32601`
+/// （由真实 Codex 驱动映射为 `CapabilityUnsupported`）。支持后台线程挂起等待释放，绝不阻塞共享守护主循环。
+fn try_trigger_browser_claim_barrier(
+    stdout: &StdoutWriter,
+    req_id: &Value,
+    method: &str,
+    thread_id: Option<&str>,
+    prompt_text: Option<&str>,
+) -> bool {
+    let Some(gate_os) = env::var_os("AURIGA_BROWSER_GATE") else {
+        return false;
+    };
+    let barriers_dir = PathBuf::from(gate_os).join("claim-barriers");
+    let Ok(entries) = fs::read_dir(&barriers_dir) else {
+        return false;
+    };
+    let mut rule_paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    rule_paths.sort();
+
+    for rule_path in rule_paths {
+        let Ok(raw) = fs::read_to_string(&rule_path) else {
+            continue;
+        };
+        let Ok(rule) = serde_json::from_str::<BrowserClaimBarrier>(&raw) else {
+            continue;
+        };
+        let matched = match method {
+            "thread/start" => {
+                rule.phase == "before_claim"
+                    && rule.match_thread_start
+                    && rule.native_thread_id.is_none()
+            }
+            "thread/resume" => {
+                if rule.phase != "before_claim" {
+                    false
+                } else if let Some(expected) = rule.native_thread_id.as_deref() {
+                    thread_id == Some(expected)
+                } else {
+                    rule.match_any_resume
+                }
+            }
+            "turn/start" if rule.phase == "after_claim" => {
+                let thread_ok = rule
+                    .native_thread_id
+                    .as_deref()
+                    .is_none_or(|expected| thread_id == Some(expected));
+                let prompt_ok = rule
+                    .prompt_contains
+                    .as_deref()
+                    .is_none_or(|needle| prompt_text.is_some_and(|p| p.contains(needle)));
+                thread_ok && prompt_ok
+            }
+            _ => false,
+        };
+        if !matched {
+            continue;
+        }
+
+        if rule.once {
+            let _ = fs::remove_file(&rule_path);
+        }
+
+        let hit_payload = json!({
+            "id": rule.id,
+            "phase": rule.phase,
+            "method": method,
+            "threadId": thread_id,
+        });
+        let hit_tmp = barriers_dir.join(format!("{}.hit.tmp", rule.id));
+        let hit_final = barriers_dir.join(format!("{}.hit", rule.id));
+        if let Ok(bytes) = serde_json::to_vec(&hit_payload)
+            && fs::write(&hit_tmp, bytes).is_ok()
+        {
+            let _ = fs::rename(&hit_tmp, &hit_final);
+        }
+
+        let err_frame = json!({
+            "id": req_id,
+            "error": {
+                "code": -32601,
+                "message": format!("method not found: {method}")
+            }
+        });
+        if rule.hold_until_release {
+            let out = Arc::clone(stdout);
+            let release_file = barriers_dir.join(format!("{}.release", rule.id));
+            let abort_file = barriers_dir.join("__abort_all__");
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < deadline && !release_file.exists() && !abort_file.exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                write_frame(&out, &err_frame);
+            });
+        } else {
+            write_frame(stdout, &err_frame);
+        }
+        return true;
+    }
+    false
 }

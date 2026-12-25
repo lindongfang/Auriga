@@ -2735,6 +2735,31 @@ fn main() {{
     fn diagnostic_never_copies_stderr() {
         assert!(!sanitize_git_stderr_with_paths(b"secret", &[]).contains("secret"));
     }
+    fn warmup_fake_git_without_side_effects(exe: &Path, pids_file: &Path) -> Duration {
+        let warmup_start = std::time::Instant::now();
+        let warmup_status = std::process::Command::new(exe)
+            .arg("--warmup")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("warmup fake_git");
+        let warmup_elapsed = warmup_start.elapsed();
+        assert!(
+            warmup_status.success(),
+            "fake_git --warmup 必须成功退出，实际={warmup_status:?}"
+        );
+        assert!(
+            !pids_file.exists(),
+            "fake_git --warmup 不得产生任何子进程或 PID 文件污染"
+        );
+        eprintln!(
+            "WGIT-002 fake_git_warmup_ms={} side_effects=none",
+            warmup_elapsed.as_millis()
+        );
+        warmup_elapsed
+    }
+
     #[test]
     fn orphaned_grandchild_holding_pipe_triggers_grace_kill() {
         let temp = make_temp_dir("pipe-grace");
@@ -2750,6 +2775,11 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{{Command, Stdio}};
 fn main() {{
+    // 安全无副作用预热入口：用于剥离刚编译完的新 exe 首次冷启动/杀软首扫抖动，
+    // 严禁在此分支派生子进程或写入任何 PID 文件。
+    if std::env::args().skip(1).any(|arg| arg == "--warmup") {{
+        return;
+    }}
     if std::env::var("GC_PIPE").is_ok() {{
         let mut f = OpenOptions::new().create(true).append(true).open("{pids_lit}").unwrap();
         writeln!(f, "{{}}", std::process::id()).unwrap();
@@ -2769,6 +2799,8 @@ fn main() {{
 "#
         );
         let exe = build_fake_git_exe(&bin_dir, &src);
+        let warmup_elapsed = warmup_fake_git_without_side_effects(&exe, &pids_file);
+
         let mut opts = GitWorktreeExecOptions::default();
         opts.base_env
             .insert("PATH".to_owned(), bin_dir.to_string_lossy().into_owned());
@@ -2779,7 +2811,18 @@ fn main() {{
             run_git_args(&temp, &["status"], &opts),
             Err(WorktreeOpError::Timeout)
         ));
-        assert!(start.elapsed() < Duration::from_secs(4));
+        let elapsed = start.elapsed();
+        eprintln!(
+            "WGIT-002 grace_kill_elapsed_ms={} warmup_ms={} pids_file_exists={}",
+            elapsed.as_millis(),
+            warmup_elapsed.as_millis(),
+            pids_file.exists()
+        );
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "PIPE_DRAIN_GRACE_TIMEOUT 回收耗时超限：elapsed={elapsed:?} warmup={warmup_elapsed:?} pids_file_exists={}",
+            pids_file.exists()
+        );
 
         let child_pid = || {
             fs::read_to_string(&pids_file)
@@ -2864,12 +2907,26 @@ fn main() {{
             &root,
             r#"
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--warmup"] {
+        return;
+    }
     assert_eq!(std::env::var("GIT_OPTIONAL_LOCKS").unwrap(),"0");
     assert_eq!(std::env::var("GIT_TERMINAL_PROMPT").unwrap(),"0");
-    assert_eq!(std::env::args().skip(1).collect::<Vec<_>>(), ["-c","core.quotepath=false","rev-parse","--show-toplevel","--show-prefix"]);
-    std::fs::write("pid",std::process::id().to_string()).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert_eq!(args, ["-c","core.quotepath=false","rev-parse","--show-toplevel","--show-prefix"]);
+    std::fs::write("pid.tmp",std::process::id().to_string()).unwrap();
+    std::fs::rename("pid.tmp","pid").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
 }"#,
+        );
+        // 先完成一次独立预热启动，避免 Windows 对新编译临时可执行文件的首次扫描
+        // 挤占 2 秒文件 Git 超时窗口，导致子进程尚未进入 main 即被按时限回收。
+        let mut warmup_spec = ManagedProcessSpec::new(&exe);
+        warmup_spec.args = vec!["--warmup".into()];
+        let mut warmup = ManagedProcessRegistry::new().spawn(&warmup_spec).unwrap();
+        assert_eq!(
+            warmup.wait_timeout(Duration::from_secs(30)).unwrap(),
+            Some(0)
         );
         let registry = ManagedProcessRegistry::new();
         let files = crate::files::WorkspaceFiles::new(registry.clone()).with_git(
@@ -2881,11 +2938,15 @@ fn main() {
         let (tx, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let result = files.list_files(&dir.to_string_lossy(), None, true, 1);
-            let _ = tx.send(result.is_ok_and(|listing| listing.changed.is_empty()));
+            let _ = tx.send(
+                result
+                    .is_ok_and(|listing| !listing.changes_available && listing.changed.is_empty()),
+            );
         });
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let reg_deadline = Instant::now() + Duration::from_secs(4);
         let mut registered = None;
-        while Instant::now() < deadline {
+        let mut early_result = None;
+        while Instant::now() < reg_deadline {
             if let Some(pid) = fs::read_to_string(root.join("pid"))
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -2894,14 +2955,19 @@ fn main() {
                 registered = Some(pid);
                 break;
             }
+            if let Ok(done) = rx.try_recv() {
+                early_result = Some(Ok(done));
+                break;
+            }
             thread::sleep(Duration::from_millis(10));
         }
-        let result = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let result = early_result.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(6)));
         worker.join().expect("file worker");
         let _ = fs::remove_dir_all(root);
         let pid = registered.expect("file Git process registered");
         assert_eq!(result, Ok(true));
         assert_os_pid_dead(pid, "file Git timeout");
         assert!(!registry.is_pid_managed(pid));
+        assert!(registry.snapshot().drained());
     }
 }

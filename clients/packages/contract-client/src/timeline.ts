@@ -121,7 +121,7 @@ export function resetSessionGeneration(
   };
 }
 
-function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
+export function compareProjectedItems(a: ProjectedTimelineItem, b: ProjectedTimelineItem): number {
   if (a.anchorSeq !== b.anchorSeq) {
     return a.anchorSeq - b.anchorSeq;
   }
@@ -213,7 +213,7 @@ export function applyHistoryPage(
   const updateCursorTurn = options?.updateCursorTurn ?? true;
 
   if (subId !== null) {
-    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+    const existingSub: SubagentTimelineState = (Object.hasOwn(base.subagentTimelines, subId) ? base.subagentTimelines[subId] : undefined) ?? {
       subagentSessionId: subId,
       items: [],
       nextCursorTurn: null,
@@ -280,8 +280,9 @@ export function applyInitialHistory(
       seen.add(position);
     }
   }
-  let next = state;
-  for (const page of pages) next = applyHistoryPage(next, page, { historicalOnly: true });
+  // 接缝全部通过才合并，避免一个大轮被拆成多页后逐页复制和排序前缀。
+  const next = applyHistoryPage(state, { ...pages.at(-1)!, items: pages.flatMap(page => page.items) },
+    { historicalOnly: true });
   // 主首屏的边界包含离线期间的子事件。旧子页不能证明已覆盖该边界；
   // 保留投影，废弃旧页游标，由展开视图按需补读，不在此遍历发请求。
   const subagentTimelines = { ...next.subagentTimelines };
@@ -345,14 +346,14 @@ export function projectLiveText(current: ProjectedTimelineItem, frame: CursorStr
   return { text, details };
 }
 
-function mergeDeltaIntoList(
-  items: readonly ProjectedTimelineItem[],
+/** 已按作用域、锚点与条目键定位。全量投影和增量索引共用相同的字段合并规则。 */
+export function mergeProjectedItem(
+  current: ProjectedTimelineItem | undefined,
   frame: CursorStreamFrame<TimelineDelta>,
-): ProjectedTimelineItem[] {
+): ProjectedTimelineItem {
   const { delta, stamp, mergeMode } = frame;
-  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
-  if (idx === -1) {
-    const created: ProjectedTimelineItem = {
+  if (!current) {
+    return {
       display: delta.display,
       itemKey: delta.itemKey,
       anchorSeq: stamp.anchorSeq,
@@ -374,15 +375,9 @@ function mergeDeltaIntoList(
       elicitationCard: delta.elicitationCard ?? null,
       diagnosticNotice: delta.diagnosticNotice ?? null,
     };
-    return [...items, created].sort(compareProjectedItems);
   }
-
-  const current = items[idx];
-  if (!current || stamp.eventSeq <= current.lastItemEventSeq) {
-    return [...items];
-  }
-
-  const updated: ProjectedTimelineItem = {
+  if (stamp.eventSeq <= current.lastItemEventSeq) return current;
+  return {
     display: delta.display ?? current.display,
     itemKey: current.itemKey,
     anchorSeq: current.anchorSeq,
@@ -411,7 +406,18 @@ function mergeDeltaIntoList(
     diagnosticNotice:
       delta.diagnosticNotice != null ? delta.diagnosticNotice : current.diagnosticNotice,
   };
+}
 
+function mergeDeltaIntoList(
+  items: readonly ProjectedTimelineItem[],
+  frame: CursorStreamFrame<TimelineDelta>,
+): ProjectedTimelineItem[] {
+  const { delta, stamp } = frame;
+  const idx = items.findIndex((it) => it.itemKey === delta.itemKey && it.anchorSeq === stamp.anchorSeq);
+  const updated = mergeProjectedItem(items[idx], frame);
+  if (idx === -1) {
+    return [...items, updated].sort(compareProjectedItems);
+  }
   const next = [...items];
   next[idx] = updated;
   return next;
@@ -443,7 +449,7 @@ export function applyStreamDelta(
   const subId = frame.delta.subagentSessionId ?? null;
 
   if (subId !== null) {
-    const existingSub: SubagentTimelineState = base.subagentTimelines[subId] ?? {
+    const existingSub: SubagentTimelineState = (Object.hasOwn(base.subagentTimelines, subId) ? base.subagentTimelines[subId] : undefined) ?? {
       subagentSessionId: subId,
       items: [],
       nextCursorTurn: null,
@@ -844,8 +850,9 @@ export function parseStructuredDiff(text: string): readonly StructuredDiffBlock[
   return blocks;
 }
 
+// 连字符属于标识。只在正文边界结束，不能把多余路径或非法后缀截成另一份资源。
 const VALID_BLOB_URI_RE =
-  /\b(?:auriga-blob:\/\/localhost|http:\/\/auriga-blob\.localhost)\/([a-z0-9-]{16,64})\b/g;
+  /(?:^|[^\w+./\\-])(?:auriga-blob:\/\/localhost|http:\/\/auriga-blob\.localhost)\/([a-z0-9-]{16,64})(?=$|[\s)\]}>"'`，。；：！？、）】》”’]|[.,:;!](?:\s|$))/g;
 
 /** 从文本中提取合法 `auriga-blob` 资源标识列表（去重并保持出现顺序）。 */
 export function extractBlobReferences(text: string): readonly string[] {
@@ -1106,7 +1113,7 @@ export function collectSessionTreePendingGates(
     .filter((entry) => entry.elicitationCard.status === "pending")
     .sort(comparePendingGateEntries);
 
-  const pendingApprovalCountBySubagent: Record<string, number> = {};
+  const pendingApprovalCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingApprovals) {
     for (const subId of entry.ancestryPath) {
       pendingApprovalCountBySubagent[subId] =
@@ -1114,7 +1121,7 @@ export function collectSessionTreePendingGates(
     }
   }
 
-  const pendingElicitationCountBySubagent: Record<string, number> = {};
+  const pendingElicitationCountBySubagent: Record<string, number> = Object.create(null);
   for (const entry of pendingElicitations) {
     for (const subId of entry.ancestryPath) {
       pendingElicitationCountBySubagent[subId] =

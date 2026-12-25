@@ -33,8 +33,23 @@ use tracing_subscriber::fmt::MakeWriter as _;
 
 use support::{
     InProcessProtocolClient, TempTestDir, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
-    live_os_process_ids, mock_harness_registry, observe_acp_and_shutdown,
+    mock_harness_registry, observe_acp_and_shutdown,
 };
+
+#[path = "headless_session_loop/backpressure.rs"]
+mod backpressure;
+#[path = "headless_session_loop/dirty_recovery.rs"]
+mod dirty_recovery;
+#[path = "support/local_pump.rs"]
+mod local_pump;
+
+#[path = "headless_session_loop/framing.rs"]
+mod framing;
+#[cfg(windows)]
+#[path = "headless_session_loop/identity.rs"]
+mod identity;
+#[path = "headless_session_loop/startup.rs"]
+mod startup;
 
 fn auri_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_auri"))
@@ -1145,123 +1160,128 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
         data_dir.to_string_lossy().len() > 120,
         "深层测试路径必须 > 120 字节"
     );
+    run_dirty_recovery(&tmp, data_dir, "--role=crash-worker").await;
+}
+
+#[cfg(windows)]
+#[path = "support/windows_paths.rs"]
+mod windows_paths;
+
+// 单列数据与工作区本来就分开的用户场景，不能代替原例同一长根兼作工作区。
+#[cfg(windows)]
+#[tokio::test]
+async fn npkg_005_recovery_with_distinct_workspace() {
+    let samples = windows_paths::TestRoot::new();
+    for target in [264, 282, 1060, 1120, 480] {
+        let tmp = TempTestDir::new("separate");
+        let data = samples.sample(target, target == 480);
+        eprintln!(
+            "NPKG-005 distinct_workspace=true target={target} observed={:?}",
+            windows_paths::lengths(&data)
+        );
+        run_dirty_recovery(&tmp, data, "--role=crash-store-worker").await;
+    }
+}
+
+async fn run_dirty_recovery(tmp: &TempTestDir, data_dir: PathBuf, role: &str) {
     let log_dir = data_dir.join("logs");
     let signal_file = tmp.sub("ready.sig");
     let ids_out = tmp.sub("ids.txt");
     let mock_exe = find_mock_acp_exe();
 
     // 1. 拉起测试自举强杀工作子进程
-    let mut worker = Command::new(&mock_exe)
-        .arg("--role=crash-worker")
-        .env("AURIGA_CRASH_DATA_DIR", &data_dir)
-        .env("AURIGA_CRASH_MOCK_EXE", &mock_exe)
-        .env("AURIGA_CRASH_SIGNAL_FILE", &signal_file)
-        .env("AURIGA_CRASH_IDS_OUT", &ids_out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn crash-worker");
-
-    let wait_ready = Instant::now() + Duration::from_secs(10);
+    let mut worker = BaselineDaemon(
+        Command::new(&mock_exe)
+            .arg(role)
+            .env("AURIGA_CRASH_DATA_DIR", &data_dir)
+            .env("AURIGA_CRASH_MOCK_EXE", &mock_exe)
+            .env("AURIGA_CRASH_SIGNAL_FILE", &signal_file)
+            .env("AURIGA_CRASH_IDS_OUT", &ids_out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(if cfg!(windows) && role == "--role=crash-worker" {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
+            .spawn()
+            .expect("spawn crash-worker"),
+    );
+    let start = Instant::now();
     while !signal_file.exists() {
-        assert!(Instant::now() < wait_ready, "等待 crash-worker 就绪超时");
+        if let Some(exit) = worker.0.try_wait().expect("worker status") {
+            #[cfg(windows)]
+            dirty_recovery::check_cwd(&mock_exe, &data_dir, &tmp.path);
+            panic!("crash-worker 在就绪前退出 {exit}");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "等待 crash-worker 就绪超时"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
-
-    // 读取两个会话 ID 并立即硬强杀工作子进程模拟系统断电/崩溃
+    let ready = start.elapsed();
+    assert!(ready < Duration::from_secs(10));
+    assert_eq!(fs::read(&signal_file).expect("read signal"), b"READY");
+    let before = dirty_recovery::status(&data_dir).await;
+    let launched = dirty_recovery::active_launches(&ids_out);
     let ids_raw = fs::read_to_string(&ids_out).expect("read ids");
     let mut lines = ids_raw.lines();
     let sid_a = lines.next().expect("sid_a").to_owned();
     let sid_b = lines.next().expect("sid_b").to_owned();
+    assert!(lines.next().is_none() && sid_a != sid_b);
+    eprintln!(
+        "DAEM-005 root_bytes={} ready_ms={} lock=held status=received protection={:?}",
+        data_dir.as_os_str().len(),
+        ready.as_millis(),
+        before.key_protection
+    );
+    worker.0.kill().expect("kill crash-worker");
+    assert!(!worker.0.wait().expect("reap worker").success());
+    dirty_recovery::confirm_reaped(&launched);
+    drop(
+        DirectoryLock::try_acquire(&data_dir.join("host.lock"), None)
+            .expect("released after crash"),
+    );
 
-    worker.kill().expect("kill crash-worker");
-    let _ = worker.wait();
+    // 2. 与工作进程实际看到的水位对照，不能通过读写打开清除脏标。
+    let [a, b] = dirty_recovery::read_points(&data_dir, &ids_out, [&sid_a, &sid_b]);
+    let (old_gen_a, old_gen_b, old_seq_b) = (a.generation, b.generation, b.last_event_seq);
+    eprintln!(
+        "DAEM-005 reaped=true lock=reacquired dirty=A a_seq={} b_seq={} persisted=matched",
+        a.last_event_seq, old_seq_b
+    );
 
-    // 2. 重启前先以纯只读 SQLite 确认持久化脏表与水印（不可调用读写库 shutdown，以免误清崩溃脏标）：A 为脏，B 为干净
-    let (old_gen_a, old_gen_b, old_seq_b) = {
-        use auriga_protocol::TimelineGeneration;
-        let conn = rusqlite::Connection::open_with_flags(
-            data_dir.join("transcript.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .expect("readonly probe transcript.db");
-        let is_dirty_a: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
-                [&sid_a],
-                |r| r.get(0),
-            )
-            .expect("dirty_a");
-        let is_dirty_b: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_dirty_sessions WHERE root_session_id = ?1)",
-                [&sid_b],
-                |r| r.get(0),
-            )
-            .expect("dirty_b");
-        assert!(
-            is_dirty_a,
-            "强杀后活跃会话 A 必须留在 active_dirty_sessions"
-        );
-        assert!(!is_dirty_b, "已完成排空会话 B 必须保持干净");
-        let gen_a_str: String = conn
-            .query_row(
-                "SELECT generation FROM transcript_sessions WHERE root_session_id = ?1",
-                [&sid_a],
-                |r| r.get(0),
-            )
-            .expect("gen_a");
-        let (gen_b_str, seq_b_i64): (String, i64) = conn
-            .query_row(
-                "SELECT generation, last_event_seq FROM transcript_sessions WHERE root_session_id = ?1",
-                [&sid_b],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .expect("gen_b");
-        (
-            TimelineGeneration::decode_token(&gen_a_str).expect("decode gen_a"),
-            TimelineGeneration::decode_token(&gen_b_str).expect("decode gen_b"),
-            u64::try_from(seq_b_i64).expect("seq_b"),
-        )
-    };
-
-    // 3. 在超 120 字节深层目录重启新宿主并验证本地 IPC 连通及两类恢复语义
+    // 3. 重新走正式管理通道，核实同一身份、版本和保护策略。
     let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
-    let ep = LocalOwnerEndpoint::for_data_dir(&data_dir).expect("ep");
+    let after = dirty_recovery::status(&data_dir).await;
     assert!(
-        LocalOwnerStream::connect(&ep).is_ok(),
-        "超 120 字节深层目录必须成功建连本机 Owner 通道"
+        startup::same_identity(&before, &after),
+        "崩溃恢复后身份或密钥保护改变"
     );
 
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
+    let sub_a_start = Instant::now();
     let frame_a = client
-        .subscribe_cursor(
-            "sub-a",
-            &sid_a,
-            Some(StreamResumeCursor {
-                generation: old_gen_a,
-                last_event_seq: 1,
-            }),
-        )
+        .subscribe_cursor_expect_frame("sub-a", &sid_a, Some(a), Duration::from_secs(10))
         .await;
+    let a_reset_ms = sub_a_start.elapsed().as_millis();
     let new_gen_a = match frame_a {
-        Some(ServerFrame::StreamReset { generation, .. }) => generation,
+        ServerFrame::StreamReset {
+            subscription_id,
+            generation,
+            ..
+        } if subscription_id == "sub-a" => generation,
         other => panic!("脏会话 A 带着旧代际游标订阅必须下发 StreamReset，实际={other:?}"),
     };
     assert_ne!(new_gen_a, old_gen_a, "脏会话 A 必须强制分配全新代际");
 
+    let sub_b_start = Instant::now();
     let frame_b = client
-        .subscribe_cursor(
-            "sub-b",
-            &sid_b,
-            Some(StreamResumeCursor {
-                generation: old_gen_b,
-                last_event_seq: old_seq_b,
-            }),
-        )
+        .subscribe_cursor_confirmed("sub-b", &sid_b, Some(b))
         .await;
+    let b_confirm_ms = sub_b_start.elapsed().as_millis();
     assert!(
         frame_b.is_none(),
         "干净冷会话 B 带着匹配旧代际与精确水位续订不得触发换代或滞后，实际={frame_b:?}"
@@ -1276,34 +1296,39 @@ async fn daem_005_hard_kill_dirty_recovery_and_deep_path() {
         }))
         .await
         .expect("prompt b");
-    let mut gen_b_live = None;
+    let mut last = old_seq_b;
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let frame = client
-            .next_frame(Duration::from_secs(5))
+            .next_frame(deadline.saturating_duration_since(Instant::now()))
             .await
             .expect("等待干净会话 B 增量帧超时");
-        if let ServerFrame::StreamDelta {
-            subscription_id,
-            frame: df,
-        } = frame
-            && subscription_id == "sub-b"
-        {
-            if gen_b_live.is_none() {
-                gen_b_live = Some(df.stamp.generation());
+        match frame {
+            ServerFrame::StreamDelta {
+                subscription_id,
+                frame: df,
+            } if subscription_id == "sub-b" => {
+                assert!(df.stamp.generation() == old_gen_b, "干净会话 B 不得换代");
+                let seq = df.stamp.event_seq().get();
+                assert!(seq > last, "B 必须从实际水位之后顺序续接");
+                last = seq;
+                if df.delta.item_key.ends_with(":turn_end") {
+                    break;
+                }
             }
-            if df.delta.item_key.ends_with(":turn_end") {
-                break;
-            }
+            ServerFrame::StreamReset { .. }
+            | ServerFrame::StreamLagged { .. }
+            | ServerFrame::SubscriptionRejected { .. } => panic!("恢复订阅异常重置、滞后或拒绝"),
+            _ => {}
         }
     }
-    assert_eq!(
-        gen_b_live,
-        Some(old_gen_b),
-        "干净冷会话 B 必须保持原代际续接"
-    );
-
     drop(client);
     host.shutdown().await;
+    let _released = DirectoryLock::try_acquire(&data_dir.join("host.lock"), None)
+        .expect("release after shutdown");
+    eprintln!(
+        "DAEM-005 status=matched a=reset b=same-generation a_reset_ms={a_reset_ms} b_confirm_ms={b_confirm_ms} terminal_seq={last} shutdown=released"
+    );
 }
 
 #[test]
@@ -1317,18 +1342,329 @@ fn daem_005_unauthorized_subscribe_never_drops_valid_connection() {
         let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
         let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
         let first = client
-            .subscribe_cursor("bad", "nonexistent-sid", None)
+            .subscribe_cursor_expect_frame("bad", "nonexistent-sid", None, Duration::from_secs(5))
             .await;
         assert!(matches!(
             first,
-            Some(ServerFrame::SubscriptionRejected {
+            ServerFrame::SubscriptionRejected {
+                ref subscription_id,
                 category: ContractErrorCategory::InvalidRequest,
                 ..
-            })
+            } if subscription_id == "bad"
         ));
         drop(client);
         host.shutdown().await;
     });
+}
+
+#[tokio::test]
+async fn r2_subscribe_cursor_delayed_first_frame_silent_and_bypass_frames() {
+    use std::sync::{Arc, Mutex};
+
+    struct DelayedAnchorRead {
+        target_sids: Vec<String>,
+        delay: Duration,
+        hits: Arc<Mutex<Vec<String>>>,
+        inner: auriga_node::test_support::HostSnapshotReadAdapter,
+    }
+
+    impl auriga_node::test_support::snapshot::SnapshotReadSource for DelayedAnchorRead {
+        fn query_history_page(
+            &self,
+            root_session_id: &str,
+            generation: Option<auriga_protocol::TimelineGeneration>,
+            subagent_session_id: Option<&str>,
+            direction: auriga_protocol::TurnPageDirectionWire,
+            cursor_turn: Option<u32>,
+            turns_per_page: u16,
+        ) -> Result<auriga_protocol::SessionHistoryPageResult, ContractErrorCategory> {
+            self.inner.query_history_page(
+                root_session_id,
+                generation,
+                subagent_session_id,
+                direction,
+                cursor_turn,
+                turns_per_page,
+            )
+        }
+
+        fn list_subagents(
+            &self,
+            root_session_id: &str,
+            generation: Option<auriga_protocol::TimelineGeneration>,
+            parent_session_id: Option<&str>,
+        ) -> Result<auriga_protocol::SessionSubagentsListResult, ContractErrorCategory> {
+            self.inner
+                .list_subagents(root_session_id, generation, parent_session_id)
+        }
+
+        fn list_turn_anchors(
+            &self,
+            root_session_id: &str,
+            generation: auriga_protocol::TimelineGeneration,
+        ) -> Result<Vec<(u32, String)>, ContractErrorCategory> {
+            if self.target_sids.iter().any(|s| s == root_session_id) {
+                // 显式注入 160ms 冷恢复延迟（> 原 80ms 订阅等待窗口），验证确定性等待不脆断。
+                std::thread::sleep(self.delay);
+                self.hits.lock().unwrap().push(root_session_id.to_owned());
+            }
+            self.inner.list_turn_anchors(root_session_id, generation)
+        }
+    }
+
+    async fn create_and_finish_turn(
+        client: &mut InProcessProtocolClient,
+        ws: &Path,
+        title: &'static str,
+        sub_id: &'static str,
+    ) -> (String, StreamResumeCursor) {
+        let created = match client
+            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.to_string_lossy().into_owned(),
+                harness_id: "mock".to_owned(),
+                title: Some(title.to_owned()),
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+                session_options: BTreeMap::new(),
+            }))
+            .await
+        {
+            Ok(CommandResponse::SessionCreate(res)) => res,
+            other => panic!("create {title} failed: {other:?}"),
+        };
+        let sid = created.session_id;
+        assert!(
+            client
+                .subscribe_cursor_confirmed(sub_id, &sid, None)
+                .await
+                .is_none()
+        );
+        let _ = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: format!("seed {title}"),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+                turn_options: BTreeMap::new(),
+            }))
+            .await
+            .expect("seed prompt");
+        let dl = Instant::now() + Duration::from_secs(5);
+        let cursor = loop {
+            let frame = client
+                .next_frame(dl.saturating_duration_since(Instant::now()))
+                .await
+                .expect("seed turn frame timeout");
+            if let ServerFrame::StreamDelta {
+                subscription_id,
+                frame: df,
+            } = frame
+                && subscription_id == sub_id
+                && df.delta.item_key.ends_with(":turn_end")
+            {
+                break StreamResumeCursor {
+                    generation: df.stamp.generation(),
+                    last_event_seq: df.stamp.event_seq().get(),
+                };
+            }
+        };
+        (sid, cursor)
+    }
+
+    let tmp = TempTestDir::new("r2-delayed-sub");
+    let data_dir = tmp.sub("data");
+    let log_dir = tmp.sub("logs");
+    let ws = tmp.sub("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+    let host = start_test_host(&data_dir, &log_dir, BTreeMap::new());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    let (sid_a, cursor_a) = create_and_finish_turn(&mut client, &ws, "r2-reset", "seed-a").await;
+    let (sid_b, cursor_b) = create_and_finish_turn(&mut client, &ws, "r2-silent", "seed-b").await;
+    assert_ne!(cursor_a.generation, cursor_b.generation);
+
+    // 卸载两个会话使其回落到冷态，并等待展示队列落盘清脏。
+    host.app().unload_session(&sid_a).await;
+    host.app().unload_session(&sid_b).await;
+    assert!(
+        host.wait_for_snapshot_writer(Duration::from_secs(5)),
+        "展示队列应完成落盘"
+    );
+
+    // 注入 160ms 冷恢复延迟（严格超过原 80ms 观察窗）。
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let inner = auriga_node::test_support::HostSnapshotReadAdapter::new(Arc::clone(
+        host.transcript_store().expect("transcript store"),
+    ));
+    host.app()
+        .session_hub()
+        .set_snapshot_read(Arc::new(DelayedAnchorRead {
+            target_sids: vec![sid_a.clone(), sid_b.clone()],
+            delay: Duration::from_millis(160),
+            hits: Arc::clone(&hits),
+            inner,
+        }));
+
+    drop(client);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+
+    // 1. 预期首帧（延迟 > 80ms）+ 旁路帧保留：先发起不立即消费的旁路 Watch，再以错代际游标订阅 sid_a。
+    client
+        .send_raw(ClientFrame::Subscribe {
+            subscription_id: "bypass-1".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::HostStatus,
+            },
+        })
+        .await;
+    let stale_cursor_a = StreamResumeCursor {
+        generation: cursor_b.generation,
+        last_event_seq: 1,
+    };
+    let t_reset = Instant::now();
+    let first_a = client
+        .subscribe_cursor_expect_frame(
+            "sub-delayed-a",
+            &sid_a,
+            Some(stale_cursor_a),
+            Duration::from_secs(5),
+        )
+        .await;
+    let reset_elapsed = t_reset.elapsed();
+    assert!(
+        matches!(
+            first_a,
+            ServerFrame::StreamReset {
+                ref subscription_id,
+                ..
+            } if subscription_id == "sub-delayed-a"
+        ),
+        "延迟冷恢复必须确定性等到 StreamReset，实际={first_a:?}"
+    );
+    assert!(
+        reset_elapsed >= Duration::from_millis(140),
+        "必须真实跨过原 80ms 窗口（实测={reset_elapsed:?}）"
+    );
+    let preserved_bypass_1 = client
+        .next_frame(Duration::from_secs(2))
+        .await
+        .expect("旁路帧 bypass-1 不得丢失");
+    assert!(
+        matches!(
+            preserved_bypass_1,
+            ServerFrame::WatchUpdate {
+                ref subscription_id,
+                ..
+            } if subscription_id == "bypass-1"
+        ),
+        "旁路帧顺序与标识必须保留，实际={preserved_bypass_1:?}"
+    );
+    // 退订阶段 1 旁路 Watch，避免冷恢复变更 active_sessions 后继续向 bypass-1 推送新 revision 干扰阶段 2 断言。
+    client
+        .send_raw(ClientFrame::Unsubscribe {
+            subscription_id: "bypass-1".to_owned(),
+        })
+        .await;
+    let unsub_dl = Instant::now() + Duration::from_secs(2);
+    loop {
+        let frame = client
+            .next_frame(unsub_dl.saturating_duration_since(Instant::now()))
+            .await
+            .expect("等待退订 bypass-1 超时");
+        if matches!(
+            frame,
+            ServerFrame::SubscriptionClosed {
+                ref subscription_id,
+                ..
+            } if subscription_id == "bypass-1"
+        ) {
+            break;
+        }
+    }
+
+    // 2. 正常静默订阅（延迟 > 80ms）+ 旁路帧保留：携带精确游标续订 sid_b，返回 None 且随后可正常接收增量。
+    client
+        .send_raw(ClientFrame::Subscribe {
+            subscription_id: "bypass-2".to_owned(),
+            target: SubscriptionTarget::Watch {
+                topic: WatchTopic::HostStatus,
+            },
+        })
+        .await;
+    let t_silent = Instant::now();
+    let silent_b = client
+        .subscribe_cursor_confirmed("sub-delayed-b", &sid_b, Some(cursor_b))
+        .await;
+    let silent_elapsed = t_silent.elapsed();
+    assert!(
+        silent_b.is_none(),
+        "干净冷会话携带精确游标在慢恢复下仍应静默确认，实际={silent_b:?}"
+    );
+    assert!(
+        silent_elapsed >= Duration::from_millis(140),
+        "静默确认必须等待慢冷恢复完全受理（实测={silent_elapsed:?}）"
+    );
+    let preserved_bypass_2 = client
+        .next_frame(Duration::from_secs(2))
+        .await
+        .expect("旁路帧 bypass-2 不得丢失");
+    assert!(
+        matches!(
+            preserved_bypass_2,
+            ServerFrame::WatchUpdate {
+                ref subscription_id,
+                ..
+            } if subscription_id == "bypass-2"
+        ),
+        "静默确认期间到达的旁路帧必须保留，实际={preserved_bypass_2:?}"
+    );
+
+    // 验证静默确认后立即发新 prompt 可从 sub-delayed-b 收到同代际顺序增量。
+    let _ = client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_b.clone(),
+            text: "post-silent-turn".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("post silent prompt");
+    let dl = Instant::now() + Duration::from_secs(5);
+    let mut delta_count = 0usize;
+    loop {
+        let frame = client
+            .next_frame(dl.saturating_duration_since(Instant::now()))
+            .await
+            .expect("post silent delta timeout");
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame: df,
+        } = frame
+            && subscription_id == "sub-delayed-b"
+        {
+            assert_eq!(df.stamp.generation(), cursor_b.generation);
+            assert!(df.stamp.event_seq().get() > cursor_b.last_event_seq);
+            delta_count += 1;
+            if df.delta.item_key.ends_with(":turn_end") {
+                break;
+            }
+        }
+    }
+    assert!(delta_count > 0);
+    let hit_list = hits.lock().unwrap().clone();
+    assert!(hit_list.contains(&sid_a) && hit_list.contains(&sid_b));
+    eprintln!(
+        "R2_REGRESSION reset_ms={} silent_ms={} bypass_preserved=2 hits={}",
+        reset_elapsed.as_millis(),
+        silent_elapsed.as_millis(),
+        hit_list.len()
+    );
+    drop(client);
+    host.shutdown().await;
 }
 
 struct BaselineDaemon(Child);
@@ -1423,21 +1759,23 @@ fn daem_006_cold_start_and_stop_samples() {
                 .spawn()
                 .expect("spawn foreground daemon"),
         );
-        while !matches!(
-            execute_local_admin_rpc(
+        let protection = loop {
+            if let Ok(CommandResponse::HostStatus(status)) = execute_local_admin_rpc(
                 &endpoint,
                 CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
                 Duration::from_millis(100),
-            ),
-            Ok(CommandResponse::HostStatus(_))
-        ) {
+            ) {
+                break status.key_protection;
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(3),
                 "startup probe timed out"
             );
             std::thread::sleep(Duration::from_millis(5));
-        }
+        };
         startup_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        println!("DAEM-006 round={round} protection={protection:?}");
+        assert_ne!(protection, auriga_protocol::KeyProtectionLevel::Unknown);
         if round == 0 {
             daem_006_sample_idle(daemon.0.id());
         }
@@ -1553,78 +1891,99 @@ async fn daem_006_stream_samples(client: &mut InProcessProtocolClient, session_i
 #[ignore = "DAEM-006: M1 release performance baseline"]
 async fn daem_006_release_performance_and_resource_baseline() {
     daem_006_cold_start_and_stop_samples();
+    daem_006_delivery_and_reap().await;
+}
+
+#[path = "headless_session_loop/management_tree.rs"]
+mod management_tree;
+
+#[tokio::test]
+async fn hintg_006_marker_without_grandchild_is_not_a_managed_pair() {
+    daem_006_tree_sample(false, true).await;
+}
+
+#[tokio::test]
+#[ignore = "HINTG-015 仅供首段失败后独立测量，不替代完整 DAEM-006"]
+async fn hintg_015_release_delivery_and_reap_diagnostic() {
+    daem_006_delivery_and_reap().await;
+}
+
+async fn daem_006_delivery_and_reap() {
+    eprintln!(
+        "DAEM-006 fixture={}",
+        find_mock_acp_exe().file_name().unwrap().to_string_lossy()
+    );
     let mut forced_reap_ms = Vec::new();
     for round in 0..3 {
-        let tmp = TempTestDir::new("daem006-stream");
-        let workspace = tmp.sub("ws");
-        fs::create_dir_all(&workspace).expect("workspace");
-        let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), BTreeMap::new());
-        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
-        let Ok(CommandResponse::SessionCreate(session)) = client
-            .send_command(CommandPayload::SessionCreate(SessionCreateParams {
-                workspace_path: workspace.to_string_lossy().into_owned(),
-                harness_id: "mock".to_owned(),
-                title: None,
-                model: None,
-                permission_mode: None,
-                use_worktree: None,
-                base_branch: None,
-                new_branch: None,
-                session_options: std::collections::BTreeMap::new(),
-            }))
-            .await
-        else {
-            panic!("baseline session creation failed")
-        };
-        client
-            .subscribe_cursor("baseline", &session.session_id, None)
-            .await;
-        if round == 0 {
-            daem_006_stream_samples(&mut client, &session.session_id).await;
-        }
-        client
-            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-                session_id: session.session_id,
-                text: "[HANG_GRANDCHILD]".to_owned(),
-                attachment_blob_ids: Vec::new(),
-                effort: None,
-                turn_options: std::collections::BTreeMap::new(),
-            }))
-            .await
-            .expect("start hanging prompt");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let ServerFrame::StreamDelta { frame, .. } =
-                    client.recv_frame().await.expect("hanging turn update")
-                    && frame.delta.text_delta.as_deref() == Some("grandchild-spawned")
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("hanging process tree ready");
-        let managed: Vec<_> = live_os_process_ids()
-            .expect("processes before shutdown")
-            .into_iter()
-            .filter(|&pid| host.process_registry().is_pid_managed(pid))
-            .collect();
-        let stop = Instant::now();
-        drop(client);
-        host.shutdown().await;
-        forced_reap_ms.push(stop.elapsed().as_secs_f64() * 1000.0);
-        assert!(
-            managed.len() >= 2,
-            "expected the ACP fixture and its child process"
-        );
-        let live = live_os_process_ids().expect("processes after shutdown");
-        assert!(
-            !managed.iter().any(|pid| live.contains(pid)),
-            "orphan survived shutdown"
-        );
+        forced_reap_ms.push(daem_006_tree_sample(round == 0, false).await.as_secs_f64() * 1000.0);
     }
     println!("DAEM-006 forced_reap_ms={forced_reap_ms:?}");
     assert!(forced_reap_ms.iter().all(|&ms| ms <= 10_000.0));
+}
+
+async fn daem_006_tree_sample(measure: bool, marker_only: bool) -> Duration {
+    let tmp = TempTestDir::new("daem006-stream");
+    let workspace = tmp.sub("ws");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let tree = management_tree::Records::new(&tmp);
+    let host = start_test_host(&tmp.sub("data"), &tmp.sub("logs"), tree.env());
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let Ok(CommandResponse::SessionCreate(session)) = client
+        .send_command(CommandPayload::SessionCreate(SessionCreateParams {
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            harness_id: "mock".to_owned(),
+            title: None,
+            model: None,
+            permission_mode: None,
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+            session_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+    else {
+        panic!("baseline session creation failed")
+    };
+    client
+        .subscribe_cursor("baseline", &session.session_id, None)
+        .await;
+    if measure {
+        daem_006_stream_samples(&mut client, &session.session_id).await;
+    }
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session.session_id,
+            text: if marker_only {
+                "[HANG_GRANDCHILD][MARKER_ONLY]"
+            } else {
+                "[HANG_GRANDCHILD]"
+            }
+            .to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect("start hanging prompt");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerFrame::StreamDelta { frame, .. } =
+                client.recv_frame().await.expect("hanging turn update")
+                && frame.delta.text_delta.as_deref() == Some("grandchild-spawned")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("hanging process tree ready");
+    let managed = tree.observe(&host, marker_only).await;
+    let stop = Instant::now();
+    drop(client);
+    host.shutdown().await;
+    let elapsed = stop.elapsed();
+    management_tree::verify_reaped(&host, &managed);
+    elapsed
 }
 
 const ACP_PROBE_SUBSCRIPTION: &str = "acp-acceptance";

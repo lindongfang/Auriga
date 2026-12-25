@@ -274,11 +274,14 @@ impl LiveResources {
                 .into_iter()
                 .chain(self.stderr_thread),
         );
-        self.group
-            .terminate_and_wait(force)
-            .map_err(|err| DriverError::ShutdownFailed {
-                reason: err.to_string(),
-            })
+        let term_res = self.group.terminate_and_wait(force);
+        let diag = self.group.last_termination_diagnostics();
+        term_res.map_err(|err| DriverError::ShutdownFailed {
+            reason: match diag {
+                Some(diag) => format!("{err} ({diag})"),
+                None => err.to_string(),
+            },
+        })
     }
 }
 

@@ -2,9 +2,10 @@
 use super::{Directory, Fault, File, Identity, Kind, Path, io};
 use std::os::windows::{
     ffi::OsStrExt,
+    fs::OpenOptionsExt,
     io::{AsRawHandle, FromRawHandle},
 };
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use windows_sys::Win32::{
     Foundation::{INVALID_HANDLE_VALUE, LocalFree},
     Security::{
@@ -24,8 +25,8 @@ use windows_sys::Win32::{
         FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
-        FileBasicInfo, FileDispositionInfo, GetFileInformationByHandle, OPEN_EXISTING,
-        READ_CONTROL, SetFileInformationByHandle,
+        FileBasicInfo, FileDispositionInfo, GetFileInformationByHandle, READ_CONTROL,
+        SetFileInformationByHandle,
     },
 };
 
@@ -160,7 +161,8 @@ pub(super) fn mkdir(parent: &Directory, name: &str) -> Result<(), Fault> {
     trust_parent(&parent.pin.handle)?;
     let sd = descriptor(true)?;
     // SAFETY: 有效路径与存活的访问控制描述符。
-    if unsafe { CreateDirectoryW(wide(&parent.path.join(name)).as_ptr(), &attrs(&sd)) } == 0 {
+    if unsafe { CreateDirectoryW(wide(&parent.native_path.join(name)).as_ptr(), &attrs(&sd)) } == 0
+    {
         return Err(last());
     }
     Ok(())
@@ -203,23 +205,12 @@ fn open_with_share(
         };
     let share =
         FILE_SHARE_READ | FILE_SHARE_WRITE | if share_delete { FILE_SHARE_DELETE } else { 0 };
-    // SAFETY: 只打开对象自身，不跟随重解析点，返回值交给 File。
-    let raw = unsafe {
-        CreateFileW(
-            wide(path).as_ptr(),
-            access,
-            share,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            null_mut(),
-        )
-    };
-    if raw == INVALID_HANDLE_VALUE {
-        return Err(last());
-    }
-    // SAFETY: 新取得的有效句柄只移交一次。
-    let f = unsafe { File::from_raw_handle(raw) };
+    // 让标准库按 Windows 路径规则处理原始输入和长路径。打开对象自身，不跟随末级重解析点。
+    let f = File::options()
+        .access_mode(access)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
     check_type(&f, dir)?;
     Ok(f)
 }
@@ -254,7 +245,7 @@ pub(super) fn create(parent: &Directory, name: &str) -> Result<File, Fault> {
     // SAFETY: 独占创建，授权在首次打开时生效。
     let raw = unsafe {
         CreateFileW(
-            wide(&parent.path.join(name)).as_ptr(),
+            wide(&parent.native_path.join(name)).as_ptr(),
             FILE_GENERIC_READ | FILE_GENERIC_WRITE,
             FILE_SHARE_READ,
             &attrs(&sd),
@@ -404,6 +395,35 @@ pub(super) fn unlink(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_attempt_reports_sharing_violation_and_releases_handles() {
+        use super::super::{Budget, Selection, Stage};
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = Directory::temporary("auri-single-attempt").unwrap();
+        let path = root.directory().path().join("held");
+        std::fs::write(&path, b"keep").unwrap();
+        let reader = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let mut budget = Budget::single_attempt();
+        let report = root.sweep(&mut budget, |_, _, _| Selection::RemoveFile);
+        assert_eq!(
+            (report.deleted, report.failed, budget.retries_performed()),
+            (0, 1, 0)
+        );
+        let err = report.samples[0];
+        assert_eq!(
+            (err.stage, err.kind, err.code),
+            (Stage::Remove, Kind::Occupied, Some(32))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+        root.remove_empty().unwrap();
+    }
+
     #[test]
     fn plat_109_rollback_blocked_by_reader_keeps_original_error() {
         use super::super::{Disposition, Effect, Stage};
@@ -627,6 +647,12 @@ mod tests {
                     Kind::Permission
                 );
             }
+            std::fs::remove_dir(&path).unwrap();
+            root.directory()
+                .private(name)
+                .unwrap()
+                .check_empty()
+                .unwrap();
             std::fs::remove_dir(path).unwrap();
         }
         root.remove_empty().unwrap();

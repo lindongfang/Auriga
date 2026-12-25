@@ -7,9 +7,9 @@ use std::collections::VecDeque;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 static PERM_REQ_SEQ: AtomicU64 = AtomicU64::new(9001);
@@ -27,14 +27,26 @@ use auriga_protocol::{
 };
 use serde_json::Value;
 
+#[path = "fixtures/desktop/mod.rs"]
+mod package_driver;
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if package_driver::run_if_selected("agy", &args) {
+        return;
+    }
     if args.iter().any(|a| a == "--role=grandchild-sleep") {
         run_grandchild_sleep();
         return;
     }
     if args.iter().any(|a| a == "--role=crash-worker") {
-        run_crash_worker();
+        #[cfg(windows)]
+        observe_crash_worker_launch();
+        run_crash_worker(false);
+        return;
+    }
+    if args.iter().any(|a| a == "--role=crash-store-worker") {
+        run_crash_worker(true);
         return;
     }
     if args.iter().any(|a| a == "--role=pi-mock") {
@@ -56,6 +68,7 @@ fn main() {
 }
 
 fn run_grandchild_sleep() {
+    record_fixture_launch("AURIGA_TEST_GRANDCHILD_LOG");
     let _lock = env::var_os("AURIGA_GRANDCHILD_LOCK_PATH").and_then(|p| {
         let lock_path = PathBuf::from(p);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -77,11 +90,66 @@ fn run_grandchild_sleep() {
     }
 }
 
-fn run_crash_worker() {
+fn crash_registry(
+    mock_exe: PathBuf,
+    ids_out: &std::path::Path,
+    grandchild_lock: &std::path::Path,
+) -> HarnessRegistryConfig {
+    let mut harness_reg = HarnessRegistryConfig::new();
+    let mut envs = std::collections::BTreeMap::new();
+    envs.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    envs.insert(
+        "AURIGA_MOCK_PID_LOG".to_owned(),
+        ids_out
+            .with_added_extension("pids")
+            .to_str()
+            .expect("PID log path")
+            .to_owned(),
+    );
+    envs.insert(
+        "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
+        grandchild_lock.to_string_lossy().into_owned(),
+    );
+    harness_reg.register(
+        "mock",
+        HarnessCommandSpec {
+            program: mock_exe,
+            args: Vec::new(),
+            env_overrides: envs,
+            ..HarnessCommandSpec::default()
+        },
+    );
+    harness_reg
+}
+
+// 只取本次工作进程的受控启动类别。独立 cwd 对照不能代表实际请求的系统错误。
+#[cfg(windows)]
+fn observe_crash_worker_launch() {
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+    let launch = tracing_subscriber::fmt::layer()
+        .without_time()
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .with_filter(filter_fn(|meta| {
+            meta.target().ends_with("::harness_adapter::bridge")
+                && meta.fields().field("category").is_some()
+        }));
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(launch))
+        .expect("crash worker diagnostics");
+}
+
+fn run_crash_worker(distinct_workspace: bool) {
     let data_dir = PathBuf::from(env::var_os("AURIGA_CRASH_DATA_DIR").expect("data_dir"));
     let mock_exe = PathBuf::from(env::var_os("AURIGA_CRASH_MOCK_EXE").expect("mock_exe"));
     let signal_file = PathBuf::from(env::var_os("AURIGA_CRASH_SIGNAL_FILE").expect("signal"));
     let ids_out = PathBuf::from(env::var_os("AURIGA_CRASH_IDS_OUT").expect("ids_out"));
+    let workspace = if distinct_workspace {
+        let ws = ids_out.with_added_extension("workspace");
+        fs::create_dir(&ws).expect("independent workspace");
+        ws
+    } else {
+        data_dir.clone()
+    };
     let grandchild_lock = PathBuf::from(
         env::var_os("AURIGA_CRASH_GRANDCHILD_LOCK")
             .unwrap_or_else(|| data_dir.join("gc.lock").into()),
@@ -93,22 +161,7 @@ fn run_crash_worker() {
         .expect("tokio rt");
 
     rt.block_on(async move {
-        let mut harness_reg = HarnessRegistryConfig::new();
-        let mut envs = std::collections::BTreeMap::new();
-        envs.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
-        envs.insert(
-            "AURIGA_GRANDCHILD_LOCK_PATH".to_owned(),
-            grandchild_lock.to_string_lossy().into_owned(),
-        );
-        harness_reg.register(
-            "mock",
-            HarnessCommandSpec {
-                program: mock_exe,
-                args: Vec::new(),
-                env_overrides: envs,
-                ..HarnessCommandSpec::default()
-            },
-        );
+        let harness_reg = crash_registry(mock_exe, &ids_out, &grandchild_lock);
         let paths = HostPaths::from_data_dir(&data_dir, data_dir.join("logs")).expect("paths");
         let mut cfg = HeadlessHostConfig::for_paths(paths).expect("host config");
         cfg.keyvault_prefer_hardware = false;
@@ -127,16 +180,16 @@ fn run_crash_worker() {
         let mut buffered: VecDeque<ServerFrame> = VecDeque::new();
 
         // 会话 B：完成一整轮后卸载排空，确保从 active_dirty_sessions 移除。
-        let sid_b = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "clean-b").await;
+        let sid_b = create_session_rpc(&tx, &mut rx, &mut buffered, &workspace, "clean-b").await;
         sub_session_rpc(&tx, "sub-b", &sid_b, None).await;
         send_prompt_rpc(&tx, &mut rx, &mut buffered, &sid_b, "hello clean").await;
-        wait_turn_done(&mut rx, &mut buffered, "sub-b").await;
+        let last_b = wait_turn_done(&mut rx, &mut buffered, "sub-b").await;
         host.app().unload_session(&sid_b).await;
         let ts = host.transcript_store().expect("transcript");
-        wait_until_dirty_state(ts, &sid_b, false).await;
+        let mark_b = wait_for_persisted(ts, &sid_b, false, last_b).await;
 
         // 会话 A：发送阻塞慢提示词，收到首条流式输出且确认落入 active_dirty_sessions 后挂起等待被强杀。
-        let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &data_dir, "dirty-a").await;
+        let sid_a = create_session_rpc(&tx, &mut rx, &mut buffered, &workspace, "dirty-a").await;
         sub_session_rpc(&tx, "sub-a", &sid_a, None).await;
         send_prompt_rpc(
             &tx,
@@ -146,27 +199,38 @@ fn run_crash_worker() {
             "[SLOW_HOLD] keep active",
         )
         .await;
-        loop {
+        let last_a = loop {
             let next = if let Some(f) = buffered.pop_front() {
                 Some(f)
             } else {
                 rx.recv().await
             };
-            let Some(frame) = next else {
-                break;
-            };
             if let ServerFrame::StreamDelta {
-                subscription_id, ..
-            } = frame
+                subscription_id,
+                frame,
+            } = next.expect("live dirty stream")
                 && subscription_id == "sub-a"
+                && frame.delta.text_delta.as_deref() == Some("holding-chunk-1")
             {
-                break;
+                break frame.stamp;
             }
-        }
-        wait_until_dirty_with_watermark(ts, &sid_a).await;
-
+        };
+        let mark_a = wait_for_persisted(ts, &sid_a, true, last_a).await;
         fs::write(&ids_out, format!("{sid_a}\n{sid_b}")).expect("write ids");
-        fs::write(&signal_file, "READY").expect("write signal");
+        fs::write(
+            ids_out.with_added_extension("points"),
+            format!(
+                "{} {}\n{} {}\n",
+                mark_a.generation.encode_token(),
+                mark_a.last_event_seq,
+                mark_b.generation.encode_token(),
+                mark_b.last_event_seq
+            ),
+        )
+        .expect("save observed watermarks");
+        let pending = signal_file.with_added_extension("pending");
+        fs::write(&pending, "READY").expect("write signal");
+        fs::rename(pending, &signal_file).expect("publish ready");
 
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -174,38 +238,27 @@ fn run_crash_worker() {
     });
 }
 
-async fn wait_until_dirty_with_watermark(ts: &auriga_transcript_store::TranscriptStore, sid: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(snap) = ts.recovery_snapshot(sid)
-            && snap.is_dirty
-            && snap.watermark.is_some()
-        {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "等待会话 {sid} dirty=true 且写入水位落盘超时"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn wait_until_dirty_state(
+// 读取真正落盘的水位，不主动排空 A，也不把仅有脏标当作首条输出已落盘。
+async fn wait_for_persisted(
     ts: &auriga_transcript_store::TranscriptStore,
     sid: &str,
-    expected_dirty: bool,
-) {
+    dirty: bool,
+    observed: auriga_protocol::TimelineEventStamp,
+) -> auriga_transcript_store::TranscriptWatermark {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(snap) = ts.recovery_snapshot(sid)
-            && snap.is_dirty == expected_dirty
+            && snap.is_dirty == dirty
+            && let Some(mark) = snap.watermark
+            && mark.generation == observed.generation()
+            && mark.last_event_seq >= observed.event_seq().get()
+            && !mark.has_write_gap
         {
-            return;
+            return mark;
         }
         assert!(
             Instant::now() < deadline,
-            "等待会话 {sid} dirty={expected_dirty} 超时"
+            "等待真实落盘水位超时，dirty={dirty}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -218,7 +271,8 @@ async fn create_session_rpc(
     ws: &std::path::Path,
     title: &str,
 ) -> String {
-    let req_id = format!("cr-{title}");
+    // 独立工作进程可在已有历史的同一数据根发起不同创建请求。
+    let req_id = format!("cr-{}-{title}", std::process::id());
     tx.send(ClientFrame::Command {
         request_id: req_id.clone(),
         command: CommandPayload::SessionCreate(SessionCreateParams {
@@ -238,14 +292,19 @@ async fn create_session_rpc(
     while let Some(frame) = rx.recv().await {
         if let ServerFrame::CommandResult {
             request_id,
-            outcome:
-                CommandOutcome::Ok {
-                    response: CommandResponse::SessionCreate(res),
-                },
+            outcome,
         } = &frame
             && request_id == &req_id
         {
-            return res.session_id.clone();
+            match outcome {
+                CommandOutcome::Ok {
+                    response: CommandResponse::SessionCreate(res),
+                } => return res.session_id.clone(),
+                CommandOutcome::Err { category, .. } => {
+                    panic!("DAEM-005 create rejected {category:?}")
+                }
+                CommandOutcome::Ok { .. } => panic!("unexpected create response"),
+            }
         }
         buffered.push_back(frame);
     }
@@ -291,29 +350,34 @@ async fn send_prompt_rpc(
     .await
     .expect("send prompt");
     while let Some(frame) = rx.recv().await {
-        if let ServerFrame::CommandResult { request_id, .. } = &frame
+        if let ServerFrame::CommandResult {
+            request_id,
+            outcome,
+        } = &frame
             && request_id == &req_id
         {
+            if let CommandOutcome::Err { category, .. } = outcome {
+                panic!("DAEM-005 prompt rejected {category:?}");
+            }
             return;
         }
         buffered.push_back(frame);
     }
+    panic!("prompt channel closed");
 }
 
 async fn wait_turn_done(
     rx: &mut tokio::sync::mpsc::Receiver<ServerFrame>,
     buffered: &mut VecDeque<ServerFrame>,
     sub_id: &str,
-) {
+) -> auriga_protocol::TimelineEventStamp {
     loop {
         let next = if let Some(f) = buffered.pop_front() {
             Some(f)
         } else {
             rx.recv().await
         };
-        let Some(frame) = next else {
-            break;
-        };
+        let frame = next.expect("clean terminal delta");
         if let ServerFrame::StreamDelta {
             subscription_id,
             frame: f,
@@ -321,35 +385,67 @@ async fn wait_turn_done(
             && subscription_id == sub_id
             && f.delta.item_key.ends_with(":turn_end")
         {
-            return;
+            return f.stamp;
         }
     }
 }
 
 // ============================= 纯净 ACP stdio 模拟桩 =============================
 
+/// 跨进程与多线程安全的单次完整字节块追加写入。
+///
+/// 进程内通过静态互斥锁串行，跨进程通过同目录边车锁文件（`<path>.lock`）调用标准库
+/// `File::lock` 获取 OS 级排他锁：既满足 Windows `LockFileEx` 所需读写访问权限，
+/// 又避免 Windows 强制字节范围锁阻塞测试进程对目标日志/计数文件的并发只读轮询。
+fn append_bytes_locked(path: &Path, bytes: &[u8]) {
+    static FILE_APPEND_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = FILE_APPEND_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let lock_path = path.with_added_extension("lock");
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap_or_else(|err| panic!("open mock acp lock {}: {err}", lock_path.display()));
+    lock_file
+        .lock()
+        .unwrap_or_else(|err| panic!("lock mock acp lock {}: {err}", lock_path.display()));
+    let write_res = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.flush()));
+    let unlock_res = lock_file.unlock();
+    write_res.unwrap_or_else(|err| panic!("write mock acp log {}: {err}", path.display()));
+    unlock_res.unwrap_or_else(|err| panic!("unlock mock acp lock {}: {err}", lock_path.display()));
+}
+
+fn append_line_locked(path: &Path, line: &str) {
+    let mut buf = Vec::with_capacity(line.len() + 1);
+    buf.extend_from_slice(line.as_bytes());
+    buf.push(b'\n');
+    append_bytes_locked(path, &buf);
+}
+
 fn mock_stdin() -> mpsc::Receiver<String> {
     let (line_tx, line_rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         // 审批回复和回合取消会被内层循环直接消费，在分发前记录一致性测试的受控输入。
-        let mut capture = env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").map(|path| {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .expect("open fixture log")
-        });
+        let capture_path = env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").map(PathBuf::from);
         // 仅为计数夹具记录方法，覆盖内层等待和外层循环之间的重复取消。
         let count_input = env::var_os("AURIGA_MOCK_COUNT_DISPATCH").is_some();
         let stdin = std::io::stdin();
         let mut reader = BufReader::new(stdin.lock());
         let mut buf = String::new();
         while reader.read_line(&mut buf).unwrap_or(0) > 0 {
+            if let Some(path) = capture_path.as_deref() {
+                append_bytes_locked(path, format!("{}\t{buf}", std::process::id()).as_bytes());
+            }
             let trimmed = buf.trim().to_owned();
             buf.clear();
-            if let Some(file) = &mut capture {
-                writeln!(file, "{trimmed}").expect("capture fixture request");
-            }
             if count_input && let Ok(message) = serde_json::from_str::<Value>(&trimmed) {
                 match message["method"].as_str() {
                     Some("session/cancel") => record_counter_event("wire_cancel"),
@@ -366,19 +462,22 @@ fn mock_stdin() -> mpsc::Receiver<String> {
     line_rx
 }
 
-fn record_mock_pid_log() {
-    if let Some(pid_log) = env::var_os("AURIGA_MOCK_PID_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(pid_log)
-    {
-        let _ = writeln!(f, "{}", std::process::id());
+fn record_fixture_launch(variable: &str) {
+    if let Some(pid_log) = env::var_os(variable).map(PathBuf::from) {
+        let pid = std::process::id();
+        let creation = auriga_platform::process::test_current_process_creation().unwrap_or(0);
+        append_line_locked(
+            &pid_log.with_added_extension("creation"),
+            &format!("{pid} {creation}"),
+        );
+        append_line_locked(&pid_log, &pid.to_string());
     }
-    if let Some(spawn_file) = env::var_os("MOCK_ACP_SPAWN_COUNT_FILE")
-        && let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(spawn_file)
-    {
-        let _ = writeln!(f, "spawn:{}", std::process::id());
+}
+
+fn record_mock_pid_log() {
+    record_fixture_launch("AURIGA_MOCK_PID_LOG");
+    if let Some(spawn_file) = env::var_os("MOCK_ACP_SPAWN_COUNT_FILE").map(PathBuf::from) {
+        append_line_locked(&spawn_file, &format!("spawn:{}", std::process::id()));
     }
     if let Some(dump_path) = env::var_os("AURIGA_MOCK_ENV_DUMP_FILE") {
         let path_val = env::var("PATH").unwrap_or_default();
@@ -521,6 +620,7 @@ fn dispatch_mock_session_restore(
                 || env::var("AURIGA_MOCK_FAIL_RESUME_AND_LOAD").as_deref() == Ok("1")
                 || env::var_os("AURIGA_MOCK_LOAD_UPDATE_COUNT").is_some()
                 || env::var_os("AURIGA_MOCK_LOAD_ITEM_BYTES").is_some()
+                || env::var_os("AURIGA_MOCK_PREVIEW_ITEMS").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_DELAY_MS").is_some()
                 || env::var_os("MOCK_ACP_PREVIEW_HOLD").is_some() =>
         {
@@ -656,13 +756,9 @@ fn dispatch_mock_session_prompt(
     restored_child_pending: &mut bool,
 ) -> bool {
     record_counter_event("session_prompt");
-    if let Some(capture_path) = env::var_os("AURIGA_MOCK_CAPTURED_PROMPTS_FILE")
-        && let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(capture_path)
+    if let Some(capture_path) = env::var_os("AURIGA_MOCK_CAPTURED_PROMPTS_FILE").map(PathBuf::from)
     {
-        let _ = writeln!(f, "{msg}");
+        append_line_locked(&capture_path, &msg.to_string());
     }
     let text = mock_prompt_text(msg);
     if let Ok(stderr_msg) = env::var("MOCK_ACP_PROMPT_EXIT_STDERR")
@@ -757,10 +853,8 @@ fn handle_mock_session_resume(
     record_counter_event("session_resume");
     let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
     req_sid.clone_into(active_session);
-    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-    {
-        let _ = writeln!(f, "resume:{req_sid}");
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG").map(PathBuf::from) {
+        append_line_locked(&log_path, &format!("resume:{req_sid}"));
     }
     write_json(
         stdout,
@@ -899,16 +993,15 @@ fn handle_mock_initialize(
     mock_result(stdout, id, &result);
 }
 
-fn record_b03_wire(wire_log_path: Option<&std::path::Path>, method: &str, params: &Value) {
+fn record_b03_wire(wire_log_path: Option<&Path>, method: &str, params: &Value) {
     if let Some(lp) = wire_log_path
         && !method.is_empty()
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp)
     {
-        let _ = writeln!(f, "RPC:{method}:{params}");
+        append_line_locked(lp, &format!("RPC:{method}:{params}"));
     }
 }
 
-fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
+fn record_probe_spawn_event(probe_log_path: Option<&Path>) {
     let Some(lp) = probe_log_path else {
         return;
     };
@@ -921,33 +1014,38 @@ fn record_probe_spawn_event(probe_log_path: Option<&std::path::Path>) {
                 .into_owned()
         })
         .unwrap_or_default();
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp) {
-        let entry = serde_json::json!({
-            "event": "spawn",
-            "pid": std::process::id(),
-            "cwd": cwd,
-            "argCount": env::args_os().skip(1).count(),
-        });
-        let _ = writeln!(f, "{entry}");
+    let mut entry = serde_json::json!({
+        "event": "spawn",
+        "pid": std::process::id(),
+        "created": auriga_platform::process::test_current_process_creation(),
+        "cwd": cwd,
+        "argCount": env::args_os().skip(1).count(),
+    });
+    if env::var_os("AURIGA_MOCK_ACP_STDIN_LOG").is_some() {
+        entry["args"] = serde_json::json!(env::args().skip(1).collect::<Vec<_>>());
+        entry["environmentMatches"] = serde_json::json!(
+            env::var_os("AURIGA_LOCAL_IPC_ENDPOINT").is_none()
+                && env::var("AURIGA_TEST_OVERRIDE").as_deref() == Ok("hdzoverride")
+                && env::var("AURIGA_TEST_PASSTHROUGH").as_deref() == Ok("hdz透传")
+        );
     }
+    append_line_locked(lp, &entry.to_string());
 }
 
-fn record_probe_rpc_event(probe_log_path: Option<&std::path::Path>, method: &str, params: &Value) {
+fn record_probe_rpc_event(probe_log_path: Option<&Path>, method: &str, params: &Value) {
     let Some(lp) = probe_log_path else {
         return;
     };
     if method.is_empty() {
         return;
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(lp) {
-        let entry = serde_json::json!({
-            "event": "rpc",
-            "pid": std::process::id(),
-            "method": method,
-            "params": params,
-        });
-        let _ = writeln!(f, "{entry}");
-    }
+    let entry = serde_json::json!({
+        "event": "rpc",
+        "pid": std::process::id(),
+        "method": method,
+        "params": params,
+    });
+    append_line_locked(lp, &entry.to_string());
 }
 
 fn merge_dynamic_models_file(result: &mut Value) {
@@ -993,7 +1091,7 @@ fn handle_b03_session_config_rpc(
             &serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "error": { "code": -32601, "message": format!("Method rejected: {method}") }
+                "error": { "code": -32601, "message": format!("Method rejected: {method} DCR_NATIVE_PRIVATE") }
             }),
         );
     } else {
@@ -1080,10 +1178,8 @@ fn mock_finish_adjacent_child(
 }
 
 fn mock_init(params: &Value, v2: bool, replay: bool, pi_compat_mode: bool) -> Value {
-    if let Some(cap_path) = env::var_os("AURIGA_MOCK_CAPTURE_INITIALIZE_FILE")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(cap_path)
-    {
-        let _ = writeln!(f, "{params}");
+    if let Some(cap_path) = env::var_os("AURIGA_MOCK_CAPTURE_INITIALIZE_FILE").map(PathBuf::from) {
+        append_line_locked(&cap_path, &params.to_string());
     }
     if pi_compat_mode {
         assert_eq!(params["protocolVersion"], 2);
@@ -1348,6 +1444,17 @@ fn mock_initialize_result(params: &Value, v2: bool, replay: bool) -> Value {
         assert!(params["info"]["version"].is_string());
         assert!(params.get("clientInfo").is_none());
         assert!(params.get("clientCapabilities").is_none());
+        if env::var_os("AURIGA_MOCK_ACP_NO_RESUME_SESSION").is_some() {
+            let mut capabilities = serde_json::json!({ "loadSession": true });
+            if let Some(prompt_caps) = custom_prompt_caps {
+                capabilities["promptCapabilities"] = prompt_caps;
+            }
+            return serde_json::json!({
+                "protocolVersion": 2,
+                "info": info,
+                "agentCapabilities": capabilities
+            });
+        }
         let mut session_obj = serde_json::Map::new();
         if list_sessions {
             session_obj.insert("list".to_owned(), serde_json::json!({}));
@@ -1451,10 +1558,8 @@ fn mock_restore(
             emit_chunk(stdout, sid, "replayed-history");
         }
     }
-    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-    {
-        let _ = writeln!(f, "resume:{sid}");
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG").map(PathBuf::from) {
+        append_line_locked(&log_path, &format!("resume:{sid}"));
     }
     let mut result = serde_json::json!({});
     merge_session_extra_file(&mut result, "AURIGA_MOCK_ACP_RESTORE_EXTRA_FILE");
@@ -2480,11 +2585,22 @@ fn handle_mock_session_load(
     record_counter_event("session_load");
     let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
     req_sid.clone_into(active_session);
-    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-    {
-        let _ = writeln!(f, "load:{req_sid}");
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_RESUME_LOG").map(PathBuf::from) {
+        append_line_locked(&log_path, &format!("load:{req_sid}"));
     }
+    emit_mock_history(active_session, stdout);
+    write_json(
+        stdout,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "sessionId": active_session }
+        }),
+    );
+    emit_trailing_self_b_after_a(active_session, stdout);
+}
+
+fn emit_mock_history(active_session: &str, stdout: &mut impl Write) {
     let update_count: usize = env::var("AURIGA_MOCK_LOAD_UPDATE_COUNT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -2498,13 +2614,18 @@ fn handle_mock_session_load(
     if inject_cross_scope {
         emit_mock_cross_scope_noise(active_session, stdout);
     }
-    for idx in 0..update_count {
+    let custom: Option<Vec<String>> = env::var_os("AURIGA_MOCK_PREVIEW_ITEMS")
+        .map(|p| serde_json::from_slice(&fs::read(p).unwrap()).unwrap());
+    for idx in 0..custom.as_ref().map_or(update_count, Vec::len) {
         let update_kind = if idx == 0 {
             "user_message_chunk"
         } else {
             "agent_message_chunk"
         };
-        let msg_text = build_mock_load_message_text(idx, item_min_bytes);
+        let msg_text = custom.as_ref().map_or_else(
+            || build_mock_load_message_text(idx, item_min_bytes),
+            |items| items[idx].clone(),
+        );
         write_json(
             stdout,
             &serde_json::json!({
@@ -2525,15 +2646,6 @@ fn handle_mock_session_load(
             }),
         );
     }
-    write_json(
-        stdout,
-        &serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "sessionId": active_session }
-        }),
-    );
-    emit_trailing_self_b_after_a(active_session, stdout);
 }
 
 fn build_mock_load_message_text(idx: usize, item_min_bytes: usize) -> String {
@@ -2593,10 +2705,8 @@ fn handle_mock_session_delete(msg: &Value, id: Option<&Value>, stdout: &mut impl
     }
     record_counter_event("session_delete");
     let req_sid = msg["params"]["sessionId"].as_str().unwrap_or("missing");
-    if let Some(log_path) = env::var_os("AURIGA_MOCK_DELETE_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path)
-    {
-        let _ = writeln!(f, "delete:{req_sid}");
+    if let Some(log_path) = env::var_os("AURIGA_MOCK_DELETE_LOG").map(PathBuf::from) {
+        append_line_locked(&log_path, &format!("delete:{req_sid}"));
     }
     write_json(
         stdout,
@@ -2659,6 +2769,29 @@ fn handle_slow_cancel_prompt(
     );
 }
 
+// IVW-023 的固定合成资源由配对客户端正常暂存。仅在专用请求中发出工具引用。
+fn handle_ivw_023_scenario(
+    sid: &str,
+    text: &str,
+    id: Option<&Value>,
+    stdout: &mut impl Write,
+) -> bool {
+    if text != "[IVW023_TOOL_LINK]" {
+        return false;
+    }
+    v2_update(
+        stdout,
+        sid,
+        &serde_json::json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "ivw023-read",
+            "kind": "read", "status": "completed", "isComplete": true,
+            "content": { "type": "text", "text": "[Read] auriga-blob://localhost/ivw023-tool-0001" }
+        }),
+    );
+    mock_result(stdout, id, &serde_json::json!({ "stopReason": "end_turn" }));
+    true
+}
+
 fn handle_mock_prompt(
     sid: &str,
     text: &str,
@@ -2680,7 +2813,9 @@ fn handle_mock_prompt(
     }
 
     if text.starts_with("[HANG_GRANDCHILD]") {
-        if let Ok(exe) = env::current_exe() {
+        if text != "[HANG_GRANDCHILD][MARKER_ONLY]"
+            && let Ok(exe) = env::current_exe()
+        {
             let mut cmd = std::process::Command::new(exe);
             cmd.arg("--role=grandchild-sleep")
                 .stdin(std::process::Stdio::null())
@@ -2756,7 +2891,8 @@ fn handle_mock_prompt(
         return;
     }
 
-    if handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
+    if handle_ivw_023_scenario(sid, text, id, stdout)
+        || handle_wp2_v1_scenario(sid, text, id, line_rx, stdout)
         || handle_agy_guardrail_v1_scenario(sid, text, id, stdout)
     {
         return;
@@ -2962,6 +3098,17 @@ fn handle_interactive_permission_prompt(
 ) {
     let perm_req_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     emit_chunk(stdout, sid, "perm-before ");
+    send_interactive_permission(sid, perm_req_id, stdout);
+    finish_interactive_permission(sid, perm_req_id, prompt_rpc_id, line_rx, stdout);
+}
+
+fn send_interactive_permission(sid: &str, perm_req_id: u64, stdout: &mut impl Write) {
+    if let Ok(options) = env::var("AURIGA_MOCK_PERMISSION_OPTIONS") {
+        let session = serde_json::to_string(sid).unwrap();
+        writeln!(stdout,r#"{{"jsonrpc":"2.0","id":{perm_req_id},"method":"session/request_permission","params":{{"sessionId":{session},"toolCall":{{"toolCallId":"chosen-id","id":"other-id","toolName":"chosen-name","name":"other"}},"options":{options}}}}}"#).unwrap();
+        stdout.flush().unwrap();
+        return;
+    }
     write_json(
         stdout,
         &serde_json::json!({
@@ -3000,7 +3147,15 @@ fn handle_interactive_permission_prompt(
             }
         }),
     );
+}
 
+fn finish_interactive_permission(
+    sid: &str,
+    perm_req_id: u64,
+    prompt_rpc_id: Option<&Value>,
+    line_rx: &mpsc::Receiver<String>,
+    stdout: &mut impl Write,
+) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut decision_outcome: Option<Value> = None;
     while Instant::now() < deadline {
@@ -3066,11 +3221,11 @@ fn handle_interactive_permission_prompt(
 }
 
 fn record_counter_event(tag: &str) {
-    if let Some(path) = env::var_os("AURIGA_MOCK_COUNTERS_FILE")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path)
-    {
-        let _ = writeln!(f, "{tag}");
-    }
+    // 跨进程及同进程读取/审批线程可同时记录事件，统一经排他文件锁整行落盘。
+    let Some(path) = env::var_os("AURIGA_MOCK_COUNTERS_FILE").map(PathBuf::from) else {
+        return;
+    };
+    append_line_locked(&path, tag);
 }
 
 fn emit_chunk(stdout: &mut impl Write, sid: &str, chunk_text: &str) {
@@ -3444,10 +3599,8 @@ fn handle_pi_plan_check_prompt(
 }
 
 fn record_elicitation_mock_event(line: &str) {
-    if let Some(path) = env::var_os("AURIGA_MOCK_ELICITATION_LOG")
-        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path)
-    {
-        let _ = writeln!(f, "{line}");
+    if let Some(path) = env::var_os("AURIGA_MOCK_ELICITATION_LOG").map(PathBuf::from) {
+        append_line_locked(&path, line);
     }
 }
 
@@ -3473,6 +3626,18 @@ fn read_rpc_response_by_id(
     None
 }
 
+fn wait_elicit_gate_file(gate_dir: &std::path::Path, name: &str) -> bool {
+    let path = gate_dir.join(name);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if path.is_file() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle_elicitation_prompt(
     sid: &str,
@@ -3481,6 +3646,72 @@ fn handle_elicitation_prompt(
     line_rx: &mpsc::Receiver<String>,
     stdout: &mut impl Write,
 ) {
+    if text.starts_with("[ELICIT_IDLE_WARN_THEN_HOLD") {
+        let gate_dir = env::var_os("AURIGA_MOCK_ELICIT_GATE_DIR").map(PathBuf::from);
+        let gate_tag = text
+            .strip_prefix("[ELICIT_IDLE_WARN_THEN_HOLD:")
+            .and_then(|rest| rest.split(']').next())
+            .filter(|tag| !tag.is_empty());
+        if let (Some(dir), Some(tag)) = (&gate_dir, gate_tag) {
+            if !wait_elicit_gate_file(dir, &format!("emit_{tag}")) {
+                return;
+            }
+        } else {
+            // 向后兼容无门控场景：先静默超过缩时 turn_idle_timeout（600ms）触发 TurnIdleWarning 软提示。
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+        write_json(
+            stdout,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": elicit_id,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "请确认静默软提示后挂起的部署参数",
+                    "allowCustomInput": true,
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "region": {
+                                "type": "string",
+                                "title": "目标区域",
+                                "oneOf": [
+                                    { "const": "us-east", "title": "美东集群" },
+                                    { "const": "eu-west", "title": "欧洲集群" }
+                                ]
+                            }
+                        },
+                        "required": ["region"]
+                    }
+                }
+            }),
+        );
+        if let Some(resp) = read_rpc_response_by_id(line_rx, elicit_id, Duration::from_secs(15)) {
+            let action = resp["result"]["action"].as_str().unwrap_or("missing");
+            if let (Some(dir), Some(tag)) = (&gate_dir, gate_tag) {
+                if !wait_elicit_gate_file(dir, &format!("finish_{tag}")) {
+                    return;
+                }
+            } else {
+                // 提问归零后停顿 350ms（< 600ms 满额窗口），证明看门狗按完整窗口重起算而非沿用旧计时。
+                std::thread::sleep(Duration::from_millis(350));
+            }
+            emit_chunk(stdout, sid, &format!("idle-warn-elicit-resumed:{action}"));
+            write_json(
+                stdout,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt_rpc_id,
+                    "result": { "stopReason": "end_turn" }
+                }),
+            );
+        }
+        return;
+    }
+
     if text.starts_with("[ELICIT_FORM_HAPPY]") {
         let elicit_id = PERM_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
         write_json(
@@ -3712,7 +3943,7 @@ fn handle_elicitation_prompt(
                     "mode": "url",
                     "elicitationId": "upstream-oauth-1",
                     "message": "请前往授权站点完成 OAuth 认证",
-                    "url": "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE"
+                    "url": "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE#AURIGA_E2E_HTTPS_FRAGMENT"
                 }
             }),
         );
@@ -3744,7 +3975,7 @@ fn handle_elicitation_prompt(
                     "sessionId": sid,
                     "mode": "url",
                     "message": "本地回环回调认证",
-                    "url": "http://127.0.0.1:4312/callback?code=AURIGA_E2E_URL_LOOPBACK_SECRET"
+                    "url": format!("http://127.0.0.1:4312/callback/{}AURIGA_E2E_PATH_TAIL?code=AURIGA_E2E_URL_LOOPBACK_SECRET#AURIGA_E2E_HTTP_FRAGMENT", "x".repeat(128))
                 }
             }),
         );

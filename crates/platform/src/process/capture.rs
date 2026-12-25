@@ -98,7 +98,78 @@ fn drain(pipe: &mut Option<File>, bytes: &mut Vec<u8>, limit: usize) -> Result<b
         }
     }
 }
+/// 单次 `test_drain_stderr_bounded` 最多排空的字节预算（防止持续输出时饿死外部超时与取消检测）。
+#[cfg(feature = "test-support")]
+const TEST_STDERR_DRAIN_SLICE_BYTES: usize = 64 * 1024;
+
 impl SpawnedManagedProcess {
+    /// 桌面冒烟测试需在读取后保留同一组内的独立节点，交给测试持有者收尾。
+    /// # Errors
+    /// 管道读取失败或超出上限时不交付部分结果。
+    #[cfg(feature = "test-support")]
+    pub fn test_drain_stdout(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<(), CaptureCause> {
+        Self::test_drain_pipe(&mut self.stdout, bytes, limit)
+    }
+
+    /// 非阻塞有界排空受管子进程的 `stderr` 管道：
+    /// - 仅保留前 `limit` 字节供安全分类摘要使用，避免内存膨胀；
+    /// - 单次调用最多排空 [`TEST_STDERR_DRAIN_SLICE_BYTES`] 字节即刻让出控制权，
+    ///   防止子进程持续高吞吐写入 `stderr` 时拖延或饿死外层超时、取消与进程回收。
+    /// # Errors
+    /// 底层管道读取发生系统 I/O 错误时返回 [`CaptureCause::PipeRead`]。
+    #[cfg(feature = "test-support")]
+    pub fn test_drain_stderr_bounded(
+        &mut self,
+        kept: &mut Vec<u8>,
+        limit: usize,
+        total_bytes: &mut usize,
+    ) -> Result<(), CaptureCause> {
+        let Some(file) = self.stderr.as_mut() else {
+            return Ok(());
+        };
+        let mut buf = [0u8; 4096];
+        let mut drained_this_call = 0usize;
+        while drained_this_call < TEST_STDERR_DRAIN_SLICE_BYTES {
+            let max_chunk = (TEST_STDERR_DRAIN_SLICE_BYTES - drained_this_call).min(buf.len());
+            match poll_read(file, &mut buf[..max_chunk]).map_err(|_| CaptureCause::PipeRead)? {
+                None => return Ok(()),
+                Some(0) => {
+                    self.stderr = None;
+                    return Ok(());
+                }
+                Some(n) => {
+                    drained_this_call = drained_this_call.saturating_add(n);
+                    *total_bytes = total_bytes.saturating_add(n);
+                    let keep = n.min(limit.saturating_sub(kept.len()));
+                    if keep > 0 {
+                        kept.extend_from_slice(&buf[..keep]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 对测试直接启动的子进程使用同一套零等待读取。读到 EOF 后清空独占的管道读端。
+    /// # Errors
+    /// 管道读取失败或缓冲区超过上限时报告错误。
+    #[cfg(feature = "test-support")]
+    pub fn test_drain_pipe(
+        pipe: &mut Option<File>,
+        bytes: &mut Vec<u8>,
+        limit: usize,
+    ) -> Result<(), CaptureCause> {
+        drain(pipe, bytes, limit)?;
+        if bytes.len() > limit {
+            return Err(CaptureCause::Overflow);
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// 超时、取消、读管或回收失败时不交付部分结果。
     pub fn capture(
@@ -164,17 +235,18 @@ impl SpawnedManagedProcess {
         let _ = reap;
         #[cfg(any(test, feature = "test-support"))]
         if let Err(error) = reap {
+            let diag = self.group.last_termination_diagnostics();
             match error {
                 super::PlatformError::Io { context, source } => {
                     eprintln!(
-                        "capture reap stage={context} os={:?}",
+                        "capture reap stage={context} os={:?} diag={diag:?}",
                         source.raw_os_error()
                     );
                 }
                 super::PlatformError::ProcessTerminationTimeout { .. } => {
-                    eprintln!("capture reap unconfirmed within budget");
+                    eprintln!("capture reap unconfirmed within budget diag={diag:?}");
                 }
-                _ => eprintln!("capture reap failed"),
+                _ => eprintln!("capture reap failed diag={diag:?}"),
             }
         }
         let exit_code = finish_capture(result, self.group.reap_state())?;

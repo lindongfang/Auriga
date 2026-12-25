@@ -5,6 +5,9 @@
 #[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 
+#[path = "m4_desktop_multinode_and_remote_mode/remote_delivery.rs"]
+mod remote_delivery;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -581,6 +584,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
         pool.node_snapshot(&node_b_id).expect("B").status,
         RemoteNodeConnectionStatus::Connected
     );
+    let send_t0 = Instant::now();
     pool.send_frame(
         &node_a_id,
         ClientFrame::Command {
@@ -600,6 +604,7 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     )
     .await
     .expect("send frame A");
+    let send_a_ms = send_t0.elapsed().as_millis();
     pool.send_frame(
         &node_b_id,
         ClientFrame::Command {
@@ -619,21 +624,74 @@ async fn desk_011_multinode_2a_pairing_spki_pinning_loopback_and_redaction() {
     )
     .await
     .expect("send frame B");
+    let send_b_ms = send_t0.elapsed().as_millis();
+
+    let summarize_frames = |frames: &[ServerFrame]| -> Vec<String> {
+        frames
+            .iter()
+            .map(|frame| match frame {
+                ServerFrame::CommandResult { request_id, .. } => {
+                    format!("CommandResult({request_id})")
+                }
+                ServerFrame::Welcome { .. } => "Welcome".to_owned(),
+                ServerFrame::Goodbye { reason } => format!("Goodbye({reason:?})"),
+                ServerFrame::WatchUpdate {
+                    subscription_id, ..
+                } => format!("WatchUpdate({subscription_id})"),
+                ServerFrame::StreamDelta {
+                    subscription_id, ..
+                } => format!("StreamDelta({subscription_id})"),
+                ServerFrame::StreamReset {
+                    subscription_id, ..
+                } => format!("StreamReset({subscription_id})"),
+                ServerFrame::StreamLagged {
+                    subscription_id, ..
+                } => format!("StreamLagged({subscription_id})"),
+                ServerFrame::SubscriptionRejected {
+                    subscription_id, ..
+                } => format!("SubscriptionRejected({subscription_id})"),
+                ServerFrame::SubscriptionClosed {
+                    subscription_id, ..
+                } => format!("SubscriptionClosed({subscription_id})"),
+            })
+            .collect()
+    };
 
     let dl = Instant::now() + Duration::from_secs(4);
+    let mut a_ack_ms: Option<u128> = None;
+    let mut b_ack_ms: Option<u128> = None;
     loop {
-        let a_ok = emitter.take_frames_for(&node_a_id).iter().any(|f| {
-            matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == "req-a-create")
-        });
-        let b_ok = emitter.take_frames_for(&node_b_id).iter().any(|f| {
-            matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == "req-b-create")
-        });
-        if a_ok && b_ok {
+        let frames_a = emitter.take_frames_for(&node_a_id);
+        let frames_b = emitter.take_frames_for(&node_b_id);
+        if a_ack_ms.is_none()
+            && frames_a.iter().any(|f| {
+                matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == "req-a-create")
+            })
+        {
+            a_ack_ms = Some(send_t0.elapsed().as_millis());
+        }
+        if b_ack_ms.is_none()
+            && frames_b.iter().any(|f| {
+                matches!(f, ServerFrame::CommandResult { request_id, .. } if request_id == "req-b-create")
+            })
+        {
+            b_ack_ms = Some(send_t0.elapsed().as_millis());
+        }
+        if a_ack_ms.is_some() && b_ack_ms.is_some() {
             break;
         }
-        assert!(Instant::now() < dl, "两台远程节点各自隔离命令响应超时");
+        assert!(
+            Instant::now() < dl,
+            "两台远程节点各自隔离命令响应超时: send_a_ms={send_a_ms} send_b_ms={send_b_ms} a_ack_ms={a_ack_ms:?} b_ack_ms={b_ack_ms:?} elapsed_ms={} node_a_frames={:?} node_b_frames={:?}",
+            send_t0.elapsed().as_millis(),
+            summarize_frames(&frames_a),
+            summarize_frames(&frames_b)
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    eprintln!(
+        "DESK-011 send_a_ms={send_a_ms} send_b_ms={send_b_ms} a_ack_ms={a_ack_ms:?} b_ack_ms={b_ack_ms:?}"
+    );
 
     assert_same_ids_isolated(&local_slot.current(), &pool, &node_b_id, &emitter).await;
 

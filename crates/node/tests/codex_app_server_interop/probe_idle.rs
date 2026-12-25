@@ -11,7 +11,7 @@ use tokio::time::{sleep, timeout};
 use super::{
     CommandPayload, CommandResponse, EmptyCommandParams, HarnessLaunchSpec, HarnessPort,
     HarnessRegistryConfig, HarnessStreamEvent, HeadlessHost, InProcessProtocolClient,
-    SessionListParams, TempTestDir, Value, WAIT, build_isolated_host_config, find_mock_codex_exe,
+    SessionListParams, TempTestDir, WAIT, build_isolated_host_config, find_mock_codex_exe,
     live_os_process_ids, wait_pid_file_value,
 };
 
@@ -103,14 +103,13 @@ impl ProbeHost {
         let meta = fs::read_to_string(self.tmp.sub("meta")).expect("launch log");
         let launches = meta.lines().filter(|line| line.starts_with("PID=")).count();
         let wire = fs::read_to_string(self.tmp.sub("wire")).expect("wire log");
-        let methods: Vec<_> = wire
-            .lines()
-            .filter(|line| line.starts_with('{'))
-            .map(|line| {
-                let request: Value = serde_json::from_str(line).expect("Codex frame");
-                request["method"].as_str().expect("RPC method").to_owned()
-            })
-            .collect();
+        let methods: Vec<_> =
+            super::support::parse_mock_codex_wire_log_strict(&wire, "probe-idle-wire")
+                .expect("strict parse Codex probe wire")
+                .protocol_frames
+                .into_iter()
+                .map(|request| request["method"].as_str().expect("RPC method").to_owned())
+                .collect();
         assert_eq!(
             launches, 1,
             "unexpected daemon launch count, RPCs: {methods:?}"

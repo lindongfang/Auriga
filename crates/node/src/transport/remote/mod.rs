@@ -105,12 +105,19 @@ impl Default for RemoteGatewayConfig {
 }
 
 /// 由宿主控制面 `open_pre_authenticated_channel` 返回并交给网关泵送的不透明双工帧通道。
-#[derive(Debug)]
 pub struct RemoteWsChannel {
     /// 向控制面发送上行客户端协议帧。
     pub tx: mpsc::Sender<ClientFrame>,
     /// 从控制面接收下行服务端协议帧（首帧已预置 `Welcome`）。
     pub rx: mpsc::Receiver<ServerFrame>,
+    /// 宿主共用的绝对截止点，独立于网关热关闭。
+    pub host_shutdown: tokio::sync::watch::Receiver<Option<std::time::Instant>>,
+    /// 仅表示本连接授权失效，不随普通传输关闭触发。
+    pub invalidated: tokio_util::sync::CancellationToken,
+    /// 由入口在发送前复核，返回首次失效原因和收尾计时起点。
+    pub check: Box<
+        dyn Fn() -> Option<(auriga_protocol::DisconnectReason, std::time::Instant)> + Send + Sync,
+    >,
 }
 
 /// HTTP 旁路或配对端点返回给远程网关的结构化脱敏错误。

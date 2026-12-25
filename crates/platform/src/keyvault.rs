@@ -939,6 +939,34 @@ mod windows_impl {
         Ok(spki_doc.as_bytes().to_vec())
     }
 
+    fn sign_ncrypt_handle(
+        key_handle: NCRYPT_KEY_HANDLE,
+        payload: &[u8],
+    ) -> Result<[u8; 64], PlatformError> {
+        let digest = Sha256::digest(payload);
+        let mut sig = [0_u8; 64];
+        let mut result_len: u32 = 0;
+        // SAFETY: `key_handle` 为已打开的 TPM 持久化密钥句柄，`digest` 为 32 字节 SHA-256 摘要，`sig` 为 64 字节输出缓冲区。
+        let hr = unsafe {
+            NCryptSignHash(
+                key_handle,
+                std::ptr::null(),
+                digest.as_ptr(),
+                32,
+                sig.as_mut_ptr(),
+                64,
+                &raw mut result_len,
+                NCRYPT_SILENT_FLAG,
+            )
+        };
+        if hr != 0 || result_len != 64 {
+            return Err(PlatformError::KeyVaultOperationFailed {
+                reason: format!("TPM NCryptSignHash 签名失败 (0x{hr:08x})"),
+            });
+        }
+        Ok(sig)
+    }
+
     pub(super) fn sign_ncrypt_key(
         key_name: &str,
         payload: &[u8],
@@ -962,35 +990,14 @@ mod windows_impl {
             });
         }
         let key_guard = NCryptGuard(key_handle);
-        let digest = Sha256::digest(payload);
-        let mut sig = [0_u8; 64];
-        let mut result_len: u32 = 0;
-        // SAFETY: `digest` 为 32 字节 SHA-256 摘要，`sig` 为 64 字节 P-256 `r || s` 输出缓冲区。
-        let hr = unsafe {
-            NCryptSignHash(
-                key_guard.0,
-                std::ptr::null(),
-                digest.as_ptr(),
-                32,
-                sig.as_mut_ptr(),
-                64,
-                &raw mut result_len,
-                NCRYPT_SILENT_FLAG,
-            )
-        };
-        if hr != 0 || result_len != 64 {
-            return Err(PlatformError::KeyVaultOperationFailed {
-                reason: format!("TPM NCryptSignHash 签名失败 (0x{hr:08x})"),
-            });
-        }
-        Ok(sig)
+        sign_ncrypt_handle(key_guard.0, payload)
     }
 
-    fn open_tpm_key_if_exists(
+    fn open_tpm_key_if_exists_with_prov(
+        prov: &NCryptGuard,
         purpose: KeyPurpose,
         policy: &KeyVaultPolicy,
     ) -> Result<Option<PlatformSigningKey>, PlatformError> {
-        let prov = open_tpm_provider()?;
         let base_name = base_tpm_key_name(purpose, policy)?;
         let slot_path = tpm_slot_file_path(purpose, policy);
         let slot_gen = read_tpm_slot_gen(&slot_path).unwrap_or(0);
@@ -1022,12 +1029,20 @@ mod windows_impl {
         }))
     }
 
-    fn create_tpm_key_for_gen(
+    fn open_tpm_key_if_exists(
+        purpose: KeyPurpose,
+        policy: &KeyVaultPolicy,
+    ) -> Result<Option<PlatformSigningKey>, PlatformError> {
+        let prov = open_tpm_provider()?;
+        open_tpm_key_if_exists_with_prov(&prov, purpose, policy)
+    }
+
+    fn create_tpm_key_for_gen_with_prov(
+        prov: &NCryptGuard,
         purpose: KeyPurpose,
         policy: &KeyVaultPolicy,
         slot_gen: u64,
     ) -> Result<PlatformSigningKey, PlatformError> {
-        let prov = open_tpm_provider()?;
         let base_name = base_tpm_key_name(purpose, policy)?;
         let key_name = format_tpm_key_name(&base_name, slot_gen);
         let name_w = to_wide_null(&key_name);
@@ -1073,10 +1088,9 @@ mod windows_impl {
             });
         }
         let spki_der = export_ncrypt_spki(key_guard.0)?;
+        // 直接复用已驻留 TPM 的固化密钥句柄执行签名自检，避免无谓关闭后立即重新加载。
+        let test_sig = sign_ncrypt_handle(key_guard.0, b"auriga-tpm-selfcheck")?;
         drop(key_guard);
-        drop(prov);
-        // 签名自检，确认 TPM 键可用。
-        let test_sig = sign_ncrypt_key(&key_name, b"auriga-tpm-selfcheck")?;
         let vk = VerifyingKey::from_public_key_der(&spki_der).map_err(|_| {
             PlatformError::KeyVaultOperationFailed {
                 reason: "TPM 导出的公钥格式无效".to_owned(),
@@ -1102,6 +1116,15 @@ mod windows_impl {
                 slot_dir: keys_storage_dir(policy),
             },
         })
+    }
+
+    fn create_tpm_key_for_gen(
+        purpose: KeyPurpose,
+        policy: &KeyVaultPolicy,
+        slot_gen: u64,
+    ) -> Result<PlatformSigningKey, PlatformError> {
+        let prov = open_tpm_provider()?;
+        create_tpm_key_for_gen_with_prov(&prov, purpose, policy, slot_gen)
     }
 
     fn delete_tpm_key_best_effort(key_name: &str) {
@@ -1137,11 +1160,14 @@ mod windows_impl {
     ) -> Result<PlatformSigningKey, PlatformError> {
         if policy.prefer_hardware && policy.isolated_namespace.is_none() {
             // 若已有 DPAPI 文件，则直接继续使用（避免无 TPM 机器初始化后迁移混淆），否则优先尝试 TPM。
-            if !dpapi_file_path(purpose, policy).exists() {
-                if let Ok(Some(existing)) = open_tpm_key_if_exists(purpose, policy) {
+            if !dpapi_file_path(purpose, policy).exists()
+                && let Ok(prov) = open_tpm_provider()
+            {
+                if let Ok(Some(existing)) = open_tpm_key_if_exists_with_prov(&prov, purpose, policy)
+                {
                     return Ok(existing);
                 }
-                if let Ok(created) = create_tpm_key_for_gen(purpose, policy, 0) {
+                if let Ok(created) = create_tpm_key_for_gen_with_prov(&prov, purpose, policy, 0) {
                     return Ok(created);
                 }
             }

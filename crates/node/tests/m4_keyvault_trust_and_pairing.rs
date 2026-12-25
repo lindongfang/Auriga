@@ -31,7 +31,9 @@ use auriga_platform::keyvault::KeyVaultPolicy;
 use auriga_protocol::{
     AccessScope, ClientKind, CommandPayload, CommandResponse, ContractErrorCategory,
     DeviceApproveParams, DeviceAssertion, DeviceRevokeParams, DisconnectReason, EmptyCommandParams,
-    HelloFrame, KeyProtectionLevel, RemotePeerRole, ServerFrame, WatchState, WatchTopic,
+    HelloFrame, KeyProtectionLevel, PairingRequestDecideParams, PushTargetRegisterParams,
+    RemoteEnableParams, RemotePairingCodeParams, RemotePeerRole, ServerFrame, WatchState,
+    WatchTopic,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -391,6 +393,7 @@ async fn assert_restarted_host_trust_gate(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
 async fn cstr_008_and_trst_001_002_host_restart_and_offline_tamper_detection() {
     let tmp = TempTestDir::new("m4-trst-001-002");
     let paths = build_test_paths(&tmp);
@@ -446,15 +449,136 @@ async fn cstr_008_and_trst_001_002_host_restart_and_offline_tamper_detection() {
     }
 
     assert_tampered_ledger_and_repair(
-        paths,
+        paths.clone(),
         &signing_key_2,
-        spki_b64_2,
+        spki_b64_2.clone(),
         &revoked_signing_key,
         revoked_spki_b64,
         &orig_node_id,
         &orig_fp,
     )
     .await;
+
+    // TRST-002 补齐后两类离线篡改（public_key_b64 篡改与 record_signature = NULL）
+    // 及管理员重批后重启 host4 告警归零与有效 JWS 准入恢复验证。
+    let (other_key, other_pk, _) = generate_p256_device_material(29);
+    {
+        let conn = Connection::open(&paths.control_db).expect("open control.db offline round2");
+        assert_eq!(
+            conn.execute(
+                "UPDATE paired_devices SET public_key_b64 = ?1 WHERE device_id = 'dev-client-1'",
+                rusqlite::params![other_pk],
+            )
+            .expect("tamper public_key_b64"),
+            1
+        );
+        assert_eq!(
+            conn.execute(
+                "UPDATE paired_devices SET record_signature = NULL WHERE device_id = 'dev-revoked-1'",
+                [],
+            )
+            .expect("tamper record_signature NULL"),
+            1
+        );
+    }
+
+    let host_tamper2 =
+        HeadlessHost::start(new_host_config(paths.clone())).expect("start host tamper2");
+    assert_eq!(
+        host_tamper2.trust_gate().tampered_record_count(),
+        2,
+        "篡改 public_key_b64 与 record_signature=NULL 两行均必须被启动验签识别并作废"
+    );
+    let now_s = current_unix_secs();
+    for (dev_id, jti, signer) in [
+        ("dev-client-1", "jti-tamper-pk-deny-01", &other_key),
+        ("dev-client-1", "jti-tamper-pk-deny-02", &signing_key_2),
+        (
+            "dev-revoked-1",
+            "jti-tamper-nullsig-01",
+            &revoked_signing_key,
+        ),
+    ] {
+        assert_eq!(
+            host_tamper2
+                .trust_gate()
+                .admit_remote(
+                    &HelloFrame::current(ClientKind::RemoteSessionClient),
+                    &DeviceAssertion {
+                        device_id: dev_id.to_owned(),
+                        compact_jws: sign_device_es256_jws(
+                            signer,
+                            "ES256",
+                            dev_id,
+                            &orig_node_id,
+                            &orig_fp,
+                            now_s,
+                            now_s + 60,
+                            jti,
+                            "ws",
+                        ),
+                    },
+                )
+                .err(),
+            Some(ContractErrorCategory::Unauthorized)
+        );
+    }
+    let mut owner_t2 = InProcessProtocolClient::connect_local_owner(&host_tamper2).await;
+    for (dev_id, pk) in [
+        ("dev-client-1", spki_b64_2.clone()),
+        ("dev-revoked-1", other_pk),
+    ] {
+        owner_t2
+            .send_command(CommandPayload::DeviceApprove(DeviceApproveParams {
+                device_id: dev_id.to_owned(),
+                role: RemotePeerRole::Client,
+                public_key_b64: pk,
+            }))
+            .await
+            .expect("repair round2 tampered device");
+    }
+    assert_eq!(host_tamper2.trust_gate().tampered_record_count(), 0);
+    drop(owner_t2);
+    host_tamper2.shutdown().await;
+
+    // 重启 host4：验证离线篡改告警彻底归零且重批后的设备准入完全恢复。
+    let host4 = HeadlessHost::start(new_host_config(paths)).expect("start host4");
+    assert_eq!(host4.trust_gate().tampered_record_count(), 0);
+    let mut owner4 = InProcessProtocolClient::connect_local_owner(&host4).await;
+    let CommandResponse::HostStatus(status4) = owner4
+        .send_command(CommandPayload::HostStatus(EmptyCommandParams {}))
+        .await
+        .expect("host4 status")
+    else {
+        panic!("expected HostStatus");
+    };
+    assert_eq!(status4.trust_tampered_count, 0);
+    let now_s4 = current_unix_secs();
+    assert!(
+        host4
+            .trust_gate()
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "dev-client-1".to_owned(),
+                    compact_jws: sign_device_es256_jws(
+                        &signing_key_2,
+                        "ES256",
+                        "dev-client-1",
+                        &orig_node_id,
+                        &orig_fp,
+                        now_s4,
+                        now_s4 + 60,
+                        "jti-host4-recovered-01",
+                        "ws",
+                    ),
+                },
+            )
+            .is_ok(),
+        "重批重启 host4 后 dev-client-1 必须恢复合法准入"
+    );
+    drop(owner4);
+    host4.shutdown().await;
 }
 
 fn assert_es256_jws_admit_and_negatives(
@@ -1504,4 +1628,320 @@ async fn daem_016_zero_secret_leakage_across_logs_doctor_errors_and_keys_dir_gua
         &paths.log_dir,
         &[&sample_jws, &jws_sig_part, &pem_body, "BEGIN PRIVATE KEY"],
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn trst_005_006_007_host_sqlite_pairing_wrong_spki_and_push_target_tamper_e2e() {
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+
+    let tmp = TempTestDir::new("m4-trst-005-006-007");
+    let paths = build_test_paths(&tmp);
+    let (approved_key, approved_pk, _) = generate_p256_device_material(81);
+    let (rejected_key, rejected_pk, _) = generate_p256_device_material(82);
+    let (_notifier_key, notifier_pk, _) = generate_p256_device_material(83);
+    let (keep_client_key, keep_client_pk, _) = generate_p256_device_material(84);
+
+    // 1) TRST-006：真实 HeadlessHost + SqliteControlStore 2A 配对审批通过与拒绝闭环。
+    let host1 = HeadlessHost::start(new_host_config(paths.clone())).expect("start host1");
+    let node_id = host1.node_id().to_owned();
+    let fp = host1.identity_fingerprint().to_owned();
+    let mut owner1 = InProcessProtocolClient::connect_local_owner(&host1).await;
+
+    // 先启用远程网关以获取活跃 SPKI 并签发 2A 配对窗口。
+    let CommandResponse::RemoteEnable(enabled) = owner1
+        .send_command(CommandPayload::RemoteEnable(RemoteEnableParams::default()))
+        .await
+        .expect("remote enable")
+    else {
+        panic!("expected RemoteEnable");
+    };
+    let active_spki = enabled
+        .tls_spki_fingerprint
+        .expect("remote enable must expose tls_spki_fingerprint");
+    let CommandResponse::RemotePairingCode(code) = owner1
+        .send_command(CommandPayload::RemotePairingCode(RemotePairingCodeParams {
+            advertise_url: None,
+            ttl_seconds: Some(60),
+        }))
+        .await
+        .expect("pairing code")
+    else {
+        panic!("expected RemotePairingCode");
+    };
+    let approved_req = host1
+        .app()
+        .submit_remote_pairing_request(&code.pairing_token, "dev-pair-ok", "client", &approved_pk)
+        .expect("submit approved req");
+    let rejected_req = host1
+        .app()
+        .submit_remote_pairing_request(&code.pairing_token, "dev-pair-no", "client", &rejected_pk)
+        .expect("submit rejected req");
+
+    owner1
+        .send_command(CommandPayload::PairingRequestDecide(
+            PairingRequestDecideParams {
+                request_id: approved_req.request_id,
+                approve: true,
+                granted_role: None,
+            },
+        ))
+        .await
+        .expect("approve dev-pair-ok");
+    owner1
+        .send_command(CommandPayload::PairingRequestDecide(
+            PairingRequestDecideParams {
+                request_id: rejected_req.request_id,
+                approve: false,
+                granted_role: None,
+            },
+        ))
+        .await
+        .expect("reject dev-pair-no");
+
+    // TRST-005 端到端错指纹 jws 拒斥精确返回 Unauthorized（含 ws 与 blob 双作用域）。
+    let now_s = current_unix_secs();
+    let wrong_spki = "ff".repeat(32);
+    let bad_spki_ws = sign_device_es256_jws(
+        &approved_key,
+        "ES256",
+        "dev-pair-ok",
+        &node_id,
+        &wrong_spki,
+        now_s,
+        now_s + 60,
+        "jti-bad-spki-ws-01",
+        "ws",
+    );
+    let bad_spki_blob = sign_device_es256_jws(
+        &approved_key,
+        "ES256",
+        "dev-pair-ok",
+        &node_id,
+        &wrong_spki,
+        now_s,
+        now_s + 60,
+        "jti-bad-spki-blob1",
+        "blob",
+    );
+    assert_eq!(
+        host1
+            .trust_gate()
+            .admit_remote_with_context(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "dev-pair-ok".to_owned(),
+                    compact_jws: bad_spki_ws,
+                },
+                &active_spki,
+                "ws",
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+    assert_eq!(
+        host1
+            .trust_gate()
+            .authorize_remote_blob_access(
+                &DeviceAssertion {
+                    device_id: "dev-pair-ok".to_owned(),
+                    compact_jws: bad_spki_blob,
+                },
+                &active_spki,
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+
+    // 2) TRST-007：在真实 SqliteControlStore 注册两条推送目标绑定，随后离线篡改其中一条。
+    owner1
+        .send_command(CommandPayload::DeviceApprove(DeviceApproveParams {
+            device_id: "dev-push-notifier".to_owned(),
+            role: RemotePeerRole::Notifier,
+            public_key_b64: notifier_pk,
+        }))
+        .await
+        .expect("approve notifier");
+    owner1
+        .send_command(CommandPayload::DeviceApprove(DeviceApproveParams {
+            device_id: "dev-push-keep".to_owned(),
+            role: RemotePeerRole::Client,
+            public_key_b64: keep_client_pk,
+        }))
+        .await
+        .expect("approve keep client");
+
+    let hpke_pub_for = |seed: u8| -> String {
+        let mut raw = [seed; 32];
+        raw[0] = seed.max(1);
+        let sk = SecretKey::from_slice(&raw).expect("hpke p256 secret");
+        STANDARD.encode(sk.public_key().to_sec1_point(false).as_bytes())
+    };
+    let hpke_ok = hpke_pub_for(91);
+    let hpke_keep = hpke_pub_for(92);
+    let hpke_tampered = hpke_pub_for(93);
+
+    for (dev_id, key, hpke_pk, jti) in [
+        ("dev-pair-ok", &approved_key, hpke_ok, "jti-reg-push-ok01"),
+        (
+            "dev-push-keep",
+            &keep_client_key,
+            hpke_keep,
+            "jti-reg-push-kp01",
+        ),
+    ] {
+        let grant = host1
+            .trust_gate()
+            .admit_remote_with_context(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: dev_id.to_owned(),
+                    compact_jws: sign_device_es256_jws(
+                        key,
+                        "ES256",
+                        dev_id,
+                        &node_id,
+                        &active_spki,
+                        now_s,
+                        now_s + 60,
+                        jti,
+                        "ws",
+                    ),
+                },
+                &active_spki,
+                "ws",
+            )
+            .expect("admit push client");
+        let mut client = InProcessProtocolClient::connect_pre_authorized(
+            &host1,
+            grant,
+            ClientKind::RemoteSessionClient,
+            AccessScope::RemoteClient,
+        )
+        .await;
+        let CommandResponse::PushTargetRegister(reg) = client
+            .send_command(CommandPayload::PushTargetRegister(
+                PushTargetRegisterParams {
+                    notifier_device_id: "dev-push-notifier".to_owned(),
+                    hpke_public_key_b64: hpke_pk,
+                },
+            ))
+            .await
+            .expect("register push target")
+        else {
+            panic!("expected PushTargetRegister");
+        };
+        assert!(reg.push_target_id.starts_with("pt_"));
+    }
+
+    drop(owner1);
+    host1.shutdown().await;
+
+    // 重启前先验证 TRST-006：重启后获批设备验签入网、被拒设备仍无权；同时对 push_targets 植入离线篡改。
+    {
+        let conn = Connection::open(&paths.control_db).expect("open control.db for push tamper");
+        assert_eq!(
+            conn.execute(
+                "UPDATE push_targets SET hpke_public_key_b64 = ?1 WHERE client_device_id = 'dev-pair-ok'",
+                rusqlite::params![hpke_tampered],
+            )
+            .expect("tamper push_targets"),
+            1
+        );
+    }
+
+    let host2 = HeadlessHost::start(new_host_config(paths)).expect("start host2");
+    assert_eq!(
+        host2.trust_gate().tampered_record_count(),
+        1,
+        "TRST-007 离线篡改 push_targets 启动验签必须检测并计入 tampered_record_count"
+    );
+    let persisted_push = host2
+        .control_store()
+        .list_push_target_records()
+        .expect("list push_targets");
+    assert_eq!(
+        persisted_push.len(),
+        2,
+        "离线被篡改 push_targets 行必须保留于 control.db 供审计取证"
+    );
+
+    let now_s2 = current_unix_secs();
+    // 获批设备重启后正常通过 JWS 验签入网（dev-pair-ok 自身 paired_devices 未被篡改）。
+    assert!(
+        host2
+            .trust_gate()
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "dev-pair-ok".to_owned(),
+                    compact_jws: sign_device_es256_jws(
+                        &approved_key,
+                        "ES256",
+                        "dev-pair-ok",
+                        &node_id,
+                        &fp,
+                        now_s2,
+                        now_s2 + 60,
+                        "jti-pair-ok-reopen1",
+                        "ws",
+                    ),
+                },
+            )
+            .is_ok(),
+        "TRST-006 重启后获批设备必须可验签入网"
+    );
+    // 被拒设备重启后零权限返回 Unauthorized。
+    assert_eq!(
+        host2
+            .trust_gate()
+            .admit_remote(
+                &HelloFrame::current(ClientKind::RemoteSessionClient),
+                &DeviceAssertion {
+                    device_id: "dev-pair-no".to_owned(),
+                    compact_jws: sign_device_es256_jws(
+                        &rejected_key,
+                        "ES256",
+                        "dev-pair-no",
+                        &node_id,
+                        &fp,
+                        now_s2,
+                        now_s2 + 60,
+                        "jti-pair-no-reopen1",
+                        "ws",
+                    ),
+                },
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized),
+        "TRST-006 重启后被拒设备必须零权限"
+    );
+    // 完好推送目标仍正常可见，篡改记录不污染其他有效绑定。
+    let mut owner2 = InProcessProtocolClient::connect_local_owner(&host2).await;
+    let CommandResponse::DeviceList(list2) = owner2
+        .send_command(CommandPayload::DeviceList(EmptyCommandParams {}))
+        .await
+        .expect("device list host2")
+    else {
+        panic!("expected DeviceList");
+    };
+    assert_eq!(list2.tampered_record_count, 1);
+    let keep_item = list2
+        .devices
+        .iter()
+        .find(|d| d.device_id == "dev-push-keep")
+        .expect("keep client visible");
+    assert_eq!(keep_item.push_target_configured, Some(true));
+    let tampered_item = list2
+        .devices
+        .iter()
+        .find(|d| d.device_id == "dev-pair-ok")
+        .expect("pair-ok visible");
+    assert_eq!(
+        tampered_item.push_target_configured,
+        Some(false),
+        "被篡改的 push_target 必须隔离作废，不得对外宣称有效配置"
+    );
+    drop(owner2);
+    host2.shutdown().await;
 }

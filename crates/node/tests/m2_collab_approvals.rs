@@ -338,6 +338,46 @@ async fn daem_008_multi_client_queue_strict_approval_audit_and_restart_idempoten
         Err((ContractErrorCategory::InvalidRequest, _))
     ));
 
+    // 5b. NDC-007：L6 真实受管 ACP 待决审批卡时，无会话审批权限的 LocalAdmin 提交合法/非法决定
+    // 均必须返回 Unauthorized，且待决审批卡维持 Pending（供后续双端合法抢批唯一生效）与原生零回复。
+    let raw_uid = auriga_platform::ipc::current_os_user_id().expect("os user id");
+    let uid = auriga_node::test_support::OsUserId::new(raw_uid).expect("valid os user id");
+    let admin_grant = host_1
+        .trust_gate()
+        .admit_local(
+            &auriga_protocol::HelloFrame::current(ClientKind::LocalAdminCli),
+            &auriga_node::test_support::LocalPeerEvidence::OsPeerCredential(uid),
+        )
+        .expect("admit local admin for NDC-007");
+    let mut local_admin = InProcessProtocolClient::connect_pre_authorized(
+        &host_1,
+        admin_grant,
+        ClientKind::LocalAdminCli,
+        AccessScope::LocalAdmin,
+    )
+    .await;
+    for opt in ["allow_once", "forged_admin_override"] {
+        let admin_err = local_admin
+            .approval_decide(
+                &sid,
+                &approval_id,
+                PermissionDecisionInput::Selected {
+                    option_id: opt.to_owned(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(admin_err, Err((ContractErrorCategory::Unauthorized, _))),
+            "LocalAdmin 无审批写权必须返回 Unauthorized：{admin_err:?}"
+        );
+    }
+    drop(local_admin);
+    let summary_after_admin = local_owner.read_summary(&sid).await;
+    assert_eq!(
+        summary_after_admin.pending_approvals, 1,
+        "LocalAdmin 被拒后待决审批卡必须维持 Pending 且未被消费"
+    );
+
     // 6. 双端并发抢批（LocalOwner 选 allow_once，RemoteClient 选数字 42）：严格先到唯一生效。
     let (res_local, res_remote) = tokio::join!(
         local_owner.approval_decide(

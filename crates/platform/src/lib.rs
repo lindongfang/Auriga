@@ -15,10 +15,15 @@
 //! - `net_watch`：跨三平台零新外部依赖的同步网络接口与路由变动只读监听器；
 
 pub mod browser;
+pub mod clipboard;
 pub mod cmd_shim;
+#[cfg(windows)]
+pub mod dialog;
 pub mod env;
 pub mod error;
 pub mod fs;
+#[cfg(windows)]
+pub mod installation;
 pub mod ipc;
 pub mod keyvault;
 pub mod lock;

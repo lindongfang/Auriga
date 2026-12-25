@@ -1124,6 +1124,121 @@ fn verify_trns_013_l0_delegation_approval_and_inline_bounds(
     assert_eq!(turn5.items[1].text.len(), 8200);
     assert_eq!(turn5.items[1].truncated_bytes, 0);
 
+    verify_inline_window(root, gen_val);
+    verify_trns_013_dual_field_windows_and_lossless_detail(root, gen_val);
+}
+
+fn verify_trns_013_dual_field_windows_and_lossless_detail(
+    root: &Path,
+    gen_val: TimelineGeneration,
+) {
+    use auriga_protocol::{HistoryDetailParams, HistoryField, HistoryStatus};
+    use serde_json::json;
+
+    // TRNS-013（按现行 D-18 规格）：同一 ToolCall 条目验证 Message 与 display(ToolInput/ToolOutput)
+    // 独立阈值窗口裁剪统计，并经 history_view().detail() 逐字节无损读回全部完整原文。
+    let dir = root.join("d18-dual-fields");
+    let store = TranscriptStore::open(
+        dir.join("transcript.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig {
+            max_item_persist_bytes: 4096,
+            max_decompress_bytes: 4096,
+            inline_offload_threshold_bytes: 512,
+            ..TranscriptStoreConfig::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let full_msg = format!("MSG-HEAD-中🦀-{}", "M".repeat(5200));
+    let full_input = format!("IN-HEAD-文🦀-{}", "I".repeat(5400));
+    let full_output = format!("OUT-HEAD-尾🦀-{}", "O".repeat(5600));
+    let entry = TranscriptDeltaEntry {
+        root_session_id: "s-dual".to_owned(),
+        stamp: make_stamp(gen_val, 1, 1),
+        merge_mode: DeltaMergeMode::Replace,
+        delta: serde_json::from_value(json!({
+            "itemKey": "dual-tc-1",
+            "kind": "tool_call",
+            "turnIndex": 0,
+            "isComplete": true,
+            "textDelta": full_msg,
+            "display": {
+                "input": full_input,
+                "output": full_output,
+                "status": "done"
+            }
+        }))
+        .expect("parse dual field delta"),
+    };
+    store.append_delta(entry).expect("append dual");
+    store.flush_session_clean("s-dual").expect("flush dual");
+
+    let page = store
+        .query_turns_page(
+            "s-dual",
+            gen_val,
+            TurnPageDirection::ForwardFromFirst,
+            None,
+            5,
+        )
+        .expect("query dual");
+    assert_eq!(page.items.len(), 1);
+    let item = &page.items[0];
+    assert!(item.text.len() <= 4096);
+    assert!(item.text.contains(TRUNCATION_MARKER));
+    assert!(item.truncated_bytes > 0);
+    let display = item.display.as_ref().expect("display present");
+    let in_preview = display.input.as_deref().expect("input preview");
+    let out_preview = display.output.as_deref().expect("output preview");
+    assert!(in_preview.len() < full_input.len());
+    assert!(out_preview.len() < full_output.len());
+
+    let view = store.history_view("s-dual").expect("view").expect("root");
+    let mut rev = None;
+    view.scan(None, true, (0, 0), (0, 0), |row| {
+        rev = Some(row.revision());
+        true
+    })
+    .expect("scan dual");
+    let revision = rev.expect("dual revision");
+
+    for (field, expected) in [
+        (HistoryField::Message, full_msg.as_bytes()),
+        (HistoryField::ToolInput, full_input.as_bytes()),
+        (HistoryField::ToolOutput, full_output.as_bytes()),
+    ] {
+        let mut collected = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let (chunk, next, status) = view
+                .detail(&HistoryDetailParams {
+                    session_id: "s-dual".into(),
+                    generation: gen_val,
+                    subagent_session_id: None,
+                    item_key: "dual-tc-1".into(),
+                    field,
+                    revision: revision.clone(),
+                    offset,
+                })
+                .expect("read detail");
+            assert_eq!(status, HistoryStatus::Complete);
+            collected.extend_from_slice(&chunk);
+            if let Some(n) = next {
+                offset = n;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(
+            collected, expected,
+            "D-18 {field:?} 经 history_view().detail() 必须逐字节无损读回原文"
+        );
+    }
+    store.shutdown().expect("shutdown dual");
+}
+
+fn verify_inline_window(root: &Path, gen_val: TimelineGeneration) {
     // 另一组边界：inline_offload_threshold_bytes = 8192，超 4096 过程条目纯行内截断且不外置 tz-*
     let inline_dir = root.join("inline-only");
     let inline_store = TranscriptStore::open(
@@ -1162,6 +1277,17 @@ fn verify_trns_013_l0_delegation_approval_and_inline_bounds(
     assert!(inline_page.items[0].text.len() <= 4096);
     assert!(inline_page.items[0].payload_blob_id.is_none());
     assert!(inline_page.items[0].truncated_bytes > 0);
+    let mut inline_len = None;
+    inline_store
+        .history_view("s-inline")
+        .expect("view")
+        .expect("root")
+        .scan(None, true, (0, 0), (0, 0), |item| {
+            inline_len = Some(item.payload_raw_bytes);
+            true
+        })
+        .expect("scan");
+    assert_eq!(inline_len, Some(inline_page.items[0].text.len() as u64));
     inline_store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -1174,7 +1300,7 @@ fn sample_raster_payloads() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
     (png, jpeg, gif, webp)
 }
 
-fn build_trns_014_payloads() -> (Vec<u8>, String, Vec<String>) {
+fn build_trns_014_payloads(tiny_png_uri: &str) -> (Vec<u8>, String, Vec<String>) {
     let (png, jpeg, gif, webp) = sample_raster_payloads();
     let png_b64 = STANDARD.encode(&png);
     let jpeg_b64 = STANDARD.encode(&jpeg);
@@ -1197,21 +1323,10 @@ fn build_trns_014_payloads() -> (Vec<u8>, String, Vec<String>) {
         STANDARD.encode(b"NOT_A_PNG_PAYLOAD_".repeat(6))
     );
     let bad_b64_uri = "data:image/png;base64,%%%INVALID%%%".to_owned();
-    let tiny_png_uri = format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode([b"\x89PNG\r\n\x1a\n".as_slice(), &[0_u8; 4]].concat())
-    );
     let body_a = format!(
         "A: DATA:IMAGE/PNG;BASE64,{png_b64} J: data:image/jpg;base64,{jpeg_b64} G: data:image/gif;base64,{gif_b64} W: data:image/webp;base64,{webp_b64} SVG:{svg_uri} HTML:{html_uri} XML:{xml_uri} FAKE:{fake_png_uri} BAD:{bad_b64_uri} TINY:{tiny_png_uri}"
     );
-    let negatives = vec![
-        svg_uri,
-        html_uri,
-        xml_uri,
-        fake_png_uri,
-        bad_b64_uri,
-        tiny_png_uri,
-    ];
+    let negatives = vec![svg_uri, html_uri, xml_uri, fake_png_uri, bad_b64_uri];
     (png, body_a, negatives)
 }
 
@@ -1225,21 +1340,25 @@ fn trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes() {
         ..TranscriptStoreConfig::default()
     };
     let store = TranscriptStore::open(&db_path, &blobs_dir, cfg).unwrap_or_else(|e| panic!("{e}"));
-    let (png, body_a, negatives) = build_trns_014_payloads();
+    let tiny_png_uri = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode([b"\x89PNG\r\n\x1a\n".as_slice(), &[0_u8; 4]].concat())
+    );
+    let (png, body_a, negatives) = build_trns_014_payloads(&tiny_png_uri);
     let png_b64 = STANDARD.encode(&png);
 
     let gen_a = TimelineGeneration::new(0x1401, 1);
     let gen_b = TimelineGeneration::new(0x1402, 1);
-    store
-        .append_delta(make_entry(
-            "s-14-a",
-            make_stamp(gen_a, 1, 1),
-            0,
-            TimelineItemKind::ToolCall,
-            DeltaMergeMode::Append,
-            &body_a,
-        ))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut tool = make_entry(
+        "s-14-a",
+        make_stamp(gen_a, 1, 1),
+        0,
+        TimelineItemKind::ToolCall,
+        DeltaMergeMode::Append,
+        &body_a,
+    );
+    tool.delta.is_complete = true;
+    store.append_delta(tool).unwrap_or_else(|e| panic!("{e}"));
     let half = png_b64.len() / 2;
     store
         .append_delta(make_entry(
@@ -1248,7 +1367,10 @@ fn trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes() {
             0,
             TimelineItemKind::AssistantMessage,
             DeltaMergeMode::Append,
-            &format!("B: data:image/png;base64,{}", &png_b64[..half]),
+            &format!(
+                "TINY:{tiny_png_uri} B: data:image/png;base64,{}",
+                &png_b64[..half]
+            ),
         ))
         .unwrap_or_else(|e| panic!("{e}"));
     store
@@ -1289,8 +1411,12 @@ fn trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes() {
             10,
         )
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(page_a.items[0].extracted_blobs.len(), 4);
+    // 工具原文通道须隔离所有合法光栅图，普通助手消息仍遵循配置的提取门槛。
+    assert_eq!(page_a.items[0].extracted_blobs.len(), 5);
+    assert!(page_a.items[0].text.contains("TINY:[auriga-blob:cm-"));
+    assert!(!page_a.items[0].text.contains(&tiny_png_uri));
     assert_eq!(page_b.items[0].extracted_blobs.len(), 1);
+    assert!(page_b.items[0].text.contains(&tiny_png_uri));
     let cm_png_id = page_b.items[0].extracted_blobs[0].blob_id.clone();
     assert!(cm_png_id.starts_with("cm-"));
     assert!(page_a.items[0].text.contains(&format!(
@@ -1304,12 +1430,21 @@ fn trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes() {
     verify_reserved_prefix_blocking(&store, &cm_png_id, &png);
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
 
-    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    verify_media_references(&db_path, &cm_png_id);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_media_references(db_path: &Path, cm_png_id: &str) {
+    let ro = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .unwrap_or_else(|e| panic!("{e}"));
     let blobs_cnt: i64 = ro
-        .query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM blobs WHERE storage_kind = 'inline_media'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(-1);
-    assert_eq!(blobs_cnt, 4, "同 PNG 仅存 1 份，共 4 种光栅图");
+    assert_eq!(blobs_cnt, 5, "同 PNG 仅存 1 份，共 4 种格式、5 张光栅图");
     let png_refs: i64 = ro
         .query_row(
             "SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1",
@@ -1319,7 +1454,15 @@ fn trns_014_inline_raster_dedup_reject_active_payloads_and_reserved_prefixes() {
         .unwrap_or(-1);
     assert_eq!(png_refs, 2);
 
-    let _ = fs::remove_dir_all(&root);
+    let extras: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM blobs b WHERE storage_kind != 'inline_media' AND NOT EXISTS (
+       SELECT 1 FROM history_segments s WHERE s.blob_id=b.blob_id AND s.field='raw_message')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1);
+    assert_eq!(extras, 0, "除光栅图外只允许引用中的原文段");
 }
 
 fn verify_reserved_prefix_blocking(store: &TranscriptStore, cm_png_id: &str, png: &[u8]) {
@@ -1973,6 +2116,110 @@ fn trns_035_segment_append_revert_and_damaged_tail() -> Result<(), Box<dyn std::
         store.shutdown(),
         Err(TranscriptError::DrainIncomplete { .. })
     ));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn hseg_002_process_segment_boundaries_and_literal_markers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_protocol::HISTORY_DETAIL_BYTES as CHUNK;
+    use auriga_transcript_store::DEFAULT_MAX_ITEM_PERSIST_BYTES as LIMIT;
+
+    let root = unique_temp_dir("windows");
+    let db = root.join("transcript.db");
+    let blobs = root.join("blobs");
+    let g = TimelineGeneration::new(41, 1);
+    let open = || TranscriptStore::open(&db, &blobs, TranscriptStoreConfig::default());
+    let mut store = open()?;
+    let marker = TRUNCATION_MARKER;
+    let budget = LIMIT - marker.len();
+    let head = budget * 40 / 100;
+    for (sid, kind) in [
+        ("unknown", TimelineItemKind::Unknown),
+        ("tool", TimelineItemKind::ToolCall),
+    ] {
+        let mut raw = String::new();
+        for (i, size) in [
+            CHUNK - 1,
+            CHUNK,
+            CHUNK + 1,
+            LIMIT - 1,
+            LIMIT,
+            LIMIT + 1,
+            LIMIT + 8,
+            LIMIT + 15,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let seq = u64::try_from(i)? + 1;
+            let mut part = String::new();
+            if i == 0 {
+                part.push_str(marker);
+            } else if size == LIMIT - 1 {
+                // 头部切点落在四字节字符中，头尾都含有与系统标识相同的字面量。
+                part.push_str(&"x".repeat(head - 1 - raw.len()));
+                part.push_str("🌱界");
+                part.push_str(&"y".repeat(128));
+                part.push_str(marker);
+            } else if size > LIMIT + 1 {
+                part.push_str("界🌱");
+            }
+            part.push_str(&"t".repeat(size - raw.len() - part.len()));
+            raw.push_str(&part);
+            store.append_delta(make_entry(
+                sid,
+                make_stamp(g, seq, 1),
+                0,
+                kind,
+                DeltaMergeMode::Append,
+                &part,
+            ))?;
+            store.flush_session_clean(sid)?;
+            if size == LIMIT + 1 {
+                store.shutdown()?;
+                store = open()?;
+            }
+            let (expected, lost) = if size > LIMIT {
+                let keep = raw.floor_char_boundary(head);
+                let tail_budget = if size == LIMIT + 1 {
+                    budget - head
+                } else {
+                    budget - keep
+                };
+                let start = raw.ceil_char_boundary(size - tail_budget);
+                (
+                    format!("{}{marker}{}", &raw[..keep], &raw[start..]),
+                    start - keep,
+                )
+            } else {
+                (raw.clone(), 0)
+            };
+            let page =
+                store.query_turns_page(sid, g, TurnPageDirection::ForwardFromFirst, None, 1)?;
+            let [row] = page.items.as_slice() else {
+                panic!("one anchor")
+            };
+            assert_eq!((row.event_seq, row.truncated_bytes), (seq, lost as u64));
+            assert!(row.text.eq(&expected), "window mismatch at {size}");
+            let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let mut stmt = conn.prepare(
+                "SELECT byte_offset, byte_len FROM history_segments WHERE root_session_id=?1 AND field='text' ORDER BY byte_offset"
+            )?;
+            let mut rows = stmt.query([sid])?;
+            let mut offset = 0;
+            while let Some(r) = rows.next()? {
+                assert_eq!(r.get::<_, i64>(0)?, i64::try_from(offset)?);
+                let len = usize::try_from(r.get::<_, i64>(1)?)?;
+                assert!((1..=CHUNK).contains(&len));
+                offset += len;
+                assert!(expected.is_char_boundary(offset));
+            }
+            assert_eq!(offset, if size < CHUNK { 0 } else { expected.len() });
+        }
+    }
+    store.shutdown()?;
     fs::remove_dir_all(root)?;
     Ok(())
 }

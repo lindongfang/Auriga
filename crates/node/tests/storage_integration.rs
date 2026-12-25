@@ -27,6 +27,10 @@ use auriga_transcript_store::{TranscriptDeltaEntry, TranscriptStore, TranscriptS
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
+#[cfg(windows)]
+#[path = "storage_integration/long_paths.rs"]
+mod long_paths;
+
 const CONCURRENT_WRITE_CHILD_ENV: &str = "AURIGA_CSTR001_CONCURRENT_DB";
 
 fn unique_temp_dir(label: &str) -> PathBuf {
@@ -323,27 +327,40 @@ fn cstr_001_exclusive_lock_rejects_concurrent_writes_and_releases_on_shutdown() 
     let sess = sample_session("s-1", "ws-1", Some("Hello"), false, 100, 100);
     assert_eq!(store.create_session(sess.clone()), Ok(sess.clone()));
 
-    // 1. 同进程独立连接并发写入必须被 EXCLUSIVE 锁立即拒绝。
-    let ext_conn = Connection::open(&db_path);
-    if let Ok(ext) = ext_conn {
-        let _ = ext.busy_timeout(Duration::ZERO);
-        let lock_mode: String = ext
-            .query_row("PRAGMA locking_mode;", [], |r| r.get(0))
-            .unwrap_or_default();
-        assert!(!lock_mode.is_empty());
-        let write_err = ext
-            .execute(
-                "INSERT INTO workspaces (workspace_id, canonical_path, display_name, created_at_ms)
-                 VALUES ('ws-ext', 'D:/ext', 'Ext', 200)",
-                [],
-            )
-            .err()
-            .unwrap_or_else(|| panic!("运行期外部同进程连接不得写入成功"));
-        assert!(
-            is_busy_or_locked(&write_err),
-            "预期 SQLITE_BUSY/LOCKED，实际：{write_err}"
-        );
+    // 1. 同进程独立连接并发写入必须被 EXCLUSIVE 锁立即拒绝（绝不静默跳过非锁异常，
+    //    且不错误要求独立外部连接自身的 PRAGMA locking_mode 等于持锁连接模式）。
+    match Connection::open(&db_path) {
+        Ok(ext) => {
+            ext.busy_timeout(Duration::ZERO)
+                .unwrap_or_else(|e| panic!("设置外部连接 busy_timeout 失败：{e}"));
+            let write_err = ext
+                .execute(
+                    "INSERT INTO workspaces (workspace_id, canonical_path, display_name, created_at_ms)
+                     VALUES ('ws-ext', 'D:/ext', 'Ext', 200)",
+                    [],
+                )
+                .err()
+                .unwrap_or_else(|| panic!("运行期外部同进程连接不得写入成功"));
+            assert!(
+                is_busy_or_locked(&write_err),
+                "预期 SQLITE_BUSY/LOCKED，实际：{write_err}"
+            );
+        }
+        Err(err) => {
+            assert!(
+                is_busy_or_locked(&err),
+                "同进程独立连接打开失败且非合法锁冲突错误：{err}"
+            );
+        }
     }
+    // 同进程第二个 SqliteControlStore 实例尝试独占打开必须返回 DatabaseLocked。
+    assert!(
+        matches!(
+            SqliteControlStore::open(&db_path, ControlStoreConfig::default()),
+            Err(ControlStoreInitError::DatabaseLocked { .. })
+        ),
+        "运行期第二个 SqliteControlStore 实例必须因独占锁被拒"
+    );
 
     // 2. 独立子进程打开同一文件尝试并发写入同样必须被拒绝。
     let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
@@ -372,22 +389,33 @@ fn cstr_001_exclusive_lock_rejects_concurrent_writes_and_releases_on_shutdown() 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
     let root = unique_temp_dir("cstr002");
     let db_ok = root.join("ok").join("control.db");
     let backups_ok = root.join("ok").join("backups");
 
-    // 1. 准备当前支持版本的库与业务数据。
+    // 1. 准备当前支持版本的库与真实工作区 + 会话业务数据。
     {
         let s = SqliteControlStore::open(&db_ok, ControlStoreConfig::default())
             .unwrap_or_else(|e| panic!("{e}"));
         let _ = s
             .register_workspace(sample_workspace("ws-keep", "D:/keep", "Keep", 42))
             .unwrap_or_else(|e| panic!("{e}"));
+        let _ = s
+            .create_session(sample_session(
+                "s-keep",
+                "ws-keep",
+                Some("Keep Session"),
+                false,
+                42,
+                42,
+            ))
+            .unwrap_or_else(|e| panic!("{e}"));
         s.shutdown().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    // 2. 连续多轮升级验证在线备份、只读打开验真与最多保留 max_backups=5 份轮转。
+    // 2. 连续多轮升级验证在线备份、只读打开验真与最多保留 max_backups=5 份按时间序淘汰最旧备份。
     let mut applied_steps = Vec::new();
     let cfg = ControlStoreConfig {
         queue_capacity: 64,
@@ -403,7 +431,8 @@ fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
             )
         })
         .collect();
-    for (ver, sql) in &migration_sqls {
+    let mut prev_backups: Vec<PathBuf> = Vec::new();
+    for (round_idx, (ver, sql)) in migration_sqls.iter().enumerate() {
         applied_steps.push(MigrationStep {
             target_version: *ver,
             sql,
@@ -417,17 +446,43 @@ fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
             })
         );
         assert!(upgraded.get_workspace("ws-keep").is_ok_and(|w| w.is_some()));
+        assert!(upgraded.get_session("s-keep").is_ok_and(|s| s.is_some()));
         upgraded.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+        let curr_backups = collect_backup_files(&backups_ok);
+        let expected_len = (round_idx + 1).min(cfg.max_backups);
+        assert_eq!(
+            curr_backups.len(),
+            expected_len,
+            "第 {} 轮升级后备份数必须为 {expected_len}",
+            round_idx + 1
+        );
+        if prev_backups.len() == cfg.max_backups {
+            let oldest = &prev_backups[0];
+            assert!(
+                !curr_backups.contains(oldest),
+                "轮转超限时必须精准淘汰时间序最旧备份：{}",
+                oldest.display()
+            );
+            for retained in &prev_backups[1..] {
+                assert!(
+                    curr_backups.contains(retained),
+                    "较新备份不得被误删：{}",
+                    retained.display()
+                );
+            }
+        }
+        prev_backups = curr_backups;
     }
 
-    let backup_files = collect_backup_files(&backups_ok);
+    let backup_files = prev_backups;
     assert_eq!(
         backup_files.len(),
         5,
         "轮转后在线备份必须有界保留最近 5 份，实际：{}",
         backup_files.len()
     );
-    // 验证最新在线备份可被独立只读连接打开并包含迁移前业务数据。
+    // 验证最新在线备份可被独立只读连接打开并包含迁移前工作区与会话业务数据。
     let latest_bak = backup_files
         .last()
         .unwrap_or_else(|| panic!("应至少存在一份在线备份"));
@@ -441,6 +496,14 @@ fn cstr_002_online_backup_forward_migration_rotation_and_atomic_rollback() {
         )
         .unwrap_or(0);
     assert_eq!(kept_count, 1);
+    let kept_sess: i64 = ro_bak
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE session_id = 's-keep' AND workspace_id = 'ws-keep';",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    assert_eq!(kept_sess, 1, "在线备份必须完整保留迁移前真实 session 记录");
     drop(ro_bak);
 
     verify_failed_migration_rollback(&root, cfg);
@@ -746,21 +809,8 @@ fn verify_page_boundaries(store: &Arc<TranscriptStore>, generation: TimelineGene
     }
 }
 
-fn verify_snapshot_recovery_adapter(root: &Path) {
-    let t_db = root.join("transcript.db");
-    let t_blobs = root.join("blobs");
-    let store = Arc::new(
-        TranscriptStore::open(&t_db, &t_blobs, TranscriptStoreConfig::default())
-            .unwrap_or_else(|e| panic!("{e}")),
-    );
-    let adapter = HostSnapshotRecoveryAdapter::new(Arc::clone(&store));
-
-    let gen1 = TimelineGeneration::new(0xABCD, 1);
-    let seq1 = NonZeroU64::new(1).unwrap_or(NonZeroU64::MIN);
-    store
-        .mark_session_active("sess-clean")
-        .unwrap_or_else(|e| panic!("{e}"));
-    let _ = store.append_delta(TranscriptDeltaEntry {
+fn clean_delta(gen1: TimelineGeneration, seq1: NonZeroU64) -> TranscriptDeltaEntry {
+    TranscriptDeltaEntry {
         root_session_id: "sess-clean".to_owned(),
         stamp: TimelineEventStamp::try_new_anchor(gen1, seq1).unwrap_or_else(|e| panic!("{e}")),
         merge_mode: DeltaMergeMode::Append,
@@ -782,7 +832,26 @@ fn verify_snapshot_recovery_adapter(root: &Path) {
             diagnostic_notice: None,
             created_at_ms: None,
         },
-    });
+    }
+}
+
+fn verify_snapshot_recovery_adapter(root: &Path) {
+    let t_db = root.join("transcript.db");
+    let t_blobs = root.join("blobs");
+    let store = Arc::new(
+        TranscriptStore::open(&t_db, &t_blobs, TranscriptStoreConfig::default())
+            .unwrap_or_else(|e| panic!("{e}")),
+    );
+    let adapter = HostSnapshotRecoveryAdapter::new(Arc::clone(&store));
+
+    let gen1 = TimelineGeneration::new(0xABCD, 1);
+    let seq1 = NonZeroU64::new(1).unwrap_or(NonZeroU64::MIN);
+    store
+        .mark_session_active("sess-clean")
+        .unwrap_or_else(|e| panic!("{e}"));
+    store
+        .append_delta(clean_delta(gen1, seq1))
+        .expect("submit clean delta");
     store
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -922,6 +991,7 @@ fn index_exists(conn: &Connection, index_name: &str) -> bool {
     count == 1
 }
 
+#[allow(clippy::too_many_lines)]
 fn verify_v1_to_v2_upgrade(root: &Path) {
     let dir = root.join("upgrade");
     let db_path = dir.join("control.db");
@@ -982,6 +1052,67 @@ fn verify_v1_to_v2_upgrade(root: &Path) {
         &ro_main,
         "idx_command_idempotency_client_time"
     ));
+
+    // CSTR-005 逐件核验 command_idempotency 复合主键 (client_id, request_id) 与索引列，
+    // 以及 approval_audit (session_id, approval_id) 唯一索引结构。
+    let mut pk_stmt = ro_main
+        .prepare("PRAGMA table_info(command_idempotency);")
+        .expect("prepare command_idempotency table_info");
+    let pk_cols: Vec<(String, i64)> = pk_stmt
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?)))
+        .expect("query table_info")
+        .map(|row| row.expect("table_info row"))
+        .filter(|(_, pk)| *pk > 0)
+        .collect();
+    assert_eq!(
+        pk_cols,
+        vec![("client_id".to_owned(), 1), ("request_id".to_owned(), 2)],
+        "command_idempotency 必须具备复合主键 (client_id, request_id)"
+    );
+
+    let mut idx_cols_stmt = ro_main
+        .prepare("PRAGMA index_info(idx_command_idempotency_client_time);")
+        .expect("prepare index_info");
+    let idx_cols: Vec<String> = idx_cols_stmt
+        .query_map([], |r| r.get::<_, String>(2))
+        .expect("query index_info")
+        .map(|row| row.expect("index_info row"))
+        .collect();
+    assert_eq!(
+        idx_cols,
+        vec!["client_id".to_owned(), "created_at_ms".to_owned()],
+        "idx_command_idempotency_client_time 索引列必须为 (client_id, created_at_ms)"
+    );
+
+    let mut audit_idx_stmt = ro_main
+        .prepare("PRAGMA index_list(approval_audit);")
+        .expect("prepare approval_audit index_list");
+    let unique_audit_indexes: Vec<String> = audit_idx_stmt
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+        .expect("query approval_audit index_list")
+        .map(|row| row.expect("index_list row"))
+        .filter(|(_, is_unique)| *is_unique == 1)
+        .map(|(name, _)| name)
+        .collect();
+    let mut found_session_approval_unique = false;
+    for idx_name in unique_audit_indexes {
+        let mut info = ro_main
+            .prepare(&format!("PRAGMA index_info(\"{idx_name}\");"))
+            .expect("prepare approval_audit index_info");
+        let cols: Vec<String> = info
+            .query_map([], |r| r.get::<_, String>(2))
+            .expect("query approval_audit index_info")
+            .map(|r| r.expect("col"))
+            .collect();
+        if cols == ["session_id", "approval_id"] {
+            found_session_approval_unique = true;
+            break;
+        }
+    }
+    assert!(
+        found_session_approval_unique,
+        "approval_audit 必须具备 (session_id, approval_id) 唯一约束索引"
+    );
 }
 
 fn verify_v1_to_v2_failure_rollback(root: &Path) {

@@ -3,9 +3,22 @@
 //! 覆盖：`CSTR-006`（内存存储）、`SESS-007`~`SESS-013`、`SESS-042`~`SESS-049`、`SESS-063`~`SESS-066`、`APPR-001`~`APPR-004`。
 #![allow(clippy::too_many_lines)]
 
+#[cfg(feature = "test-support")]
+mod blocked_replay;
+#[path = "../../../../../testing/suites/session-execution/full_ring.rs"]
+#[expect(
+    clippy::manual_assert_eq,
+    reason = "保留原夹具，断言失败不打印增量正文"
+)]
+mod full_ring;
+mod lease_exchange;
+mod receipts;
 mod recovery_lifecycle;
 mod recovery_tests;
 mod recovery_watermark;
+mod replay_boundaries;
+mod replay_handoff;
+mod revoke_goodbye;
 mod watch_summary;
 
 use std::collections::VecDeque;
@@ -74,7 +87,8 @@ impl SnapshotRecoverySource for UnavailableRecovery {
 }
 
 struct FaultyControlStore {
-    inner: InMemoryControlStore,
+    inner: Arc<dyn ControlStore>,
+    writes: receipts::Writes,
     catalog_reads: recovery_tests::ReadProbe,
     fail_catalog_read: AtomicBool,
     unversioned: AtomicBool,
@@ -95,7 +109,8 @@ struct FaultyControlStore {
 impl FaultyControlStore {
     fn new() -> Self {
         Self {
-            inner: InMemoryControlStore::new(),
+            inner: Arc::new(InMemoryControlStore::new()),
+            writes: receipts::Writes::default(),
             catalog_reads: recovery_tests::ReadProbe::default(),
             fail_catalog_read: AtomicBool::new(false),
             unversioned: AtomicBool::new(false),
@@ -155,7 +170,7 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn create_session(&self, record: SessionRecord) -> Result<SessionRecord, ControlStoreError> {
-        self.lifecycle.create_session(&self.inner, record)
+        self.lifecycle.create_session(self.inner.as_ref(), record)
     }
 
     fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>, ControlStoreError> {
@@ -252,6 +267,7 @@ impl ControlStore for FaultyControlStore {
         prune_before_ms: i64,
     ) -> Result<(), ControlStoreError> {
         self.persistent_record_calls.fetch_add(1, Ordering::SeqCst);
+        self.writes.observe(&entry);
         if self
             .fail_idempotency_write_once
             .swap(false, Ordering::SeqCst)
@@ -321,7 +337,8 @@ impl ControlStore for FaultyControlStore {
     }
 
     fn delete_session_hard(&self, session_id: &str) -> Result<bool, ControlStoreError> {
-        self.lifecycle.delete_session_hard(&self.inner, session_id)
+        self.lifecycle
+            .delete_session_hard(self.inner.as_ref(), session_id)
     }
 
     fn find_session_by_native_id(
@@ -990,6 +1007,15 @@ fn pair_and_admit_remote(
     device_id: &str,
     kind: PairedDeviceKind,
 ) -> crate::domain::trust::ConnectionGrant {
+    admit_with_key(env, device_id, kind, vec![1, 2, 3])
+}
+
+fn admit_with_key(
+    env: &TestEnv,
+    device_id: &str,
+    kind: PairedDeviceKind,
+    public_key: Vec<u8>,
+) -> crate::domain::trust::ConnectionGrant {
     let owner_id = OsUserId::new("owner-test").unwrap_or_else(|| unreachable!());
     let local = env
         .app
@@ -1010,7 +1036,7 @@ fn pair_and_admit_remote(
             PairedDevice {
                 device_id: device_id.to_owned(),
                 kind,
-                public_key: vec![1, 2, 3],
+                public_key,
             },
         )
         .unwrap_or_else(|e| panic!("approve_pairing failed: {e:?}"));
@@ -1523,14 +1549,16 @@ async fn cstr_015_repair_checks_current_permission_and_public_key_before_replay(
 #[tokio::test]
 async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
     let env = build_env(
-        InteractiveScript::Immediate,
+        InteractiveScript::BlockUntilSignal {
+            release_queue: Arc::new(Mutex::new(VecDeque::new())),
+        },
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
     );
     let _listener = env
         .registry
         .spawn_invalidation_listener(Arc::clone(&env.app).trust_arc(), env.shutdown.child_token());
-    let (_local_tx, mut local_rx) = connect_local_owner(&env).await;
+    let (local_tx, mut local_rx) = connect_local_owner(&env).await;
     let (admin_tx, _admin_rx) = connect_local_admin(&env).await;
     let admin_tok = env
         .app
@@ -1541,20 +1569,82 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
 
+    let sid = create_session_via_client(&local_tx, &mut local_rx, "create-008").await;
+    let release = env.harness_probe.push_release_gate();
     let g1 = pair_and_admit_remote(&env, "dev-1", PairedDeviceKind::Client);
+    let client_id = g1.client_id().to_owned();
     let (d1_tx, mut d1_rx) =
         connect_remote_with_grant(&env, g1, ClientKind::RemoteSessionClient).await;
-    let _ = d1_tx
+    assert_eq!(
+        env.registry
+            .active_client_connection_count(&client_id)
+            .await,
+        1
+    );
+
+    // 同一连接先挂接时间线再发送输入，驱动等撤权完成后才回复。
+    let cursor = ClientFrame::Subscribe {
+        subscription_id: "cursor-008".into(),
+        target: SubscriptionTarget::CursorStream {
+            stream_id: sid.clone(),
+            resume_cursor: None,
+        },
+    };
+    d1_tx.send(cursor.clone()).await.unwrap();
+    d1_tx
+        .send(ClientFrame::Command {
+            request_id: "prompt-008".into(),
+            command: CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid.clone(),
+                text: "input-008".into(),
+                attachment_blob_ids: vec![],
+                effort: None,
+                turn_options: std::collections::BTreeMap::new(),
+            }),
+        })
+        .await
+        .unwrap();
+    let timeout = Duration::from_secs(2);
+    let mut received = None;
+    let mut accepted = false;
+    // 首条实时增量与命令回执可以任意先后到达。
+    for _ in 0..2 {
+        match tokio::time::timeout(timeout, d1_rx.recv()).await {
+            Ok(Some(ServerFrame::StreamDelta {
+                subscription_id,
+                frame,
+            })) if subscription_id == "cursor-008"
+                && frame.stream_id == sid
+                && frame.delta.kind == TimelineItemKind::UserPrompt =>
+            {
+                received = Some(frame.stamp);
+            }
+            Ok(Some(ServerFrame::CommandResult {
+                request_id,
+                outcome:
+                    CommandOutcome::Ok {
+                        response: CommandResponse::SessionPrompt(_),
+                    },
+            })) if request_id == "prompt-008" => accepted = true,
+            _ => panic!("撤权前应收到输入回执和首条增量"),
+        }
+    }
+    assert!(accepted);
+    let stamp = received.expect("撤权前未收到时间线事件");
+    d1_tx
         .send(ClientFrame::Subscribe {
             subscription_id: "sub-d1".to_owned(),
             target: SubscriptionTarget::Watch {
                 topic: WatchTopic::SessionsSummary,
             },
         })
-        .await;
+        .await
+        .unwrap();
     assert!(matches!(
-        d1_rx.recv().await,
-        Some(ServerFrame::WatchUpdate { .. })
+        tokio::time::timeout(timeout, d1_rx.recv()).await,
+        Ok(Some(ServerFrame::WatchUpdate {
+            subscription_id, state: WatchState::SessionsSummary(items), ..
+        })) if subscription_id == "sub-d1" && items.iter().any(|s| s.session_id == sid && s.is_running)
     ));
 
     let g2 = pair_and_admit_remote(&env, "dev-2", PairedDeviceKind::Client);
@@ -1579,6 +1669,19 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
             reason: DisconnectReason::DeviceRevoked
         }))
     ));
+    // Goodbye 后不再有增量、滞后或订阅关闭帧，登记与双向通道均释放。
+    assert!(matches!(
+        tokio::time::timeout(timeout, d1_rx.recv()).await,
+        Ok(None)
+    ));
+    tokio::time::timeout(timeout, d1_tx.closed()).await.unwrap();
+    assert_eq!(
+        env.registry
+            .active_client_connection_count(&client_id)
+            .await,
+        0
+    );
+
     // LocalOwner 不受影响。
     let _ = admin_tx
         .send(ClientFrame::Command {
@@ -1587,6 +1690,22 @@ async fn sess_008_device_revocation_repairing_and_lagged_sweep_send_goodbye() {
         })
         .await;
     assert!(local_rx.try_recv().is_err());
+    local_tx.send(cursor).await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(timeout, local_rx.recv()).await,
+        Ok(Some(ServerFrame::StreamDelta { subscription_id, frame }))
+            if subscription_id == "cursor-008" && frame.stream_id == sid && frame.stamp == stamp
+    ));
+    release.notify_one();
+    assert!(matches!(
+        tokio::time::timeout(timeout, local_rx.recv()).await,
+        Ok(Some(ServerFrame::StreamDelta { subscription_id, frame }))
+            if subscription_id == "cursor-008" && frame.stream_id == sid
+                && frame.stamp.generation() == stamp.generation()
+                && frame.stamp.event_seq().get() == stamp.event_seq().get() + 1
+                && frame.delta.kind == TimelineItemKind::AssistantMessage
+                && frame.delta.text_delta.as_deref() == Some("input-008")
+    ));
 
     // 2. 重配对 dev-2 推进代际，旧连接立即收到 Goodbye(RepairingInvalidated)。
     let _ = pair_and_admit_remote(&env, "dev-2", PairedDeviceKind::Client);
@@ -2543,26 +2662,30 @@ async fn acp_015_uncommitted_reply_closes_card_without_applied_selection() {
     env.app.shutdown_sessions().await;
 }
 
+fn audit_script() -> InteractiveScript {
+    InteractiveScript::RequestPermission {
+        subagent_session_id: None,
+        approval_id: "appr-audit-1".to_owned(),
+        tool_call_id: "tc-audit".to_owned(),
+        tool_name: "shell.exec".to_owned(),
+        options: vec![HarnessPermissionOption {
+            option_id: "allow_once".to_owned(),
+            option_id_raw_json: "\"allow_once\"".to_owned(),
+            label: Some("Allow".to_owned()),
+            kind: Some("allow_once".to_owned()),
+            raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
+        }],
+        finish_after_decision: true,
+        commit_decision: true,
+    }
+}
+
 #[tokio::test]
 async fn appr_003_audit_before_harness_reply_failure_blocks_and_zero_secret_leakage() {
-    let prompt_secret = "AURIGA_APPR_PROMPT_SECRET_991122";
+    let prompt_secret = "APPR003_PROMPT_AAA_BBB_000";
     let tool_secret = "AURIGA_APPR_TOOL_ARG_SECRET_334455";
     let env = build_env(
-        InteractiveScript::RequestPermission {
-            subagent_session_id: None,
-            approval_id: "appr-audit-1".to_owned(),
-            tool_call_id: "tc-audit".to_owned(),
-            tool_name: "shell.exec".to_owned(),
-            options: vec![HarnessPermissionOption {
-                option_id: "allow_once".to_owned(),
-                option_id_raw_json: "\"allow_once\"".to_owned(),
-                label: Some("Allow".to_owned()),
-                kind: Some("allow_once".to_owned()),
-                raw_json: r#"{"optionId":"allow_once"}"#.to_owned(),
-            }],
-            finish_after_decision: true,
-            commit_decision: true,
-        },
+        audit_script(),
         SessionResourcePolicy::standard(),
         DEFAULT_EPHEMERAL_IDEMPOTENCY_CAPACITY,
     );
@@ -2938,6 +3061,7 @@ impl SnapshotReadSource for StubSnapshotReadSource {
 #[derive(Default)]
 struct ManualCalls {
     prompts: Mutex<Vec<String>>,
+    received: Mutex<Vec<String>>,
     reject_next_prompt: AtomicBool,
     configs: Mutex<Vec<String>>,
     pause_config: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
@@ -2973,10 +3097,11 @@ impl HarnessSessionHandle for ManualHarnessSession {
 
     fn prompt(
         &self,
-        _text: &str,
+        text: &str,
         _attachment_blob_ids: &[String],
     ) -> BoxFuture<'_, Result<(), ContractErrorCategory>> {
         self.calls.prompts.lock().unwrap().push(self.root.clone());
+        self.calls.received.lock().unwrap().push(text.to_owned());
         if self.calls.reject_next_prompt.swap(false, Ordering::SeqCst) {
             return Box::pin(async { Err(ContractErrorCategory::InternalUnavailable) });
         }
@@ -3180,6 +3305,10 @@ struct ManualTestEnv {
 }
 
 fn build_manual_env() -> ManualTestEnv {
+    manual_env(false)
+}
+
+fn manual_env(supports_revert: bool) -> ManualTestEnv {
     let owner_id = OsUserId::new("owner-manual").unwrap_or_else(|| unreachable!());
     let trust = Arc::new(TrustGate::new(
         0xDEAD,
@@ -3189,7 +3318,10 @@ fn build_manual_env() -> ManualTestEnv {
     let store = Arc::new(FaultyControlStore::new());
     let sink = Arc::new(RecordingSnapshotSink::default());
     let reader = Arc::new(StubSnapshotReadSource::new());
-    let harness = Arc::new(ManualHarnessPort::new());
+    let harness = Arc::new(ManualHarnessPort {
+        supports_revert,
+        ..ManualHarnessPort::new()
+    });
     let app = Arc::new(
         ControlPlaneApp::new(
             AppConfig::new("node-m22-manual"),

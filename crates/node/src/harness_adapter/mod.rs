@@ -611,6 +611,20 @@ impl HostHarnessAdapter {
             .register_alias(alias, primary_id)
     }
 
+    /// 仅供集成测试单独关闭指定后端。等待驱动时不持有注册表锁。
+    ///
+    /// # Errors
+    /// 注册表不可读或指定后端未注册时失败。
+    #[cfg(feature = "test-support")]
+    pub async fn shutdown_registered_backend(&self, id: &str) -> Result<(), ContractErrorCategory> {
+        let backend = self
+            .read_plugins()?
+            .backend_for(id)
+            .ok_or(ContractErrorCategory::InvalidRequest)?;
+        backend.shutdown().await;
+        Ok(())
+    }
+
     /// 为无专属会话前缀的新主项登记后端。
     ///
     /// # Errors
@@ -875,6 +889,21 @@ impl HostHarnessAdapter {
         &self,
         probe_acp: bool,
     ) -> Result<Vec<HarnessDoctorEntry>, ContractErrorCategory> {
+        self.inspect_doctor_entries_with(probe_acp, |error| {
+            let _ = error.into_host();
+        })
+        .await
+    }
+
+    /// 本地诊断在折叠探测结果之前接收结构化失败，保留原有的对外报告格式。
+    ///
+    /// # Errors
+    /// 驱动解析或注册表访问失败时返回对应的契约错误类别。
+    pub async fn inspect_doctor_entries_with(
+        &self,
+        probe_acp: bool,
+        mut on_probe_error: impl FnMut(auriga_harness_api::DriverError),
+    ) -> Result<Vec<HarnessDoctorEntry>, ContractErrorCategory> {
         let env = self.login_env.get_or_capture().await;
         self.ensure_cold_start_discovered(&env)?;
         let store = self.runtime_store();
@@ -913,12 +942,9 @@ impl HostHarnessAdapter {
                 &shutdown_token,
                 |(id, backend, runtime)| async move {
                     if runtime.shutdown_token.is_cancelled() {
-                        return Err(ContractErrorCategory::InternalUnavailable);
+                        return Err(auriga_harness_api::DriverError::InternalUnavailable);
                     }
-                    backend
-                        .probe_handshake(&id, &runtime)
-                        .await
-                        .map_err(IntoHost::into_host)
+                    backend.probe_handshake(&id, &runtime).await
                 },
             )
             .await
@@ -930,7 +956,11 @@ impl HostHarnessAdapter {
                 None => (None, None),
                 Some(slot_idx) => match probe_results.get_mut(slot_idx).and_then(Option::take) {
                     Some(Ok(ver)) => (Some(true), ver),
-                    Some(Err(_)) | None => (Some(false), None),
+                    Some(Err(error)) => {
+                        on_probe_error(error);
+                        (Some(false), None)
+                    }
+                    None => (Some(false), None),
                 },
             };
 
@@ -1121,6 +1151,15 @@ impl HostHarnessAdapter {
 }
 
 impl HarnessPort for HostHarnessAdapter {
+    fn active_fork_capabilities(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<&str>,
+        handle: &dyn crate::ports::harness::HarnessSessionHandle,
+    ) -> Option<HarnessCapabilities> {
+        handle.current_binding_capabilities(spec, id)
+    }
+
     fn capabilities_for_binding(
         &self,
         spec: HarnessLaunchSpec,
@@ -1352,7 +1391,9 @@ impl HarnessPort for HostHarnessAdapter {
                 .backend
                 .start_session(spec.into_driver(), runtime)
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::opened_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1377,7 +1418,9 @@ impl HarnessPort for HostHarnessAdapter {
                     runtime,
                 )
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::started_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1411,7 +1454,9 @@ impl HarnessPort for HostHarnessAdapter {
                 .backend
                 .resume_session_detailed(spec.into_driver(), native_session_id, runtime)
                 .await
-                .map(IntoHost::into_host)
+                .map(|session| {
+                    bridge::opened_session(session, route.backend.checks_session_inputs())
+                })
                 .map_err(IntoHost::into_host)
         })
     }
@@ -1572,6 +1617,19 @@ impl HarnessPort for HostHarnessAdapter {
         source_native_session_id: String,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         Box::pin(async move {
+            self.fork_with_denial_check(source_workspace, spec, source_native_session_id, &mut None)
+                .await
+        })
+    }
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        spec: HarnessLaunchSpec,
+        source_native_session_id: String,
+        check: &'a mut Option<crate::ports::harness::ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        *check = None;
+        Box::pin(async move {
             if source_native_session_id.trim().is_empty() {
                 return Err(ContractErrorCategory::InvalidRequest);
             }
@@ -1582,16 +1640,23 @@ impl HarnessPort for HostHarnessAdapter {
             let route = self
                 .resolve_and_validate_native_session(&spec.harness_id, &source_native_session_id)?;
             let runtime = self.runtime_config(route.descriptor);
-            route
+            let mut dispatched = None;
+            let result = route
                 .backend
-                .fork_from_workspace(
+                .fork_with_denial_check(
                     source_workspace,
                     spec.into_driver(),
                     source_native_session_id,
                     runtime,
+                    &mut dispatched,
                 )
-                .await
-                .map_err(IntoHost::into_host)
+                .await;
+            if let Some(verify) = dispatched {
+                *check = Some(Box::new(move |spec, native| {
+                    verify(&spec.into_driver(), native)
+                }));
+            }
+            result.map_err(IntoHost::into_host)
         })
     }
 
@@ -1937,6 +2002,42 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("driver catalog")
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_acp_probe_warns_once_during_cooldown() {
+        use crate::logging::{RotatingLogConfig, RotatingLogWriter};
+        use auriga_platform::fs::controlled::Directory;
+
+        let adapter = test_adapter();
+        let route = adapter.resolve_harness("agy").unwrap();
+        let mut runtime = adapter.runtime_config(route.descriptor);
+        // 已存在的文件不能充当目录，在派发子进程前触发无系统码的目录校验失败。
+        runtime.staging_base = Some(std::env::current_exe().unwrap());
+        let logs = Directory::temporary("acp-probe-log").unwrap();
+        let config = RotatingLogConfig::for_dir(logs.directory().path());
+        let path = config.dir.join(&config.file_name);
+        let writer = RotatingLogWriter::new(config, false);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(writer.clone())
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            for _ in 0..2 {
+                route.backend.refresh_capabilities("agy", &runtime).await;
+            }
+        }
+        writer.close_and_disable();
+        let log = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        logs.remove_empty().unwrap();
+        assert_eq!(log.matches("acp_capability_probe_failed").count(), 1);
+        assert!(log.contains("stage=Validate"));
+        assert!(!log.contains("os_error="));
+        assert!(!log.contains(".exe"));
     }
 
     #[tokio::test]

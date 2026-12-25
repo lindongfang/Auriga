@@ -163,6 +163,7 @@ impl ActorContext {
             self.native_session_id = Some(native_id);
         }
         self.capabilities = config.capabilities;
+        self.original_options = None;
 
         if config.patch.model.is_none() {
             refresh_observed_config_value(

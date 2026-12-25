@@ -16,6 +16,7 @@
     "allow-desktop-stage-ephemeral-blob",
     "allow-desktop-query-close-guard",
     "allow-desktop-pick-directory",
+    "allow-desktop-write-clipboard-text",
     "allow-desktop-confirm-close-window",
     "allow-desktop-reconnect-host",
     "allow-desktop-remote-send-frame",

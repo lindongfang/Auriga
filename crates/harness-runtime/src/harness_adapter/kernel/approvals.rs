@@ -16,6 +16,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+/// 恢复原生会话后进程内序号会从头开始，但同一会话的审批审计跨重启保留。
+pub(crate) fn approval_id(prefix: &str, seq: u64) -> Option<String> {
+    let high = auriga_platform::random::generate_host_boot_id().ok()?;
+    let low = auriga_platform::random::generate_host_boot_id().ok()?;
+    Some(format!("{prefix}_{seq}_{high:016x}{low:016x}"))
+}
+
 /// 将驱动层归一化提问子题集合转换为上行契约 [`ElicitationQuestion`] 列表。
 #[must_use]
 pub fn driver_questions_to_wire(
@@ -275,6 +282,18 @@ mod tests {
     use auriga_harness_protocol::DriverElicitationOption;
 
     use super::*;
+
+    #[test]
+    fn resumed_approval_does_not_repeat_a_previous_process_sequence() {
+        for prefix in ["appr", "appr_codex"] {
+            let old = format!("{prefix}_1");
+            let first = approval_id(prefix, 1).expect("first process");
+            let resumed = approval_id(prefix, 1).expect("restarted process");
+            assert_ne!(first, resumed);
+            assert_ne!(old, resumed);
+            assert!(resumed.starts_with(&format!("{old}_")));
+        }
+    }
 
     #[tokio::test]
     async fn reverse_receipt_compensates_after_backpressure_and_drains_on_stop() {

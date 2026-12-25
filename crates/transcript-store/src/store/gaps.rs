@@ -74,6 +74,7 @@ impl WriteFailure {
 }
 
 pub(super) struct Receipt {
+    pub(super) ticket: super::fulltext_budget::Ticket,
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     gaps: GapMap,
     root: String,
@@ -125,6 +126,10 @@ pub struct QueuedDelta {
     pub(super) receipt: Receipt,
 }
 impl QueuedDelta {
+    #[must_use]
+    pub fn admitted(&self) -> bool {
+        self.receipt.ticket.admitted()
+    }
     pub fn reject(mut self) {
         self.receipt.fail(FailureStage::AdapterRejected);
     }
@@ -147,6 +152,7 @@ impl TranscriptStore {
         turn: Option<u32>,
     ) {
         let mut receipt = Receipt {
+            ticket: super::fulltext_budget::Ticket::Other,
             wake: self.wake.get().cloned(),
             gaps: self.gap_sessions.clone(),
             root: root.to_owned(),
@@ -170,6 +176,7 @@ impl TranscriptStore {
         let seq = entry.stamp.event_seq().get();
         let turn = entry.delta.turn_index;
         let receipt = Receipt {
+            ticket: self.fulltext_bytes.reserve(&entry),
             wake: self.wake.get().cloned(),
             gaps: self.gap_sessions.clone(),
             root: entry.root_session_id.clone(),

@@ -330,6 +330,12 @@ fn resolve_paths(opts: &CliOptions) -> Result<HostPaths, String> {
         (None, Some(l)) => {
             let mut base = HostPaths::resolve_default()
                 .map_err(|err| format!("解析默认数据目录失败：{err}"))?;
+            #[cfg(windows)]
+            {
+                base.log_dir = auriga_platform::paths::absolute_directory(l)
+                    .map_err(|err| format!("解析日志目录失败：{err}"))?;
+            }
+            #[cfg(not(windows))]
             base.log_dir.clone_from(l);
             return Ok(base);
         }
@@ -353,7 +359,45 @@ fn run_daemon_start(opts: &CliOptions) -> ExitCode {
     run_daemon_detached(&paths, opts.allow_linux_keyfile_fallback)
 }
 
+#[cfg(all(not(test), feature = "test-support"))]
+fn maybe_install_test_actor_order_observer()
+-> Option<crate::domain::session_hub::PromptOrderObserverGuard> {
+    use std::io::Write as _;
+    let path = env::var_os("AURIGA_TEST_ACTOR_ORDER_LOG")?;
+    if path.is_empty() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let writer = std::sync::Mutex::new(file);
+    Some(crate::domain::session_hub::install_prompt_order_observer(
+        move |event| {
+            let line = serde_json::json!({
+                "actor_instance_id": event.actor_instance_id,
+                "session_id": event.session_id,
+                "prompt_recv_seq": event.prompt_recv_seq,
+                "request_id": event.request_id,
+                "client_id": event.client_id,
+                "queued_before": event.queued_before,
+                "queued_after": event.queued_after,
+                "outcome": event.outcome,
+                "run_id": event.run_id,
+                "error_category": event.error_category,
+            });
+            if let Ok(mut guard) = writer.lock() {
+                let _ = writeln!(guard, "{line}");
+                let _ = guard.flush();
+            }
+        },
+    ))
+}
+
 fn run_daemon_foreground(paths: HostPaths, cli_allow_linux_keyfile_fallback: bool) -> ExitCode {
+    #[cfg(all(not(test), feature = "test-support"))]
+    let _actor_order_guard = maybe_install_test_actor_order_observer();
     let log_writer = init_host_logging(RotatingLogConfig::for_dir(&paths.log_dir), true, None);
     let log_level_summary = log_writer.log_level_summary();
     let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -413,26 +457,19 @@ fn seed_probe_sample_workspace(workspace_dir: &std::path::Path) -> Result<(), St
         &readme_path,
         "# Auriga Probe Sample Workspace\n\n本目录由 `auri probe` 在隔离临时工作区自动生成，用于联调验证文件检索、内联读取与大载荷分片。\n",
     )
-    .map_err(|err| format!("写入探针样本文件 `{}` 失败：{err}", readme_path.display()))?;
+    .map_err(|err| probe_io_failure("sample-file", &err))?;
 
     let src_dir = workspace_dir.join("src");
-    std::fs::create_dir_all(&src_dir)
-        .map_err(|err| format!("创建探针样本目录 `{}` 失败：{err}", src_dir.display()))?;
+    std::fs::create_dir_all(&src_dir).map_err(|err| probe_io_failure("sample-dir", &err))?;
     let sample_rs_path = src_dir.join("probe_sample.rs");
     std::fs::write(
         &sample_rs_path,
         "pub fn probe_greeting(target: &str) -> String {\n    format!(\"Hello, {target} from Auriga probe workspace!\")\n}\n",
     )
-    .map_err(|err| {
-        format!(
-            "写入探针样本文件 `{}` 失败：{err}",
-            sample_rs_path.display()
-        )
-    })?;
+    .map_err(|err| probe_io_failure("sample-file", &err))?;
 
     let docs_dir = workspace_dir.join("docs");
-    std::fs::create_dir_all(&docs_dir)
-        .map_err(|err| format!("创建探针样本目录 `{}` 失败：{err}", docs_dir.display()))?;
+    std::fs::create_dir_all(&docs_dir).map_err(|err| probe_io_failure("sample-dir", &err))?;
     let large_path = docs_dir.join("probe_large.txt");
     // 构造严格超过 128 KiB 的多字节 UTF-8 确定性大文本，确保触发 contentBlobId 旁路与分片边界解码验证。
     let line =
@@ -441,13 +478,38 @@ fn seed_probe_sample_workspace(workspace_dir: &std::path::Path) -> Result<(), St
     for idx in 0..1900_u32 {
         let _ = write!(large_buf, "[{idx:04}] {line}");
     }
-    std::fs::write(&large_path, large_buf)
-        .map_err(|err| format!("写入探针大样本文件 `{}` 失败：{err}", large_path.display()))?;
+    std::fs::write(&large_path, large_buf).map_err(|err| probe_io_failure("sample-file", &err))?;
     Ok(())
 }
 
+fn probe_io_failure(stage: &str, err: &std::io::Error) -> String {
+    let code = err
+        .raw_os_error()
+        .map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+    format!(
+        "探针目录操作失败 stage={stage} category={:?} os_error={code}",
+        err.kind()
+    )
+}
+
+#[cfg(windows)]
+type ProbeRoot = auriga_platform::fs::controlled::Exclusive;
+#[cfg(not(windows))]
+type ProbeRoot = PathBuf;
+
+#[cfg(windows)]
+fn probe_root_failure(stage: &str, err: auriga_platform::fs::controlled::Fault) -> String {
+    let code = err
+        .code
+        .map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+    format!(
+        "探针临时根操作失败 stage={stage} category={:?} os_error={code}",
+        err.kind
+    )
+}
+
 struct ProbeTempDirGuard {
-    managed_roots: Vec<PathBuf>,
+    managed_root: Option<ProbeRoot>,
     paths: HostPaths,
     workspace_dir: PathBuf,
     isolation_namespace: String,
@@ -461,16 +523,24 @@ impl ProbeTempDirGuard {
         let seq = PROBE_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pid = std::process::id();
         let isolation_namespace = format!("auriga-probe-{pid}-{nanos}-{seq}");
-        let mut managed_roots = Vec::new();
-        let auto_base = env::temp_dir().join(&isolation_namespace);
+        Self::prepare_in(opts, &env::temp_dir(), isolation_namespace)
+    }
+
+    fn prepare_in(
+        opts: &CliOptions,
+        temp: &Path,
+        isolation_namespace: String,
+    ) -> Result<Self, String> {
         let need_auto_base =
             opts.data_dir.is_none() || opts.log_dir.is_none() || opts.workspace_dir.is_none();
-        if need_auto_base {
-            std::fs::create_dir_all(&auto_base)
-                .map_err(|err| format!("创建隔离探针临时根目录失败：{err}"))?;
-            managed_roots.push(auto_base.clone());
-        }
-
+        #[cfg(windows)]
+        let temp = if need_auto_base {
+            auriga_platform::paths::absolute_directory(temp)
+                .map_err(|err| format!("解析探针临时目录失败：{err}"))?
+        } else {
+            PathBuf::new()
+        };
+        let auto_base = temp.join(&isolation_namespace);
         let data_dir = opts
             .data_dir
             .clone()
@@ -483,32 +553,75 @@ impl ProbeTempDirGuard {
             .workspace_dir
             .clone()
             .unwrap_or_else(|| auto_base.join("workspace"));
-
-        std::fs::create_dir_all(&workspace_dir)
-            .map_err(|err| format!("创建隔离探针临时工作区失败：{err}"))?;
-        if opts.workspace_dir.is_none() {
-            seed_probe_sample_workspace(&workspace_dir)?;
-        }
-        let paths = HostPaths::from_data_dir(&data_dir, &log_dir)
+        #[cfg(windows)]
+        let workspace_dir = auriga_platform::paths::absolute_directory(workspace_dir)
+            .map_err(|err| format!("解析探针工作区失败：{err}"))?;
+        let paths = HostPaths::from_data_dir(data_dir, log_dir)
             .map_err(|err| format!("解析隔离探针宿主目录失败：{err}"))?;
-        Ok(Self {
-            managed_roots,
+        let mut dirs = Self {
+            managed_root: None,
             paths,
             workspace_dir,
             isolation_namespace,
-        })
+        };
+        if need_auto_base {
+            #[cfg(windows)]
+            let owned = auriga_platform::fs::controlled::Directory::root(&temp)
+                .and_then(|parent| parent.exclusive(&dirs.isolation_namespace))
+                .map_err(|err| probe_root_failure("create-root", err))?;
+            #[cfg(not(windows))]
+            let owned = {
+                std::fs::create_dir(&auto_base)
+                    .map_err(|err| probe_io_failure("create-root", &err))?;
+                auto_base
+            };
+            dirs.managed_root = Some(owned);
+        }
+        if let Err(err) = dirs.prepare_workspace(opts.workspace_dir.is_none()) {
+            return match dirs.cleanup() {
+                Ok(()) => Err(err),
+                Err(cleanup) => Err(format!("{err}；同时 {cleanup}")),
+            };
+        }
+        Ok(dirs)
+    }
+
+    fn prepare_workspace(&self, seed: bool) -> Result<(), String> {
+        std::fs::create_dir_all(&self.workspace_dir)
+            .map_err(|err| probe_io_failure("workspace", &err))?;
+        if seed {
+            seed_probe_sample_workspace(&self.workspace_dir)?;
+        }
+        Ok(())
     }
 
     fn cleanup(&mut self) -> Result<(), String> {
-        let roots = std::mem::take(&mut self.managed_roots);
-        for root in roots {
-            if root.exists() {
-                std::fs::remove_dir_all(&root).map_err(|err| {
-                    format!("清理隔离探针临时目录 `{}` 失败：{err}", root.display())
-                })?;
+        let Some(root) = self.managed_root.take() else {
+            return Ok(());
+        };
+        #[cfg(windows)]
+        {
+            use auriga_platform::fs::controlled::{Budget, Selection};
+
+            let mut budget = Budget::single_attempt();
+            let report = root.sweep(&mut budget, |_, _, dir| {
+                if dir {
+                    Selection::RemoveTree
+                } else {
+                    Selection::RemoveFile
+                }
+            });
+            if let Some(err) = report.samples.first() {
+                return Err(probe_root_failure("cleanup", *err));
             }
+            if report.incomplete != 0 || report.unknown_total {
+                return Err("探针临时根清理不完整 stage=cleanup".to_owned());
+            }
+            root.remove_with_budget(&budget)
+                .map_err(|err| probe_root_failure("cleanup", err))
         }
-        Ok(())
+        #[cfg(not(windows))]
+        std::fs::remove_dir_all(root).map_err(|err| probe_io_failure("cleanup", &err))
     }
 }
 
@@ -1093,7 +1206,33 @@ fn resolve_doctor_harnesses(
         }
     }
     // 显式探测在 CLI 进程执行，报告同一进程解析的路径、能力和探测结果。
+    #[cfg(windows)]
+    if probe_acp {
+        return rt.block_on(adapter.inspect_doctor_entries_with(true, |error| {
+            write_doctor_probe_failure(std::io::stderr().lock(), error);
+        }));
+    }
     rt.block_on(adapter.inspect_harness_doctor_entries(probe_acp))
+}
+
+#[cfg(windows)]
+fn write_doctor_probe_failure(
+    mut output: impl std::io::Write,
+    error: auriga_harness_api::DriverError,
+) {
+    use auriga_harness_api::{DriverError, LaunchFault};
+    let (stage, code) = match error {
+        DriverError::Launch(LaunchFault::Directory(fault)) => {
+            (format!("{:?}", fault.stage), fault.code)
+        }
+        DriverError::Launch(LaunchFault::SpawnFailed { code }) => ("SpawnFailed".to_owned(), code),
+        _ => return,
+    };
+    let suffix = code.map_or_else(String::new, |n| format!(" os_error={n}"));
+    let _ = writeln!(
+        output,
+        "{CLI_NAME}: acp_capability_probe_failed stage={stage}{suffix}"
+    );
 }
 
 fn run_doctor(opts: &CliOptions) -> ExitCode {
@@ -2105,6 +2244,98 @@ pub fn run_cli(args: impl Iterator<Item = String>) -> ExitCode {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn probe_paths_resolve_before_writes_and_cleanup_only_owned_roots() {
+        use std::fs;
+        let owned = auriga_platform::fs::controlled::Directory::temporary("probe-paths").unwrap();
+        let temp = std::env::temp_dir();
+        let name = format!("auriga-probe-test-{}", std::process::id());
+        let auto = temp.join(&name);
+        let marker = owned.directory().path().join("private-marker");
+        fs::write(&marker, b"sentinel").unwrap();
+        let opts = CliOptions {
+            workspace_dir: Some(marker.clone()),
+            ..CliOptions::default()
+        };
+        let prepare = |opts: &CliOptions| ProbeTempDirGuard::prepare_in(opts, &temp, name.clone());
+        let err = prepare(&opts).err().unwrap();
+        assert!(
+            err.contains("stage=workspace") && err.contains("os_error=183"),
+            "{err}"
+        );
+        assert!(!err.contains("private-marker"));
+        assert!(!auto.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"sentinel");
+
+        for opts in [
+            CliOptions {
+                workspace_dir: Some(PathBuf::new()),
+                ..CliOptions::default()
+            },
+            CliOptions {
+                data_dir: Some(PathBuf::new()),
+                ..CliOptions::default()
+            },
+            CliOptions {
+                log_dir: Some(PathBuf::new()),
+                ..CliOptions::default()
+            },
+        ] {
+            assert!(prepare(&opts).is_err());
+            assert!(!auto.exists());
+        }
+
+        let opts = CliOptions {
+            workspace_dir: Some(".".into()),
+            ..CliOptions::default()
+        };
+        let mut dirs = prepare(&opts).unwrap();
+        assert_eq!(dirs.workspace_dir, std::env::current_dir().unwrap());
+        assert!(dirs.paths.data_dir.is_absolute() && dirs.paths.log_dir.is_absolute());
+        assert!(prepare(&opts).is_err());
+        assert!(auto.is_dir());
+        dirs.cleanup().unwrap();
+        assert!(!auto.exists());
+        fs::remove_file(marker).unwrap();
+        owned.remove_empty().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_probe_reports_only_launch_stage_and_os_error() {
+        use auriga_harness_api::{DriverError, Effect, Kind, LaunchFault, OperationFailure, Stage};
+        let fault = OperationFailure {
+            kind: Kind::Io,
+            stage: Stage::Create,
+            code: Some(206),
+            effect: Effect::None,
+            rollback: None,
+        };
+        let mut output = Vec::new();
+        for error in [
+            DriverError::Launch(LaunchFault::SpawnFailed { code: Some(267) }),
+            DriverError::Launch(LaunchFault::Directory(fault)),
+            DriverError::Launch(LaunchFault::Directory(OperationFailure {
+                code: None,
+                ..fault
+            })),
+            DriverError::Staging(fault),
+            DriverError::Launch(LaunchFault::ScopeClosed),
+            DriverError::Unauthorized,
+        ] {
+            write_doctor_probe_failure(&mut output, error);
+        }
+        let text = String::from_utf8(output).unwrap();
+        assert_eq!(
+            text,
+            "auri: acp_capability_probe_failed stage=SpawnFailed os_error=267\n\
+             auri: acp_capability_probe_failed stage=Create os_error=206\n\
+             auri: acp_capability_probe_failed stage=Create\n"
+        );
+        assert_eq!(redact_sensitive_text(&text), text);
+    }
+
     #[test]
     fn doctor_does_not_probe_a_different_driver_track() {
         use auriga_protocol::{DriverTrackWire, HarnessCapabilities};
@@ -2172,6 +2403,179 @@ mod tests {
         assert!(!local.binary_found);
         assert_eq!(local.binary_path, None);
         assert_eq!(local.acp_probe_ok, None);
+
+        // ACP-082 配置②：宿主路径 P1 与 CLI 本地路径 P2 故意不同时的两组对照。
+        assert_doctor_probe_uses_real_executable_p2();
+    }
+
+    fn write_p2_acp_responder_script(dir: &std::path::Path) -> std::path::PathBuf {
+        let p2_script = dir.join("cli-p2-acp-responder.mjs");
+        std::fs::write(
+            &p2_script,
+            r#"import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const hitLog = process.env.AURIGA_ACP082_P2_HIT_LOG;
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  if (msg.method === "initialize") {
+    if (hitLog) appendFileSync(hitLog, "P2_INITIALIZE\n");
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: "cli-p2-real-acp", version: "9.8.7-p2" },
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }
+      }
+    }) + "\n");
+  }
+});
+"#,
+        )
+        .expect("write p2 acp responder script");
+        p2_script
+    }
+
+    fn build_p2_adapter(
+        node_bin: &std::path::Path,
+        p2_script: &std::path::Path,
+        p2_hit_log: &std::path::Path,
+    ) -> HostHarnessAdapter {
+        let mut reg_p2 = HarnessRegistryConfig::new();
+        reg_p2.register(
+            "agy",
+            crate::harness_adapter::HarnessCommandSpec {
+                program: node_bin.to_path_buf(),
+                args: vec![p2_script.as_os_str().to_owned()],
+                env_overrides: BTreeMap::from([(
+                    "AURIGA_ACP082_P2_HIT_LOG".to_owned(),
+                    p2_hit_log.to_string_lossy().into_owned(),
+                )]),
+                ..crate::harness_adapter::HarnessCommandSpec::default()
+            },
+        );
+        let mut minimal_env = BTreeMap::new();
+        for key in [
+            "SYSTEMROOT",
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "HOME",
+            "USERPROFILE",
+        ] {
+            if let Ok(val) = std::env::var(key) {
+                minimal_env.insert(key.to_owned(), val);
+            }
+        }
+        HostHarnessAdapter::with_env_and_timeout(
+            ManagedProcessRegistry::new(),
+            reg_p2,
+            LoginEnvSnapshot::from_filtered_map(minimal_env),
+            Duration::from_secs(5),
+        )
+        .expect("local p2 adapter")
+    }
+
+    fn assert_doctor_probe_uses_real_executable_p2() {
+        use auriga_protocol::{DriverTrackWire, HarnessCapabilities};
+        // 1) 普通 doctor（probe_acp=false）完整保留宿主整行（P1），绝不覆盖或触发探测（P1/P2 均零启动）；
+        // 2) 显式 --probe-acp（probe_acp=true）使用真实可执行的 CLI 本地程序 P2 完成标准 ACP initialize 握手，
+        //    证明 acp_probe_ok == Some(true)、能力与版本均来自 P2 且 P1 零借用（消除 SpawnFailed 216 假阳性）。
+        let tmp_p2 = std::env::temp_dir().join(format!("auriga-acp082-p2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_p2);
+        std::fs::create_dir_all(&tmp_p2).expect("create p2 temp dir");
+        let node_bin = find_executable_in_path(if cfg!(windows) { "node.exe" } else { "node" })
+            .expect("ACP-082 requires executable node binary in PATH for real P2 ACP handshake");
+        let p2_hit_log = tmp_p2.join("p2-hits.log");
+        let p1_hit_log = tmp_p2.join("p1-hits.log");
+        let p2_script = write_p2_acp_responder_script(&tmp_p2);
+        let p1_distinct_path = tmp_p2.join(if cfg!(windows) {
+            "daemon-p1-distinct.exe"
+        } else {
+            "daemon-p1-distinct"
+        });
+        let adapter_p2 = build_p2_adapter(&node_bin, &p2_script, &p2_hit_log);
+        let daemon_p1 = HarnessDoctorEntry {
+            harness_id: "agy".to_owned(),
+            enabled: true,
+            binary_found: true,
+            binary_path: Some(p1_distinct_path.to_string_lossy().into_owned()),
+            acp_probe_ok: None,
+            version_summary: Some("daemon-p1-ver".to_owned()),
+            capabilities: HarnessCapabilities {
+                driver_track: DriverTrackWire::StandardAcp,
+                supports_image_attachments: false,
+                ..HarnessCapabilities::default()
+            },
+        };
+        let ordinary_p1 =
+            resolve_doctor_harnesses(&adapter_p2, Some(vec![daemon_p1.clone()]), false).unwrap();
+        assert_eq!(
+            ordinary_p1[0], daemon_p1,
+            "普通 doctor 必须原样保留宿主整行 P1"
+        );
+        assert!(
+            !p2_hit_log.exists() && !p1_hit_log.exists(),
+            "普通 doctor 绝不得触发 P1 或 P2 探测进程"
+        );
+
+        let probed_p2 = resolve_doctor_harnesses(&adapter_p2, Some(vec![daemon_p1]), true).unwrap();
+        let entry_p2 = probed_p2
+            .iter()
+            .find(|e| e.harness_id == "agy")
+            .expect("agy p2 entry");
+        assert!(entry_p2.binary_found);
+        assert_eq!(
+            entry_p2.acp_probe_ok,
+            Some(true),
+            "ACP-082 必须经可执行 P2 实收成功握手，禁止 SpawnFailed 假阳性：{entry_p2:?}"
+        );
+        assert_eq!(
+            entry_p2.binary_path.as_deref(),
+            Some(node_bin.to_string_lossy().as_ref()),
+            "--probe-acp 必须采用 CLI 自身路径 P2 而非宿主 P1"
+        );
+        assert!(
+            entry_p2
+                .version_summary
+                .as_deref()
+                .is_some_and(|v| v.contains("cli-p2-real-acp") && v.contains("9.8.7-p2")),
+            "--probe-acp 版本摘要必须来自可执行 P2 真实 initialize 响应：{:?}",
+            entry_p2.version_summary
+        );
+        assert_ne!(
+            entry_p2.version_summary.as_deref(),
+            Some("daemon-p1-ver"),
+            "--probe-acp 不得借用宿主 P1 的版本摘要"
+        );
+        assert!(
+            entry_p2.capabilities.supports_image_attachments,
+            "--probe-acp 能力必须来自可执行 P2 握手结果（image=true）而非 P1 默认值"
+        );
+        let p2_hits = std::fs::read_to_string(&p2_hit_log).expect("P2 must actually be executed");
+        assert_eq!(
+            p2_hits.lines().filter(|l| *l == "P2_INITIALIZE").count(),
+            1,
+            "P2 必须精确执行一次 ACP initialize 握手"
+        );
+        assert!(!p1_hit_log.exists(), "宿主路径 P1 必须零借用零启动");
+        let _ = std::fs::remove_dir_all(&tmp_p2);
+    }
+
+    fn find_executable_in_path(name: &str) -> Option<std::path::PathBuf> {
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
     #[test]

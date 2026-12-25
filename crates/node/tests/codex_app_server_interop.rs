@@ -1,7 +1,15 @@
 //! 原生 `codex app-server`（`stdio` v2）确定性集成验收套件与本机真实 L6 探针（覆盖 `ACP-034`..`ACP-038`）。
 
+#[path = "codex_app_server_interop/codec.rs"]
+mod codec;
+#[path = "codex_app_server_interop/codec_approval.rs"]
+mod codec_approval;
+#[path = "codex_app_server_interop/codec_preview.rs"]
+mod codec_preview;
 #[path = "codex_app_server_interop/probe_idle.rs"]
 mod probe_idle;
+#[path = "codex_app_server_interop/routed.rs"]
+mod routed;
 mod support;
 
 use std::collections::BTreeMap;
@@ -125,10 +133,18 @@ fn admit_owner_grant(host: &HeadlessHost) -> ConnectionGrant {
 }
 
 async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &Path) -> String {
+    create_driver_session(client, workspace, "codex").await
+}
+
+async fn create_driver_session(
+    client: &mut InProcessProtocolClient,
+    workspace: &Path,
+    driver: &str,
+) -> String {
     let CommandResponse::SessionCreate(created) = client
         .send_command(CommandPayload::SessionCreate(SessionCreateParams {
             workspace_path: workspace.to_string_lossy().into_owned(),
-            harness_id: "codex".to_owned(),
+            harness_id: driver.to_owned(),
             title: None,
             model: None,
             permission_mode: None,
@@ -138,7 +154,7 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
             session_options: std::collections::BTreeMap::new(),
         }))
         .await
-        .expect("create codex session")
+        .expect("create driver session")
     else {
         panic!("expected SessionCreate");
     };
@@ -185,6 +201,116 @@ async fn collect_until_turn_end(
         }
     }
     panic!("expected TurnFinished or error marker within timeout");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn codex_prompt_after_offline_runtime_backup() {
+    use auriga_platform::fs::controlled::{Directory, DirectoryIdentity, Effect, Kind, Stage};
+    use auriga_platform::lock::DirectoryLock;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = TempTestDir::new_private("codex-upgrade");
+    let wire = tmp.sub("wire.jsonl");
+    let data = tmp.sub("data");
+    let runtime = data.join("runtime");
+    let backup = data.join("runtime.backup");
+    for name in ["codex-empty-cwd", "acp-probe-cwd"] {
+        fs::create_dir_all(runtime.join(name)).unwrap();
+    }
+    let original = DirectoryIdentity::open(&runtime).unwrap();
+    let start = || {
+        let registry = mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire.to_string_lossy().into_owned(),
+            ),
+        ]));
+        let (cfg, ws) = build_isolated_host_config(
+            &tmp,
+            registry,
+            WAIT,
+            WAIT,
+            None,
+            Duration::from_millis(500),
+        );
+        (HeadlessHost::start(cfg).unwrap(), ws)
+    };
+
+    // 旧版留下的普通空目录不满足私有权限。逻辑建会话成功，首条消息在创建进程前被拒绝。
+    {
+        let (host, ws) = start();
+        let count = Arc::new(AtomicUsize::new(0));
+        assert!(
+            host.process_registry()
+                .observe_creations(Arc::new(()), count.clone())
+        );
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let sid = create_codex_session(&mut client, &ws).await;
+        let err = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid,
+                text: "blocked-before-launch".to_owned(),
+                attachment_blob_ids: Vec::new(),
+                effort: None,
+                turn_options: BTreeMap::new(),
+            }))
+            .await
+            .expect_err("legacy directory must fail closed");
+        assert_eq!(err.0, ContractErrorCategory::InternalUnavailable);
+        host.shutdown().await;
+        assert_eq!(count.load(Ordering::Acquire), 0);
+        assert!(!wire.try_exists().unwrap());
+    }
+
+    // 只有夹具在停机持锁时备份自己的目录。宿主不得自动接管、改权限或重试旧消息。
+    {
+        let _lock = DirectoryLock::try_acquire(&data.join("host.lock"), None).unwrap();
+        let fault = Directory::runtime(&data).unwrap_err();
+        assert_eq!(
+            (fault.kind, fault.stage, fault.effect),
+            (Kind::Permission, Stage::Validate, Effect::None)
+        );
+        assert!(original.matches(&runtime));
+        fs::rename(&runtime, &backup).unwrap();
+    }
+
+    let (host, ws) = start();
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_codex_session(&mut client, &ws).await;
+    send_text_prompt(&mut client, &sid, "fresh-after-backup").await;
+    let (deltas, _, terminal) = collect_until_turn_end(&mut client, &sid, WAIT).await;
+    assert!(terminal.delta.item_key.ends_with(":turn_end"));
+    assert!(terminal.delta.is_complete && terminal.delta.text_delta.is_none());
+    let reply: String = deltas
+        .iter()
+        .filter(|d| {
+            d.delta.turn_index == terminal.delta.turn_index
+                && d.delta.subagent_session_id.is_none()
+                && d.delta.kind == TimelineItemKind::AssistantMessage
+                && !is_turn_terminal(&d.delta)
+        })
+        .filter_map(|d| d.delta.text_delta.as_deref())
+        .collect();
+    assert!(reply.starts_with("ok-pid="));
+    host.shutdown().await;
+
+    let recorded = fs::read_to_string(wire).unwrap();
+    assert!(!recorded.contains("blocked-before-launch"));
+    assert_eq!(recorded.matches("fresh-after-backup").count(), 1);
+    assert_eq!(recorded.matches("\"turn/start\"").count(), 1);
+    assert!(original.matches(&backup));
+    assert!(!original.matches(&runtime));
+    assert!(runtime.join("codex-empty-cwd").is_dir());
+    Directory::neutral(Some(&data), "codex-empty-cwd", &std::sync::OnceLock::new())
+        .unwrap()
+        .check_empty()
+        .unwrap();
+    for name in ["codex-empty-cwd", "acp-probe-cwd"] {
+        assert!(fs::read_dir(backup.join(name)).unwrap().next().is_none());
+    }
 }
 
 #[tokio::test]
@@ -479,17 +605,18 @@ async fn verify_acp035_read_pool_sync_preview_and_delete() {
 }
 
 fn assert_native_delete_requests(wire: &str, thread_id: &str, methods: &[&str]) {
-    let requests: Vec<Value> = wire
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str::<Value>(line).expect("Codex request"))
-        .filter(|request| {
-            matches!(
-                request["method"].as_str(),
-                Some("thread/delete" | "thread/archive")
-            )
-        })
-        .collect();
+    let requests: Vec<Value> =
+        support::parse_mock_codex_wire_log_strict(wire, "native-delete-wire")
+            .expect("strict parse Codex wire")
+            .protocol_frames
+            .into_iter()
+            .filter(|request| {
+                matches!(
+                    request["method"].as_str(),
+                    Some("thread/delete" | "thread/archive")
+                )
+            })
+            .collect();
     let observed_methods: Vec<&str> = requests
         .iter()
         .map(|request| request["method"].as_str().expect("request method"))
@@ -693,9 +820,60 @@ async fn verify_acp035_delete_fallback_matrix(
     );
     let del_err_log = std::fs::read_to_string(&wire_del_err).expect("del err wire log");
     assert_native_delete_requests(&del_err_log, "ext-thr-1", &["thread/delete"]);
+    check_malformed_delete_responses(adapter, spec, tmp).await;
     adapter.shutdown().await;
 
     // 2) thread/start 紧邻到达的绑定根审批与未绑定越权审批原子分流。
+}
+
+async fn check_malformed_delete_responses(
+    adapter: &HostHarnessAdapter,
+    spec: &HarnessLaunchSpec,
+    tmp: &TempTestDir,
+) {
+    let mut samples = Vec::new();
+    for mode in [
+        "null",
+        "conflict",
+        "null_method",
+        "array_error",
+        "null_result_error",
+        "null_method_error",
+    ] {
+        let wire = tmp.sub(&format!("del-{mode}-wire.jsonl"));
+        adapter.set_command(
+            "codex",
+            HarnessCommandSpec {
+                program: find_mock_codex_exe(),
+                env_overrides: BTreeMap::from([
+                    ("AURIGA_HOST_TEST_MOCK_CODEX".to_owned(), "1".to_owned()),
+                    ("AURIGA_MOCK_DELETE_MODE".to_owned(), mode.to_owned()),
+                    (
+                        "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                        wire.to_string_lossy().into_owned(),
+                    ),
+                ]),
+                ..HarnessCommandSpec::default()
+            },
+        );
+        let outcome = adapter
+            .delete_native_session(spec.clone(), "codex-thread:ext-thr-1".to_owned())
+            .await;
+        let log = std::fs::read_to_string(&wire).expect("invalid response log");
+        eprintln!(
+            "NDC-012 response={mode} outcome={outcome:?} archives={}",
+            log.matches("\"thread/archive\"").count()
+        );
+        samples.push((mode, outcome, log));
+    }
+    for (mode, outcome, log) in samples {
+        assert_eq!(
+            outcome,
+            Err(ContractErrorCategory::InvalidRequest),
+            "malformed {mode} response must not confirm deletion or authorize archive"
+        );
+        assert_native_delete_requests(&log, "ext-thr-1", &["thread/delete"]);
+    }
 }
 
 async fn verify_acp035_adjacent_approval_isolation() {
@@ -2188,12 +2366,17 @@ fn assert_staged_attachment(host: &HeadlessHost, path: &Path, blob: &str) {
         path.extension().and_then(|extension| extension.to_str()),
         Some("png")
     );
-    assert!(
-        !std::fs::metadata(path)
-            .expect("staged metadata")
-            .permissions()
-            .readonly()
-    );
+    let staged_meta = std::fs::metadata(path).expect("staged metadata");
+    assert!(!staged_meta.permissions().readonly());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            staged_meta.permissions().mode() & 0o777,
+            0o600,
+            "Unix 暂存副本必须严格保持 0600 私有读写权限"
+        );
+    }
     let original = blob_file_path(&host.paths().blobs_dir, blob).expect("permanent blob path");
     let staged_bytes = std::fs::read(path).expect("staged bytes");
     let original_bytes = std::fs::read(original).expect("permanent blob bytes");
@@ -2214,6 +2397,7 @@ async fn wait_for_attachment_removal(path: &Path, timeout: Duration) {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     let tmp = TempTestDir::new("codex-037-att");
     let wire_log = tmp.sub("att-wire.jsonl");
@@ -2293,8 +2477,16 @@ async fn acp_037_codex_attachments_inline_temp_local_image_and_guards_e2e() {
     assert_eq!(inputs[2]["type"], "localImage");
     let local_img_path = PathBuf::from(inputs[2]["path"].as_str().expect("localImage path"));
     assert_staged_attachment(&host, &local_img_path, &id_big);
+    // ACP-037（现行 spec.md 私有可读写语义）：改写已交付的 localImage 副本绝不影响工作区原件与永久 Blob，
+    // 也不影响同图再次交付产生的新副本。
+    std::fs::write(&local_img_path, b"mutated-staged-copy").expect("mutate writable staged copy");
     let workspace_original = ws_a.join("source-image.png");
     let permanent = blob_file_path(&host.paths().blobs_dir, &id_big).expect("permanent blob path");
+    assert_eq!(
+        std::fs::read(&workspace_original).expect("workspace original after mutate"),
+        std::fs::read(&permanent).expect("permanent after mutate"),
+        "改写交付副本绝不得污染工作区原件或永久 Blob"
+    );
     assert_eq!(inputs[3]["type"], "text");
     assert_eq!(inputs[4]["type"], "text");
 
@@ -2356,14 +2548,7 @@ async fn verify_acp037_drop_cleans_readonly_temp_dir() {
     )
     .await
     .expect("stage drop blob");
-    host.transcript_store()
-        .expect("store")
-        .claim_for_session(
-            std::slice::from_ref(&drop_blob_id),
-            &sid,
-            grant.client_id(),
-            1000,
-        )
+    host.claim_for_grant_for_test(&grant, std::slice::from_ref(&drop_blob_id), &sid, 1000)
         .expect("claim drop blob");
 
     let mut opened = host
@@ -2429,7 +2614,6 @@ async fn stage_and_verify_acp037_guards(
     sid_b: &str,
     owner_grant: &ConnectionGrant,
 ) -> (String, String, String, String) {
-    let store = host.transcript_store().expect("transcript store");
     let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRsmall".to_vec();
     let source = ws_a.join("source-image.png");
     std::fs::write(&source, attachment_png(b'B')).expect("write workspace original");
@@ -2462,13 +2646,7 @@ async fn stage_and_verify_acp037_guards(
         .await
         .expect("stage blob");
     }
-    store
-        .claim_for_session(
-            std::slice::from_ref(&id_b),
-            sid_b,
-            owner_grant.client_id(),
-            1000,
-        )
+    host.claim_for_grant_for_test(owner_grant, std::slice::from_ref(&id_b), sid_b, 1000)
         .expect("claim b");
 
     // 1) 控制面第一道防线：拒绝他会话已转正、前缀伪造及路径穿越 ID。
@@ -2989,7 +3167,15 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         pi_cfg.capabilities.driver_track,
         DriverTrackWire::StandardAcp
     );
+    // ACP-040：完整核验标准 ACP（pi）全部 7 项超集能力标志均为 false 且 supported_efforts 为空。
+    assert!(!pi_cfg.capabilities.supports_effort);
+    assert!(pi_cfg.capabilities.supported_efforts.is_empty());
     assert!(!pi_cfg.capabilities.supports_steer);
+    assert!(!pi_cfg.capabilities.supports_fork);
+    assert!(!pi_cfg.capabilities.supports_revert);
+    assert!(!pi_cfg.capabilities.supports_review);
+    assert!(!pi_cfg.capabilities.supports_structured_diff);
+    assert!(!pi_cfg.capabilities.supports_usage_telemetry);
     assert_eq!(
         support::read_mock_counters(&pi_counters),
         vec!["initialize".to_owned()],
@@ -3217,6 +3403,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     else {
         panic!("expected pi SessionCreate");
     };
+    let pi_counters_before = support::read_mock_counters(&pi_counters);
     let pi_err_effort = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: pi_created.session_id.clone(),
@@ -3276,10 +3463,66 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
             .expect_err("pi superset command must fail");
         assert_eq!(err.0, ContractErrorCategory::CapabilityUnsupported);
     }
-    let pi_counter_log = std::fs::read_to_string(&pi_counters).unwrap_or_default();
+    let pi_counter_events = support::read_mock_counters(&pi_counters);
     assert!(
-        !pi_counter_log.contains("session_prompt"),
-        "控制面拦截 pi 不支持能力后绝不能向 mock_acp_harness 发送 session_prompt: {pi_counter_log}"
+        !pi_counter_events.iter().any(|ev| matches!(
+            ev.as_str(),
+            "session_prompt"
+                | "session_steer"
+                | "session_fork"
+                | "session_revert"
+                | "session_review"
+        )),
+        "ACP-040 控制面拦截 pi 全部 6 项超集请求后绝不能派发任何提示或超集 RPC：{pi_counter_events:?}"
+    );
+    assert!(
+        pi_counter_events
+            .iter()
+            .skip(pi_counters_before.len())
+            .all(|ev| matches!(ev.as_str(), "initialize" | "session_new" | "session_resume")),
+        "冷态控制面按需刷新能力时仅允许初始化/建连，不得出现其他下行请求：{pi_counter_events:?}"
+    );
+
+    // 热态复测：会话已建立后再次提交全部 5 项不支持的超集指令，下游驱动总请求计数必须严格零增量。
+    let pi_hot_before = support::read_mock_counters(&pi_counters);
+    for denied_hot in [
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: pi_created.session_id.clone(),
+            text: "hot reject effort".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
+        }),
+        CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: pi_created.session_id.clone(),
+            text: "hot no steer".to_owned(),
+            attachment_blob_ids: Vec::new(),
+        }),
+        CommandPayload::SessionFork(SessionForkParams {
+            session_id: pi_created.session_id.clone(),
+            use_worktree: None,
+            base_branch: None,
+            new_branch: None,
+        }),
+        CommandPayload::SessionRevert(SessionRevertParams {
+            session_id: pi_created.session_id.clone(),
+            before_turn_index: 0,
+        }),
+        CommandPayload::SessionReview(SessionReviewParams {
+            session_id: pi_created.session_id.clone(),
+            target: ReviewTargetWire::UncommittedChanges,
+        }),
+    ] {
+        let err = client
+            .send_command(denied_hot)
+            .await
+            .expect_err("hot pi superset command must fail");
+        assert_eq!(err.0, ContractErrorCategory::CapabilityUnsupported);
+    }
+    let pi_hot_after = support::read_mock_counters(&pi_counters);
+    assert_eq!(
+        pi_hot_after, pi_hot_before,
+        "ACP-040 热态拦截 pi 超集请求后对下游驱动的总请求数必须严格零增量"
     );
 
     // 直接实测已启动的 AcpBackend 句柄调用 prompt_with_effort(..., Some("high")) 返回 CapabilityUnsupported 且不发 session/prompt。
@@ -3315,6 +3558,7 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
         })
         .await
         .expect("start mock acp session");
+    let direct_counters_before = support::read_mock_counters(&direct_pi_counters);
     let handle_effort_err = opened_pi
         .handle
         .prompt_with_effort("direct effort", &[], Some("high"))
@@ -3323,6 +3567,11 @@ async fn acp_040_codex_superset_capabilities_effort_steer_review_diff_and_usage(
     assert_eq!(
         handle_effort_err,
         ContractErrorCategory::CapabilityUnsupported
+    );
+    let direct_counters_after = support::read_mock_counters(&direct_pi_counters);
+    assert_eq!(
+        direct_counters_after, direct_counters_before,
+        "AcpBackend 拒绝非空 effort 时不得向对端发送任何额外请求"
     );
     let _ = opened_pi.handle.shutdown().await;
     direct_pi_adapter.shutdown().await;
@@ -5588,6 +5837,64 @@ async fn verify_acp055_runtime_enable_idle_sleep() {
     assert!(managed_pids_in(&reg).is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_055_spurious_same_idle_timeout_update_does_not_reset_sleep_deadline() {
+    let tmp = TempTestDir::new("codex-055-spurious-wake");
+    let ws = tmp.sub("ws");
+    std::fs::create_dir_all(&ws).expect("ws");
+    let reg = ManagedProcessRegistry::new();
+    let cfg_reg = mock_codex_registry(BTreeMap::from([(
+        "AURIGA_MOCK_CODEX_MODE".to_owned(),
+        "shared_multi_tenant".to_owned(),
+    )]));
+
+    let timeout = Duration::from_millis(600);
+    let mut adapter = HostHarnessAdapter::with_env_and_timeout(
+        Arc::clone(&reg),
+        cfg_reg,
+        LoginEnvSnapshot::from_filtered_map(BTreeMap::new()),
+        Duration::from_secs(4),
+    )
+    .expect("driver catalog")
+    .with_shared_daemon_idle_sleep_timeout(Some(timeout));
+
+    let session = adapter
+        .start_session(HarnessLaunchSpec {
+            harness_id: "codex".to_owned(),
+            workspace_path: ws.to_string_lossy().into_owned(),
+            root_session_id: Some("acp055-spurious-root".to_owned()),
+        })
+        .await
+        .expect("start session");
+    let pids = managed_pids_in(&reg);
+    assert_eq!(pids.len(), 1);
+    let pid = pids[0];
+
+    session.handle.shutdown().await.expect("shutdown session");
+    let idle_started = Instant::now();
+
+    // 在原定 600ms 休眠窗口内及之后，每隔 150ms 触发一次同值配置通知（虚假唤醒）。
+    // 若监督器因虚假唤醒重置倒计时，守护进程将被无限推迟至循环结束后的 ~1650ms 才退出；
+    // 正确实现必须在原定 600ms 截止点附近准时回收。
+    let mut reaped_at = None;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if !reg.is_pid_managed(pid) {
+            reaped_at = Some(idle_started.elapsed());
+            break;
+        }
+        adapter = adapter.with_shared_daemon_idle_sleep_timeout(Some(timeout));
+    }
+
+    let elapsed = reaped_at.expect("周期性虚假配置唤醒不得重置并无限推迟守护进程空置休眠回收");
+    assert!(
+        elapsed >= Duration::from_millis(450) && elapsed <= Duration::from_millis(1200),
+        "守护休眠回收时刻偏离原 600ms 截止窗口：{elapsed:?}"
+    );
+    adapter.shutdown().await;
+    assert!(managed_pids_in(&reg).is_empty());
+}
+
 async fn wait_for_active_sessions_zero(client: &mut InProcessProtocolClient, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
@@ -5926,17 +6233,18 @@ async fn issue_426_codex_resume_observation_blind_approval_and_delayed_temp_clea
 
     let resume_wire_text = std::fs::read_to_string(&wire_resume).expect("read resume wire");
     // 直接核对实收请求，避免仅检查测试桩筛选出的部分配置字段。
-    let requests: Vec<Value> = resume_wire_text
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str::<Value>(line).expect("Codex request"))
-        .filter(|rpc| {
-            !matches!(
-                rpc["method"].as_str(),
-                Some("initialize" | "initialized" | "model/list" | "thread/unsubscribe")
-            )
-        })
-        .collect();
+    let requests: Vec<Value> =
+        support::parse_mock_codex_wire_log_strict(&resume_wire_text, "resume-wire")
+            .expect("strict parse Codex resume wire")
+            .protocol_frames
+            .into_iter()
+            .filter(|rpc| {
+                !matches!(
+                    rpc["method"].as_str(),
+                    Some("initialize" | "initialized" | "model/list" | "thread/unsubscribe")
+                )
+            })
+            .collect();
     assert_eq!(
         requests
             .iter()
@@ -6358,6 +6666,18 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemon_idle_sleep() {
+    // 空闲卸载现在会明确关闭时间线。核收上一条恢复订阅的终态后，再断言新会话静默挂接。
+    async fn expect_idle_end(client: &mut InProcessProtocolClient, sid: &str) {
+        let expected = format!("{SUBSCRIPTION}-resumed-{sid}");
+        assert!(matches!(
+            client.next_frame(Duration::from_secs(4)).await,
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: auriga_protocol::SubscriptionCloseReason::StreamEnded,
+            }) if subscription_id == expected
+        ));
+    }
+
     let tmp = TempTestDir::new("codex-461-retain");
     let wire_log = tmp.sub("wire.log");
     let thread_seq_file = tmp.sub("thread-seq.txt");
@@ -6492,6 +6812,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
         .expect("prompt 2 after sleep");
     let (_, _, term2) = collect_until_turn_end(&mut client, &sid_model, WAIT).await;
     assert!(term2.delta.item_key.ends_with(":turn_end"));
+    expect_idle_end(&mut client, &sid_model).await;
 
     // 会话 2：运行期仅切换 permissionMode，触发卸载后恢复，验证仅 sandboxPolicy 保持、model/approvalPolicy 严格为 null。
     let sid_mode = create_codex_session(&mut client, &ws).await;
@@ -6541,6 +6862,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
         .await
         .expect("mode prompt 2");
     let _ = collect_until_turn_end(&mut client, &sid_mode, WAIT).await;
+    expect_idle_end(&mut client, &sid_mode).await;
 
     // 会话 3（对照组）：纯未修改会话，经历卸载 + resume（即使 resume 返回 Observed model/sandbox）后 turn/start 仍保持 100% 零覆写。
     let sid_clean = create_codex_session(&mut client, &ws).await;
@@ -7002,3 +7324,315 @@ fn real_turn_error_category(message: Option<&str>) -> &'static str {
 
 #[path = "support/harness_audit/mod.rs"]
 mod harness_audit;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn imb_012_sideband_attachments_guards_and_turn_cleanup_e2e() {
+    use auriga_node::test_support::read_blob_range_from_dir;
+    use auriga_platform::ipc::LocalOwnerStream;
+    use auriga_protocol::sideband::BlobIngressResponse;
+    use std::sync::atomic::AtomicBool;
+
+    struct TimedIpcReader<'a>(&'a mut LocalOwnerStream);
+    impl std::io::Read for TimedIpcReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0
+                .read_with_timeout(buf, Duration::from_secs(5))?
+                .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    let tmp = TempTestDir::new("imb-012-sideband");
+    let wire_log = tmp.sub("imb12-wire.jsonl");
+    let _log_guard = install_test_logger(&tmp);
+    let (mut cfg, ws_a) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([
+            ("AURIGA_MOCK_CODEX_MODE".to_owned(), "normal".to_owned()),
+            (
+                "AURIGA_MOCK_CODEX_LOG".to_owned(),
+                wire_log.to_string_lossy().into_owned(),
+            ),
+        ])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(500),
+    );
+    cfg.bind_local_ipc = true;
+    cfg.trusted_desktop_executables = Some(vec![std::env::current_exe().expect("current exe")]);
+    let data_dir = cfg.paths.data_dir.clone();
+    let blobs_dir = cfg.paths.blobs_dir.clone();
+    let host = HeadlessHost::start(cfg).expect("start imb012 host");
+    host.harness_adapter()
+        .set_staged_attachment_cleanup_delay(Duration::from_millis(90));
+    let owner_grant = admit_owner_grant(&host);
+    let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid_a = create_codex_session(&mut client, &ws_a).await;
+
+    // 1) 本机旁路上传真实小图与大图，另模拟旁路半途断连（零落盘）。
+    let upload_ipc = |id: &str, media: &str, body: &[u8]| {
+        let mut s = LocalOwnerStream::connect(host.blob_ingress_endpoint()).expect("connect ipc");
+        let meta = serde_json::json!({
+            "blobId": id,
+            "mediaType": media,
+            "byteLen": body.len(),
+        });
+        let flag = AtomicBool::new(false);
+        s.write_client_until(
+            &auriga_protocol::encode_frame_bytes(&meta).expect("encode meta"),
+            Instant::now() + WAIT,
+            &flag,
+        )
+        .expect("write meta");
+        s.write_client_until(body, Instant::now() + WAIT, &flag)
+            .expect("write body");
+        let resp: BlobIngressResponse = tokio::task::block_in_place(|| {
+            auriga_protocol::read_frame(&mut TimedIpcReader(&mut s)).expect("decode resp")
+        });
+        assert!(resp.ok, "本机旁路上传 {id} 必须成功");
+        resp.blob.expect("staged blob info")
+    };
+
+    let small_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR-small-imb12".to_vec();
+    let mut big_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+    big_png.resize(2 * 1024 * 1024 + 128, 0x57);
+    let plain_txt = b"plain-text-imb12".to_vec();
+    let fake_svg = b"<svg><script>alert('imb12')</script></svg>".to_vec();
+    let fake_html = b"<html><body>imb12-html</body></html>".to_vec();
+
+    let id_small = "0012a00000000001";
+    let id_big_r1 = "0012a00000000002";
+    let id_big_r2 = "0012a00000000003";
+    let id_txt = "0012a00000000004";
+    let id_svg = "0012a00000000005";
+    let id_html = "0012a00000000006";
+    let id_aborted = "0012a00000000007";
+
+    let info_small = upload_ipc(id_small, "image/png", &small_png);
+    assert_eq!(info_small.owner_client_id, "local:owner");
+    let _ = upload_ipc(id_big_r1, "image/png", &big_png);
+    let _ = upload_ipc(id_big_r2, "image/png", &big_png);
+    let _ = upload_ipc(id_txt, "text/plain", &plain_txt);
+    let _ = upload_ipc(id_svg, "image/png", &fake_svg);
+    let _ = upload_ipc(id_html, "image/png", &fake_html);
+
+    // 模拟本机旁路发送元数据后不发正文即断开：绝不落盘。
+    {
+        let mut s = LocalOwnerStream::connect(host.blob_ingress_endpoint()).expect("connect abort");
+        let meta = serde_json::json!({
+            "blobId": id_aborted,
+            "mediaType": "image/png",
+            "byteLen": 1024,
+        });
+        let flag = AtomicBool::new(false);
+        s.write_client_until(
+            &auriga_protocol::encode_frame_bytes(&meta).expect("encode abort meta"),
+            Instant::now() + WAIT,
+            &flag,
+        )
+        .expect("write abort meta");
+        drop(s);
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        !blob_file_path(&blobs_dir, id_aborted)
+            .expect("aborted path")
+            .exists(),
+        "旁路中途断开不得落盘残缺附件"
+    );
+
+    // 2) 分段 blob_read 校验（含 Range 切片与 tz-* 隔离拒绝）。
+    let range_res = read_blob_range_from_dir(&blobs_dir, id_big_r1, Some("bytes=0-15"));
+    assert!(
+        matches!(
+            range_res,
+            Ok(auriga_node::test_support::BlobReadOutcome::Found {
+                status: 206,
+                ref body,
+                ..
+            }) if body.as_slice() == &big_png[..16]
+        ),
+        "分段 blob_read 必须精确返回 206 与前 16 字节：{range_res:?}"
+    );
+    assert!(
+        matches!(
+            read_blob_range_from_dir(&blobs_dir, "tz-0000000000000001", None),
+            Ok(auriga_node::test_support::BlobReadOutcome::NotFound)
+        ),
+        "内部保留 tz-* 标识必须对下行 blob_read 隔离"
+    );
+
+    // 3) 跨根、未转正、cm-*、tz-* 保留前缀均在出站前拒绝，且零新增下行。
+    let ws_b = tmp.sub("workspace-b-imb12");
+    std::fs::create_dir_all(&ws_b).expect("ws_b");
+    let sid_b = create_codex_session(&mut client, &ws_b).await;
+    let id_cross = "0012b00000000001";
+    let _ = upload_ipc(id_cross, "image/png", &small_png);
+    host.claim_for_grant_for_test(&owner_grant, &[id_cross.to_owned()], &sid_b, 1000)
+        .expect("claim cross to sid_b");
+
+    let wire_before_reject = std::fs::read_to_string(&wire_log).unwrap_or_default();
+    for bad_id in [
+        id_cross,
+        "0012missing000001",
+        "cm-0000000000000001",
+        "tz-0000000000000001",
+    ] {
+        let err = client
+            .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+                session_id: sid_a.clone(),
+                text: format!("reject-{bad_id}"),
+                attachment_blob_ids: vec![bad_id.to_owned()],
+                effort: None,
+                turn_options: BTreeMap::new(),
+            }))
+            .await
+            .expect_err("非法归属或保留前缀附件必须出站前拒绝");
+        assert_eq!(err.0, ContractErrorCategory::InvalidRequest);
+    }
+    let wire_after_reject = std::fs::read_to_string(&wire_log).unwrap_or_default();
+    let _ = &wire_before_reject;
+    assert!(
+        !wire_after_reject.contains("\"method\":\"turn/start\"")
+            && !wire_after_reject.contains("reject-"),
+        "全部非法附件在校验阶段即被拒绝，绝不可下发任何 turn/start 或非法附件内容：{wire_after_reject}"
+    );
+
+    // 4) 第 1 轮：连发小图、大图、纯文本、伪装 SVG 与 HTML，核对线缆形态、受控暂存路径与正本保护。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "imb12-round-1".to_owned(),
+            attachment_blob_ids: vec![
+                id_small.to_owned(),
+                id_big_r1.to_owned(),
+                id_txt.to_owned(),
+                id_svg.to_owned(),
+                id_html.to_owned(),
+            ],
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("round 1 prompt");
+    let (_, _, term1) = collect_until_turn_end(&mut client, &sid_a, WAIT).await;
+    assert!(term1.delta.item_key.ends_with(":turn_end"));
+
+    let wire_after_r1 = std::fs::read_to_string(&wire_log).expect("wire r1");
+    let r1_line = wire_after_r1
+        .lines()
+        .rfind(|l| l.contains("\"method\":\"turn/start\"") && l.contains("imb12-round-1"))
+        .expect("r1 turn/start");
+    let r1_json: Value = serde_json::from_str(r1_line).expect("parse r1");
+    let inputs = r1_json["params"]["input"].as_array().expect("inputs");
+    assert_eq!(inputs[0]["type"], "text");
+    assert_eq!(inputs[1]["type"], "image");
+    assert!(
+        inputs[1]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,"))
+    );
+    assert_eq!(inputs[2]["type"], "localImage");
+    let staged_r1 = PathBuf::from(inputs[2]["path"].as_str().expect("staged_r1 path"));
+    assert_staged_attachment(&host, &staged_r1, id_big_r1);
+    assert!(
+        !staged_r1.starts_with(&ws_a),
+        "大图暂存副本绝不可落在工作区目录内"
+    );
+    // 纯文本、伪装 SVG、伪装 HTML 均降级为 text，绝不伪装成 image/localImage。
+    assert_eq!(inputs[3]["type"], "text");
+    assert_eq!(inputs[4]["type"], "text");
+    assert_eq!(inputs[5]["type"], "text");
+
+    // 改写交付副本（若存在）绝不影响永久 blobs 正本。
+    let perm_r1 = blob_file_path(&blobs_dir, id_big_r1).expect("perm r1");
+    if staged_r1.exists() {
+        let _ = std::fs::write(&staged_r1, b"mutated-copy");
+    }
+    assert_eq!(
+        std::fs::read(&perm_r1).expect("read perm r1"),
+        big_png,
+        "修改交付副本绝不可损坏永久 Blob 正本"
+    );
+
+    // 5) 第 2 轮独立大图回合：验证两轮各自独立延迟清理且不串轮。
+    client
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: sid_a.clone(),
+            text: "imb12-round-2".to_owned(),
+            attachment_blob_ids: vec![id_big_r2.to_owned()],
+            effort: None,
+            turn_options: BTreeMap::new(),
+        }))
+        .await
+        .expect("round 2 prompt");
+    let (_, _, term2) = collect_until_turn_end(&mut client, &sid_a, WAIT).await;
+    assert!(term2.delta.item_key.ends_with(":turn_end"));
+
+    let wire_after_r2 = std::fs::read_to_string(&wire_log).expect("wire r2");
+    let r2_line = wire_after_r2
+        .lines()
+        .rfind(|l| l.contains("\"method\":\"turn/start\"") && l.contains("imb12-round-2"))
+        .expect("r2 turn/start");
+    let r2_json: Value = serde_json::from_str(r2_line).expect("parse r2");
+    let staged_r2 = PathBuf::from(
+        r2_json["params"]["input"][1]["path"]
+            .as_str()
+            .expect("staged_r2 path"),
+    );
+    assert_ne!(staged_r1, staged_r2, "两轮大图暂存副本路径必须严格独立");
+
+    let clean_deadline = Instant::now() + WAIT;
+    while Instant::now() < clean_deadline && (staged_r1.exists() || staged_r2.exists()) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(
+        !staged_r1.exists() && !staged_r2.exists(),
+        "两轮结束后经过缩时宽限必须均已独立清理"
+    );
+    assert_eq!(std::fs::read(&perm_r1).expect("perm r1 survives"), big_png);
+    let perm_r2 = blob_file_path(&blobs_dir, id_big_r2).expect("perm r2");
+    assert_eq!(std::fs::read(&perm_r2).expect("perm r2 survives"), big_png);
+
+    drop(client);
+    host.shutdown().await;
+    assert!(managed_pids_in(host.process_registry()).is_empty());
+
+    // 6) 停机后植入新/旧版暂存孤儿并持锁重启，验证冷启动只清扫受控孤儿、完好保留永久正本。
+    let orphan_new = data_dir.join("runtime/staged-attachments/codex/s-999-1-111/1-orphan.png");
+    let orphan_old = data_dir.join("runtime/codex-attachments/s-999-2-222/1-old.png");
+    for p in [&orphan_new, &orphan_old] {
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir orphan");
+        std::fs::write(p, b"stale").expect("write orphan");
+    }
+    let (cfg2, _) = build_isolated_host_config(
+        &tmp,
+        mock_codex_registry(BTreeMap::from([(
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "normal".to_owned(),
+        )])),
+        Duration::from_secs(3),
+        Duration::from_secs(3),
+        None,
+        Duration::from_millis(500),
+    );
+    let host2 = HeadlessHost::start(cfg2).expect("restart imb012 host2");
+    assert!(
+        !orphan_new.exists(),
+        "重启持锁必须清扫新版 staged-attachments 孤儿"
+    );
+    assert!(
+        !orphan_old.exists(),
+        "重启持锁必须兼容清扫旧版 codex-attachments 孤儿"
+    );
+    assert_eq!(
+        std::fs::read(&perm_r1).expect("perm r1 after restart"),
+        big_png
+    );
+    assert_eq!(
+        std::fs::read(&perm_r2).expect("perm r2 after restart"),
+        big_png
+    );
+    host2.shutdown().await;
+}

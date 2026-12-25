@@ -1468,6 +1468,7 @@ async fn verify_acp022_no_ack_short_timeout() {
         true,
     )
     .await;
+    let scope = std::sync::Arc::clone(f_no_ack.host.process_registry());
     let t0 = Instant::now();
     f_no_ack.prompt("no-ack").await;
     f_no_ack
@@ -1477,13 +1478,28 @@ async fn verify_acp022_no_ack_short_timeout() {
             "terminal-without-ack",
         ])
         .await;
+    let updates = t0.elapsed();
     f_no_ack.expect_terminal(Some("超时")).await;
+    let terminal = t0.elapsed();
+    let at_terminal = scope.snapshot();
+    println!(
+        "HINTG-014 no_ack updates_us={} terminal_us={} registered={} drained={}",
+        updates.as_micros(),
+        terminal.as_micros(),
+        at_terminal.registered,
+        at_terminal.drained()
+    );
     assert!(
-        t0.elapsed() < Duration::from_millis(2800),
-        "v2 no-ack must fail on short request_timeout, elapsed={:?}",
-        t0.elapsed()
+        terminal < Duration::from_millis(2800),
+        "v2 no-ack must fail on short request_timeout, elapsed={terminal:?}"
     );
     f_no_ack.stop().await;
+    println!(
+        "HINTG-014 no_ack stopped_us={} drained={}",
+        t0.elapsed().as_micros(),
+        scope.snapshot().drained()
+    );
+    assert!(scope.snapshot().drained());
 }
 
 #[tokio::test]
@@ -1741,6 +1757,36 @@ async fn acp_025_4a_direct_adapter_rejections_preserve_healthy_connection() {
     .await;
 }
 
+// 分开核对会话泵的关闭回执、桥接流结束和本登记表的实际回收。
+async fn expect_direct_acp_close(
+    step: &str,
+    adapter: &HostHarnessAdapter,
+    mut opened: auriga_node::test_support::harness::OpenedHarnessSession,
+) {
+    let scope = adapter.process_registry();
+    let before = scope.snapshot().registered;
+    let start = Instant::now();
+    let receipt = opened.handle.shutdown().await;
+    let closed = start.elapsed();
+    let at_close = scope.snapshot();
+    let stream_closed = matches!(
+        tokio::time::timeout(WAIT, opened.events.recv()).await,
+        Ok(None)
+    );
+    let after = scope.snapshot();
+    println!(
+        "HINTG-014 {step} before={before} close_us={} ok={} registered={} stream_end={stream_closed} elapsed_us={} drained={}",
+        closed.as_micros(),
+        receipt.is_ok(),
+        at_close.registered,
+        start.elapsed().as_micros(),
+        after.drained()
+    );
+    receipt.expect("direct ACP shutdown");
+    assert_eq!(before, 1);
+    assert!(stream_closed && after.drained());
+}
+
 async fn verify_acp025_4a_unconfigured_store_rejects(
     reg: &auriga_node::test_support::harness_adapter::HarnessRegistryConfig,
     blobs_dir: &std::path::Path,
@@ -1781,7 +1827,7 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
         }
     }
     assert!(saw_end);
-    opened_none.handle.shutdown().await.expect("shutdown none");
+    expect_direct_acp_close("no_blobs", &adapter_no_blobs, opened_none).await;
 
     let adapter_no_store = HostHarnessAdapter::with_env_and_timeout(
         ManagedProcessRegistry::new(),
@@ -1803,11 +1849,7 @@ async fn verify_acp025_4a_unconfigured_store_rejects(
             .err(),
         Some(ContractErrorCategory::InternalUnavailable)
     );
-    opened_no_store
-        .handle
-        .shutdown()
-        .await
-        .expect("shutdown no_store");
+    expect_direct_acp_close("no_store", &adapter_no_store, opened_no_store).await;
 }
 
 async fn verify_acp025_4a_store_guard_and_overbudget(
@@ -1858,11 +1900,7 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
             .err(),
         Some(ContractErrorCategory::InvalidRequest)
     );
-    opened_missing_root
-        .handle
-        .shutdown()
-        .await
-        .expect("shutdown missing root");
+    expect_direct_acp_close("no_root", &adapter, opened_missing_root).await;
 
     let launch_spec_with_root = HarnessLaunchSpec {
         harness_id: "mock".to_owned(),
@@ -1917,7 +1955,7 @@ async fn verify_acp025_4a_store_guard_and_overbudget(
         }
     }
     assert!(saw_end);
-    opened.handle.shutdown().await.expect("shutdown 4a");
+    expect_direct_acp_close("after_rejections", &adapter, opened).await;
     let _ = store.shutdown();
 }
 
@@ -1935,6 +1973,14 @@ struct AttachmentHostHarness {
 
 impl AttachmentHostHarness {
     async fn open(prompt_caps_json: Option<&str>) -> Self {
+        Self::open_version(prompt_caps_json, true).await
+    }
+
+    async fn open_version(prompt_caps_json: Option<&str>, v2: bool) -> Self {
+        Self::open_with_capture(prompt_caps_json, v2, false).await
+    }
+
+    async fn open_with_capture(prompt_caps_json: Option<&str>, v2: bool, capture: bool) -> Self {
         let tmp = TempTestDir::new("acp025 附件 中文");
         let data_dir = tmp.sub("data space 中文");
         let log_dir = tmp.sub("logs space 中文");
@@ -1954,13 +2000,19 @@ impl AttachmentHostHarness {
         let log_guard = tracing::subscriber::set_default(subscriber);
 
         let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("isolated paths");
-        let mut env = BTreeMap::from([
-            ("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned()),
-            (
-                "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
-                captured_prompts_file.to_string_lossy().into_owned(),
-            ),
-        ]);
+        let mut env = BTreeMap::from([(
+            "AURIGA_MOCK_CAPTURED_PROMPTS_FILE".to_owned(),
+            captured_prompts_file.to_string_lossy().into_owned(),
+        )]);
+        if capture {
+            env.insert(
+                "AURIGA_MOCK_ACP_STDIN_LOG".into(),
+                tmp.sub("raw").to_string_lossy().into_owned(),
+            );
+        }
+        if v2 {
+            env.insert("AURIGA_MOCK_ACP_V2".to_owned(), "1".to_owned());
+        }
         if let Some(caps) = prompt_caps_json {
             env.insert("AURIGA_MOCK_PROMPT_CAPS_JSON".to_owned(), caps.to_owned());
         }
@@ -2094,6 +2146,142 @@ impl AttachmentHostHarness {
     async fn stop(self) {
         drop(self.client);
         self.host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn ndc_002_acp_mixed_binary_text_and_image_both_generations() {
+    for v2 in [false, true] {
+        let mut host = AttachmentHostHarness::open_with_capture(
+            Some(r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#),
+            v2,
+            true,
+        )
+        .await;
+        let text = "前文\n  正文";
+        let png = b"\x89PNG\r\n\x1a\n\x11\x12";
+        let binary = [0x00, 0x80, 0xff];
+        let text_id = host
+            .stage_blob("text/plain", text.as_bytes().to_vec())
+            .await;
+        let image_id = host.stage_blob("image/png", png.to_vec()).await;
+        let bin_id = host
+            .stage_blob("application/octet-stream", binary.to_vec())
+            .await;
+        host.send_prompt_with_blobs("mixed", vec![image_id, text_id.clone(), bin_id.clone()])
+            .await
+            .unwrap();
+        host.wait_turn_finished().await;
+        let wire = host.read_captured_prompts();
+        let sid = host
+            .host
+            .control_store()
+            .get_session(&host.session_id)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .unwrap();
+        let raw = std::fs::read_to_string(host.tmp.sub("raw")).unwrap();
+        host.stop().await;
+        assert_eq!(wire.len(), 1);
+        let requests: Vec<_> = raw
+            .lines()
+            .map(|line| {
+                let (pid, json) = line.split_once('\t').unwrap();
+                (pid, serde_json::from_str::<Value>(json).unwrap())
+            })
+            .collect();
+        let prompts: Vec<_> = requests
+            .iter()
+            .filter(|(_, v)| v["method"] == "session/prompt")
+            .collect();
+        assert_eq!(prompts.len(), 1);
+        let (pid, sent) = prompts[0];
+        assert!(sent == &wire[0].1 && sent["params"]["sessionId"] == sid);
+        assert!(sid.starts_with(&format!("mock-native-{pid}-")));
+        let opens: Vec<_> = requests
+            .iter()
+            .filter(|(p, v)| p == pid && v["method"] == "session/new")
+            .collect();
+        assert_eq!(opens.len(), 1);
+        let open = &opens[0].1;
+        assert_eq!(open["params"].get("mcpServers").is_none(), v2);
+        assert!(open["id"].is_u64() && sent["id"].as_u64() > open["id"].as_u64());
+        let blocks = wire[0].1["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.len(), 4);
+        assert!(blocks[0]["type"] == "text" && blocks[0]["text"] == "mixed");
+        assert!(blocks[1]["type"] == "image" && blocks[1]["mimeType"] == "image/png");
+        assert!(
+            blocks[1]["data"] == BASE64_STANDARD.encode(png),
+            "inline image changed"
+        );
+        assert!(blocks[2]["type"] == "resource" && blocks[2]["resource"]["text"] == text);
+        let link = &blocks[3];
+        for (obj, id) in [(&blocks[2]["resource"], &text_id), (link, &bin_id)] {
+            let uri = obj["uri"].as_str().unwrap();
+            assert!(
+                uri.starts_with("file:///") && uri.ends_with(&format!("/blobs/{}/{id}", &id[..2]))
+            );
+        }
+        assert_eq!(link["type"], "resource_link");
+        assert_eq!(link["mimeType"], "application/octet-stream");
+        assert_eq!(link["name"], bin_id);
+        assert_eq!(link["size"], binary.len());
+        assert!(link.get("data").is_none());
+    }
+}
+
+#[tokio::test]
+async fn ndc_002_acp_single_and_total_inline_limit_both_generations() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    for v2 in [false, true] {
+        let mut host = AttachmentHostHarness::open_version(
+            Some(r#"{"image":true,"embeddedContext":true,"resourceLink":true}"#),
+            v2,
+        )
+        .await;
+        for (index, (prefix, extra)) in [(0, 0), (0, 1), (1024, 0), (1024, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut ids = Vec::new();
+            if prefix != 0 {
+                ids.push(host.stage_blob("text/plain", vec![b'a'; prefix]).await);
+            }
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.resize(LIMIT - prefix + extra, 0x33);
+            let id = host.stage_blob("image/png", bytes.clone()).await;
+            ids.push(id.clone());
+            host.send_prompt_with_blobs("inline limit", ids)
+                .await
+                .unwrap();
+            host.wait_turn_finished().await;
+            let wire = host.read_captured_prompts();
+            assert_eq!(wire.len(), index + 1);
+            let blocks = wire[index].1["params"]["prompt"].as_array().unwrap();
+            assert_eq!(blocks.len(), 2 + usize::from(prefix != 0));
+            assert_eq!(blocks[0]["text"], "inline limit");
+            if prefix != 0 {
+                assert_eq!(blocks[1]["type"], "resource");
+                assert!(
+                    blocks[1]["resource"]["text"] == "a".repeat(prefix),
+                    "text resource changed"
+                );
+            }
+            let tail = blocks.last().unwrap();
+            if extra == 0 {
+                assert_eq!(tail["type"], "image");
+                assert!(
+                    tail["data"] == BASE64_STANDARD.encode(&bytes),
+                    "inline image changed"
+                );
+            } else {
+                assert_eq!(tail["type"], "resource_link");
+                assert_eq!(tail["name"], id);
+                assert_eq!(tail["size"], bytes.len());
+            }
+        }
+        host.stop().await;
     }
 }
 
@@ -2297,14 +2485,9 @@ async fn verify_acp025_inline_budget_and_overframe(
                 .await,
         );
     }
-    let store = h_all.host.transcript_store().expect("transcript store");
-    store
-        .claim_for_session(
-            &over_ids,
-            &h_all.session_id,
-            h_all.owner_grant.client_id(),
-            2000,
-        )
+    h_all
+        .host
+        .claim_for_grant_for_test(&h_all.owner_grant, &over_ids, &h_all.session_id, 2000)
         .expect("claim over_ids for session");
     let huge_prompt_text = "B".repeat(MAX_ACP_LINE_BYTES - 256 * 1024 - 160);
     let direct_over = h_all
@@ -2803,14 +2986,9 @@ async fn acp_030_cross_session_attachment_guard_e2e() {
         )
         .await
         .expect("stage blob_b");
-    let store = h_all.host.transcript_store().expect("transcript store");
-    store
-        .claim_for_session(
-            &[blob_b.to_owned()],
-            &sid_b,
-            h_all.owner_grant.client_id(),
-            2000,
-        )
+    h_all
+        .host
+        .claim_for_grant_for_test(&h_all.owner_grant, &[blob_b.to_owned()], &sid_b, 2000)
         .expect("claim blob_b for session B");
 
     // 会话 A 还有未转正的临时 Blob。

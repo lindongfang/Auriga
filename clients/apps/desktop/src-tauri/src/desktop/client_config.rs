@@ -139,14 +139,47 @@ pub fn desktop_client_config_path(data_dir: &Path) -> PathBuf {
 /// 文件读取失败、JSON 损坏或 `schemaVersion` 不受支持时返回错误。
 pub fn load_desktop_client_config(data_dir: &Path) -> Result<DesktopClientConfig, String> {
     let path = desktop_client_config_path(data_dir);
+    #[cfg(not(windows))]
     if !path.exists() {
         return Ok(DesktopClientConfig::default());
     }
+    #[cfg(not(windows))]
     let raw = fs::read_to_string(&path)
         .map_err(|err| format!("读取桌面客户端配置失败（{}）：{err}", path.display()))?;
-    let mut cfg: DesktopClientConfig = serde_json::from_str(&raw)
-        .map_err(|err| format!("解析桌面客户端配置失败（{}）：{err}", path.display()))?;
+    // Windows 下只有确实不存在才沿用空配置，不能把拒绝访问当成首次启动。
+    #[cfg(windows)]
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DesktopClientConfig::default());
+        }
+        Err(err) => {
+            let code = err
+                .raw_os_error()
+                .map_or_else(|| "unavailable".to_owned(), |code| code.to_string());
+            return Err(format!(
+                "stage=config-read category={:?} os_error={code}",
+                err.kind()
+            ));
+        }
+    };
+    let mut cfg: DesktopClientConfig = serde_json::from_str(&raw).map_err(|err| {
+        #[cfg(windows)]
+        {
+            format!(
+                "stage=config-parse category={:?} os_error=unavailable",
+                err.classify()
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            format!("解析桌面客户端配置失败（{}）：{err}", path.display())
+        }
+    })?;
     if cfg.schema_version != DESKTOP_CLIENT_CONFIG_SCHEMA_VERSION {
+        #[cfg(windows)]
+        return Err("stage=config-version category=unsupported os_error=unavailable".to_owned());
+        #[cfg(not(windows))]
         return Err(format!(
             "不支持的 desktop_client.json 版本：{}（期望 {}）",
             cfg.schema_version, DESKTOP_CLIENT_CONFIG_SCHEMA_VERSION

@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::notification::{CodexReceivedNotification, SingleNotifications};
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -37,14 +38,17 @@ use crate::engines::codex_app_server::protocol::{
 };
 use crate::error::DriverError;
 use crate::transport::router::{
-    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, RpcCorrelationId, RpcRouter,
-    RpcTimeout, StdinWriterQueue, WireDialect, WireEnvelopeCodec,
+    OnResponseSync, PendingPermissionGuard, PendingPermissionRegistry, PreparedRequest,
+    RpcCorrelationId, RpcRouter, RpcTimeout, StdinWriterQueue, WireDialect, WireEnvelopeCodec,
 };
 use crate::transport::rpc::RpcTransport;
 use crate::transport::runtime::{StdioPipeConfig, StdioPipeHandler};
 
 /// 有界输入写队列容量。
 const STDIN_QUEUE_CAPACITY: usize = 256;
+
+// 只限制本连接主动发出的编号。对端标识和载荷内的原始数字仍按原文保留。
+const MAX_CODEX_REQUEST_ID: u64 = (1 << 53) - 1;
 
 /// 异步反向审批回调签名。
 pub type CodexApprovalCallback = Arc<
@@ -169,7 +173,7 @@ struct CodexPipeHandler<D> {
 impl<D: CodexInboundDispatcher> StdioPipeHandler for CodexPipeHandler<D> {
     fn on_frame(&mut self, frame: &[u8]) -> Result<(), DriverError> {
         let msg = CodexAppServerCodec::parse_line(frame)?;
-        dispatch_incoming_message(msg, &self.router, &mut self.dispatcher)
+        dispatch_incoming_message(msg, frame, &self.router, &mut self.dispatcher)
     }
 
     fn on_closed(&mut self, error: &DriverError) {
@@ -194,7 +198,7 @@ pub(crate) struct CodexConnectionCoreConfig {
 /// `stdout` 同步读线程入站帧分发策略（供单会话通道与多路分流器各自实现）。
 pub(crate) trait CodexInboundDispatcher: Send + 'static {
     /// 处理已解析的结构化服务端通知。
-    fn on_notification(&mut self, notif: CodexServerNotification);
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]);
 
     /// 处理服务端发起的反向请求。
     fn on_server_request(
@@ -224,7 +228,33 @@ pub async fn connect_codex_app_server(
     ),
     DriverError,
 > {
-    let (notification_tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    connect_single_session(registry, config, SingleNotifications::Native).await
+}
+
+/// 单连接显式保留未知通知原帧。旧观察器仍仅收到解析结果，原文只随有界队列交付。
+///
+/// # Errors
+/// 启动、握手及连接错误沿用 [`connect_codex_app_server`]。
+pub async fn connect_codex_app_server_with_unknown_frames(
+    registry: Arc<ManagedProcessRegistry>,
+    config: CodexAppServerLaunchConfig,
+) -> Result<
+    (
+        CodexAppServerConnection,
+        mpsc::Receiver<CodexReceivedNotification>,
+    ),
+    DriverError,
+> {
+    connect_single_session(registry, config, SingleNotifications::WithUnknownFrames).await
+}
+
+async fn connect_single_session<T>(
+    registry: Arc<ManagedProcessRegistry>,
+    config: CodexAppServerLaunchConfig,
+    channel: fn(mpsc::Sender<T>) -> SingleNotifications,
+) -> Result<(CodexAppServerConnection, mpsc::Receiver<T>), DriverError> {
+    let (tx, notification_rx) = mpsc::channel(config.event_channel_capacity.max(16));
+    let notification_tx = channel(tx);
     let approval_handler = config.approval_handler;
     let notification_observer = config.notification_observer;
     let approval_router = config.approval_router;
@@ -548,7 +578,7 @@ impl CodexAppServerConnection {
         let raw = self
             .io
             .call_rpc(
-                "turn/start",
+                TurnStartParams::METHOD,
                 params,
                 RpcTimeout::Bounded(self.io.request_timeout),
                 None,
@@ -600,7 +630,7 @@ impl CodexAppServerConnection {
         let raw = self
             .io
             .call_rpc(
-                "turn/steer",
+                TurnSteerParams::METHOD,
                 params,
                 RpcTimeout::Bounded(self.io.request_timeout),
                 None,
@@ -682,6 +712,25 @@ impl CodexAppServerConnection {
     }
 }
 
+fn prepare_request<P: Serialize>(
+    router: &RpcRouter,
+    method: &'static str,
+    params: &P,
+    context: &'static str,
+) -> Result<PreparedRequest, DriverError> {
+    const PREFIX: &[u8] = br#"{"id":"#;
+    let id = router.request_id_hint();
+    let bytes = serde_json::to_vec(&OutgoingCodexRequest { id, method, params })
+        .map_err(|_| DriverError::InvalidPayload { context })?;
+    let digits = PREFIX.len()..PREFIX.len() + id.checked_ilog10().unwrap_or(0) as usize + 1;
+    if !bytes.starts_with(PREFIX) || bytes.get(digits.end) != Some(&b',') {
+        return Err(DriverError::InvalidPayload {
+            context: "Codex 请求信封无效",
+        });
+    }
+    PreparedRequest::new(bytes, digits, MAX_CODEX_REQUEST_ID)
+}
+
 impl CodexConnectionIo {
     async fn perform_handshake(
         &self,
@@ -760,17 +809,8 @@ impl CodexConnectionIo {
         if router.cancel_token().is_cancelled() {
             return Err(self.transport.transport_error());
         }
-        let id = router.next_u64_id();
-        let msg = OutgoingCodexRequest { id, method, params };
-        let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
-            context: "序列化 Codex 非阻塞请求失败",
-        })?;
-        if bytes.len() > MAX_CODEX_LINE_BYTES {
-            return Err(DriverError::LineTooLarge {
-                limit: MAX_CODEX_LINE_BYTES,
-            });
-        }
-        self.transport.send_line(bytes)
+        let request = prepare_request(router, method, params, "序列化 Codex 非阻塞请求失败")?;
+        router.send_prepared(request)
     }
 
     async fn call_rpc<P: Serialize + Sync>(
@@ -781,18 +821,8 @@ impl CodexConnectionIo {
         on_response_sync: Option<OnResponseSync>,
     ) -> Result<Box<RawValue>, DriverError> {
         let router = self.transport.router();
-        let id = router.next_u64_id();
-        let msg = OutgoingCodexRequest { id, method, params };
-        let bytes = serde_json::to_vec(&msg).map_err(|_| DriverError::InvalidPayload {
-            context: "序列化 Codex 请求失败",
-        })?;
-        let pending = router.enqueue_rpc(
-            RpcCorrelationId::U64(id),
-            method,
-            bytes,
-            timeout,
-            on_response_sync,
-        )?;
+        let request = prepare_request(router, method, params, "序列化 Codex 请求失败")?;
+        let pending = router.enqueue_prepared_rpc(request, method, timeout, on_response_sync)?;
         pending.wait().await
     }
 
@@ -806,7 +836,7 @@ struct SingleSessionDispatcher {
     pending_permissions: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     stdin_queue: StdinWriterQueue,
     conn_cancel: CancellationToken,
-    notification_tx: mpsc::Sender<CodexServerNotification>,
+    notification_tx: SingleNotifications,
     approval_handler: Option<CodexApprovalCallback>,
     notification_observer: Option<CodexNotificationObserver>,
     approval_router: Option<CodexApprovalRouter>,
@@ -816,7 +846,7 @@ struct SingleSessionDispatcher {
 }
 
 impl CodexInboundDispatcher for SingleSessionDispatcher {
-    fn on_notification(&mut self, notif: CodexServerNotification) {
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]) {
         if let CodexServerNotification::ServerRequestResolved { request_id, .. } = &notif
             && let Some(token) = self.pending_permissions.remove_by_peer_cancel(request_id)
         {
@@ -825,9 +855,7 @@ impl CodexInboundDispatcher for SingleSessionDispatcher {
         if let Some(observer) = &self.notification_observer {
             observer(&notif);
         }
-        if self.notification_tx.blocking_send(notif).is_err() {
-            // 接收端已关闭时不阻塞读线程继续服务或回收。
-        }
+        self.notification_tx.deliver(notif, frame);
     }
 
     fn on_server_request(
@@ -845,6 +873,7 @@ impl CodexInboundDispatcher for SingleSessionDispatcher {
 
 fn dispatch_incoming_message<D: CodexInboundDispatcher>(
     msg: IncomingCodexMessage,
+    frame: &[u8],
     router: &RpcRouter,
     dispatcher: &mut D,
 ) -> Result<(), DriverError> {
@@ -868,7 +897,7 @@ fn dispatch_incoming_message<D: CodexInboundDispatcher>(
         }
         IncomingCodexMessage::Notification { method, params } => {
             let notif = CodexServerNotification::parse(&method, params.as_deref())?;
-            dispatcher.on_notification(notif);
+            dispatcher.on_notification_frame(notif, frame);
             Ok(())
         }
         IncomingCodexMessage::ServerRequest {
@@ -925,21 +954,16 @@ pub(crate) fn parse_approval_params(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexThreadIdProbe<'a> {
-    #[serde(borrow, default)]
-    thread_id: Option<&'a str>,
-}
-
 pub(crate) fn extract_codex_thread_id(params: Option<&RawValue>) -> Option<String> {
-    let raw = params?;
-    let parsed: CodexThreadIdProbe<'_> = serde_json::from_str(raw.get()).ok()?;
-    parsed
-        .thread_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let id = super::protocol::probe_thread_id(params?)?;
+    let key = id.trim();
+    if key.is_empty() {
+        None
+    } else if key.len() == id.len() {
+        Some(id)
+    } else {
+        Some(key.to_owned())
+    }
 }
 
 fn handle_single_session_server_request(
@@ -1180,6 +1204,45 @@ pub(crate) fn send_error_response(
 }
 
 #[cfg(test)]
+pub(super) fn assert_envelope_delivery(
+    dispatcher: impl CodexInboundDispatcher,
+    preserve: bool,
+    mut consume: impl FnMut(&[u8]),
+) {
+    use super::notification::{INVALID_ENVELOPES, frame_counts};
+
+    let mut handler = CodexPipeHandler {
+        router: Arc::new(RpcRouter::new(16, CancellationToken::new())),
+        dispatcher,
+    };
+    let before = frame_counts();
+    for (i, raw) in INVALID_ENVELOPES.iter().enumerate() {
+        assert!(
+            matches!(
+                handler.on_frame(raw.as_bytes()),
+                Err(DriverError::InvalidPayload { .. })
+            ),
+            "invalid envelope case {i}"
+        );
+        assert_eq!(frame_counts(), before);
+    }
+    for header in [
+        "",
+        r#""jsonrpc":"2.0","#,
+        r#""jsonrpc":"2\u002e0","#,
+        r#""ext":null,"#,
+    ] {
+        let wire = format!(r#"{{{header}"method":"future","params":{{"threadId":"A"}}}}"#);
+        let (copies, releases) = frame_counts();
+        handler.on_frame(wire.as_bytes()).unwrap();
+        let delta = usize::from(preserve);
+        assert_eq!(frame_counts(), (copies + delta, releases));
+        consume(wire.as_bytes());
+        assert_eq!(frame_counts(), (copies + delta, releases + delta));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::engines::codex_app_server::protocol::{
@@ -1188,6 +1251,367 @@ mod tests {
     };
     use crate::error::DriverErrorHint;
     use crate::transport::framing::JsonlFrameReader;
+
+    #[derive(serde::Deserialize)]
+    struct Received {
+        id: u64,
+    }
+
+    fn assert_queued_ids(router: &RpcRouter, expected: &[u64]) {
+        for &id in expected {
+            let frame = router.take_test_frame().unwrap();
+            assert_eq!(serde_json::from_slice::<Received>(&frame).unwrap().id, id);
+        }
+        assert!(router.take_test_frame().is_none());
+    }
+
+    fn respond(router: &RpcRouter, ids: &[u64]) {
+        for &id in ids {
+            router.complete_response(
+                &RpcCorrelationId::U64(id),
+                Ok(RawValue::from_string(id.to_string()).unwrap()),
+                |_, _, _| unreachable!(),
+            );
+        }
+    }
+
+    fn interrupt(router: &RpcRouter) -> Result<(), DriverError> {
+        router.send_prepared(prepare_request(router, "turn/interrupt", &(), "encode")?)
+    }
+
+    #[tokio::test]
+    async fn vi022_codex_wire_order_during_preparation() {
+        const PEER: &str = "VI022_TEST_PEER";
+        struct Receipts(Arc<RpcRouter>, mpsc::UnboundedSender<u64>);
+        impl StdioPipeHandler for Receipts {
+            fn on_frame(&mut self, frame: &[u8]) -> Result<(), DriverError> {
+                if let Ok(id) = serde_json::from_slice::<u64>(frame) {
+                    self.1.send(id).unwrap();
+                    self.0.complete_response(
+                        &RpcCorrelationId::U64(id),
+                        Ok(RawValue::from_string("null".into()).unwrap()),
+                        |_, _, _| unreachable!(),
+                    );
+                }
+                Ok(())
+            }
+            fn on_closed(&mut self, _: &DriverError) {}
+        }
+
+        struct Preparing(Arc<CodexConnectionIo>);
+        impl Serialize for Preparing {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let io = Arc::clone(&self.0);
+                let (tx, rx) = std::sync::mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    let _ = tx.send(io.send_fire_and_forget_request("turn/interrupt", &()));
+                });
+                rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+                worker.join().unwrap();
+                serializer.serialize_unit()
+            }
+        }
+
+        if std::env::var_os(PEER).is_some() {
+            // 子进程只回传接收的编号，分行避开测试框架自身的输出。
+            for line in std::io::stdin().lines() {
+                let frame: Received = serde_json::from_str(&line.unwrap()).unwrap();
+                println!("\n{}", frame.id);
+            }
+            return;
+        }
+        let _spawner_pool_guard = crate::transport::acquire_test_spawner_pool_guard().await;
+        let registry = ManagedProcessRegistry::new();
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().unwrap());
+        spec.inherit_parent_env = false;
+        spec.env_overrides.insert(PEER.into(), "1".into());
+        spec.args = vec![
+            "vi022_codex_wire_order_during_preparation".into(),
+            "--nocapture".into(),
+        ];
+        let (tx, mut ids) = mpsc::unbounded_channel();
+        let transport = RpcTransport::spawn(
+            Arc::clone(&registry),
+            StdioPipeConfig::new(spec, WireDialect::HeaderlessJsonRpc, "vi022"),
+            |_, router| Receipts(router, tx),
+        )
+        .await
+        .unwrap();
+        let io = Arc::new(CodexConnectionIo {
+            request_timeout: Duration::from_secs(5),
+            transport,
+            thread_established_observer: None,
+        });
+        io.call_rpc(
+            "thread/unsubscribe",
+            &Preparing(Arc::clone(&io)),
+            RpcTimeout::Bounded(io.request_timeout),
+            None,
+        )
+        .await
+        .unwrap();
+        io.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !registry.snapshot().drained() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("vi022 registry drained");
+        assert_eq!([ids.try_recv().unwrap(), ids.try_recv().unwrap()], [1, 2]);
+        assert!(ids.try_recv().is_err());
+    }
+
+    #[test]
+    fn vi022_uses_actual_id_width_without_reencoding_params() {
+        struct Counted<'a>(&'a RawValue, std::cell::Cell<usize>);
+        impl Serialize for Counted<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.1.set(self.1.get() + 1);
+                self.0.serialize(serializer)
+            }
+        }
+
+        for method in ["thread/unsubscribe", "turn/interrupt"] {
+            for (first, size) in [
+                (9, MAX_CODEX_LINE_BYTES - 1),
+                (9, MAX_CODEX_LINE_BYTES),
+                (9, MAX_CODEX_LINE_BYTES + 1),
+                (u64::from(u32::MAX), 256),
+                (MAX_CODEX_REQUEST_ID - 1, 256),
+            ] {
+                let router = RpcRouter::with_request_id_for_test(first);
+                let original = |params: &RawValue| {
+                    serde_json::to_vec(&OutgoingCodexRequest {
+                        id: first + 1,
+                        method,
+                        params: &params,
+                    })
+                    .unwrap()
+                };
+                let raw = |padding| {
+                    RawValue::from_string(format!(
+                        r#"{{"id":9, "extension":184467440737095516161, "quote":"\u4e2d\n{}"}}"#,
+                        "x".repeat(padding)
+                    ))
+                    .unwrap()
+                };
+                let params = raw(size - original(&raw(0)).len());
+                let counted = Counted(&params, std::cell::Cell::new(0));
+                let prepared = prepare_request(&router, method, &counted, "encode").unwrap();
+                // 先准备的帧晚提交，另一帧用掉原提示号。
+                interrupt(&router).unwrap();
+                assert_queued_ids(&router, &[first]);
+                let result = if method == "turn/interrupt" {
+                    router.send_prepared(prepared)
+                } else {
+                    router
+                        .enqueue_prepared_rpc(prepared, method, RpcTimeout::Unbounded, None)
+                        .map(drop)
+                };
+                assert_eq!(counted.1.get(), 1);
+                assert_eq!(router.pending_test_count(), 0);
+                if size > MAX_CODEX_LINE_BYTES {
+                    assert!(matches!(result, Err(DriverError::LineTooLarge { .. })));
+                    assert!(router.take_test_frame().is_none());
+                    assert_eq!(router.request_id_hint(), first + 1);
+                    interrupt(&router).unwrap();
+                    assert_queued_ids(&router, &[first + 1]);
+                } else {
+                    result.unwrap();
+                    let frame = router.take_test_frame().unwrap();
+                    assert_eq!(frame.len(), size + 1);
+                    assert!(
+                        frame
+                            .strip_suffix(b"\n")
+                            .is_some_and(|wire| wire == original(&params))
+                    );
+                    assert_eq!(router.request_id_hint(), first + 2);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn vi022_last_safe_id_is_exclusive_and_does_not_cancel_pending() {
+        use std::sync::Barrier;
+
+        const LAST: u64 = 9_007_199_254_740_991;
+        let router = RpcRouter::with_request_id_for_test(LAST - 1);
+        let timeout = RpcTimeout::Bounded(Duration::from_secs(5));
+        let prepare = |method| prepare_request(&router, method, &(), "encode").unwrap();
+        let call =
+            |request| router.enqueue_prepared_rpc(request, "thread/unsubscribe", timeout, None);
+        let first = call(prepare("thread/unsubscribe")).unwrap();
+        let regular = prepare("thread/unsubscribe");
+        let interrupt = prepare("turn/interrupt");
+        let barrier = Barrier::new(2);
+        let (normal, stop) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                barrier.wait();
+                call(regular)
+            });
+            barrier.wait();
+            let stop = router.send_prepared(interrupt);
+            (other.join().unwrap(), stop)
+        });
+        assert_ne!(normal.is_ok(), stop.is_ok());
+        assert!(matches!(
+            call(prepare("thread/unsubscribe")),
+            Err(DriverError::InvalidPayload { .. })
+        ));
+        assert!(matches!(
+            router.send_prepared(prepare("turn/interrupt")),
+            Err(DriverError::InvalidPayload { .. })
+        ));
+        assert_eq!(router.request_id_hint(), LAST + 1);
+        assert_eq!(router.pending_test_count(), 1 + usize::from(normal.is_ok()));
+        assert_queued_ids(&router, &[LAST - 1, LAST]);
+        respond(&router, &[LAST, LAST - 1]);
+        if let Ok(pending) = normal {
+            assert_eq!(pending.wait().await.unwrap().get(), LAST.to_string());
+        }
+        assert_eq!(first.wait().await.unwrap().get(), (LAST - 1).to_string());
+        assert_eq!(router.pending_test_count(), 0);
+    }
+
+    #[test]
+    fn vi022_rejected_requests_leave_no_gap_or_waiter() {
+        struct Invalid;
+        impl Serialize for Invalid {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("synthetic"))
+            }
+        }
+
+        for close in [false, true] {
+            let router = RpcRouter::new(1, CancellationToken::new());
+            let call = || {
+                let method = "thread/unsubscribe";
+                let req = prepare_request(&router, method, &(), "encode")?;
+                router
+                    .enqueue_prepared_rpc(req, method, RpcTimeout::Unbounded, None)
+                    .map(drop)
+            };
+            let assert_rejected = || {
+                for result in [call(), interrupt(&router)] {
+                    assert!(matches!(result, Err(DriverError::TransportClosed { .. })));
+                }
+            };
+            assert!(matches!(
+                prepare_request(&router, "test", &Invalid, "encode"),
+                Err(DriverError::InvalidPayload { .. })
+            ));
+            let multiline = RawValue::from_string("[1,\r\n2]".into()).unwrap();
+            assert!(matches!(
+                prepare_request(&router, "test", &multiline, "encode"),
+                Err(DriverError::InvalidPayload { .. })
+            ));
+            assert_eq!(router.request_id_hint(), 1);
+            call().unwrap();
+            assert_rejected();
+            assert_eq!(router.request_id_hint(), 2);
+            assert_queued_ids(&router, &[1]);
+            interrupt(&router).unwrap();
+            assert_queued_ids(&router, &[2]);
+            if close {
+                router.stdin_queue().close();
+            } else {
+                router.cancel_token().cancel();
+            }
+            assert_rejected();
+            assert_eq!(router.request_id_hint(), 3);
+            assert_eq!(router.pending_test_count(), 0);
+            assert!(router.take_test_frame().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn vi022_late_and_reversed_responses_are_isolated() {
+        let router = RpcRouter::new(8, CancellationToken::new());
+        let call = || {
+            let req = prepare_request(&router, "thread/unsubscribe", &(), "encode").unwrap();
+            let timeout = RpcTimeout::Bounded(Duration::from_secs(5));
+            router
+                .enqueue_prepared_rpc(req, "thread/unsubscribe", timeout, None)
+                .unwrap()
+        };
+        let first = call();
+        drop(call());
+        let last = call();
+        interrupt(&router).unwrap();
+        assert_eq!(router.pending_test_count(), 2);
+        assert_queued_ids(&router, &[1, 2, 3, 4]);
+        respond(&router, &[2, 4, 3, 1]);
+        assert_eq!(first.wait().await.unwrap().get(), "1");
+        assert_eq!(last.wait().await.unwrap().get(), "3");
+        assert_eq!(router.request_id_hint(), 5);
+        assert_eq!(router.pending_test_count(), 0);
+    }
+
+    #[test]
+    fn ndc_013_single_pipe_checks_reserved_fields_before_delivery() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for preserve in [false, true] {
+            let (tx, mut native) = mpsc::channel(16);
+            let (raw_tx, mut raw) = mpsc::channel(16);
+            let dispatcher = SingleSessionDispatcher {
+                runtime_handle: runtime.handle().clone(),
+                pending_permissions: Arc::default(),
+                stdin_queue: StdinWriterQueue::new(16),
+                conn_cancel: CancellationToken::new(),
+                notification_tx: if preserve {
+                    SingleNotifications::WithUnknownFrames(raw_tx)
+                } else {
+                    SingleNotifications::Native(tx)
+                },
+                approval_handler: None,
+                notification_observer: None,
+                approval_router: None,
+                user_input_handler: None,
+                user_input_router: None,
+                unknown_reverse_request_observer: None,
+            };
+            assert_envelope_delivery(dispatcher, preserve, |wire| {
+                if preserve {
+                    let item = raw.try_recv().unwrap();
+                    assert!(item.unknown_frame() == Some(wire), "single frame mismatch");
+                } else {
+                    assert_eq!(native.try_recv().unwrap().thread_id(), Some("A"));
+                }
+                assert!(native.is_empty() && raw.is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn reverse_thread_probe_decodes_escapes_and_rejects_ambiguous_ids() {
+        for (raw, expected) in [
+            (r#"{"threadId":" Y "}"#, Some("Y")),
+            (
+                r#"{"threadId":"\t\u0059\n","future":{"threadId":"Z"}}"#,
+                Some("Y"),
+            ),
+            (r#"{"threadId":"a\u0020b"}"#, Some("a b")),
+            (r#"{"threadId":"\t "}"#, None),
+            (r#"{"threadId":"Y","threadId":"X"}"#, None),
+            (r#"{"threadId":false}"#, None),
+            (r#"{"threadId":null}"#, None),
+            (r#"["Y"]"#, None),
+            (r#"["Y\t"]"#, None),
+            (r#"{"future":"Y\t"}"#, None),
+            (r#"{"future":{"threadId":"Y"}}"#, None),
+            ("{}", None),
+        ] {
+            let params = RawValue::from_string(raw.into()).expect("probe fixture");
+            assert!(
+                extract_codex_thread_id(Some(&params)).as_deref() == expected,
+                "unknown request routing key"
+            );
+        }
+    }
 
     #[test]
     fn headerless_codec_allows_blank_and_omitted_jsonrpc_and_rejects_bad_version() {
@@ -1284,19 +1708,23 @@ mod tests {
         }"#;
         let thread: CodexThread = serde_json::from_str(raw_thread).expect("defensive parse thread");
         assert_eq!(thread.id, "thr_1");
-        assert_eq!(
-            thread.extra.get("bigSeq").map(|v| v.get()),
-            Some("900719925474099312345")
+        assert!(
+            thread.extra.get("bigSeq").map(|v| v.get()) == Some("900719925474099312345"),
+            "线程扩展序号异常"
         );
         assert!(
             thread
                 .extra
                 .get("x_codex_meta")
-                .is_some_and(|v| v.get().contains("900719925474099312345"))
+                .is_some_and(|v| v.get().contains("900719925474099312345")),
+            "线程嵌套扩展异常"
         );
 
         let re_encoded = serde_json::to_string(&thread).expect("re-serialize thread");
-        assert!(re_encoded.contains("900719925474099312345"));
+        assert!(
+            re_encoded.contains("900719925474099312345"),
+            "线程重编码丢失大整数"
+        );
 
         let turns = thread.turns.as_ref().expect("turns");
         assert_eq!(turns[0].status, CodexTurnStatus::Unknown);
@@ -1352,9 +1780,9 @@ mod tests {
         );
         assert_eq!(auth.risk_hint(), DriverErrorHint::AuthInvalid);
         let rendered = format!("{auth} {auth:?}");
-        assert!(!rendered.contains("sk-secret-12345"));
-        assert!(!rendered.contains("/Users/alice"));
-        assert!(!rendered.contains("secret prompt"));
+        for marker in ["sk-secret-12345", "/Users/alice", "secret prompt"] {
+            assert!(!rendered.contains(marker), "授权错误输出含敏感内容");
+        }
 
         let rate = sanitize_codex_rpc_error(429, "rate limit exceeded", "turn/start");
         assert_eq!(rate.risk_hint(), DriverErrorHint::RateLimited);
@@ -1384,24 +1812,33 @@ mod tests {
             extra: BTreeMap::new(),
         };
         let steer_json = serde_json::to_value(&steer_req).expect("steer req json");
-        assert_eq!(steer_json["expectedTurnId"], "turn-1");
-        assert_eq!(steer_json["clientUserMessageId"], "msg-9");
+        assert!(
+            steer_json["expectedTurnId"] == "turn-1"
+                && steer_json["clientUserMessageId"] == "msg-9",
+            "插话请求编号异常"
+        );
 
         let fork_res: ThreadForkResult =
             serde_json::from_str(r#"{"thread":{"id":"thr-fork-2","turns":[]}}"#).expect("fork res");
-        assert_eq!(fork_res.thread.id, "thr-fork-2");
+        assert!(fork_res.thread.id == "thr-fork-2", "派生线程编号异常");
 
         let revert_res: ThreadRevertResult = serde_json::from_str(
             r#"{"thread":{"id":"thr-1","turns":[]},"turnsBackwardsCursor":"cur-1"}"#,
         )
         .expect("revert res");
-        assert_eq!(revert_res.turns_backwards_cursor.as_deref(), Some("cur-1"));
+        assert!(
+            revert_res.turns_backwards_cursor.as_deref() == Some("cur-1"),
+            "回退游标异常"
+        );
 
         let custom_target = CodexReviewTarget::Custom {
             instructions: "secret-review-instructions".to_owned(),
         };
         let target_dbg = format!("{custom_target:?}");
-        assert!(!target_dbg.contains("secret-review-instructions"));
+        assert!(
+            !target_dbg.contains("secret-review-instructions"),
+            "审查目标泄漏指令"
+        );
         assert!(target_dbg.contains("[REDACTED]"));
 
         let rev_req = ReviewStartParams {
@@ -1412,9 +1849,9 @@ mod tests {
             delivery: Some("inline".to_owned()),
             extra: BTreeMap::new(),
         };
-        assert_eq!(
-            serde_json::to_value(&rev_req).expect("rev")["target"]["type"],
-            "baseBranch"
+        assert!(
+            serde_json::to_value(&rev_req).expect("rev")["target"]["type"] == "baseBranch",
+            "审查目标类型异常"
         );
 
         // 2. 四类增量通知解析 + 脱敏 Debug + cacheWriteInputTokens 省略兼容 + 负值钳位
@@ -1430,10 +1867,10 @@ mod tests {
             ),
         )
         .expect("turn/diff/updated");
-        assert!(matches!(
-            diff_notif,
-            CodexServerNotification::TurnDiffUpdated { ref diff, .. } if diff.contains("+new")
-        ));
+        assert!(
+            matches!(diff_notif, CodexServerNotification::TurnDiffUpdated { ref diff, .. } if diff.contains("+new")),
+            "回合差异原文异常"
+        );
 
         let patch_notif = CodexServerNotification::parse(
             "item/fileChange/patchUpdated",
@@ -1461,9 +1898,9 @@ mod tests {
                     }
                 );
                 let dbg = format!("{:?}", changes[0]);
-                assert!(!dbg.contains("src/old.rs"));
-                assert!(!dbg.contains("src/new.rs"));
-                assert!(!dbg.contains("secret-diff"));
+                for marker in ["src/old.rs", "src/new.rs", "secret-diff"] {
+                    assert!(!dbg.contains(marker), "变更调试输出含路径或正文");
+                }
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -1526,8 +1963,9 @@ mod tests {
             }
         );
         let rendered = format!("{steerable_err:?}");
-        assert!(!rendered.contains("/Users/bob"));
-        assert!(!rendered.contains("secret prompt foo"));
+        for marker in ["/Users/bob", "secret prompt foo"] {
+            assert!(!rendered.contains(marker), "回合错误输出含敏感内容");
+        }
 
         let revert_unsupported =
             sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "thread/revert");
@@ -1552,28 +1990,30 @@ mod tests {
             extra: std::collections::BTreeMap::new(),
         };
         let ts_json = serde_json::to_value(&ts_full).expect("serialize TurnStartParams");
-        assert_eq!(ts_json["model"], "gpt-5.4");
-        assert_eq!(ts_json["approvalPolicy"], "on-request");
-        assert_eq!(
-            ts_json["sandboxPolicy"],
-            serde_json::json!({"type": "workspaceWrite"})
+        assert!(
+            ts_json["model"] == "gpt-5.4"
+                && ts_json["approvalPolicy"] == "on-request"
+                && ts_json["sandboxPolicy"] == serde_json::json!({"type": "workspaceWrite"}),
+            "回合配置编码异常"
         );
         let ts_ro = TurnStartParams {
             sandbox_policy: Some(CodexSandboxPolicy::ReadOnly),
             ..ts_full.clone()
         };
-        assert_eq!(
-            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"],
-            serde_json::json!({"type": "readOnly"})
+        assert!(
+            serde_json::to_value(&ts_ro).expect("ro")["sandboxPolicy"]
+                == serde_json::json!({"type": "readOnly"}),
+            "只读沙箱编码异常"
         );
         let ts_danger = TurnStartParams {
             approval_policy: Some("never".to_owned()),
             sandbox_policy: Some(CodexSandboxPolicy::DangerFullAccess),
             ..ts_full
         };
-        assert_eq!(
-            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"],
-            serde_json::json!({"type": "dangerFullAccess"})
+        assert!(
+            serde_json::to_value(&ts_danger).expect("danger")["sandboxPolicy"]
+                == serde_json::json!({"type": "dangerFullAccess"}),
+            "全访问沙箱编码异常"
         );
 
         let ts_min = TurnStartParams {
@@ -1618,11 +2058,14 @@ mod tests {
         )
         .expect("parse ModelListResult");
         assert_eq!(ml_res.data.len(), 2);
-        assert_eq!(ml_res.data[0].canonical_model_id(), Some("gpt-5.4"));
-        assert_eq!(ml_res.data[1].canonical_model_id(), Some("internal-hidden"));
-        assert_eq!(
-            ml_res.data[0].extra["futureField"].get(),
-            "900719925474099312345"
+        assert!(
+            ml_res.data[0].canonical_model_id() == Some("gpt-5.4")
+                && ml_res.data[1].canonical_model_id() == Some("internal-hidden"),
+            "模型标识解析异常"
+        );
+        assert!(
+            ml_res.data[0].extra["futureField"].get() == "900719925474099312345",
+            "模型扩展大整数异常"
         );
         let model_list_unsupported =
             sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "model/list");
@@ -1632,6 +2075,162 @@ mod tests {
                 capability: "model/list".to_owned()
             }
         );
+
+        // ACP-039 补齐：1) 5 套超集出站 JSONL 帧（经 OutgoingCodexRequest）均省略 "jsonrpc" 字段。
+        let superset_frames = [
+            serde_json::to_string(&OutgoingCodexRequest {
+                id: 1,
+                method: "turn/start",
+                params: &ts_min,
+            })
+            .expect("turn/start frame"),
+            serde_json::to_string(&OutgoingCodexRequest {
+                id: 2,
+                method: "turn/steer",
+                params: &TurnSteerParams {
+                    thread_id: "thr-1".to_owned(),
+                    expected_turn_id: "turn-1".to_owned(),
+                    input: Vec::new(),
+                    client_user_message_id: None,
+                    extra: std::collections::BTreeMap::new(),
+                },
+            })
+            .expect("turn/steer frame"),
+            serde_json::to_string(&OutgoingCodexRequest {
+                id: 3,
+                method: "thread/fork",
+                params: &ThreadForkParams {
+                    thread_id: "thr-1".to_owned(),
+                    cwd: None,
+                    extra: std::collections::BTreeMap::new(),
+                },
+            })
+            .expect("thread/fork frame"),
+            serde_json::to_string(&OutgoingCodexRequest {
+                id: 4,
+                method: "thread/revert",
+                params: &ThreadRevertParams {
+                    thread_id: "thr-1".to_owned(),
+                    before_turn_id: "turn-2".to_owned(),
+                    extra: std::collections::BTreeMap::new(),
+                },
+            })
+            .expect("thread/revert frame"),
+            serde_json::to_string(&OutgoingCodexRequest {
+                id: 5,
+                method: "review/start",
+                params: &ReviewStartParams {
+                    thread_id: "thr-1".to_owned(),
+                    target: CodexReviewTarget::UncommittedChanges,
+                    delivery: Some("inline".to_owned()),
+                    extra: std::collections::BTreeMap::new(),
+                },
+            })
+            .expect("review/start frame"),
+        ];
+        for frame in &superset_frames {
+            assert!(
+                !frame.contains("\"jsonrpc\""),
+                "Codex 超集出站帧必须省略 jsonrpc 字段：{frame}"
+            );
+        }
+
+        // 2) turn/steer 仅在 error.message 含 activeTurnNotSteerable（无 error.data）时的脱敏识别，
+        // 以及 turn/steer 返回 -32601 精确映射为 CapabilityUnsupported。
+        let steer_msg_only = sanitize_codex_rpc_error_with_data(
+            -32000,
+            "activeTurnNotSteerable: SECRET_TURN_STEER_DETAIL",
+            None,
+            "turn/steer",
+        );
+        assert!(is_codex_active_turn_not_steerable(&steer_msg_only));
+        assert!(
+            !format!("{steer_msg_only:?}").contains("SECRET_TURN_STEER_DETAIL"),
+            "仅 message 含 activeTurnNotSteerable 须脱敏：{steer_msg_only:?}"
+        );
+        assert_eq!(
+            sanitize_codex_rpc_error_with_data(-32601, "Method not found", None, "turn/steer"),
+            DriverError::CapabilityUnsupported {
+                capability: "turn/steer".to_owned()
+            }
+        );
+
+        // 3) item/fileChange/patchUpdated 覆盖 add、delete、未知变更类型及未知扩展字段前向容错。
+        let patch_ev = CodexServerNotification::parse(
+            "item/fileChange/patchUpdated",
+            Some(
+                RawValue::from_string(
+                    r#"{
+                        "threadId": "thr-1",
+                        "turnId": "turn-1",
+                        "itemId": "patch-all",
+                        "changes": [
+                            {"path": "src/new.rs", "kind": {"type": "add"}, "diff": "+fn a() {}\n", "x_future": 1},
+                            {"path": "src/old.rs", "kind": {"type": "delete"}, "diff": "-fn b() {}\n"},
+                            {"path": "src/weird.rs", "kind": {"type": "future_kind_v9"}, "diff": "@@"}
+                        ],
+                        "x_extra_meta": {"nested": true}
+                    }"#
+                    .to_owned(),
+                )
+                .expect("raw patch")
+                .as_ref(),
+            ),
+        )
+        .expect("parse patchUpdated");
+        match patch_ev {
+            CodexServerNotification::FileChangePatchUpdated { changes, .. } => {
+                assert_eq!(changes.len(), 3);
+                assert_eq!(changes[0].kind, CodexPatchChangeKind::Add);
+                assert_eq!(changes[1].kind, CodexPatchChangeKind::Delete);
+                assert_eq!(changes[2].kind, CodexPatchChangeKind::Unknown);
+            }
+            other => panic!("expected FileChangePatchUpdated, got {other:?}"),
+        }
+
+        // 4) thread/tokenUsage/updated 超过 2^32 大数值解析与未知扩展字段前向容错。
+        let usage_ev = CodexServerNotification::parse(
+            "thread/tokenUsage/updated",
+            Some(
+                RawValue::from_string(
+                    r#"{
+                        "threadId": "thr-1",
+                        "turnId": "turn-1",
+                        "tokenUsage": {
+                            "total": {
+                                "inputTokens": 5000000000,
+                                "outputTokens": 4300000000,
+                                "cachedInputTokens": 4294967297,
+                                "reasoningOutputTokens": 99,
+                                "totalTokens": 9300000000
+                            },
+                            "last": {
+                                "inputTokens": 100,
+                                "outputTokens": 200,
+                                "cachedInputTokens": 0,
+                                "reasoningOutputTokens": 0,
+                                "totalTokens": 300
+                            },
+                            "modelContextWindow": 200000,
+                            "x_future_usage": "ignored-safely"
+                        }
+                    }"#
+                    .to_owned(),
+                )
+                .expect("raw usage")
+                .as_ref(),
+            ),
+        )
+        .expect("parse tokenUsage");
+        match usage_ev {
+            CodexServerNotification::ThreadTokenUsageUpdated { token_usage, .. } => {
+                assert_eq!(token_usage.total.input_tokens, 5_000_000_000);
+                assert_eq!(token_usage.total.output_tokens, 4_300_000_000);
+                assert_eq!(token_usage.total.cached_input_tokens, 4_294_967_297);
+                assert_eq!(token_usage.model_context_window, Some(200_000));
+            }
+            other => panic!("expected ThreadTokenUsageUpdated, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1661,11 +2260,14 @@ mod tests {
             .available_decisions
             .expect("available decisions present");
         assert_eq!(decisions.len(), 5);
-        assert_eq!(decisions[0].get(), r#""accept""#);
-        assert!(decisions[1].get().contains("prod.internal.corp"));
-        assert!(decisions[2].get().contains("api.internal.corp"));
-        assert!(decisions[3].get().contains("900719925474099312345"));
-        assert_eq!(decisions[4].get(), r#""cancel""#);
+        assert!(
+            decisions[0].get() == r#""accept""#
+                && decisions[1].get().contains("prod.internal.corp")
+                && decisions[2].get().contains("api.internal.corp")
+                && decisions[3].get().contains("900719925474099312345")
+                && decisions[4].get() == r#""cancel""#,
+            "原生审批选项内容或次序异常"
+        );
 
         let file_raw = RawValue::from_string(
             r#"{
@@ -1710,11 +2312,20 @@ mod tests {
         let written = queue.pop_blocking().expect("written line");
         let line_text = std::str::from_utf8(&written).expect("utf8");
         assert!(!line_text.contains("\"jsonrpc\""));
-        assert!(line_text.contains(r#""id":"req-raw-1""#));
-        assert!(line_text.contains("900719925474099312345"));
+        assert!(
+            line_text.contains(r#""id":"req-raw-1""#),
+            "审批回复编号编码异常"
+        );
+        assert!(
+            line_text.contains("900719925474099312345"),
+            "审批回复丢失大整数"
+        );
         let line_val: serde_json::Value = serde_json::from_str(line_text).expect("valid json");
-        assert_eq!(line_val["id"], "req-raw-1");
-        assert_eq!(line_val["result"]["decision"]["futureRule"]["nested"], true);
+        assert!(line_val["id"] == "req-raw-1", "审批回复编号不匹配");
+        assert!(
+            line_val["result"]["decision"]["futureRule"]["nested"] == true,
+            "审批回复嵌套字段异常"
+        );
 
         // 超 MAX_CODEX_LINE_BYTES 拒绝入队
         let huge_payload = format!("\"{}\"", "a".repeat(MAX_CODEX_LINE_BYTES));
@@ -1747,7 +2358,7 @@ mod tests {
             pending_permissions: Arc::new(PendingPermissionRegistry::default()),
             stdin_queue: StdinWriterQueue::new(16),
             conn_cancel: CancellationToken::new(),
-            notification_tx,
+            notification_tx: SingleNotifications::Native(notification_tx),
             approval_handler: None,
             notification_observer: None,
             approval_router: None,

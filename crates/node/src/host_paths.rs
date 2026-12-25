@@ -44,6 +44,10 @@ impl HostPaths {
                 context: "宿主数据或日志目录不能为空",
             });
         }
+        #[cfg(windows)]
+        let data_dir = auriga_platform::paths::absolute_directory(data_dir)?;
+        #[cfg(windows)]
+        let log_dir = auriga_platform::paths::absolute_directory(log_dir)?;
         Ok(Self {
             control_db: data_dir.join("control.db"),
             transcript_db: data_dir.join("transcript.db"),

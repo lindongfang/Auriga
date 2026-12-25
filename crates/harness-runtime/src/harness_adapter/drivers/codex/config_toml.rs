@@ -47,29 +47,14 @@ pub(crate) fn resolve_codex_turn_policy(mode_id: &str) -> Option<CodexSandboxPol
     }
 }
 
-pub(crate) fn normalize_sandbox_mode_token(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "read-only" | "readOnly" => Some("read-only"),
-        "workspace-write" | "workspaceWrite" => Some("workspace-write"),
-        "danger-full-access" | "dangerFullAccess" => Some("danger-full-access"),
-        _ => None,
-    }
-}
-
 /// 从 `thread/start` 或 `thread/resume` 响应的 `sandbox` 原始 JSON 提取归一化受控权限档位（仅作观测态）。
 pub(crate) fn extract_observed_sandbox_mode(raw: Option<&RawValue>) -> Option<String> {
-    let raw = raw?;
-    let val: serde_json::Value = serde_json::from_str(raw.get()).ok()?;
-    match val {
-        serde_json::Value::String(s) => normalize_sandbox_mode_token(&s).map(str::to_owned),
-        serde_json::Value::Object(map) => map
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| map.get("mode").and_then(serde_json::Value::as_str))
-            .and_then(normalize_sandbox_mode_token)
-            .map(str::to_owned),
-        _ => None,
-    }
+    let id = match CodexSandboxPolicy::observed(raw?)? {
+        CodexSandboxPolicy::ReadOnly => "read-only",
+        CodexSandboxPolicy::WorkspaceWrite => "workspace-write",
+        CodexSandboxPolicy::DangerFullAccess => "danger-full-access",
+    };
+    Some(id.to_owned())
 }
 
 /// 校验并归一化建连阶段一次性透传的显式初始配置（未指定项保持 `None`，绝不补填默认覆写）。

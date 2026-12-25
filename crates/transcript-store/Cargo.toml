@@ -8,6 +8,7 @@ license.workspace = true
 
 [features]
 performance-probe = []
+test-support = []
 
 [dependencies]
 auriga-protocol.workspace = true
@@ -22,3 +23,13 @@ zstd.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "d18_store_writer"
+harness = false
+required-features = ["performance-probe"]
+
+[[test]]
+name = "d18_store_reader"
+harness = false
+required-features = ["performance-probe"]

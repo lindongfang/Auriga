@@ -318,7 +318,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
         root_session_id: sid.to_owned(),
         stamp: TimelineEventStamp::try_in_place_update(
             g1,
-            NonZeroU64::new(6).unwrap_or_else(|| unreachable!()),
+            NonZeroU64::new(12).unwrap_or_else(|| unreachable!()),
             anchor_tool,
         )
         .unwrap_or_else(|e| panic!("{e}")),
@@ -357,7 +357,7 @@ fn trns_024_plan_checklist_in_place_replace_anti_bloat_cold_exempt_and_revert() 
         root_session_id: sid.to_owned(),
         stamp: TimelineEventStamp::try_in_place_update(
             g1,
-            NonZeroU64::new(7).unwrap_or_else(|| unreachable!()),
+            NonZeroU64::new(13).unwrap_or_else(|| unreachable!()),
             anchor_turn1_plan,
         )
         .unwrap_or_else(|e| panic!("{e}")),

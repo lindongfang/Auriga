@@ -1,6 +1,6 @@
 //! 与控制库独立提交的展示恢复点。
 use super::{
-    Connection, OpenFlags, TranscriptError as Error, TranscriptStore, WriteCmd, WriterLoopContext,
+    Connection, TranscriptError as Error, TranscriptStore, WriteCmd, WriterLoopContext,
     now_unix_ms, params,
 };
 use rusqlite::OptionalExtension;
@@ -22,11 +22,8 @@ impl TranscriptStore {
     /// # Errors
     /// 恢复点不可读取。
     pub fn markers(&self) -> Result<Vec<Marker>, Error> {
-        let db = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| Error::sqlite("读取展示凭据", e))?;
+        let db = crate::connection::reader(&self.db_path)
+            .map_err(|e| Error::sqlite("读取展示凭据", e))?;
         list(&db).map_err(|e| Error::sqlite("列出展示凭据", e))
     }
 }

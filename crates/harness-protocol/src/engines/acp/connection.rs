@@ -321,6 +321,12 @@ impl AcpConnection {
         self.io.transport.pid()
     }
 
+    /// 非阻塞检查当前连接是否仍有待决出站 RPC 请求槽位未释放。
+    #[must_use]
+    pub fn has_pending_requests(&self) -> bool {
+        self.io.transport.has_pending_requests()
+    }
+
     /// 创建新 ACP 会话（`session/new`）。
     ///
     /// # Errors
@@ -502,7 +508,7 @@ impl AcpConnection {
         DriverError,
     > {
         let pending = self.io.enqueue_rpc_with_timeout(
-            "session/prompt",
+            SessionPromptParams::METHOD,
             params,
             RpcTimeout::from_opt(timeout),
             None,
@@ -679,12 +685,7 @@ impl ConnectionIo {
     ) -> Result<crate::transport::router::PendingRpc<'_>, DriverError> {
         let router = self.transport.router();
         let id = router.next_u64_id();
-        let req = OutgoingRpcRequest {
-            jsonrpc: "2.0",
-            id,
-            method,
-            params,
-        };
+        let req = OutgoingRpcRequest::new(id, method, params);
         let bytes = serde_json::to_vec(&req).map_err(|_| DriverError::InvalidPayload {
             context: "序列化 JSON-RPC 请求失败",
         })?;
@@ -1273,6 +1274,28 @@ fn map_rpc_error(code: i64, method: &'static str, raw_message: &str) -> DriverEr
 mod tests {
     use super::*;
 
+    #[test]
+    fn redact_mapped_rpc_errors() {
+        use crate::DriverErrorHint;
+        for (code, hint) in [
+            (-32601, DriverErrorHint::None),
+            (401, DriverErrorHint::AuthInvalid),
+            (402, DriverErrorHint::QuotaExceeded),
+            (403, DriverErrorHint::PolicyRestricted),
+            (429, DriverErrorHint::RateLimited),
+            (-1, DriverErrorHint::None),
+        ] {
+            let suffix = if code == -32601 { "quota" } else { "ordinary" };
+            let raw = format!("hdzmessage\n\t{} {suffix}", "x".repeat(5000));
+            let error = map_rpc_error(code, "session/prompt", &raw);
+            assert_eq!(
+                matches!(error, DriverError::CapabilityUnsupported { .. }),
+                code == -32601
+            );
+            crate::redact::check_error(&error, hint);
+        }
+    }
+
     #[tokio::test]
     async fn pending_permission_registry_syncs_watch_and_recovers_on_panic_drop() {
         let registry = Arc::new(PendingPermissionRegistry::default());
@@ -1373,5 +1396,134 @@ mod tests {
         assert!(!caps.load);
         assert!(!caps.resume);
         assert!(!caps.list);
+    }
+
+    fn dispatch_invalid_elicitations_for_acp045(ctx: &StdoutDispatchContext) {
+        handle_elicitation_request(ctx, JsonRpcId::Number(101), None);
+        for (id, payload) in [
+            (
+                102,
+                r#"{"sessionId":"   ","mode":"form","message":"blank sid"}"#,
+            ),
+            (
+                105,
+                r#"{"sessionId":"s1","mode":"unsupported-mode","message":"bad mode"}"#,
+            ),
+            (
+                103,
+                r#"{"sessionId":"s1","mode":"url","message":"bad","url":"javascript:alert(1)"}"#,
+            ),
+            (
+                104,
+                r#"{"sessionId":"s1","mode":"url","message":"unannounced","url":"https://example.com/auth"}"#,
+            ),
+        ] {
+            let raw = serde_json::value::RawValue::from_string(payload.to_owned()).expect("raw");
+            handle_elicitation_request(ctx, JsonRpcId::Number(id), Some(raw));
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_045_elicitation_rejects_invalid_and_reports_uncommitted_on_broken_pipe() {
+        use std::sync::atomic::Ordering;
+
+        let router = Arc::new(RpcRouter::new(16, CancellationToken::new()));
+        let pending_permissions = Arc::clone(router.pending_permissions());
+        let mut pending_rx = router.subscribe_pending_permissions();
+        let pending_reverse_kinds = Arc::new(Mutex::new(HashMap::new()));
+        let (update_tx, _update_rx) = mpsc::channel(8);
+
+        let handler_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let blocked_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started_tx, started_rx) =
+            oneshot::channel::<(CancellationToken, oneshot::Receiver<bool>)>();
+        let started_slot = Arc::new(Mutex::new(Some(started_tx)));
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let release_slot = Arc::new(Mutex::new(Some(release_rx)));
+
+        let handler_hits_cb = Arc::clone(&handler_hits);
+        let elicitation_handler: AcpElicitationCallback = Arc::new(move |req| {
+            handler_hits_cb.fetch_add(1, Ordering::SeqCst);
+            let started_slot = Arc::clone(&started_slot);
+            let release_slot = Arc::clone(&release_slot);
+            Box::pin(async move {
+                let AcpElicitationRequest {
+                    cancellation,
+                    response_committed,
+                    ..
+                } = req;
+                if let Ok(mut guard) = started_slot.lock()
+                    && let Some(tx) = guard.take()
+                {
+                    let _ = tx.send((cancellation, response_committed));
+                }
+                if let Some(rx) = release_slot.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = rx.await;
+                }
+                DriverElicitationDecision::Submit {
+                    answers: vec![crate::elicitation::DriverElicitationAnswer {
+                        question_id: "env".to_owned(),
+                        selected_option_ids: vec!["staging".to_owned()],
+                    }],
+                    custom_note: None,
+                }
+            })
+        });
+        let blocked_hits_cb = Arc::clone(&blocked_hits);
+        let ctx = StdoutDispatchContext {
+            runtime_handle: Handle::current(),
+            router: Arc::clone(&router),
+            negotiated_generation: Arc::new(OnceLock::new()),
+            after_session_established: Arc::new(AtomicBool::new(true)),
+            pending_permissions,
+            pending_reverse_kinds: Arc::clone(&pending_reverse_kinds),
+            update_tx,
+            permission_handler: None,
+            update_observer: None,
+            permission_router: None,
+            elicitation_handler: Some(elicitation_handler),
+            elicitation_router: None,
+            announce_elicitation_url: false,
+            unknown_reverse_request_observer: None,
+            blocked_url_auth_observer: Some(Arc::new(move |_| {
+                blocked_hits_cb.fetch_add(1, Ordering::SeqCst);
+            })),
+        };
+
+        // 1. 非法或受阻请求均不得递增 pending_permissions，也不得调用业务回调。
+        dispatch_invalid_elicitations_for_acp045(&ctx);
+        assert_eq!(*pending_rx.borrow_and_update(), 0);
+        assert_eq!(handler_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(blocked_hits.load(Ordering::SeqCst), 1);
+
+        // 2. 合法表单请求入队后关闭 stdin 写队列模拟写管道失败，必须回报 response_committed == false 并清零待决计数。
+        let valid_form = serde_json::value::RawValue::from_string(
+            r#"{"sessionId":"s1","mode":"form","message":"choose env","requestedSchema":{"type":"object","properties":{"env":{"type":"string","enum":["staging","prod"]}}}}"#
+                .to_owned(),
+        )
+        .expect("raw valid form");
+        handle_elicitation_request(&ctx, JsonRpcId::Number(200), Some(valid_form));
+
+        let (req_cancel, committed_rx) = tokio::time::timeout(Duration::from_secs(2), started_rx)
+            .await
+            .expect("handler started timeout")
+            .expect("handler started recv");
+        assert_eq!(handler_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(*pending_rx.borrow_and_update(), 1);
+
+        router.stdin_queue().close();
+        let _ = release_tx.send(());
+
+        let committed = tokio::time::timeout(Duration::from_secs(2), committed_rx)
+            .await
+            .expect("response_committed timeout")
+            .expect("response_committed recv");
+        assert!(!committed, "写管道失败时 response_committed 必须为 false");
+        assert!(req_cancel.is_cancelled(), "回滚后关联取消令牌必须置位");
+        tokio::time::timeout(Duration::from_secs(2), pending_rx.wait_for(|&n| n == 0))
+            .await
+            .expect("pending_permissions zero timeout")
+            .expect("pending_permissions watch open");
+        assert!(pending_reverse_kinds.lock().expect("lock").is_empty());
     }
 }

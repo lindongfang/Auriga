@@ -704,7 +704,8 @@ fn seed_trns020_inline_and_offload_dataset(
             1,
             TimelineItemKind::ToolCall,
             DeltaMergeMode::Append,
-            &format!("INLINE-TOOL-HEAD-{}", "中🦀文".repeat(400)),
+            // 留下原文索引后，折叠前的行内展示也要足够大，才能测到整页回收。24 KB 仍低于 32 KiB 门槛。
+            &format!("INLINE-TOOL-HEAD-{}", "中🦀文".repeat(2400)),
         ))
         .unwrap_or_else(|e| panic!("{e}"));
     store_inline

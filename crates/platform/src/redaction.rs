@@ -239,24 +239,21 @@ fn redact_url_queries(input: &str) -> String {
 }
 
 fn redact_pem_private_keys(input: &str) -> String {
+    const PEM_PRIVATE_KEY_LABELS: &[&str] = &[
+        "PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+    ];
+    if !input.contains("PRIVATE KEY") {
+        return input.to_owned();
+    }
     let mut result = input.to_owned();
-    for (begin_marker, end_marker) in [
-        ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"),
-        (
-            "-----BEGIN EC PRIVATE KEY-----",
-            "-----END EC PRIVATE KEY-----",
-        ),
-        (
-            "-----BEGIN RSA PRIVATE KEY-----",
-            "-----END RSA PRIVATE KEY-----",
-        ),
-        (
-            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
-            "-----END ENCRYPTED PRIVATE KEY-----",
-        ),
-    ] {
-        while let Some(start) = result.find(begin_marker) {
-            if let Some(rel_end) = result[start..].find(end_marker) {
+    for label in PEM_PRIVATE_KEY_LABELS {
+        let begin_marker = format!("-----BEGIN {label}-----");
+        let end_marker = format!("-----END {label}-----");
+        while let Some(start) = result.find(&begin_marker) {
+            if let Some(rel_end) = result[start..].find(&end_marker) {
                 let end = start + rel_end + end_marker.len();
                 result.replace_range(start..end, "[REDACTED_PRIVATE_KEY]");
             } else {
@@ -350,4 +347,52 @@ fn redact_kv_secret(input: &str, key_eq: &str) -> String {
     }
     result.push_str(&input[pos..]);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_sensitive_text;
+
+    fn synthetic_pem_block(label: &str, body: &str) -> String {
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----")
+    }
+
+    #[test]
+    fn redacts_all_supported_pem_private_key_labels_and_preserves_non_private_pem() {
+        let body = "AAAABBBBCCCCDDDD".repeat(5);
+        for label in [
+            "PRIVATE KEY",
+            "EC PRIVATE KEY",
+            "RSA PRIVATE KEY",
+            "ENCRYPTED PRIVATE KEY",
+        ] {
+            let block = synthetic_pem_block(label, &body);
+            let raw = format!("before {block} after");
+            let redacted = redact_sensitive_text(&raw);
+            assert_eq!(redacted, "before [REDACTED_PRIVATE_KEY] after");
+            assert!(!redacted.contains(&body));
+            assert!(!redacted.contains(label));
+        }
+
+        // 多块相邻及截断缺少结束标记的私钥块均必须完整脱敏。
+        let first = synthetic_pem_block("RSA PRIVATE KEY", "AAAABBBB1111");
+        let second = synthetic_pem_block("EC PRIVATE KEY", "CCCCDDDD2222");
+        let multi = format!("head {first} mid {second} tail");
+        assert_eq!(
+            redact_sensitive_text(&multi),
+            "head [REDACTED_PRIVATE_KEY] mid [REDACTED_PRIVATE_KEY] tail"
+        );
+
+        let truncated = format!("err: -----BEGIN ENCRYPTED PRIVATE KEY-----\n{body}\ntrailing");
+        assert_eq!(
+            redact_sensitive_text(&truncated),
+            "err: [REDACTED_PRIVATE_KEY]"
+        );
+
+        // 非私钥 PEM（公钥与证书）保持原样，不改变正式匹配边界。
+        for non_private in ["PUBLIC KEY", "CERTIFICATE"] {
+            let block = synthetic_pem_block(non_private, "AAAABBBBCCCC");
+            assert_eq!(redact_sensitive_text(&block), block);
+        }
+    }
 }

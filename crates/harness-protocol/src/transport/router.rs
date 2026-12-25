@@ -3,6 +3,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
+use std::io::Write as _;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -53,7 +55,8 @@ pub trait WireEnvelopeCodec {
 }
 
 /// 泛化 RPC 请求关联键（整数零堆分配，同时兼容字符串 ID 协议方言）。
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// `Display` 与 `Debug` 仅说明类型。关联和回写使用枚举中的原值。
+#[derive(Clone, Eq, Hash, PartialEq)]
 pub enum RpcCorrelationId {
     /// 无符号 64 位整数关联键（零堆分配）。
     U64(u64),
@@ -81,13 +84,19 @@ impl From<String> for RpcCorrelationId {
     }
 }
 
+impl fmt::Debug for RpcCorrelationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::U64(_) => "U64",
+            Self::I64(_) => "I64",
+            Self::Str(_) => "Str",
+        })
+    }
+}
+
 impl fmt::Display for RpcCorrelationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::U64(v) => write!(f, "{v}"),
-            Self::I64(v) => write!(f, "{v}"),
-            Self::Str(v) => f.write_str(v),
-        }
+        fmt::Debug::fmt(self, f)
     }
 }
 
@@ -138,6 +147,12 @@ struct StdinQueueState {
     max_capacity: usize,
 }
 
+impl StdinQueueState {
+    fn can_push(&self) -> bool {
+        !self.closed && self.queue.len() < self.max_capacity
+    }
+}
+
 impl StdinWriterQueue {
     /// 创建指定容量的有界同步写队列。
     #[must_use]
@@ -168,7 +183,7 @@ impl StdinWriterQueue {
                 stderr_summary: None,
             });
         };
-        if state.closed || state.queue.len() >= state.max_capacity {
+        if !state.can_push() {
             return Err(DriverError::TransportClosed {
                 hint: DriverErrorHint::None,
                 stderr_summary: None,
@@ -368,6 +383,17 @@ struct PendingCorrelationEntry<T> {
     on_response_sync: Option<OnCorrelationSync<T>>,
 }
 
+type PendingMap<T> = HashMap<RpcCorrelationId, PendingCorrelationEntry<T>>;
+
+fn ensure_available<T>(pending: &PendingMap<T>, id: &RpcCorrelationId) -> Result<(), DriverError> {
+    if pending.contains_key(id) {
+        return Err(DriverError::InvalidPayload {
+            context: "重复的出站 RPC 关联标识",
+        });
+    }
+    Ok(())
+}
+
 /// 挂起中的单次关联等待句柄（`Drop` 时自动清理未收口槽位）。
 pub struct PendingCorrelation<'a, T> {
     id: RpcCorrelationId,
@@ -411,7 +437,7 @@ impl<T> Drop for PendingCorrelation<'_, T> {
 /// 线格式无关的请求-响应关联表（供 JSON-RPC 与流式控制方言复用）。
 pub struct CorrelationTable<T> {
     next_id: AtomicU64,
-    pending: Mutex<HashMap<RpcCorrelationId, PendingCorrelationEntry<T>>>,
+    pending: Mutex<PendingMap<T>>,
     cancel: CancellationToken,
     diagnostics: Arc<TransportDiagnostics>,
 }
@@ -453,28 +479,39 @@ impl<T> CorrelationTable<T> {
         on_response_sync: Option<OnCorrelationSync<T>>,
         enqueue: impl FnOnce() -> Result<(), DriverError>,
     ) -> Result<PendingCorrelation<'_, T>, DriverError> {
-        let (tx, rx) = oneshot::channel();
-        let mut pending = self
+        self.register(operation, timeout, on_response_sync, |entry| {
+            let mut pending = self.lock_pending()?;
+            ensure_available(&pending, &id)?;
+            enqueue()?;
+            pending.insert(id.clone(), entry);
+            Ok(id)
+        })
+    }
+
+    fn lock_pending(&self) -> Result<std::sync::MutexGuard<'_, PendingMap<T>>, DriverError> {
+        let pending = self
             .pending
             .lock()
             .map_err(|_| self.diagnostics.transport_error())?;
         if self.cancel.is_cancelled() {
             return Err(self.diagnostics.transport_error());
         }
-        if pending.contains_key(&id) {
-            return Err(DriverError::InvalidPayload {
-                context: "重复的出站 RPC 关联标识",
-            });
-        }
-        enqueue()?;
-        pending.insert(
-            id.clone(),
-            PendingCorrelationEntry {
-                operation,
-                tx,
-                on_response_sync,
-            },
-        );
+        Ok(pending)
+    }
+
+    fn register(
+        &self,
+        operation: &'static str,
+        timeout: RpcTimeout,
+        on_response_sync: Option<OnCorrelationSync<T>>,
+        submit: impl FnOnce(PendingCorrelationEntry<T>) -> Result<RpcCorrelationId, DriverError>,
+    ) -> Result<PendingCorrelation<'_, T>, DriverError> {
+        let (tx, rx) = oneshot::channel();
+        let id = submit(PendingCorrelationEntry {
+            operation,
+            tx,
+            on_response_sync,
+        })?;
         Ok(PendingCorrelation {
             id,
             table: self,
@@ -534,6 +571,55 @@ impl<T> CorrelationTable<T> {
 /// 挂起中的单次 JSON-RPC 等待句柄（`Drop` 时自动清理未收口槽位）。
 pub type PendingRpc<'a> = PendingCorrelation<'a, Box<RawValue>>;
 
+// 数字位置由方言按自己的信封核定。这里只修改该段，绝不重新解释参数。
+pub(crate) struct PreparedRequest {
+    line: Vec<u8>,
+    digits: Range<usize>,
+    max_id: u64,
+}
+
+impl PreparedRequest {
+    pub(crate) fn new(
+        mut line: Vec<u8>,
+        digits: Range<usize>,
+        max_id: u64,
+    ) -> Result<Self, DriverError> {
+        validate_outgoing_frame(&line, MAX_FRAME_BYTES)?;
+        if !line.get(digits.clone()).is_some_and(|slot| {
+            (1..=20).contains(&slot.len()) && slot.iter().all(u8::is_ascii_digit)
+        }) {
+            return Err(DriverError::InvalidPayload {
+                context: "出站 RPC 请求编号位置无效",
+            });
+        }
+        line.push(b'\n');
+        Ok(Self {
+            line,
+            digits,
+            max_id,
+        })
+    }
+
+    // 跨十进制位宽时才需要移动尾部，调用方须先释放待决表和写队列。
+    fn widen(&mut self, width: usize) -> Result<(), DriverError> {
+        let extra = width - self.digits.len();
+        if self.line.len() - 1 + extra > MAX_FRAME_BYTES {
+            return Err(DriverError::LineTooLarge {
+                limit: MAX_FRAME_BYTES,
+            });
+        }
+        let end = self.digits.end;
+        self.line.splice(end..end, std::iter::repeat_n(b'0', extra));
+        self.digits.end += extra;
+        Ok(())
+    }
+}
+
+#[allow(clippy::borrowed_box)]
+fn map_rpc_hook(hook: OnResponseSync) -> OnCorrelationSync<Box<RawValue>> {
+    Box::new(move |raw: &Box<RawValue>| hook(raw.as_ref()))
+}
+
 /// 连接级通用 JSONL RPC 路由器（组合请求关联表、错误诊断、写队列与在途反向请求计数）。
 pub struct RpcRouter {
     correlations: CorrelationTable<Box<RawValue>>,
@@ -575,6 +661,12 @@ impl RpcRouter {
     #[must_use]
     pub fn next_u64_id(&self) -> u64 {
         self.correlations.next_u64_id()
+    }
+
+    /// 非阻塞检查当前是否仍有未收口的待决出站 RPC 请求槽位。
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.correlations.has_pending()
     }
 
     /// 返回绑定写队列句柄。
@@ -652,15 +744,97 @@ impl RpcRouter {
         on_response_sync: Option<OnResponseSync>,
     ) -> Result<PendingRpc<'_>, DriverError> {
         validate_outgoing_frame(&bytes, MAX_FRAME_BYTES)?;
-        #[allow(clippy::borrowed_box)]
-        let mapped_hook: Option<OnCorrelationSync<Box<RawValue>>> = on_response_sync
-            .map(|hook| Box::new(move |raw: &Box<RawValue>| hook(raw.as_ref())) as _);
-        self.correlations
-            .register_and_enqueue(id, method, timeout, mapped_hook, || {
+        self.correlations.register_and_enqueue(
+            id,
+            method,
+            timeout,
+            on_response_sync.map(map_rpc_hook),
+            || {
                 self.stdin_queue
                     .push_line(bytes)
                     .map_err(|_| self.transport_error())
-            })
+            },
+        )
+    }
+
+    /// 只供预编码估算位宽。使用此路径的连接，所有主动请求统一在入队时领号。
+    pub(crate) fn request_id_hint(&self) -> u64 {
+        self.correlations.next_id.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn enqueue_prepared_rpc(
+        &self,
+        request: PreparedRequest,
+        method: &'static str,
+        timeout: RpcTimeout,
+        on_response_sync: Option<OnResponseSync>,
+    ) -> Result<PendingRpc<'_>, DriverError> {
+        self.correlations.register(
+            method,
+            timeout,
+            on_response_sync.map(map_rpc_hook),
+            |entry| self.submit_prepared(request, Some(entry)),
+        )
+    }
+
+    pub(crate) fn send_prepared(&self, request: PreparedRequest) -> Result<(), DriverError> {
+        self.submit_prepared(request, None).map(|_| ())
+    }
+
+    fn submit_prepared(
+        &self,
+        mut request: PreparedRequest,
+        entry: Option<PendingCorrelationEntry<Box<RawValue>>>,
+    ) -> Result<RpcCorrelationId, DriverError> {
+        let (lock, cv) = &*self.stdin_queue.inner;
+        loop {
+            // 普通调用仍按待决表 → 写队列加锁。中断只取写队列，不等应答或空位。
+            let mut pending = entry
+                .as_ref()
+                .map(|_| self.correlations.lock_pending())
+                .transpose()?;
+            let mut queue = lock.lock().map_err(|_| self.transport_error())?;
+            if self.cancel.is_cancelled() || !queue.can_push() {
+                drop(queue);
+                drop(pending);
+                return Err(self.transport_error());
+            }
+            let number = self.request_id_hint();
+            if !(1..=request.max_id).contains(&number) || number == u64::MAX {
+                return Err(DriverError::InvalidPayload {
+                    context: "出站 RPC 请求编号已耗尽",
+                });
+            }
+            let width = number.ilog10() as usize + 1;
+            if width > request.digits.len() {
+                drop(queue);
+                drop(pending);
+                request.widen(width)?;
+                continue;
+            }
+            let id = RpcCorrelationId::U64(number);
+            if let Some(map) = &pending {
+                ensure_available(map, &id)?;
+            }
+            let mut digits = &mut request.line[request.digits.clone()];
+            write!(digits, "{number}").map_err(|_| DriverError::InvalidPayload {
+                context: "出站 RPC 请求编号无效",
+            })?;
+            if !digits.is_empty() {
+                return Err(DriverError::InvalidPayload {
+                    context: "出站 RPC 请求编号位宽无效",
+                });
+            }
+            if let (Some(map), Some(entry)) = (pending.as_mut(), entry) {
+                map.insert(id.clone(), entry);
+            }
+            queue.queue.push_back(request.line);
+            self.correlations
+                .next_id
+                .store(number + 1, Ordering::Relaxed);
+            cv.notify_one();
+            return Ok(id);
+        }
     }
 
     /// 在同步读线程收到入站响应时提取待决条目、触发 `on_response_sync` 并交付结果。
@@ -690,10 +864,66 @@ impl RpcRouter {
 }
 
 #[cfg(test)]
+impl RpcRouter {
+    pub(crate) fn with_request_id_for_test(next: u64) -> Self {
+        let router = Self::new(8, CancellationToken::new());
+        router.correlations.next_id.store(next, Ordering::Relaxed);
+        router
+    }
+
+    pub(crate) fn take_test_frame(&self) -> Option<Vec<u8>> {
+        self.stdin_queue.inner.0.lock().unwrap().queue.pop_front()
+    }
+
+    pub(crate) fn pending_test_count(&self) -> usize {
+        self.correlations.pending.lock().unwrap().len()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::engines::acp::protocol::StandardAcpCodec;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn vi022_number_slot_validation_and_rejected_hook_cleanup() {
+        struct DropProbe(Arc<RpcRouter>);
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                assert!(self.0.correlations.pending.try_lock().is_ok());
+                assert!(self.0.stdin_queue.inner.0.try_lock().is_ok());
+            }
+        }
+
+        for range in [0..0, 0..2, 0..3, 0..usize::MAX] {
+            assert!(matches!(
+                PreparedRequest::new(b"1x".to_vec(), range, 9),
+                Err(DriverError::InvalidPayload { .. })
+            ));
+        }
+        let router = Arc::new(RpcRouter::new(4, CancellationToken::new()));
+        let _active = router
+            .enqueue_rpc(
+                1.into(),
+                "first",
+                b"{}".to_vec(),
+                RpcTimeout::Unbounded,
+                None,
+            )
+            .unwrap();
+        let probe = DropProbe(Arc::clone(&router));
+        let request = PreparedRequest::new(b"1".to_vec(), 0..1, 9).unwrap();
+        let duplicate = router.enqueue_prepared_rpc(
+            request,
+            "second",
+            RpcTimeout::Unbounded,
+            Some(Box::new(move |_| drop(probe))),
+        );
+        assert!(matches!(duplicate, Err(DriverError::InvalidPayload { .. })));
+        assert_eq!(router.request_id_hint(), 1);
+        assert_eq!(router.pending_test_count(), 1);
+    }
 
     #[test]
     fn dialect_blank_line_policy_and_standard_codec_reject_blank() {
@@ -785,6 +1015,11 @@ mod tests {
                 operation: "bounded_op"
             })
         );
+        // ACP-005：Bounded 超时返回后待决请求槽位必须立即清理归零。
+        assert!(
+            !router.has_pending(),
+            "Bounded 超时后待决请求槽位必须已清理归零"
+        );
     }
 
     #[test]
@@ -793,7 +1028,10 @@ mod tests {
         router_tos.push_stderr_chunk(b"HTTP 403 Terms of Service restricted SYN_SECRET_ROUTER");
         let err_tos = router_tos.transport_error();
         assert_eq!(err_tos.risk_hint(), DriverErrorHint::PolicyRestricted);
-        assert!(!err_tos.to_string().contains("SYN_SECRET_ROUTER"));
+        assert!(
+            !err_tos.to_string().contains("SYN_SECRET_ROUTER"),
+            "传输错误含标准错误原文"
+        );
 
         let router_rate = RpcRouter::new(8, CancellationToken::new());
         router_rate.push_stderr_chunk(b"429 too many requests");

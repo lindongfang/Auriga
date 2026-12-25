@@ -115,3 +115,40 @@ async fn desk_017_shutdown_with_full_reply_queue() {
     assert!(tx.is_closed(), "old ingress still accepts frames");
     restart(&root).await.shutdown().await;
 }
+
+#[tokio::test]
+async fn hintg_015_full_embedded_queue_delivers_one_goodbye_when_reading_resumes() {
+    use auriga_protocol::{
+        ContractErrorCategory, DisconnectReason, SubscriptionTarget, WatchTopic,
+    };
+    let root = TempTestDir::new("hintg-embedded");
+    let node = start(&root);
+    let (tx, mut rx) = node.open_in_process_channel();
+    tx.send(ClientFrame::Hello {
+        hello: HelloFrame::current(ClientKind::LocalWorkbench),
+        device_assertion: None,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(rx.recv().await, Some(ServerFrame::Welcome { .. })));
+    assert_eq!(rx.max_capacity(), 64);
+    tokio::time::timeout(Duration::from_secs(5),async{
+        for n in 1..=65 {
+            tx.send(ClientFrame::Subscribe {subscription_id:" ".repeat(n),target:SubscriptionTarget::Watch{topic:WatchTopic::SessionsSummary}}).await.unwrap();
+            while tx.capacity()!=tx.max_capacity(){tokio::task::yield_now().await;}
+        }
+        assert_eq!(rx.len(),64);
+        // 第 65 件已被取走，尚未进入满队列。先启动关闭，再恢复接收。
+        let mut closing=std::pin::pin!(node.shutdown());
+        let closed=tokio::time::timeout(Duration::from_millis(100),&mut closing).await.is_ok();
+        for n in 1..=64 {
+            assert!(matches!(rx.recv().await, Some(ServerFrame::SubscriptionRejected{subscription_id,category:ContractErrorCategory::InvalidRequest,..}) if subscription_id==" ".repeat(n)));
+        }
+        let next=rx.recv().await;
+        if !closed {closing.await;}
+        assert_eq!(next,Some(ServerFrame::Goodbye{reason:DisconnectReason::HostShutdown}));
+        assert_eq!(rx.recv().await,None);
+        assert!(tx.is_closed());
+    }).await.expect("恢复可写时未收齐有序尾帧与告别");
+    restart(&root).await.shutdown().await;
+}

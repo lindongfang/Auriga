@@ -1,10 +1,58 @@
 use super::{
     ActorContext, Arc, BTreeMap, ContractErrorCategory, DeltaMergeMode, DispatchPromptError,
     HarnessCapabilities, PromptError, QueuedPrompt, STORE_BRIDGE_TIMEOUT,
-    SessionConfigValidationError, SessionPromptAcceptedResult, SessionSteeredResult, TimelineDelta,
-    TimelineItemKind, TurnPromptOptions, UserPromptStatus, current_unix_ms,
-    validate_options_syntax_detailed, validate_turn_options,
+    SessionConfigValidationError, SessionOptionScopeWire, SessionPromptAcceptedResult,
+    SessionSteeredResult, TimelineDelta, TimelineItemKind, TurnPromptOptions, UserPromptStatus,
+    validate_options_for_scope_detailed, validate_options_syntax_detailed, validate_turn_options,
 };
+use crate::ports::blob::{InputClaim, LeaseOwner};
+use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
+use std::borrow::Cow;
+
+fn validate_effort(caps: &HarnessCapabilities, effort: &str) -> Result<(), ContractErrorCategory> {
+    if !caps.supports_effort {
+        return Err(ContractErrorCategory::CapabilityUnsupported);
+    }
+    if !caps.supported_efforts.is_empty()
+        && !caps
+            .supported_efforts
+            .iter()
+            .any(|allowed| allowed == effort)
+    {
+        return Err(ContractErrorCategory::InvalidRequest);
+    }
+    Ok(())
+}
+
+// 执行体拥有等待和撤销。客户端断开不会丢弃正在执行的命令。
+struct ClaimWait {
+    permit: InputClaim,
+    bridge: tokio::task::JoinHandle<Result<(), ContractErrorCategory>>,
+}
+
+impl ClaimWait {
+    async fn finish(mut self) -> Result<(), ContractErrorCategory> {
+        let outcome =
+            match tokio::time::timeout_at(self.permit.deadline.into(), &mut self.bridge).await {
+                Ok(result) => result,
+                Err(_) if self.permit.withdraw() => {
+                    return Err(ContractErrorCategory::InternalUnavailable);
+                }
+                // 写方已经取得提交资格，必须等待原事务的最终结果，不另发一次。
+                Err(_) => (&mut self.bridge).await,
+            };
+        outcome.map_err(|_| ContractErrorCategory::InternalUnavailable)?
+    }
+}
+
+impl Drop for ClaimWait {
+    fn drop(&mut self) {
+        // abort 只能取消尚未开始的阻塞任务。已送入队列的批次由写线程核对同一决定。
+        if self.permit.withdraw() {
+            self.bridge.abort();
+        }
+    }
+}
 
 impl ActorContext {
     pub(super) async fn admit_execution(&mut self, run: &str) -> Result<(), ContractErrorCategory> {
@@ -23,27 +71,31 @@ impl ActorContext {
         self.is_dirty = true;
         Ok(())
     }
-    async fn claim_prompt_attachments(
+    async fn claim_input_attachments(
         &self,
         blob_ids: &[String],
-        owner_client_id: &str,
+        submitted_by: &LeaseOwner,
     ) -> Result<(), ContractErrorCategory> {
         if blob_ids.is_empty() {
             return Ok(());
         }
-        let blob_lease = Arc::clone(&self.blob_lease);
+        let blob_lease = submitted_by.bind(&self.blob_lease)?;
         let ids = blob_ids.to_vec();
         let sid = self.session_id.clone();
-        let owner = owner_client_id.to_owned();
-        let now_ms = current_unix_ms();
+        let owner = submitted_by.client_id.clone();
+        let permit = InputClaim::until(std::time::Instant::now() + STORE_BRIDGE_TIMEOUT);
+        let writer = permit.clone();
         let bridge = tokio::task::spawn_blocking(move || {
-            blob_lease.claim_for_session(&ids, &sid, &owner, now_ms)
+            if !writer.pending() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            blob_lease
+                .claim_for_input(&ids, &sid, &owner, writer)
+                .map(|_| ())
         });
-        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, bridge)
-            .await
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        Ok(())
+        #[cfg(feature = "test-support")]
+        self.blob_lease.input_submitted_for_test(&permit);
+        ClaimWait { permit, bridge }.finish().await
     }
 
     pub(super) const fn advance_turn_past_active(&mut self) {
@@ -103,51 +155,113 @@ impl ActorContext {
         }
     }
 
-    pub(super) async fn refresh_cold_capabilities_if_needed<F>(
+    // 旧端口缺少显式确认时，目录只为本次操作提供候选。接纳握手才可替换会话能力。
+    pub(super) async fn operation_capabilities(
         &mut self,
-        operation: crate::ports::harness::ColdOperation,
-        has_capability: F,
-    ) -> Result<(), PromptError>
-    where
-        F: Fn(&HarnessCapabilities) -> bool,
-    {
-        use crate::ports::harness::{ColdOperation, HarnessLaunchSpec};
-        if self.harness.is_some() {
-            return Ok(());
-        }
-        let spec = HarnessLaunchSpec {
-            harness_id: self.harness_id.clone(),
-            workspace_path: self.workspace_path.clone(),
-            root_session_id: Some(self.session_id.clone()),
+        operation: ColdOperation,
+    ) -> Result<Cow<'_, HarnessCapabilities>, PromptError> {
+        let supported = |caps: &HarnessCapabilities| match operation {
+            ColdOperation::Fork => caps.supports_fork,
+            ColdOperation::Review => caps.supports_review,
+            ColdOperation::Effort => caps.supports_effort,
         };
-        if let Some(supported) = self
-            .harness_port
-            .confirm_operation(spec, self.native_session_id.clone(), operation)
-            .await?
-        {
-            if !supported {
-                match operation {
-                    ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
-                    ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
-                    ColdOperation::Effort => self.refresh_denial(|c| &mut c.supports_effort),
+        if self.harness.is_none() {
+            let spec = HarnessLaunchSpec {
+                harness_id: self.harness_id.clone(),
+                workspace_path: self.workspace_path.clone(),
+                root_session_id: Some(self.session_id.clone()),
+            };
+            match self
+                .harness_port
+                .confirm_operation(spec, self.native_session_id.clone(), operation)
+                .await?
+            {
+                Some(false) => {
+                    match operation {
+                        ColdOperation::Fork => self.refresh_denial(|c| &mut c.supports_fork),
+                        ColdOperation::Review => self.refresh_denial(|c| &mut c.supports_review),
+                        ColdOperation::Effort => self.refresh_effort_denial(),
+                    }
+                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
                 }
-                return Err(ContractErrorCategory::CapabilityUnsupported.into());
+                Some(true) if matches!(operation, ColdOperation::Fork) => {
+                    self.capabilities.supports_fork = true;
+                }
+                Some(true) => {
+                    self.ensure_harness_ready().await?;
+                }
+                None if !supported(&self.capabilities) => {
+                    let catalog = self.cold_session_capabilities().await.capabilities;
+                    if supported(&catalog) {
+                        return Ok(Cow::Owned(catalog));
+                    }
+                    self.ensure_harness_ready().await?;
+                }
+                None => {}
             }
-            if matches!(operation, ColdOperation::Fork) {
-                self.capabilities.supports_fork = true;
-            } else {
-                let _ = self.ensure_harness_ready().await?;
-            }
+        }
+        if !supported(&self.capabilities) {
+            return Err(ContractErrorCategory::CapabilityUnsupported.into());
+        }
+        Ok(Cow::Borrowed(&self.capabilities))
+    }
+
+    // 强度确认也可能恢复会话。先核对原始作用域和值，默认项保留到新握手核验后。
+    async fn precheck_turn_options(
+        &self,
+        options: &BTreeMap<String, String>,
+    ) -> Result<(), ContractErrorCategory> {
+        if options.is_empty() {
             return Ok(());
         }
-        if has_capability(&self.capabilities) {
-            return Ok(());
+        if self.original_options.is_some()
+            || (self.harness.is_none() && !self.capabilities.option_descriptors.is_empty())
+        {
+            return self.check_original_options(options, SessionOptionScopeWire::Turn);
         }
-        self.capabilities = self.cold_session_capabilities().await.capabilities;
-        if !has_capability(&self.capabilities) {
-            let _ = self.ensure_harness_ready().await?;
+        if self.harness.is_some() {
+            // 活跃会话无需唤醒，后续归一化仍以当前绑定为准。
+            return validate_options_syntax_detailed(options)
+                .map(|_| ())
+                .map_err(SessionConfigValidationError::category);
         }
-        Ok(())
+        validate_options_syntax_detailed(options)
+            .map_err(SessionConfigValidationError::category)?;
+        let catalog = self.cold_session_capabilities().await;
+        validate_options_for_scope_detailed(
+            options,
+            SessionOptionScopeWire::Turn,
+            &catalog.capabilities,
+            false,
+        )
+        .map(|_| ())
+        .map_err(SessionConfigValidationError::category)
+    }
+
+    fn normalize_turn_keys(
+        &self,
+        keys: &BTreeMap<String, String>,
+        receiver: Option<&HarnessCapabilities>,
+    ) -> Result<BTreeMap<String, String>, ContractErrorCategory> {
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let turn = SessionOptionScopeWire::Turn;
+        // 被拒的回合键可能仍有同名会话项。原来的首项决定参数是否合法，
+        // 当前句柄的限制决定是否可发，最后才可省略默认值。
+        if let Some(caps) = receiver
+            && keys.keys().any(|key| {
+                !caps
+                    .option_descriptors
+                    .iter()
+                    .any(|d| d.scope == turn && &d.key == key)
+            })
+        {
+            validate_options_for_scope_detailed(keys, turn, &self.capabilities, false)
+                .map_err(SessionConfigValidationError::category)?;
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        validate_turn_options(keys, &self.capabilities)
     }
 
     pub(super) async fn handle_prompt(
@@ -155,50 +269,47 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
         self.reset_idle_timer();
         if text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest.into());
         }
+        self.precheck_turn_options(&options.turn_options).await?;
         let norm_effort = match options.effort {
             Some(raw_effort) => {
                 let trimmed = raw_effort.trim();
                 if trimmed.is_empty() {
                     return Err(ContractErrorCategory::InvalidRequest.into());
                 }
-                self.refresh_cold_capabilities_if_needed(
-                    crate::ports::harness::ColdOperation::Effort,
-                    |c| c.supports_effort,
-                )
-                .await?;
-                if !self.capabilities.supports_effort {
-                    return Err(ContractErrorCategory::CapabilityUnsupported.into());
-                }
-                if !self.capabilities.supported_efforts.is_empty()
-                    && !self
-                        .capabilities
-                        .supported_efforts
-                        .iter()
-                        .any(|allowed| allowed == trimmed)
-                {
-                    return Err(ContractErrorCategory::InvalidRequest.into());
-                }
+                let caps = self.operation_capabilities(ColdOperation::Effort).await?;
+                validate_effort(&caps, trimmed)?;
                 Some(trimmed.to_owned())
             }
             None => None,
         };
-        let norm_turn_options = if options.turn_options.is_empty() {
-            BTreeMap::new()
-        } else {
-            // 非法语法/保留键/超限先行拦截，未声明扩展选项仅刷能力快照而绝不盲目唤醒冷态子进程。
-            validate_options_syntax_detailed(&options.turn_options)
-                .map_err(SessionConfigValidationError::category)?;
-            if self.harness.is_none() && self.capabilities.option_descriptors.is_empty() {
-                self.capabilities = self.cold_session_capabilities().await.capabilities;
+        // 换代会清空当前索引，实际接收输入的原句柄仍保有自己的限制。
+        let receiver = if norm_effort.is_some()
+            || !options.turn_options.is_empty()
+            || !attachment_blob_ids.is_empty()
+        {
+            let handle = self.ensure_harness_ready().await?;
+            let receiver = handle.dispatch_capabilities();
+            if let Some(effort) = norm_effort.as_deref() {
+                validate_effort(&self.capabilities, effort)?;
+                if let Some(caps) = &receiver {
+                    validate_effort(caps, effort)?;
+                }
             }
-            validate_turn_options(&options.turn_options, &self.capabilities)?
+            receiver
+        } else {
+            None
         };
+        let norm_turn_options =
+            self.normalize_turn_keys(&options.turn_options, receiver.as_ref())?;
+        if !attachment_blob_ids.is_empty() && self.images_denied(receiver.as_ref()) {
+            return Err(ContractErrorCategory::CapabilityUnsupported.into());
+        }
         let norm_options = TurnPromptOptions {
             effort: norm_effort,
             turn_options: norm_turn_options,
@@ -208,7 +319,7 @@ impl ActorContext {
                 return Err(ContractErrorCategory::InvalidRequest.into());
             }
             // 先校验队列空位再原子认领，避免队满拒绝产生持久孤儿附件。
-            self.claim_prompt_attachments(&attachment_blob_ids, &submitted_by)
+            self.claim_input_attachments(&attachment_blob_ids, &submitted_by)
                 .await?;
             self.touch_activity();
             self.next_run_seq = self.next_run_seq.wrapping_add(1);
@@ -218,7 +329,7 @@ impl ActorContext {
                 text,
                 attachment_blob_ids,
                 options: norm_options,
-                _submitted_by: submitted_by,
+                _submitted_by: submitted_by.client_id,
             });
             self.sync_live_state_and_bump_watch();
             return Ok(SessionPromptAcceptedResult {
@@ -252,7 +363,7 @@ impl ActorContext {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        claim_owner: Option<&str>,
+        claim_owner: Option<&LeaseOwner>,
     ) -> Result<(), DispatchPromptError> {
         // 先确保驱动与原生会话就绪，再认领附件，防止唤醒失败产生孤儿脏标或孤儿持久 Blob。
         let handle = self
@@ -260,7 +371,7 @@ impl ActorContext {
             .await
             .map_err(DispatchPromptError::BeforeUserPrompt)?;
         if let Some(owner) = claim_owner {
-            self.claim_prompt_attachments(&attachment_blob_ids, owner)
+            self.claim_input_attachments(&attachment_blob_ids, owner)
                 .await
                 .map_err(|category| DispatchPromptError::BeforeUserPrompt(category.into()))?;
         }
@@ -304,6 +415,9 @@ impl ActorContext {
             .await
         {
             self.active_run_id = None;
+            if err == ContractErrorCategory::CapabilityUnsupported {
+                self.refresh_input_denial(!attachment_blob_ids.is_empty(), &options);
+            }
             self.sync_live_state_and_bump_watch();
             return Err(DispatchPromptError::AfterUserPrompt(err));
         }
@@ -315,6 +429,7 @@ impl ActorContext {
         &mut self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: &LeaseOwner,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         self.reset_idle_timer();
         if text.trim().is_empty() {
@@ -333,13 +448,24 @@ impl ActorContext {
             return Err(ContractErrorCategory::InvalidRequest);
         };
 
-        // 活跃期并发直发插话请求（绕开阻塞排队的提示词队列）；业务拒绝绝不终止既有流。
+        let receiver = handle.dispatch_capabilities();
+        if receiver.as_ref().is_some_and(|c| !c.supports_steer)
+            || (!attachment_blob_ids.is_empty() && self.images_denied(receiver.as_ref()))
+        {
+            return Err(ContractErrorCategory::CapabilityUnsupported);
+        }
+        self.claim_input_attachments(&attachment_blob_ids, submitted_by)
+            .await?;
+
+        // 只向已经确认的活跃回合追加。实际交付后的拒绝不撤销引用，也不中止原流。
         self.touch_activity();
         let accepted_turn_id = handle
             .steer(&text, &attachment_blob_ids, &expected_native_turn_id)
             .await
             .inspect_err(|e| {
-                if *e == ContractErrorCategory::CapabilityUnsupported {
+                if *e == ContractErrorCategory::CapabilityUnsupported
+                    && attachment_blob_ids.is_empty()
+                {
                     self.refresh_denial(|c| &mut c.supports_steer);
                 }
             })?;
@@ -389,5 +515,49 @@ impl ActorContext {
             return Ok(());
         };
         handle.cancel().await
+    }
+}
+
+// 用真正丢弃的执行体等待核实撤销，区别于仅断开协议应答接收者。
+#[cfg(test)]
+mod claim_wait_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn dbnd_007_claim_dropped_actor_wait_withdraws_before_commit() {
+        let permit = InputClaim::until(Instant::now() + STORE_BRIDGE_TIMEOUT);
+        let writer = permit.clone();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (go, blocked) = mpsc::sync_channel(1);
+        let (tried, outcome) = tokio::sync::oneshot::channel();
+        let bridge = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            blocked.recv_timeout(STORE_BRIDGE_TIMEOUT).unwrap();
+            tried.send(writer.try_commit()).unwrap();
+            Ok(())
+        });
+        let wait = tokio::spawn(
+            ClaimWait {
+                permit: permit.clone(),
+                bridge,
+            }
+            .finish(),
+        );
+        tokio::time::timeout(STORE_BRIDGE_TIMEOUT, started)
+            .await
+            .unwrap()
+            .unwrap();
+        wait.abort();
+        assert!(wait.await.unwrap_err().is_cancelled());
+        assert_eq!(permit.decision.get(), Some(&false));
+        go.send(()).unwrap();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(3), outcome)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 }

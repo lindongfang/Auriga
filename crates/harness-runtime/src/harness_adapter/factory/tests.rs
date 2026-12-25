@@ -12,10 +12,23 @@ struct Fixture {
     contradiction: std::sync::atomic::AtomicBool,
     resumes: AtomicUsize,
     reject_fork: std::sync::atomic::AtomicBool,
+    hide_fork: std::sync::atomic::AtomicBool,
+    temporary_fork: std::sync::atomic::AtomicBool,
+    fork_targets: Mutex<Vec<String>>,
     calls: AtomicUsize,
     declarations: Option<Declarations>,
     probes: AtomicUsize,
+    answered: std::sync::atomic::AtomicBool,
+    after_negotiation: Mutex<Option<Box<dyn FnOnce() -> bool + Send>>>,
+    effort_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pending_probe: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    negotiated: Mutex<Option<Result<O, DriverError>>>,
+    reader: Arc<Mutex<Option<Arc<dyn AttachmentReader>>>>,
     reports: Mutex<Vec<HarnessInitialSessionConfig>>,
+    session_handle: Mutex<Option<Arc<dyn HarnessSessionHandle>>>,
+    session_caps: Option<HarnessCapabilities>,
+    initial_model: Option<String>,
+    closes: AtomicUsize,
     created: AtomicUsize,
     starts: AtomicUsize,
 }
@@ -41,24 +54,38 @@ impl DriverFactory for Factory {
 }
 impl Driver for Fixture {
     fn contradicts(&self, c: Capability) -> bool {
+        if c == Capability::Effort {
+            let hook = self.effort_check.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        if self.answered.load(Ordering::Acquire)
+            && matches!(c, Capability::Models | Capability::StructuredContent)
+        {
+            let hook = self.after_negotiation.lock().unwrap().take();
+            if let Some(hook) = hook {
+                return hook();
+            }
+        }
         c == Capability::Resume && self.contradiction.load(Ordering::Relaxed)
     }
     fn resume(
         &self,
         spec: HarnessLaunchSpec,
         _: String,
-        _: Option<Arc<dyn AttachmentReader>>,
+        attachments: Option<Arc<dyn AttachmentReader>>,
     ) -> BoxFuture<'_, Result<OpenedHarnessSession, DriverError>> {
         self.resumes.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             Ok(self
-                .start_reported(spec, HarnessInitialSessionConfig::default(), None)
+                .start_reported(spec, HarnessInitialSessionConfig::default(), attachments)
                 .await?
                 .session)
         })
     }
     fn fork_api(&self) -> Option<&dyn auriga_harness_api::ForkApi> {
-        (!self.missing).then_some(self)
+        (!self.missing && !self.hide_fork.load(Ordering::Relaxed)).then_some(self)
     }
     fn list_api(&self) -> Option<&dyn auriga_harness_api::ListApi> {
         (!self.missing).then_some(self)
@@ -70,6 +97,9 @@ impl Driver for Fixture {
         (!self.missing).then_some(self)
     }
     fn capabilities(&self) -> HarnessCapabilities {
+        if let Some(caps) = &self.session_caps {
+            return caps.clone();
+        }
         HarnessCapabilities {
             driver_track: DriverTrack::Native,
             supports_fork: true,
@@ -93,8 +123,16 @@ impl Driver for Fixture {
         id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<O, DriverError>> {
         self.probes.fetch_add(1, Ordering::Relaxed);
+        let pending = self.pending_probe.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(release) = pending {
+                release.await.unwrap();
+            }
             tokio::task::yield_now().await;
+            self.answered.store(true, Ordering::Release);
+            if let Some(reply) = *self.negotiated.lock().unwrap() {
+                return reply;
+            }
             Ok(if id == Some("unknown") {
                 O::Unknown
             } else if id == Some("yes") {
@@ -108,8 +146,9 @@ impl Driver for Fixture {
         &self,
         _: HarnessLaunchSpec,
         config: HarnessInitialSessionConfig,
-        _: Option<Arc<dyn AttachmentReader>>,
+        attachments: Option<Arc<dyn AttachmentReader>>,
     ) -> BoxFuture<'_, Result<StartedHarnessSession, DriverError>> {
+        *self.reader.lock().unwrap() = attachments;
         self.reports.lock().unwrap().push(config.clone());
         Box::pin(async move {
             if config.model.as_deref() == Some("fail") {
@@ -123,10 +162,15 @@ impl Driver for Fixture {
                 initial_config_applied: config.model.as_deref() != Some("defer"),
                 session: OpenedHarnessSession {
                     native_session_id: (!anonymous).then(|| "yes".into()),
-                    handle: Arc::new(Handle),
+                    handle: self
+                        .session_handle
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(Handle)),
                     events: mpsc::channel(1).1,
                     session_capabilities: Some(self.capabilities()),
-                    initial_model: None,
+                    initial_model: self.initial_model.clone(),
                     initial_permission_mode: None,
                     initial_session_options: std::collections::BTreeMap::default(),
                 },
@@ -134,6 +178,7 @@ impl Driver for Fixture {
         })
     }
     fn shutdown(&self) -> BoxFuture<'_, ()> {
+        self.closes.fetch_add(1, Ordering::Relaxed);
         Box::pin(async {})
     }
 }
@@ -285,11 +330,18 @@ impl auriga_harness_api::ForkApi for Fixture {
     ) -> BoxFuture<'_, Result<String, DriverError>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         assert!(matches!(launch.workspace_path.as_str(), "work" | "other"));
+        self.fork_targets
+            .lock()
+            .unwrap()
+            .push(launch.workspace_path);
         assert_eq!(source, "yes");
         let reject = self.reject_fork.load(Ordering::Relaxed);
+        let temporary = self.temporary_fork.load(Ordering::Relaxed);
         Box::pin(async move {
             tokio::task::yield_now().await;
-            if reject {
+            if temporary {
+                Err(DriverError::InternalUnavailable)
+            } else if reject {
                 Err(DriverError::CapabilityUnsupported)
             } else {
                 Ok("forked".into())
@@ -713,16 +765,19 @@ impl HarnessSessionHandle for UnknownHandle {
 #[tokio::test]
 async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() {
     for declaration in [D::Negotiated, D::Fixed] {
-        let handle = super::session::BoundSession::new(
+        let observations = Observations::default();
+        let opening = observations.begin_open(&spec());
+        let handle = super::session::BoundSession::bind(
             Arc::new(UnknownHandle),
-            Lease::default(),
-            HarnessCapabilities::default(),
+            &mut HarnessCapabilities::default(),
             &Declarations::default()
                 .with(Capability::StructuredContent, declaration)
                 .with(Capability::Models, declaration),
             None,
             |_| declaration == D::Negotiated,
-        );
+            |binding| observations.replace(&spec(), None, &opening, Some("yes"), binding),
+        )
+        .unwrap();
         assert!(handle.structured().is_none());
         assert_eq!(
             handle.observed_capability(Capability::Models),
@@ -747,4 +802,53 @@ async fn unknown_negotiated_entry_and_explicit_contradiction_are_not_callable() 
     }
 }
 
+#[tokio::test]
+async fn dbnd_001_dispatch_marker_distinguishes_empty_declarations_from_legacy() {
+    for decl in [
+        None,
+        Some(Declarations::default()),
+        Some(Declarations::default().with(Capability::Resume, D::Fixed)),
+        Some(Declarations::default().with(Capability::Resume, D::Negotiated)),
+    ] {
+        let checked = decl.is_some();
+        let empty = decl
+            .as_ref()
+            .is_some_and(|d| d.get(Capability::Resume) == D::Unsupported);
+        let (registry, fixture) = setup(decl);
+        let backend = registry.backend_for("fixture").unwrap();
+        assert_eq!(backend.checks_session_inputs(), checked);
+        assert_eq!(fixture.created.load(Ordering::Relaxed), 0);
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+        let opened = backend
+            .start_session(spec(), runtime(&fixture))
+            .await
+            .unwrap();
+        assert_eq!(opened.handle.effective_capabilities().is_some(), checked);
+        if empty {
+            let patch = HarnessInitialSessionConfig {
+                model: Some("apply".to_owned()),
+                ..Default::default()
+            };
+            assert!(matches!(
+                backend
+                    .start_session_with_config(spec(), patch, runtime(&fixture))
+                    .await,
+                Err(DriverError::CapabilityUnsupported)
+            ));
+            assert!(matches!(
+                backend
+                    .resume_session(spec(), "yes".into(), runtime(&fixture))
+                    .await,
+                Err(DriverError::CapabilityUnsupported)
+            ));
+            assert_eq!(fixture.reports.lock().unwrap().len(), 1);
+            assert_eq!(fixture.resumes.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(fixture.created.load(Ordering::Relaxed), 1);
+        assert_eq!(fixture.probes.load(Ordering::Relaxed), 0);
+    }
+}
+
+mod denials;
+mod receipts;
 mod revision;

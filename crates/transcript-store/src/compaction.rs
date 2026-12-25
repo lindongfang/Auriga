@@ -190,6 +190,29 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+pub(crate) fn head_len(text: &str, limit: usize) -> usize {
+    text.floor_char_boundary((limit - TRUNCATION_MARKER.len()) * 40 / 100)
+}
+
+/// 旧行的原始限额可能与当前配置不同，只能根据已核验的保留长度推导头部边界。
+pub(crate) fn retained_window(text: &str, head_bytes: Option<usize>) -> Option<(&str, &str)> {
+    let at = |end| {
+        let (head, rest) = text.split_at_checked(end)?;
+        Some((head, rest.strip_prefix(TRUNCATION_MARKER)?))
+    };
+    if let Some(end) = head_bytes {
+        return at(end);
+    }
+    // 首次裁切两端各向内对齐至多 3 字节。后续锁头，尾部仍可短 3 字节。
+    // 因此原头长必在以下窄区间内，区间比标识短，拒绝缺少唯一合法边界的旧行。
+    let retained = text.len().checked_sub(TRUNCATION_MARKER.len())?;
+    let min = (retained * 40 / 100).saturating_sub(3);
+    let max = (retained + 3) * 40 / 100;
+    let mut matches = (min..=max).filter_map(at);
+    let window = matches.next()?;
+    matches.next().is_none().then_some(window)
+}
+
 /// 对超长正文执行 UTF-8 字符边界安全的 Head+Tail（`40%` 头 + `60%` 尾）单次截断。
 ///
 /// 返回 `(截断后正文, 本次丢弃的原始字节数)`；输出总字节数严格不超过 `limit`。
@@ -209,7 +232,7 @@ pub fn truncate_head_tail(text: &str, limit: usize) -> (String, u64) {
     let head_budget = (budget * 40) / 100;
     let tail_budget = budget - head_budget;
 
-    let head_end = text.floor_char_boundary(head_budget.min(text.len()));
+    let head_end = head_len(text, limit);
     let raw_tail_start = text.len().saturating_sub(tail_budget).max(head_end);
     let tail_start = text.ceil_char_boundary(raw_tail_start);
 
@@ -224,29 +247,31 @@ pub fn truncate_head_tail(text: &str, limit: usize) -> (String, u64) {
     (format!("{head}{TRUNCATION_MARKER}{tail}"), dropped)
 }
 
-/// 在保留既有锁定头部前缀的前提下，对滑动窗口尾部执行 UTF-8 安全裁切。
-///
-/// 若因配置调小导致 `old_head + marker` 本身已达到或超出 `limit`，返回 `None` 以便退化为整段重截断。
+/// 保留已有的损失边界，不把旧头末尾拼进尾部，也不对标识重复计损。
 #[must_use]
 pub(crate) fn truncate_tail_keeping_head(
     old_head: &str,
     tail_combined: &str,
     limit: usize,
-) -> Option<(String, u64)> {
-    let prefix_len = old_head.len().checked_add(TRUNCATION_MARKER.len())?;
-    if prefix_len >= limit {
-        return None;
-    }
-    let available_tail_budget = limit - prefix_len;
-    if tail_combined.len() <= available_tail_budget {
-        return Some((format!("{old_head}{TRUNCATION_MARKER}{tail_combined}"), 0));
-    }
-
-    let raw_start = tail_combined.len() - available_tail_budget;
-    let tail_start = tail_combined.ceil_char_boundary(raw_start);
-    let kept_tail = &tail_combined[tail_start..];
-    let dropped = u64::try_from(tail_start).unwrap_or(u64::MAX);
-    Some((format!("{old_head}{TRUNCATION_MARKER}{kept_tail}"), dropped))
+) -> (String, usize, u64) {
+    let budget = limit - TRUNCATION_MARKER.len();
+    let head_len = if old_head.len() <= budget {
+        old_head.len()
+    } else {
+        // 调限后原头放不下。尾部不足时，剩余容量仍可保留原头。
+        let tail_budget = budget - budget * 40 / 100;
+        old_head.floor_char_boundary(budget - tail_budget.min(tail_combined.len()))
+    };
+    let start =
+        tail_combined.ceil_char_boundary(tail_combined.len().saturating_sub(budget - head_len));
+    let head = &old_head[..head_len];
+    let tail = &tail_combined[start..];
+    let dropped = (old_head.len() - head_len) as u64 + start as u64;
+    (
+        format!("{head}{TRUNCATION_MARKER}{tail}"),
+        head_len,
+        dropped,
+    )
 }
 
 /// 为外置至 `tz-*` 的正文构造总字节严格不超过 `max_bytes`（默认 `1024 B`）的 UTF-8 安全首尾紧凑预览。
@@ -362,6 +387,15 @@ pub(crate) fn extract_inline_raster_media(
     text: &str,
     min_bytes: usize,
 ) -> (String, Vec<ExtractedInlineMedia>) {
+    extract_raster_media_window(text, min_bytes, true)
+}
+
+/// 未闭合的末尾即使已能解码出魔数也可能还有后续分片，留到合并下一次追加后再判定。
+pub(crate) fn extract_raster_media_window(
+    text: &str,
+    min_bytes: usize,
+    finished: bool,
+) -> (String, Vec<ExtractedInlineMedia>) {
     let bytes = text.as_bytes();
     let mut out = String::new();
     let mut extracted = Vec::new();
@@ -383,6 +417,9 @@ pub(crate) fn extract_inline_raster_media(
         };
 
         let payload_end = scan_base64_payload_end(bytes, payload_start);
+        if payload_end == bytes.len() && !finished {
+            break;
+        }
         let b64_slice = &bytes[payload_start..payload_end];
         if b64_slice.is_empty() {
             scan_pos = payload_start;

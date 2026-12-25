@@ -1,6 +1,7 @@
 //! 整棵主子会话树共享 `SessionActor` 的统一事件定序器、运行期监督中枢与有界回放环。
 
 mod binding;
+mod denial;
 mod events;
 mod input;
 mod interaction;
@@ -47,7 +48,7 @@ use crate::domain::session_config::{
     validate_options_syntax_detailed, validate_session_config_syntax,
     validate_session_override_patch, validate_turn_options,
 };
-use crate::ports::blob::{BlobLeasePort, NoopBlobLeasePort};
+use crate::ports::blob::{BlobLeasePort, LeaseOwner, NoopBlobLeasePort};
 use crate::ports::browser::{ExternalBrowserPort, UnsupportedExternalBrowserPort};
 use crate::ports::control_store::{
     ApprovalAuditDecision, ApprovalAuditRecord, ApprovalSourceChannel, ControlStore,
@@ -560,7 +561,7 @@ pub struct CursorSubscription {
     /// 当前会话定序器代际。
     pub generation: TimelineGeneration,
     /// 流事件异步接收端。
-    pub events: mpsc::Receiver<SessionStreamEvent>,
+    pub events: replay::CursorEvents,
 }
 
 fn merge_display_session_options(
@@ -593,14 +594,16 @@ pub struct SessionConfigSnapshot {
     pub pending_override_permission_mode: Option<String>,
     /// 仅由用户在建态非默认项或冷态 `session_config_update` 提交、尚未落定到底层的扩展会话选项覆写。
     pub pending_override_session_options: BTreeMap<String, String>,
-    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的模型覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的模型覆写。
     pub retained_override_model: Option<String>,
-    /// 仅由运行期 `session_config_update` 显式切换、且底层协议无独立持久配置 RPC 时需跨 `resume` 保持的权限模式覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的权限模式覆写。
     pub retained_override_permission_mode: Option<String>,
-    /// 仅由运行期显式切换、且底层无持久 RPC 时需跨 `resume` 保持的扩展会话选项覆写。
+    /// 创建或运行期明确生效且仅由句柄保存的扩展会话选项覆写。
     pub retained_override_session_options: BTreeMap<String, String>,
     /// 最近一次发现或同步的会话级驱动能力。
     pub capabilities: Option<HarnessCapabilities>,
+    // 仅供执行体在重绑前检查首个同名描述，不参与界面投影或配置回放。
+    original_options: Option<Vec<auriga_protocol::SessionOptionDescriptorWire>>,
 }
 
 impl SessionConfigSnapshot {
@@ -701,18 +704,84 @@ impl ActorCallError<PromptError> {
     }
 }
 
+/// 仅在 `test-support` 特性下提供的 `SessionActor` 提示词实际收序只读观测事件（严格脱敏，不含正文）。
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PromptActorOrderEvent {
+    /// 目标根会话唯一运行中的 `SessionActor` 实例编号。
+    pub actor_instance_id: u64,
+    /// 根会话标识。
+    pub session_id: String,
+    /// 该 `SessionActor` 内部单调递增的提示词接收序号（从 1 开始，在 `handle_prompt` 进入时分配）。
+    pub prompt_recv_seq: u64,
+    /// 客户端请求号（由控制面分派层透传，用于跨端与回执库关联）。
+    pub request_id: Option<String>,
+    /// 准入主体标识（如 `local:owner`）。
+    pub client_id: String,
+    /// 本次 `handle_prompt` 处理前队列条数。
+    pub queued_before: usize,
+    /// 本次 `handle_prompt` 处理后队列条数。
+    pub queued_after: usize,
+    /// 本次 `SessionActor` 串行裁决结果：`accepted_active` / `accepted_queued` / `rejected`。
+    pub outcome: &'static str,
+    /// 接纳时分配的 `run_id`（拒绝时为 `None`）。
+    pub run_id: Option<String>,
+    /// 拒绝时的契约错误分类（接纳时为 `None`）。
+    pub error_category: Option<ContractErrorCategory>,
+}
+
+#[cfg(feature = "test-support")]
+type PromptOrderObserverFn = Arc<dyn Fn(&PromptActorOrderEvent) + Send + Sync>;
+
+#[cfg(feature = "test-support")]
+static PROMPT_ORDER_OBSERVER: Mutex<Option<PromptOrderObserverFn>> = Mutex::new(None);
+
+/// 卸载 `SessionActor` 提示词收序只读观察器的 RAII 守卫（仅 `test-support` 特性下编译）。
+#[cfg(feature = "test-support")]
+pub struct PromptOrderObserverGuard {
+    previous: Option<PromptOrderObserverFn>,
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for PromptOrderObserverGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = PROMPT_ORDER_OBSERVER.lock() {
+            *slot = self.previous.take();
+        }
+    }
+}
+
+/// 注册 `SessionActor` 提示词收序只读观察回调（仅 `test-support`，无业务副作用）。
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn install_prompt_order_observer<F>(observer: F) -> PromptOrderObserverGuard
+where
+    F: Fn(&PromptActorOrderEvent) + Send + Sync + 'static,
+{
+    let next: PromptOrderObserverFn = Arc::new(observer);
+    let previous = PROMPT_ORDER_OBSERVER
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.replace(next));
+    PromptOrderObserverGuard { previous }
+}
+
 enum ActorCommand {
     Prompt {
         started: Arc<AtomicBool>,
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
+        #[cfg(feature = "test-support")]
+        request_id: Option<String>,
         reply: oneshot::Sender<Result<SessionPromptAcceptedResult, PromptError>>,
     },
     Steer {
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: LeaseOwner,
+        started: Arc<AtomicBool>,
         reply: oneshot::Sender<Result<SessionSteeredResult, ContractErrorCategory>>,
     },
     Revert {
@@ -729,6 +798,7 @@ enum ActorCommand {
         reply: oneshot::Sender<Result<(), ContractErrorCategory>>,
     },
     RefreshFork {
+        check: crate::ports::harness::ForkDenialCheck,
         reply: oneshot::Sender<()>,
     },
     InspectForFork {
@@ -768,12 +838,8 @@ enum ActorCommand {
     ClearRetainedConfigOverrides {
         reply: oneshot::Sender<()>,
     },
-    DeleteShutdown {
-        reply: oneshot::Sender<()>,
-    },
-    Shutdown {
-        reply: oneshot::Sender<()>,
-    },
+    DeleteShutdown,
+    Shutdown,
 }
 
 #[derive(Clone)]
@@ -788,32 +854,74 @@ struct SessionActorHandle {
 }
 
 impl SessionActorHandle {
+    /// 等待执行体正常退出完成，或在执行体异常中止（`watch::Sender` 与 `mpsc::Receiver` 均已析构）时立刻唤醒。
+    async fn wait_exit_signal(&self) {
+        let mut rx = self.exit_done.clone();
+        while !*rx.borrow() {
+            if rx.changed().await.is_err() {
+                // 兼容仅持有 `mpsc::Receiver` 的单元测试句柄：仅在接收端亦已关闭时视为执行体终止。
+                self.tx.closed().await;
+                break;
+            }
+        }
+    }
+
+    /// 向执行体投递命令并等待应答。
+    ///
+    /// 在发送与等待应答两阶段均监听执行体退出信号，避免在途 `Permit` 交错或执行体异常中止
+    /// 导致 `reply_tx` 滞留 `Chan` 链表时调用方永久挂起。
+    async fn send_and_recv<T>(
+        &self,
+        cmd: ActorCommand,
+        reply_rx: oneshot::Receiver<T>,
+    ) -> Option<T> {
+        let sent = tokio::select! {
+            biased;
+            res = self.tx.send(cmd) => res.is_ok(),
+            () = self.wait_exit_signal() => false,
+        };
+        if !sent {
+            return None;
+        }
+        tokio::pin!(reply_rx);
+        tokio::select! {
+            biased;
+            res = &mut reply_rx => res.ok(),
+            () = self.wait_exit_signal() => reply_rx.try_recv().ok(),
+        }
+    }
+
     async fn prompt_with_options(
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
+        #[cfg(feature = "test-support")] request_id: Option<String>,
     ) -> Result<SessionPromptAcceptedResult, ActorCallError<PromptError>> {
         let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Prompt {
-                text,
-                attachment_blob_ids,
-                options,
-                submitted_by,
-                started: Arc::clone(&started),
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::Prompt {
+                    text,
+                    attachment_blob_ids,
+                    options,
+                    submitted_by,
+                    #[cfg(feature = "test-support")]
+                    request_id,
+                    started: Arc::clone(&started),
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
             // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
-            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
-            Err(_) => Err(ActorCallError::Command(
+            None if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            None => Err(ActorCallError::Command(
                 ContractErrorCategory::InternalUnavailable.into(),
             )),
         }
@@ -823,20 +931,30 @@ impl SessionActorHandle {
         &self,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionSteeredResult, ActorCallError> {
+        let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Steer {
-                text,
-                attachment_blob_ids,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::Steer {
+                    text,
+                    attachment_blob_ids,
+                    submitted_by,
+                    started: Arc::clone(&started),
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            // 接手后可能已经认领附件或交付追加，丢失应答不能当作未投递。
+            None => Err(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable,
+            )),
         }
     }
 
@@ -845,17 +963,19 @@ impl SessionActorHandle {
         before_turn_index: u32,
     ) -> Result<SessionRevertedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Revert {
-                before_turn_index,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::Revert {
+                    before_turn_index,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
@@ -864,17 +984,19 @@ impl SessionActorHandle {
         target: ReviewTargetWire,
     ) -> Result<SessionReviewStartedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Review {
-                target,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::Review {
+                    target,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
@@ -884,31 +1006,45 @@ impl SessionActorHandle {
         update: Arc<ConfigUpdate>,
     ) -> Result<(), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::UpdateConfig {
-                params,
-                update,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::UpdateConfig {
+                    params,
+                    update,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(())) => Ok(()),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
+    }
+
+    async fn refresh_fork(&self, check: crate::ports::harness::ForkDenialCheck) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = self
+            .send_and_recv(
+                ActorCommand::RefreshFork {
+                    check,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
+            .await;
     }
 
     async fn inspect_for_fork(&self) -> Result<(String, HarnessCapabilities), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::InspectForFork { reply: reply_tx })
+        match self
+            .send_and_recv(ActorCommand::InspectForFork { reply: reply_tx }, reply_rx)
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
@@ -920,33 +1056,34 @@ impl SessionActorHandle {
         source_actor: String,
     ) -> Result<ApprovalDecidedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::ApprovalDecide {
-                approval_id,
-                decision,
-                source_channel,
-                source_actor,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::ApprovalDecide {
+                    approval_id,
+                    decision,
+                    source_channel,
+                    source_actor,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
     async fn cancel(&self) -> Result<(), ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Cancel { reply: reply_tx })
+        match self
+            .send_and_recv(ActorCommand::Cancel { reply: reply_tx }, reply_rx)
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(())) => Ok(()),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
@@ -955,36 +1092,40 @@ impl SessionActorHandle {
         resume_cursor: Option<StreamResumeCursor>,
     ) -> Result<CursorSubscription, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Subscribe {
-                resume_cursor,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::Subscribe {
+                    resume_cursor,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(sub)) => Ok(sub),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(sub)) => Ok(sub),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
     async fn resume_only(&self) -> Result<TimelineGeneration, ActorCallError<PromptError>> {
         let started = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::ResumeOnly {
-                started: Arc::clone(&started),
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::ResumeOnly {
+                    started: Arc::clone(&started),
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(generation)) => Ok(generation),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
+        {
+            Some(Ok(generation)) => Ok(generation),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
             // 回收可能丢弃邮箱中未处理的命令。仅在执行体尚未接手时允许重新投递。
-            Err(_) if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
-            Err(_) => Err(ActorCallError::Command(
+            None if !started.load(Ordering::Acquire) => Err(ActorCallError::ActorClosed),
+            None => Err(ActorCallError::Command(
                 ContractErrorCategory::InternalUnavailable.into(),
             )),
         }
@@ -997,19 +1138,21 @@ impl SessionActorHandle {
         is_local_owner: bool,
     ) -> Result<ElicitationRespondedResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::ElicitationRespond {
-                elicitation_id,
-                decision,
-                is_local_owner,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::ElicitationRespond {
+                    elicitation_id,
+                    decision,
+                    is_local_owner,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
@@ -1018,77 +1161,59 @@ impl SessionActorHandle {
         elicitation_id: String,
     ) -> Result<ElicitationOpenUrlResult, ActorCallError> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::ElicitationOpenUrl {
-                elicitation_id,
-                reply: reply_tx,
-            })
+        match self
+            .send_and_recv(
+                ActorCommand::ElicitationOpenUrl {
+                    elicitation_id,
+                    reply: reply_tx,
+                },
+                reply_rx,
+            )
             .await
-            .map_err(|_| ActorCallError::ActorClosed)?;
-        match reply_rx.await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(cat)) => Err(ActorCallError::Command(cat)),
-            Err(_) => Err(ActorCallError::ActorClosed),
+        {
+            Some(Ok(res)) => Ok(res),
+            Some(Err(cat)) => Err(ActorCallError::Command(cat)),
+            None => Err(ActorCallError::ActorClosed),
         }
     }
 
     async fn try_idle_shutdown(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(ActorCommand::TryIdleShutdown { reply: reply_tx })
-            .await
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
+        let _ = self
+            .send_and_recv(ActorCommand::TryIdleShutdown { reply: reply_tx }, reply_rx)
+            .await;
     }
 
     async fn clear_retained_config_overrides(&self) {
         let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(ActorCommand::ClearRetainedConfigOverrides { reply: reply_tx })
-            .await
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
+        let _ = self
+            .send_and_recv(
+                ActorCommand::ClearRetainedConfigOverrides { reply: reply_tx },
+                reply_rx,
+            )
+            .await;
     }
 
     async fn delete_shutdown(&self) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(ActorCommand::DeleteShutdown { reply: reply_tx })
-            .await
-            .is_ok()
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(10), reply_rx).await;
+        tokio::select! {
+            biased;
+            _ = self.tx.send(ActorCommand::DeleteShutdown) => {}
+            () = self.wait_exit_signal() => {}
         }
         self.wait_exit().await;
     }
 
     async fn shutdown(&self) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(ActorCommand::Shutdown { reply: reply_tx })
-            .await
-            .is_ok()
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(10), reply_rx).await;
+        tokio::select! {
+            biased;
+            _ = self.tx.send(ActorCommand::Shutdown) => {}
+            () = self.wait_exit_signal() => {}
         }
         self.wait_exit().await;
     }
 
     async fn wait_exit(&self) {
-        let mut rx = self.exit_done.clone();
-        while !*rx.borrow() {
-            if rx.changed().await.is_err() {
-                break;
-            }
-        }
+        self.wait_exit_signal().await;
         let handle = self.join.lock().ok().and_then(|mut g| g.take());
         if let Some(h) = handle {
             let _ = h.await;
@@ -1139,6 +1264,8 @@ struct ActorContext {
     native_lifecycle: HarnessNativeLifecycle,
     native_session_id: Option<String>,
     capabilities: HarnessCapabilities,
+    // 首次隐藏选项时保留建连描述，防止同名的次项变为新的准入依据。
+    original_options: Option<Vec<auriga_protocol::SessionOptionDescriptorWire>>,
     observed_model: Option<String>,
     observed_permission_mode: Option<String>,
     observed_session_options: BTreeMap<String, String>,
@@ -1155,7 +1282,7 @@ struct ActorContext {
     allocator: Arc<TimelineGenerationAllocator>,
     replay_ring: ReplayRing,
     next_sub_id: u64,
-    subscribers: HashMap<u64, mpsc::Sender<SessionStreamEvent>>,
+    subscribers: HashMap<u64, replay::Subscriber>,
     harness: Option<Arc<dyn HarnessSessionHandle>>,
     harness_events: Option<mpsc::Receiver<HarnessStreamEvent>>,
     active_run_id: Option<String>,
@@ -1173,6 +1300,8 @@ struct ActorContext {
     turn_index: u32,
     reserved_turns_after_active: u32,
     prompt_seq: u64,
+    #[cfg(feature = "test-support")]
+    prompt_recv_seq: u64,
     is_dirty: bool,
     last_activity: tokio::time::Instant,
     standard_idle_timeout: Option<Duration>,
@@ -1242,19 +1371,16 @@ impl ActorContext {
     }
 
     fn record_applied_config_patch(&mut self, patch: SessionOptionPatch, retain_on_resume: bool) {
+        // 原生已保存的新值取代同一字段的旧易失覆写。未确认的字段仍按原意图恢复。
         if let Some(model_id) = patch.model {
             self.observed_model = Some(model_id.clone());
             self.pending_override_model = None;
-            if retain_on_resume {
-                self.retained_override_model = Some(model_id);
-            }
+            self.retained_override_model = retain_on_resume.then_some(model_id);
         }
         if let Some(mode_id) = patch.permission_mode {
             self.observed_permission_mode = Some(mode_id.clone());
             self.pending_override_permission_mode = None;
-            if retain_on_resume {
-                self.retained_override_permission_mode = Some(mode_id);
-            }
+            self.retained_override_permission_mode = retain_on_resume.then_some(mode_id);
         }
         for (key, value) in patch.session_options {
             self.observed_session_options
@@ -1262,6 +1388,8 @@ impl ActorContext {
             self.pending_override_session_options.remove(&key);
             if retain_on_resume {
                 self.retained_override_session_options.insert(key, value);
+            } else {
+                self.retained_override_session_options.remove(&key);
             }
         }
     }
@@ -1331,24 +1459,6 @@ impl ActorContext {
         }
     }
 
-    // 只收窄本次操作，避免用冷态未协商字段覆盖其他能力。
-    fn refresh_denial(&mut self, field: fn(&mut HarnessCapabilities) -> &mut bool) {
-        let spec = HarnessLaunchSpec {
-            harness_id: self.harness_id.clone(),
-            workspace_path: self.workspace_path.clone(),
-            root_session_id: Some(self.session_id.clone()),
-        };
-        if let Some(mut current) = self
-            .harness_port
-            .capabilities_for_binding(spec, self.native_session_id.as_deref())
-            && *field(&mut self.capabilities)
-            && !*field(&mut current)
-        {
-            *field(&mut self.capabilities) = false;
-            self.persist_session_config_snapshot();
-            self.sync_live_state_and_bump_watch();
-        }
-    }
     fn persist_session_config_snapshot(&self) {
         let snap = SessionConfigSnapshot {
             observed_model: self.observed_model.clone(),
@@ -1361,6 +1471,7 @@ impl ActorContext {
             retained_override_permission_mode: self.retained_override_permission_mode.clone(),
             retained_override_session_options: self.retained_override_session_options.clone(),
             capabilities: Some(self.capabilities.clone()),
+            original_options: self.original_options.clone(),
         };
         if let Ok(mut guard) = self.session_configs.lock() {
             guard.insert(self.session_id.clone(), snap);
@@ -1498,7 +1609,9 @@ impl ActorContext {
         self.sequencer
             .reset_to_generation(new_gen, report.last_event_seq);
         self.replay_ring.clear();
-        self.broadcast_event(&SessionStreamEvent::Reset(new_gen));
+        for subscriber in self.subscribers.values_mut() {
+            subscriber.reset(new_gen);
+        }
         self.sync_live_state_and_bump_watch();
 
         Ok(SessionRevertedResult {
@@ -1533,15 +1646,16 @@ impl ActorContext {
             }
             _ => {}
         }
-        self.refresh_cold_capabilities_if_needed(
-            crate::ports::harness::ColdOperation::Review,
-            |c| c.supports_review,
-        )
-        .await?;
-        if !self.capabilities.supports_review {
+        self.operation_capabilities(crate::ports::harness::ColdOperation::Review)
+            .await?;
+        let handle = self.ensure_harness_ready().await?;
+        if !self.capabilities.supports_review
+            || handle
+                .dispatch_capabilities()
+                .is_some_and(|c| !c.supports_review)
+        {
             return Err(ContractErrorCategory::CapabilityUnsupported);
         }
-        let handle = self.ensure_harness_ready().await?;
         self.next_run_seq = self.next_run_seq.wrapping_add(1);
         let run_id = format!("rev_{}_{}", self.session_id, self.next_run_seq);
         self.admit_execution(&run_id).await?;
@@ -1607,18 +1721,8 @@ impl ActorContext {
     }
 
     async fn handle_delete_shutdown(&mut self) {
-        let subscribers = std::mem::take(&mut self.subscribers);
-        for (_, tx) in subscribers {
-            match tx.try_send(SessionStreamEvent::Deleted) {
-                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(250),
-                        tx.send(SessionStreamEvent::Deleted),
-                    )
-                    .await;
-                }
-            }
+        for (_, subscriber) in self.subscribers.drain() {
+            subscriber.deleted();
         }
         self.queued_prompts.clear();
         let drained = std::mem::take(&mut self.pending_approvals);
@@ -1665,14 +1769,11 @@ impl ActorContext {
         let Some(native_id) = self.native_session_id.clone() else {
             return Err(ContractErrorCategory::InvalidRequest);
         };
-        self.refresh_cold_capabilities_if_needed(crate::ports::harness::ColdOperation::Fork, |c| {
-            c.supports_fork
-        })
-        .await?;
-        if !self.capabilities.supports_fork {
-            return Err(ContractErrorCategory::CapabilityUnsupported);
-        }
-        Ok((native_id, self.capabilities.clone()))
+        self.operation_capabilities(crate::ports::harness::ColdOperation::Fork)
+            .await?;
+        let mut caps = self.capabilities.clone();
+        caps.supports_fork = true;
+        Ok((native_id, caps))
     }
 
     async fn cold_session_capabilities(&self) -> SessionCapabilities {
@@ -1692,6 +1793,7 @@ impl ActorContext {
         params: SessionConfigUpdateParams,
     ) -> Result<(), ContractErrorCategory> {
         let mut patch = SessionOptionPatch::from(validate_session_config_syntax(&params)?);
+        self.check_original_options(&patch.session_options, SessionOptionScopeWire::Session)?;
         if self.harness.is_none()
             && (patch.permission_mode.is_some() || !patch.session_options.is_empty())
         {
@@ -1710,10 +1812,11 @@ impl ActorContext {
                 self.publish_config_update();
                 return Ok(());
             }
-            self.capabilities = snapshot.capabilities;
+            validate_session_override_patch(&mut patch, &snapshot.capabilities)?;
+        } else {
+            validate_session_override_patch(&mut patch, &self.capabilities)?;
         }
 
-        validate_session_override_patch(&mut patch, &self.capabilities)?;
         if let Some(handle) = self.harness.as_ref().map(Arc::clone) {
             let retain_on_resume = handle.requires_runtime_config_reapply_on_resume();
             match handle.set_session_config(&patch).await {
@@ -1722,6 +1825,8 @@ impl ActorContext {
                     if !error.applied_patch.is_empty() {
                         self.record_applied_config_patch(error.applied_patch, retain_on_resume);
                         self.publish_config_update();
+                    } else if error.category == ContractErrorCategory::CapabilityUnsupported {
+                        self.refresh_config_denial(&patch);
                     }
                     return Err(error.category);
                 }
@@ -1803,7 +1908,11 @@ fn to_wire_options(options: &[HarnessPermissionOption]) -> Vec<PermissionOptionW
 }
 
 #[allow(clippy::too_many_lines)]
-async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bool {
+async fn dispatch_actor_command(
+    ctx: &mut ActorContext,
+    rx: &mut mpsc::Receiver<ActorCommand>,
+    cmd: ActorCommand,
+) -> bool {
     match cmd {
         ActorCommand::Prompt {
             started,
@@ -1811,21 +1920,79 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             attachment_blob_ids,
             options,
             submitted_by,
+            #[cfg(feature = "test-support")]
+            request_id,
             reply,
         } => {
             started.store(true, Ordering::Release);
+            #[cfg(feature = "test-support")]
+            let (recv_seq, queued_before, had_active_run, client_id) = {
+                ctx.prompt_recv_seq = ctx.prompt_recv_seq.saturating_add(1);
+                (
+                    ctx.prompt_recv_seq,
+                    ctx.queued_prompts.len(),
+                    ctx.active_run_id.is_some(),
+                    submitted_by.client_id.clone(),
+                )
+            };
             let res = ctx
                 .handle_prompt(text, attachment_blob_ids, options, submitted_by)
                 .await;
+            #[cfg(feature = "test-support")]
+            {
+                let observer = PROMPT_ORDER_OBSERVER
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone());
+                if let Some(observe) = observer {
+                    let (outcome, run_id, error_category) = match &res {
+                        Ok(accepted) => (
+                            if had_active_run {
+                                "accepted_queued"
+                            } else {
+                                "accepted_active"
+                            },
+                            Some(accepted.run_id.clone()),
+                            None,
+                        ),
+                        Err(err) => (
+                            "rejected",
+                            None,
+                            Some(match err {
+                                PromptError::Other(category) => *category,
+                                PromptError::Recovery(rec) => rec.category(),
+                            }),
+                        ),
+                    };
+                    let event = PromptActorOrderEvent {
+                        actor_instance_id: ctx.actor_instance_id,
+                        session_id: ctx.session_id.clone(),
+                        prompt_recv_seq: recv_seq,
+                        request_id,
+                        client_id,
+                        queued_before,
+                        queued_after: ctx.queued_prompts.len(),
+                        outcome,
+                        run_id,
+                        error_category,
+                    };
+                    observe(&event);
+                }
+            }
             let _ = reply.send(res);
             true
         }
         ActorCommand::Steer {
             text,
             attachment_blob_ids,
+            submitted_by,
+            started,
             reply,
         } => {
-            let res = ctx.handle_steer(text, attachment_blob_ids).await;
+            started.store(true, Ordering::Release);
+            let res = ctx
+                .handle_steer(text, attachment_blob_ids, &submitted_by)
+                .await;
             let _ = reply.send(res);
             true
         }
@@ -1855,8 +2022,8 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(res);
             true
         }
-        ActorCommand::RefreshFork { reply } => {
-            ctx.refresh_denial(|c| &mut c.supports_fork);
+        ActorCommand::RefreshFork { check, reply } => {
+            ctx.refresh_fork_denial(check);
             let _ = reply.send(());
             true
         }
@@ -1934,14 +2101,14 @@ async fn dispatch_actor_command(ctx: &mut ActorContext, cmd: ActorCommand) -> bo
             let _ = reply.send(());
             true
         }
-        ActorCommand::DeleteShutdown { reply } => {
+        ActorCommand::DeleteShutdown => {
+            rx.close();
             ctx.handle_delete_shutdown().await;
-            let _ = reply.send(());
             false
         }
-        ActorCommand::Shutdown { reply } => {
+        ActorCommand::Shutdown => {
+            rx.close();
             ctx.handle_shutdown().await;
-            let _ = reply.send(());
             false
         }
     }
@@ -1962,6 +2129,7 @@ async fn run_session_actor(
         tokio::select! {
             biased;
             () = cancel.cancelled() => {
+                rx.close();
                 ctx.handle_shutdown().await;
                 break;
             }
@@ -1970,7 +2138,7 @@ async fn run_session_actor(
                     ctx.handle_shutdown().await;
                     break;
                 };
-                if !dispatch_actor_command(&mut ctx, cmd).await {
+                if !dispatch_actor_command(&mut ctx, &mut rx, cmd).await {
                     break;
                 }
             }
@@ -2037,6 +2205,10 @@ async fn run_session_actor(
         }
         ctx.update_hot(false);
     }
+    // 严格遵守 Tokio 有界 `mpsc` 关闭协议：先关闭接收端阻止新许可，再持续排空直至全部在途
+    // `Permit` 推入的命令弹出析构（立即释放携带的 `oneshot::Sender`），最后再通知退出完成。
+    rx.close();
+    while rx.recv().await.is_some() {}
     let _ = exit_tx.send(true);
 }
 
@@ -2296,6 +2468,13 @@ impl SessionHub {
         self.watch_tx.summaries.subscribe()
     }
 
+    /// 供外部集成测试在去重前核对会话摘要的发布时序。
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn summary_revisions_for_test(&self) -> watch::Receiver<u64> {
+        self.subscribe_summary_revisions()
+    }
+
     pub(crate) fn notify_host_updated(&self) {
         self.watch_tx.host_changed();
     }
@@ -2322,7 +2501,8 @@ impl SessionHub {
             .unwrap_or_default()
     }
 
-    /// 确认目标会话存在并已就绪（供认领临时附件前前置验证，避免无效会话误转正）。
+    #[cfg(any(test, feature = "test-support"))]
+    /// 在恢复测试中等待目标会话就绪。
     ///
     /// # Errors
     ///
@@ -2693,6 +2873,7 @@ impl SessionHub {
                 retained_override_permission_mode: None,
                 retained_override_session_options: BTreeMap::new(),
                 capabilities: Some(capabilities.clone()),
+                original_options: None,
             })
         } else {
             None
@@ -2922,7 +3103,9 @@ impl SessionHub {
             text,
             attachment_blob_ids,
             options,
-            submitted_by,
+            submitted_by.into(),
+            #[cfg(feature = "test-support")]
+            None,
         )
         .await
         .map_err(Into::into)
@@ -2934,7 +3117,8 @@ impl SessionHub {
         text: String,
         attachment_blob_ids: Vec<String>,
         options: TurnPromptOptions,
-        submitted_by: String,
+        submitted_by: LeaseOwner,
+        #[cfg(feature = "test-support")] request_id: Option<String>,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
@@ -2943,6 +3127,8 @@ impl SessionHub {
                 attachment_blob_ids.clone(),
                 options.clone(),
                 submitted_by.clone(),
+                #[cfg(feature = "test-support")]
+                request_id.clone(),
             )
             .await
         {
@@ -2951,7 +3137,14 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .prompt_with_options(text, attachment_blob_ids, options, submitted_by)
+                    .prompt_with_options(
+                        text,
+                        attachment_blob_ids,
+                        options,
+                        submitted_by,
+                        #[cfg(feature = "test-support")]
+                        request_id,
+                    )
                     .await
                     .map_err(ActorCallError::into_prompt_error)
             }
@@ -2963,15 +3156,32 @@ impl SessionHub {
     /// # Errors
     ///
     /// 会话无活跃可插话回合、引擎不支持或对端业务拒收（如 `activeTurnNotSteerable`）时返回对应错误。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn steer_session(
         &self,
         session_id: &str,
         text: String,
         attachment_blob_ids: Vec<String>,
+        submitted_by: String,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.steer_session_in_group(session_id, text, attachment_blob_ids, submitted_by.into())
+            .await
+    }
+
+    pub(crate) async fn steer_session_in_group(
+        &self,
+        session_id: &str,
+        text: String,
+        attachment_blob_ids: Vec<String>,
+        submitted_by: LeaseOwner,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         let handle = self.get_or_recover_actor(session_id).await?;
         match handle
-            .steer(text.clone(), attachment_blob_ids.clone())
+            .steer(
+                text.clone(),
+                attachment_blob_ids.clone(),
+                submitted_by.clone(),
+            )
             .await
         {
             Ok(res) => Ok(res),
@@ -2979,7 +3189,7 @@ impl SessionHub {
             Err(ActorCallError::ActorClosed) => {
                 let recovered = self.get_or_recover_actor(session_id).await?;
                 recovered
-                    .steer(text, attachment_blob_ids)
+                    .steer(text, attachment_blob_ids, submitted_by)
                     .await
                     .map_err(ActorCallError::into_contract_error)
             }
@@ -3189,9 +3399,10 @@ impl SessionHub {
                 return Err(err.into());
             }
         };
+        let mut denial_check = None;
         let new_native_id = match self
             .harness_port
-            .fork_from_workspace(
+            .fork_with_denial_check(
                 source_workspace,
                 HarnessLaunchSpec {
                     harness_id: src_record.harness_id.clone(),
@@ -3199,6 +3410,7 @@ impl SessionHub {
                     root_session_id: Some(source_session_id.to_owned()),
                 },
                 source_native_id,
+                &mut denial_check,
             )
             .await
         {
@@ -3208,16 +3420,10 @@ impl SessionHub {
                 self.compensate_creation(created_wt_cleanup_path.as_deref())
                     .await
                     .map_err(|()| ForkFailure::IncompleteCleanup)?;
-                if err == ContractErrorCategory::CapabilityUnsupported {
-                    let (reply, done) = oneshot::channel();
-                    if handle
-                        .tx
-                        .send(ActorCommand::RefreshFork { reply })
-                        .await
-                        .is_ok()
-                    {
-                        let _ = done.await;
-                    }
+                if err == ContractErrorCategory::CapabilityUnsupported
+                    && let Some(check) = denial_check
+                {
+                    handle.refresh_fork(check).await;
                 }
                 return Err(err.into());
             }
@@ -3562,6 +3768,7 @@ impl SessionHub {
             .and_then(|g| g.get(&record.session_id).cloned());
         let (
             capabilities,
+            original_options,
             observed_model,
             observed_permission_mode,
             observed_session_options,
@@ -3574,6 +3781,7 @@ impl SessionHub {
         ) = match saved_cfg {
             Some(snap) => (
                 snap.capabilities.unwrap_or(capabilities),
+                snap.original_options,
                 snap.observed_model,
                 snap.observed_permission_mode,
                 snap.observed_session_options,
@@ -3586,6 +3794,7 @@ impl SessionHub {
             ),
             None => (
                 capabilities,
+                None,
                 None,
                 None,
                 BTreeMap::new(),
@@ -3641,6 +3850,7 @@ impl SessionHub {
             native_lifecycle,
             native_session_id: record.native_session_id,
             capabilities: capabilities.clone(),
+            original_options,
             observed_model,
             observed_permission_mode,
             observed_session_options,
@@ -3675,6 +3885,8 @@ impl SessionHub {
             turn_index: resumed_next_turn,
             reserved_turns_after_active: 0,
             prompt_seq: u64::from(resumed_next_turn),
+            #[cfg(feature = "test-support")]
+            prompt_recv_seq: 0,
             is_dirty: false,
             last_activity: tokio::time::Instant::now(),
             standard_idle_timeout,
@@ -3879,6 +4091,53 @@ mod prompt_delivery_tests {
     use super::*;
 
     #[tokio::test]
+    async fn dbnd_007_dispatch_steer_closed_before_send_and_lost_before_claim() {
+        let (tx, mut inbox) = mpsc::channel(1);
+        let handle = SessionActorHandle {
+            actor_instance_id: 1,
+            harness_id: "mock".into(),
+            canonical_workspace_path: String::new(),
+            attaching: None,
+            tx,
+            exit_done: watch::channel(false).1,
+            join: Arc::new(Mutex::new(None)),
+        };
+        let send = || {
+            handle.steer(
+                "  append\n".into(),
+                vec!["z".into(), "a".into()],
+                "owner".to_owned().into(),
+            )
+        };
+        let (result, ()) = tokio::join!(send(), async {
+            let Some(ActorCommand::Steer {
+                text,
+                attachment_blob_ids,
+                submitted_by,
+                started,
+                reply,
+            }) = inbox.recv().await
+            else {
+                panic!("expected steer")
+            };
+            assert_eq!(text, "  append\n");
+            assert_eq!(attachment_blob_ids, ["z", "a"]);
+            assert_eq!(submitted_by.client_id, "owner");
+            assert!(!started.load(Ordering::Acquire));
+            started.store(true, Ordering::Release);
+            drop(reply);
+        });
+        assert_eq!(
+            result.err(),
+            Some(ActorCallError::Command(
+                ContractErrorCategory::InternalUnavailable
+            ))
+        );
+        drop(inbox);
+        assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
+    }
+
+    #[tokio::test]
     async fn sess_071_lost_reply_is_not_an_unsent_prompt() {
         let (tx, mut inbox) = mpsc::channel(1);
         let handle = SessionActorHandle {
@@ -3895,7 +4154,9 @@ mod prompt_delivery_tests {
                 "prompt".into(),
                 vec![],
                 TurnPromptOptions::default(),
-                "owner".into(),
+                "owner".to_owned().into(),
+                #[cfg(feature = "test-support")]
+                None,
             )
         };
         let (result, ()) = tokio::join!(send(), async {
@@ -3917,6 +4178,258 @@ mod prompt_delivery_tests {
         assert_eq!(pending.err(), Some(ActorCallError::ActorClosed));
         drop(inbox);
         assert_eq!(send().await.err(), Some(ActorCallError::ActorClosed));
+    }
+}
+
+#[cfg(test)]
+mod shutdown_exit_race_tests {
+    use super::*;
+    use crate::ports::control_store::InMemoryControlStore;
+    use crate::ports::harness::{HarnessPort, OpenedHarnessSession};
+    use crate::ports::snapshot::{NoopSnapshotWriteSink, SnapshotRecoverySource};
+    use std::task::Poll;
+
+    struct DummySnapshotRecovery;
+
+    impl SnapshotRecoverySource for DummySnapshotRecovery {
+        fn recovery_state(&self, _root_session_id: &str) -> SnapshotRecoveryState {
+            SnapshotRecoveryState {
+                watermark: None,
+                dirty: SessionDirtyState::Clean,
+            }
+        }
+    }
+
+    struct DummyHarnessPort;
+
+    impl HarnessPort for DummyHarnessPort {
+        fn capabilities(
+            &self,
+            _harness_id: &str,
+        ) -> crate::ports::harness::BoxFuture<'_, HarnessCapabilities> {
+            Box::pin(async { HarnessCapabilities::default() })
+        }
+        fn start_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>
+        {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+        fn resume_session(
+            &self,
+            _spec: HarnessLaunchSpec,
+            _native_session_id: String,
+        ) -> crate::ports::harness::BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>>
+        {
+            Box::pin(async { Err(ContractErrorCategory::CapabilityUnsupported) })
+        }
+    }
+
+    /// 精确复现 QA-FINAL-008（发送端等待自锁面）：
+    /// 当 `SessionActorHandle::shutdown()` / `delete_shutdown()` 的命令在 `reserve -> drop(rx) -> permit.send`
+    /// 交错下滞留于 `Chan`（`reply_tx` 在 `tx` 全部释放前不会析构），且执行体已经退出（正常发 `exit_tx(true)`
+    /// 或异常 `drop(exit_tx)`）时，关闭调用不得自锁卡死 10 秒。
+    #[tokio::test]
+    async fn qa_final_008_shutdown_and_delete_shutdown_do_not_stall_when_reply_tx_stranded_after_exit()
+     {
+        for delete_mode in [false, true] {
+            for abnormal_drop in [false, true] {
+                let (tx, mut rx) = mpsc::channel(2);
+                let (exit_tx, exit_done) = watch::channel(false);
+                let handle = SessionActorHandle {
+                    actor_instance_id: 1,
+                    harness_id: "mock".into(),
+                    canonical_workspace_path: String::new(),
+                    attaching: None,
+                    tx,
+                    exit_done,
+                    join: Arc::new(Mutex::new(None)),
+                };
+
+                let mut close_fut: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> =
+                    if delete_mode {
+                        Box::pin(handle.delete_shutdown())
+                    } else {
+                        Box::pin(handle.shutdown())
+                    };
+                // 首次轮询：发送命令进入通道，然后停在等待响应/退出的挂起点。
+                std::future::poll_fn(|cx| {
+                    assert!(matches!(close_fut.as_mut().poll(cx), Poll::Pending));
+                    Poll::Ready(())
+                })
+                .await;
+
+                // 取出命令但保持 `_stranded_cmd` 存活至 `handle` 析构之后，
+                // 精确等价于 Tokio `mpsc` 中 `reserve -> Rx::drop -> permit.send` 使命令滞留 `Chan` 链表的存活图。
+                let _stranded_cmd = rx.try_recv().expect("shutdown command enqueued");
+                drop(rx);
+                if abnormal_drop {
+                    drop(exit_tx);
+                } else {
+                    let _ = exit_tx.send(true);
+                }
+
+                // 执行体已经彻底退出，关闭调用必须立即收束，而不能因滞留的 `reply_tx` 自锁 10 秒。
+                tokio::time::timeout(Duration::from_millis(500), close_fut)
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "QA-FINAL-008 复现：delete_mode={delete_mode} abnormal_drop={abnormal_drop} 在 reply_tx 滞留交错下卡死超过 500ms"
+                        )
+                    });
+            }
+        }
+    }
+
+    /// 验证普通命令（`prompt_with_options`）在同样的 `reply_tx` 滞留 + 执行体已退出场景下
+    /// 也不会永久挂起在 `reply_rx.await`，而是快速返回 `ActorClosed`。
+    #[tokio::test]
+    async fn qa_final_008_command_send_does_not_hang_when_reply_tx_stranded_after_exit() {
+        for abnormal_drop in [false, true] {
+            let (tx, mut rx) = mpsc::channel(2);
+            let (exit_tx, exit_done) = watch::channel(false);
+            let handle = SessionActorHandle {
+                actor_instance_id: 1,
+                harness_id: "mock".into(),
+                canonical_workspace_path: String::new(),
+                attaching: None,
+                tx,
+                exit_done,
+                join: Arc::new(Mutex::new(None)),
+            };
+
+            let mut prompt_fut = Box::pin(handle.prompt_with_options(
+                "hello".into(),
+                vec![],
+                TurnPromptOptions::default(),
+                "owner".to_owned().into(),
+                #[cfg(feature = "test-support")]
+                None,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(matches!(prompt_fut.as_mut().poll(cx), Poll::Pending));
+                Poll::Ready(())
+            })
+            .await;
+
+            let _stranded_cmd = rx.try_recv().expect("prompt command enqueued");
+            drop(rx);
+            if abnormal_drop {
+                drop(exit_tx);
+            } else {
+                let _ = exit_tx.send(true);
+            }
+
+            let res = tokio::time::timeout(Duration::from_millis(500), prompt_fut)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "QA-FINAL-008 复现：普通命令在 abnormal_drop={abnormal_drop} 滞留交错下永久挂起"
+                    )
+                });
+            assert_eq!(res.err(), Some(ActorCallError::ActorClosed));
+        }
+    }
+
+    /// 精确验证真实 `run_session_actor` 在 `cancel.cancelled()` 退出时必须先关闭并排空在途 `Permit`
+    /// 推入的命令，确保 `reply_tx` 立即析构而不是滞留在 `Chan` 链表中。
+    #[tokio::test]
+    async fn qa_final_008_real_actor_exit_drains_inflight_permit_before_signaling_exit() {
+        let hub = SessionHub::new(
+            77,
+            SessionResourcePolicy::standard(),
+            16,
+            Arc::new(InMemoryControlStore::new()),
+            Arc::new(DummySnapshotRecovery),
+            Arc::new(NoopSnapshotWriteSink),
+            Arc::new(DummyHarnessPort),
+        );
+        let created = hub
+            .create_session("/repo/qa-final-008".into(), "mock".into(), None)
+            .await
+            .unwrap();
+        let handle = hub
+            .get_or_recover_actor(&created.session_id)
+            .await
+            .expect("live actor handle");
+
+        // 模拟并发发送方在 `shutdown_token.cancel()` 之前已经取得 `mpsc::Permit`。
+        let permit = handle.tx.reserve().await.expect("reserve permit");
+
+        // 触发全局取消，唤醒真实 `run_session_actor` 进入退出路径。
+        hub.shutdown_token.cancel();
+        tokio::time::timeout(Duration::from_secs(2), handle.tx.closed())
+            .await
+            .expect("actor 退出必须关闭邮箱接收端");
+
+        // 模拟发送方在 `rx.close()` 之后完成 `permit.send(...)`：若执行体未排空在途许可，
+        // `reply_tx` 将永久滞留在 `Chan` 链表中，`reply_rx` 在 `handle` 存活期间永不返回。
+        let (reply_tx, reply_rx) = oneshot::channel();
+        permit.send(ActorCommand::Cancel { reply: reply_tx });
+
+        let outcome = tokio::time::timeout(Duration::from_millis(500), reply_rx)
+            .await
+            .expect("真实执行体退出前必须排空在途 Permit 推入的消息并析构 reply_tx");
+        assert!(outcome.is_err(), "已退出的执行体不得错误回复成功");
+
+        tokio::time::timeout(Duration::from_secs(2), handle.wait_exit())
+            .await
+            .expect("执行体必须干净退出");
+        hub.shutdown_all().await;
+    }
+
+    /// 在真实双工作线程运行时下反复并发交叠 `shutdown_all`、`unload_session` 与业务命令，
+    /// 验证停机全程不自锁且快速清零活跃会话与摘要。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn qa_final_008_concurrent_shutdown_all_and_commands_never_stall() {
+        for round in 0..50 {
+            let hub = Arc::new(SessionHub::new(
+                100 + round,
+                SessionResourcePolicy::standard(),
+                16,
+                Arc::new(InMemoryControlStore::new()),
+                Arc::new(DummySnapshotRecovery),
+                Arc::new(NoopSnapshotWriteSink),
+                Arc::new(DummyHarnessPort),
+            ));
+            let s1 = hub
+                .create_session("/repo/qa-final-008-a".into(), "mock".into(), None)
+                .await
+                .unwrap();
+            let s2 = hub
+                .create_session("/repo/qa-final-008-b".into(), "mock".into(), None)
+                .await
+                .unwrap();
+
+            let h_unload = Arc::clone(&hub);
+            let sid1 = s1.session_id.clone();
+            let t_unload = tokio::spawn(async move {
+                h_unload.unload_session(&sid1).await;
+            });
+
+            let h_cmd = Arc::clone(&hub);
+            let sid2 = s2.session_id.clone();
+            let t_cmd = tokio::spawn(async move {
+                let _ = h_cmd.cancel_session(&sid2).await;
+            });
+
+            let h_stop = Arc::clone(&hub);
+            let t_stop = tokio::spawn(async move {
+                h_stop.shutdown_all().await;
+            });
+
+            tokio::time::timeout(Duration::from_secs(2), async {
+                t_stop.await.unwrap();
+                t_unload.await.unwrap();
+                t_cmd.await.unwrap();
+            })
+            .await
+            .unwrap_or_else(|_| panic!("round={round} 并发停机与命令交叠超过 2s 仍未完成"));
+
+            assert_eq!(hub.active_session_count().await, 0);
+            assert!(hub.live_summaries().is_empty());
+        }
     }
 }
 

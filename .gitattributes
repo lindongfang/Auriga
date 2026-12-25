@@ -8,3 +8,5 @@ testing/suites/** text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+testing/fixtures/d18/fulltext-positive-v1.json text eol=lf
+testing/d18/** text eol=lf

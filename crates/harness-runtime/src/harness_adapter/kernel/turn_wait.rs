@@ -230,6 +230,48 @@ mod tests {
         let before_last_reply = Instant::now();
         assert!(watchdog.pending_interactions(0, no_event).await);
         assert!(watchdog.idle_sleep.deadline() >= before_last_reply + idle);
+
+        // ACP-046：软提示激活态收到待决交互挂起 pending_interactions(1) 必须立即发射
+        // TurnIdleWarningCleared，且在待决归零后按完整 turn_idle_timeout 窗口重计时。
+        let past_again = Instant::now() - Duration::from_secs(1);
+        watchdog.idle_sleep.as_mut().reset(past_again);
+        watchdog.wait().await;
+        let mut soft_events = Vec::new();
+        assert!(
+            watchdog
+                .emit_deadline("test-acp046", async |ev| {
+                    soft_events.push(ev);
+                    true
+                })
+                .await
+                .expect("soft warning emitted")
+        );
+        assert!(matches!(
+            soft_events.as_slice(),
+            [HarnessStreamEvent::TurnIdleWarning { .. }]
+        ));
+        assert!(
+            watchdog
+                .pending_interactions(1, async |ev| {
+                    soft_events.push(ev);
+                    true
+                })
+                .await
+        );
+        assert!(matches!(
+            soft_events.as_slice(),
+            [
+                HarnessStreamEvent::TurnIdleWarning { .. },
+                HarnessStreamEvent::TurnIdleWarningCleared
+            ]
+        ));
+        let before_clear_reset = Instant::now();
+        assert!(
+            watchdog
+                .pending_interactions(0, async |_| panic!("归零不得重复发射清除"))
+                .await
+        );
+        assert!(watchdog.idle_sleep.deadline() >= before_clear_reset + idle);
     }
 
     #[tokio::test]

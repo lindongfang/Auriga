@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::validate_blob_id;
@@ -312,7 +312,8 @@ pub struct RemoteNodePool {
     data_dir: std::path::PathBuf,
     key_policy: DesktopDeviceKeyPolicy,
     options: RemotePoolOptions,
-    local_slot: Option<Arc<DesktopClientSlot>>,
+    // 未设置表示生产窗口仍在附着。只有显式的 None 允许隔离测试不接本机宿主。
+    local_slot: OnceLock<Option<Arc<DesktopClientSlot>>>,
     emitter: Arc<RwLock<Arc<dyn RemoteEventEmitter>>>,
     device_key: Mutex<Option<Arc<PlatformSigningKey>>>,
     device_key_error: Mutex<Option<String>>,
@@ -359,6 +360,20 @@ impl RemoteNodePool {
         initial_config: &DesktopClientConfig,
         options: &RemotePoolOptions,
     ) -> Arc<Self> {
+        let pool = Self::for_pending_window(data_dir, key_policy, emitter, initial_config, options);
+        let _ = pool.local_slot.set(local_slot);
+        pool
+    }
+
+    /// 允许设备身份初始化与本机附着并行，在绑定本机槽位前拒绝远程配对和连接。
+    #[must_use]
+    pub fn for_pending_window(
+        data_dir: impl Into<std::path::PathBuf>,
+        key_policy: DesktopDeviceKeyPolicy,
+        emitter: Arc<dyn RemoteEventEmitter>,
+        initial_config: &DesktopClientConfig,
+        options: &RemotePoolOptions,
+    ) -> Arc<Self> {
         let data_dir = data_dir.into();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -383,7 +398,7 @@ impl RemoteNodePool {
             data_dir,
             key_policy,
             options: options.clone(),
-            local_slot,
+            local_slot: OnceLock::new(),
             emitter: Arc::new(RwLock::new(emitter)),
             device_key: Mutex::new(None),
             device_key_error: Mutex::new(None),
@@ -507,6 +522,25 @@ impl RemoteNodePool {
         if let Ok(mut g) = self.emitter.write() {
             *g = emitter;
         }
+    }
+
+    /// 在本机握手后完成唯一一次绑定。若已绑定则保持原槽位并返回 false。
+    #[must_use]
+    pub fn set_local_slot(&self, slot: Arc<DesktopClientSlot>) -> bool {
+        self.local_slot.set(Some(slot)).is_ok()
+    }
+
+    fn bound_slot(&self) -> Result<Option<&DesktopClientSlot>, String> {
+        self.local_slot
+            .get()
+            .map(Option::as_deref)
+            .ok_or_else(|| "本机宿主连接尚未就绪".to_owned())
+    }
+
+    fn current_local_node_id(&self) -> Result<Option<String>, String> {
+        Ok(self
+            .bound_slot()?
+            .map(DesktopClientSlot::current_local_node_id))
     }
 
     fn emit_frame(&self, node_id: &str, generation: u64, frame: &ServerFrame) {
@@ -663,10 +697,9 @@ impl RemoteNodePool {
         raw_code: &str,
         label: Option<&str>,
     ) -> Result<PairingSubmitView, String> {
+        let local_id = self.current_local_node_id()?;
         let parsed = parse_pairing_code(raw_code)?;
-        if let Some(ref slot) = self.local_slot
-            && slot.current_local_node_id() == parsed.node_id
-        {
+        if local_id.is_some_and(|local_id| local_id == parsed.node_id) {
             return Err("self_loopback: 禁止将当前本机宿主添加为远程节点".to_owned());
         }
 
@@ -735,6 +768,7 @@ impl RemoteNodePool {
         self: &Arc<Self>,
         pairing_session_id: &str,
     ) -> Result<PairingPollView, String> {
+        self.bound_slot()?;
         let (request_id, poll_token, node_id, label, url, authority, server_host, spki_sha256) = {
             let guard = self
                 .pairing_sessions
@@ -876,8 +910,9 @@ impl RemoteNodePool {
         self: &Arc<Self>,
         node_id: &str,
     ) -> Result<RemoteNodeSnapshot, String> {
-        if let Some(ref slot) = self.local_slot
-            && slot.current_local_node_id() == node_id
+        if self
+            .current_local_node_id()?
+            .is_some_and(|local_id| local_id == node_id)
         {
             self.mark_self_loopback(node_id, "self_loopback: 目标节点与当前本机宿主一致，已拦截");
             return Err("self_loopback: 目标节点与当前本机宿主相同，禁止自连".to_owned());
@@ -901,9 +936,8 @@ impl RemoteNodePool {
         } = attempt;
         let node_id = saved.node_id.as_str();
         if self
-            .local_slot
-            .as_ref()
-            .is_some_and(|slot| slot.current_local_node_id() == node_id)
+            .current_local_node_id()?
+            .is_some_and(|local_id| local_id == node_id)
         {
             let msg = "self_loopback: 目标节点与当前本机宿主一致，已拦截";
             self.mark_disconnected_with_category(
@@ -1014,8 +1048,9 @@ impl RemoteNodePool {
             );
             return Err(msg);
         }
-        if let Some(ref slot) = self.local_slot
-            && welcome.node_id == slot.current_local_node_id()
+        if self
+            .current_local_node_id()?
+            .is_some_and(|local_id| welcome.node_id == local_id)
         {
             auriga_client::remote::close(ws).await;
             let msg = "self_loopback: 远端 Welcome.nodeId 与当前本机宿主相同，已发送 Close 帧断开"
@@ -1990,6 +2025,31 @@ pub const fn is_auth_category(cat: ContractErrorCategory) -> bool {
 mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn pending_window_rejects_remote_operations_before_local_identity() {
+        let root = std::env::temp_dir().join(format!("auriga-pending-{}", std::process::id()));
+        let mut policy = DesktopDeviceKeyPolicy::for_data_dir(&root, false);
+        policy.prefer_hardware = false;
+        policy.isolated_namespace = Some("pending-window".to_owned());
+        let pool = RemoteNodePool::for_pending_window(
+            &root,
+            policy,
+            Arc::new(NoopRemoteEventEmitter),
+            &DesktopClientConfig::default(),
+            &RemotePoolOptions::default(),
+        );
+        let pending = "本机宿主连接尚未就绪";
+        assert_eq!(
+            pool.submit_pairing("invalid", None).err().as_deref(),
+            Some(pending)
+        );
+        assert_eq!(pool.poll_pairing("missing").err().as_deref(), Some(pending));
+        assert_eq!(pool.connect_node("unknown").err().as_deref(), Some(pending));
+        assert!(pool.device_key.lock().expect("device key").is_none());
+        assert!(pool.list_nodes().is_empty());
+        pool.shutdown();
+    }
 
     #[test]
     fn pairing_code_accepts_https_wss_and_ipv6_and_rejects_plaintext_or_malformed() {

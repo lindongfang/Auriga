@@ -12,17 +12,20 @@ use crate::model::{
 use crate::model::{
     HarnessFileDiffItem, HarnessPermissionDecision, HarnessPermissionOption, HarnessStreamEvent,
 };
+use auriga_harness_protocol::engines::codex_app_server::approval::DecisionKind;
 use auriga_harness_protocol::{
     CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest, CodexApprovalRouter,
-    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexThreadRouteConfig,
-    CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep, CodexTurnPlanStepStatus,
-    CodexUserInputRequest, CodexUserInputRouter, DriverElicitationDecision,
-    DriverError as ProtocolError, is_codex_active_turn_not_steerable,
+    CodexFilePatchChange, CodexPatchChangeKind, CodexReviewTarget, CodexRoutedNotificationObserver,
+    CodexThreadRouteConfig, CodexThreadTokenUsage, CodexTokenUsageBreakdown, CodexTurnPlanStep,
+    CodexTurnPlanStepStatus, CodexUserInputRequest, CodexUserInputRouter,
+    DriverElicitationDecision, DriverError as ProtocolError, is_codex_active_turn_not_steerable,
 };
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 
-use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
+use crate::harness_adapter::kernel::approvals::{
+    ReverseTarget, approval_id, driver_questions_to_wire,
+};
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::spi::DriverRuntimeConfig;
 use crate::harness_guardrails::{map_error_hint_to_category, safe_error_hint_notice};
@@ -39,11 +42,7 @@ fn reverse_target(
     id: &str,
     timeout: Duration,
 ) -> Option<ReverseTarget> {
-    let id = if id.trim() == route.raw_root_id {
-        &route.raw_root_id
-    } else {
-        id
-    };
+    let id = id.trim();
     route.reverse_requests.target(
         events,
         &route.raw_root_id,
@@ -87,7 +86,7 @@ pub(crate) fn build_codex_thread_route_config(
     runtime: &DriverRuntimeConfig,
     events_tx: &mpsc::Sender<HarnessStreamEvent>,
     route_lock: &Arc<OnceLock<NativeThreadRoute>>,
-) -> CodexThreadRouteConfig {
+) -> (CodexThreadRouteConfig, CodexRoutedNotificationObserver) {
     let mut cfg = CodexThreadRouteConfig::default();
 
     let established_route = Arc::clone(route_lock);
@@ -96,11 +95,13 @@ pub(crate) fn build_codex_thread_route_config(
     }));
 
     let notif_route = Arc::clone(route_lock);
-    cfg.notification_observer = Some(Arc::new(move |notif| {
-        if let Some(route) = notif_route.get() {
-            route.observe_notification(notif);
+    let observer: CodexRoutedNotificationObserver = Arc::new(move |routed| {
+        if let Some(route) = notif_route.get()
+            && let Some(confirmed) = routed.confirmed_receivers()
+        {
+            route.prepare_publications(confirmed);
         }
-    }));
+    });
 
     // 避免测试或外部配置缩短 RPC request_timeout 时误取消子代理审批/提问发布屏障。
     let publication_timeout = runtime.request_timeout.max(Duration::from_secs(2));
@@ -143,7 +144,7 @@ pub(crate) fn build_codex_thread_route_config(
         }
     }));
 
-    cfg
+    (cfg, observer)
 }
 
 pub(crate) fn map_codex_driver_error_to_pump(err: &ProtocolError) -> PumpFailure {
@@ -165,7 +166,9 @@ pub(crate) async fn forward_codex_approval(
     target: ReverseTarget,
 ) -> CodexApprovalDecision {
     let seq = NEXT_CODEX_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let approval_id = format!("appr_codex_{seq}");
+    let Some(approval_id) = approval_id("appr_codex", seq) else {
+        return CodexApprovalDecision::Cancel;
+    };
     let tool_name = match req.meta.kind {
         CodexApprovalKind::CommandExecution => "终端命令执行".to_owned(),
         CodexApprovalKind::FileChange => "工作区文件修改".to_owned(),
@@ -218,43 +221,17 @@ pub(crate) fn parse_approval_option_id_key(raw_json: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// 按极薄安全规则将原生 `availableDecisions` 项映射为统一 `kind` 与脱敏短文案（零敏感参数/域名泄漏）。
-pub(crate) fn classify_codex_raw_decision(
-    raw: &RawValue,
-    idx: usize,
-) -> (Option<&'static str>, String) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-        return (None, format!("原生决策选项 {}", idx + 1));
-    };
-    match val {
-        serde_json::Value::String(s) => match s.as_str() {
-            "accept" => (Some("allow_once"), "允许本次".to_owned()),
-            "acceptForSession" => (Some("allow_always"), "本会话内允许".to_owned()),
-            "decline" => (Some("reject_once"), "拒绝并继续".to_owned()),
-            "cancel" => (Some("reject_always"), "拒绝并中断回合".to_owned()),
-            _ => (None, format!("原生决策选项 {}", idx + 1)),
-        },
-        serde_json::Value::Object(map) => {
-            if map.contains_key("acceptWithExecpolicyAmendment") {
-                (Some("allow_always"), "按建议规则长期允许".to_owned())
-            } else if let Some(inner) = map.get("applyNetworkPolicyAmendment") {
-                let action = inner
-                    .get("network_policy_amendment")
-                    .or_else(|| inner.get("networkPolicyAmendment"))
-                    .unwrap_or(inner)
-                    .get("action")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim);
-                match action {
-                    Some("allow") => (Some("allow_always"), "按网络策略允许".to_owned()),
-                    Some("deny") => (Some("reject_always"), "按网络策略拒绝".to_owned()),
-                    _ => (None, "按网络策略处理".to_owned()),
-                }
-            } else {
-                (None, format!("原生决策选项 {}", idx + 1))
-            }
-        }
-        _ => (None, format!("原生决策选项 {}", idx + 1)),
+fn decision_label(kind: DecisionKind, idx: usize) -> (Option<&'static str>, String) {
+    match kind {
+        DecisionKind::Accept => (Some("allow_once"), "允许本次".to_owned()),
+        DecisionKind::AcceptForSession => (Some("allow_always"), "本会话内允许".to_owned()),
+        DecisionKind::Decline => (Some("reject_once"), "拒绝并继续".to_owned()),
+        DecisionKind::Cancel => (Some("reject_always"), "拒绝并中断回合".to_owned()),
+        DecisionKind::ExecPolicy => (Some("allow_always"), "按建议规则长期允许".to_owned()),
+        DecisionKind::NetworkAllow => (Some("allow_always"), "按网络策略允许".to_owned()),
+        DecisionKind::NetworkDeny => (Some("reject_always"), "按网络策略拒绝".to_owned()),
+        DecisionKind::NetworkOther => (None, "按网络策略处理".to_owned()),
+        DecisionKind::Unknown => (None, format!("原生决策选项 {}", idx + 1)),
     }
 }
 
@@ -276,7 +253,7 @@ pub(crate) fn build_blind_passthrough_codex_approval_options(
     for (idx, raw) in raw_decisions.into_iter().enumerate() {
         let short_id = format!("d{idx}");
         let raw_id_json = format!("\"{short_id}\"");
-        let (kind, label) = classify_codex_raw_decision(&raw, idx);
+        let (kind, label) = decision_label(DecisionKind::classify(&raw), idx);
         let wire_json = serde_json::to_string(&BlindOptionWire {
             option_id: &short_id,
             name: &label,
@@ -450,10 +427,7 @@ mod tests {
     fn codex_subagent_diagnostic_routes_before_delegation_publication() {
         use crate::harness_adapter::drivers::codex::CodexDescriptor;
 
-        use auriga_harness_protocol::{
-            CodexServerNotification, CodexThreadItem, CollabAgentTool, CollabAgentToolCallStatus,
-            UnknownReverseRequestNotice,
-        };
+        use auriga_harness_protocol::UnknownReverseRequestNotice;
 
         let runtime = DriverRuntimeConfig {
             descriptor: Arc::new(CodexDescriptor),
@@ -480,31 +454,18 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel(8);
         let route = Arc::new(OnceLock::new());
-        let cfg = build_codex_thread_route_config(&runtime, &tx, &route);
+        let (cfg, _) = build_codex_thread_route_config(&runtime, &tx, &route);
+        assert!(cfg.notification_observer.is_none());
         cfg.thread_established_observer.expect("bind root")("root");
-        cfg.notification_observer.expect("register children")(
-            &CodexServerNotification::ItemStarted {
-                thread_id: "root".into(),
-                turn_id: "turn".into(),
-                item: CodexThreadItem::CollabAgentToolCall {
-                    id: "spawn".into(),
-                    tool: CollabAgentTool::SpawnAgent,
-                    status: CollabAgentToolCallStatus::InProgress,
-                    sender_thread_id: "root".into(),
-                    receiver_thread_ids: vec!["child-a".into(), "child-b".into()],
-                    prompt: None,
-                    agents_states: std::collections::BTreeMap::new(),
-                },
-            },
-        );
         let route = route.get().expect("root route");
+        route.prepare_publications(&["child-a".into(), "child-b".into()]);
         let published = ["child-a", "child-b"]
             .map(|id| route.subagent_publication(id).expect("registered child"));
         assert!(published.iter().all(|signal| !*signal.borrow()));
 
         let observe = cfg.unknown_reverse_request_observer.expect("diagnostics");
         for (thread, method) in [
-            ("child-a", "first"),
+            (" child-a\t", "first"),
             ("foreign", "unbound"),
             ("child-b", "second"),
             ("root", "parent"),
@@ -664,6 +625,85 @@ mod tests {
             Ok(HarnessStreamEvent::TurnIdleWarningCleared)
         ));
         assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ndc_008_dynamic_ids_are_local_to_each_approval_and_unknown_ids_cancel() {
+        use auriga_harness_protocol::transport::router::RpcCorrelationId;
+
+        let (events, mut rx) = mpsc::channel(4);
+        let route = Arc::new(OnceLock::from(NativeThreadRoute::new("root".into())));
+        let router = build_codex_approval_router(&events, &route, Duration::from_secs(2));
+        let mut pending = Vec::new();
+        for (id, wire) in [
+            (1, r#"{ "future": {"value":900719925474099312345} }"#),
+            (2, r#""\u0061ccept""#),
+            (3, r#""decline""#),
+            (4, ""),
+        ] {
+            let (committed, response_committed) = oneshot::channel();
+            let req = CodexApprovalRequest {
+                meta: CodexApprovalMeta {
+                    raw_id: RawValue::from_string(id.to_string()).unwrap(),
+                    correlation_id: RpcCorrelationId::U64(id),
+                    kind: if id == 2 {
+                        CodexApprovalKind::FileChange
+                    } else {
+                        CodexApprovalKind::CommandExecution
+                    },
+                    thread_id: "root".into(),
+                    turn_id: "turn".into(),
+                    item_id: format!("item-{id}"),
+                    reason: None,
+                    available_decisions: Some(if wire.is_empty() {
+                        vec![]
+                    } else {
+                        vec![RawValue::from_string(wire.into()).unwrap()]
+                    }),
+                },
+                cancellation: CancellationToken::new(),
+                response_committed,
+            };
+            let task = tokio::spawn(router(&req.meta).unwrap()(req));
+            let Some(HarnessStreamEvent::PermissionRequested(approval)) = rx.recv().await else {
+                panic!("expected approval")
+            };
+            let key = match id {
+                4 => {
+                    assert!(approval.options.iter().map(|o| o.option_id.as_str()).eq([
+                        "accept",
+                        "acceptForSession",
+                        "decline",
+                        "cancel"
+                    ]));
+                    "accept"
+                }
+                3 => "d999",
+                _ => {
+                    assert_eq!(approval.options[0].option_id, "d0");
+                    "d0"
+                }
+            };
+            pending.push((id, wire, key, approval, task, committed));
+        }
+        for (id, wire, key, approval, task, committed) in pending.into_iter().rev() {
+            approval
+                .responder
+                .send(HarnessPermissionDecision::Selected {
+                    option_id_raw_json: format!("\"{key}\""),
+                })
+                .unwrap();
+            let decision = task.await.unwrap();
+            match id {
+                4 => assert_eq!(decision, CodexApprovalDecision::Accept),
+                3 => assert_eq!(decision, CodexApprovalDecision::Cancel),
+                _ => assert!(
+                    decision.as_raw_json_literal() == wire,
+                    "cross-request decision"
+                ),
+            }
+            let _ = committed.send(true);
+        }
     }
 
     #[tokio::test]

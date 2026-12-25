@@ -9,6 +9,9 @@ use crate::ports::control_store::{
 use auriga_control_store as db;
 #[path = "receipt.rs"]
 mod receipt;
+#[cfg(test)]
+#[path = "tests/receipts/mod.rs"]
+mod receipt_tests;
 use auriga_protocol::ContractErrorCategory;
 #[cfg(feature = "test-support")]
 pub use db::{CURRENT_CONTROL_SCHEMA_VERSION, DEFAULT_MIGRATIONS, MigrationStep};
@@ -662,6 +665,9 @@ fn port_push_target_record(value: db::PushTargetRecord) -> port::PushTargetRecor
 }
 
 #[cfg(test)]
+pub(crate) use tests::TempTestDir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::{Connection, OpenFlags};
@@ -759,10 +765,10 @@ mod tests {
         }
     }
 
-    struct TempTestDir(PathBuf);
+    pub(crate) struct TempTestDir(pub(crate) PathBuf);
 
     impl TempTestDir {
-        fn new(prefix: &str) -> Self {
+        pub(crate) fn new(prefix: &str) -> Self {
             let pid = std::process::id();
             let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!("auriga-cstr-test-{prefix}-{pid}-{seq}"));

@@ -44,6 +44,7 @@ use auriga_protocol::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
+use support::process_identity::{self, Launch, read_pid_log};
 
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
@@ -54,52 +55,57 @@ fn auri_bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_auri"))
 }
 
-fn is_os_pid_alive(pid: u32) -> bool {
-    #[cfg(windows)]
-    {
-        let pid_str = pid.to_string();
-        let out = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output();
-        if let Ok(o) = out {
-            let s = String::from_utf8_lossy(&o.stdout);
-            return s
-                .lines()
-                .any(|line| line.split_whitespace().nth(1) == Some(pid_str.as_str()));
-        }
-        false
-    }
-    #[cfg(unix)]
-    {
-        let out = Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "stat="])
-            .output();
-        if let Ok(o) = out {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_owned();
-            return !s.is_empty() && !s.starts_with('Z');
-        }
-        false
-    }
+fn remaining_processes(launches: &[Launch]) -> Vec<u32> {
+    process_identity::Snapshot::read(launches)
+        .expect("enumerate OS processes")
+        .remaining(launches)
 }
 
-fn read_pid_log(path: &Path) -> Vec<u32> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    raw.lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .collect()
+fn may_still_be_running(launch: Launch) -> bool {
+    !remaining_processes(&[launch]).is_empty()
+}
+
+fn confirmed_running(launch: Launch) -> bool {
+    process_identity::Snapshot::read(&[launch])
+        .expect("enumerate OS processes")
+        .confirms(launch)
+}
+
+fn reset_pid_log(path: &Path) {
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_added_extension("creation"));
+}
+
+#[test]
+fn dbnd_011_external_checks_process_identity() {
+    process_identity::assert_identity_controls();
+    let tmp = TempTestDir::new("dbnd-011-external");
+    let path = tmp.sub("pids.log");
+    let pid = std::process::id();
+    fs::write(&path, format!("{pid}\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
+    assert!(!confirmed_running(read_pid_log(&path)[0]));
+    let created = auriga_platform::process::test_current_process_creation().unwrap();
+    let times = path.with_added_extension("creation");
+    let prior = if created == 1 { 2 } else { 1 };
+    fs::write(&times, format!("{pid} {prior}\n")).unwrap();
+    assert!(!may_still_be_running(read_pid_log(&path)[0]));
+    fs::write(&path, format!("{pid}\n{pid}\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid, pid]);
+    fs::write(&times, format!("{pid} {created}\n{pid} {prior}\n")).unwrap();
+    assert_eq!(remaining_processes(&read_pid_log(&path)), [pid]);
+    let records = read_pid_log(&path);
+    assert!(confirmed_running(records[0]));
+    assert!(!confirmed_running(records[1]));
 }
 
 async fn assert_all_logged_pids_dead(pid_log: &Path, context: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let pids = read_pid_log(pid_log);
-        let alive: Vec<u32> = pids
-            .into_iter()
-            .filter(|&pid| is_os_pid_alive(pid))
-            .collect();
+        let alive = remaining_processes(&pids);
         if alive.is_empty() {
+            process_identity::report(context, &pids);
             return;
         }
         assert!(
@@ -335,33 +341,45 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
     let ws = tmp.sub("ws");
     fs::create_dir_all(&ws).expect("ws");
     let mut source_ids = std::collections::HashSet::new();
-    for node in ["source", "child"] {
+    let launch = |node: &str| {
         let data = tmp.sub(node);
-        let launch = || {
-            let mut registry = HarnessRegistryConfig::new();
-            registry.register(
-                "codex",
-                HarnessCommandSpec {
-                    program: support::find_mock_codex_exe(),
-                    env_overrides: BTreeMap::from([(
-                        "AURIGA_HOST_TEST_MOCK_CODEX".into(),
-                        "1".into(),
-                    )]),
-                    ..HarnessCommandSpec::default()
-                },
-            );
-            start_e2e_host(
-                &data,
-                &tmp.sub(&format!("logs-{node}")),
-                registry,
-                SessionResourcePolicy::standard(),
-                None,
-                false,
-            )
-        };
-        let host = launch();
+        let mut registry = HarnessRegistryConfig::new();
+        registry.register(
+            "codex",
+            HarnessCommandSpec {
+                program: support::find_mock_codex_exe(),
+                env_overrides: BTreeMap::from([
+                    ("AURIGA_HOST_TEST_MOCK_CODEX".into(), "1".into()),
+                    (
+                        "AURIGA_MOCK_CODEX_STDIN_LOG".into(),
+                        tmp.sub(&format!("wire-{node}")).display().to_string(),
+                    ),
+                ]),
+                ..HarnessCommandSpec::default()
+            },
+        );
+        start_e2e_host(
+            &data,
+            &tmp.sub(&format!("logs-{node}")),
+            registry,
+            SessionResourcePolicy::standard(),
+            None,
+            false,
+        )
+    };
+    let mut pairs = Vec::new();
+    for node in ["source", "child"] {
+        let host = launch(node);
         let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
-        let source = create_with_receipt(&mut owner, &ws, "codex").await;
+        let create = receipt_create_command(&ws, "codex");
+        let CommandResponse::SessionCreate(created) = owner
+            .send_command_with_id("receipt-create", create.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("create")
+        };
+        let source = created.session_id.clone();
         assert!(source_ids.insert(source.clone()));
         assert!(owner.subscribe_cursor("sub", &source, None).await.is_none());
         owner
@@ -388,6 +406,16 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
         else {
             panic!("expected fork")
         };
+        assert_eq!(host.control_store().list_sessions(true).unwrap().len(), 2);
+        pairs.push((node, host, owner, create, created, fork, child));
+    }
+    // 每一轮删除和重放均保留另一节点在线，逐行比较其关联会话。
+    let mut previous: Option<HeadlessHost> = None;
+    while let Some((node, host, mut owner, create, created, fork, child)) = pairs.pop() {
+        let other = pairs.first().map(|p| &p.1).or(previous.as_ref()).unwrap();
+        assert_ne!(host.node_id(), other.node_id());
+        let peer = other.control_store().list_sessions(true).unwrap();
+        let source = created.session_id.clone();
         let target = if node == "source" {
             &source
         } else {
@@ -401,11 +429,23 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
             .send_command_with_id("delete", delete.clone())
             .await
             .expect("delete");
+        let survivor = host.control_store().list_sessions(true).unwrap();
+        assert_eq!(survivor.len(), 1);
+        assert_ne!(&survivor[0].session_id, target);
         drop(owner);
         host.shutdown().await;
-        let restarted = launch();
+        let path = tmp.sub(&format!("wire-{node}"));
+        let before = fs::read(&path).unwrap();
+        assert!(!before.is_empty());
+        let restarted = launch(node);
         let mut client = InProcessProtocolClient::connect_local_owner(&restarted).await;
-        assert_eq!(create_with_receipt(&mut client, &ws, "codex").await, source);
+        assert_eq!(
+            client
+                .send_command_with_id("receipt-create", create)
+                .await
+                .unwrap(),
+            CommandResponse::SessionCreate(created)
+        );
         assert_eq!(
             client
                 .send_command_with_id("fork", fork)
@@ -430,9 +470,25 @@ async fn cstr_015_016_two_nodes_delete_either_end_and_replay() {
                 id != target
             );
         }
+        assert!(
+            survivor.eq(&restarted.control_store().list_sessions(true).unwrap()),
+            "unexpected stored state"
+        );
+        assert!(
+            peer.eq(&other.control_store().list_sessions(true).unwrap()),
+            "unexpected stored state"
+        );
+        assert!(
+            fs::read(&path).unwrap().eq(&before),
+            "replay sent a driver command"
+        );
         drop(client);
-        restarted.shutdown().await;
+        if let Some(prior) = previous.replace(restarted) {
+            prior.shutdown().await;
+        }
+        eprintln!("DREG-010 node={node} replay=3 new_frames=0 peer_unchanged=true");
     }
+    previous.unwrap().shutdown().await;
 }
 
 async fn create_session_and_sub(
@@ -573,7 +629,7 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     assert_all_logged_pids_dead(&pid_log, "sess_014 disabled host shutdown").await;
 
     // 2. 缩时空闲覆写 120ms，但发起 [SLOW_HOLD] 保持活跃运行：超过 280ms 绝不可卸载！
-    let _ = fs::remove_file(&pid_log);
+    reset_pid_log(&pid_log);
     let tmp2 = TempTestDir::new("sess014-hold");
     let data2 = tmp2.sub("data");
     let log2 = tmp2.sub("logs");
@@ -605,15 +661,28 @@ async fn sess_014_default_policy_disabled_and_active_protection_e2e() {
     );
     let pids = read_pid_log(&pid_log);
     assert_eq!(pids.len(), 1);
-    assert!(is_os_pid_alive(pids[0]), "活跃底层 ACP 子进程必须存活");
+    assert!(confirmed_running(pids[0]), "活跃底层 ACP 子进程必须存活");
+    assert!(host_hold.process_registry().is_pid_managed(pids[0].pid));
 
     drop(client2);
     host_hold.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "sess_014 hold host shutdown").await;
+    assert!(host_hold.process_registry().snapshot().drained());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
+    // 同一连接分阶段复用，旧流结束必须归属旧标识，不能充当下一次干净唤醒的首帧。
+    async fn expect_idle_end(client: &mut InProcessProtocolClient, id: &str) {
+        assert!(matches!(
+            client.next_frame(Duration::from_secs(4)).await,
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::StreamEnded,
+            }) if subscription_id == id
+        ));
+    }
+
     let tmp = TempTestDir::new("sess015");
     let data_dir = tmp.sub("data");
     let log_dir = tmp.sub("logs");
@@ -667,6 +736,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         assert!(Instant::now() < deadline, "等待 s1 自动空闲卸载超时");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    expect_idle_end(&mut client, "s1").await;
     assert_all_logged_pids_dead(&pid_log, "sess_015 after s1 idle reclaim").await;
     let snap1 = host
         .transcript_store()
@@ -700,6 +770,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     let (_, resumed_turn_1) =
         wait_turn_done_with_initial(&mut client, "s1-resumed", initial_1).await;
     assert_eq!(resumed_turn_1, 1);
+    expect_idle_end(&mut client, "s1-resumed").await;
 
     // 会话 2：完成 turn 0 后等自动卸载，然后【先 Subscribe(resume_cursor) 后 Prompt】
     let (sid2, gen2) = create_session_and_sub(&mut client, &ws, "s2").await;
@@ -721,6 +792,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s2").await;
     let initial_2 = client
         .subscribe_cursor(
             "s2-resumed",
@@ -767,6 +839,8 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s2-resumed").await;
+
     // 会话 3：验证 session/resume 返回 -32601 回退 session/load 且重放 270 条更新时不死锁、保代际与续轮次（P1-2）。
     let (sid3, gen3) = create_session_and_sub(&mut client, &ws, "s3").await;
     let _ = client
@@ -787,6 +861,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
+    expect_idle_end(&mut client, "s3").await;
     let mut fallback_envs = envs;
     fallback_envs.insert("AURIGA_MOCK_UNSUPPORTED_RESUME".to_owned(), "1".to_owned());
     fallback_envs.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "270".to_owned());
@@ -814,7 +889,7 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
     );
     let _ = client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: sid3,
+            session_id: sid3.clone(),
             text: "s3-turn1".to_owned(),
             attachment_blob_ids: vec![],
             effort: None,
@@ -822,9 +897,34 @@ async fn sess_015_idle_reclaim_transparent_resume_continuous_turns_e2e() {
         }))
         .await
         .expect("s3 turn 1");
-    let (_, resumed_turn_3) =
+    let (latest, resumed_turn_3) =
         wait_turn_done_with_initial(&mut client, "s3-resumed", initial_3).await;
     assert_eq!(resumed_turn_3, 1);
+
+    // 同一连接紧接着发起新订阅。旧订阅的关闭通知既不能冒充新首帧，也不能丢弃。
+    client
+        .send_raw(auriga_protocol::ClientFrame::Unsubscribe {
+            subscription_id: "s3-resumed".into(),
+        })
+        .await;
+    let next = client
+        .subscribe_cursor(
+            "s3-latest",
+            &sid3,
+            Some(StreamResumeCursor {
+                generation: gen3,
+                last_event_seq: latest,
+            }),
+        )
+        .await;
+    assert!(next.is_none(), "新订阅没有待回放帧");
+    assert!(matches!(
+        client.next_frame(Duration::from_secs(4)).await,
+        Some(ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason: SubscriptionCloseReason::Unsubscribed,
+        }) if subscription_id == "s3-resumed"
+    ));
 
     let counters_after = read_mock_counters(&counters_file);
     let load_cnt = counters_after
@@ -1150,7 +1250,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             ContractErrorCategory::InternalUnavailable,
         ),
     ] {
-        // 先确保有一个健康池化连接存活，再热更命令验证立即失效与错误销毁。
+        // 健康命令与失败命令分别只启动一次，两次启动都必须纳入累计退出检查。
+        let before = read_pid_log(&pid_pool).len();
         host_pool.harness_adapter().set_command(
             "mock",
             mock_harness_registry(pool_envs.clone())
@@ -1167,7 +1268,8 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
                 },
             ))
             .await
-            .expect("warm healthy pool before error check");
+            .expect("healthy list before error check");
+        assert_eq!(read_pid_log(&pid_pool).len(), before + 1);
 
         let mut bad_envs = pool_envs.clone();
         bad_envs.insert(env_key.to_owned(), env_val.to_owned());
@@ -1189,6 +1291,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
             .await
             .unwrap_err();
         assert_eq!(err.0, expected_cat, "env={env_key}");
+        assert_eq!(read_pid_log(&pid_pool).len(), before + 2, "env={env_key}");
         assert_all_logged_pids_dead(&pid_pool, env_key).await;
     }
 
@@ -1210,6 +1313,7 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         ))
         .await
         .expect("healthy list exits immediately without TTL retention");
+    assert_eq!(read_pid_log(&pid_pool).len(), 10);
     assert_all_logged_pids_dead(&pid_pool, "sess_016 healthy list immediate reclaim").await;
 
     drop(owner_p1);
@@ -1252,11 +1356,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 1");
     let ro_pid_1 = *read_pid_log(&pid_ev).last().expect("ro pid 1");
     let dl1 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_1) && Instant::now() < dl1 {
+    while may_still_be_running(ro_pid_1) && Instant::now() < dl1 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_1),
+        !may_still_be_running(ro_pid_1),
         "ephemeral list 1 只读子进程完成即退出"
     );
 
@@ -1315,11 +1419,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 2");
     let ro_pid_2 = *read_pid_log(&pid_ev).last().expect("ro pid 2");
     let dl2 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_2) && Instant::now() < dl2 {
+    while may_still_be_running(ro_pid_2) && Instant::now() < dl2 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_2),
+        !may_still_be_running(ro_pid_2),
         "ephemeral list 2 只读子进程完成即退出"
     );
     let (new_sid, _) = create_session_and_sub(&mut owner_ev, &ws, "sub-ev").await;
@@ -1347,11 +1451,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn 3");
     let ro_pid_3 = *read_pid_log(&pid_ev).last().expect("ro pid 3");
     let dl3 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_3) && Instant::now() < dl3 {
+    while may_still_be_running(ro_pid_3) && Instant::now() < dl3 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_3),
+        !may_still_be_running(ro_pid_3),
         "ephemeral list 3 只读子进程完成即退出"
     );
     let _ = owner_ev
@@ -1375,11 +1479,11 @@ async fn sess_016_external_sessions_zero_side_effect_270_preview_and_unsupported
         .expect("ephemeral read conn before shutdown");
     let ro_pid_4 = *read_pid_log(&pid_ev).last().expect("ro pid 4");
     let dl4 = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(ro_pid_4) && Instant::now() < dl4 {
+    while may_still_be_running(ro_pid_4) && Instant::now() < dl4 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        !is_os_pid_alive(ro_pid_4),
+        !may_still_be_running(ro_pid_4),
         "ephemeral list 4 只读子进程完成即退出"
     );
 
@@ -2234,14 +2338,17 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
 
     // 删 A 后立即校验 A 的受管 ACP 进程退出且 B 进程仍存活：
     let pid_deadline = Instant::now() + Duration::from_secs(3);
-    while is_os_pid_alive(pid_a) && Instant::now() < pid_deadline {
+    while may_still_be_running(pid_a) && Instant::now() < pid_deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(
-        !is_os_pid_alive(pid_a),
+        !may_still_be_running(pid_a),
         "会话 A 的 ACP 进程必须在硬删除后退出"
     );
-    assert!(is_os_pid_alive(pid_b), "对照会话 B 的 ACP 进程必须保持存活");
+    assert!(
+        confirmed_running(pid_b),
+        "对照会话 B 的 ACP 进程必须保持存活"
+    );
 
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
@@ -2315,13 +2422,26 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
             .expect("gs")
             .is_none()
     );
-    assert_eq!(
-        host.control_store()
-            .list_approval_audits(&sid_a)
-            .expect("audits")
-            .len(),
-        2
-    );
+    let audits = host.control_store().list_approval_audits(&sid_a).unwrap();
+    {
+        use auriga_node::test_support::control_port::{
+            ApprovalAuditDecision, ApprovalSourceChannel,
+        };
+        assert_eq!(audits.len(), 2);
+        assert_eq!(
+            audits
+                .iter()
+                .filter(|a| a.subagent_session_id.is_some())
+                .count(),
+            1
+        );
+        assert!(audits.iter().all(|a| a.session_id == sid_a
+            && a.source_actor == "local:owner"
+            && a.source_channel == ApprovalSourceChannel::InProcess
+            && a.decision == ApprovalAuditDecision::Selected
+            && a.selected_option_id.as_deref() == Some("allow_once")
+            && a.decided_at_ms > 0));
+    }
     assert!(
         !data_dir
             .join("blobs")
@@ -2430,6 +2550,15 @@ async fn sess_018_archive_hard_delete_fifo_drain_vacuum_and_stream_isolation_e2e
 
     drop(owner);
     host.shutdown().await;
+    let reopened =
+        SqliteControlStore::open(data_dir.join("control.db"), ControlStoreConfig::default())
+            .unwrap();
+    assert!(reopened.get_session(&sid_a).unwrap().is_none());
+    assert!(
+        reopened.list_approval_audits(&sid_a).unwrap().eq(&audits),
+        "unexpected stored state"
+    );
+    reopened.shutdown().unwrap();
     assert_all_logged_pids_dead(&pid_log, "sess_018 end").await;
 }
 
@@ -2956,22 +3085,6 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
     }
 
     // 2. 真实 CLI 防绕过参数与非交互管道（含空 Stdio::null 与喂入 RESTORE）拒绝验证（校验字节级零改写）：
-    for bad_flag in ["--yes", "--force"] {
-        let out = Command::new(&auri)
-            .args([
-                "backup",
-                "restore",
-                "--data-dir",
-                data_dir.to_string_lossy().as_ref(),
-                "--input",
-                bak_v4.to_string_lossy().as_ref(),
-                bad_flag,
-            ])
-            .output()
-            .expect("flag test");
-        assert_eq!(out.status.code(), Some(2));
-    }
-
     let ctrl_sha_before = sha256_file_hex(&data_dir.join("control.db"));
     let allow_fallback =
         auriga_node::test_support::keyvault_adapter::resolve_allow_linux_keyfile_fallback(
@@ -2989,6 +3102,38 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         .metadata()
         .fingerprint_sha256
         .clone();
+    let unchanged = || {
+        assert!(
+            sha256_file_hex(&data_dir.join("control.db")).eq(&ctrl_sha_before),
+            "control bytes changed"
+        );
+        let current = auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
+            .unwrap()
+            .unwrap();
+        assert!(
+            current
+                .metadata()
+                .fingerprint_sha256
+                .eq(&node_key_fp_before),
+            "test key changed"
+        );
+    };
+    for bad_flag in ["--yes", "--force"] {
+        let out = Command::new(&auri)
+            .args([
+                "backup",
+                "restore",
+                "--data-dir",
+                data_dir.to_string_lossy().as_ref(),
+                "--input",
+                bak_v4.to_string_lossy().as_ref(),
+                bad_flag,
+            ])
+            .output()
+            .expect("flag test");
+        assert_eq!(out.status.code(), Some(2));
+        unchanged();
+    }
 
     let null_out = Command::new(&auri)
         .args([
@@ -3003,18 +3148,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         .output()
         .expect("null stdin");
     assert!(!null_out.status.success(), "空 stdin 非 TTY 必须拒绝恢复");
-    assert_eq!(
-        sha256_file_hex(&data_dir.join("control.db")),
-        ctrl_sha_before
-    );
-    assert_eq!(
-        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
-            .expect("load node key")
-            .expect("node key still exists")
-            .metadata()
-            .fingerprint_sha256,
-        node_key_fp_before
-    );
+    unchanged();
 
     let mut piped = Command::new(&auri)
         .args([
@@ -3039,18 +3173,7 @@ async fn daem_011_auri_backup_restore_tty_lock_same_cross_v3_and_redaction_e2e()
         !piped_out.status.success(),
         "非 TTY 即使喂入 RESTORE 也绝不可恢复"
     );
-    assert_eq!(
-        sha256_file_hex(&data_dir.join("control.db")),
-        ctrl_sha_before
-    );
-    assert_eq!(
-        auriga_platform::keyvault::load_node_key_if_exists(&kv_policy)
-            .expect("load node key")
-            .expect("node key still exists")
-            .metadata()
-            .fingerprint_sha256,
-        node_key_fp_before
-    );
+    unchanged();
 
     // 3. 运行期宿主占用锁冲突拒绝 + 错误确认口令拒绝：
     let running_host = start_e2e_host(
@@ -3320,9 +3443,16 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     drop(client_a);
     host_a.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 stage A").await;
+    assert_eq!(read_pid_log(&pid_log).len(), 5);
+    assert!(host_a.process_registry().snapshot().drained());
+    drop(
+        DirectoryLock::try_acquire(&host_a.paths().lock_file, None).expect("stage A released lock"),
+    );
 
     // 阶段 B：5 会话缩时空闲卸载 + session/resume 原代际续轮次无感唤醒：
-    let _ = fs::remove_file(&pid_log);
+    reset_pid_log(&pid_log);
+    assert!(!pid_log.exists());
+    assert!(!pid_log.with_added_extension("creation").exists());
     let data_b = tmp.sub("data-b");
     let log_b = tmp.sub("log-b");
     let ws_b = tmp.sub("ws-b");
@@ -3362,6 +3492,8 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     }
     let reclaim_elapsed_ms = t_wait_start.elapsed().as_millis();
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 stage B reclaim").await;
+    let reclaimed = read_pid_log(&pid_log);
+    assert_eq!(reclaimed.len(), 5);
 
     for (idx, (sid, generation, last_seq)) in sess_cursors.into_iter().enumerate() {
         let _ = client_b
@@ -3419,5 +3551,11 @@ async fn m2_3_baseline_memory_and_idle_reclaim() {
     drop(client_b);
     host_b.shutdown().await;
     assert_all_logged_pids_dead(&pid_log, "DAEM-012 end").await;
-    let _ = DirectoryLock::try_acquire(&data_b.join("host.lock"), Some("post-verify"));
+    let all = read_pid_log(&pid_log);
+    assert_eq!(all.len(), 10);
+    assert!(all.starts_with(&reclaimed));
+    assert!(host_b.process_registry().snapshot().drained());
+    let _lock = DirectoryLock::try_acquire(&host_b.paths().lock_file, Some("post-verify"))
+        .expect("stage B released lock");
+    eprintln!("DAEM-012 locked_after_a=true locked_after_b=true drained=true");
 }

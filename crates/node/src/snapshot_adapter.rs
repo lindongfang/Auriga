@@ -131,6 +131,8 @@ impl SnapshotRecoverySource for HostSnapshotRecoveryAdapter {
 pub struct HostSnapshotReadAdapter {
     #[cfg(feature = "test-support")]
     pub(crate) before_delivery: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(feature = "test-support")]
+    before_detail_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     backend: AdapterBackend,
     groups: Arc<Mutex<VecDeque<history::Group>>>,
 }
@@ -149,6 +151,8 @@ impl HostSnapshotReadAdapter {
         Self {
             #[cfg(feature = "test-support")]
             before_delivery: Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            before_detail_check: Mutex::new(None),
             groups: history::groups(),
             backend: AdapterBackend::Store(store),
         }
@@ -160,6 +164,8 @@ impl HostSnapshotReadAdapter {
         Self {
             #[cfg(feature = "test-support")]
             before_delivery: Mutex::new(None),
+            #[cfg(feature = "test-support")]
+            before_detail_check: Mutex::new(None),
             groups: Arc::default(),
             backend: AdapterBackend::Unavailable,
         }
@@ -441,6 +447,21 @@ impl SinkQueueState {
 }
 type SharedSinkQueue = Arc<(Mutex<SinkQueueState>, Condvar)>;
 
+/// 展示快照写队列同步屏障失败分类（脱敏静态枚举）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncBarrierFailure {
+    /// 写队列状态锁损坏。
+    QueueLockPoisoned,
+    /// 写队列已进入关闭态。
+    QueueClosed,
+    /// 控制指令保留队列已满。
+    ControlQueueFull,
+    /// 后台转发线程刷盘失败或异常退出导致回执通道断开。
+    FlushFailedDisconnected,
+    /// 在指定超时时间内未收到刷盘完成回执。
+    RecvTimeout,
+}
+
 /// 宿主展示快照非阻塞单序写入适配器（严格通过单一 FIFO 队列向 [`TranscriptStore`] 保序转发）。
 ///
 /// 通过同一通道序列化 `mark_session_active`、`append_delta` 与 `flush_session_clean`，
@@ -565,27 +586,67 @@ impl HostSnapshotWriteAdapter {
         }
     }
 
+    /// 等待当前 FIFO 写队列中的全部在途操作处理完毕并落盘，失败时返回具体脱敏原因分类。
+    ///
+    /// # Errors
+    /// 当队列锁异常、队列关闭、控制保留容量已满、底层刷盘失败断开或等待超时时返回 [`SyncBarrierFailure`]。
+    pub fn wait_queue_synced_detailed(&self, timeout: Duration) -> Result<(), SyncBarrierFailure> {
+        let Some(shared) = &self.queue else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        let (lock, cv) = &**shared;
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        let push_res = match lock.lock() {
+            Ok(mut state) => {
+                if state.closed {
+                    Err(SyncBarrierFailure::QueueClosed)
+                } else if !state.can_control() {
+                    Err(SyncBarrierFailure::ControlQueueFull)
+                } else {
+                    state.ops.push_back(SnapshotWriteCmd::SyncBarrier(ack_tx));
+                    cv.notify_one();
+                    Ok(())
+                }
+            }
+            Err(_) => Err(SyncBarrierFailure::QueueLockPoisoned),
+        };
+        if let Err(failure) = push_res {
+            tracing::warn!(
+                ?failure,
+                elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "展示写队列同步屏障入队失败"
+            );
+            return Err(failure);
+        }
+        match ack_rx.recv_timeout(timeout) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let failure = SyncBarrierFailure::RecvTimeout;
+                tracing::warn!(
+                    ?failure,
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                    "展示写队列同步屏障等待超时"
+                );
+                Err(failure)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let failure = SyncBarrierFailure::FlushFailedDisconnected;
+                tracing::warn!(
+                    ?failure,
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "展示写队列同步屏障刷盘失败或通道断开"
+                );
+                Err(failure)
+            }
+        }
+    }
+
     /// 等待当前 FIFO 写队列中的全部在途操作处理完毕并落盘（不向库写入任何新脏标记）。
     #[must_use]
     pub fn wait_queue_synced(&self, timeout: Duration) -> bool {
-        let Some(shared) = &self.queue else {
-            return true;
-        };
-        let (lock, cv) = &**shared;
-        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
-        let pushed = if let Ok(mut state) = lock.lock()
-            && state.can_control()
-        {
-            state.ops.push_back(SnapshotWriteCmd::SyncBarrier(ack_tx));
-            cv.notify_one();
-            true
-        } else {
-            false
-        };
-        if !pushed {
-            return false;
-        }
-        ack_rx.recv_timeout(timeout).is_ok()
+        self.wait_queue_synced_detailed(timeout).is_ok()
     }
 
     /// 阻塞等待 FIFO 队列内全部先发命令转发落盘，并有序回收内部转发线程（五步停机 Step 4 调用）。
@@ -838,7 +899,10 @@ impl SnapshotWriteSink for HostSnapshotWriteAdapter {
             delta,
         });
         {
-            if !state.closed && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY {
+            if queued.admitted()
+                && !state.closed
+                && state.pending_deltas < SNAPSHOT_SINK_QUEUE_CAPACITY
+            {
                 state.pending_deltas += 1;
                 state
                     .ops
@@ -1109,6 +1173,23 @@ fn write_anchor(
         );
     }
 }
+fn flush_barrier_with_diag(store: &TranscriptStore, ack: &SyncSender<()>, stage: &'static str) {
+    let started = std::time::Instant::now();
+    match store.flush_pending_keep_dirty("__barrier__") {
+        Ok(()) => {
+            let _ = ack.send(());
+        }
+        Err(err) => {
+            tracing::warn!(
+                stage,
+                elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                category = ?map_transcript_read_error(&err),
+                "展示写队列同步屏障刷盘失败"
+            );
+        }
+    }
+}
+
 fn run_snapshot_sink_loop(
     store: &TranscriptStore,
     shared: &SharedSinkQueue,
@@ -1195,9 +1276,7 @@ fn run_snapshot_sink_loop(
                 let _ = ack.send(res);
             }
             SnapshotWriteCmd::SyncBarrier(ack) => {
-                if store.flush_pending_keep_dirty("__barrier__").is_ok() {
-                    let _ = ack.send(());
-                }
+                flush_barrier_with_diag(store, &ack, "sync_barrier");
             }
             SnapshotWriteCmd::DeleteSessionHard(sid, ack) => {
                 let res = store
@@ -1206,9 +1285,7 @@ fn run_snapshot_sink_loop(
                 let _ = ack.send(res);
             }
             SnapshotWriteCmd::DrainAndShutdown(ack) => {
-                if store.flush_pending_keep_dirty("__barrier__").is_ok() {
-                    let _ = ack.send(());
-                }
+                flush_barrier_with_diag(store, &ack, "drain_and_shutdown");
                 break;
             }
         }

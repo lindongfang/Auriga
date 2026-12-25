@@ -7,47 +7,41 @@ use std::path::{Path, PathBuf};
 
 use crate::model::DriverError;
 
+use auriga_harness_protocol::engines::{codex_app_server::input as codex_input, input};
+use auriga_harness_protocol::{MAX_CODEX_LINE_BYTES, TurnStartParams, TurnSteerParams};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::value::RawValue;
 
 use crate::harness_adapter::kernel::attachments::{
-    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager, build_text_prompt_block,
-    read_bounded_inline_bytes, sweep_orphan_directory_contents, to_raw_value_block,
-    validate_and_open_claimed_attachment,
+    AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentManager, read_bounded_inline_bytes,
+    sweep_orphan_directory_contents, validate_and_open_claimed_attachment,
 };
 
-pub(crate) fn validate_codex_turn_start_frame_len(
-    raw_thread_id: &str,
-    inputs: &[Box<RawValue>],
-    max_frame_bytes: usize,
-) -> Result<usize, DriverError> {
-    #[derive(serde::Serialize)]
-    struct CodexFrameEnvelope<'a> {
-        id: u64,
-        method: &'static str,
-        params: CodexTurnStartParamsRef<'a>,
+pub(super) fn start_params(thread_id: String, input: Vec<Box<RawValue>>) -> TurnStartParams {
+    TurnStartParams {
+        thread_id,
+        input,
+        cwd: None,
+        effort: None,
+        model: None,
+        approval_policy: None,
+        sandbox_policy: None,
+        extra: std::collections::BTreeMap::new(),
     }
+}
 
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct CodexTurnStartParamsRef<'a> {
-        thread_id: &'a str,
-        input: &'a [Box<RawValue>],
+pub(super) fn steer_params(
+    thread_id: String,
+    expected_turn_id: String,
+    input: Vec<Box<RawValue>>,
+) -> TurnSteerParams {
+    TurnSteerParams {
+        thread_id,
+        expected_turn_id,
+        input,
+        client_user_message_id: None,
+        extra: std::collections::BTreeMap::new(),
     }
-
-    let envelope = CodexFrameEnvelope {
-        id: u64::MAX,
-        method: "turn/start",
-        params: CodexTurnStartParamsRef {
-            thread_id: raw_thread_id,
-            input: inputs,
-        },
-    };
-    let bytes = serde_json::to_vec(&envelope).map_err(|_| DriverError::InvalidRequest)?;
-    if bytes.len() > max_frame_bytes {
-        return Err(DriverError::InvalidRequest);
-    }
-    Ok(bytes.len())
 }
 
 /// 宿主机 `<data_dir>/runtime/` 下旧版 Codex `localImage` 临时目录名（仅用于升级兼容清扫）。
@@ -110,14 +104,12 @@ fn build_single_codex_attachment_item(
         let inline_candidate = if len <= single_inline_limit {
             let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
             let est_b64 = len_usize.div_ceil(3).saturating_mul(4);
-            if est_b64.saturating_add(64) <= remaining_frame_budget
+            if est_b64 < remaining_frame_budget
                 && let Some(bytes) = read_bounded_inline_bytes(&mut file, single_inline_limit)?
             {
                 let encoded = BASE64_STANDARD.encode(&bytes);
-                let item = to_raw_value_block(&serde_json::json!({
-                    "type": "image",
-                    "url": format!("data:{mime};base64,{encoded}"),
-                }))?;
+                let item =
+                    codex_input::image(mime, &encoded).map_err(|_| DriverError::InvalidRequest)?;
                 (item.get().len() < remaining_frame_budget).then_some((item, len))
             } else {
                 None
@@ -131,10 +123,8 @@ fn build_single_codex_attachment_item(
         }
         let staged_path = temp_dir.stage_until(&mut file, blob_id, ext, stop)?;
         staged_local_images.push(staged_path.clone());
-        let item = to_raw_value_block(&serde_json::json!({
-            "type": "localImage",
-            "path": staged_path.to_string_lossy(),
-        }))?;
+        let item = codex_input::local_image(&staged_path.to_string_lossy())
+            .map_err(|_| DriverError::InvalidRequest)?;
         return Ok((item, 0));
     }
 
@@ -148,10 +138,8 @@ fn build_single_codex_attachment_item(
         let Ok(utf8_text) = std::str::from_utf8(&bytes) else {
             return Err(DriverError::CapabilityUnsupported);
         };
-        let item = to_raw_value_block(&serde_json::json!({
-            "type": "text",
-            "text": format!("[附件 {blob_id}]\n{utf8_text}"),
-        }))?;
+        let item = input::text(&format!("[附件 {blob_id}]\n{utf8_text}"))
+            .map_err(|_| DriverError::InvalidRequest)?;
         if item.get().len() >= remaining_frame_budget {
             return Err(DriverError::InvalidRequest);
         }
@@ -176,6 +164,7 @@ pub fn build_codex_turn_inputs_with_attachments(
 ) -> Result<CodexTurnInputs, DriverError> {
     build_checked(
         raw_thread_id,
+        None,
         root_session_id,
         text,
         attachment_blob_ids,
@@ -189,6 +178,7 @@ pub fn build_codex_turn_inputs_with_attachments(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_checked(
     raw_thread_id: &str,
+    expected_turn_id: Option<&str>,
     root_session_id: Option<&str>,
     text: &str,
     attachment_blob_ids: &[String],
@@ -197,14 +187,19 @@ pub(super) fn build_checked(
     budget: BlobPromptBudget,
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<CodexTurnInputs, DriverError> {
-    let text_block = build_text_prompt_block(text)?;
-    let mut inputs = Vec::with_capacity(1 + attachment_blob_ids.len());
-    inputs.push(text_block);
-    let base_len = validate_codex_turn_start_frame_len(
-        raw_thread_id,
-        &inputs,
-        budget.max_outgoing_frame_bytes,
-    )?;
+    let limit = budget.max_outgoing_frame_bytes.min(MAX_CODEX_LINE_BYTES);
+    let first = input::text(text).map_err(|_| DriverError::InvalidRequest)?;
+    // 附件分级时只计入已确定字段。回合设置由会话泵在真正发起时采样并复核。
+    let (mut inputs, base_len) = if let Some(turn) = expected_turn_id {
+        let params = steer_params(raw_thread_id.to_owned(), turn.to_owned(), vec![first]);
+        let len = params.budgeted_frame_len(limit);
+        (params.input, len)
+    } else {
+        let params = start_params(raw_thread_id.to_owned(), vec![first]);
+        let len = params.budgeted_frame_len(limit);
+        (params.input, len)
+    };
+    let base_len = base_len.map_err(|_| DriverError::InvalidRequest)?;
     if attachment_blob_ids.is_empty() {
         return Ok(CodexTurnInputs {
             inputs,
@@ -219,7 +214,7 @@ pub(super) fn build_checked(
         return Err(DriverError::InvalidRequest);
     };
 
-    let mut remaining_frame_budget = budget.max_outgoing_frame_bytes - base_len;
+    let mut remaining_frame_budget = limit - base_len;
     let mut remaining_inline_bytes = budget.max_total_inline_bytes;
     let mut staged_local_images = Vec::new();
 
@@ -256,12 +251,6 @@ pub(super) fn build_checked(
         inputs.push(item);
     }
 
-    if let Err(err) =
-        validate_codex_turn_start_frame_len(raw_thread_id, &inputs, budget.max_outgoing_frame_bytes)
-    {
-        temp_dir.remove_staged_files(&staged_local_images);
-        return Err(err);
-    }
     verify_images(temp_dir, &staged_local_images, stop.is_cancelled())?;
     Ok(CodexTurnInputs {
         inputs,

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, OnceLock, RwLock, mpsc};
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::DesktopPaths;
@@ -25,6 +25,9 @@ use serde::Serialize;
 
 use crate::blob_ingress::{blob_ingress_endpoint_for_data_dir, upload_ephemeral_blob_via_ingress};
 use crate::desktop::client_config::RemoteNodeSnapshot;
+
+#[cfg(test)]
+mod timing;
 
 /// 桌面壳主窗口标签常量。
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -50,8 +53,11 @@ pub const STAGE_BLOB_TTL_HEADER: &str = "x-auriga-ttl-seconds";
 /// 临时附件默认租约有效期（秒）。
 pub use auriga_protocol::sideband::DEFAULT_STAGE_BLOB_TTL_SECONDS;
 
-/// 附着重连退避序列（毫秒）：`25ms..75ms` 有界指数退避。
+/// 锁被他者占用时的附着重连退避序列（毫秒）：`25ms..75ms` 有界指数退避。
 const ATTACH_BACKOFF_MS: &[u64] = &[25, 50, 75];
+
+/// 桌面亲自拉起同目录官方守护后的紧凑有界退避序列（毫秒）：降低监听就绪后的轮询踏空。
+const SPAWNED_ATTACH_BACKOFF_MS: &[u64] = &[10, 15, 20];
 
 static ATTACHED_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -115,6 +121,8 @@ pub struct DesktopBootstrapState {
     pub granted_scope: String,
     /// 当前桌面宿主平台标识（`tauri-windows` | `tauri-macos` | `tauri-linux`）。
     pub platform: &'static str,
+    /// 当前桌面宿主是否提供原生只写剪贴板通道（Windows 宿主为 `true`）。
+    pub native_clipboard_write: bool,
     /// 桌面壳二进制自身的编译期产品语义版本号（本机宿主断连或版本不同时仍恒定准确）。
     pub desktop_product_version: &'static str,
     /// 桌面壳二进制自身的编译期共享通信协议主版本号（本机宿主断连时仍恒定准确）。
@@ -266,6 +274,8 @@ pub struct AttachedOwnerClient {
     product_version: String,
     accepted_features: Vec<String>,
     outbound_tx: mpsc::Sender<ClientFrame>,
+    has_outbound: Arc<AtomicBool>,
+    io_wake: Arc<OnceLock<Thread>>,
     pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>>,
     inbound_state: Arc<Mutex<InboundDispatchState>>,
     req_prefix: String,
@@ -276,7 +286,152 @@ pub struct AttachedOwnerClient {
     io_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// 桌面冷启动初始附着探测结果。
+///
+/// - `Connected`：已有存活节点（或原锁被他者持有后在退避窗口内就绪）且已完成 `LocalOwner` 握手；
+/// - `SpawnedPending`：本进程确认端点无监听且目录锁空闲后亲自拉起了同目录官方 `auri`，
+///   调用方可在构建隐藏主窗的同时并发执行 [`PendingSpawnedAttach::finish`] 完成退避等待与握手。
+pub enum InitialAttachPhase {
+    /// 已完成通道连接与 `LocalOwner` 握手。
+    Connected(AttachedOwnerClient),
+    /// 已亲自拉起同目录无头宿主，待完成有界退避连接与 `LocalOwner` 握手。
+    SpawnedPending(PendingSpawnedAttach),
+}
+
+/// 已亲自拉起同目录 `auri` 后的待完成附着句柄。
+pub struct PendingSpawnedAttach {
+    config: AttachedClientConfig,
+    endpoint: LocalOwnerEndpoint,
+    deadline: Instant,
+    search_deadline: Instant,
+    on_disconnect: Option<DisconnectCallback>,
+}
+
+impl PendingSpawnedAttach {
+    /// 按原有界指数退避序列等待自拉起节点就绪并完成 `LocalOwner` 握手。
+    ///
+    /// # Errors
+    ///
+    /// 超时、被取消或对端未授予 `AccessScope::LocalOwner` 时返回错误。
+    pub fn finish(self) -> Result<AttachedOwnerClient, String> {
+        self.finish_cancellable(&AtomicBool::new(false))
+    }
+
+    /// 支持在窗口初始化失败等场景提前中止退避等待的完成入口。
+    ///
+    /// # Errors
+    ///
+    /// 取消、超时或对端未授予 `AccessScope::LocalOwner` 时返回错误。
+    pub fn finish_cancellable(self, cancel: &AtomicBool) -> Result<AttachedOwnerClient, String> {
+        let stream = wait_stream_with_backoff(
+            &self.config,
+            &self.endpoint,
+            self.search_deadline,
+            SPAWNED_ATTACH_BACKOFF_MS,
+            cancel,
+        )?;
+        #[cfg(test)]
+        timing::note(
+            "connected",
+            self.deadline.saturating_duration_since(Instant::now()),
+        );
+        finish_handshake_and_spawn_io(stream, &self.config, self.deadline, self.on_disconnect)
+    }
+}
+
 impl AttachedOwnerClient {
+    /// 探测本机通道；若无存活守护且目录锁空闲则拉起同目录官方 `auri` 并返回待并发完成句柄。
+    ///
+    /// 当通道已可达或 `host.lock` 已被他者占用时，严格在当前线程同步完成附着判定，
+    /// 避免任何附着拒绝分支（锁占、身份不符、协议不兼容）提前创建窗口或子进程。
+    ///
+    /// # Errors
+    ///
+    /// 端点计算失败、同目录 `auri` 缺失、锁被占用且通道不可达或握手被拒绝时返回错误。
+    pub fn begin_connect_or_spawn(
+        config: &AttachedClientConfig,
+        on_disconnect: Option<DisconnectCallback>,
+    ) -> Result<InitialAttachPhase, String> {
+        #[cfg(test)]
+        timing::note("enter", config.attach_deadline);
+        let deadline = Instant::now() + config.attach_deadline;
+        let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)
+            .map_err(|err| format!("计算本机 Owner 通道端点失败：{err}"))?;
+
+        #[cfg(test)]
+        timing::note("search", config.attach_deadline);
+        let search_deadline = Instant::now() + config.attach_deadline;
+
+        #[cfg(test)]
+        timing::note("attempt", Duration::ZERO);
+        match LocalOwnerStream::try_connect(&endpoint) {
+            Ok(stream) => {
+                #[cfg(test)]
+                timing::note(
+                    "connected",
+                    deadline.saturating_duration_since(Instant::now()),
+                );
+                let client =
+                    finish_handshake_and_spawn_io(stream, config, deadline, on_disconnect)?;
+                Ok(InitialAttachPhase::Connected(client))
+            }
+            Err(_) => {
+                // 仅当目录锁当前无人持有时才后台拉起新的守护进程；
+                // 若锁已被持有（如刚启动尚在绑定通道或孤立占位），绝不删锁，同步进入退避等待或超时报错。
+                match DirectoryLock::try_acquire(&config.paths.lock_file, None) {
+                    Ok(probe_lock) => {
+                        #[cfg(test)]
+                        timing::note("spawn", Duration::ZERO);
+                        drop(probe_lock);
+                        let daemon_exe = resolve_daemon_executable(config.daemon_exe.as_deref())?;
+                        let mut args = vec![
+                            OsString::from("daemon"),
+                            OsString::from("start"),
+                            OsString::from("--foreground"),
+                            OsString::from("--data-dir"),
+                            config.paths.data_dir.as_os_str().to_os_string(),
+                            OsString::from("--log-dir"),
+                            config.paths.log_dir.as_os_str().to_os_string(),
+                        ];
+                        if config.allow_linux_keyfile_fallback {
+                            args.push(OsString::from("--allow-linux-keyfile-fallback"));
+                        }
+                        let _child = spawn_detached_daemon(&daemon_exe, &args)
+                            .map_err(|err| format!("后台拉起 auri daemon 失败：{err}"))?;
+                        Ok(InitialAttachPhase::SpawnedPending(PendingSpawnedAttach {
+                            config: config.clone(),
+                            endpoint,
+                            deadline,
+                            search_deadline,
+                            on_disconnect,
+                        }))
+                    }
+                    Err(PlatformError::LockContention { .. }) => {
+                        #[cfg(test)]
+                        timing::note("held", Duration::ZERO);
+                        // 锁已被其他进程持有：不拉起新进程，也绝不删锁，同步等待其通道就绪或超时报错。
+                        let stream = wait_stream_with_backoff(
+                            config,
+                            &endpoint,
+                            search_deadline,
+                            ATTACH_BACKOFF_MS,
+                            &AtomicBool::new(false),
+                        )?;
+                        #[cfg(test)]
+                        timing::note(
+                            "connected",
+                            deadline.saturating_duration_since(Instant::now()),
+                        );
+                        let client =
+                            finish_handshake_and_spawn_io(stream, config, deadline, on_disconnect)?;
+                        Ok(InitialAttachPhase::Connected(client))
+                    }
+                    Err(err) => Err(format!("探测数据目录锁失败：{err}")),
+                }
+            }
+        }
+    }
+
     /// 探测本机通道；若无存活守护则自动后台拉起同目录 `auri daemon`，并在有界退避窗口内完成 `LocalOwner` 握手。
     ///
     /// **安全守则**：即使发现 `host.lock` 被占且通道不可达，也**绝不私自删除或覆写 `host.lock`**。
@@ -289,68 +444,10 @@ impl AttachedOwnerClient {
         config: &AttachedClientConfig,
         on_disconnect: Option<DisconnectCallback>,
     ) -> Result<Self, String> {
-        let deadline = Instant::now() + config.attach_deadline;
-        let stream = connect_or_spawn_stream(config)?;
-        let (stream, welcome) = auriga_client::local::handshake(
-            stream,
-            ClientKind::LocalWorkbench,
-            None,
-            deadline.saturating_duration_since(Instant::now()),
-        )?
-        .into_parts();
-
-        let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>();
-        let pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
-        let inbound_state = Arc::new(Mutex::new(InboundDispatchState::default()));
-        let disconnected = Arc::new(AtomicBool::new(false));
-        let disconnect_reason = Arc::new(Mutex::new(None));
-        let stop_flag = Arc::new(AtomicBool::new(false));
-
-        let io_pending = Arc::clone(&pending_commands);
-        let io_inbound = Arc::clone(&inbound_state);
-        let io_disc = Arc::clone(&disconnected);
-        let io_reason = Arc::clone(&disconnect_reason);
-        let io_stop = Arc::clone(&stop_flag);
-        let io_thread = std::thread::Builder::new()
-            .name("auriga-desktop-pipe-io".to_owned())
-            .spawn(move || {
-                run_attached_io_loop(
-                    stream,
-                    &outbound_rx,
-                    &io_pending,
-                    &io_inbound,
-                    &io_disc,
-                    &io_reason,
-                    &io_stop,
-                    on_disconnect.as_ref(),
-                );
-            })
-            .map_err(|err| format!("启动桌面管道 I/O 线程失败：{err}"))?;
-
-        let inst_seq = ATTACHED_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-        let req_prefix = format!("desk-{}-{inst_seq}-{stamp:x}", std::process::id());
-
-        Ok(Self {
-            paths: config.paths.clone(),
-            node_id: welcome.node_id,
-            granted_scope: welcome.granted_scope,
-            protocol_version: welcome.protocol_version,
-            product_version: welcome.product_version,
-            accepted_features: welcome.accepted_features,
-            outbound_tx,
-            pending_commands,
-            inbound_state,
-            req_prefix,
-            req_seq: AtomicU64::new(1),
-            disconnected,
-            disconnect_reason,
-            stop_flag,
-            io_thread: Mutex::new(Some(io_thread)),
-        })
+        match Self::begin_connect_or_spawn(config, on_disconnect)? {
+            InitialAttachPhase::Connected(client) => Ok(client),
+            InitialAttachPhase::SpawnedPending(pending) => pending.finish(),
+        }
     }
 
     /// 返回当前平台桌面标识字符串。
@@ -390,6 +487,7 @@ impl AttachedOwnerClient {
             node_id: self.node_id.clone(),
             granted_scope,
             platform: Self::current_platform_tag(),
+            native_clipboard_write: cfg!(windows),
             desktop_product_version: PRODUCT_VERSION,
             desktop_protocol_version: PROTOCOL_VERSION,
             protocol_version: self.protocol_version,
@@ -436,7 +534,12 @@ impl AttachedOwnerClient {
         }
         self.outbound_tx
             .send(frame)
-            .map_err(|_| "桌面管道发送通道已关闭".to_owned())
+            .map_err(|_| "桌面管道发送通道已关闭".to_owned())?;
+        self.has_outbound.store(true, Ordering::Release);
+        if let Some(thread) = self.io_wake.get() {
+            thread.unpark();
+        }
+        Ok(())
     }
 
     /// 发送同步控制指令并等待对应 `CommandOutcome`。
@@ -551,6 +654,14 @@ impl AttachedOwnerClient {
         }
     }
 
+    /// 在主窗口退出前撤销窗口事件回调，切断回调对桌面壳句柄的持有。
+    pub fn clear_server_frame_callback(&self) {
+        if let Ok(mut guard) = self.inbound_state.lock() {
+            guard.callback = None;
+            guard.buffered.clear();
+        }
+    }
+
     /// 返回当前尚在缓冲区待排空的异步服务端帧数量。
     #[must_use]
     pub fn buffered_inbound_len(&self) -> usize {
@@ -571,6 +682,9 @@ impl AttachedOwnerClient {
     /// 断开桌面端连接（绝不向后台宿主发送 `HostShutdown`，保证后台活跃 `Run` 持续运行）。
     pub fn close_client(&self) {
         self.stop_flag.store(true, Ordering::Release);
+        if let Some(thread) = self.io_wake.get() {
+            thread.unpark();
+        }
         if !self.disconnected.swap(true, Ordering::AcqRel)
             && let Ok(mut guard) = self.disconnect_reason.lock()
             && guard.is_none()
@@ -684,6 +798,14 @@ impl DesktopClientSlot {
         }
     }
 
+    /// 在窗口销毁前撤销当前客户端的主窗口事件回调。
+    pub fn clear_frame_callback(&self) {
+        if let Ok(mut guard) = self.frame_callback.lock() {
+            *guard = None;
+        }
+        self.current().clear_server_frame_callback();
+    }
+
     /// 在互斥守卫下受控重连：先关闭旧客户端，再附着或拉起宿主并在入槽前挂载下行回调。
     ///
     /// **安全守则**：遇 `host.lock` 孤立占位且通道不可达时绝不私自删锁，直接返回错误。
@@ -764,49 +886,100 @@ fn resolve_daemon_executable(explicit: Option<&Path>) -> Result<PathBuf, String>
     Err(format!("未在同目录找到无头宿主程序：{}", sibling.display()))
 }
 
-fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerStream, String> {
-    let endpoint = LocalOwnerEndpoint::for_data_dir(&config.paths.data_dir)
-        .map_err(|err| format!("计算本机 Owner 通道端点失败：{err}"))?;
+fn finish_handshake_and_spawn_io(
+    stream: LocalOwnerStream,
+    config: &AttachedClientConfig,
+    deadline: Instant,
+    on_disconnect: Option<DisconnectCallback>,
+) -> Result<AttachedOwnerClient, String> {
+    let (stream, welcome) = auriga_client::local::handshake(
+        stream,
+        ClientKind::LocalWorkbench,
+        None,
+        deadline.saturating_duration_since(Instant::now()),
+    )?
+    .into_parts();
 
-    let mut spawned_daemon = false;
-    let deadline = Instant::now() + config.attach_deadline;
+    let (outbound_tx, outbound_rx) = mpsc::channel::<ClientFrame>();
+    let has_outbound = Arc::new(AtomicBool::new(false));
+    let io_wake = Arc::new(OnceLock::new());
+    let pending_commands: Arc<Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
+    let inbound_state = Arc::new(Mutex::new(InboundDispatchState::default()));
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let disconnect_reason = Arc::new(Mutex::new(None));
+    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    let io_has_outbound = Arc::clone(&has_outbound);
+    let io_wake_for_thread = Arc::clone(&io_wake);
+    let io_pending = Arc::clone(&pending_commands);
+    let io_inbound = Arc::clone(&inbound_state);
+    let io_disc = Arc::clone(&disconnected);
+    let io_reason = Arc::clone(&disconnect_reason);
+    let io_stop = Arc::clone(&stop_flag);
+    let io_thread = std::thread::Builder::new()
+        .name("auriga-desktop-pipe-io".to_owned())
+        .spawn(move || {
+            let _ = io_wake_for_thread.set(std::thread::current());
+            run_attached_io_loop(
+                stream,
+                &outbound_rx,
+                &io_has_outbound,
+                &io_pending,
+                &io_inbound,
+                &io_disc,
+                &io_reason,
+                &io_stop,
+                on_disconnect.as_ref(),
+            );
+        })
+        .map_err(|err| format!("启动桌面管道 I/O 线程失败：{err}"))?;
+    let _ = io_wake.set(io_thread.thread().clone());
+
+    let inst_seq = ATTACHED_INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    let req_prefix = format!("desk-{}-{inst_seq}-{stamp:x}", std::process::id());
+
+    Ok(AttachedOwnerClient {
+        paths: config.paths.clone(),
+        node_id: welcome.node_id,
+        granted_scope: welcome.granted_scope,
+        protocol_version: welcome.protocol_version,
+        product_version: welcome.product_version,
+        accepted_features: welcome.accepted_features,
+        outbound_tx,
+        has_outbound,
+        io_wake,
+        pending_commands,
+        inbound_state,
+        req_prefix,
+        req_seq: AtomicU64::new(1),
+        disconnected,
+        disconnect_reason,
+        stop_flag,
+        io_thread: Mutex::new(Some(io_thread)),
+    })
+}
+
+fn wait_stream_with_backoff(
+    config: &AttachedClientConfig,
+    endpoint: &LocalOwnerEndpoint,
+    deadline: Instant,
+    backoff_steps_ms: &[u64],
+    cancel: &AtomicBool,
+) -> Result<LocalOwnerStream, String> {
     let mut backoff_idx = 0_usize;
 
     loop {
-        match LocalOwnerStream::try_connect(&endpoint) {
+        if cancel.load(Ordering::Acquire) {
+            return Err("桌面附着等待已取消".to_owned());
+        }
+        #[cfg(test)]
+        timing::note("attempt", Duration::ZERO);
+        match LocalOwnerStream::try_connect(endpoint) {
             Ok(stream) => return Ok(stream),
-            Err(_) if !spawned_daemon => {
-                // 仅当目录锁当前无人持有时才后台拉起新的守护进程；
-                // 若锁已被持有（如刚启动尚在绑定通道或孤立占位），绝不删锁，进入退避等待或超时报错。
-                match DirectoryLock::try_acquire(&config.paths.lock_file, None) {
-                    Ok(probe_lock) => {
-                        drop(probe_lock);
-                        let daemon_exe = resolve_daemon_executable(config.daemon_exe.as_deref())?;
-                        let mut args = vec![
-                            OsString::from("daemon"),
-                            OsString::from("start"),
-                            OsString::from("--foreground"),
-                            OsString::from("--data-dir"),
-                            config.paths.data_dir.as_os_str().to_os_string(),
-                            OsString::from("--log-dir"),
-                            config.paths.log_dir.as_os_str().to_os_string(),
-                        ];
-                        if config.allow_linux_keyfile_fallback {
-                            args.push(OsString::from("--allow-linux-keyfile-fallback"));
-                        }
-                        let _child = spawn_detached_daemon(&daemon_exe, &args)
-                            .map_err(|err| format!("后台拉起 auri daemon 失败：{err}"))?;
-                        spawned_daemon = true;
-                    }
-                    Err(PlatformError::LockContention { .. }) => {
-                        // 锁已被其他进程持有：不拉起新进程，也绝不删锁，尝试等待其通道就绪。
-                        spawned_daemon = true;
-                    }
-                    Err(err) => {
-                        return Err(format!("探测数据目录锁失败：{err}"));
-                    }
-                }
-            }
             Err(last_err) => {
                 let now = Instant::now();
                 if now >= deadline {
@@ -817,11 +990,13 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
                     };
                     return Err(format!("{lock_note}：{last_err}"));
                 }
-                let step_ms = ATTACH_BACKOFF_MS[backoff_idx.min(ATTACH_BACKOFF_MS.len() - 1)];
+                let step_ms = backoff_steps_ms[backoff_idx.min(backoff_steps_ms.len() - 1)];
                 backoff_idx = backoff_idx.saturating_add(1);
                 let wait = deadline
                     .saturating_duration_since(now)
                     .min(Duration::from_millis(step_ms));
+                #[cfg(test)]
+                timing::note("wait", wait);
                 std::thread::sleep(wait);
             }
         }
@@ -832,6 +1007,7 @@ fn connect_or_spawn_stream(config: &AttachedClientConfig) -> Result<LocalOwnerSt
 fn run_attached_io_loop(
     mut stream: LocalOwnerStream,
     outbound_rx: &mpsc::Receiver<ClientFrame>,
+    has_outbound: &AtomicBool,
     pending_commands: &Mutex<BTreeMap<String, mpsc::Sender<CommandOutcome>>>,
     inbound_state: &Mutex<InboundDispatchState>,
     disconnected: &AtomicBool,
@@ -840,9 +1016,13 @@ fn run_attached_io_loop(
     on_disconnect: Option<&DisconnectCallback>,
 ) {
     while !stop_flag.load(Ordering::Acquire) {
+        // 先清标记再排空出站队列，防止与 send_frame 的 store + unpark 竞争导致丢失唤醒。
+        has_outbound.store(false, Ordering::Release);
+        let mut wrote_any = false;
         loop {
             match outbound_rx.try_recv() {
                 Ok(frame) => {
+                    wrote_any = true;
                     if let Err(err) = write_client_frame(&mut stream, &frame) {
                         notify_disconnect(
                             disconnected,
@@ -858,45 +1038,68 @@ fn run_attached_io_loop(
             }
         }
 
-        match read_server_frame_poll(&mut stream, Duration::from_millis(20), stop_flag) {
-            Ok(Some(frame)) => {
-                let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
-                if let ServerFrame::CommandResult {
-                    ref request_id,
-                    ref outcome,
-                } = frame
-                    && let Some(waiter) = pending_commands
-                        .lock()
-                        .ok()
-                        .and_then(|mut g| g.remove(request_id))
-                {
-                    let _ = waiter.send(outcome.clone());
-                    continue;
-                }
-                if let Ok(mut g) = inbound_state.lock() {
-                    if let Some(cb) = g.callback.as_ref() {
-                        (cb)(frame);
-                    } else if g.buffered.len() < 4096 {
-                        g.buffered.push(frame);
-                    }
-                }
-                if is_goodbye {
+        let readable = match stream.has_pending_read_or_eof() {
+            Ok(flag) => flag,
+            Err(err) => {
+                if !stop_flag.load(Ordering::Acquire) {
                     notify_disconnect(
                         disconnected,
                         disconnect_reason,
                         on_disconnect,
-                        "后台宿主已发送停机告别帧并关闭连接".to_owned(),
+                        format!("探测本机宿主通道状态失败：{err}"),
                     );
-                    return;
-                }
-            }
-            Ok(None) => {}
-            Err(reason) => {
-                if !stop_flag.load(Ordering::Acquire) {
-                    notify_disconnect(disconnected, disconnect_reason, on_disconnect, reason);
                 }
                 return;
             }
+        };
+
+        if readable {
+            match read_server_frame_poll(&mut stream, Duration::from_millis(50), stop_flag) {
+                Ok(Some(frame)) => {
+                    let is_goodbye = matches!(frame, ServerFrame::Goodbye { .. });
+                    if let ServerFrame::CommandResult {
+                        ref request_id,
+                        ref outcome,
+                    } = frame
+                        && let Some(waiter) = pending_commands
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| g.remove(request_id))
+                    {
+                        let _ = waiter.send(outcome.clone());
+                        continue;
+                    }
+                    if let Ok(mut g) = inbound_state.lock() {
+                        if let Some(cb) = g.callback.as_ref() {
+                            (cb)(frame);
+                        } else if g.buffered.len() < 4096 {
+                            g.buffered.push(frame);
+                        }
+                    }
+                    if is_goodbye {
+                        notify_disconnect(
+                            disconnected,
+                            disconnect_reason,
+                            on_disconnect,
+                            "后台宿主已发送停机告别帧并关闭连接".to_owned(),
+                        );
+                        return;
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    if !stop_flag.load(Ordering::Acquire) {
+                        notify_disconnect(disconnected, disconnect_reason, on_disconnect, reason);
+                    }
+                    return;
+                }
+            }
+        }
+
+        if !wrote_any && !stop_flag.load(Ordering::Acquire) && !has_outbound.load(Ordering::Acquire)
+        {
+            std::thread::park_timeout(Duration::from_millis(5));
         }
     }
 }
@@ -927,5 +1130,102 @@ pub fn endpoint_is_reachable(endpoint: &LocalOwnerEndpoint) -> Result<bool, Plat
         Ok(_) => Ok(true),
         Err(PlatformError::Io { .. }) => Ok(false),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auriga_platform::ipc::LocalOwnerListener;
+    use auriga_platform::process::ManagedProcessRegistry;
+    use auriga_protocol::codec::{encode_frame_bytes, read_frame};
+    use auriga_protocol::{SessionListResult, WelcomeFrame};
+    use std::io::Write as _;
+
+    #[test]
+    fn begin_connect_or_spawn_keeps_existing_and_lock_contention_synchronous() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let data =
+            std::env::temp_dir().join(format!("auri-begin-attach-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&data).expect("create temp root");
+        let paths = DesktopPaths::from_data_dir(&data, data.join("logs")).expect("paths");
+
+        // 1. 锁被占用且通道不可达时：必须同步拒绝而不返回 SpawnedPending，且绝不删除锁元数据。
+        let lock = DirectoryLock::try_acquire(&paths.lock_file, Some("held-by-other"))
+            .expect("acquire test lock");
+        let mut short_cfg = AttachedClientConfig::for_paths(paths.clone());
+        short_cfg.attach_deadline = Duration::from_millis(120);
+        let rejected = AttachedOwnerClient::begin_connect_or_spawn(&short_cfg, None);
+        assert!(rejected.is_err(), "锁被占用且通道不可达时必须同步报错");
+        let meta = DirectoryLock::metadata_path(&paths.lock_file);
+        assert_eq!(
+            std::fs::read_to_string(&meta).expect("lock meta intact"),
+            "held-by-other"
+        );
+
+        // 2. 通道已就绪时：直接返回 Connected，并验证出站帧唤醒后指令往返正常。
+        let endpoint = LocalOwnerEndpoint::for_data_dir(&data).expect("endpoint");
+        let mut listener =
+            LocalOwnerListener::bind(endpoint, ManagedProcessRegistry::new()).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let ClientFrame::Hello { .. } = read_frame(&mut stream).expect("Hello") else {
+                panic!("expected Hello");
+            };
+            let welcome = encode_frame_bytes(&ServerFrame::Welcome {
+                welcome: WelcomeFrame {
+                    node_id: "node-begin-test".to_owned(),
+                    product_version: "0.0.0-test".to_owned(),
+                    protocol_version: PROTOCOL_VERSION,
+                    granted_scope: AccessScope::LocalOwner,
+                    accepted_features: vec![],
+                },
+            })
+            .expect("encode welcome");
+            stream
+                .write_all(&welcome)
+                .and_then(|()| stream.flush())
+                .expect("write welcome");
+
+            let ClientFrame::Command {
+                request_id,
+                command: CommandPayload::SessionList(_),
+            } = read_frame(&mut stream).expect("SessionList command")
+            else {
+                panic!("expected SessionList command");
+            };
+            let reply = encode_frame_bytes(&ServerFrame::CommandResult {
+                request_id,
+                outcome: CommandOutcome::Ok {
+                    response: CommandResponse::SessionList(SessionListResult { sessions: vec![] }),
+                },
+            })
+            .expect("encode command result");
+            stream
+                .write_all(&reply)
+                .and_then(|()| stream.flush())
+                .expect("write reply");
+        });
+
+        let ready_cfg = AttachedClientConfig::for_paths(paths.clone());
+        let phase =
+            AttachedOwnerClient::begin_connect_or_spawn(&ready_cfg, None).expect("connected phase");
+        let InitialAttachPhase::Connected(client) = phase else {
+            panic!("已有监听端点时必须同步返回 Connected");
+        };
+        let summary = client
+            .query_close_guard(Duration::from_secs(2))
+            .expect("query close guard");
+        assert!(!summary.should_warn);
+        client.close_client();
+        server.join().expect("server join");
+
+        drop(lock);
+        let _ = std::fs::remove_file(&meta);
+        let _ = std::fs::remove_file(&paths.lock_file);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

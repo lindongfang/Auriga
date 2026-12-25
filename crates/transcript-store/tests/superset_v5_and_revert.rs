@@ -944,3 +944,118 @@ fn trns_032_four_ranges_and_child_root_turns_after_restart()
     }
     Ok(())
 }
+
+// IMB-022。仅合成库的延迟外键在 COMMIT 阶段拒绝新代。单独核对旧页和恢复凭据。
+fn check_imb_prefix(
+    store: &TranscriptStore,
+    generation: TimelineGeneration,
+    turns: u32,
+    has_gap: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let state = store.recovery_snapshot("root")?;
+    assert!(!state.is_dirty);
+    let wm = state.watermark.expect("root watermark");
+    assert_eq!(wm.generation, generation);
+    assert_eq!(wm.last_event_seq, u64::from(turns));
+    assert_eq!(wm.next_turn_index, turns);
+    assert_eq!(wm.has_write_gap, has_gap);
+    let page = store.query_turns_page(
+        "root",
+        generation,
+        TurnPageDirection::ForwardFromFirst,
+        None,
+        10,
+    )?;
+    assert_eq!(u32::try_from(page.items.len())?, turns);
+    for (turn, item) in (0..turns).zip(page.items) {
+        assert_eq!(item.turn_index, turn);
+        assert_eq!(item.anchor_seq, u64::from(turn) + 1);
+        assert_eq!(item.event_seq, item.anchor_seq);
+        assert_eq!(item.generation, generation);
+        assert_eq!(item.item_key, format!("item-{}", item.anchor_seq));
+        assert_eq!(item.text, "ok");
+    }
+    let db = Connection::open_with_flags(store.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    for (table, expected) in [
+        ("transcript_events", turns),
+        ("session_turn_anchors", turns),
+        ("gap_ranges", u32::from(has_gap)),
+    ] {
+        let (count, correct): (u32, u32) = db.query_row(
+            &format!("SELECT count(*), count(*) FILTER (WHERE generation = ?1) FROM {table}"),
+            [generation.encode_token()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((count, correct), (expected, expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn imb_022_deferred_revert_commit_failure_keeps_prefix_and_gap()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (missing, retained) in [(1, true), (2, false)] {
+        let dir = unique_temp_dir("auriga-imb022");
+        fs::create_dir(&dir)?;
+        let db = dir.join("t.db");
+        let open =
+            || TranscriptStore::open(&db, dir.join("blobs"), TranscriptStoreConfig::default());
+        let store = open()?;
+        let old = TimelineGeneration::new(22, 1);
+        let new = TimelineGeneration::new(22, 2);
+        for turn in 0..4 {
+            store.append_delta(range_entry(old, turn, u64::from(turn) + 1))?;
+            store.record_turn_anchor("root", old, turn, &format!("turn-{turn}"))?;
+        }
+        store.reserve_delta(range_entry(old, missing, 5)).reject();
+        store.flush_session_clean("root")?;
+        let failure = store.write_failure("root").expect("gap before revert");
+        assert_eq!(failure.seq, (5, 5));
+        assert_eq!(failure.turns, Some((missing, missing)));
+        check_imb_prefix(&store, old, 4, true)?;
+        let fault = Connection::open(&db)?;
+        fault.execute_batch(
+            "CREATE TABLE imb_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE imb_pending (id INTEGER REFERENCES imb_parent(id)
+                 DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER imb_fault AFTER UPDATE OF generation ON transcript_sessions
+             WHEN OLD.root_session_id = 'root' AND OLD.generation <> NEW.generation
+             BEGIN INSERT INTO imb_pending VALUES (1); END;",
+        )?;
+        assert!(matches!(
+            store.revert_session_turns("root", new, 2),
+            Err(TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(err, _),
+                ..
+            }) if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+        ));
+        assert_eq!(store.write_failure("root"), Some(failure));
+        check_imb_prefix(&store, old, 4, true)?;
+        let rows: u32 = fault.query_row("SELECT count(*) FROM imb_pending", [], |r| r.get(0))?;
+        assert_eq!(rows, 0);
+        fault.execute_batch(
+            "DROP TRIGGER imb_fault; DROP TABLE imb_pending; DROP TABLE imb_parent;",
+        )?;
+        drop(fault);
+        store.shutdown()?;
+        drop(store);
+
+        let again = open()?;
+        check_imb_prefix(&again, old, 4, true)?;
+        let report = again.revert_session_turns("root", new, 2)?;
+        assert_eq!(report.last_event_seq, 2);
+        assert_eq!(
+            report.preserved_anchors,
+            [(0, "turn-0".to_owned()), (1, "turn-1".to_owned())]
+        );
+        check_imb_prefix(&again, new, 2, retained)?;
+        again.shutdown()?;
+        drop(again);
+        let final_store = open()?;
+        check_imb_prefix(&final_store, new, 2, retained)?;
+        final_store.shutdown()?;
+        drop(final_store);
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}

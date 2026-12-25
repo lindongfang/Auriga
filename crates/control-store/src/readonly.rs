@@ -1,6 +1,5 @@
 //! 离线维护只读访问，不打开写线程或触发迁移。
 use crate::CURRENT_CONTROL_SCHEMA_VERSION;
-use rusqlite::{Connection, OpenFlags};
 use std::{fmt, fs, path::Path, time::Duration};
 
 /// 统计只作估计，无法读取时不给出任何归档候选。
@@ -12,10 +11,7 @@ pub fn read_archived_session_ids_readonly(control_db: &Path) -> Vec<String> {
     if meta.len() == 0 {
         return Vec::new();
     }
-    let Ok(conn) = Connection::open_with_flags(
-        control_db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    let Ok(conn) = crate::connection::reader(control_db) else {
         return Vec::new();
     };
     let _ = conn.busy_timeout(Duration::ZERO);
@@ -66,11 +62,7 @@ pub fn validate_staged_sqlite_readonly(sqlite_path: &Path) -> Result<u32, Snapsh
 pub fn inspect_staged_sqlite_readonly(
     sqlite_path: &Path,
 ) -> Result<(u32, Option<crate::NodeIdentityRecord>), SnapshotError> {
-    let conn = Connection::open_with_flags(
-        sqlite_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| SnapshotError::Open)?;
+    let conn = crate::connection::reader(sqlite_path).map_err(|_| SnapshotError::Open)?;
 
     let ver: u32 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))

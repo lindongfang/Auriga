@@ -60,7 +60,7 @@ Desktop 通过 Client 访问 Node 描述的是运行时通信方向。生产编�
 ```mermaid
 flowchart TB
   subgraph LocalClients["本仓库交付客户端（Windows / macOS / Linux）"]
-    DesktopUI["@auriga/desktop-workbench (SolidJS 现行 / Vue 3 目标)<br/>多栏工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
+    DesktopUI["@auriga/desktop-workbench (Vue 3)<br/>五区工作台 | 安全消息组件 | 配对审批 | 远程开关 | 多节点会话汇总"]
     LocalCLI["auri CLI（管理与应急）<br/>无头启停 / 状态 / 配对审批 / 应急撤销 / 远程开关 / 备份 / 诊断"]
   end
 

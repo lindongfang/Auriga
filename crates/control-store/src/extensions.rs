@@ -274,9 +274,12 @@ impl SqliteControlStore {
 }
 
 #[cfg(test)]
+mod transaction_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    fn update(id: &str, revision: i64, authorized: bool) -> Mutation {
+    pub(super) fn update(id: &str, revision: i64, authorized: bool) -> Mutation {
         Mutation {
             id: id.into(),
             policy: Policy {
@@ -311,7 +314,7 @@ mod tests {
             prune_before_ms: 0,
         }
     }
-    fn fixture() -> Connection {
+    pub(super) fn fixture() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE command_idempotency(client_id TEXT,request_id TEXT,fingerprint TEXT,kind TEXT,receipt_version INTEGER,payload TEXT,created_at_ms INTEGER,PRIMARY KEY(client_id,request_id));").unwrap();
         c.execute_batch(SCHEMA).unwrap();

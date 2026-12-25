@@ -27,6 +27,9 @@ use tokio::time::timeout;
 const MOCK_MODE_ENV: &str = "AURIGA_TEST_ACP_MOCK_MODE";
 const MOCK_OUT_ENV: &str = "AURIGA_TEST_ACP_MOCK_OUT";
 
+#[path = "acp_driver_integration/budget.rs"]
+mod budget;
+
 fn main() {
     if let Ok(mode) = env::var(MOCK_MODE_ENV) {
         run_mock_acp_harness(&mode);
@@ -34,6 +37,7 @@ fn main() {
     }
 
     let tests: &[(&str, fn())] = &[
+        ("NDC-001_acp_complete_prompt_frames", budget::run),
         (
             "ACP-001_lifecycle_spawner_and_tree_reap",
             test_acp_001_lifecycle_and_reap,
@@ -119,6 +123,7 @@ fn run_mock_acp_harness(mode: &str) {
     let mut reader = BufReader::new(stdin.lock());
 
     match mode {
+        "ndc1" | "ndc2" => budget::serve(mode, &mut reader, &mut stdout),
         "hang_with_grandchild" => mock_hang_with_grandchild(&mut reader, &mut stdout),
         "non_acp_with_grandchild" => mock_non_acp_with_grandchild(&mut stdout),
         "oversized_line" => mock_oversized_line(&mut reader, &mut stdout),
@@ -305,6 +310,10 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
         match method {
             "initialize" => mock_handle_initialize(mode, trimmed, &msg, id.as_ref(), stdout),
             "session/new" => {
+                if mode == "hang_session_rpc" {
+                    std::thread::sleep(Duration::from_secs(10));
+                    return;
+                }
                 assert!(msg["params"]["cwd"].as_str().is_some());
                 if mock_uses_v1(mode) {
                     assert_eq!(msg["params"]["mcpServers"], serde_json::json!([]));
@@ -314,6 +323,10 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
                 mock_handle_session_new(trimmed, &msg, &active_session, id.as_ref(), stdout);
             }
             "session/resume" | "session/load" => {
+                if mode == "hang_session_resume" {
+                    std::thread::sleep(Duration::from_secs(10));
+                    return;
+                }
                 mock_handle_resume_or_load(
                     mode,
                     method,
@@ -324,6 +337,12 @@ fn mock_standard_loop(mode: &str, reader: &mut impl BufRead, stdout: &mut impl W
                 );
             }
             "session/prompt" => {
+                if env::var_os("AURIGA_TEST_ACP_CHECK_BLOCKS").is_some()
+                    && !trimmed.contains("TRIGGER_CRASH_WITH_SECRET")
+                {
+                    let expected = r#""prompt":[{"type":"text","text":" hdz输入\n "},{"type":"hdzblock", "seq":900719925474099312345}],"hdzextension":{ "hdzkey" : true }"#;
+                    assert!(trimmed.contains(expected), "structured input bytes changed");
+                }
                 mock_handle_prompt(mode, &msg, &active_session, id.as_ref(), reader, stdout);
             }
             "session/list" => {
@@ -609,7 +628,7 @@ fn mock_handle_resume_or_load(
         assert!(msg["params"]["sessionId"].as_str().is_some());
         assert!(mode != "v1_load_only" || method == "session/load");
     }
-    if mode == "missing_capability" {
+    if mode == "missing_capability" || mode == "v1_missing_load" {
         let resp = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -1216,24 +1235,30 @@ fn test_acp_002_version_negotiation() {
         result
             .agent_info
             .as_ref()
-            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+            .is_some_and(|raw| raw.get().contains("900719925474099312345")),
+        "握手代理信息丢失大整数"
     );
     assert!(
         result
             .agent_capabilities
             .as_ref()
-            .is_some_and(|raw| raw.get().contains("900719925474099312345"))
+            .is_some_and(|raw| raw.get().contains("900719925474099312345")),
+        "握手能力丢失大整数"
     );
     let info = c2.negotiated_info();
     assert!(info.supports_resume_session);
     assert!(!info.supports_load_session);
     assert!(!info.supports_list_sessions);
     assert!(c2.is_alive());
-    assert_eq!(
-        info.agent_info.expect("v2 implementation info").extra["x_large"].get(),
-        "900719925474099312345"
+    assert!(
+        info.agent_info.expect("v2 implementation info").extra["x_large"].get()
+            == "900719925474099312345",
+        "代理信息扩展异常"
     );
-    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
+    assert!(
+        result.extra["x_trace"].get() == "900719925474099312345",
+        "第二版握手扩展异常"
+    );
     rt.block_on(c2.shutdown()).unwrap_or_else(|e| panic!("{e}"));
     assert!(!c2.is_alive());
 
@@ -1259,7 +1284,10 @@ fn test_acp_002_version_negotiation() {
             .as_ref()
             .is_some_and(|raw| raw.get().contains("loadSession"))
     );
-    assert_eq!(result.extra["x_trace"].get(), "900719925474099312345");
+    assert!(
+        result.extra["x_trace"].get() == "900719925474099312345",
+        "第一版握手扩展异常"
+    );
     rt.block_on(c1.shutdown()).unwrap_or_else(|e| panic!("{e}"));
     assert!(!c1.is_alive());
 
@@ -1547,6 +1575,7 @@ fn verify_resume_load_and_cancel(
     );
 }
 
+#[allow(clippy::too_many_lines)]
 fn test_acp_005_unsupported_and_timeouts() {
     let rt = build_rt();
     let registry = ManagedProcessRegistry::new();
@@ -1613,15 +1642,99 @@ fn test_acp_005_unsupported_and_timeouts() {
         matches!(err_timeout, AcpDriverError::Timeout { .. }),
         "实际返回：{err_timeout:?}"
     );
+    assert!(
+        registry.snapshot().drained(),
+        "ACP-005/ACP-016 initialize 超时后受管连接与子进程必须回收归零"
+    );
+
+    // ACP-005 / ACP-016：声明 loadSession=true 但对端对 session/load 返回 -32601 -> CapabilityUnsupported。
+    let (conn_v1_load, _) = rt
+        .block_on(connect_acp(
+            Arc::clone(&registry),
+            AcpLaunchConfig::new(mock_spec("v1_missing_load", None)),
+        ))
+        .expect("v1_missing_load connect");
+    let load_err = rt
+        .block_on(conn_v1_load.session_load(&SessionLoadParams {
+            session_id: "s1".to_owned(),
+            cwd: "/tmp".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .expect_err("declared loadSession with -32601 must return CapabilityUnsupported");
+    assert!(
+        matches!(load_err, AcpDriverError::CapabilityUnsupported { .. }),
+        "实际返回：{load_err:?}"
+    );
+    rt.block_on(conn_v1_load.shutdown())
+        .expect("shutdown v1_missing_load");
+
+    // ACP-005 / ACP-016：已建连后分别扣住 session/new 与 session/resume 跨过 request_timeout，
+    // 精确返回 Timeout、立即释放待决请求槽位且停机回收归零。
+    let mut hang_new_cfg = AcpLaunchConfig::new(mock_spec("hang_session_rpc", None));
+    hang_new_cfg.request_timeout = Duration::from_millis(150);
+    let (conn_hang_new, _) = rt
+        .block_on(connect_acp(Arc::clone(&registry), hang_new_cfg))
+        .expect("connect hang_session_rpc");
+    let new_timeout = rt
+        .block_on(conn_hang_new.session_new(&SessionNewParams {
+            cwd: "/tmp".to_owned(),
+            mcp_servers: None,
+            extra: BTreeMap::new(),
+        }))
+        .expect_err("hung session/new must timeout");
+    assert!(matches!(
+        new_timeout,
+        AcpDriverError::Timeout {
+            operation: "session/new"
+        }
+    ));
+    assert!(
+        !conn_hang_new.has_pending_requests(),
+        "session/new 超时后待决槽位必须清空"
+    );
+    rt.block_on(conn_hang_new.shutdown())
+        .expect("shutdown hang_session_rpc");
+
+    let mut hang_res_cfg = AcpLaunchConfig::new(mock_spec("hang_session_resume", None));
+    hang_res_cfg.request_timeout = Duration::from_millis(150);
+    let (conn_hang_res, _) = rt
+        .block_on(connect_acp(Arc::clone(&registry), hang_res_cfg))
+        .expect("connect hang_session_resume");
+    let res_timeout = rt
+        .block_on(conn_hang_res.session_resume(&SessionResumeParams {
+            session_id: "s1".to_owned(),
+            cwd: "/tmp".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .expect_err("hung session/resume must timeout");
+    assert!(matches!(
+        res_timeout,
+        AcpDriverError::Timeout {
+            operation: "session/resume"
+        }
+    ));
+    assert!(
+        !conn_hang_res.has_pending_requests(),
+        "session/resume 超时后待决槽位必须清空"
+    );
+    rt.block_on(conn_hang_res.shutdown())
+        .expect("shutdown hang_session_resume");
+    assert!(
+        registry.snapshot().drained(),
+        "ACP-005/ACP-016 全部分支结束后受管注册表必须归零"
+    );
 }
 
 fn test_acp_006_raw_extensions_bignum_and_redaction() {
     let rt = build_rt();
     let registry = ManagedProcessRegistry::new();
+    let mut spec = mock_spec("v2_full", None);
+    spec.env_overrides
+        .insert("AURIGA_TEST_ACP_CHECK_BLOCKS".into(), "1".into());
     let (conn, mut update_rx) = rt
         .block_on(connect_acp(
             Arc::clone(&registry),
-            AcpLaunchConfig::new(mock_spec("v2_full", None)),
+            AcpLaunchConfig::new(spec),
         ))
         .unwrap_or_else(|e| panic!("连接失败：{e}"));
 
@@ -1636,14 +1749,13 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
             extra,
         }))
         .unwrap_or_else(|e| panic!("session/new 失败：{e}"));
-    assert_eq!(
-        created.extra.get("x_big_int").map(|v| v.get()),
-        Some("900719925474099312345"),
+    assert!(
+        created.extra.get("x_big_int").map(|v| v.get()) == Some("900719925474099312345"),
         "超 2^53 大整数字面量必须 100% 原样词法保真"
     );
-    assert_eq!(
-        created.extra.get("x_vendor_meta").map(|v| v.get()),
-        Some(r#"{"nested":true}"#)
+    assert!(
+        created.extra.get("x_vendor_meta").map(|v| v.get()) == Some(r#"{"nested":true}"#),
+        "会话扩展未原样返回"
     );
 
     let err = rt
@@ -1658,23 +1770,30 @@ fn test_acp_006_raw_extensions_bignum_and_redaction() {
         .unwrap_or_else(|| panic!("应返回对端业务错误"));
     let disp = err.to_string();
     let dbg = format!("{err:?}");
-    assert!(!disp.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"));
-    assert!(!dbg.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"));
+    for output in [&disp, &dbg] {
+        assert!(
+            !output.contains("TRIGGER_CRASH_WITH_SECRET_PROMPT_DO_NOT_LEAK"),
+            "ACP 回合错误含提示正文"
+        );
+    }
     assert!(!disp.contains('\n') && !disp.contains('\t'));
 
     let _ = rt
         .block_on(conn.session_prompt(&SessionPromptParams {
             session_id: created.session_id,
-            prompt: vec![raw(r#"{"type":"text","text":"ok"}"#)],
-            extra: BTreeMap::new(),
+            prompt: vec![
+                raw(r#"{"type":"text","text":" hdz输入\n "}"#),
+                raw(r#"{"type":"hdzblock", "seq":900719925474099312345}"#),
+            ],
+            extra: [("hdzextension".into(), raw(r#"{ "hdzkey" : true }"#))].into(),
         }))
         .unwrap_or_else(|e| panic!("{e}"));
     let upd1 = rt
         .block_on(update_rx.recv())
         .unwrap_or_else(|| panic!("缺少 update"));
-    assert_eq!(
-        upd1.extra.get("x_seq").map(|v| v.get()),
-        Some("900719925474099312345")
+    assert!(
+        upd1.extra.get("x_seq").map(|v| v.get()) == Some("900719925474099312345"),
+        "更新序号未原样返回"
     );
 
     rt.block_on(conn.shutdown())
@@ -2050,17 +2169,58 @@ fn verify_acp_021_unsupported_and_timeout(
             extra: BTreeMap::new(),
         }))
         .err()
-        .unwrap_or_else(|| panic!("挂起必须超时"));
+        .unwrap_or_else(|| panic!("session/list 挂起必须超时"));
     assert!(matches!(
         timeout_err,
         AcpDriverError::Timeout {
             operation: "session/list"
         }
     ));
+    assert!(
+        !conn_hang.has_pending_requests(),
+        "session/list 超时后待决请求槽位必须立即释放"
+    );
     rt.block_on(conn_hang.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
     std::thread::sleep(Duration::from_millis(80));
     assert!(!is_os_pid_alive(pid_hang));
+
+    // ACP-021：独立验证 session/delete 挂起超时、待决槽位释放、错误类型、shutdown 及进程/注册表回收。
+    let mut hang_del_cfg = AcpLaunchConfig::new(mock_spec("hang_list_delete", None));
+    hang_del_cfg.request_timeout = Duration::from_millis(150);
+    let (conn_hang_del, _rx_hang_del) = rt
+        .block_on(connect_acp(Arc::clone(registry), hang_del_cfg))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let pid_hang_del = conn_hang_del.pid().unwrap_or(0);
+    assert!(pid_hang_del > 0);
+    let del_timeout_err = rt
+        .block_on(conn_hang_del.session_delete(&SessionDeleteParams {
+            session_id: "nat-hang-del".to_owned(),
+            extra: BTreeMap::new(),
+        }))
+        .err()
+        .unwrap_or_else(|| panic!("session/delete 挂起必须超时"));
+    assert!(matches!(
+        del_timeout_err,
+        AcpDriverError::Timeout {
+            operation: "session/delete"
+        }
+    ));
+    assert!(
+        !conn_hang_del.has_pending_requests(),
+        "session/delete 超时后待决请求槽位必须立即释放"
+    );
+    rt.block_on(conn_hang_del.shutdown())
+        .unwrap_or_else(|e| panic!("session/delete 超时后 shutdown 必须成功：{e}"));
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        !is_os_pid_alive(pid_hang_del),
+        "session/delete 超时关闭后受管子进程必须彻底退出"
+    );
+    assert!(
+        registry.snapshot().drained(),
+        "session/delete 超时关闭后受管进程注册表必须彻底归零"
+    );
 }
 
 fn test_acp_021_session_list_delete_and_unsupported() {
@@ -2078,6 +2238,19 @@ fn test_pending_permission_shutdown() {
     exercise_pending_permission("permission_shutdown");
 }
 
+fn assert_pending_tool_metadata(request: &AcpPermissionRequest) {
+    let tool = request.params.tool_call().expect("v2 subject tool call");
+    assert!(
+        tool.get().contains("900719925474099312345"),
+        "工具元数据丢失大整数"
+    );
+    assert!(
+        request.params.options[0].get().contains(r#""\u0061llow""#),
+        "原生审批选项转义改变"
+    );
+    assert!(!format!("{request:?}").contains("42"), "审批请求泄漏编号");
+}
+
 fn exercise_pending_permission(mode: &str) {
     build_rt().block_on(async {
         let shutdown = mode == "permission_shutdown";
@@ -2090,16 +2263,16 @@ fn exercise_pending_permission(mode: &str) {
             Box::pin(async move {
                 match &request.request_id {
                     JsonRpcId::String(id) if !shutdown && id == "42" => {
-                        let tool = request.params.tool_call().expect("v2 subject tool call");
-                        assert!(tool.get().contains("900719925474099312345"));
-                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
-                        assert!(!format!("{request:?}").contains("42"));
+                        assert_pending_tool_metadata(&request);
                     }
                     JsonRpcId::Number(42) if !shutdown => {
                         assert!(request.params.tool_call().is_none());
                         assert!(request.params.subject.is_none());
                         assert!(!request.cancellation.is_cancelled());
-                        assert!(request.params.options[0].get().contains(r#""\u0061llow""#));
+                        assert!(
+                            request.params.options[0].get().contains(r#""\u0061llow""#),
+                            "原生审批选项转义改变"
+                        );
                         return AcpPermissionDecision {
                             outcome: PermissionDecisionOutcome::Selected {
                                 option_id: raw(r#""\u0061llow""#),
@@ -2580,12 +2753,12 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         .err()
         .unwrap_or_else(|| panic!("stderr_tos_exit 必须失败"));
     assert_eq!(err1.risk_hint(), DriverErrorHint::PolicyRestricted);
-    assert!(
-        !err1
-            .to_string()
-            .contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX")
-    );
-    assert!(!format!("{err1:?}").contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX"));
+    for output in [err1.to_string(), format!("{err1:?}")] {
+        assert!(
+            !output.contains("SYNTHETIC_SECRET_STDERR_NO_PREFIX"),
+            "错误输出含标准错误原文"
+        );
+    }
     rt.block_on(conn1.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
 
@@ -2605,8 +2778,12 @@ fn test_driver_risk_signal_stderr_drain_and_redaction() {
         .err()
         .unwrap_or_else(|| panic!("rpc_quota_secret 必须失败"));
     assert_eq!(err2.risk_hint(), DriverErrorHint::QuotaExceeded);
-    assert!(!err2.to_string().contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
-    assert!(!format!("{err2:?}").contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"));
+    for output in [err2.to_string(), format!("{err2:?}")] {
+        assert!(
+            !output.contains("SYNTHETIC_SECRET_RPC_NO_PREFIX"),
+            "错误输出含 RPC 原文"
+        );
+    }
     rt.block_on(conn2.shutdown())
         .unwrap_or_else(|e| panic!("{e}"));
 }

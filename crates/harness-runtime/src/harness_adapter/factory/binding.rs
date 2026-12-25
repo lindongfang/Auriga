@@ -1,6 +1,6 @@
 //! 每个操作持有发起时的绑定。重绑或换代替换整份记录，旧调用无法写入新记录。
 use super::{Arc, Capability as C, DriverError, HarnessCapabilities, HarnessLaunchSpec, Mutex};
-use auriga_harness_api::CapabilityObservation as O;
+use auriga_harness_api::{CapabilityObservation as O, HarnessSessionHandle, SessionOptionScope};
 use std::collections::{BTreeMap, HashMap};
 use tokio::sync::OnceCell;
 
@@ -26,9 +26,30 @@ type Flight = Arc<OnceCell<O>>;
 #[derive(Default)]
 pub(super) struct Binding {
     pub(super) snapshot: Option<HarnessCapabilities>,
+    session: Option<std::sync::Weak<dyn HarnessSessionHandle>>,
     results: Mutex<BTreeMap<C, Flight>>,
+    // 通过原描述的首项校验后，一个键至多对应一个可调用的作用域，不保存请求值。
+    denied_options: Mutex<BTreeMap<String, SessionOptionScope>>,
 }
 impl Binding {
+    pub(super) fn opened(
+        caps: HarnessCapabilities,
+        models: O,
+        structured: O,
+        session: &Arc<dyn HarnessSessionHandle>,
+    ) -> Self {
+        let results = [(C::Models, models), (C::StructuredContent, structured)]
+            .into_iter()
+            .filter(|(_, state)| *state != O::Unknown)
+            .map(|(op, state)| (op, Arc::new(OnceCell::new_with(Some(state)))))
+            .collect();
+        Self {
+            snapshot: Some(caps),
+            session: Some(Arc::downgrade(session)),
+            results: Mutex::new(results),
+            ..Self::default()
+        }
+    }
     fn results(&self) -> std::sync::MutexGuard<'_, BTreeMap<C, Flight>> {
         self.results
             .lock()
@@ -47,10 +68,30 @@ impl Binding {
     pub(super) fn denied(&self, op: C) -> bool {
         self.observed(op) == O::Unsupported
     }
+    // 索引中的空闲记录不能延长会话寿命，也不能凭先前的肯定承诺已消失的入口。
+    pub(super) fn has_content_entry(&self) -> bool {
+        self.session
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|handle| handle.structured().is_some())
+    }
     pub(super) fn deny(&self, op: C) {
         self.results()
             .insert(op, Arc::new(OnceCell::new_with(Some(O::Unsupported))));
         tracing::warn!(?op, "independent driver capability denied");
+    }
+    pub(super) fn deny_option(&self, scope: SessionOptionScope, key: &str) {
+        self.denied_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned(), scope);
+    }
+    pub(super) fn option_denied(&self, scope: SessionOptionScope, key: &str) -> bool {
+        self.denied_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            == Some(&scope)
     }
     pub(super) async fn record<T>(
         &self,
@@ -63,7 +104,7 @@ impl Binding {
         }
         result
     }
-    pub(super) fn restrict(&self, c: &mut HarnessCapabilities) {
+    fn restrict_flags(&self, c: &mut HarnessCapabilities) {
         let results = self.results();
         let allowed = |op| results.get(&op).and_then(|v| v.get()) != Some(&O::Unsupported);
         c.supports_fork &= allowed(C::ForkLatest);
@@ -71,9 +112,38 @@ impl Binding {
         c.supports_external_sessions &= allowed(C::List);
         c.supports_external_preview &= allowed(C::Preview);
         c.supports_effort &= allowed(C::Effort);
+        c.supports_image_attachments &= allowed(C::Images);
         c.supports_review &= allowed(C::Review);
         c.supports_steer &= allowed(C::Steer);
         c.supports_revert &= allowed(C::Revert);
+        c.supports_interactive_approval &= allowed(C::Approval);
+        c.supports_elicitation &= allowed(C::Elicitation);
+        c.supports_structured_diff &= allowed(C::FileDiff);
+        c.supports_usage_telemetry &= allowed(C::Usage);
+    }
+    pub(super) fn restrict(&self, c: &mut HarnessCapabilities) {
+        self.restrict_flags(c);
+        if !c.supports_effort {
+            c.supported_efforts.clear();
+        }
+        if self.denied(C::Models) {
+            c.models.clear();
+            c.default_model = None;
+        }
+        if self.denied(C::PermissionModes) {
+            c.permission_modes.clear();
+            c.default_permission_mode = None;
+        }
+        if self.denied(C::Options) {
+            c.option_descriptors.clear();
+            return;
+        }
+        let denied = self
+            .denied_options
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        c.option_descriptors
+            .retain(|d| denied.get(&d.key) != Some(&d.scope));
     }
 }
 // 一个会话句柄或一次在途请求持有一份租约。只读快照不参与计数。
@@ -81,6 +151,54 @@ impl Binding {
 pub(super) struct Lease {
     data: Arc<Binding>,
     owner: Option<(std::sync::Weak<Mutex<Index>>, Scope)>,
+}
+impl Lease {
+    pub(super) fn fork_denial_check(&self) -> Option<super::ForkDenialCheck> {
+        let (owner, key) = self.owner.clone()?;
+        // 不延长租约或阻止空闲驱逐。即便原生编号相同，记录被替换后也不再认可。
+        let dispatched = Arc::downgrade(&self.data);
+        Some(Box::new(move |spec, native| {
+            let Some(owner) = owner.upgrade() else {
+                return false;
+            };
+            if key != Scope::new(spec, native) {
+                return false;
+            }
+            let index = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = index
+                .active
+                .get(&key)
+                .map(|entry| &entry.data)
+                .or_else(|| index.idle.get(&key));
+            current.is_some_and(|data| {
+                dispatched.ptr_eq(&Arc::downgrade(data)) && data.denied(C::ForkLatest)
+            })
+        }))
+    }
+
+    pub(super) fn current_snapshot(
+        &self,
+        spec: &HarnessLaunchSpec,
+        native: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        let (owner, key) = self.owner.as_ref()?;
+        if key != &Scope::new(spec, native) {
+            return None;
+        }
+        let owner = owner.upgrade()?;
+        let index = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = &index.active.get(key)?.data;
+        if !Arc::ptr_eq(active, &self.data) {
+            return None;
+        }
+        let mut caps = active.snapshot.clone()?;
+        active.restrict(&mut caps);
+        Some(caps)
+    }
 }
 impl std::ops::Deref for Lease {
     type Target = Binding;
@@ -204,17 +322,14 @@ impl Observations {
         id: Option<&str>,
         old: &Lease,
         native: Option<&str>,
-        caps: HarnessCapabilities,
+        binding: Binding,
     ) -> Option<Lease> {
         let key = Scope::new(spec, id);
         let mut index = self.index();
         if !index.matches_open(&key, old) {
             return None;
         }
-        let data = Arc::new(Binding {
-            snapshot: Some(caps),
-            ..Binding::default()
-        });
+        let data = Arc::new(binding);
         if key.root.is_some() {
             let keep = |k: &Scope| {
                 k.harness != key.harness || k.workspace != key.workspace || k.root != key.root
@@ -252,7 +367,7 @@ impl Observations {
             if harness.is_none_or(|h| key.harness == h)
                 && workspace.is_none_or(|w| key.workspace == w)
             {
-                binding.restrict(caps);
+                binding.restrict_flags(caps);
             }
         }
     }

@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use auriga_client::device_auth::format_fingerprint_grouped;
@@ -21,8 +21,8 @@ use auriga_desktop::DesktopPaths;
 use auriga_desktop::desktop::attached_pipe::{
     AttachedClientConfig, AttachedOwnerClient, CLOSE_GUARD_EVENT, CloseGuardSummary,
     CloseRequestDecision, DesktopBootstrapState, DesktopClientSlot, DesktopCloseController,
-    DesktopEventEmitter, DisconnectCallback, HOST_DISCONNECTED_EVENT, MAIN_WINDOW_LABEL,
-    STAGE_BLOB_ID_HEADER, STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER,
+    DesktopEventEmitter, DisconnectCallback, HOST_DISCONNECTED_EVENT, InitialAttachPhase,
+    MAIN_WINDOW_LABEL, STAGE_BLOB_ID_HEADER, STAGE_BLOB_MEDIA_TYPE_HEADER, STAGE_BLOB_TTL_HEADER,
     forward_server_frame_to_main, parse_and_validate_stage_blob_request,
 };
 use auriga_desktop::desktop::blob_protocol::{MAIN_ORIGIN, handle_multinode_blob_request};
@@ -32,7 +32,9 @@ use auriga_desktop::desktop::remote_pool::{
     RemoteEventEmitter, RemoteNodePool, RemotePoolOptions,
 };
 use auriga_desktop::desktop::security::is_allowed_navigation_url;
-use auriga_desktop::logging::init_desktop_logging;
+use auriga_desktop::logging::{DesktopLog, init_desktop_logging};
+#[cfg(windows)]
+use auriga_platform::dialog::StartupStage;
 use auriga_platform::redaction::redact_sensitive_text;
 use auriga_protocol::sideband::StagedBlobInfo;
 use auriga_protocol::{ClientFrame, ServerFrame};
@@ -93,34 +95,114 @@ where
     ParseOutcome::Run(opts)
 }
 
-fn resolve_paths(opts: &DesktopCliOptions) -> Result<DesktopPaths, String> {
+fn resolve_paths(opts: &DesktopCliOptions) -> Result<DesktopPaths, auriga_platform::PlatformError> {
     match (&opts.data_dir, &opts.log_dir) {
         (Some(d), Some(l)) => DesktopPaths::from_data_dir(d, l),
         (Some(d), None) => DesktopPaths::from_data_dir(d, d.join("logs")),
         (None, Some(l)) => {
-            let mut base = DesktopPaths::resolve_default()
-                .map_err(|err| format!("解析默认数据目录失败：{err}"))?;
+            let mut base = DesktopPaths::resolve_default()?;
+            #[cfg(windows)]
+            {
+                base.log_dir = auriga_platform::paths::absolute_directory(l)?;
+            }
+            #[cfg(not(windows))]
             base.log_dir.clone_from(l);
-            return Ok(base);
+            Ok(base)
         }
         (None, None) => DesktopPaths::resolve_default(),
     }
-    .map_err(|err| format!("解析桌面宿主目录失败：{err}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StartupReadiness {
+    Pending,
+    Ready(f64),
+    Failed,
+}
+
+enum WindowBuildOutcome {
+    Ready(AppHandle, Box<WebviewWindow>),
+    Aborted,
+}
+
+struct StartupCoordinator {
+    local_slot: OnceLock<Arc<DesktopClientSlot>>,
+    readiness_rx: tokio::sync::watch::Receiver<StartupReadiness>,
+    cancel_attach: AtomicBool,
+    attach_failed: AtomicBool,
+    attach_handshake_ms: Mutex<Option<f64>>,
+}
+
+impl StartupCoordinator {
+    fn ready(slot: Arc<DesktopClientSlot>, attach_handshake_ms: f64) -> Self {
+        let local_slot = OnceLock::new();
+        let _ = local_slot.set(slot);
+        let (_tx, readiness_rx) =
+            tokio::sync::watch::channel(StartupReadiness::Ready(attach_handshake_ms));
+        Self {
+            local_slot,
+            readiness_rx,
+            cancel_attach: AtomicBool::new(false),
+            attach_failed: AtomicBool::new(false),
+            attach_handshake_ms: Mutex::new(Some(attach_handshake_ms)),
+        }
+    }
+
+    fn pending() -> (Self, tokio::sync::watch::Sender<StartupReadiness>) {
+        let (tx, readiness_rx) = tokio::sync::watch::channel(StartupReadiness::Pending);
+        (
+            Self {
+                local_slot: OnceLock::new(),
+                readiness_rx,
+                cancel_attach: AtomicBool::new(false),
+                attach_failed: AtomicBool::new(false),
+                attach_handshake_ms: Mutex::new(None),
+            },
+            tx,
+        )
+    }
+
+    fn slot(&self) -> Result<&Arc<DesktopClientSlot>, String> {
+        self.local_slot
+            .get()
+            .ok_or_else(|| "本机宿主连接尚未就绪".to_owned())
+    }
+
+    fn recorded_attach_ms(&self) -> Option<f64> {
+        self.attach_handshake_ms.lock().ok().and_then(|g| *g)
+    }
+
+    async fn wait_ready(&self) -> Result<f64, String> {
+        let mut rx = self.readiness_rx.clone();
+        loop {
+            let state = *rx.borrow_and_update();
+            match state {
+                StartupReadiness::Ready(ms) => return Ok(ms),
+                StartupReadiness::Failed => {
+                    return Err("无法附着本机节点。请检查节点状态及版本，然后重试。".to_owned());
+                }
+                StartupReadiness::Pending => {
+                    if rx.changed().await.is_err() {
+                        return Err("无法附着本机节点。请检查节点状态及版本，然后重试。".to_owned());
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct DesktopShellState {
-    local_slot: Arc<DesktopClientSlot>,
+    startup: Arc<StartupCoordinator>,
     remote_pool: Arc<RemoteNodePool>,
     close_ctrl: Arc<DesktopCloseController>,
     boot_t0: Instant,
-    attach_handshake_ms: f64,
     smoke_exit_after_ready: bool,
     smoke_exit_triggered: AtomicBool,
 }
 
 impl DesktopShellState {
-    fn build_bootstrap_state(&self) -> DesktopBootstrapState {
-        let mut state = self.local_slot.current().bootstrap_state();
+    fn build_bootstrap_state(&self, slot: &DesktopClientSlot) -> DesktopBootstrapState {
+        let mut state = slot.current().bootstrap_state();
         let (identity, key_err) = self.remote_pool.desktop_identity_snapshot();
         if let Some(id) = identity {
             state.desktop_device_id = Some(id.device_id);
@@ -181,18 +263,15 @@ impl RemoteEventEmitter for TauriRemoteEventEmitter {
     }
 }
 
-fn attach_local_frame_callback(app: &AppHandle, state: &DesktopShellState) {
+fn attach_local_frame_callback(app: &AppHandle, slot: &DesktopClientSlot) {
     let emitter = TauriMainEmitter { app: app.clone() };
-    state
-        .local_slot
-        .attach_frame_callback_once(Arc::new(move |frame| {
-            let _ = forward_server_frame_to_main(&emitter, &frame);
-        }));
+    slot.attach_frame_callback_once(Arc::new(move |frame| {
+        let _ = forward_server_frame_to_main(&emitter, &frame);
+    }));
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-fn desktop_bootstrap_state(
+async fn desktop_bootstrap_state(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, DesktopShellState>,
@@ -200,12 +279,14 @@ fn desktop_bootstrap_state(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许访问 desktop_bootstrap_state".to_owned());
     }
-    attach_local_frame_callback(&app, &state);
-    let snapshot = state.build_bootstrap_state();
+    let attach_handshake_ms = state.startup.wait_ready().await?;
+    let slot = state.startup.slot()?;
+    attach_local_frame_callback(&app, slot);
+    let snapshot = state.build_bootstrap_state(slot);
     if state.smoke_exit_after_ready && !state.smoke_exit_triggered.swap(true, Ordering::AcqRel) {
         let first_ready_ms = state.boot_t0.elapsed().as_secs_f64() * 1000.0;
         let metrics = serde_json::json!({
-            "attachHandshakeMs": state.attach_handshake_ms,
+            "attachHandshakeMs": attach_handshake_ms,
             "firstReadyMs": first_ready_ms,
         });
         println!("{metrics}");
@@ -229,7 +310,7 @@ fn desktop_send_frame(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许发送控制帧".to_owned());
     }
-    state.local_slot.current().send_frame(frame)
+    state.startup.slot()?.current().send_frame(frame)
 }
 
 #[derive(Debug, Serialize)]
@@ -294,7 +375,8 @@ async fn desktop_stage_ephemeral_blob(
     let parsed =
         parse_and_validate_stage_blob_request(blob_id_hdr, media_type_hdr, ttl_hdr, bytes.len())?;
 
-    let local_node_id = state.local_slot.current_local_node_id();
+    let slot = state.startup.slot()?;
+    let local_node_id = slot.current_local_node_id();
     if let Some(ref target_node) = target_node_id
         && local_node_id.as_str() != target_node.as_str()
     {
@@ -310,9 +392,7 @@ async fn desktop_stage_ephemeral_blob(
             .map(DesktopStagedBlob::from);
     }
 
-    state
-        .local_slot
-        .current()
+    slot.current()
         .stage_ephemeral_blob(
             &parsed.blob_id,
             &parsed.media_type,
@@ -333,7 +413,8 @@ fn desktop_query_close_guard(
         return Err("仅主窗口允许查询关窗守卫状态".to_owned());
     }
     state
-        .local_slot
+        .startup
+        .slot()?
         .current()
         .query_close_guard(Duration::from_secs(3))
 }
@@ -346,6 +427,42 @@ fn desktop_pick_directory(window: WebviewWindow) -> Result<Option<String>, Strin
     }
     // 保持最小零宽泛对话框/文件系统插件依赖；本机与远程均统一使用受控 `host_list_directories` 协议浏览目录。
     Ok(None)
+}
+
+#[tauri::command]
+#[cfg_attr(not(windows), allow(clippy::unused_async))]
+async fn desktop_write_clipboard_text(window: WebviewWindow, text: String) -> Result<(), String> {
+    use auriga_platform::clipboard::{
+        ClipboardWriteError, MAX_CLIPBOARD_TEXT_BYTES, write_owned_text_with_owner,
+    };
+
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("仅主窗口允许写入剪贴板".to_owned());
+    }
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err(ClipboardWriteError::TooLarge.code().to_owned());
+    }
+    #[cfg(windows)]
+    {
+        let hwnd = window
+            .hwnd()
+            .map(|raw| raw.0 as isize)
+            .map_err(|_| ClipboardWriteError::SystemFailed.code().to_owned())?;
+        if !auriga_platform::clipboard::is_window_foreground_or_owned(hwnd) {
+            return Err(ClipboardWriteError::Unfocused.code().to_owned());
+        }
+        let write_result = tauri::async_runtime::spawn_blocking(move || {
+            write_owned_text_with_owner(Some(hwnd), text)
+        })
+        .await
+        .map_err(|_| ClipboardWriteError::SystemFailed.code().to_owned())?;
+        write_result.map_err(|err| err.code().to_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = write_owned_text_with_owner(None, text);
+        Err(ClipboardWriteError::Unsupported.code().to_owned())
+    }
 }
 
 #[tauri::command]
@@ -375,11 +492,12 @@ fn desktop_reconnect_host(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许触发宿主重连".to_owned());
     }
-    attach_local_frame_callback(&app, &state);
-    let _boot = state.local_slot.reconnect()?;
-    let local_node_id = state.local_slot.current_local_node_id();
+    let slot = state.startup.slot()?;
+    attach_local_frame_callback(&app, slot);
+    let _boot = slot.reconnect()?;
+    let local_node_id = slot.current_local_node_id();
     state.remote_pool.disconnect_self_loopback(&local_node_id);
-    Ok(state.build_bootstrap_state())
+    Ok(state.build_bootstrap_state(slot))
 }
 
 #[tauri::command]
@@ -476,6 +594,7 @@ fn desktop_disconnect_remote_node(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许断开远程节点".to_owned());
     }
+    state.startup.slot()?;
     state.remote_pool.disconnect_node(&node_id);
     Ok(())
 }
@@ -490,6 +609,7 @@ fn desktop_remove_remote_node(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许移除远程节点".to_owned());
     }
+    state.startup.slot()?;
     state.remote_pool.remove_node(&node_id)
 }
 
@@ -502,6 +622,7 @@ fn desktop_probe_remote_connections(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许触发远程探活".to_owned());
     }
+    state.startup.slot()?;
     state.remote_pool.probe_all_connections();
     Ok(())
 }
@@ -544,7 +665,7 @@ fn desktop_inspect_tls_cert(
 }
 
 async fn respond_blob_protocol_async(
-    local_slot: &DesktopClientSlot,
+    startup: &StartupCoordinator,
     remote_pool: &Arc<RemoteNodePool>,
     is_main: bool,
     req: &Request<Vec<u8>>,
@@ -557,9 +678,12 @@ async fn respond_blob_protocol_async(
         .collect();
     let range = req.headers().get("Range").and_then(|v| v.to_str().ok());
     let method = req.method().as_str();
+    let Ok(local_slot) = startup.slot() else {
+        return empty_status_response(StatusCode::SERVICE_UNAVAILABLE);
+    };
 
     match handle_multinode_blob_request(
-        Some(local_slot),
+        Some(local_slot.as_ref()),
         remote_pool,
         is_main,
         MAIN_ORIGIN,
@@ -591,6 +715,11 @@ fn empty_status_response(status: StatusCode) -> Response<Vec<u8>> {
 
 fn main() -> ExitCode {
     let boot_t0 = Instant::now();
+    #[cfg(windows)]
+    let Ok(_installation) = auriga_platform::installation::guard_current_image() else {
+        eprintln!("auri-desktop: 安装维护尚未完成或无法确认安装状态。");
+        return ExitCode::from(1);
+    };
     let opts = match parse_desktop_args(env::args().skip(1)) {
         ParseOutcome::Run(o) => o,
         ParseOutcome::Help => {
@@ -608,36 +737,134 @@ fn main() -> ExitCode {
     run_desktop_shell(&opts, boot_t0)
 }
 
-fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
-    let paths = match resolve_paths(opts) {
-        Ok(p) => p,
-        Err(msg) => {
-            eprintln!("auri-desktop: {msg}");
-            return ExitCode::from(1);
-        }
-    };
+#[cfg(windows)]
+fn report_startup_failure(
+    stage: StartupStage,
+    code: Option<i32>,
+    detail: std::fmt::Arguments<'_>,
+    interactive: bool,
+) {
+    use std::os::windows::io::AsRawHandle as _;
 
-    if let Err(err) = fs::create_dir_all(&paths.log_dir) {
-        eprintln!("auri-desktop: 初始化桌面日志目录失败：{err}");
-        return ExitCode::from(1);
+    // GUI 进程没有标准错误句柄时，Rust 的写入仍可能报告成功。
+    let mut stderr = std::io::stderr().lock();
+    let handle = stderr.as_raw_handle();
+    let sent = !handle.is_null()
+        && handle as isize != -1
+        && writeln!(stderr, "auri-desktop: {detail}").is_ok();
+    drop(stderr);
+    if !sent && interactive {
+        auriga_platform::dialog::show_startup_failure(stage, code);
     }
+}
+
+fn prepare_desktop_directories(
+    paths: &DesktopPaths,
+    #[cfg(windows)] interactive: bool,
+) -> Result<DesktopLog, ()> {
+    if let Err(err) = fs::create_dir_all(&paths.log_dir) {
+        #[cfg(windows)]
+        report_startup_failure(
+            StartupStage::Log,
+            err.raw_os_error(),
+            format_args!(
+                "stage=log-dir category={:?} os_error={}",
+                err.kind(),
+                err.raw_os_error()
+                    .map_or_else(|| "unavailable".to_owned(), |n| n.to_string())
+            ),
+            interactive,
+        );
+        #[cfg(not(windows))]
+        eprintln!("auri-desktop: 初始化桌面日志目录失败：{err}");
+        return Err(());
+    }
+    // Windows 正式桌面没有控制台，创建 WebView 配置目录之前就要能记录失败。
+    #[cfg(windows)]
+    let log_writer = init_desktop_logging(&paths.log_dir);
     let profile_dir = paths.data_dir.join("webview-profile");
     if let Err(err) = fs::create_dir_all(&profile_dir) {
+        #[cfg(windows)]
+        report_webview_failure(StartupStage::Profile, err.raw_os_error(), interactive);
+        #[cfg(not(windows))]
         eprintln!(
             "auri-desktop: 创建桌面 WebView 配置目录失败（{}）：{err}",
             profile_dir.display()
         );
-        return ExitCode::from(1);
+        return Err(());
     }
 
-    let _log_writer = init_desktop_logging(&paths.log_dir);
+    #[cfg(not(windows))]
+    let log_writer = init_desktop_logging(&paths.log_dir);
 
-    let client_cfg = match load_desktop_client_config(&paths.data_dir) {
-        Ok(cfg) => cfg,
+    Ok(log_writer)
+}
+
+fn prepare_desktop_startup(opts: &DesktopCliOptions) -> Result<(DesktopPaths, DesktopLog), ()> {
+    let paths = match resolve_paths(opts) {
+        Ok(p) => p,
         Err(err) => {
-            eprintln!("auri-desktop: 加载桌面客户端配置失败：{err}");
-            return ExitCode::from(1);
+            #[cfg(windows)]
+            report_startup_failure(
+                StartupStage::Resolve,
+                match &err {
+                    auriga_platform::PlatformError::Io { source, .. } => source.raw_os_error(),
+                    _ => None,
+                },
+                format_args!("解析桌面宿主目录失败：{err}"),
+                !opts.smoke_exit_after_ready,
+            );
+            #[cfg(not(windows))]
+            eprintln!("auri-desktop: 解析桌面宿主目录失败：{err}");
+            return Err(());
         }
+    };
+
+    let log = prepare_desktop_directories(
+        &paths,
+        #[cfg(windows)]
+        !opts.smoke_exit_after_ready,
+    )?;
+    Ok((paths, log))
+}
+
+fn load_startup_client_config(
+    data_dir: &std::path::Path,
+    #[cfg(windows)] interactive: bool,
+    #[cfg(not(windows))] _interactive: bool,
+) -> Result<auriga_desktop::desktop::client_config::DesktopClientConfig, ()> {
+    match load_desktop_client_config(data_dir) {
+        Ok(cfg) => Ok(cfg),
+        Err(err) => {
+            #[cfg(windows)]
+            {
+                let logged = auriga_desktop::logging::startup_error_written(|| {
+                    tracing::error!("加载桌面客户端配置失败：{err}");
+                });
+                let code = err
+                    .rsplit_once(" os_error=")
+                    .and_then(|(_, n)| n.parse().ok());
+                report_startup_failure(
+                    StartupStage::Config,
+                    code,
+                    format_args!("加载桌面客户端配置失败：{err}"),
+                    !logged && interactive,
+                );
+            }
+            #[cfg(not(windows))]
+            eprintln!("auri-desktop: 加载桌面客户端配置失败：{err}");
+            Err(())
+        }
+    }
+}
+
+fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
+    let Ok((paths, _log_writer)) = prepare_desktop_startup(opts) else {
+        return ExitCode::from(1);
+    };
+    let Ok(client_cfg) = load_startup_client_config(&paths.data_dir, !opts.smoke_exit_after_ready)
+    else {
+        return ExitCode::from(1);
     };
 
     let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
@@ -650,54 +877,316 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let mut attach_cfg = AttachedClientConfig::for_paths(paths.clone());
     attach_cfg.allow_linux_keyfile_fallback = allow_linux_fallback;
 
-    let initial_client = match AttachedOwnerClient::connect_or_spawn(
-        &attach_cfg,
-        Some(Arc::clone(&on_disconnect)),
-    ) {
-        Ok(client) => Arc::new(client),
-        Err(err) => {
-            eprintln!("auri-desktop: 附着本机宿主失败：{err}");
-            return ExitCode::from(1);
+    let Ok(attach_phase) =
+        AttachedOwnerClient::begin_connect_or_spawn(&attach_cfg, Some(Arc::clone(&on_disconnect)))
+    else {
+        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
+        #[cfg(windows)]
+        if !opts.smoke_exit_after_ready {
+            auriga_platform::dialog::show_attachment_failure();
         }
-    };
-    let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
-    let local_slot = Arc::new(DesktopClientSlot::new(
-        attach_cfg,
-        initial_client,
-        Some(on_disconnect),
-    ));
-
-    let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
-    let remote_pool = RemoteNodePool::for_window(
-        &paths.data_dir,
-        key_policy,
-        Some(Arc::clone(&local_slot)),
-        Arc::new(auriga_desktop::desktop::remote_pool::NoopRemoteEventEmitter),
-        &client_cfg,
-        &RemotePoolOptions::default(),
-    );
-
-    let close_ctrl = Arc::new(DesktopCloseController::default());
-    let Ok(app) = build_desktop_tauri_app(
-        &paths,
-        &local_slot,
-        &remote_pool,
-        &close_ctrl,
-        boot_t0,
-        attach_handshake_ms,
-        opts.smoke_exit_after_ready,
-        app_handle_slot,
-    ) else {
-        remote_pool.shutdown();
-        local_slot.close_current();
         return ExitCode::from(1);
     };
 
-    let code = run_desktop_event_loop(app, &local_slot, &remote_pool, &close_ctrl);
+    let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
+    let close_ctrl = Arc::new(DesktopCloseController::default());
+    let app_handle_slot_for_exit = Arc::clone(&app_handle_slot);
+
+    let Ok((startup, remote_pool, window_tx, startup_thread)) = init_startup_context(
+        attach_phase,
+        &paths.data_dir,
+        key_policy,
+        &client_cfg,
+        attach_cfg,
+        on_disconnect,
+        boot_t0,
+        opts.smoke_exit_after_ready,
+    ) else {
+        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
+        #[cfg(windows)]
+        if !opts.smoke_exit_after_ready {
+            auriga_platform::dialog::show_attachment_failure();
+        }
+        return ExitCode::from(1);
+    };
+
+    let Ok(app) = build_desktop_tauri_app(
+        &paths,
+        &startup,
+        &remote_pool,
+        &close_ctrl,
+        boot_t0,
+        opts.smoke_exit_after_ready,
+        app_handle_slot,
+        window_tx,
+    ) else {
+        startup.cancel_attach.store(true, Ordering::Release);
+        if let Some(handle) = startup_thread {
+            let _ = handle.join();
+        }
+        remote_pool.shutdown();
+        if let Some(slot) = startup.local_slot.get() {
+            slot.close_current();
+        }
+        return ExitCode::from(1);
+    };
+
+    let code = run_desktop_event_loop(
+        app,
+        &startup,
+        &remote_pool,
+        &close_ctrl,
+        &app_handle_slot_for_exit,
+    );
+    startup.cancel_attach.store(true, Ordering::Release);
+    if let Some(handle) = startup_thread {
+        let _ = handle.join();
+    }
+    if startup.attach_failed.load(Ordering::Acquire) {
+        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
+        #[cfg(windows)]
+        if !opts.smoke_exit_after_ready {
+            auriga_platform::dialog::show_attachment_failure();
+        }
+        return ExitCode::from(1);
+    }
     if code == 0 {
+        if !opts.smoke_exit_after_ready
+            && let Some(attach_handshake_ms) = startup.recorded_attach_ms()
+        {
+            tracing::debug!(
+                target: "auriga_desktop::startup",
+                desktop_pid = std::process::id(),
+                attach_handshake_ms,
+                "initial_attach"
+            );
+        }
         ExitCode::SUCCESS
     } else {
         ExitCode::from(u8::try_from(code).unwrap_or(1))
+    }
+}
+
+type StartupContext = (
+    Arc<StartupCoordinator>,
+    Arc<RemoteNodePool>,
+    Option<mpsc::SyncSender<WindowBuildOutcome>>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn init_startup_context(
+    attach_phase: InitialAttachPhase,
+    data_dir: &std::path::Path,
+    key_policy: DesktopDeviceKeyPolicy,
+    client_cfg: &auriga_desktop::desktop::client_config::DesktopClientConfig,
+    attach_cfg: AttachedClientConfig,
+    on_disconnect: DisconnectCallback,
+    boot_t0: Instant,
+    smoke_exit_after_ready: bool,
+) -> Result<StartupContext, ()> {
+    match attach_phase {
+        InitialAttachPhase::Connected(client) => {
+            let attach_handshake_ms = boot_t0.elapsed().as_secs_f64() * 1000.0;
+            let local_slot = Arc::new(DesktopClientSlot::new(
+                attach_cfg,
+                Arc::new(client),
+                Some(on_disconnect),
+            ));
+            let remote_pool = RemoteNodePool::for_window(
+                data_dir,
+                key_policy,
+                Some(Arc::clone(&local_slot)),
+                Arc::new(auriga_desktop::desktop::remote_pool::NoopRemoteEventEmitter),
+                client_cfg,
+                &RemotePoolOptions::default(),
+            );
+            let startup = Arc::new(StartupCoordinator::ready(local_slot, attach_handshake_ms));
+            Ok((startup, remote_pool, None, None))
+        }
+        InitialAttachPhase::SpawnedPending(pending) => {
+            let remote_pool = RemoteNodePool::for_pending_window(
+                data_dir,
+                key_policy,
+                Arc::new(auriga_desktop::desktop::remote_pool::NoopRemoteEventEmitter),
+                client_cfg,
+                &RemotePoolOptions::default(),
+            );
+            let (startup_raw, ready_tx) = StartupCoordinator::pending();
+            let startup = Arc::new(startup_raw);
+            let (window_tx, window_rx) = mpsc::sync_channel::<WindowBuildOutcome>(1);
+            let startup_for_bg = Arc::clone(&startup);
+            let pool_for_bg = Arc::clone(&remote_pool);
+            let Ok(bg_handle) = std::thread::Builder::new()
+                .name("auriga-desktop-startup".to_owned())
+                .spawn(move || {
+                    run_spawned_attach_worker(
+                        pending,
+                        attach_cfg,
+                        on_disconnect,
+                        boot_t0,
+                        smoke_exit_after_ready,
+                        &startup_for_bg,
+                        &pool_for_bg,
+                        &ready_tx,
+                        &window_rx,
+                    );
+                })
+            else {
+                remote_pool.shutdown();
+                return Err(());
+            };
+            Ok((startup, remote_pool, Some(window_tx), Some(bg_handle)))
+        }
+    }
+}
+
+fn await_attach_and_device_identity(
+    pending: auriga_desktop::desktop::attached_pipe::PendingSpawnedAttach,
+    data_dir: &std::path::Path,
+    boot_t0: Instant,
+    startup: &Arc<StartupCoordinator>,
+    remote_pool: &Arc<RemoteNodePool>,
+) -> Result<(AttachedOwnerClient, f64), String> {
+    // 仅在桌面已确认锁空闲并亲自拉起同目录官方节点后，与节点启动及握手并发初始化独立槽位的桌面设备身份；
+    // Windows 全新数据根下先只读等待节点写入锁元数据并让出极短窗口，让节点稳定先占 TPM 队头，桌面紧随排入队列，
+    // 将节点 SQLite 建表、监听绑定与本地握手完全重叠到桌面设备密钥初始化耗时内；
+    // 两者全部完成后才显示主窗口并放行 bootstrap，保持启动同步语义与零提前就绪。
+    #[cfg(windows)]
+    let lock_meta_path = {
+        let keys_dir = data_dir.join("keys");
+        let has_existing_desktop_key = keys_dir.join("desktop_device.tpm.slot").exists()
+            || keys_dir.join("desktop_device.dpapi").exists();
+        (!has_existing_desktop_key).then(|| {
+            auriga_platform::lock::DirectoryLock::metadata_path(&data_dir.join("host.lock"))
+        })
+    };
+    #[cfg(not(windows))]
+    let _ = data_dir;
+    std::thread::scope(|scope| {
+        let identity_handle = scope.spawn(|| {
+            #[cfg(windows)]
+            if let Some(meta_path) = lock_meta_path.as_ref() {
+                let yield_deadline = Instant::now() + Duration::from_millis(100);
+                while !startup.cancel_attach.load(Ordering::Acquire)
+                    && !meta_path.exists()
+                    && Instant::now() < yield_deadline
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if !startup.cancel_attach.load(Ordering::Acquire) && meta_path.exists() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            if !startup.cancel_attach.load(Ordering::Acquire) {
+                remote_pool.initialize_device_identity();
+            }
+        });
+        let attach_outcome = pending
+            .finish_cancellable(&startup.cancel_attach)
+            .map(|client| (client, boot_t0.elapsed().as_secs_f64() * 1000.0));
+        let _ = identity_handle.join();
+        attach_outcome
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_spawned_attach_worker(
+    pending: auriga_desktop::desktop::attached_pipe::PendingSpawnedAttach,
+    attach_cfg: AttachedClientConfig,
+    on_disconnect: DisconnectCallback,
+    boot_t0: Instant,
+    smoke_exit_after_ready: bool,
+    startup: &Arc<StartupCoordinator>,
+    remote_pool: &Arc<RemoteNodePool>,
+    ready_tx: &tokio::sync::watch::Sender<StartupReadiness>,
+    window_rx: &mpsc::Receiver<WindowBuildOutcome>,
+) {
+    let attach_res = await_attach_and_device_identity(
+        pending,
+        &attach_cfg.paths.data_dir,
+        boot_t0,
+        startup,
+        remote_pool,
+    );
+    let Ok((client, attach_handshake_ms)) = attach_res else {
+        if !startup.cancel_attach.load(Ordering::Acquire) {
+            startup.attach_failed.store(true, Ordering::Release);
+        }
+        let _ = ready_tx.send(StartupReadiness::Failed);
+        if let Ok(WindowBuildOutcome::Ready(app_handle, _)) = window_rx.recv() {
+            app_handle.exit(1);
+        }
+        return;
+    };
+
+    if startup.cancel_attach.load(Ordering::Acquire) {
+        client.close_client();
+        let _ = ready_tx.send(StartupReadiness::Failed);
+        return;
+    }
+
+    let slot = Arc::new(DesktopClientSlot::new(
+        attach_cfg,
+        Arc::new(client),
+        Some(on_disconnect),
+    ));
+    if !remote_pool.set_local_slot(Arc::clone(&slot))
+        || startup.local_slot.set(Arc::clone(&slot)).is_err()
+    {
+        slot.close_current();
+        startup.attach_failed.store(true, Ordering::Release);
+        let _ = ready_tx.send(StartupReadiness::Failed);
+        if let Ok(WindowBuildOutcome::Ready(app_handle, _)) = window_rx.recv() {
+            app_handle.exit(1);
+        }
+        return;
+    }
+    if let Ok(mut guard) = startup.attach_handshake_ms.lock() {
+        *guard = Some(attach_handshake_ms);
+    }
+
+    if !smoke_exit_after_ready {
+        remote_pool.connect_all_saved();
+    }
+
+    let Ok(WindowBuildOutcome::Ready(app_handle, window)) = window_rx.recv() else {
+        let _ = ready_tx.send(StartupReadiness::Failed);
+        return;
+    };
+    if startup.cancel_attach.load(Ordering::Acquire) {
+        let _ = ready_tx.send(StartupReadiness::Failed);
+        return;
+    }
+
+    let ready_tx_main = ready_tx.clone();
+    let app_for_show = app_handle.clone();
+    let dispatch = app_handle.run_on_main_thread(move || {
+        #[cfg(windows)]
+        let shown = window_step(
+            StartupStage::Show,
+            !smoke_exit_after_ready,
+            window.show(),
+            |code| app_for_show.exit(code),
+        )
+        .is_some();
+        #[cfg(not(windows))]
+        let shown = match window.show() {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("auri-desktop: 显示主窗口失败：{err}");
+                app_for_show.exit(1);
+                false
+            }
+        };
+        if shown {
+            let _ = ready_tx_main.send(StartupReadiness::Ready(attach_handshake_ms));
+        } else {
+            let _ = ready_tx_main.send(StartupReadiness::Failed);
+        }
+    });
+    if dispatch.is_err() {
+        let _ = ready_tx.send(StartupReadiness::Failed);
     }
 }
 
@@ -718,13 +1207,15 @@ fn make_disconnect_callback(app_handle_slot: &Arc<Mutex<Option<AppHandle>>>) -> 
 
 fn run_desktop_event_loop(
     app: tauri::App,
-    local_slot: &Arc<DesktopClientSlot>,
+    startup: &Arc<StartupCoordinator>,
     remote_pool: &Arc<RemoteNodePool>,
     close_ctrl: &Arc<DesktopCloseController>,
+    app_handle_slot: &Arc<Mutex<Option<AppHandle>>>,
 ) -> i32 {
-    let local_slot_for_run = Arc::clone(local_slot);
+    let startup_for_run = Arc::clone(startup);
     let remote_pool_for_run = Arc::clone(remote_pool);
     let close_ctrl_for_run = Arc::clone(close_ctrl);
+    let app_handle_slot_for_run = Arc::clone(app_handle_slot);
     app.run_return(move |app_handle, event| {
         if let RunEvent::WindowEvent {
             label,
@@ -732,8 +1223,9 @@ fn run_desktop_event_loop(
             ..
         } = &event
             && label == MAIN_WINDOW_LABEL
+            && let Some(slot) = startup_for_run.local_slot.get()
         {
-            let current_client = local_slot_for_run.current();
+            let current_client = slot.current();
             if let CloseRequestDecision::PreventAndWarn(guard) = close_ctrl_for_run
                 .evaluate_close_request(&current_client, Duration::from_millis(300))
             {
@@ -742,35 +1234,194 @@ fn run_desktop_event_loop(
             }
         }
         if let RunEvent::Exit = event {
-            local_slot_for_run.close_current();
+            startup_for_run.cancel_attach.store(true, Ordering::Release);
+            if let Some(slot) = startup_for_run.local_slot.get() {
+                slot.clear_frame_callback();
+            }
+            remote_pool_for_run.set_event_emitter(Arc::new(
+                auriga_desktop::desktop::remote_pool::NoopRemoteEventEmitter,
+            ));
+            if let Ok(mut guard) = app_handle_slot_for_run.lock() {
+                *guard = None;
+            }
+            if let Some(slot) = startup_for_run.local_slot.get() {
+                slot.close_current();
+            }
             remote_pool_for_run.shutdown();
         }
     })
 }
 
+#[cfg(windows)]
+fn report_webview_failure(step: StartupStage, code: Option<i32>, interactive: bool) {
+    let stage = match step {
+        StartupStage::Profile => "profile",
+        StartupStage::Build => "build",
+        StartupStage::Show => "show",
+        _ => unreachable!("WebView stage"),
+    };
+    let detail = match code {
+        Some(n) if stage == "profile" => n.to_string(),
+        Some(n) => format!("0x{n:08X}"),
+        None => "unavailable".to_owned(),
+    };
+    let logged = auriga_desktop::logging::startup_error_written(|| {
+        tracing::error!(stage, os_error = detail.as_str(), "WebView 初始化失败");
+    });
+    report_startup_failure(
+        step,
+        code,
+        format_args!("WebView stage={stage} code={detail}"),
+        interactive && !logged,
+    );
+}
+
+#[cfg(windows)]
+fn webview_hresult(error: &str) -> Option<u32> {
+    // Tauri 封装了底层错误类型。仅接受锁定版本的 WebView2 系统码字段，绝不输出原始错误。
+    let fields = error.strip_prefix(concat!(
+        "runtime error: failed to create webview: WebView2 error: ",
+        "WindowsError(Error { code: HRESULT(0x"
+    ))?;
+    let (hex, _) = fields.split_once("), message: ")?;
+    if hex.len() != 8 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+#[cfg(windows)]
+fn window_step<T>(
+    stage: StartupStage,
+    interactive: bool,
+    result: tauri::Result<T>,
+    exit: impl FnOnce(i32),
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(err) => {
+            let code = webview_hresult(&err.to_string()).map(u32::cast_signed);
+            report_webview_failure(stage, code, interactive);
+            // setup 返回 Err 会触发框架 panic。请求事件循环退出，沿用 Exit 的资源释放流程。
+            exit(1);
+            None
+        }
+    }
+}
+
+#[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
+fn setup_main_window(
+    app: &mut tauri::App,
+    profile_dir: &std::path::Path,
+    startup: &Arc<StartupCoordinator>,
+    remote_pool: &Arc<RemoteNodePool>,
+    smoke_exit_after_ready: bool,
+    app_handle_slot: &Arc<Mutex<Option<AppHandle>>>,
+    window_tx: Option<mpsc::SyncSender<WindowBuildOutcome>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let app_handle = app.handle().clone();
+    if let Ok(mut guard) = app_handle_slot.lock() {
+        *guard = Some(app_handle.clone());
+    }
+    remote_pool.set_event_emitter(Arc::new(TauriRemoteEventEmitter {
+        app: app_handle.clone(),
+    }));
+    let builder =
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title("Auriga Workbench")
+            .inner_size(1180.0, 760.0)
+            .data_directory(profile_dir.to_path_buf())
+            .on_navigation(|url| is_allowed_navigation_url(MAIN_ORIGIN, url.as_str()))
+            .on_new_window(|_, _| NewWindowResponse::Deny);
+    #[cfg(target_os = "windows")]
+    let builder = builder.decorations(false).shadow(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    if let Some(tx) = window_tx {
+        let window = builder.visible(false).build();
+        #[cfg(windows)]
+        let Some(window) = window_step(
+            StartupStage::Build,
+            !smoke_exit_after_ready,
+            window,
+            |code| {
+                startup.cancel_attach.store(true, Ordering::Release);
+                let _ = tx.send(WindowBuildOutcome::Aborted);
+                app.handle().exit(code);
+            },
+        ) else {
+            return Ok(());
+        };
+        #[cfg(not(windows))]
+        let window = match window {
+            Ok(w) => w,
+            Err(err) => {
+                startup.cancel_attach.store(true, Ordering::Release);
+                let _ = tx.send(WindowBuildOutcome::Aborted);
+                return Err(err.into());
+            }
+        };
+        // 保持窗口隐藏直到后台附着握手与设备身份初始化完成，再由主线程显示并放行 bootstrap。
+        let _ = tx.send(WindowBuildOutcome::Ready(app_handle, Box::new(window)));
+        return Ok(());
+    }
+
+    let window = std::thread::scope(|scope| {
+        scope.spawn(|| remote_pool.initialize_device_identity());
+        builder.visible(false).build()
+    });
+    #[cfg(windows)]
+    let Some(window) = window_step(
+        StartupStage::Build,
+        !smoke_exit_after_ready,
+        window,
+        |code| app.handle().exit(code),
+    ) else {
+        return Ok(());
+    };
+    #[cfg(not(windows))]
+    let window = window?;
+    if !smoke_exit_after_ready {
+        remote_pool.connect_all_saved();
+    }
+    #[cfg(windows)]
+    let _ = window_step(
+        StartupStage::Show,
+        !smoke_exit_after_ready,
+        window.show(),
+        |code| app.handle().exit(code),
+    );
+    #[cfg(not(windows))]
+    window.show()?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_desktop_tauri_app(
     paths: &DesktopPaths,
-    local_slot: &Arc<DesktopClientSlot>,
+    startup: &Arc<StartupCoordinator>,
     remote_pool: &Arc<RemoteNodePool>,
     close_ctrl: &Arc<DesktopCloseController>,
     boot_t0: Instant,
-    attach_handshake_ms: f64,
     smoke_exit_after_ready: bool,
     app_handle_slot: Arc<Mutex<Option<AppHandle>>>,
+    window_tx: Option<mpsc::SyncSender<WindowBuildOutcome>>,
 ) -> Result<tauri::App, ()> {
     let profile_dir = paths.data_dir.join("webview-profile");
-    let local_for_blob = Arc::clone(local_slot);
+    let startup_for_blob = Arc::clone(startup);
     let pool_for_blob = Arc::clone(remote_pool);
     let pool_for_setup = Arc::clone(remote_pool);
+    let startup_for_setup = Arc::clone(startup);
 
     tauri::Builder::default()
         .manage(DesktopShellState {
-            local_slot: Arc::clone(local_slot),
+            startup: Arc::clone(startup),
             remote_pool: Arc::clone(remote_pool),
             close_ctrl: Arc::clone(close_ctrl),
             boot_t0,
-            attach_handshake_ms,
             smoke_exit_after_ready,
             smoke_exit_triggered: AtomicBool::new(false),
         })
@@ -780,6 +1431,7 @@ fn build_desktop_tauri_app(
             desktop_stage_ephemeral_blob,
             desktop_query_close_guard,
             desktop_pick_directory,
+            desktop_write_clipboard_text,
             desktop_confirm_close_window,
             desktop_reconnect_host,
             desktop_remote_send_frame,
@@ -795,45 +1447,23 @@ fn build_desktop_tauri_app(
         ])
         .register_asynchronous_uri_scheme_protocol("auriga-blob", move |context, req, responder| {
             let is_main = context.webview_label() == MAIN_WINDOW_LABEL;
-            let local_slot = Arc::clone(&local_for_blob);
+            let startup = Arc::clone(&startup_for_blob);
             let remote_pool = Arc::clone(&pool_for_blob);
             tauri::async_runtime::spawn(async move {
-                let resp =
-                    respond_blob_protocol_async(&local_slot, &remote_pool, is_main, &req).await;
+                let resp = respond_blob_protocol_async(&startup, &remote_pool, is_main, &req).await;
                 responder.respond(resp);
             });
         })
         .setup(move |app| {
-            let app_handle = app.handle().clone();
-            if let Ok(mut guard) = app_handle_slot.lock() {
-                *guard = Some(app_handle.clone());
-            }
-            pool_for_setup.set_event_emitter(Arc::new(TauriRemoteEventEmitter { app: app_handle }));
-            let builder = WebviewWindowBuilder::new(
+            setup_main_window(
                 app,
-                MAIN_WINDOW_LABEL,
-                WebviewUrl::App("index.html".into()),
+                &profile_dir,
+                &startup_for_setup,
+                &pool_for_setup,
+                smoke_exit_after_ready,
+                &app_handle_slot,
+                window_tx,
             )
-            .title("Auriga Workbench")
-            .inner_size(1180.0, 760.0)
-            .data_directory(profile_dir.clone())
-            .on_navigation(|url| is_allowed_navigation_url(MAIN_ORIGIN, url.as_str()))
-            .on_new_window(|_, _| NewWindowResponse::Deny);
-            #[cfg(target_os = "windows")]
-            let builder = builder.decorations(false).shadow(true);
-            #[cfg(target_os = "macos")]
-            let builder = builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
-            let window = std::thread::scope(|scope| {
-                scope.spawn(|| pool_for_setup.initialize_device_identity());
-                builder.visible(false).build()
-            })?;
-            if !smoke_exit_after_ready {
-                pool_for_setup.connect_all_saved();
-            }
-            window.show()?;
-            Ok(())
         })
         .build(tauri::generate_context!())
         .map_err(|err| {
@@ -844,6 +1474,59 @@ fn build_desktop_tauri_app(
 #[cfg(test)]
 mod tests {
     use super::{ParseOutcome, parse_desktop_args};
+
+    #[cfg(windows)]
+    #[test]
+    fn log_only_resolves_relative_and_rejects_empty() {
+        let mut opts = super::DesktopCliOptions {
+            log_dir: Some("br05-log".into()),
+            ..Default::default()
+        };
+        let paths = super::resolve_paths(&opts).unwrap();
+        assert_eq!(
+            paths.log_dir,
+            std::env::current_dir().unwrap().join("br05-log")
+        );
+        opts.log_dir = Some(std::path::PathBuf::new());
+        assert!(super::resolve_paths(&opts).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn window_failure_reports_only_known_codes_and_requests_exit_once() {
+        let error = concat!(
+            "runtime error: failed to create webview: WebView2 error: ",
+            "WindowsError(Error { code: HRESULT(0x8000FFFF), message: \"private-marker\" })"
+        );
+        assert_eq!(super::webview_hresult(error), Some(0x8000_FFFF));
+        for bad in ["0000", "8000FFFF1", "8000XXXF", "+0000001"] {
+            assert_eq!(
+                super::webview_hresult(&error.replace("8000FFFF", bad)),
+                None
+            );
+        }
+        assert_eq!(
+            super::webview_hresult("private-marker HRESULT(0x8000FFFF)"),
+            None
+        );
+        for stage in [super::StartupStage::Build, super::StartupStage::Show] {
+            let mut exits = Vec::new();
+            assert_eq!(
+                super::window_step(stage, false, Ok(7), |code| exits.push(code)),
+                Some(7)
+            );
+            assert_eq!(
+                super::window_step::<()>(
+                    stage,
+                    false,
+                    Err(tauri::Error::WebviewNotFound),
+                    |code| exits.push(code)
+                ),
+                None
+            );
+            assert_eq!(exits, [1]);
+        }
+    }
 
     #[test]
     fn parses_linux_keyfile_fallback_and_rejects_removed_mode_flag() {

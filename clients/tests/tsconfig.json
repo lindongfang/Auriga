@@ -1,10 +1,12 @@
 {
-  "extends": "../tsconfig.base.json",
+  "extends": "../apps/desktop/tsconfig.json",
   "compilerOptions": {
-    "composite": false,
-    "declaration": false,
-    "declarationMap": false,
-    "noEmit": true
+    "types": ["vite/client", "node"],
+    "resolveJsonModule": true
   },
-  "include": ["./*.ts"]
+  "include": [
+    "./**/*.ts",
+    "../playwright*.ts",
+    "../apps/desktop/vite.config.ts"
+  ]
 }

@@ -62,6 +62,99 @@ fn raw(s: &str) -> Box<RawValue> {
     RawValue::from_string(s.to_owned()).expect("valid fixture JSON")
 }
 
+#[tokio::test]
+async fn ndc_007_unaddressable_permission_is_cancelled_before_publication() {
+    let route = NativeSessionRoute::new("root".into(), AcpProtocolGeneration::V1, false);
+    let (tx, mut events) = mpsc::channel(1);
+    let router = build_acp_permission_router(Arc::new(OnceLock::from(route)), &tx, WAIT);
+    let valid = r#"{"optionId":42,"kind":"allow_once"}"#;
+    for (a, b) in [
+        (
+            valid,
+            r#"{"optionId":"42","kind":"reject","label":{},"name":"same"}"#,
+        ),
+        (
+            r#"{"optionId":"allow_once","kind":"allow_once"}"#,
+            r#"{"optionId":"allow_\u006fnce","kind":"reject"}"#,
+        ),
+        (valid, r#"{"optionId":42,"kind":"reject"}"#),
+        (valid, r#"[7,"same","same","allow_once"]"#),
+        (valid, "7"),
+        (valid, "null"),
+        (valid, r#"{"name":"missing"}"#),
+        (valid, r#"{"optionId":7,"optionId":8}"#),
+    ] {
+        for (left, right) in [(a, b), (b, a)] {
+            let params = serde_json::from_str(&format!(
+                r#"{{"sessionId":"root","toolCall":{{"toolCallId":"id"}},"options":[{left},{right}]}}"#
+            )).unwrap();
+            let (_commit, response_committed) = oneshot::channel();
+            let result = router(&params).unwrap()(AcpPermissionRequest {
+                request_id: JsonRpcId::Number(7),
+                params,
+                cancellation: CancellationToken::new(),
+                response_committed,
+            });
+            let reply = tokio::select! {
+                reply = timeout(Duration::from_secs(2), result) => reply.expect("cancellation stalled"),
+                _ = events.recv() => panic!("invalid permission published"),
+            };
+            assert!(matches!(
+                reply.outcome,
+                PermissionDecisionOutcome::Cancelled
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn ndc_007_unique_second_permission_preserves_raw_identifier_in_both_orders() {
+    let route = NativeSessionRoute::new("root".into(), AcpProtocolGeneration::V1, false);
+    let (tx, mut events) = mpsc::channel(1);
+    let router = build_acp_permission_router(Arc::new(OnceLock::from(route)), &tx, WAIT);
+    let escaped = r#""allow_\u006fnce""#;
+    for (a, b) in [("42", escaped), (escaped, "42")] {
+        let params = serde_json::from_str(&format!(
+            r#"{{"sessionId":"root","toolCall":{{"toolCallId":"id"}},"options":[{{"optionId":{a},"name":"same"}},{{"optionId":{b},"label":{{}},"name":"same"}}]}}"#
+        )).unwrap();
+        let (commit, response_committed) = oneshot::channel();
+        let reply = router(&params).unwrap()(AcpPermissionRequest {
+            request_id: JsonRpcId::Number(7),
+            params,
+            cancellation: CancellationToken::new(),
+            response_committed,
+        });
+        let selected = async {
+            let Some(Event::PermissionRequested(req)) = events.recv().await else {
+                panic!("missing approval");
+            };
+            assert_eq!(req.options.len(), 2);
+            let option = &req.options[1];
+            assert!(option.label.as_deref() == Some("same") && option.option_id_raw_json == b);
+            req.responder
+                .send(HarnessPermissionDecision::Selected {
+                    option_id_raw_json: option.option_id_raw_json.clone(),
+                })
+                .expect("second option");
+            assert!(req.response_committed.await.unwrap());
+        };
+        let confirm = async {
+            assert!(
+                matches!(reply.await.outcome, PermissionDecisionOutcome::Selected { option_id } if option_id.get() == b)
+            );
+            commit.send(true).unwrap();
+        };
+        timeout(WAIT, async { tokio::join!(confirm, selected) })
+            .await
+            .unwrap();
+        assert!(events.try_recv().is_err());
+    }
+}
+
 fn check_answer(decision: DriverElicitationDecision) -> bool {
     match decision {
         DriverElicitationDecision::Cancelled => false,
@@ -170,7 +263,7 @@ fn codex_invocation(
     response_committed: oneshot::Receiver<bool>,
 ) -> Option<Invocation> {
     let route = NativeThreadRoute::new("root".into());
-    assert!(route.register_subagent_if_valid("root", "child"));
+    route.prepare_publications(&["child".into()]);
     let published = route.subagent_publisher("child").expect("registered child");
     let owner = Arc::clone(&route.reverse_requests);
     let root = Arc::new(OnceLock::from(route));
@@ -430,13 +523,13 @@ enum Publication {
     Shutdown,
 }
 
-async fn child_case(path: Path, action: Publication) {
+async fn child_case(path: Path, action: Publication, source: &str) {
     let wait = if matches!(action, Publication::Expire) {
         Duration::from_millis(10)
     } else {
         WAIT
     };
-    let mut req = start(path, "child", wait).expect("registered child");
+    let mut req = start(path, source, wait).expect("registered child");
     // 单次轮询确保回调确已进入等待。同一线程在下次轮询前同时置位取消与发布。
     assert!(!*req.published.borrow());
     assert!(req.callback.as_mut().now_or_never().is_none());
@@ -477,7 +570,26 @@ async fn child_case(path: Path, action: Publication) {
 async fn four_routes_wait_for_child_publication_and_fail_closed_on_cancel() {
     for path in PATHS {
         assert!(start(path, "foreign", WAIT).is_none());
-        assert!(start(path, " child ", WAIT).is_none());
+        assert!(start(path, " foreign ", WAIT).is_none());
+        match path {
+            Path::AcpApproval | Path::CodexApproval => assert!(start(path, "  ", WAIT).is_none()),
+            Path::AcpQuestion => {
+                let blank = json!({"sessionId":"  ", "questions":sample_questions()});
+                assert!(parse_acp_elicitation_params(&raw(&blank.to_string())).is_err());
+            }
+            Path::CodexQuestion => {
+                let blank = json!({"threadId":"  ", "questions":sample_questions()});
+                assert!(parse_codex_user_input_params(&raw(&blank.to_string())).is_err());
+            }
+        }
+        let sources = match path {
+            Path::AcpApproval | Path::AcpQuestion => {
+                assert!(start(path, " child ", WAIT).is_none());
+                &["child"][..]
+            }
+            // Codex 仅以协议层已确认的规范线程键查找同一个发布信号。
+            Path::CodexApproval | Path::CodexQuestion => &["child", " child "][..],
+        };
         for action in [
             Publication::Publish,
             Publication::Expire,
@@ -486,9 +598,11 @@ async fn four_routes_wait_for_child_publication_and_fail_closed_on_cancel() {
             Publication::Close,
             Publication::Shutdown,
         ] {
-            timeout(Duration::from_secs(2), child_case(path, action))
-                .await
-                .unwrap_or_else(|_| panic!("{path:?} {action:?} stalled"));
+            for source in sources {
+                timeout(Duration::from_secs(2), child_case(path, action, source))
+                    .await
+                    .unwrap_or_else(|_| panic!("{path:?} {action:?} stalled"));
+            }
         }
     }
 }

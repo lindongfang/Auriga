@@ -34,13 +34,12 @@ pub struct CodexUserInputOptionWire {
 impl fmt::Debug for CodexUserInputOptionWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodexUserInputOptionWire")
-            .field("id", &self.id)
             .field("label", &"[REDACTED]")
             .field(
                 "description",
                 &self.description.as_ref().map(|_| "[REDACTED]"),
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -72,14 +71,13 @@ pub struct CodexUserInputQuestionWire {
 impl fmt::Debug for CodexUserInputQuestionWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodexUserInputQuestionWire")
-            .field("id", &self.id)
             .field("header", &self.header.as_ref().map(|_| "[REDACTED]"))
             .field("question", &"[REDACTED]")
             .field("is_other", &self.is_other)
             .field("is_secret", &self.is_secret)
             .field("multi_select", &self.multi_select)
             .field("options_len", &self.options.as_ref().map_or(0, Vec::len))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -102,11 +100,8 @@ pub struct CodexUserInputParamsWire {
 impl fmt::Debug for CodexUserInputParamsWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodexUserInputParamsWire")
-            .field("thread_id", &self.thread_id)
-            .field("turn_id", &self.turn_id)
-            .field("item_id", &self.item_id)
             .field("questions_len", &self.questions.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -273,9 +268,6 @@ pub struct CodexUserInputRequest {
 impl fmt::Debug for CodexUserInputRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CodexUserInputRequest")
-            .field("thread_id", &self.thread_id)
-            .field("turn_id", &self.turn_id)
-            .field("item_id", &self.item_id)
             .field("questions_len", &self.questions.len())
             .field("allow_custom_input", &self.allow_custom_input)
             .finish_non_exhaustive()
@@ -319,8 +311,10 @@ mod tests {
             parse_codex_user_input_params(&raw).expect("parse codex");
         assert!(allow_custom);
         assert_eq!(questions.len(), 2);
-        assert_eq!(questions[0].options[0].id, "opt_1");
-        assert_eq!(questions[0].options[1].id, "opt_2");
+        assert!(
+            questions[0].options[0].id == "opt_1" && questions[0].options[1].id == "opt_2",
+            "提问选项编号异常"
+        );
 
         // 显式重复 id 时确定性生成 `#2` 后缀
         let dup_id_raw = RawValue::from_string(
@@ -339,8 +333,10 @@ mod tests {
         )
         .expect("raw dup");
         let (_, dup_q, _) = parse_codex_user_input_params(&dup_id_raw).expect("parse dup");
-        assert_eq!(dup_q[0].options[0].id, "same_id");
-        assert_eq!(dup_q[0].options[1].id, "same_id#2");
+        assert!(
+            dup_q[0].options[0].id == "same_id" && dup_q[0].options[1].id == "same_id#2",
+            "重复选项编号异常"
+        );
 
         let decision = DriverElicitationDecision::Submit {
             answers: vec![DriverElicitationAnswer {
@@ -350,14 +346,15 @@ mod tests {
             custom_note: Some("ELICIT_NOTE_SENTINEL".to_owned()),
         };
         let encoded = build_codex_user_input_response_value(&questions, &decision);
-        assert_eq!(
-            encoded,
-            json!({
-                "answers": {
-                    "q_env": { "answers": ["ELICIT_LABEL_SENTINEL"] },
-                    "q_free": { "answers": ["ELICIT_NOTE_SENTINEL"] }
-                }
-            })
+        assert!(
+            encoded
+                == json!({
+                    "answers": {
+                        "q_env": { "answers": ["ELICIT_LABEL_SENTINEL"] },
+                        "q_free": { "answers": ["ELICIT_NOTE_SENTINEL"] }
+                    }
+                }),
+            "提问回复编码异常"
         );
 
         let dbg = format!("{wire:?} {questions:?} {decision:?}");
@@ -368,10 +365,7 @@ mod tests {
             "ELICIT_DESC_SENTINEL",
             "ELICIT_NOTE_SENTINEL",
         ] {
-            assert!(
-                !dbg.contains(sentinel),
-                "Codex Debug 泄漏哨兵 {sentinel}: {dbg}"
-            );
+            assert!(!dbg.contains(sentinel), "Codex 提问调试输出含敏感内容");
         }
     }
 }

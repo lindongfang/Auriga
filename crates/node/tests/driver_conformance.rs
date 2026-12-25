@@ -26,12 +26,34 @@ macro_rules! suite {
             async fn cancel_isolated_from_sibling() {
                 run::<$fixture>(Scenario::Cancel).await;
             }
+
+            #[tokio::test]
+            async fn formatting_preserves_launch_and_input() {
+                for formatted in [false, true] {
+                    run::<$fixture>(Scenario::Input {
+                        formatted,
+                        custom: false,
+                    })
+                    .await;
+                }
+            }
         }
     };
 }
 
 suite!(standard_acp, Acp);
 suite!(native_codex, Codex);
+
+#[tokio::test]
+async fn declarative_acp_preserves_prefix_environment_and_input() {
+    for formatted in [false, true] {
+        run::<Acp>(Scenario::Input {
+            formatted,
+            custom: true,
+        })
+        .await;
+    }
+}
 
 #[tokio::test]
 async fn detects_false_resume_claim() {

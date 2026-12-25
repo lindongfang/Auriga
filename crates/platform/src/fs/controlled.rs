@@ -17,6 +17,12 @@ type Identity = (u64, u64);
 mod cleanup;
 #[path = "identity.rs"]
 mod identity;
+#[cfg(windows)]
+#[path = "preparation.rs"]
+mod preparation;
+#[cfg(all(test, windows))]
+#[path = "preparation_tests.rs"]
+mod preparation_tests;
 pub use cleanup::TreeCleanup;
 pub use identity::DirectoryIdentity;
 
@@ -124,6 +130,9 @@ fn fail_at(stage: Stage) -> Result<(), Fault> {
 
 pub struct Directory {
     path: PathBuf,
+    // 创建时使用系统返回的绝对路径。对外的工作目录沿用规范拼写。
+    #[cfg(windows)]
+    native_path: PathBuf,
     pin: DirectoryIdentity,
     #[cfg(windows)]
     _ancestors: Vec<File>,
@@ -187,7 +196,9 @@ impl Directory {
         let original = (temporary, os::open(path, true, false)?);
         let path = path.canonicalize()?;
         #[cfg(windows)]
-        let path = crate::paths::normalize_windows_canonical_path(&path);
+        let native_path = path;
+        #[cfg(windows)]
+        let path = crate::paths::normalize_windows_canonical_path(&native_path);
         #[cfg(windows)]
         let ancestors = os::pin_ancestors(&path, || Ok(()))?;
         #[cfg(windows)]
@@ -205,6 +216,8 @@ impl Directory {
             path,
             #[cfg(windows)]
             _ancestors: ancestors,
+            #[cfg(windows)]
+            native_path,
             parent: None,
             private: false,
         }))
@@ -266,6 +279,8 @@ impl Directory {
             pin: DirectoryIdentity::bind(handle)?,
             #[cfg(windows)]
             _ancestors: Vec::new(),
+            #[cfg(windows)]
+            native_path: self.native_path.join(name),
             path: self.path.join(name),
             private,
             parent: Some(Arc::clone(self)),
@@ -282,11 +297,15 @@ impl Directory {
     /// 创建失败或复用时权限不满足。
     pub fn private(self: &Arc<Self>, name: &str) -> Result<Arc<Self>, Fault> {
         valid(name)?;
+        #[cfg(windows)]
+        let _preparation = preparation::Preparation::acquire(self.pin.id, name);
         self.check()?;
         match self.exclusive(name) {
             Ok(created) => {
                 // 共享目录复用时不保留独占删除权。先核验重开后的身份。
                 let id = created.dir.pin.id;
+                #[cfg(all(test, windows))]
+                preparation_tests::created(name, id);
                 drop(created);
                 let dir = self.child(name, true, false)?;
                 if dir.pin.id != id {
@@ -377,7 +396,7 @@ impl Exclusive {
             budget.check()?;
             self.dir.check()?;
             match self.remove_with_budget(budget) {
-                Err(e) if e.disposition() == Disposition::RetryWithIdentity => budget.retry()?,
+                Err(e) if budget.should_retry(e) => budget.retry()?,
                 other => return other,
             }
         }
@@ -524,7 +543,7 @@ impl OwnedFile {
                     self.parent.check()?;
                     return Ok(false);
                 }
-                Err(e) if e.disposition() == Disposition::RetryWithIdentity => budget.retry()?,
+                Err(e) if budget.should_retry(e) => budget.retry()?,
                 Err(e) => return Err(e.at(Stage::Remove)),
             }
         }
@@ -535,6 +554,7 @@ pub struct Budget {
     deadline: Instant,
     retries: u8,
     attempts: u8,
+    single_attempt: bool,
     #[cfg(all(windows, feature = "test-support"))]
     release_on_retry: Option<File>,
     wait: Duration,
@@ -552,6 +572,7 @@ impl Budget {
             deadline: deadline.min(Instant::now() + Duration::from_secs(2)),
             retries: 8,
             attempts: 0,
+            single_attempt: false,
             #[cfg(all(windows, feature = "test-support"))]
             release_on_retry: None,
             wait: Duration::from_millis(200),
@@ -575,6 +596,19 @@ impl Budget {
             .ok_or_else(|| Fault::new(Kind::Budget))?;
         Ok(())
     }
+    /// 每项只尝试一次，保留原生拒绝。正常的次数或时限耗尽仍报告预算不足。
+    #[must_use]
+    pub fn single_attempt() -> Self {
+        Self {
+            single_attempt: true,
+            ..Self::default()
+        }
+    }
+
+    fn should_retry(&self, fault: Fault) -> bool {
+        !self.single_attempt && fault.disposition() == Disposition::RetryWithIdentity
+    }
+
     /// 禁止文件系统重试，首次清理仍受原遍历预算约束。
     pub fn disable_retries(&mut self) {
         self.retries = 0;

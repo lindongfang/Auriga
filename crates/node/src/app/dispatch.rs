@@ -6,8 +6,20 @@ use crate::domain::ops::{CommandAuthRequirement as Auth, command_operation_meta}
 
 impl ControlPlaneApp {
     /// 在受 `(clientId, requestId)` 两级有界幂等与在途防重保护下执行控制指令。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn execute_idempotent_command(
         &self,
+        grant: &ConnectionGrant,
+        request_id: &str,
+        command: CommandPayload,
+    ) -> CommandOutcome {
+        self.execute_in_group(self.lease_owner(grant), grant, request_id, command)
+            .await
+    }
+
+    pub(crate) async fn execute_in_group(
+        &self,
+        owner: super::LeaseOwner,
         grant: &ConnectionGrant,
         request_id: &str,
         command: CommandPayload,
@@ -66,7 +78,7 @@ impl ControlPlaneApp {
                 &command,
                 &subject,
                 move || async move {
-                    self.dispatch_authorized_command(request_id, grant, command_for_exec)
+                    self.dispatch_authorized_command(request_id, owner, grant, command_for_exec)
                         .await
                 },
             )
@@ -159,6 +171,7 @@ impl ControlPlaneApp {
     async fn dispatch_authorized_command(
         &self,
         request_id: &str,
+        owner: super::LeaseOwner,
         grant: &ConnectionGrant,
         command: CommandPayload,
     ) -> CommandOutcome {
@@ -216,7 +229,14 @@ impl ControlPlaneApp {
             | CommandPayload::BlobLeaseRelease(_)
             | CommandPayload::HostListDirectories(_)
             | CommandPayload::HostCreateDirectory(_) => {
-                self.dispatch_session_write_command(grant, command).await
+                self.dispatch_session_write_command(
+                    #[cfg(feature = "test-support")]
+                    request_id,
+                    owner,
+                    grant,
+                    command,
+                )
+                .await
             }
             CommandPayload::PushTargetRegister(params) => map_outcome(
                 self.push_target_register(grant, params).await,
@@ -231,7 +251,8 @@ impl ControlPlaneApp {
             CommandPayload::SessionArchive(_)
             | CommandPayload::SessionDeleteHard(_)
             | CommandPayload::ExternalSessionPrompt(_) => {
-                self.dispatch_lifecycle_write_command(grant, command).await
+                self.dispatch_lifecycle_write_command(owner, grant, command)
+                    .await
             }
             CommandPayload::StorageStats(_) | CommandPayload::StorageCompactCold(_) => {
                 self.dispatch_storage_command(grant, command).await
@@ -282,6 +303,8 @@ impl ControlPlaneApp {
 
     async fn dispatch_session_write_command(
         &self,
+        #[cfg(feature = "test-support")] request_id: &str,
+        owner: super::LeaseOwner,
         grant: &ConnectionGrant,
         command: CommandPayload,
     ) -> CommandOutcome {
@@ -316,7 +339,14 @@ impl ControlPlaneApp {
                 "更新会话配置失败",
             ),
             CommandPayload::SessionPrompt(params) => map_prompt_outcome(
-                self.session_prompt_detailed(grant, write, params).await,
+                self.session_prompt_detailed(
+                    owner,
+                    write,
+                    params,
+                    #[cfg(feature = "test-support")]
+                    Some(request_id.to_owned()),
+                )
+                .await,
                 CommandResponse::SessionPrompt,
                 "提交提示词失败",
             ),
@@ -326,7 +356,7 @@ impl ControlPlaneApp {
                 "取消会话失败",
             ),
             CommandPayload::SessionSteer(params) => map_outcome(
-                self.session_steer(grant, write, params).await,
+                self.session_steer_in_group(owner, write, params).await,
                 CommandResponse::SessionSteer,
                 "活跃回合实时插话失败",
             ),
@@ -353,7 +383,7 @@ impl ControlPlaneApp {
                 "提交结构化提问裁决失败",
             ),
             CommandPayload::BlobLeaseRelease(params) => map_outcome(
-                self.release_ephemeral_blob(grant, write, params).await,
+                self.release_ephemeral_blob(owner, write, params).await,
                 CommandResponse::BlobLeaseRelease,
                 "释放临时附件租约失败",
             ),
@@ -406,6 +436,7 @@ impl ControlPlaneApp {
 
     async fn dispatch_lifecycle_write_command(
         &self,
+        owner: super::LeaseOwner,
         grant: &ConnectionGrant,
         command: CommandPayload,
     ) -> CommandOutcome {
@@ -435,7 +466,7 @@ impl ControlPlaneApp {
                     return unauthorized_outcome("当前连接范围无外部会话恢复与写入权限");
                 };
                 map_prompt_outcome(
-                    self.external_session_prompt_detailed(grant, write, params)
+                    self.external_session_prompt_detailed(owner, write, params)
                         .await,
                     CommandResponse::ExternalSessionPrompt,
                     "恢复或提示外部原生会话失败",

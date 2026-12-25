@@ -25,6 +25,24 @@ const MACOS_BACKUP_EXCLUDE_PLIST: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1c,
 ];
 
+/// Windows 目录入口仅解析相对输入，保留绝对路径的原始拼写及端点标识。
+///
+/// # Errors
+/// 目录为空或系统无法解析相对目录。
+#[cfg(windows)]
+pub fn absolute_directory(path: impl Into<PathBuf>) -> Result<PathBuf, PlatformError> {
+    let path = path.into();
+    if path.as_os_str().is_empty() {
+        return Err(PlatformError::InvalidPath {
+            context: "目录不能为空",
+        });
+    }
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    std::path::absolute(path).map_err(|err| PlatformError::io("解析绝对目录", err))
+}
+
 /// 解析当前用户的系统默认应用数据与日志目录。
 ///
 /// # Errors
@@ -410,6 +428,26 @@ mod tests {
             "auriga-paths-{label}-{}-{id:x}",
             std::process::id()
         ))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directories_resolve_relative_input_once_and_preserve_spelling() {
+        let relative = Path::new("br05-uncreated");
+        let resolved = absolute_directory(relative).unwrap();
+        assert_eq!(resolved, std::env::current_dir().unwrap().join(relative));
+        for absolute in [
+            r"c:\Work\A\..\B",
+            r"\\?\C:\Work\A",
+            r"\\server\share\dir",
+            r"\\?\UNC\server\share\dir",
+        ] {
+            assert_eq!(
+                absolute_directory(Path::new(absolute)).unwrap().as_os_str(),
+                absolute
+            );
+        }
+        assert!(absolute_directory(Path::new("")).is_err());
     }
 
     #[test]
