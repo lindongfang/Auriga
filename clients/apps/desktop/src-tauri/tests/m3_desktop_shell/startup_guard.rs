@@ -71,13 +71,15 @@ struct WaitOutputError {
     daemon_reachable: Option<bool>,
     lock_state: &'static str,
     desktop_stages: String,
+    linux_env: String,
+    linux_wait: String,
 }
 
 impl std::fmt::Display for WaitOutputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "phase={} stage={} child_exited={} exit_code={:?} exit_elapsed_ms={:?} elapsed_ms={} stdout_bytes={} stdout_eof={} stderr_bytes={} stderr_eof={} stderr_truncated={} stderr_summary={:?} daemon_reachable={:?} lock_state={} desktop_stages={:?}",
+            "phase={} stage={} child_exited={} exit_code={:?} exit_elapsed_ms={:?} elapsed_ms={} stdout_bytes={} stdout_eof={} stderr_bytes={} stderr_eof={} stderr_truncated={} stderr_summary={:?} daemon_reachable={:?} lock_state={} desktop_stages={:?} linux_env={:?} linux_wait={:?}",
             self.phase,
             self.stage,
             self.child_exited,
@@ -92,9 +94,224 @@ impl std::fmt::Display for WaitOutputError {
             self.stderr_summary,
             self.daemon_reachable,
             self.lock_state,
-            self.desktop_stages
+            self.desktop_stages,
+            self.linux_env,
+            self.linux_wait
         )
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum EnvFlag {
+    Set,
+    #[default]
+    Unset,
+}
+
+impl EnvFlag {
+    const fn from_bool(value: bool) -> Self {
+        if value { Self::Set } else { Self::Unset }
+    }
+
+    const fn as_bool_str(self) -> &'static str {
+        match self {
+            Self::Set => "true",
+            Self::Unset => "false",
+        }
+    }
+
+    const fn as_set_str(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Unset => "unset",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LinuxGraphicsEnvFlags {
+    display_set: EnvFlag,
+    wayland_set: EnvFlag,
+    dbus_addr_set: EnvFlag,
+    xdg_bus_sock: EnvFlag,
+    at_bridge_off: EnvFlag,
+    portal_env_set: EnvFlag,
+    webkit_dmabuf_off: EnvFlag,
+}
+
+fn format_linux_graphics_env(flags: LinuxGraphicsEnvFlags) -> String {
+    format!(
+        "display={} wayland={} dbus_addr={} xdg_bus_sock={} at_bridge_off={} portal_env={} webkit_dmabuf_off={}",
+        flags.display_set.as_bool_str(),
+        flags.wayland_set.as_bool_str(),
+        flags.dbus_addr_set.as_bool_str(),
+        flags.xdg_bus_sock.as_bool_str(),
+        flags.at_bridge_off.as_bool_str(),
+        flags.portal_env_set.as_set_str(),
+        flags.webkit_dmabuf_off.as_bool_str()
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_graphics_env() -> String {
+    let non_empty =
+        |name: &str| EnvFlag::from_bool(std::env::var_os(name).is_some_and(|val| !val.is_empty()));
+    let xdg_bus_sock = EnvFlag::from_bool(
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|val| !val.is_empty())
+            .is_some_and(|dir| fs::symlink_metadata(PathBuf::from(dir).join("bus")).is_ok()),
+    );
+    format_linux_graphics_env(LinuxGraphicsEnvFlags {
+        display_set: non_empty("DISPLAY"),
+        wayland_set: non_empty("WAYLAND_DISPLAY"),
+        dbus_addr_set: non_empty("DBUS_SESSION_BUS_ADDRESS"),
+        xdg_bus_sock,
+        at_bridge_off: EnvFlag::from_bool(
+            std::env::var("NO_AT_BRIDGE").is_ok_and(|v| v.trim() == "1"),
+        ),
+        portal_env_set: non_empty("GTK_USE_PORTAL"),
+        webkit_dmabuf_off: EnvFlag::from_bool(
+            std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_ok_and(|v| v.trim() == "1"),
+        ),
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn probe_linux_graphics_env() -> String {
+    "n/a".to_owned()
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LinuxWaitChildCounts {
+    dbus: usize,
+    at_spi: usize,
+    portal: usize,
+    webkit: usize,
+    auri: usize,
+    other: usize,
+}
+
+impl LinuxWaitChildCounts {
+    const fn total(self) -> usize {
+        self.dbus + self.at_spi + self.portal + self.webkit + self.auri + self.other
+    }
+
+    fn record_comm(&mut self, comm: &str) {
+        match classify_linux_child_comm(comm) {
+            "dbus" => self.dbus += 1,
+            "at_spi" => self.at_spi += 1,
+            "portal" => self.portal += 1,
+            "webkit" => self.webkit += 1,
+            "auri" => self.auri += 1,
+            _ => self.other += 1,
+        }
+    }
+}
+
+/// 仅接受纯 ASCII 标识符构成的内核等待通道名，严禁回显路径、空白或自由正文。
+fn sanitize_wchan_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return "running".to_owned();
+    }
+    if trimmed.len() <= 48
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        trimmed.to_owned()
+    } else {
+        "invalid".to_owned()
+    }
+}
+
+/// 将 Linux 子进程短名收敛到固定白名单类别，绝不透出自由进程名原文。
+fn classify_linux_child_comm(comm: &str) -> &'static str {
+    let lower = comm.trim().to_ascii_lowercase();
+    if lower.contains("at-spi") || lower.contains("atspi") {
+        "at_spi"
+    } else if lower.contains("portal") || lower.starts_with("xdg-desktop-por") {
+        "portal"
+    } else if lower.contains("dbus") {
+        "dbus"
+    } else if lower.contains("webkit") || lower.contains("bwrap") {
+        "webkit"
+    } else if lower.starts_with("auri") {
+        "auri"
+    } else {
+        "other"
+    }
+}
+
+fn format_linux_wait_summary(
+    wchan: Option<&str>,
+    threads: Option<usize>,
+    children: LinuxWaitChildCounts,
+) -> String {
+    let safe_wchan = wchan.map_or_else(|| "unavailable".to_owned(), sanitize_wchan_token);
+    let threads_text = threads.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+    format!(
+        "wchan={safe_wchan} threads={threads_text} children={}(dbus={},at_spi={},portal={},webkit={},auri={},other={})",
+        children.total(),
+        children.dbus,
+        children.at_spi,
+        children.portal,
+        children.webkit,
+        children.auri,
+        children.other
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn sample_linux_wait_state(pid: u32) -> String {
+    let wchan_raw = fs::read_to_string(format!("/proc/{pid}/wchan")).ok();
+    let threads = fs::read_dir(format!("/proc/{pid}/task"))
+        .ok()
+        .map(|entries| entries.flatten().count());
+    let mut children = LinuxWaitChildCounts::default();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(stat) = fs::read(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some(open) = stat.iter().position(|b| *b == b'(') else {
+                continue;
+            };
+            let Some(close) = stat.iter().rposition(|b| *b == b')') else {
+                continue;
+            };
+            if close <= open {
+                continue;
+            }
+            let Ok(rest) = std::str::from_utf8(&stat[close + 1..]) else {
+                continue;
+            };
+            let Some(ppid) = rest
+                .split_ascii_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if ppid == pid {
+                let comm = String::from_utf8_lossy(&stat[open + 1..close]);
+                children.record_comm(&comm);
+            }
+        }
+    }
+    format_linux_wait_summary(wchan_raw.as_deref(), threads, children)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sample_linux_wait_state(_pid: u32) -> String {
+    "n/a".to_owned()
 }
 
 /// 仅在目标锁文件已存在时做只读探测，绝不在文件不存在时创建 `host.lock`。
@@ -278,6 +495,36 @@ const STDERR_CLASS_RULES: &[(&str, &[&str], &[&str])] = &[
             "g_dbus",
             "gdbus",
         ],
+        &[],
+    ),
+    (
+        "at_spi_accessibility",
+        &["at-spi", "org.a11y", "dbind-warning", "accessibility bus"],
+        &[],
+    ),
+    (
+        "xdg_portal_service",
+        &["xdg-desktop-portal", "org.freedesktop.portal", "portal"],
+        &[],
+    ),
+    (
+        "dbus_service_unknown",
+        &["serviceunknown", "not provided by any .service"],
+        &[],
+    ),
+    (
+        "dbus_connect_or_autolaunch",
+        &[
+            "autolaunch",
+            "dbus_session_bus_address",
+            "failed to connect to socket",
+            "g_dbus_connection",
+        ],
+        &[],
+    ),
+    (
+        "session_manager_register",
+        &["failed to register client", "sessionmanager"],
         &[],
     ),
     (
@@ -514,6 +761,7 @@ impl StartupRun {
         spec.stdout = ProcessStdio::Piped;
         spec.stderr = ProcessStdio::Piped;
         self.start(&spec);
+        let child_pid = self.children.last().unwrap().group.pid();
         let redact_roots = [self.root.path.as_path(), self.dir.as_path()];
         let sample = wait_for_output_with_phase(
             self.children.last_mut().unwrap(),
@@ -527,6 +775,12 @@ impl StartupRun {
             err.daemon_reachable = Some(LocalOwnerStream::try_connect(&self.endpoint).is_ok());
             err.lock_state = probe_lock_state(&self.root.sub("data").join("host.lock"));
             err.desktop_stages = extract_desktop_startup_stages_since(&log_file, log_offset);
+            err.linux_env = probe_linux_graphics_env();
+            err.linux_wait = if err.stage == "timeout" && !err.child_exited {
+                sample_linux_wait_state(child_pid)
+            } else {
+                "n/a".to_owned()
+            };
             panic!("desktop smoke failed: {err}")
         });
         // 在解析、状态断言和后续计时前登记身份。提前出错由 Drop 独立查找。
@@ -813,6 +1067,8 @@ impl OutputCaptureState {
             daemon_reachable: None,
             lock_state: "n/a",
             desktop_stages: "n/a".to_owned(),
+            linux_env: "n/a".to_owned(),
+            linux_wait: "n/a".to_owned(),
         })
     }
 }
@@ -1304,4 +1560,101 @@ fn desk_002_wait_for_output_distinguishes_exited_child_with_open_stdout_pipe() {
         .terminate_and_wait(Duration::from_secs(2))
         .expect("reap running child group");
     assert_eq!(running.group.reap_state(), ReapState::Confirmed);
+}
+
+#[test]
+fn desk_002_linux_dbus_subclasses_env_and_wait_summary_are_redacted() {
+    // 1. 验证细粒度 GTK/D-Bus 子分类在保留原主分类的同时可区分 AT-SPI、SessionManager、Portal 与总线连接故障，且零泄漏。
+    let samples = [
+        (
+            "(auri-desktop:24599): dbind-WARNING **: 14:20:08.123: AT-SPI: Error retrieving accessibility bus address: org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided by any .service files (/home/alice/secret)",
+            &[
+                "gtk_display_or_glib",
+                "dbus_or_portal",
+                "at_spi_accessibility",
+                "dbus_service_unknown",
+            ][..],
+            "alice",
+        ),
+        (
+            "(auri-desktop:24599): Gtk-WARNING **: 14:20:08.123: Failed to register client: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.SessionManager was not provided by any .service files token=SECRET_SM",
+            &[
+                "gtk_display_or_glib",
+                "dbus_or_portal",
+                "dbus_service_unknown",
+                "session_manager_register",
+            ][..],
+            "SECRET_SM",
+        ),
+        (
+            "GDBus.Error:org.freedesktop.portal.Desktop failed for /run/user/1001/private-portal-sock",
+            &["dbus_or_portal", "xdg_portal_service"][..],
+            "private-portal-sock",
+        ),
+        (
+            "g_dbus_connection: Failed to connect to socket unix:path=/run/user/1001/secret-bus via autolaunch",
+            &["dbus_or_portal", "dbus_connect_or_autolaunch"][..],
+            "secret-bus",
+        ),
+    ];
+    for (raw, expected_classes, forbidden) in samples {
+        let (summary, truncated) =
+            sanitize_stderr_summary(raw.as_bytes(), false, &[], STDERR_DIAG_SUMMARY_LIMIT);
+        assert!(!truncated);
+        for class in expected_classes {
+            assert!(
+                summary.contains(class),
+                "脱敏分类摘要应包含 {class}：{summary}"
+            );
+        }
+        assert!(
+            !summary.contains(forbidden),
+            "脱敏分类摘要不得泄漏敏感片段 {forbidden}：{summary}"
+        );
+    }
+
+    // 2. 验证 Linux 图形/D-Bus 环境布尔摘要仅含固定标签与布尔值。
+    let env_summary = format_linux_graphics_env(LinuxGraphicsEnvFlags {
+        display_set: EnvFlag::from_bool(true),
+        wayland_set: EnvFlag::from_bool(false),
+        dbus_addr_set: EnvFlag::from_bool(false),
+        xdg_bus_sock: EnvFlag::from_bool(true),
+        at_bridge_off: EnvFlag::from_bool(false),
+        portal_env_set: EnvFlag::from_bool(false),
+        webkit_dmabuf_off: EnvFlag::from_bool(true),
+    });
+    assert_eq!(
+        env_summary,
+        "display=true wayland=false dbus_addr=false xdg_bus_sock=true at_bridge_off=false portal_env=unset webkit_dmabuf_off=true"
+    );
+
+    // 3. 验证内核等待通道与子进程分类白名单过滤，拒绝任何路径/注入字符或自由进程名原文。
+    assert_eq!(sanitize_wchan_token("do_sys_poll\n"), "do_sys_poll");
+    assert_eq!(sanitize_wchan_token("0"), "running");
+    assert_eq!(sanitize_wchan_token("   "), "running");
+    assert_eq!(sanitize_wchan_token("/home/alice/secret"), "invalid");
+    assert_eq!(sanitize_wchan_token("poll; rm -rf"), "invalid");
+    assert_eq!(sanitize_wchan_token(&"a".repeat(64)), "invalid");
+
+    let mut counts = LinuxWaitChildCounts::default();
+    for comm in [
+        "dbus-launch",
+        "at-spi-bus-laun",
+        "xdg-desktop-por",
+        "WebKitWebProces",
+        "auri",
+        "private-secret-helper",
+    ] {
+        counts.record_comm(comm);
+    }
+    let wait_summary = format_linux_wait_summary(Some("do_sys_poll"), Some(6), counts);
+    assert_eq!(
+        wait_summary,
+        "wchan=do_sys_poll threads=6 children=6(dbus=1,at_spi=1,portal=1,webkit=1,auri=1,other=1)"
+    );
+    assert!(!wait_summary.contains("private-secret-helper"));
+    assert_eq!(
+        format_linux_wait_summary(None, None, LinuxWaitChildCounts::default()),
+        "wchan=unavailable threads=unknown children=0(dbus=0,at_spi=0,portal=0,webkit=0,auri=0,other=0)"
+    );
 }

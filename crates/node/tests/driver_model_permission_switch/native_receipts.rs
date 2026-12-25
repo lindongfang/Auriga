@@ -163,10 +163,77 @@ impl Expected {
         Ok(())
     }
 
+    fn describe_mismatch(&self, frames: &[(u32, String)], index: usize) -> String {
+        match (frames.get(index), self.frames.get(index)) {
+            (Some((got_pid, got_raw)), Some((want_pid, want_raw))) => {
+                let pid_match = got_pid == want_pid;
+                let actual = serde_json::from_str::<Value>(got_raw).ok();
+                let expected = serde_json::from_str::<Value>(want_raw).ok();
+                let actual_method = classify_method(
+                    actual
+                        .as_ref()
+                        .and_then(|v| v.get("method"))
+                        .and_then(Value::as_str),
+                );
+                let expected_method = classify_method(
+                    expected
+                        .as_ref()
+                        .and_then(|v| v.get("method"))
+                        .and_then(Value::as_str),
+                );
+                let actual_cwd = actual
+                    .as_ref()
+                    .and_then(|v| v.get("params"))
+                    .and_then(|p| p.get("cwd"))
+                    .and_then(Value::as_str);
+                let expected_cwd = expected
+                    .as_ref()
+                    .and_then(|v| v.get("params"))
+                    .and_then(|p| p.get("cwd"))
+                    .and_then(Value::as_str);
+                let cwd_only = match (actual_cwd, expected_cwd) {
+                    (Some(a), Some(e)) if a != e => {
+                        let from = format!(r#""cwd":{}"#, json!(e));
+                        let to = format!(r#""cwd":{}"#, json!(a));
+                        want_raw.contains(&from) && want_raw.replacen(&from, &to, 1) == *got_raw
+                    }
+                    _ => false,
+                };
+                let same_physical_cwd = match (actual_cwd, expected_cwd) {
+                    (Some(a), Some(e)) => matches!(
+                        (std::fs::canonicalize(a), std::fs::canonicalize(e)),
+                        (Ok(pa), Ok(pe)) if pa == pe
+                    ),
+                    _ => false,
+                };
+                format!(
+                    "pid_match={pid_match} actual_method={actual_method} expected_method={expected_method} cwd_only={cwd_only} same_physical_cwd={same_physical_cwd}"
+                )
+            }
+            (Some((_, got_raw)), None) => {
+                let actual_method = classify_frame_method(got_raw);
+                format!(
+                    "pid_match=false actual_method={actual_method} expected_method=missing cwd_only=false same_physical_cwd=false"
+                )
+            }
+            (None, Some((_, want_raw))) => {
+                let expected_method = classify_frame_method(want_raw);
+                format!(
+                    "pid_match=false actual_method=missing expected_method={expected_method} cwd_only=false same_physical_cwd=false"
+                )
+            }
+            (None, None) => {
+                "pid_match=false actual_method=missing expected_method=missing cwd_only=false same_physical_cwd=false"
+                    .to_owned()
+            }
+        }
+    }
+
     fn verify(&self, actual: &Capture) {
         if let Err(index) = self.check(&actual.frames) {
+            let diag = self.describe_mismatch(&actual.frames, index);
             panic!(
-                "frame identity or bytes at index {index}, received={} expected={}",
+                "frame identity or bytes at index {index}, received={} expected={} ({diag})",
                 actual.frames.len(),
                 self.frames.len()
             );
@@ -204,6 +271,79 @@ impl Expected {
             assert!(self.check(&changed).is_err(), "changed frame");
         }
         eprintln!("native configuration rejected changes=5");
+    }
+}
+
+/// 从夹具目录独立解析工作区物理路径，并与平台规范化契约交叉核验。
+///
+/// 仅用于经控制面 `SessionCreate` 建会话用例构造预期报文，绝不从实测帧反推期望；
+/// 直接调用适配器的对照用例继续保留传入工作区路径原值。
+fn resolve_session_cwd(workspace: &Path) -> String {
+    assert!(workspace.is_dir(), "workspace fixture directory must exist");
+    let raw_canonical = std::fs::canonicalize(workspace).expect("canonicalize fixture workspace");
+    let independent = {
+        #[cfg(windows)]
+        {
+            let text = raw_canonical.to_string_lossy();
+            let stripped = if let Some(unc_tail) = text.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc_tail}")
+            } else if let Some(drive_tail) = text.strip_prefix(r"\\?\") {
+                drive_tail.to_owned()
+            } else {
+                text.into_owned()
+            };
+            let bytes = stripped.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                let mut chars: Vec<char> = stripped.chars().collect();
+                chars[0] = chars[0].to_ascii_uppercase();
+                chars.into_iter().collect::<String>()
+            } else {
+                stripped
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            raw_canonical.to_string_lossy().into_owned()
+        }
+    };
+    let platform = auriga_platform::paths::canonicalize_workspace_path(workspace)
+        .expect("platform canonical workspace")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        independent, platform,
+        "夹具独立物理路径解析与平台工作区规范化契约不一致"
+    );
+    independent
+}
+
+fn classify_frame_method(raw: &str) -> &'static str {
+    let parsed = serde_json::from_str::<Value>(raw).ok();
+    classify_method(
+        parsed
+            .as_ref()
+            .and_then(|v| v.get("method"))
+            .and_then(Value::as_str),
+    )
+}
+
+fn classify_method(method: Option<&str>) -> &'static str {
+    match method {
+        Some("initialize") => "initialize",
+        Some("initialized") => "initialized",
+        Some("session/new") => "session/new",
+        Some("session/resume") => "session/resume",
+        Some("session/load") => "session/load",
+        Some("session/set_mode") => "session/set_mode",
+        Some("session/set_model") => "session/set_model",
+        Some("session/prompt") => "session/prompt",
+        Some("thread/start") => "thread/start",
+        Some("thread/resume") => "thread/resume",
+        Some("thread/unsubscribe") => "thread/unsubscribe",
+        Some("model/list") => "model/list",
+        Some("turn/start") => "turn/start",
+        Some(_) => "other",
+        None => "missing",
     }
 }
 
@@ -535,9 +675,10 @@ async fn dcr_007_acp_resume_and_load_do_not_repeat_updates() {
         drop((client, watch));
         host.shutdown().await;
         let capture = Capture::read(&tmp, true, &host);
+        let expected_work = resolve_session_cwd(Path::new(&work));
         let mut wire = Expected::default();
         assert_eq!(capture.pids.len(), 2);
-        let native = wire.acp_new(capture.pids[0], &work);
+        let native = wire.acp_new(capture.pids[0], &expected_work);
         wire.acp_turn(&native);
         wire.acp_mode(&native);
         wire.acp_model(&native);
@@ -552,7 +693,7 @@ async fn dcr_007_acp_resume_and_load_do_not_repeat_updates() {
             },
             &format!(
                 r#"{{"sessionId":"{native}","cwd":{},"mcpServers":[]}}"#,
-                json!(work)
+                json!(expected_work)
             ),
         );
         wire.acp_turn(&native);
@@ -609,9 +750,13 @@ async fn dcr_007_acp_v2_resume_and_load_omit_mcp_servers() {
         let capture = Capture::read(&tmp, true, &host);
         assert_eq!(capture.pids.len(), 2);
         let native = format!("mock-native-{}-1", capture.pids[0]);
+        let expected_work = resolve_session_cwd(Path::new(&work));
         let mut wire = Expected::default();
         wire.connect(capture.pids[0], true);
-        wire.send("session/new", &format!(r#"{{"cwd":{}}}"#, json!(work)));
+        wire.send(
+            "session/new",
+            &format!(r#"{{"cwd":{}}}"#, json!(expected_work)),
+        );
         wire.acp_turn(&native);
         wire.acp_mode(&native);
         wire.connect(capture.pids[1], true);
@@ -621,7 +766,10 @@ async fn dcr_007_acp_v2_resume_and_load_omit_mcp_servers() {
             } else {
                 "session/resume"
             },
-            &format!(r#"{{"sessionId":"{native}","cwd":{}}}"#, json!(work)),
+            &format!(
+                r#"{{"sessionId":"{native}","cwd":{}}}"#,
+                json!(expected_work)
+            ),
         );
         wire.acp_turn(&native);
         for (_, frame) in &capture.frames {
@@ -834,11 +982,12 @@ async fn dcr_008_codex_isolates_runtime_overrides_and_never_replays_initial_or_o
         host.shutdown().await;
         let capture = Capture::read(&tmp, false, &host);
         assert_eq!(capture.pids.len(), 2);
+        let expected_work = resolve_session_cwd(Path::new(&work));
         let mut wire = Expected::default();
         wire.connect(capture.pids[0], false);
-        wire.start(&work, "");
+        wire.start(&expected_work, "");
         wire.turn(A, TEXT, "");
-        wire.start(&work, if runtime { "" } else { MODEL_FIELD });
+        wire.start(&expected_work, if runtime { "" } else { MODEL_FIELD });
         wire.turn(B, TEXT, "");
         let overrides = if runtime {
             [(A, MODEL_FIELD), (B, MODE_FIELD)]
@@ -847,7 +996,7 @@ async fn dcr_008_codex_isolates_runtime_overrides_and_never_replays_initial_or_o
         };
         for (thread, extra) in overrides {
             wire.release(thread);
-            wire.restore(&work, thread);
+            wire.restore(&expected_work, thread);
             wire.turn(thread, TEXT, extra);
             wire.turn(thread, TEXT, extra);
         }
@@ -855,12 +1004,263 @@ async fn dcr_008_codex_isolates_runtime_overrides_and_never_replays_initial_or_o
         wire.release(B);
         wire.connect(capture.pids[1], false);
         for (thread, extra) in overrides {
-            wire.restore(&work, thread);
+            wire.restore(&expected_work, thread);
             wire.turn(thread, TEXT, extra);
         }
         wire.release(A);
         wire.release(B);
         wire.verify(&capture);
         wire.mutations(&capture, A, MINI);
+    }
+}
+
+#[test]
+fn native_receipts_mismatch_summary_is_redacted_and_distinguishes_cwd_only() {
+    let tmp = TempTestDir::new("dcr-diag-redacted");
+    let ws = tmp.sub("private-workspace-sentinel");
+    let other = tmp.sub("private-other-sentinel");
+    std::fs::create_dir_all(&ws).expect("workspace");
+    std::fs::create_dir_all(&other).expect("other");
+
+    let canonical = resolve_session_cwd(&ws);
+    #[cfg(unix)]
+    let alias = {
+        let link = tmp.sub("private-workspace-alias");
+        std::os::unix::fs::symlink(&ws, &link).expect("symlink alias");
+        link.to_string_lossy().into_owned()
+    };
+    #[cfg(windows)]
+    let alias = ws
+        .join(".")
+        .join("..")
+        .join("private-workspace-sentinel")
+        .to_string_lossy()
+        .into_owned();
+    let foreign = resolve_session_cwd(&other);
+    assert_ne!(alias, canonical);
+
+    let mut expected = Expected::default();
+    let _ = expected.acp_new(42, &canonical);
+
+    // 1. 同物理目录别名差异：必须被逐字节拒绝，且脱敏摘要识别为 cwd_only=true, same_physical_cwd=true。
+    let mut alias_frames = expected.frames.clone();
+    alias_frames[1].1 = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[]}}}}"#,
+        json!(&alias)
+    );
+    assert_eq!(expected.check(&alias_frames), Err(1));
+    let alias_diag = expected.describe_mismatch(&alias_frames, 1);
+    assert_eq!(
+        alias_diag,
+        "pid_match=true actual_method=session/new expected_method=session/new cwd_only=true same_physical_cwd=true"
+    );
+    assert!(!alias_diag.contains("private-workspace-sentinel"));
+    assert!(!alias_diag.contains("private-workspace-alias"));
+
+    // 2. 不同物理目录（真实错误目录）：必须被逐字节拒绝，且 same_physical_cwd=false。
+    let mut foreign_frames = expected.frames.clone();
+    foreign_frames[1].1 = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[]}}}}"#,
+        json!(&foreign)
+    );
+    assert_eq!(expected.check(&foreign_frames), Err(1));
+    let foreign_diag = expected.describe_mismatch(&foreign_frames, 1);
+    assert_eq!(
+        foreign_diag,
+        "pid_match=true actual_method=session/new expected_method=session/new cwd_only=true same_physical_cwd=false"
+    );
+    assert!(!foreign_diag.contains("private-other-sentinel"));
+
+    // 3. 含额外字段的真实错误帧变异：cwd_only=false，绝不泄漏敏感哨兵。
+    let mut mutated_frames = expected.frames.clone();
+    mutated_frames[1].1 = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"session/new","params":{{"cwd":{},"mcpServers":[],"extra":"DCR_SECRET_SENTINEL"}}}}"#,
+        json!(&canonical)
+    );
+    assert_eq!(expected.check(&mutated_frames), Err(1));
+    let mutated_diag = expected.describe_mismatch(&mutated_frames, 1);
+    assert_eq!(
+        mutated_diag,
+        "pid_match=true actual_method=session/new expected_method=session/new cwd_only=false same_physical_cwd=true"
+    );
+    assert!(!mutated_diag.contains("DCR_SECRET_SENTINEL"));
+
+    // 4. 进程 PID 身份不匹配：即使字节相同也必须被拒绝且 pid_match=false。
+    let mut wrong_pid_frames = expected.frames.clone();
+    wrong_pid_frames[1].0 = 99;
+    assert_eq!(expected.check(&wrong_pid_frames), Err(1));
+    let pid_diag = expected.describe_mismatch(&wrong_pid_frames, 1);
+    assert_eq!(
+        pid_diag,
+        "pid_match=false actual_method=session/new expected_method=session/new cwd_only=false same_physical_cwd=true"
+    );
+}
+
+fn build_workspace_alias(tmp: &TempTestDir, ws: &Path) -> PathBuf {
+    // 构造跨平台确定的同物理目录别名：Unix 使用真实符号链接覆盖 /var -> /private/var 类场景，
+    // Windows 使用相对段回指原目录，确保传入拼写与规范化物理路径严格不同。
+    #[cfg(unix)]
+    {
+        let link = tmp.sub("dcr-private-alias");
+        std::os::unix::fs::symlink(ws, &link).expect("create workspace alias symlink");
+        link
+    }
+    #[cfg(windows)]
+    {
+        let _ = tmp;
+        ws.join(".")
+            .join("..")
+            .join(ws.file_name().expect("workspace directory name"))
+    }
+}
+
+#[tokio::test]
+async fn native_receipts_session_alias_matches_canonical_and_direct_preserves_raw() {
+    // 1. ACP 客户端建会话入口：传入同物理目录别名，宿主按规范化物理目录发帧；
+    //    未规范化别名预期、错误目录预期、篡改 cwd 帧与篡改 PID 帧均必须被逐字节拒绝。
+    {
+        let tmp = TempTestDir::new("dcr-alias-acp-client");
+        let _log = install_test_logger(&tmp);
+        let ws = tmp.sub("dcr-private-path");
+        let other = tmp.sub("dcr-other-workspace");
+        std::fs::create_dir_all(&other).expect("other workspace");
+        let spec = build_probe_acp_spec(&tmp.sub("meta"), Some("agy"), true, None, None, None);
+        let (host, _) = setup_at(&tmp, "agy", spec, &ws);
+        let alias_ws = build_workspace_alias(&tmp, &ws);
+        let alias_text = alias_ws.to_string_lossy().into_owned();
+        let canonical_ws = resolve_session_cwd(&alias_ws);
+        let canonical_other = resolve_session_cwd(&other);
+        assert_ne!(alias_text, canonical_ws, "别名输入必须与规范化路径不同");
+        assert_eq!(canonical_ws, resolve_session_cwd(&ws));
+
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let sid = create(&mut client, "agy", &alias_text, None).await;
+        send(&mut client, &sid, "alias-acp", TEXT).await;
+        drop(client);
+        host.shutdown().await;
+
+        let capture = Capture::read(&tmp, true, &host);
+        assert_eq!(capture.pids.len(), 1);
+        let mut wire = Expected::default();
+        let native = wire.acp_new(capture.pids[0], &canonical_ws);
+        wire.acp_turn(&native);
+        wire.verify(&capture);
+        wire.mutations(&capture, &native, "text");
+
+        let mut raw_alias_expected = Expected::default();
+        let raw_native = raw_alias_expected.acp_new(capture.pids[0], &alias_text);
+        raw_alias_expected.acp_turn(&raw_native);
+        assert_eq!(raw_alias_expected.check(&capture.frames), Err(1));
+        assert_eq!(
+            raw_alias_expected.describe_mismatch(&capture.frames, 1),
+            "pid_match=true actual_method=session/new expected_method=session/new cwd_only=true same_physical_cwd=true"
+        );
+
+        let mut wrong_dir_expected = Expected::default();
+        let wrong_native = wrong_dir_expected.acp_new(capture.pids[0], &canonical_other);
+        wrong_dir_expected.acp_turn(&wrong_native);
+        assert_eq!(wrong_dir_expected.check(&capture.frames), Err(1));
+        assert_eq!(
+            wrong_dir_expected.describe_mismatch(&capture.frames, 1),
+            "pid_match=true actual_method=session/new expected_method=session/new cwd_only=true same_physical_cwd=false"
+        );
+
+        let mut mutated_cwd = capture.frames.clone();
+        let from = format!(r#""cwd":{}"#, json!(&canonical_ws));
+        let to = format!(r#""cwd":{}"#, json!(&canonical_other));
+        assert!(mutated_cwd[1].1.contains(&from));
+        mutated_cwd[1].1 = mutated_cwd[1].1.replacen(&from, &to, 1);
+        assert_eq!(wire.check(&mutated_cwd), Err(1));
+    }
+
+    // 2. Codex 客户端建会话入口：传入同物理目录别名，宿主按规范化物理目录发 thread/start；
+    //    未规范化别名与错误目录预期必须在索引 2 被逐字节拒绝。
+    {
+        let tmp = TempTestDir::new("dcr-alias-codex-client");
+        let _log = install_test_logger(&tmp);
+        let ws = tmp.sub("dcr-private-path");
+        let other = tmp.sub("dcr-other-workspace");
+        std::fs::create_dir_all(&other).expect("other workspace");
+        let (host, _) = codex(&tmp);
+        let alias_ws = build_workspace_alias(&tmp, &ws);
+        let alias_text = alias_ws.to_string_lossy().into_owned();
+        let canonical_ws = resolve_session_cwd(&alias_ws);
+        let canonical_other = resolve_session_cwd(&other);
+        assert_ne!(alias_text, canonical_ws);
+
+        let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
+        let sid = create(&mut client, "codex", &alias_text, None).await;
+        send(&mut client, &sid, "alias-codex", TEXT).await;
+        host.app().unload_session(&sid).await;
+        drop(client);
+        host.shutdown().await;
+
+        let capture = Capture::read(&tmp, false, &host);
+        assert_eq!(capture.pids.len(), 1);
+        let mut wire = Expected::default();
+        wire.connect(capture.pids[0], false);
+        wire.start(&canonical_ws, "");
+        wire.turn(A, TEXT, "");
+        wire.release(A);
+        wire.verify(&capture);
+        wire.mutations(&capture, A, "text");
+
+        let mut raw_alias_expected = Expected::default();
+        raw_alias_expected.connect(capture.pids[0], false);
+        raw_alias_expected.start(&alias_text, "");
+        raw_alias_expected.turn(A, TEXT, "");
+        raw_alias_expected.release(A);
+        assert_eq!(raw_alias_expected.check(&capture.frames), Err(2));
+        assert_eq!(
+            raw_alias_expected.describe_mismatch(&capture.frames, 2),
+            "pid_match=true actual_method=thread/start expected_method=thread/start cwd_only=true same_physical_cwd=true"
+        );
+
+        let mut wrong_dir_expected = Expected::default();
+        wrong_dir_expected.connect(capture.pids[0], false);
+        wrong_dir_expected.start(&canonical_other, "");
+        wrong_dir_expected.turn(A, TEXT, "");
+        wrong_dir_expected.release(A);
+        assert_eq!(wrong_dir_expected.check(&capture.frames), Err(2));
+        assert_eq!(
+            wrong_dir_expected.describe_mismatch(&capture.frames, 2),
+            "pid_match=true actual_method=thread/start expected_method=thread/start cwd_only=true same_physical_cwd=false"
+        );
+    }
+
+    // 3. 直接适配器对照入口：不经控制面 SessionCreate 时，必须原样保留别名拼写，
+    //    用规范化物理路径作为预期反而必须被拒绝。
+    {
+        let tmp = TempTestDir::new("dcr-alias-acp-direct");
+        let _log = install_test_logger(&tmp);
+        let ws = tmp.sub("dcr-private-path");
+        let spec = build_probe_acp_spec(&tmp.sub("meta"), Some("agy"), true, None, None, None);
+        let (host, _) = setup_at(&tmp, "agy", spec, &ws);
+        let alias_ws = build_workspace_alias(&tmp, &ws);
+        let alias_text = alias_ws.to_string_lossy().into_owned();
+        let canonical_ws = resolve_session_cwd(&alias_ws);
+        assert_ne!(alias_text, canonical_ws);
+
+        let session = host
+            .harness_adapter()
+            .start_session(launch("agy", &alias_text))
+            .await
+            .expect("direct start_session with alias");
+        session.handle.shutdown().await.expect("shutdown direct");
+        host.shutdown().await;
+
+        let capture = Capture::read(&tmp, true, &host);
+        assert_eq!(capture.pids.len(), 1);
+        let mut raw_wire = Expected::default();
+        let _ = raw_wire.acp_new(capture.pids[0], &alias_text);
+        raw_wire.verify(&capture);
+
+        let mut canonical_wire = Expected::default();
+        let _ = canonical_wire.acp_new(capture.pids[0], &canonical_ws);
+        assert_eq!(canonical_wire.check(&capture.frames), Err(1));
+        assert_eq!(
+            canonical_wire.describe_mismatch(&capture.frames, 1),
+            "pid_match=true actual_method=session/new expected_method=session/new cwd_only=true same_physical_cwd=true"
+        );
     }
 }

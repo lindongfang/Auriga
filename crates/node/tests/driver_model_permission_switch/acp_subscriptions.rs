@@ -64,8 +64,9 @@ async fn run(work: &Path, load: bool, managed: bool) -> Vec<(usize, String)> {
     host.shutdown().await;
     let capture = Capture::read(&tmp, true, &host);
     assert_eq!(capture.pids.len(), 2);
+    let expected_workspace = resolve_session_cwd(Path::new(&workspace));
     let mut expected = Expected::default();
-    let native = expected.acp_new(capture.pids[0], &workspace);
+    let native = expected.acp_new(capture.pids[0], &expected_workspace);
     expected.acp_turn(&native);
     expected.acp_mode(&native);
     let input = |text: &str| {
@@ -82,7 +83,7 @@ async fn run(work: &Path, load: bool, managed: bool) -> Vec<(usize, String)> {
         },
         &format!(
             r#"{{"sessionId":"{native}","cwd":{},"mcpServers":[]}}"#,
-            json!(workspace)
+            json!(expected_workspace)
         ),
     );
     expected.send("session/prompt", &input(THIRD));
@@ -136,8 +137,9 @@ async fn dreg_012_confirmed_and_typed_samples_match_exact_acp_and_followup() {
     host.shutdown().await;
     let capture = Capture::read(&tmp, true, &host);
     assert_eq!(capture.pids.len(), 1);
+    let expected_work = resolve_session_cwd(Path::new(&work));
     let mut expected = Expected::default();
-    let native = expected.acp_new(capture.pids[0], &work);
+    let native = expected.acp_new(capture.pids[0], &expected_work);
     for text in turns {
         let prompt = json!([{"type":"text","text":text}]);
         expected.send(
