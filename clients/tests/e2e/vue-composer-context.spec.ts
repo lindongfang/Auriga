@@ -443,17 +443,84 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 600 
         await page.keyboard.press(i === 2 ? "Enter" : "Tab");
       }
       await expect(page.locator(".chip-pair")).toHaveCount(2);
-      await input.press("Control+Home");
-      await expect.poll(() => input.evaluate(el => {
+      // 测量首行字形在输入框内容坐标中的真实顶边（paddingTop + 半行距），
+      // 避免不同系统字体半行距差异把正常的字形回顶滚距误判为未滚动。
+      const draftView = () => input.evaluate(el => {
         const field = el as HTMLTextAreaElement;
-        return field.selectionStart === 0 && field.selectionEnd === 0 &&
-          field.scrollTop <= parseFloat(getComputedStyle(field).paddingTop) + 1;
-      })).toBe(true);
+        const style = getComputedStyle(field);
+        const probe = document.createElement("div");
+        const span = document.createElement("span");
+        probe.style.cssText =
+          "position:fixed;visibility:hidden;pointer-events:none;white-space:pre;padding:0;margin:0;border:0;";
+        probe.style.fontFamily = style.fontFamily;
+        probe.style.fontSize = style.fontSize;
+        probe.style.fontWeight = style.fontWeight;
+        probe.style.lineHeight = style.lineHeight;
+        probe.style.letterSpacing = style.letterSpacing;
+        span.textContent = field.value.split("\n", 1)[0] || "X";
+        probe.append(span);
+        document.body.append(probe);
+        const lineRect = probe.getBoundingClientRect();
+        const glyphRect = span.getBoundingClientRect();
+        probe.remove();
+        const paddingTop = parseFloat(style.paddingTop);
+        const lineHeight = lineRect.height;
+        const halfLeading = Math.max(0, glyphRect.top - lineRect.top);
+        const firstLineTop = paddingTop + halfLeading;
+        return {
+          focused: document.activeElement === field,
+          selectionStart: field.selectionStart,
+          selectionEnd: field.selectionEnd,
+          scrollTop: field.scrollTop,
+          scrollHeight: field.scrollHeight,
+          clientHeight: field.clientHeight,
+          paddingTop,
+          lineHeight,
+          firstLineTop,
+        };
+      });
+      const toStart = process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home";
+      const toEnd = process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End";
+      // 先统一定位到长草稿末尾并确认已滚离首行，再验证回顶快捷键移动光标与视口。
+      await input.focus();
+      await input.press(toEnd);
+      await input.press("End");
+      await expect.poll(async () => {
+        const view = await draftView();
+        return {
+          focused: view.focused,
+          selectionStart: view.selectionStart,
+          selectionEnd: view.selectionEnd,
+          scrolledAwayFromTop: view.scrollHeight > view.clientHeight && view.scrollTop > view.firstLineTop + 1,
+        };
+      }).toEqual({
+        focused: true,
+        selectionStart: draft.length,
+        selectionEnd: draft.length,
+        scrolledAwayFromTop: true,
+      });
+      await input.press(toStart);
+      await expect.poll(async () => {
+        const view = await draftView();
+        return {
+          focused: view.focused,
+          selectionStart: view.selectionStart,
+          selectionEnd: view.selectionEnd,
+        };
+      }).toEqual({ focused: true, selectionStart: 0, selectionEnd: 0 });
+      await expect.poll(async () => {
+        const view = await draftView();
+        return view.scrollTop <= view.firstLineTop + 1 ? 0 : view.scrollTop - view.firstLineTop;
+      }).toBe(0);
+      const topView = await draftView();
+      expect(topView.firstLineTop).toBeLessThan(topView.paddingTop + topView.lineHeight / 2);
+      expect(topView.scrollTop).toBeLessThanOrEqual(topView.firstLineTop + 1);
+      expect(topView.scrollTop + topView.clientHeight).toBeGreaterThanOrEqual(topView.paddingTop + topView.lineHeight);
       await input.press("x");
       await expect(input).toHaveValue("x" + draft);
       await input.press("Backspace");
       await expect(input).toHaveValue(draft);
-      await input.press("Control+End");
+      await input.press(toEnd);
       await input.press("End");
       await input.press("x");
       await expect(input).toHaveValue(draft + "x");

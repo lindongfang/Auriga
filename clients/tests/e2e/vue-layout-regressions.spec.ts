@@ -78,6 +78,50 @@ async function layout(page: Page, holdLocal = false, history: "ready" | "failed"
   return { button, probe, errors };
 }
 
+// 派发真实滚轮并等待目标滚距到达且平滑滚动彻底停稳，避免在 WebKit 动画尾滑时采样或叠加二次滚轮。
+async function wheelAndSettle(
+  page: Page,
+  reader: ReturnType<Page["getByLabel"]>,
+  deltaY: number,
+  afterWheel?: () => Promise<void>,
+) {
+  const before = await reader.evaluate(el => ({
+    top: el.scrollTop,
+    max: Math.max(0, el.scrollHeight - el.clientHeight),
+  }));
+  const expectedTop = Math.max(0, Math.min(before.max, before.top + deltaY));
+  await page.mouse.wheel(0, deltaY);
+  if (afterWheel) await afterWheel();
+  await expect.poll(() => reader.evaluate((el, target) => Math.abs(el.scrollTop - target), expectedTop)).toBeLessThan(2);
+  await reader.evaluate(el => new Promise<void>(resolve => {
+    let lastTop = el.scrollTop;
+    let lastChange = performance.now();
+    let stableFrames = 0;
+    const onScroll = () => {
+      lastTop = el.scrollTop;
+      lastChange = performance.now();
+      stableFrames = 0;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const tick = () => {
+      if (Math.abs(el.scrollTop - lastTop) > 0.01) {
+        lastTop = el.scrollTop;
+        lastChange = performance.now();
+        stableFrames = 0;
+      } else {
+        stableFrames++;
+      }
+      if (stableFrames >= 4 && performance.now() - lastChange >= 120) {
+        el.removeEventListener("scroll", onScroll);
+        resolve();
+        return;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
+}
+
 test("VPRD-002 阅读区单独缩短时保持跟随与手动阅读位置", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 800 });
   const { button, errors, probe } = await layout(page);
@@ -95,8 +139,7 @@ test("VPRD-002 阅读区单独缩短时保持跟随与手动阅读位置", async
   await expect.poll(async () => (await measure()).height).toBeLessThan(initial.height);
   await expect.poll(async () => Math.abs((await measure()).gap)).toBeLessThan(2);
   await reader.hover();
-  await page.mouse.wheel(0, -160);
-  await expect(button("回到最新")).toBeVisible();
+  await wheelAndSettle(page, reader, -160, () => expect(button("回到最新")).toBeVisible());
   const detached = await measure();
   expect(detached.gap).toBeGreaterThan(100);
   await page.setViewportSize({ width: 1024, height: 650 });
@@ -178,8 +221,7 @@ test("VPRD-002 阅读区先增高再缩短时，迟到的滚动事件不能取�
   if (browserName === "chromium") expect(late, "须观察到缩短后、重新跟随前的原生滚动").toBe(true);
 
   await reader.hover();
-  await page.mouse.wheel(0, -170);
-  await expect(button("回到最新")).toBeVisible();
+  await wheelAndSettle(page, reader, -170, () => expect(button("回到最新")).toBeVisible());
   const manual = await measure();
   expect(manual.gap).toBeGreaterThan(100);
   expect(manual.anchor).toBeTruthy();
@@ -215,14 +257,13 @@ for (const width of [390, 1024]) test("VPRD-002 VI-006 浮条避让网页授权�
   await expect(action).toBeEnabled();
   await expect.poll(() => reader.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
   await reader.hover();
-  await page.mouse.wheel(0, -650);
-  await expect(latest).toBeVisible();
+  await wheelAndSettle(page, reader, -650, () => expect(latest).toBeVisible());
   // 用滚轮对齐实际阅读区，避免定位器自动滚动掩盖浮条遮挡。
   const offset = () => action.evaluate(el => {
     const box = el.getBoundingClientRect();
     return box.top + box.height / 2 - el.closest(".reader")!.getBoundingClientRect().bottom + 24;
   });
-  await page.mouse.wheel(0, Math.round(await offset()));
+  await wheelAndSettle(page, reader, Math.round(await offset()));
   await expect.poll(async () => Math.abs(await offset())).toBeLessThan(2);
   const point = await action.evaluate(el => {
     const a = el.getBoundingClientRect();

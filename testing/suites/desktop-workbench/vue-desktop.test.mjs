@@ -1,7 +1,7 @@
 // 只检查构建输入与观察脚本，不启动桌面、节点或驱动。
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,7 +47,7 @@ test("自动退出计时拒绝带观察脚本的程序", () => {
 });
 
 test("观察页只增加指定脚本，原始入口、懒分块与观察脚本逐件核对", t => {
-  const dir = mkdtempSync(join(tmpdir(), "auri-vue-files-"));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "auri-vue-files-"));
   const names = new Set();
   function put(name, body) {
     writeFileSync(join(dir, name), body);

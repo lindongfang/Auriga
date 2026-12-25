@@ -2849,6 +2849,7 @@ mod tests {
             .await
             .unwrap();
             if shutdown {
+                let _log_guard = shutdown_diag_tracing_lock().lock().await;
                 assert!(
                     host.shutdown_with_timeout(Duration::from_millis(150))
                         .await
@@ -2894,7 +2895,10 @@ mod tests {
         let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("test program"));
         spec.args.push("--list".into());
         let mut group = host.process_registry.spawn(&spec).expect("group");
-        let result = host.shutdown_with_timeout(Duration::from_millis(100)).await;
+        let result = {
+            let _log_guard = shutdown_diag_tracing_lock().lock().await;
+            host.shutdown_with_timeout(Duration::from_millis(100)).await
+        };
         assert!(result.is_err());
         tokio::time::timeout(Duration::from_secs(5), async {
             while !host.shutdown_token.is_cancelled() {
@@ -3080,9 +3084,29 @@ mod tests {
         }
     }
 
-    /// 启动用于停机诊断测试的隔离无头宿主（禁用 IPC 与硬件密钥库）。
+    /// 串行化本模块中触发停机告警 `log_shutdown_failure` 与线程局部 `tracing` 订阅者的测试窗口，
+    /// 避免并发无订阅线程把共享 `warn!` callsite 静态兴趣缓存误置为 `Interest::never()`。
+    fn shutdown_diag_tracing_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    /// 启动用于停机诊断测试的隔离无头宿主（禁用 IPC、硬件密钥库及外部登录 Shell 预热干扰）。
     fn start_shutdown_diag_test_host(
         prefix: &str,
+    ) -> (std::path::PathBuf, HostPaths, std::sync::Arc<HeadlessHost>) {
+        let ready_env = std::sync::Arc::new(crate::login_env::LoginEnvProvider::ready(
+            auriga_platform::env::LoginEnvSnapshot::from_filtered_map(
+                std::collections::BTreeMap::new(),
+            ),
+        ));
+        start_shutdown_diag_test_host_with_env(prefix, ready_env)
+    }
+
+    /// 使用显式登录环境提供器启动停机诊断测试宿主（供 Step 2 后台任务取消超时回归验证）。
+    fn start_shutdown_diag_test_host_with_env(
+        prefix: &str,
+        login_env_provider: std::sync::Arc<crate::login_env::LoginEnvProvider>,
     ) -> (std::path::PathBuf, HostPaths, std::sync::Arc<HeadlessHost>) {
         let root = std::env::temp_dir().join(format!(
             "{prefix}-{}",
@@ -3092,6 +3116,7 @@ mod tests {
         let mut cfg = HeadlessHostConfig::for_paths(paths.clone()).expect("config");
         cfg.bind_local_ipc = false;
         cfg.keyvault_prefer_hardware = false;
+        cfg.login_env_provider = Some(login_env_provider);
         let host = std::sync::Arc::new(HeadlessHost::start(cfg).expect("start"));
         (root, paths, host)
     }
@@ -3103,11 +3128,37 @@ mod tests {
         use std::time::Duration;
         use tracing::instrument::WithSubscriber;
 
+        let _log_guard = shutdown_diag_tracing_lock().lock().await;
         let (root, paths, host) = start_shutdown_diag_test_host("auri-shutdown-diag-timeout");
 
         let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("test program"));
         spec.args.push("--list".into());
         let mut group = host.process_registry.spawn(&spec).expect("spawn group");
+
+        // 先发起停机并确定性等待推进至 Step 3 registry 子阶段，
+        // 将“阶段到达”与“120 ms 限时等待超时诊断”解耦，避免高负载调度抖动混淆两者。
+        let kickoff_res = host.shutdown_with_timeout(Duration::from_millis(20)).await;
+        assert!(
+            kickoff_res.is_err(),
+            "活跃受管进程未释放时首次限时停机等待必须超时"
+        );
+        let reached_registry = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snap = host.shutdown_diagnostics_snapshot();
+                assert!(
+                    !snap.completed,
+                    "活跃受管进程未释放前停机不得提前完成：{snap:?}"
+                );
+                if snap.current_step == 3 && snap.step3_substage == Some("registry") {
+                    break snap;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("活跃受管进程未释放时停机必须在有界时间内推进至 Step 3 registry 子阶段");
+        assert!(reached_registry.step_ms[0].is_some());
+        assert!(reached_registry.step_ms[1].is_some());
 
         let log_buf = TestLogBuffer::default();
         let subscriber = tracing_subscriber::fmt()
@@ -3115,6 +3166,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(log_buf.clone())
             .finish();
+        tracing::callsite::rebuild_interest_cache();
 
         let timeout_res = host
             .shutdown_with_timeout(Duration::from_millis(120))
@@ -3175,6 +3227,145 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    struct BlockingPrewarmFixture {
+        provider: std::sync::Arc<crate::login_env::LoginEnvProvider>,
+        entered_rx: std::sync::mpsc::Receiver<()>,
+        release_tx: std::sync::mpsc::Sender<()>,
+        cancel_observed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    /// 构造可受控阻塞并在退出前观察取消标志的登录环境预热夹具。
+    fn build_blocking_prewarm_fixture() -> BlockingPrewarmFixture {
+        use crate::login_env::LoginEnvProvider;
+        use auriga_platform::error::PlatformError;
+        use auriga_platform::process::ManagedProcessRegistry;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let release_rx = Mutex::new(release_rx);
+        let cancel_observed = Arc::new(AtomicBool::new(false));
+        let cancel_observed_ref = Arc::clone(&cancel_observed);
+
+        let provider = Arc::new(LoginEnvProvider::with_custom_capture(
+            ManagedProcessRegistry::new(),
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(3),
+            Arc::new(move |_reg, attempt_cancel| {
+                if let Some(tx) = entered_tx.lock().expect("lock entered").take() {
+                    let _ = tx.send(());
+                }
+                let _ = release_rx
+                    .lock()
+                    .expect("lock release")
+                    .recv_timeout(Duration::from_secs(5));
+                if attempt_cancel.load(Ordering::Acquire) {
+                    cancel_observed_ref.store(true, Ordering::Release);
+                }
+                Err(PlatformError::EnvCaptureFailed {
+                    reason: "test_delayed_cancel".to_owned(),
+                })
+            }),
+        ));
+
+        BlockingPrewarmFixture {
+            provider,
+            entered_rx,
+            release_tx,
+            cancel_observed,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_with_timeout_reports_step2_when_background_prewarm_outlasts_wait_limit() {
+        use auriga_platform::process::ManagedProcessSpec;
+        use std::time::Duration;
+        use tracing::instrument::WithSubscriber;
+
+        let _log_guard = shutdown_diag_tracing_lock().lock().await;
+        let prewarm = build_blocking_prewarm_fixture();
+
+        let (root, paths, host) =
+            start_shutdown_diag_test_host_with_env("auri-shutdown-diag-step2", prewarm.provider);
+        prewarm
+            .entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("后台预热任务必须进入可控阻塞点");
+
+        let mut spec = ManagedProcessSpec::new(std::env::current_exe().expect("test program"));
+        spec.args.push("--list".into());
+        let mut group = host.process_registry.spawn(&spec).expect("spawn group");
+
+        let step2_log_buf = TestLogBuffer::default();
+        let step2_subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(step2_log_buf.clone())
+            .finish();
+        tracing::callsite::rebuild_interest_cache();
+
+        let step2_timeout = host
+            .shutdown_with_timeout(Duration::from_millis(80))
+            .with_subscriber(step2_subscriber)
+            .await;
+        assert!(
+            step2_timeout.is_err(),
+            "Step 2 后台任务未退出时限时等待必须超时"
+        );
+
+        let diag_step2 = host.shutdown_diagnostics_snapshot();
+        assert_eq!(diag_step2.outcome, HostShutdownOutcome::WaitTimeout);
+        assert!(!diag_step2.completed);
+        assert_eq!(diag_step2.wait_limit_ms, Some(80));
+        assert_eq!(diag_step2.current_step, 2);
+        assert_eq!(diag_step2.step3_substage, None);
+
+        let step2_warn_log = step2_log_buf.contents();
+        assert!(
+            step2_warn_log.contains("wait_timeout")
+                && step2_warn_log.contains("current_step=2")
+                && step2_warn_log.contains("step3_substage=None"),
+            "Step 2 超时日志必须如实记录阶段 2 与无 Step 3 子阶段：{step2_warn_log}"
+        );
+
+        prewarm.release_tx.send(()).expect("release prewarm");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snap = host.shutdown_diagnostics_snapshot();
+                if snap.current_step == 3 && snap.step3_substage == Some("registry") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("放行 Step 2 预热任务后必须推进至 Step 3 registry 子阶段");
+        assert!(
+            prewarm.cancel_observed.load(Ordering::Acquire),
+            "停机必须向在途后台预热任务传递取消标志"
+        );
+
+        group
+            .terminate_and_wait(Duration::from_secs(3))
+            .expect("reap group");
+        host.shutdown_with_timeout(Duration::from_secs(10))
+            .await
+            .expect("释放受管进程后同一次停机必须正常完成");
+
+        let diag_done = host.shutdown_diagnostics_snapshot();
+        assert_eq!(diag_done.outcome, HostShutdownOutcome::Completed);
+        assert!(diag_done.completed);
+        assert_eq!(diag_done.current_step, 5);
+        assert_eq!(diag_done.step3_substage, Some("done"));
+
+        drop(host);
+        drop(DirectoryLock::try_acquire(&paths.lock_file, None).expect("lock released"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 验证停机后台任务 panic 时归类为 TaskFailed(Panicked)、冻结阶段耗时且零敏感正文泄漏。
     async fn assert_shutdown_task_panic_diagnostics() {
         use std::sync::Arc;
@@ -3203,6 +3394,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(panic_log_buf.clone())
             .finish();
+        tracing::callsite::rebuild_interest_cache();
 
         let panic_res = host_panic
             .shutdown_with_timeout(Duration::from_secs(5))
@@ -3290,6 +3482,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(cancel_log_buf.clone())
             .finish();
+        tracing::callsite::rebuild_interest_cache();
 
         let cancel_res = host_cancel
             .shutdown_with_timeout(Duration::from_secs(5))
@@ -3333,6 +3526,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_with_timeout_distinguishes_task_panic_and_cancel_without_leaking_payload() {
+        let _log_guard = shutdown_diag_tracing_lock().lock().await;
         assert_shutdown_task_panic_diagnostics().await;
         assert_shutdown_task_cancel_diagnostics().await;
     }
