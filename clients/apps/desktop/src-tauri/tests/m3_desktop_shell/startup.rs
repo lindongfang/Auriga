@@ -389,7 +389,31 @@ pub(super) fn baseline() {
 pub(super) fn debug_smoke(bin: &Path) {
     let cancellation = Cancellation::listen(&tokio::runtime::Handle::current());
     let mut run = StartupRun::new(bin, "desk002-real-smoke", &cancellation);
-    run.smoke();
+    let log_file = run.root.sub("logs").join("auriga.log");
+    let default_log_level = std::env::var_os("RUST_LOG").is_none();
+
+    run.smoke_with_phase("cold_start");
+    if default_log_level {
+        let cold_stages = guard::extract_desktop_startup_stages_since(&log_file, 0);
+        for required in [
+            "dirs_ready",
+            "attach_spawned",
+            "context_ready",
+            "window_built",
+            "window_shown",
+            "event_loop_entered",
+            "attach_worker_connected",
+            "bootstrap_invoked",
+            "bootstrap_wait_ready_ok",
+            "smoke_metrics_flushed",
+        ] {
+            assert!(
+                cold_stages.split(',').any(|stage| stage == required),
+                "冷启动真实日志缺少预期脱敏阶段 {required}：observed={cold_stages:?}"
+            );
+        }
+    }
+
     let before = run.inspect();
     let mut status =
         ManagedProcessSpec::new(bin.join(format!("auri{}", std::env::consts::EXE_SUFFIX)));
@@ -409,7 +433,33 @@ pub(super) fn debug_smoke(bin: &Path) {
         })
         .expect("status before hot attach");
     assert_eq!(output.exit_code, 0);
-    run.smoke();
+
+    let hot_log_offset = fs::metadata(&log_file).map_or(0, |meta| meta.len());
+    run.smoke_with_phase("hot_attach");
+    if default_log_level {
+        let hot_stages = guard::extract_desktop_startup_stages_since(&log_file, hot_log_offset);
+        for required in [
+            "dirs_ready",
+            "attach_connected",
+            "context_ready",
+            "window_built",
+            "window_shown",
+            "event_loop_entered",
+            "bootstrap_invoked",
+            "bootstrap_wait_ready_ok",
+            "smoke_metrics_flushed",
+        ] {
+            assert!(
+                hot_stages.split(',').any(|stage| stage == required),
+                "热附着真实日志缺少预期脱敏阶段 {required}：observed={hot_stages:?}"
+            );
+        }
+        assert!(
+            !hot_stages.split(',').any(|stage| stage == "attach_spawned"),
+            "热附着阶段抽取不得混入冷启动历史里程碑：observed={hot_stages:?}"
+        );
+    }
+
     run.inspect().compare(&before, true);
     run.stop();
 }

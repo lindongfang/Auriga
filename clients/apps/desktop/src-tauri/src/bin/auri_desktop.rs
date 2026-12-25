@@ -40,7 +40,7 @@ use auriga_protocol::sideband::StagedBlobInfo;
 use auriga_protocol::{ClientFrame, ServerFrame};
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Emitter, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const REMOTE_SERVER_FRAME_EVENT: &str = "auriga://remote-server-frame";
@@ -270,6 +270,12 @@ fn attach_local_frame_callback(app: &AppHandle, slot: &DesktopClientSlot) {
     }));
 }
 
+fn record_smoke_stage(smoke_exit_after_ready: bool, stage: &'static str) {
+    if smoke_exit_after_ready {
+        tracing::info!(target: "auriga_desktop::startup", smoke_stage = stage);
+    }
+}
+
 #[tauri::command]
 async fn desktop_bootstrap_state(
     app: AppHandle,
@@ -279,7 +285,17 @@ async fn desktop_bootstrap_state(
     if window.label() != MAIN_WINDOW_LABEL {
         return Err("仅主窗口允许访问 desktop_bootstrap_state".to_owned());
     }
-    let attach_handshake_ms = state.startup.wait_ready().await?;
+    record_smoke_stage(state.smoke_exit_after_ready, "bootstrap_invoked");
+    let attach_handshake_ms = match state.startup.wait_ready().await {
+        Ok(ms) => {
+            record_smoke_stage(state.smoke_exit_after_ready, "bootstrap_wait_ready_ok");
+            ms
+        }
+        Err(err) => {
+            record_smoke_stage(state.smoke_exit_after_ready, "bootstrap_wait_ready_err");
+            return Err(err);
+        }
+    };
     let slot = state.startup.slot()?;
     attach_local_frame_callback(&app, slot);
     let snapshot = state.build_bootstrap_state(slot);
@@ -291,6 +307,7 @@ async fn desktop_bootstrap_state(
         });
         println!("{metrics}");
         let _ = std::io::stdout().flush();
+        record_smoke_stage(true, "smoke_metrics_flushed");
         let app_handle = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(10));
@@ -858,6 +875,17 @@ fn load_startup_client_config(
     }
 }
 
+fn report_attachment_failure(smoke_exit_after_ready: bool) -> ExitCode {
+    eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
+    #[cfg(windows)]
+    if !smoke_exit_after_ready {
+        auriga_platform::dialog::show_attachment_failure();
+    }
+    #[cfg(not(windows))]
+    let _ = smoke_exit_after_ready;
+    ExitCode::from(1)
+}
+
 fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let Ok((paths, _log_writer)) = prepare_desktop_startup(opts) else {
         return ExitCode::from(1);
@@ -866,6 +894,7 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     else {
         return ExitCode::from(1);
     };
+    record_smoke_stage(opts.smoke_exit_after_ready, "dirs_ready");
 
     let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
     let on_disconnect = make_disconnect_callback(&app_handle_slot);
@@ -880,13 +909,15 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
     let Ok(attach_phase) =
         AttachedOwnerClient::begin_connect_or_spawn(&attach_cfg, Some(Arc::clone(&on_disconnect)))
     else {
-        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
-        #[cfg(windows)]
-        if !opts.smoke_exit_after_ready {
-            auriga_platform::dialog::show_attachment_failure();
-        }
-        return ExitCode::from(1);
+        return report_attachment_failure(opts.smoke_exit_after_ready);
     };
+    record_smoke_stage(
+        opts.smoke_exit_after_ready,
+        match &attach_phase {
+            InitialAttachPhase::Connected(_) => "attach_connected",
+            InitialAttachPhase::SpawnedPending(_) => "attach_spawned",
+        },
+    );
 
     let key_policy = DesktopDeviceKeyPolicy::for_data_dir(&paths.data_dir, allow_linux_fallback);
     let close_ctrl = Arc::new(DesktopCloseController::default());
@@ -902,13 +933,9 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         boot_t0,
         opts.smoke_exit_after_ready,
     ) else {
-        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
-        #[cfg(windows)]
-        if !opts.smoke_exit_after_ready {
-            auriga_platform::dialog::show_attachment_failure();
-        }
-        return ExitCode::from(1);
+        return report_attachment_failure(opts.smoke_exit_after_ready);
     };
+    record_smoke_stage(opts.smoke_exit_after_ready, "context_ready");
 
     let Ok(app) = build_desktop_tauri_app(
         &paths,
@@ -931,6 +958,7 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         return ExitCode::from(1);
     };
 
+    record_smoke_stage(opts.smoke_exit_after_ready, "event_loop_entered");
     let code = run_desktop_event_loop(
         app,
         &startup,
@@ -938,17 +966,13 @@ fn run_desktop_shell(opts: &DesktopCliOptions, boot_t0: Instant) -> ExitCode {
         &close_ctrl,
         &app_handle_slot_for_exit,
     );
+    record_smoke_stage(opts.smoke_exit_after_ready, "event_loop_exited");
     startup.cancel_attach.store(true, Ordering::Release);
     if let Some(handle) = startup_thread {
         let _ = handle.join();
     }
     if startup.attach_failed.load(Ordering::Acquire) {
-        eprintln!("auri-desktop: 无法附着本机节点。请检查节点状态及版本，然后重试。");
-        #[cfg(windows)]
-        if !opts.smoke_exit_after_ready {
-            auriga_platform::dialog::show_attachment_failure();
-        }
-        return ExitCode::from(1);
+        return report_attachment_failure(opts.smoke_exit_after_ready);
     }
     if code == 0 {
         if !opts.smoke_exit_after_ready
@@ -1110,6 +1134,7 @@ fn run_spawned_attach_worker(
         remote_pool,
     );
     let Ok((client, attach_handshake_ms)) = attach_res else {
+        record_smoke_stage(smoke_exit_after_ready, "attach_worker_failed");
         if !startup.cancel_attach.load(Ordering::Acquire) {
             startup.attach_failed.store(true, Ordering::Release);
         }
@@ -1119,6 +1144,7 @@ fn run_spawned_attach_worker(
         }
         return;
     };
+    record_smoke_stage(smoke_exit_after_ready, "attach_worker_connected");
 
     if startup.cancel_attach.load(Ordering::Acquire) {
         client.close_client();
@@ -1180,6 +1206,7 @@ fn run_spawned_attach_worker(
             }
         };
         if shown {
+            record_smoke_stage(smoke_exit_after_ready, "window_shown");
             let _ = ready_tx_main.send(StartupReadiness::Ready(attach_handshake_ms));
         } else {
             let _ = ready_tx_main.send(StartupReadiness::Failed);
@@ -1333,6 +1360,14 @@ fn setup_main_window(
             .data_directory(profile_dir.to_path_buf())
             .on_navigation(|url| is_allowed_navigation_url(MAIN_ORIGIN, url.as_str()))
             .on_new_window(|_, _| NewWindowResponse::Deny);
+    let builder = if smoke_exit_after_ready {
+        builder.on_page_load(|_, payload| match payload.event() {
+            PageLoadEvent::Started => record_smoke_stage(true, "page_load_started"),
+            PageLoadEvent::Finished => record_smoke_stage(true, "page_load_finished"),
+        })
+    } else {
+        builder
+    };
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
@@ -1364,6 +1399,7 @@ fn setup_main_window(
                 return Err(err.into());
             }
         };
+        record_smoke_stage(smoke_exit_after_ready, "window_built");
         // 保持窗口隐藏直到后台附着握手与设备身份初始化完成，再由主线程显示并放行 bootstrap。
         let _ = tx.send(WindowBuildOutcome::Ready(app_handle, Box::new(window)));
         return Ok(());
@@ -1384,18 +1420,26 @@ fn setup_main_window(
     };
     #[cfg(not(windows))]
     let window = window?;
+    record_smoke_stage(smoke_exit_after_ready, "window_built");
     if !smoke_exit_after_ready {
         remote_pool.connect_all_saved();
     }
     #[cfg(windows)]
-    let _ = window_step(
+    if window_step(
         StartupStage::Show,
         !smoke_exit_after_ready,
         window.show(),
         |code| app.handle().exit(code),
-    );
+    )
+    .is_some()
+    {
+        record_smoke_stage(smoke_exit_after_ready, "window_shown");
+    }
     #[cfg(not(windows))]
-    window.show()?;
+    {
+        window.show()?;
+        record_smoke_stage(smoke_exit_after_ready, "window_shown");
+    }
     Ok(())
 }
 

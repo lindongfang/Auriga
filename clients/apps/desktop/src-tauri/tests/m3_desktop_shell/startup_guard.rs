@@ -12,32 +12,325 @@ const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const STDERR_DIAG_CAPTURE_LIMIT: usize = 4 * 1024;
 const STDERR_DIAG_SUMMARY_LIMIT: usize = 320;
+const DESKTOP_LOG_SCAN_LIMIT: usize = 64 * 1024;
+
+/// 仅接受桌面启动日志中登记的固定静态阶段名，绝不将任意自由文本带入错误摘要。
+const KNOWN_DESKTOP_STARTUP_STAGES: &[&str] = &[
+    "dirs_ready",
+    "attach_connected",
+    "attach_spawned",
+    "context_ready",
+    "window_built",
+    "window_shown",
+    "event_loop_entered",
+    "attach_worker_connected",
+    "attach_worker_failed",
+    "page_load_started",
+    "page_load_finished",
+    "bootstrap_invoked",
+    "bootstrap_wait_ready_ok",
+    "bootstrap_wait_ready_err",
+    "smoke_metrics_flushed",
+    "event_loop_exited",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipeState {
+    Open,
+    Eof,
+}
+
+impl PipeState {
+    const fn is_eof(self) -> bool {
+        matches!(self, Self::Eof)
+    }
+
+    const fn from_handle<T>(handle: Option<&T>) -> Self {
+        if handle.is_none() {
+            Self::Eof
+        } else {
+            Self::Open
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WaitOutputError {
+    phase: &'static str,
     stage: &'static str,
+    child_exited: bool,
     exit_code: Option<i32>,
+    exit_elapsed_ms: Option<u128>,
     elapsed_ms: u128,
     stdout_bytes: usize,
+    stdout_state: PipeState,
     stderr_bytes: usize,
+    stderr_state: PipeState,
     stderr_truncated: bool,
     stderr_summary: String,
+    daemon_reachable: Option<bool>,
+    lock_state: &'static str,
+    desktop_stages: String,
 }
 
 impl std::fmt::Display for WaitOutputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "stage={} exit_code={:?} elapsed_ms={} stdout_bytes={} stderr_bytes={} stderr_truncated={} stderr_summary={:?}",
+            "phase={} stage={} child_exited={} exit_code={:?} exit_elapsed_ms={:?} elapsed_ms={} stdout_bytes={} stdout_eof={} stderr_bytes={} stderr_eof={} stderr_truncated={} stderr_summary={:?} daemon_reachable={:?} lock_state={} desktop_stages={:?}",
+            self.phase,
             self.stage,
+            self.child_exited,
             self.exit_code,
+            self.exit_elapsed_ms,
             self.elapsed_ms,
             self.stdout_bytes,
+            self.stdout_state.is_eof(),
             self.stderr_bytes,
+            self.stderr_state.is_eof(),
             self.stderr_truncated,
-            self.stderr_summary
+            self.stderr_summary,
+            self.daemon_reachable,
+            self.lock_state,
+            self.desktop_stages
         )
     }
+}
+
+/// 仅在目标锁文件已存在时做只读探测，绝不在文件不存在时创建 `host.lock`。
+fn probe_lock_state(lock_file: &Path) -> &'static str {
+    if !lock_file.is_file() {
+        return "absent";
+    }
+    match DirectoryLock::try_acquire(lock_file, None) {
+        Ok(guard) => {
+            drop(guard);
+            "free"
+        }
+        Err(auriga_platform::PlatformError::LockContention { .. }) => "contended",
+        Err(_) => "error",
+    }
+}
+
+/// 仅从隔离桌面启动日志的指定偏移之后按白名单提取静态 `smoke_stage` 里程碑，严禁拷贝日志自由正文。
+///
+/// 传入本次启动前的日志文件字节偏移，可避免热附着失败时混入冷启动阶段的历史里程碑。
+pub(super) fn extract_desktop_startup_stages_since(log_file: &Path, start_offset: u64) -> String {
+    let Ok(raw) = fs::read(log_file) else {
+        return "unavailable".to_owned();
+    };
+    let offset = usize::try_from(start_offset).unwrap_or(usize::MAX);
+    let slice = if offset <= raw.len() {
+        &raw[offset..]
+    } else {
+        &raw[..]
+    };
+    let tail = if slice.len() > DESKTOP_LOG_SCAN_LIMIT {
+        &slice[slice.len() - DESKTOP_LOG_SCAN_LIMIT..]
+    } else {
+        slice
+    };
+    let text = String::from_utf8_lossy(tail);
+    let mut observed: Vec<&'static str> = Vec::new();
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("smoke_stage=") else {
+            continue;
+        };
+        let token = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches('"');
+        if let Some(&known) = KNOWN_DESKTOP_STARTUP_STAGES
+            .iter()
+            .find(|&&candidate| candidate == token)
+            && observed.last().copied() != Some(known)
+        {
+            observed.push(known);
+        }
+    }
+    if observed.is_empty() {
+        "none".to_owned()
+    } else {
+        observed.join(",")
+    }
+}
+
+/// 白名单 `stderr` 错误分类匹配表：`(分类标签, 小写英文关键字, 原始中文/区分大小写关键字)`。
+const STDERR_CLASS_RULES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "invalid_cli_arg",
+        &[
+            "unexpected argument",
+            "unknown argument",
+            "unrecognized",
+            "invalid value",
+            "usage:",
+            "for more information, try '--help'",
+        ],
+        &["未知桌面参数", "缺少路径参数"],
+    ),
+    ("install_maintenance_incomplete", &[], &["安装维护尚未完成"]),
+    (
+        "startup_init_error",
+        &[],
+        &[
+            "初始化桌面日志目录失败",
+            "解析桌面宿主目录失败",
+            "加载桌面客户端配置失败",
+        ],
+    ),
+    (
+        "lock_or_instance_conflict",
+        &["lock contention", "already running", "host.lock"],
+        &[],
+    ),
+    (
+        "ipc_or_endpoint_error",
+        &[
+            "named pipe",
+            "connection refused",
+            "broken pipe",
+            "handshake",
+            "endpoint",
+        ],
+        &["无法附着本机节点"],
+    ),
+    (
+        "database_or_migration_error",
+        &["sqlite", "migration", "incompatible", "corrupt"],
+        &[],
+    ),
+    (
+        "permission_or_io_error",
+        &[
+            "permission denied",
+            "access is denied",
+            "no such file",
+            "not found",
+        ],
+        &[],
+    ),
+    (
+        "webview_or_window_error",
+        &["webview", "tauri", "window", "gpu"],
+        &["构建 tauri 桌面应用失败", "构建 Tauri 桌面应用失败"],
+    ),
+    (
+        "linux_graphics_egl_dmabuf",
+        &[
+            "dmabuf",
+            "dma-buf",
+            "gbm",
+            "libegl",
+            "egl",
+            "drm_ioctl",
+            "dri2",
+            "dri3",
+            "mesa",
+            "kms:",
+            "opengl",
+            "glx",
+            "vulkan",
+            "swrast",
+            "llvmpipe",
+            "zink",
+            "acceleratedsurfacedmabuf",
+        ],
+        &[],
+    ),
+    (
+        "gtk_display_or_glib",
+        &[
+            "gtk-",
+            "gdk-",
+            "glib-",
+            "gobject-",
+            "cannot open display",
+            "x11",
+            "wayland",
+            "at-spi",
+            "xkb",
+        ],
+        &["显示主窗口失败"],
+    ),
+    (
+        "webkit_process_or_sandbox",
+        &[
+            "webkit",
+            "bwrap",
+            "bubblewrap",
+            "xdg-dbus-proxy",
+            "webprocess",
+            "networkprocess",
+            "seccomp",
+        ],
+        &[],
+    ),
+    (
+        "dbus_or_portal",
+        &[
+            "dbus",
+            "d-bus",
+            "org.freedesktop",
+            "portal",
+            "secret-tool",
+            "g_dbus",
+            "gdbus",
+        ],
+        &[],
+    ),
+    (
+        "timeout_or_cancelled",
+        &["timed out", "timeout", "cancelled"],
+        &[],
+    ),
+];
+
+fn classify_stderr_classes(raw: &[u8], decoded: &str, non_empty_lines: usize) -> Vec<&'static str> {
+    if non_empty_lines == 0 && raw.iter().all(u8::is_ascii_whitespace) {
+        return vec!["empty"];
+    }
+    let lower = decoded.to_ascii_lowercase();
+    let mut classes = Vec::new();
+    if lower.contains("panicked at") || (lower.contains("thread '") && lower.contains("panicked")) {
+        classes.push("panic_detected");
+    }
+    for &(label, lower_needles, raw_needles) in STDERR_CLASS_RULES {
+        if lower_needles.iter().any(|needle| lower.contains(needle))
+            || raw_needles.iter().any(|needle| decoded.contains(needle))
+        {
+            classes.push(label);
+        }
+    }
+    if classes.is_empty() {
+        classes.push("unclassified_stderr");
+    }
+    classes
+}
+
+fn truncate_utf8_summary(summary: &str, max_bytes: usize) -> String {
+    if max_bytes < 3 {
+        let mut cut = 0;
+        for (idx, ch) in summary.char_indices() {
+            if idx + ch.len_utf8() > max_bytes {
+                break;
+            }
+            cut = idx + ch.len_utf8();
+        }
+        return summary[..cut].to_owned();
+    }
+    let budget = max_bytes - 3;
+    let mut cut = 0;
+    for (idx, ch) in summary.char_indices() {
+        if idx + ch.len_utf8() > budget {
+            break;
+        }
+        cut = idx + ch.len_utf8();
+    }
+    let mut out = summary[..cut].to_owned();
+    out.push_str("...");
+    out
 }
 
 /// 仅基于白名单固定分类与结构化计数对子进程 `stderr` 生成脱敏诊断摘要。
@@ -55,83 +348,7 @@ fn sanitize_stderr_summary(
         .split(['\n', '\r'])
         .filter(|line| !line.trim().is_empty())
         .count();
-    let lower = decoded.to_ascii_lowercase();
-
-    let mut classes: Vec<&'static str> = Vec::new();
-    if non_empty_lines == 0 && raw.iter().all(u8::is_ascii_whitespace) {
-        classes.push("empty");
-    } else {
-        if lower.contains("panicked at")
-            || (lower.contains("thread '") && lower.contains("panicked"))
-        {
-            classes.push("panic_detected");
-        }
-        if lower.contains("unexpected argument")
-            || lower.contains("unknown argument")
-            || lower.contains("unrecognized")
-            || lower.contains("invalid value")
-            || lower.contains("usage:")
-            || lower.contains("for more information, try '--help'")
-            || decoded.contains("未知桌面参数")
-            || decoded.contains("缺少路径参数")
-        {
-            classes.push("invalid_cli_arg");
-        }
-        if decoded.contains("安装维护尚未完成") {
-            classes.push("install_maintenance_incomplete");
-        }
-        if decoded.contains("初始化桌面日志目录失败")
-            || decoded.contains("解析桌面宿主目录失败")
-            || decoded.contains("加载桌面客户端配置失败")
-        {
-            classes.push("startup_init_error");
-        }
-        if lower.contains("lock contention")
-            || lower.contains("already running")
-            || lower.contains("host.lock")
-        {
-            classes.push("lock_or_instance_conflict");
-        }
-        if lower.contains("named pipe")
-            || lower.contains("connection refused")
-            || lower.contains("broken pipe")
-            || lower.contains("handshake")
-            || lower.contains("endpoint")
-            || decoded.contains("无法附着本机节点")
-        {
-            classes.push("ipc_or_endpoint_error");
-        }
-        if lower.contains("sqlite")
-            || lower.contains("migration")
-            || lower.contains("incompatible")
-            || lower.contains("corrupt")
-        {
-            classes.push("database_or_migration_error");
-        }
-        if lower.contains("permission denied")
-            || lower.contains("access is denied")
-            || lower.contains("no such file")
-            || lower.contains("not found")
-        {
-            classes.push("permission_or_io_error");
-        }
-        if lower.contains("webview")
-            || lower.contains("tauri")
-            || lower.contains("window")
-            || lower.contains("gpu")
-            || decoded.contains("构建 tauri 桌面应用失败")
-            || decoded.contains("构建 Tauri 桌面应用失败")
-        {
-            classes.push("webview_or_window_error");
-        }
-        if lower.contains("timed out") || lower.contains("timeout") || lower.contains("cancelled") {
-            classes.push("timeout_or_cancelled");
-        }
-        if classes.is_empty() {
-            classes.push("unclassified_stderr");
-        }
-    }
-
+    let classes = classify_stderr_classes(raw, &decoded, non_empty_lines);
     let summary = format!(
         "classes={} lines={} non_utf8={}",
         classes.join(","),
@@ -139,29 +356,10 @@ fn sanitize_stderr_summary(
         non_utf8
     );
     if summary.len() <= max_bytes {
-        return (summary, captured_truncated);
+        (summary, captured_truncated)
+    } else {
+        (truncate_utf8_summary(&summary, max_bytes), true)
     }
-    if max_bytes < 3 {
-        let mut cut = 0;
-        for (idx, ch) in summary.char_indices() {
-            if idx + ch.len_utf8() > max_bytes {
-                break;
-            }
-            cut = idx + ch.len_utf8();
-        }
-        return (summary[..cut].to_owned(), true);
-    }
-    let budget = max_bytes - 3;
-    let mut cut = 0;
-    for (idx, ch) in summary.char_indices() {
-        if idx + ch.len_utf8() > budget {
-            break;
-        }
-        cut = idx + ch.len_utf8();
-    }
-    let mut out = summary[..cut].to_owned();
-    out.push_str("...");
-    (out, true)
 }
 
 pub(super) struct Cancellation {
@@ -285,10 +483,21 @@ impl StartupRun {
     }
 
     pub(super) fn smoke(&mut self) -> (Vec<u8>, Duration) {
+        let phase = if self.owner.is_some() {
+            "hot_attach"
+        } else {
+            "cold_start"
+        };
+        self.smoke_with_phase(phase)
+    }
+
+    pub(super) fn smoke_with_phase(&mut self, phase: &'static str) -> (Vec<u8>, Duration) {
         assert!(
             !self.cancelled.load(Ordering::Acquire),
             "desktop run cancelled"
         );
+        let log_file = self.root.sub("logs").join("auriga.log");
+        let log_offset = fs::metadata(&log_file).map_or(0, |meta| meta.len());
         let start = Instant::now();
         let mut spec = ManagedProcessSpec::new(&self.desktop);
         spec.inherit_parent_env = false;
@@ -306,14 +515,20 @@ impl StartupRun {
         spec.stderr = ProcessStdio::Piped;
         self.start(&spec);
         let redact_roots = [self.root.path.as_path(), self.dir.as_path()];
-        let sample = wait_for_output(
+        let sample = wait_for_output_with_phase(
             self.children.last_mut().unwrap(),
             &self.cancelled,
             start,
             SMOKE_TIMEOUT,
             &redact_roots,
+            phase,
         )
-        .unwrap_or_else(|err| panic!("desktop smoke failed: {err}"));
+        .unwrap_or_else(|mut err| {
+            err.daemon_reachable = Some(LocalOwnerStream::try_connect(&self.endpoint).is_ok());
+            err.lock_state = probe_lock_state(&self.root.sub("data").join("host.lock"));
+            err.desktop_stages = extract_desktop_startup_stages_since(&log_file, log_offset);
+            panic!("desktop smoke failed: {err}")
+        });
         // 在解析、状态断言和后续计时前登记身份。提前出错由 Drop 独立查找。
         let stream = LocalOwnerStream::connect(&self.endpoint).expect("node after smoke");
         self.identify(&stream).expect("unverified smoke node");
@@ -529,124 +744,143 @@ fn wait_for_output(
     start: Instant,
     timeout: Duration,
     redact_roots: &[&Path],
-) -> Result<(Vec<u8>, Duration), WaitOutputError> {
-    let mut bytes = Vec::new();
-    let mut stderr_kept = Vec::new();
-    let mut stderr_total = 0usize;
-    let mut exited = None;
+) -> Result<(Vec<u8>, Duration), Box<WaitOutputError>> {
+    wait_for_output_with_phase(child, cancelled, start, timeout, redact_roots, "smoke")
+}
 
-    let build_err = |stage: &'static str,
-                     exit_code: Option<i32>,
-                     stdout_bytes: usize,
-                     stderr_kept: &[u8],
-                     stderr_total: usize| {
+struct OutputCaptureState {
+    bytes: Vec<u8>,
+    stderr_kept: Vec<u8>,
+    stderr_total: usize,
+    exited: Option<(i32, Duration)>,
+}
+
+impl OutputCaptureState {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            stderr_kept: Vec::new(),
+            stderr_total: 0,
+            exited: None,
+        }
+    }
+
+    fn drain_stderr(&mut self, child: &mut SpawnedManagedProcess) {
+        let _ = child.test_drain_stderr_bounded(
+            &mut self.stderr_kept,
+            STDERR_DIAG_CAPTURE_LIMIT,
+            &mut self.stderr_total,
+        );
+    }
+
+    fn sample_terminal_state(&mut self, child: &mut SpawnedManagedProcess, start: Instant) {
+        let _ = child.test_drain_stdout(&mut self.bytes, OUTPUT_LIMIT);
+        self.drain_stderr(child);
+        if self.exited.is_none()
+            && let Ok(Some(code)) = child.group.try_wait()
+        {
+            self.exited = Some((code, start.elapsed()));
+        }
+    }
+
+    fn into_error(
+        self,
+        child: &SpawnedManagedProcess,
+        phase: &'static str,
+        stage: &'static str,
+        start: Instant,
+        redact_roots: &[&Path],
+    ) -> Box<WaitOutputError> {
         let (stderr_summary, stderr_truncated) = sanitize_stderr_summary(
-            stderr_kept,
-            stderr_total > stderr_kept.len(),
+            &self.stderr_kept,
+            self.stderr_total > self.stderr_kept.len(),
             redact_roots,
             STDERR_DIAG_SUMMARY_LIMIT,
         );
-        WaitOutputError {
+        Box::new(WaitOutputError {
+            phase,
             stage,
-            exit_code,
+            child_exited: self.exited.is_some(),
+            exit_code: self.exited.map(|(code, _)| code),
+            exit_elapsed_ms: self.exited.map(|(_, at)| at.as_millis()),
             elapsed_ms: start.elapsed().as_millis(),
-            stdout_bytes,
-            stderr_bytes: stderr_total,
+            stdout_bytes: self.bytes.len(),
+            stdout_state: PipeState::from_handle(child.stdout.as_ref()),
+            stderr_bytes: self.stderr_total,
+            stderr_state: PipeState::from_handle(child.stderr.as_ref()),
             stderr_truncated,
             stderr_summary,
-        }
-    };
+            daemon_reachable: None,
+            lock_state: "n/a",
+            desktop_stages: "n/a".to_owned(),
+        })
+    }
+}
 
+fn wait_for_output_with_phase(
+    child: &mut SpawnedManagedProcess,
+    cancelled: &AtomicBool,
+    start: Instant,
+    timeout: Duration,
+    redact_roots: &[&Path],
+    phase: &'static str,
+) -> Result<(Vec<u8>, Duration), Box<WaitOutputError>> {
+    let mut state = OutputCaptureState::new();
     loop {
         if cancelled.load(Ordering::Acquire) {
-            let _ = child.test_drain_stderr_bounded(
-                &mut stderr_kept,
-                STDERR_DIAG_CAPTURE_LIMIT,
-                &mut stderr_total,
-            );
-            return Err(build_err(
-                "cancelled",
-                None,
-                bytes.len(),
-                &stderr_kept,
-                stderr_total,
-            ));
+            // 取消路径不主动发起额外 try_wait，避免向已收割的旧子进程补报历史退出码，
+            // 同时保留循环前已观察到的 exited 状态与已收集的脱敏 stderr 摘要。
+            return Err(state.into_error(child, phase, "cancelled", start, redact_roots));
         }
         if start.elapsed() >= timeout {
-            let _ = child.test_drain_stderr_bounded(
-                &mut stderr_kept,
-                STDERR_DIAG_CAPTURE_LIMIT,
-                &mut stderr_total,
-            );
-            return Err(build_err(
-                "timeout",
-                None,
-                bytes.len(),
-                &stderr_kept,
-                stderr_total,
-            ));
+            state.sample_terminal_state(child, start);
+            return Err(state.into_error(child, phase, "timeout", start, redact_roots));
         }
-        if child.test_drain_stdout(&mut bytes, OUTPUT_LIMIT).is_err() {
-            let _ = child.test_drain_stderr_bounded(
-                &mut stderr_kept,
-                STDERR_DIAG_CAPTURE_LIMIT,
-                &mut stderr_total,
-            );
-            return Err(build_err(
-                "drain_stdout",
-                None,
-                bytes.len(),
-                &stderr_kept,
-                stderr_total,
-            ));
+        if child
+            .test_drain_stdout(&mut state.bytes, OUTPUT_LIMIT)
+            .is_err()
+        {
+            state.drain_stderr(child);
+            if state.exited.is_none()
+                && let Ok(Some(code)) = child.group.try_wait()
+            {
+                state.exited = Some((code, start.elapsed()));
+            }
+            return Err(state.into_error(child, phase, "drain_stdout", start, redact_roots));
         }
-        let _ = child.test_drain_stderr_bounded(
-            &mut stderr_kept,
-            STDERR_DIAG_CAPTURE_LIMIT,
-            &mut stderr_total,
-        );
-        if exited.is_none() {
+        state.drain_stderr(child);
+        if state.exited.is_none() {
             match child.group.try_wait() {
                 Ok(Some(code)) => {
+                    state.exited = Some((code, start.elapsed()));
                     if code != 0 {
                         // 子进程非零退出后给 stderr 留出最多 50ms 完成最终刷新，确保收集到脱敏摘要。
                         let flush_deadline = Instant::now() + Duration::from_millis(50);
                         while child.stderr.is_some() && Instant::now() < flush_deadline {
-                            let _ = child.test_drain_stderr_bounded(
-                                &mut stderr_kept,
-                                STDERR_DIAG_CAPTURE_LIMIT,
-                                &mut stderr_total,
-                            );
+                            state.drain_stderr(child);
                             if child.stderr.is_some() {
                                 std::thread::sleep(Duration::from_millis(1));
                             }
                         }
-                        return Err(build_err(
+                        return Err(state.into_error(
+                            child,
+                            phase,
                             "non_zero_exit",
-                            Some(code),
-                            bytes.len(),
-                            &stderr_kept,
-                            stderr_total,
+                            start,
+                            redact_roots,
                         ));
                     }
-                    exited = Some(start.elapsed());
                 }
                 Ok(None) => {}
                 Err(_) => {
-                    return Err(build_err(
-                        "wait_status",
-                        None,
-                        bytes.len(),
-                        &stderr_kept,
-                        stderr_total,
-                    ));
+                    return Err(state.into_error(child, phase, "wait_status", start, redact_roots));
                 }
             }
         }
-        if let Some(total) = exited
+        if let Some((0, total)) = state.exited
             && child.stdout.is_none()
         {
-            return Ok((bytes, total));
+            return Ok((state.bytes, total));
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -854,4 +1088,220 @@ fn desk_002_wait_for_output_preserves_exit_code_stage_and_redacted_stderr() {
         "应准确归类为固定 CLI 参数错误分类：{err}"
     );
     let _ = spawned.group.terminate_and_wait(Duration::from_secs(2));
+}
+
+#[test]
+fn desk_002_linux_graphics_stderr_classes_and_stage_whitelist_are_redacted() {
+    let cases = [
+        (
+            "KMS: DRM_IOCTL_MODE_CREATE_DUMB failed for /home/alice/private/session: GBM buffer creation failed under libEGL",
+            "linux_graphics_egl_dmabuf",
+            "alice",
+        ),
+        (
+            "(auri-desktop:999): Gtk-WARNING **: cannot open display: /tmp/private-x11-display",
+            "gtk_display_or_glib",
+            "private-x11-display",
+        ),
+        (
+            "bwrap: execvp xdg-dbus-proxy failed inside WebKitWebProcess at /var/tmp/secret-sandbox",
+            "webkit_process_or_sandbox",
+            "secret-sandbox",
+        ),
+        (
+            "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown for /home/bob/secret-dbus",
+            "dbus_or_portal",
+            "secret-dbus",
+        ),
+    ];
+    for (sample, expected_class, forbidden) in cases {
+        let (summary, truncated) =
+            sanitize_stderr_summary(sample.as_bytes(), false, &[], STDERR_DIAG_SUMMARY_LIMIT);
+        assert!(!truncated);
+        assert!(
+            summary.contains(expected_class),
+            "样本应命中 {expected_class}: {summary}"
+        );
+        assert!(
+            !summary.contains("unclassified_stderr"),
+            "已识别图形/桌面分类不得退回未分类: {summary}"
+        );
+        assert!(
+            !summary.contains(forbidden),
+            "脱敏摘要不得泄漏路径或私密哨兵 {forbidden}: {summary}"
+        );
+    }
+
+    // 验证桌面启动阶段抽取只认白名单，支持带/不带引号两种 tracing 格式，支持偏移隔离，拒绝伪造阶段名与自由正文。
+    let tmp = TempTestDir::new_private("desk002-stages");
+    let log_file = tmp.sub("auriga.log");
+    assert_eq!(
+        extract_desktop_startup_stages_since(&log_file, 0),
+        "unavailable"
+    );
+    let first_run = "2026-12-25T13:00:00Z INFO auriga_desktop::startup: smoke_stage=\"dirs_ready\"\n\
+         2026-12-25T13:00:00Z INFO auriga_desktop::startup: smoke_stage=attach_spawned private=/home/alice/secret\n\
+         2026-12-25T13:00:00Z INFO auriga_desktop::startup: smoke_stage=\"attach_spawned\"\n\
+         2026-12-25T13:00:00Z INFO auriga_desktop::startup: smoke_stage=\"evil_unlisted_secret\"\n\
+         2026-12-25T13:00:01Z INFO auriga_desktop::startup: smoke_stage=window_built\n\
+         2026-12-25T13:00:01Z INFO auriga_desktop::startup: smoke_stage=\"event_loop_entered\"\n";
+    fs::write(&log_file, first_run).expect("write synthetic startup log");
+    let stages = extract_desktop_startup_stages_since(&log_file, 0);
+    assert_eq!(
+        stages,
+        "dirs_ready,attach_spawned,window_built,event_loop_entered"
+    );
+    assert!(!stages.contains("alice") && !stages.contains("evil_unlisted_secret"));
+    let second_offset = u64::try_from(first_run.len()).expect("offset fits u64");
+    let second_run = format!(
+        "{first_run}2026-12-25T13:00:02Z INFO auriga_desktop::startup: smoke_stage=dirs_ready\n\
+         2026-12-25T13:00:02Z INFO auriga_desktop::startup: smoke_stage=attach_connected\n"
+    );
+    fs::write(&log_file, second_run).expect("append synthetic hot_attach log");
+    assert_eq!(
+        extract_desktop_startup_stages_since(&log_file, second_offset),
+        "dirs_ready,attach_connected"
+    );
+
+    // 验证只读锁探测在锁文件缺失时绝不创建 host.lock，在占用与空闲时准确区分。
+    let lock_file = tmp.sub("host.lock");
+    assert_eq!(probe_lock_state(&lock_file), "absent");
+    assert!(
+        !lock_file.exists(),
+        "只读诊断不得在 host.lock 缺失时副作用创建锁文件"
+    );
+    let held = DirectoryLock::try_acquire(&lock_file, None).expect("hold lock");
+    assert_eq!(probe_lock_state(&lock_file), "contended");
+    drop(held);
+    assert_eq!(probe_lock_state(&lock_file), "free");
+    assert!(lock_file.is_file());
+}
+
+fn run_pipe_exit_helper_role(role: &str, role_env: &str, test_name: &str) -> ! {
+    match role {
+        "parent_exits_zero_with_holder" => {
+            // 启动继承 stdout 写端的孙进程后父进程立即以 0 退出，模拟辅助子进程延迟关闭管道。
+            let mut holder = Command::new(std::env::current_exe().expect("current exe"));
+            holder
+                .args(["--exact", test_name, "--nocapture"])
+                .env(role_env, "holder_keeps_stdout_open")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::null());
+            let _child = holder.spawn().expect("spawn pipe holder grandchild");
+            std::thread::sleep(Duration::from_millis(20));
+            std::process::exit(0);
+        }
+        "holder_keeps_stdout_open" | "still_running_child" => {
+            std::thread::sleep(Duration::from_secs(10));
+            std::process::exit(0);
+        }
+        _ => std::process::exit(2),
+    }
+}
+
+#[test]
+fn desk_002_wait_for_output_distinguishes_exited_child_with_open_stdout_pipe() {
+    const ROLE_ENV: &str = "AURIGA_TEST_DESK002_PIPE_ROLE";
+    const TEST_NAME: &str =
+        "startup::guard::desk_002_wait_for_output_distinguishes_exited_child_with_open_stdout_pipe";
+
+    if let Ok(role) = std::env::var(ROLE_ENV) {
+        run_pipe_exit_helper_role(&role, ROLE_ENV, TEST_NAME);
+    }
+
+    let tmp = TempTestDir::new_private("desk002-pipe-exit");
+    let exe = std::env::current_exe().expect("current exe");
+    let registry = ManagedProcessRegistry::new();
+
+    // 场景 1：主进程以退出码 0 退出，但孙进程仍持有 stdout 写端，超时后必须保留 child_exited=true 与 exit_code=Some(0)。
+    let mut spec = ManagedProcessSpec::new(&exe);
+    spec.args = vec!["--exact".into(), TEST_NAME.into(), "--nocapture".into()];
+    spec.env_overrides.insert(
+        ROLE_ENV.to_owned(),
+        "parent_exits_zero_with_holder".to_owned(),
+    );
+    spec.stdout = ProcessStdio::Piped;
+    spec.stderr = ProcessStdio::Piped;
+    let mut spawned = registry
+        .spawn_captured(&spec)
+        .expect("spawn parent_exits_zero_with_holder");
+    // 先等待主进程自然退出（Windows 与 Unix 的 try_wait 均为非消费观察），避免高负载 CI 下因进程启动抖动导致竞态。
+    let exit_wait_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(Some(code)) = spawned.group.try_wait() {
+            assert_eq!(code, 0, "模拟父进程应以退出码 0 退出");
+            break;
+        }
+        assert!(
+            Instant::now() < exit_wait_deadline,
+            "模拟父进程未在 5 秒内退出"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let err = wait_for_output_with_phase(
+        &mut spawned,
+        &AtomicBool::new(false),
+        Instant::now(),
+        Duration::from_millis(150),
+        &[tmp.path.as_path()],
+        "cold_start",
+    )
+    .expect_err("open grandchild stdout pipe must trigger bounded timeout");
+    assert_eq!(err.phase, "cold_start");
+    assert_eq!(err.stage, "timeout");
+    assert!(
+        err.child_exited,
+        "主进程已以 0 退出，超时诊断必须标明 child_exited=true：{err}"
+    );
+    assert_eq!(
+        err.exit_code,
+        Some(0),
+        "主进程已退出时超时诊断必须保留 exit_code=Some(0)：{err}"
+    );
+    assert!(
+        err.exit_elapsed_ms.is_some(),
+        "主进程已退出时必须保留退出耗时：{err}"
+    );
+    assert!(
+        !err.stdout_state.is_eof(),
+        "孙进程仍占用写端时 stdout_eof 必须为 false：{err}"
+    );
+    spawned
+        .group
+        .terminate_and_wait(Duration::from_secs(2))
+        .expect("reap holder grandchild group");
+    assert_eq!(spawned.group.reap_state(), ReapState::Confirmed);
+
+    // 场景 2：主进程自身持续存活未退出，超时后必须准确报告 child_exited=false 与 exit_code=None。
+    let mut running_spec = ManagedProcessSpec::new(&exe);
+    running_spec.args = vec!["--exact".into(), TEST_NAME.into(), "--nocapture".into()];
+    running_spec
+        .env_overrides
+        .insert(ROLE_ENV.to_owned(), "still_running_child".to_owned());
+    running_spec.stdout = ProcessStdio::Piped;
+    running_spec.stderr = ProcessStdio::Piped;
+    let mut running = registry
+        .spawn_captured(&running_spec)
+        .expect("spawn still_running_child");
+    let running_err = wait_for_output_with_phase(
+        &mut running,
+        &AtomicBool::new(false),
+        Instant::now(),
+        Duration::from_millis(120),
+        &[tmp.path.as_path()],
+        "hot_attach",
+    )
+    .expect_err("live child must time out");
+    assert_eq!(running_err.phase, "hot_attach");
+    assert_eq!(running_err.stage, "timeout");
+    assert!(!running_err.child_exited);
+    assert_eq!(running_err.exit_code, None);
+    assert_eq!(running_err.exit_elapsed_ms, None);
+    assert!(!running_err.stdout_state.is_eof());
+    running
+        .group
+        .terminate_and_wait(Duration::from_secs(2))
+        .expect("reap running child group");
+    assert_eq!(running.group.reap_state(), ReapState::Confirmed);
 }

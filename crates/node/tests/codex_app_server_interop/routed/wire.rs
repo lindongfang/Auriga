@@ -2,6 +2,7 @@
 use super::TempTestDir;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const B: &str = "codex-raw-root-1";
 const A: &str = "codex-raw-root-2";
@@ -47,15 +48,65 @@ impl Capture {
         }
     }
 
+    // 经客户端建会话时，宿主会先解析工作区物理路径。直接适配器用例保留传入路径。
+    pub(super) fn read_for_session(tmp: &TempTestDir, pid: u32) -> Self {
+        let mut capture = Self::read(tmp, pid);
+        capture.cwd = resolve_session_cwd(&tmp.sub("workspace"));
+        capture
+    }
+
+    pub(super) fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
     pub(super) fn len(&self) -> usize {
         self.frames.len()
     }
 
     pub(super) fn verify_trees(&self, prompt: &str, question: Option<bool>) {
+        let expected = self.expected_trees(prompt, question, &self.cwd);
+        expected.verify(&self.frames);
+        if question == Some(true) {
+            expected.reject_mutations(&self.frames);
+        }
+        println!(
+            "handshake=1 models=2 starts=2 turns=2 releases=2 replies={}",
+            expected.replies.len()
+        );
+    }
+
+    pub(super) fn expect_trees_request_mismatch(
+        &self,
+        prompt: &str,
+        question: Option<bool>,
+        wrong_cwd: &str,
+    ) {
+        let expected = self.expected_trees(prompt, question, wrong_cwd);
+        assert_eq!(
+            expected.check(&self.frames),
+            Err("request bytes"),
+            "不同 cwd 拼写或目录必须被逐字节校验拒绝"
+        );
+    }
+
+    pub(super) fn expect_trees_mutated_cwd_rejected(
+        &self,
+        prompt: &str,
+        question: Option<bool>,
+        foreign_cwd: &str,
+    ) {
+        let expected = self.expected_trees(prompt, question, &self.cwd);
+        let from = format!(r#""cwd":{}"#, json!(&self.cwd));
+        let to = format!(r#""cwd":{}"#, json!(foreign_cwd));
+        assert_ne!(from, to, "变异目标 cwd 必须与原物理路径不同");
+        expected.reject_changed(&self.frames, &from, &to, "request bytes");
+    }
+
+    fn expected_trees(&self, prompt: &str, question: Option<bool>, cwd: &str) -> Expected {
         let mut expected = Expected::new();
-        expected.start(&self.cwd);
+        expected.start(cwd);
         expected.turn(B, "先委派 Y");
-        expected.start(&self.cwd);
+        expected.start(cwd);
         expected.turn(A, prompt);
         if let Some(question) = question {
             expected.reply(" x-first ", if question { LEFT } else { ACCEPT });
@@ -75,14 +126,7 @@ impl Capture {
         let (first, second) = if release_b_first { (B, A) } else { (A, B) };
         expected.release(first);
         expected.release(second);
-        expected.verify(&self.frames);
-        if question == Some(true) {
-            expected.reject_mutations(&self.frames);
-        }
-        println!(
-            "handshake=1 models=2 starts=2 turns=2 releases=2 replies={}",
-            expected.replies.len()
-        );
+        expected
     }
 
     pub(super) fn verify_lifecycle(&self, a: &str, b: &str, cancelled: &str) {
@@ -207,8 +251,70 @@ impl Expected {
 
     fn verify(&self, frames: &[String]) {
         if let Err(category) = self.check(frames) {
+            if category == "request bytes" {
+                let diag = self.describe_request_mismatch(frames);
+                panic!("wire mismatch: {category} ({diag})");
+            }
             panic!("wire mismatch: {category}");
         }
+    }
+
+    /// 仅输出固定白名单方法分类与布尔特征，严禁打印原始路径、报文或正文。
+    fn describe_request_mismatch(&self, frames: &[String]) -> String {
+        let mut requests = self.requests.iter();
+        let mut request_index = 0usize;
+        for raw in frames {
+            let Ok(actual) = serde_json::from_str::<Value>(raw) else {
+                break;
+            };
+            if actual.get("method").is_none() {
+                continue;
+            }
+            request_index += 1;
+            let Some(expected_raw) = requests.next() else {
+                break;
+            };
+            if raw != expected_raw {
+                let expected = serde_json::from_str::<Value>(expected_raw).ok();
+                let actual_method = classify_method(actual.get("method").and_then(Value::as_str));
+                let expected_method = classify_method(
+                    expected
+                        .as_ref()
+                        .and_then(|v| v.get("method"))
+                        .and_then(Value::as_str),
+                );
+                let actual_cwd = actual
+                    .get("params")
+                    .and_then(|p| p.get("cwd"))
+                    .and_then(Value::as_str);
+                let expected_cwd = expected
+                    .as_ref()
+                    .and_then(|v| v.get("params"))
+                    .and_then(|p| p.get("cwd"))
+                    .and_then(Value::as_str);
+                let cwd_only = match (actual_cwd, expected_cwd) {
+                    (Some(a), Some(e)) if a != e => {
+                        let from = format!(r#""cwd":{}"#, json!(e));
+                        let to = format!(r#""cwd":{}"#, json!(a));
+                        expected_raw.contains(&from) && expected_raw.replacen(&from, &to, 1) == *raw
+                    }
+                    _ => false,
+                };
+                let same_physical_cwd = match (actual_cwd, expected_cwd) {
+                    (Some(a), Some(e)) => {
+                        matches!(
+                            (std::fs::canonicalize(a), std::fs::canonicalize(e)),
+                            (Ok(pa), Ok(pe)) if pa == pe
+                        )
+                    }
+                    _ => false,
+                };
+                return format!(
+                    "request={request_index} actual_method={actual_method} expected_method={expected_method} cwd_only={cwd_only} same_physical_cwd={same_physical_cwd}"
+                );
+            }
+        }
+        "request=0 actual_method=unknown expected_method=unknown cwd_only=false same_physical_cwd=false".to_owned()
     }
 
     fn reject_changed(&self, frames: &[String], from: &str, to: &str, category: &str) {
@@ -247,4 +353,125 @@ impl Expected {
         );
         println!("CDRT-008 rejected_wire_changes=7");
     }
+}
+
+/// 从夹具目录独立解析工作区物理路径，并与平台规范化契约交叉核验。
+///
+/// 不读取实测帧反推期望；直接适配器用例仍通过 [`Capture::read`] 保留传入路径原值。
+fn resolve_session_cwd(workspace: &Path) -> String {
+    assert!(workspace.is_dir(), "workspace fixture directory must exist");
+    let raw_canonical = std::fs::canonicalize(workspace).expect("canonicalize fixture workspace");
+    let independent = {
+        #[cfg(windows)]
+        {
+            let text = raw_canonical.to_string_lossy();
+            let stripped = if let Some(unc_tail) = text.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc_tail}")
+            } else if let Some(drive_tail) = text.strip_prefix(r"\\?\") {
+                drive_tail.to_owned()
+            } else {
+                text.into_owned()
+            };
+            let bytes = stripped.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                let mut chars: Vec<char> = stripped.chars().collect();
+                chars[0] = chars[0].to_ascii_uppercase();
+                chars.into_iter().collect::<String>()
+            } else {
+                stripped
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            raw_canonical.to_string_lossy().into_owned()
+        }
+    };
+    let platform = auriga_platform::paths::canonicalize_workspace_path(workspace)
+        .expect("platform canonical workspace")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        independent, platform,
+        "夹具独立物理路径解析与平台工作区规范化契约不一致"
+    );
+    independent
+}
+
+fn classify_method(method: Option<&str>) -> &'static str {
+    match method {
+        Some("initialize") => "initialize",
+        Some("initialized") => "initialized",
+        Some("thread/start") => "thread/start",
+        Some("thread/resume") => "thread/resume",
+        Some("thread/unsubscribe") => "thread/unsubscribe",
+        Some("model/list") => "model/list",
+        Some("turn/start") => "turn/start",
+        Some("turn/interrupt") => "turn/interrupt",
+        Some(_) => "other",
+        None => "missing",
+    }
+}
+
+#[test]
+fn routed_wire_mismatch_summary_is_redacted_and_distinguishes_cwd_only() {
+    let tmp = TempTestDir::new("wire-diag-redacted");
+    let ws = tmp.sub("private-workspace-sentinel");
+    let other = tmp.sub("private-other-sentinel");
+    std::fs::create_dir_all(&ws).expect("workspace");
+    std::fs::create_dir_all(&other).expect("other");
+
+    let canonical = resolve_session_cwd(&ws);
+    let alias = ws
+        .join(".")
+        .join("..")
+        .join("private-workspace-sentinel")
+        .to_string_lossy()
+        .into_owned();
+    let foreign = resolve_session_cwd(&other);
+    assert_ne!(alias, canonical);
+
+    let mut expected = Expected::new();
+    expected.start(&canonical);
+
+    // 1. 同物理目录别名差异：必须被逐字节拒绝，且脱敏摘要识别为 cwd_only=true, same_physical_cwd=true。
+    let mut alias_frames = expected.requests.clone();
+    alias_frames[2] = format!(
+        r#"{{"id":2,"method":"thread/start","params":{}}}"#,
+        json!({"cwd": &alias})
+    );
+    assert_eq!(expected.check(&alias_frames), Err("request bytes"));
+    let alias_diag = expected.describe_request_mismatch(&alias_frames);
+    assert_eq!(
+        alias_diag,
+        "request=3 actual_method=thread/start expected_method=thread/start cwd_only=true same_physical_cwd=true"
+    );
+    assert!(!alias_diag.contains("private-workspace-sentinel"));
+
+    // 2. 不同物理目录（真实错误）：必须被逐字节拒绝，且 same_physical_cwd=false。
+    let mut foreign_frames = expected.requests.clone();
+    foreign_frames[2] = format!(
+        r#"{{"id":2,"method":"thread/start","params":{}}}"#,
+        json!({"cwd": &foreign})
+    );
+    assert_eq!(expected.check(&foreign_frames), Err("request bytes"));
+    let foreign_diag = expected.describe_request_mismatch(&foreign_frames);
+    assert_eq!(
+        foreign_diag,
+        "request=3 actual_method=thread/start expected_method=thread/start cwd_only=true same_physical_cwd=false"
+    );
+    assert!(!foreign_diag.contains("private-other-sentinel"));
+
+    // 3. 含额外字段的真实协议变异：cwd_only=false，且不回显正文或敏感哨兵。
+    let mut mutated_frames = expected.requests.clone();
+    mutated_frames[2] = format!(
+        r#"{{"id":2,"method":"thread/start","params":{{"cwd":{},"extra":"SECRET_SENTINEL"}}}}"#,
+        json!(&canonical)
+    );
+    assert_eq!(expected.check(&mutated_frames), Err("request bytes"));
+    let mutated_diag = expected.describe_request_mismatch(&mutated_frames);
+    assert_eq!(
+        mutated_diag,
+        "request=3 actual_method=thread/start expected_method=thread/start cwd_only=false same_physical_cwd=true"
+    );
+    assert!(!mutated_diag.contains("SECRET_SENTINEL"));
 }

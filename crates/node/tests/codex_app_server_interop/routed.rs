@@ -300,7 +300,76 @@ async fn run_trees(prompt: &'static str) -> (Tree, Tree, wire::Capture) {
     let (a, b) = observed
         .expect("observation failed")
         .expect("observation timeout");
-    (a, b, wire::Capture::read(&tmp, pids[0]))
+    (a, b, wire::Capture::read_for_session(&tmp, pids[0]))
+}
+
+#[tokio::test]
+async fn routed_session_alias_matches_canonical_wire_and_rejects_mismatched_cwd() {
+    let prompt = "  混合提问  ";
+    let tmp = TempTestDir::new("codex-mixed-alias");
+    let (host, ws) = start_host(&tmp, "routed");
+    let other_ws = tmp.sub("other-workspace");
+    std::fs::create_dir_all(&other_ws).expect("create sibling workspace");
+
+    // 构造跨平台确定的同物理目录路径别名：Unix 使用符号链接覆盖 /var -> /private/var 类场景，
+    // Windows 使用相对段回指原目录，确保传入拼写与宿主规范化后的物理路径严格不同。
+    #[cfg(unix)]
+    let alias_ws = {
+        let link = tmp.sub("workspace-alias");
+        std::os::unix::fs::symlink(&ws, &link).expect("create workspace alias symlink");
+        link
+    };
+    #[cfg(windows)]
+    let alias_ws = ws.join(".").join("..").join("workspace");
+
+    let canonical_ws = auriga_platform::paths::canonicalize_workspace_path(&ws)
+        .expect("canonical workspace")
+        .to_string_lossy()
+        .into_owned();
+    let canonical_other_ws = auriga_platform::paths::canonicalize_workspace_path(&other_ws)
+        .expect("canonical sibling workspace")
+        .to_string_lossy()
+        .into_owned();
+    let alias_text = alias_ws.to_string_lossy().into_owned();
+    assert_ne!(
+        alias_text, canonical_ws,
+        "别名输入必须与规范化物理路径拼写不同"
+    );
+    assert_eq!(
+        auriga_platform::paths::canonicalize_workspace_path(&alias_ws)
+            .expect("canonical alias")
+            .to_string_lossy(),
+        canonical_ws,
+        "别名输入必须指向同一物理工作区目录"
+    );
+
+    let client = InProcessProtocolClient::connect_local_owner(&host).await;
+    let alias_for_task = alias_ws.clone();
+    let observed = tokio::spawn(async move {
+        tokio::time::timeout(WAIT * 2, observe(client, &alias_for_task, prompt)).await
+    })
+    .await;
+    let pids = managed_pids_in(host.process_registry());
+    host.shutdown().await;
+    wait_pids_reaped(host.process_registry(), &pids).await;
+    assert_eq!(pids.len(), 1);
+    let (a, b) = observed
+        .expect("observation failed")
+        .expect("observation timeout");
+
+    let capture = wire::Capture::read_for_session(&tmp, pids[0]);
+    capture.verify_trees(prompt, Some(true));
+    // 1. 若按未规范化的别名拼写构造期望，逐字节比较必须拒绝，证明未放宽为等价路径匹配。
+    capture.expect_trees_request_mismatch(prompt, Some(true), &alias_text);
+    // 2. 若期望或实收帧指向另一个真实目录，逐字节比较同样必须拒绝，区分路径别名与真实错误。
+    capture.expect_trees_request_mismatch(prompt, Some(true), &canonical_other_ws);
+    capture.expect_trees_mutated_cwd_rejected(prompt, Some(true), &canonical_other_ws);
+    // 3. 验证直接适配器读取入口仍保留夹具原始路径，不与控制面建会话入口混淆。
+    let raw_capture = wire::Capture::read(&tmp, pids[0]);
+    assert_eq!(raw_capture.cwd(), ws.to_string_lossy());
+    assert_eq!(capture.cwd(), canonical_ws);
+    b.verify("Y", "y-body", "b-root", &["approval", "question"], 1);
+    a.verify("X", "x-body", "a-root", &["question"], 0);
 }
 
 async fn mixed(prompt: &'static str, question: bool) {
