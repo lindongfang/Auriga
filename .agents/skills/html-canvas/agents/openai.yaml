@@ -1,0 +1,4 @@
+interface:
+  display_name: "HTML Canvas"
+  short_description: "Compare live HTML prototypes and iterate on pinned feedback"
+  default_prompt: "Use $html-canvas to put these HTML alternatives on one review canvas."

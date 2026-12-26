@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTML 画布</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="stage" id="stage">
+  <div class="world" id="world">
+    <svg class="wires" id="wires" aria-hidden="true"></svg>
+    <div class="heads" id="heads"></div>
+    <div class="frames" id="frames"></div>
+  </div>
+</div>
+
+<header class="strip" id="strip">
+  <span class="strip-icon" aria-hidden="true">
+    <svg viewBox="0 0 20 20" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round">
+      <circle cx="6" cy="4.6" r="1.8"></circle>
+      <circle cx="6" cy="15.4" r="1.8"></circle>
+      <circle cx="14" cy="8.8" r="1.8"></circle>
+      <path d="M6 6.4v7.2M14 10.6c0 2.5-2 3.6-8 3.6"></path>
+    </svg>
+  </span>
+  <span class="strip-name" id="strip-name"></span>
+  <span class="strip-counts" id="strip-counts"></span>
+  <button type="button" class="strip-mode" id="strip-mode" hidden></button>
+</header>
+
+<nav id="review-tools" aria-label="评审" hidden>
+  <button type="button" id="copy-feedback" aria-label="复制反馈" title="复制文件名、选择和批注，粘贴给 AI">
+    <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <rect x="6.25" y="6.25" width="9" height="9" rx="2"/>
+      <path d="M11.5 4.1V4A1.5 1.5 0 0 0 10 2.5H4A1.5 1.5 0 0 0 2.5 4v6a1.5 1.5 0 0 0 1.5 1.5h.1" stroke-linecap="round"/>
+    </svg>
+    <span>复制反馈</span>
+  </button>
+  <button type="button" id="review-start">逐张看 →</button>
+</nav>
+<div id="viewer" hidden>
+  <button id="viewer-back" type="button">← 返回画布</button>
+  <span id="viewer-title"></span><span id="viewer-size"></span>
+  <div id="viewer-nav">
+    <button id="viewer-prev" aria-label="上一张" type="button">‹</button>
+    <span id="viewer-page"></span>
+    <button id="viewer-next" aria-label="下一张" type="button">›</button>
+  </div>
+  <div id="viewer-actions">
+    <button data-status="adopt" type="button">采纳</button>
+    <button data-status="reject" type="button">弃用</button>
+    <button data-status="keep" type="button">保留</button>
+    <button id="viewer-note" type="button">批注</button>
+  </div><kbd>Esc</kbd>
+</div>
+
+<div class="toolbar" id="toolbar" role="toolbar" aria-label="画布控制">
+  <button class="tool" id="zoom-out" type="button" data-tip="缩小" aria-label="缩小">
+    <svg viewBox="0 0 16 16"><path d="M4 8h8"></path></svg>
+  </button>
+  <button class="tool tool-zoom" id="zoom-label" type="button" data-tip="恢复 100%" aria-label="缩放比例">100%</button>
+  <button class="tool" id="zoom-in" type="button" data-tip="放大" aria-label="放大">
+    <svg viewBox="0 0 16 16"><path d="M8 4v8M4 8h8"></path></svg>
+  </button>
+  <span class="tool-sep"></span>
+  <button class="tool" id="tool-fit" type="button" data-tip="适应屏幕（F）" aria-label="适应屏幕">
+    <svg viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"></path></svg>
+  </button>
+  <button class="tool" id="tool-reset" type="button" data-tip="重置布局" aria-label="重置布局">
+    <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6"></path><path d="M11.6 1.9v2.8h2.8"></path></svg>
+  </button>
+  <button class="tool" id="tool-notes" type="button" data-tip="隐藏批注（N）" aria-label="隐藏批注" aria-pressed="false">
+    <svg viewBox="0 0 16 16"><path d="M3.5 2.5h9a1 1 0 0 1 1 1v6.2L10.2 13H3.5a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z"></path><path d="M9.5 13v-3a.5.5 0 0 1 .5-.5h3"></path><path d="M5.5 6h5M5.5 8.5h3"></path></svg>
+  </button>
+  <span class="tool-sep"></span>
+  <button class="tool" id="tool-import" type="button" data-tip="导入 HTML" aria-label="导入 HTML">
+    <svg viewBox="0 0 16 16"><path d="M8 10V3M5.5 5.5 8 3l2.5 2.5M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"></path></svg>
+  </button>
+  <button class="tool" id="tool-export" type="button" data-tip="导出快照" aria-label="导出快照">
+    <svg viewBox="0 0 16 16"><path d="M8 3v7M5.5 7.5 8 10l2.5-2.5M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"></path></svg>
+  </button>
+  <span class="tool-sep"></span>
+  <button class="tool" id="tool-help" type="button" data-tip="操作说明" aria-label="操作说明" aria-expanded="false">
+    <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"></circle><path d="M6.4 6.3a1.7 1.7 0 1 1 2.4 1.5c-.5.3-.8.6-.8 1.2"></path><circle cx="8" cy="11.3" r="0.6" fill="currentColor" stroke="none"></circle></svg>
+  </button>
+</div>
+
+<div class="help" id="help" hidden>
+  <p><b>滚轮</b> 以指针为中心缩放，<b>拖拽空白处</b> 平移</p>
+  <p><b>拖拽卡片</b> 移动位置，离线时需导出保存</p>
+  <p><b>双击预览</b> 进入交互，<b>Esc</b> 或点击外部退出</p>
+  <p><b>批注</b> 先点卡片上的“批注”，再点预览里的位置</p>
+  <p><b>拖入文件</b> 导入 HTML，<b>导出</b> 保存快照</p>
+  <p><b>复制反馈</b> 把选择和批注粘贴给 AI</p>
+  <p class="help-keys">F 适应 · N 显示/隐藏批注 · 1 画布原始比例 · 空格+拖拽 平移 · Delete 删除批注</p>
+</div>
+
+<div class="minimap" id="minimap" aria-label="小地图">
+  <div class="mini-inner" id="mini-inner"></div>
+</div>
+
+<div class="banner" id="banner" hidden>
+  <span id="banner-text"></span>
+  <button type="button" id="banner-action"></button>
+</div>
+
+<div class="empty" id="empty" hidden>
+  <svg class="empty-art" viewBox="0 0 132 76" fill="none" aria-hidden="true">
+    <g transform="rotate(-9 34 40)" stroke="#dacfc1">
+      <rect x="9" y="14" width="51" height="47" rx="6" fill="#fff"/>
+      <rect x="15" y="22" width="39" height="16" rx="3" fill="#eee8e2" stroke="none"/>
+      <path d="M16 44h30m-30 6h22" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <path d="M58 31c12 0 5-16 19-16h4" stroke="#7252db" stroke-width="1.6"/>
+    <path d="m78 12 4 3-4 3" stroke="#7252db" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <rect x="72" y="23" width="49" height="44" rx="6" fill="#fff" stroke="#24915d" stroke-width="1.6"/>
+    <rect x="79" y="30" width="35" height="9" rx="3" fill="#def1e6"/>
+    <path d="M80 46h26m-26 6h32m-32 6h17" stroke="#dcd9d4" stroke-width="2.5" stroke-linecap="round"/>
+    <g transform="rotate(7 109 17)"><rect x="95" y="6" width="31" height="19" rx="3" fill="#ffdeeb" stroke="#e39cbf"/>
+      <path d="M101 13h18m-18 5h11" stroke="#bf6280" stroke-width="1.5" stroke-linecap="round"/></g>
+  </svg>
+  <p class="empty-title" id="empty-title"></p>
+  <p class="empty-text" id="empty-text"></p>
+  <button class="btn" id="empty-import" type="button">导入 HTML</button>
+  <button class="btn" id="empty-retry" type="button" hidden>重试</button>
+</div>
+
+<dialog id="feedback-dialog" aria-labelledby="feedback-title">
+  <h2 id="feedback-title">复制评审反馈</h2>
+  <p>浏览器未允许自动复制，请手动复制下方内容。</p>
+  <textarea readonly rows="9" aria-label="评审反馈" id="feedback-text"></textarea>
+  <form class="dialog-actions" method="dialog"><button>关闭</button></form>
+</dialog>
+
+<dialog id="conflict" aria-labelledby="conflict-title">
+  <h2 id="conflict-title">画布有新改动</h2>
+  <p id="conflict-text"></p>
+  <div class="dialog-actions">
+    <button id="conflict-remote" type="button" autofocus>加载最新画布</button>
+    <button id="conflict-local" type="button">保留本次修改</button>
+  </div>
+</dialog>
+
+<form id="note-editor" hidden>
+  <textarea aria-label="批注内容" id="note-input" maxlength="2000" placeholder="写下你的意见…" rows="3"></textarea>
+  <div class="dialog-actions">
+    <button type="button" id="note-cancel">取消</button>
+    <button type="submit" id="note-save">保存批注</button>
+  </div>
+</form>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="drop" id="drop" hidden>松开鼠标，导入 HTML 文件</div>
+<input type="file" id="picker" accept=".html,.htm,text/html" multiple hidden>
+
+<script src="app.js"></script>
+</body>
+</html>

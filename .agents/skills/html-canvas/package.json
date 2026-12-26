@@ -1,0 +1,16 @@
+{
+    "name":  "@tt-a1i/html-canvas",
+    "version":  "0.1.0",
+    "private":  true,
+    "type":  "module",
+    "description":  "A local review canvas for working HTML prototypes, with feedback your coding agent can read.",
+    "license":  "MIT",
+    "repository":  "github:tt-a1i/html-canvas",
+    "bin":  {
+                "html-canvas":  "bin/html-canvas.mjs"
+            },
+    "engines":  {
+                    "node":  "\u003e=22"
+                },
+    "upstreamCommit":  "d14f248589580dd6d87e6412ae0ddb936e10ee05"
+}
