@@ -35,7 +35,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | review | [Lens-Frontend] [Lens-Governance] 范围、基准和资料边界 | 结构校验和独立审查通过 | passed | pre-code f6103326 规划 R1，单变更与全仓规格通过，独立审查无阻断项 |
-| 集成交付门禁 | review | [Lens-Frontend] [Lens-Governance] 交付差异与验证输入 | 同版独立验收、审查通过且问题关闭 | pending | 待受测提交 |
+| 集成交付门禁 | review | [Lens-Frontend] [Lens-Governance] 交付差异与验证输入 | 同版独立验收、审查通过且问题关闭 | passed | 90f128db8c433cf9cd6c3d4fb1f78cf0357c5704 R1，原型、工具和同版验收复核通过，WHC-R1-01 已关闭 |
 
 ## Main E2E
 
@@ -58,9 +58,13 @@ mode: required
 | ID | Source | Severity | Commit SHA | Finding | Fix Commit | Status | Retest / Re-review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+| WHC-R1-01 | review R1 前端 | minor | 1d7eef42 | Git 文本转换损坏四张 WebP 示例图 | 90f128db | closed | 二进制规则修复后双方核对 Git 对象与原图一致，RIFF 长度正确 |
+
 ## Verification Results
 
-待受测提交。
+独立验收通过。仅收录资料，无长期套件或规格调整。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| WHC-001 | tester | 90f128db | passed | Node 22.20.0 从 Git 归档重建六组 2/3/4/5/7/6 帧，27 帧路径与字节一致。 |
+| WHC-002 | tester | 90f128db | passed | 回环接口 200，分组、内容一致，批注为空。7 处链接、MIT 来源、个人状态隔离、四张原图、规格与差异检查通过。 |
