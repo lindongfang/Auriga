@@ -1,6 +1,6 @@
 # Vue 桌面工作台探索性交互与视觉验收剧本
 
-按[验证环境](../README.md#4-选择验证环境)选择入口。使用[工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)、[长期规格](../../../openspec/specs/desktop-workbench/spec.md)及[功能对照表](../../../docs/plans/frontend-refactor/mapping.md)确定适用断言。按[设计系统](../../../docs/architecture/frontend/design-system.md)和[原型](../../../docs/prototypes/auriga_agent.html)对照视觉。原剧本和旧页面仅在 `4477b1b0:testing/ai-qa/scenarios/workbench-exploratory.md` 追溯。
+按[验证环境](../README.md#4-选择验证环境)选择入口。使用[长期规格](../../../openspec/specs/desktop-workbench/spec.md)及[功能对照表](../../../docs/plans/frontend-refactor/mapping.md)确定适用断言。按[设计系统](../../../docs/architecture/frontend/design-system.md)和[原型](../../../docs/prototypes/auriga_agent.html)对照视觉。原剧本和旧页面仅在 `4477b1b0:testing/ai-qa/scenarios/workbench-exploratory.md` 追溯。
 
 [只读预览](http://127.0.0.1:5175/)只有“只读预览 · 项目概览”和 `src/overview.ts`。下文的“受控”步骤使用所列的 Playwright 测试夹具或获准的隔离窗口。不得用查询参数模拟身份。需要实收、持久化或清理证据时，另按[实窗指南](../../guides/vue-workbench.md#独立节点与-windows-实窗)核实。所有操作都用合成数据。
 

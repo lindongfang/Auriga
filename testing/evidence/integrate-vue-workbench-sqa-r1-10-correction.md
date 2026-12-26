@@ -2,13 +2,13 @@
 
 ## 45e51b3f 独验封表
 
-原主测 `wp7_tester` 以 [P2 的 796 号](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-45e51b3f) 交回。逐例更正继续有效。854 个定义中保留 58 个重复编号的各自义务。复核 1,556 个输入、3,438 条观察、6,345 条引用及 1,500 个移除必要引用的拒绝对照。129 条未引用观察不计入通过。整合 84 过、1 败、693 未齐、18 本栏无目标。原 418 号中 17 过、383 未齐、18 本栏无目标。
+原主测 `wp7_tester` 以 [P2 的 796 号](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-45e51b3f) 交回。逐例更正继续有效。854 个定义中保留 58 个重复编号的各自义务。复核 1,556 个输入、3,438 条观察、6,345 条引用及 1,500 个移除必要引用的拒绝对照。129 条未引用观察不计入通过。整合 84 过、1 败、693 未齐、18 本栏无目标。原 418 号中 17 过、383 未齐、18 本栏无目标。
 
-VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093 的四个原失败编号分别通过，新增 VSMS-007 失败退回 6.23。发布和专项分栏未清。更正维持关闭，7.1 保持未过。主测 [原件位置与摘要](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-45e51b3f) 按受测版本保留。
+VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093 的四个原失败编号分别通过，新增 VSMS-007 失败退回 6.23。发布和专项分栏未清。更正维持关闭，7.1 保持未过。主测 [原件位置与摘要](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-45e51b3f) 按受测版本保留。
 
 ## bc37173a 清理后封表
 
-原主测 `wp7_tester` 退回 6.22。7.1 未通过。沿用 SQA-R1-10 的逐例更正方法，回到[独立实测的有效范围](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-bc37173a)，不继承已缺失的签收依据。
+原主测 `wp7_tester` 退回 6.22。7.1 未通过。沿用 SQA-R1-10 的逐例更正方法，回到[独立实测的有效范围](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-bc37173a)，不继承已缺失的签收依据。
 
 | 范围 | 通过 | 失败 | 未齐 | 本轮无目标 |
 | --- | ---: | ---: | ---: | ---: |
@@ -16,11 +16,11 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 | 其中原分工 418 号 | 13 | 8 | 379 | 18 |
 
 - 原件在 `testing/runs/integrate-vue-workbench/wp7-tester/recover-bc37173a9d24-01/`。以 `stage-p4/summary.json`（`976e04f503b91b2c`）绑定的 `ledger-p4.jsonl`（`50e2cf87cb0957c3f32ddb45803549d22420d2f213553b1a1e1e64b2aaa09d5b`）为准。`ledger-p4.json` 仅用于过程汇总。801 件逐件核镜像，另对 854 份定义、691 处输入、3,532 条观察及 6,402 个引用核版本。程序清单与主测直接原件、独立补测、树外制品各按实际来源核，不把路径数当成用例数。
-- [VI-093](../../openspec/changes/integrate-vue-workbench/plan.md#冷会话先跟随后发送-vi-093) 在空闲发送和明确重读共影响四个编号。WKBN-036 已核实的 VI-092 不重开。另六个时限号的实际超限保留。699 个未齐中 465 个有部分直接引用，234 个无直接引用。发布 354 项及原责任人 131 项均未代判。
+- [VI-093](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#冷会话先跟随后发送-vi-093) 在空闲发送和明确重读共影响四个编号。WKBN-036 已核实的 VI-092 不重开。另六个时限号的实际超限保留。699 个未齐中 465 个有部分直接引用，234 个无直接引用。发布 354 项及原责任人 131 项均未代判。
 
 ## d4da648e 第一次封表
 
-**7.1 未通过。** 原主测 `wp7_tester` 的 796 号、854 份定义与[逐例结果](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-d4da648e)对应。SQA-R1-10 的既有更正维持关闭。执行目录为 `testing/runs/integrate-vue-workbench/wp7-tester/tested-d4da648e373a/phase1/`。
+**7.1 未通过。** 原主测 `wp7_tester` 的 796 号、854 份定义与[逐例结果](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-d4da648e)对应。SQA-R1-10 的既有更正维持关闭。执行目录为 `testing/runs/integrate-vue-workbench/wp7-tester/tested-d4da648e373a/phase1/`。
 
 | 口径 | 通过 | 失败 | 未齐 | 本轮无目标 |
 | --- | ---: | ---: | ---: | ---: |
@@ -32,7 +32,7 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 
 ## e9612d59 第一次封表
 
-**7.1 未通过。** 原主测 `wp7_tester` 交 796 号、854 份定义。原 SQA-R1-10 的逐例误判已纠正，维持关闭。[逐例结果](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-e9612d59)与以下清单对应。执行目录为 `testing/runs/integrate-vue-workbench/wp7-tester/tested-e9612d597817/phase1/`。
+**7.1 未通过。** 原主测 `wp7_tester` 交 796 号、854 份定义。原 SQA-R1-10 的逐例误判已纠正，维持关闭。[逐例结果](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-e9612d59)与以下清单对应。执行目录为 `testing/runs/integrate-vue-workbench/wp7-tester/tested-e9612d597817/phase1/`。
 
 | 口径 | 通过 | 失败 | 未齐 | 本轮无目标 |
 | --- | ---: | ---: | ---: | ---: |
@@ -44,7 +44,7 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 
 ## 853d8a59 第三次封表
 
-**未放行**。独立验收 `wp7_tester` 对准 `853d8a59`，本轮逐例见[逐例结论](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-853d8a59)。原问题 SQA-R1-10 保持原轮关闭。按 796 个编号和 854 份定义对账。第一次封存 279 过、4 败、495 未齐、18 不适用，保留首表。第二次封表分布如下。
+**未放行**。独立验收 `wp7_tester` 对准 `853d8a59`，本轮逐例见[逐例结论](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-853d8a59)。原问题 SQA-R1-10 保持原轮关闭。按 796 个编号和 854 份定义对账。第一次封存 279 过、4 败、495 未齐、18 不适用，保留首表。第二次封表分布如下。
 
 | 口径 | 通过 | 失败 | 尚未完全验证 | 本轮无目标 |
 | --- | ---: | ---: | ---: | ---: |
@@ -67,7 +67,7 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 
 ## 854c65c8 第三次封表
 
-同一版本有三次阶段表，按最后一次封表签署。原问题 SQA-R1-10 在原轮关闭，原两位 R2 已核新版口径。用例清单及证据标识见[逐例结论](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-854c65c8)。
+同一版本有三次阶段表，按最后一次封表签署。原问题 SQA-R1-10 在原轮关闭，原两位 R2 已核新版口径。用例清单及证据标识见[逐例结论](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-854c65c8)。
 
 | 口径 | 通过 | 失败 | 尚未完全验证 | 本轮无目标 |
 | --- | ---: | ---: | ---: | ---: |
@@ -90,7 +90,7 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 - 唯一明确失败是 VPRD-002 的键盘操作。639 项中 455 项有分项引用，184 项缺可用关联。部分验证不等于整例通过。发布 354 项和原专项 130 项另列。
 - `wp7_tester` 的阶段二快照位于 `testing/runs/integrate-vue-workbench/wp7-tester/tested-129a736d0a0b/phase2/`。逐例表、清单与删换对照的 SHA-256 前 16 位分别为 `17da6c7ba13092d6`、`f4bc0fd4ccfa9b6a` 和 `a1c0743ce9a8f46e`。前一阶段只签四项，未并计。
 - 同一 Tech/Sec 与 Spec/QA R2 已核 166 件、796 个唯一编号、854 份定义。四组原交接 214、148、111、115 共 588 项先验旧证据，47 行去掉 123 处整组网页检查引用。1,349 次删证、换号负对照全部拒签。IMB-025 另有直接原件。
-- 主执行者复核见[本次检查](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-分组键盘与两视角原轮复核-129a736d)。VTLM-003、IVW-009 和 IVW-011 的直接子项支持问题复核，但整例仍待补齐。修复后按新受测版本重新核适用性。
+- 主执行者复核见[本次检查](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-分组键盘与两视角原轮复核-129a736d)。VTLM-003、IVW-009 和 IVW-011 的直接子项支持问题复核，但整例仍待补齐。修复后按新受测版本重新核适用性。
 
 ## 8849cf46 同轮复核
 
@@ -123,11 +123,11 @@ VTLM-001 实测已过，VPRD-004 仍部分，RMTG-003 至 005 尚无引。VI-093
 
 在 `52707054` 的独立验收中，`wp7_tester` 从原始 796 条判词、418 条移交和当前 854 处定义逐项建立关联。208 条增量含 58 条同号修订，另有 588 条未修订存量用例。同号重复定义核对差异，不重复计数。7 条纯发布的编号不免除关联的整合分项。底册文件位于 `testing/runs/integrate-vue-workbench/wp7-tester/tested-52707054f7f4/`，详见 `definitions.jsonl`、`corrected.jsonl`、`references.jsonl`、`evidence-check.json`。这批证据尚不足以签署整张表。
 
-Spec/QA 原轮接替者 `sqa_r1_recheck` 已对照 9 条先行审签、225 个引用和 126 个观察。VPRD-004、VTLM-001 的直接断言及 DAEM-004 的 Windows 取消、干净重开、按原游标续读均有对应证据。RMTG 系列继续按正文分项。CPN-004 和 IMB-003 的两次原失败按 [EX-19](../../openspec/changes/integrate-vue-workbench/plan.md#ex-19-仅修正-cpn-004-双向关闭的测试同步实施前记录) 复验。先行抽核不构成整表签字。
+Spec/QA 原轮接替者 `sqa_r1_recheck` 已对照 9 条先行审签、225 个引用和 126 个观察。VPRD-004、VTLM-001 的直接断言及 DAEM-004 的 Windows 取消、干净重开、按原游标续读均有对应证据。RMTG 系列继续按正文分项。CPN-004 和 IMB-003 的两次原失败按 [EX-19](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#ex-19-仅修正-cpn-004-双向关闭的测试同步实施前记录) 复验。先行抽核不构成整表签字。
 
 ## 首次补测的适用范围
 
-**当时待复核。** `specqa_reviewer_final` 核对 `9e66ccf4` 时撤回五项可关闭的旧意见。保留 `6a48f581` 实测计数，废止按函数同号、仅名称或局部命中判为整例通过的做法。`974407c2` 的 796 行原判仍在 [WP7 首轮独立验收](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-首轮独立验收)。缺少的是 `0af4afe2` 的 `formal-evaluation2.mjs`、`cases.jsonl` 及关联原件。
+**当时待复核。** `specqa_reviewer_final` 核对 `9e66ccf4` 时撤回五项可关闭的旧意见。保留 `6a48f581` 实测计数，废止按函数同号、仅名称或局部命中判为整例通过的做法。`974407c2` 的 796 行原判仍在 [WP7 首轮独立验收](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-首轮独立验收)。缺少的是 `0af4afe2` 的 `formal-evaluation2.mjs`、`cases.jsonl` 及关联原件。
 
 首次补测的原始输出位于 `testing/runs/integrate-vue-workbench/`，文件名和结果如下。
 

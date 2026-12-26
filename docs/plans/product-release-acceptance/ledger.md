@@ -1,6 +1,6 @@
 # 首轮未通过项索引
 
-按[发布计划](overview.md)核对每个条件。首轮受测提交为 `974407c2d362eda6992742759153f4c44de6cd60`。以[原始 796 项逐例记录](../../../openspec/changes/integrate-vue-workbench/plan.md#wp7-首轮独立验收)为准，378 项 `passed` 仍受原版本和环境限制。以下只索引其余 418 个编号，保留[原问题及复核要求](../../../openspec/changes/integrate-vue-workbench/plan.md#findings)，不在这里另记通过状态。
+按[发布计划](overview.md)核对每个条件。首轮受测提交为 `974407c2d362eda6992742759153f4c44de6cd60`。以[原始 796 项逐例记录](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-首轮独立验收)为准，378 项 `passed` 仍受原版本和环境限制。以下只索引其余 418 个编号，保留[原问题及复核要求](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#findings)，不在这里另记通过状态。
 
 本机证据根为 `testing/runs/integrate-vue-workbench/tester-r1-974407c2/`。按 `inventory.json` 查归属，按 `cases.json` 查原判定、局限和日志，按 `scope-platform.json`、`recheck.md` 核对平台和复测入口。文件缺失时保留仓内原结论，受影响范围重新取证。
 
@@ -30,7 +30,7 @@
 
 | 原用例 | 整合必核及原专项待核 | 发布补验范围与原标准 |
 | --- | --- | --- |
-| IVS-005、IVS-012、IVW-023 | 本机与受控远端的分段、来源、失权、敏感标记和节点隔离。补非空瘦身保护、历史与实时选行复制、文件与运维实证 | [候选](../../../openspec/changes/integrate-vue-workbench/tests.md)的独立设备、真实授权及相应真实窗口组合 |
+| IVS-005、IVS-012、IVW-023 | 本机与受控远端的分段、来源、失权、敏感标记和节点隔离。补非空瘦身保护、历史与实时选行复制、文件与运维实证 | [候选](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md)的独立设备、真实授权及相应真实窗口组合 |
 | IVS-011 | Windows 三键、窗口安全区、活跃关窗确认、重开和停机重连。系统拖动、输入法、剪贴板可安全执行的部分先验 | 各原生系统及确需人工的输入和设备恢复 |
 | IVS-014～015、NPKG-010～013 | 过渡期成对构建记录仅限旧版。唯一默认 Vue 包独立构建两次、按可信摘要回读，实际启动、预览隔离和 Vue 同版重开核对 IVS-013、IVS-016、NPKG-009 的版本与适用性 | [Windows 单包](../../../openspec/changes/package-windows-node-desktop/tests.md)实装、维护互斥、事务故障恢复、升级、卸载、重装 |
 | IVW-014～015 | 原生参数、正文实收、显式设置、权限、恢复、缓存和取消隔离。无登录能力探测失败保留，核查是否存在实现问题 | 仅需授权的真实推理、指定工具环境和对应实收。另一轨道或无登录诊断不能抵销 |

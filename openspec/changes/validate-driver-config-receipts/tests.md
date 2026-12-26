@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-- DCR-001 至 DCR-010 全部必验，长期正文归 `acp-driver`。`session-execution` 只在相关场景引用编号。保留 [HAPI-004、HAPI-005](../../../testing/suites/acp-driver/tests.md#L831) 与 [SESS-041](../../../testing/suites/session-execution/tests.md#L304) 等原用例。按[提案](proposal.md)的 SC1 核对 DCR-001 至 003，SC2 核对 001、004、006、009，SC3 核对 004、006、007，SC4 核对 005 至 008，SC5 核对 002、003、007 至 010。
+- DCR-001 至 DCR-010 全部必验，长期正文归 `acp-driver`。`session-execution` 只在相关场景引用编号。保留 [HAPI-004、HAPI-005](../../../testing/suites/acp-driver/tests.md#L837) 与 [SESS-041](../../../testing/suites/session-execution/tests.md#L308) 等原用例。按[提案](proposal.md)的 SC1 核对 DCR-001 至 003，SC2 核对 001、004、006、009，SC3 核对 004、006、007，SC4 核对 005 至 008，SC5 核对 002、003、007 至 010。
 - 开发者在基线 `ae8c0201bb0ab5b3611cfb11bb1778659c79415c` 的生产代码上先加回归断言。分别复现新旧工厂放行异常报告、活跃路径污染和初始易失值在后续持久写入后残留，含恢复设置部分失败。记录触发路径、实际调用数和首个错误断言。修复后同输入同预期复跑。`testing/runs/backend-baseline/` 中的 `batch3-before.txt`、`batch3-recheck.txt`、`batch3-version.txt` 只供比对已有覆盖。编译失败、超时或未命中目标不算复现。
 - DCR-009 单独先做失败验证。让合法非空错误通过真实桥接，先确认节点端口收到原类别与精确键值，再用普通及展开 `Debug` 检出节点补丁及其父错误中的合成标记。基线必须因标记可见而失败。另测混合报告经受检入口返回空切片。修复后原样复跑，保留业务值及类别断言。两次均只报告路径类别、格式和命中数，禁止在断言、标准输出、标准错误、日志或快照中回显原值或格式化文本。
 - 按 [README](../../../README.md#快速开始) 与[驱动一致性指南](../../../testing/guides/driver-conformance.md)准备依赖，从仓库根目录执行。新增断言随受测代码入库。运行库入口为 `cargo test --locked -p auriga-harness-runtime --lib`，节点入口为 `cargo test --locked -p auriga-node --lib`。受管入口为 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test driver_model_permission_switch --test codex_app_server_interop --test driver_conformance -- --test-threads=2`。同一构建目录编译并定位夹具，不启用被忽略的实机测试。核对实际命中的新增用例及每组分支计数。
