@@ -111,6 +111,7 @@
 | [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |
 | [前后端整合与切换](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-20 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证与首次使用。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。整合结论查[WP7 签收](../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同轮终判-016f8341)和[归档任务](../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tasks.md) |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
+| [工作台画布原型](prototypes/README.md) | 27 帧 `html-canvas` 评审定稿说明与复现入口（由 [generate-canvas.mjs](prototypes/generate-canvas.mjs) 派生至 `prototypes/canvas/`），仅供视觉与交互对照，不能证明功能已经交付 |
 
 ## 其他依据
 

@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>山岚手记 · 定稿</title>
+<meta name="canvas-width" content="1180">
+<meta name="canvas-height" content="780">
+<meta name="canvas-parent" content="01-搜索手记/B.html, 02-列表与图标/B.html, 03-整体侧边栏/D.html">
+<meta name="canvas-description" content="合并 ①B 的快捷键、②B 的浅绿选中态和 ③D 的浮动面板。双击打开手记。">
+<style>
+:root {
+  --pine:#1c503e; --hint:#778078; --ink:#222c26; --line:#e3e7e1; --tint:#dceee3;
+  --serif:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC",serif;
+  color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:#f6f7f3; -webkit-font-smoothing:antialiased;
+}
+* { box-sizing:border-box }
+body { margin:0; min-height:100vh; background:linear-gradient(107deg,#dee8df 0,#f1f3ee 35%,#f8f8f5 82%); }
+button,input { color:inherit; font:inherit; border:0; background:none; padding:0; }
+button { cursor:pointer; text-align:left; }
+button:focus-visible,input:focus-visible { outline:2px solid #50826b; outline-offset:3px }
+button,svg { flex:none }
+svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+h1,h2,h3,p { margin:0 }
+[hidden] { display:none !important }
+#app { margin:auto; max-width:1520px; display:grid; grid-template-columns:242px minmax(0,1fr); gap:32px; padding:18px 30px 18px 18px; }
+aside { position:sticky; top:18px; height:calc(100dvh - 36px); min-height:580px; padding:23px 15px 0;
+  display:flex; flex-direction:column; overflow:auto; border-radius:21px; border:1px solid #fff;
+  background:#fffefa; box-shadow:0 1px 3px #1939290a,0 9px 22px #1939290d,0 24px 44px -32px #19392920; }
+.brand { display:flex; align-items:center; gap:11px; padding:0 7px; font-size:19px; font-weight:650; letter-spacing:.04em }
+.logo { width:32px; height:32px; display:grid; place-items:center; border-radius:10px; background:var(--pine); color:#fff }
+.logo svg { width:25px; height:25px; stroke-width:1.55 }
+.icon { width:30px; height:30px; color:#778078; display:grid; place-items:center; border-radius:7px; }
+.icon:hover { background:#1836270c; color:var(--pine) }
+.brand .icon { margin-left:auto }
+.search { flex:none; height:39px; margin:24px 1px 20px; display:flex; gap:8px; align-items:center; border-radius:9px; padding:0 10px;
+  color:#737a72; background:#f1f2ed; border:1px solid #eceee8; }
+.search svg { width:17px; height:17px }
+.search input { font-size:14px; outline:none; width:100%; min-width:0; }
+.search input::placeholder { color:#747e75 }
+.search:focus-within { box-shadow:0 0 0 2px #50826b; }
+kbd { white-space:nowrap; border:1px solid #dfe3dc; font:12px/19px system-ui; border-radius:5px; padding:0 4px; color:#677264; background:#fffefa }
+aside h2 { margin:29px 12px 9px; font-size:12px; letter-spacing:.08em; color:#879087; font-weight:500; }
+.row { width:100%; padding:0 12px; height:40px; border-radius:10px; display:flex; align-items:center; gap:12px; margin:2px 0; color:#48524a; }
+.row:hover, .recent:hover { background:#e8ede64d; color:var(--pine) }
+.row[aria-current] { color:var(--pine); background:var(--tint); font-weight:610 }
+.row small { font:13px/1 system-ui; opacity:.75; margin-left:auto; font-variant-numeric:tabular-nums }
+.recent { display:flex; gap:10px; align-items:center; width:100%; padding:6px 10px; border-radius:8px; font-size:14px; }
+.recent img { border-radius:5px; width:26px; height:26px; object-fit:cover }
+.recent span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.landscape { position:relative; margin:auto -15px 0; min-height:63px; height:125px; overflow:hidden; }
+.landscape img { position:absolute; width:100%; height:100%; max-height:115px; object-fit:cover; object-position:50% 60%; bottom:0; }
+@media (max-height:730px) {
+  .search { margin:16px 1px 12px; }
+  aside h2 { margin:16px 12px 6px; }
+  .row { height:38px; }
+}
+main { min-width:0; padding:0 0 12px; }
+.top { height:58px; display:flex; align-items:center; gap:13px; margin:0 0 13px; color:var(--hint); font-size:14px; }
+.top span { display:flex; align-items:center; gap:8px; }
+.top strong { font-weight:550; color:#344438; }
+.top .trail { width:14px; opacity:.7; }
+.top .issue { margin-left:auto; color:#626e63; font:12px Georgia,serif; letter-spacing:.18em }
+.top .issue::before { content:""; width:34px; height:1px; background:#9ba49a; margin-right:4px }
+#show-nav { display:none }
+#app.compact { grid-template-columns:minmax(0,1fr); padding-left:30px; }
+#app.compact aside { display:none }
+#app.compact #show-nav { display:grid }
+.cover { isolation:isolate; display:block; width:100%; position:relative; height:clamp(300px,30vw,456px); border-radius:19px;
+  overflow:hidden; color:white; background:#234235; }
+.cover img { width:100%; height:100%; display:block; object-fit:cover; transition:transform .6s ease-out; }
+.cover::after { content:""; position:absolute; inset:0; background:linear-gradient(17deg,#071f1cd6,#0c23202e 43%,transparent 70%) }
+.cover-copy { position:absolute; left:40px; bottom:36px; z-index:1; }
+.cover-copy small { font:500 11.5px/1.45 system-ui; letter-spacing:.22em; display:flex; gap:8px; align-items:center; }
+.cover-copy small svg { width:15px; height:15px; }
+.cover-copy strong { display:block; margin:11px 0; font:700 clamp(33px,3.6vw,56px)/1.22 var(--serif); letter-spacing:.07em; }
+.cover-copy span { font-size:13px; letter-spacing:.085em; color:#f0f2e9 }
+.read { display:grid; place-items:center; position:absolute; bottom:31px; right:34px; border:1px solid #ffffffb5;
+  width:45px; height:45px; border-radius:50%; z-index:1; background:#ffffff16; backdrop-filter:blur(10px); }
+.read svg { width:23px; height:23px }
+.cover:hover .read { background:#fff; color:var(--pine) }
+.toolbar { display:flex; align-items:center; justify-content:space-between; margin:27px 0 15px; }
+.toolbar h2 { font-size:22px; letter-spacing:.02em; font-weight:620; }
+.toolbar h2 em { color:var(--hint); margin-left:9px; font:400 14px system-ui; }
+.switch { display:flex; gap:2px; padding:3px; background:#e9ece6; border-radius:9px; }
+.switch button { width:34px; height:28px; }
+.switch svg { width:17px; height:17px }
+.switch [aria-pressed=true] { background:#fff; box-shadow:0 1px 3px #2635261c; color:var(--pine); }
+.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; }
+.entry { position:relative; background:#fff; box-shadow:0 1px 3px #1d351906,0 4px 12px #1d351906;
+  border-radius:15px; overflow:hidden; outline:1px solid #31462b0a; }
+.open-post { display:block; width:100%; }
+.open-post:focus-visible { outline-offset:-3px; }
+.picture { display:block; overflow:hidden; aspect-ratio:1.82; }
+.open-post img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .45s ease; }
+@media (hover:hover) { .cover:hover img,.open-post:hover img { transform:scale(1.035) } }
+@media (prefers-reduced-motion:reduce) { .cover img,.open-post img { transition:none; } }
+.byline { display:block; padding:15px 43px 16px 17px; }
+.byline b { display:block; font-weight:610; font-size:17px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.byline small { display:flex; margin-top:5px; align-items:center; gap:5px; font-size:12px; color:var(--hint) }
+.byline small svg { width:13px; height:13px }
+.star { position:absolute; right:10px; bottom:43px; }
+.star[aria-pressed=true] { color:var(--pine); }
+.star[aria-pressed=true] svg { fill:currentColor; }
+.grid.list { grid-template-columns:1fr; gap:10px; }
+.list .open-post { display:flex; align-items:center; }
+.list .picture { width:115px; aspect-ratio:1.45; flex-shrink:0; }
+.list .star { top:calc(50% - 15px); right:20px; }
+#empty { padding:80px 14px; text-align:center; color:var(--hint); }
+#empty button, #back { display:inline-flex; align-items:center; gap:8px; padding:9px 14px; font-size:14px; border:1px solid var(--line); border-radius:11px; background:white; color:var(--pine); }
+#empty button { margin-top:14px; }
+.reader { max-width:660px; margin:22px auto 34px; }
+.reader header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px }
+.reader .star { position:static }
+.reader p { font:500 18px/2 var(--serif); margin:16px 0; }
+@media (max-width:960px) {
+  #app { grid-template-columns:minmax(0,1fr); padding:12px 20px 26px; }
+  #app.compact { padding-left:20px }
+  #show-nav { display:grid }
+  aside { display:none; }
+  #app.drawer aside { display:flex; position:fixed; z-index:4; top:12px; left:12px; bottom:12px; width:min(282px,90vw); min-height:0; height:auto; }
+  #app.drawer::before { content:""; position:fixed; inset:0; z-index:3; background:#0b1a1266; }
+  .top { margin-bottom:5px; }
+}
+@media (max-width:700px) {
+  .grid { grid-template-columns:1fr; gap:16px; }
+  .cover { height:285px; }
+  .cover-copy { left:22px; bottom:25px; }
+  .cover-copy strong { font-size:28px; letter-spacing:.03em; }
+  .cover .read,.top .issue { display:none }
+  .top { gap:8px; }
+  .byline b { font-size:16px; }
+  .toolbar h2 { font-size:19px; }
+}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="display:none">
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="M2 18 9 6l7 12zm11-5 3-5 6 10h-6M7 11h4"/><circle cx="18" cy="5" r="1.4" fill="#ffe7ac" stroke="none"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5Z"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/></symbol>
+  <symbol id="i-mountain" viewBox="0 0 24 24"><path d="M2 19 10 5l8 14zm12-7 3-4 5 11h-4M7 11l2 1 2-2 3 2"/></symbol>
+  <symbol id="i-waves" viewBox="0 0 24 24"><path d="M2 7q2 2 5 0t5 0 5 0 5 0M2 12q2 2 5 0t5 0 5 0 5 0M2 17q2 2 5 0t5 0 5 0 5 0"/></symbol>
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="m2 10 10-7 10 7H2zm3 0v10m14-10v10M3 20h18m-12 0v-6h6v6"/></symbol>
+  <symbol id="i-tiles" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 6h1m4 0h13M3 12h1m4 0h13M3 18h1m4 0h13"/></symbol>
+</svg>
+<div id="app">
+  <aside id="nav">
+    <div class="brand">
+      <span class="logo"><svg><use href="#i-logo"/></svg></span>山岚手记
+      <button id="hide-nav" class="icon" aria-label="收起侧栏"><svg><use href="#i-panel"/></svg></button>
+    </div>
+    <label class="search"><svg><use href="#i-search"/></svg>
+      <input type="search" aria-label="搜索手记" placeholder="搜索手记" autocomplete="off"><kbd>⌘ K</kbd>
+    </label>
+    <nav aria-label="手记分类">
+      <button class="row" data-group="all" aria-current="page"><svg><use href="#i-book"/></svg><span>全部手记</span><small></small></button>
+      <button class="row" data-group="saved"><svg><use href="#i-mark"/></svg><span>我的收藏</span><small></small></button>
+      <h2>专题</h2>
+      <button class="row" data-group="mountain"><svg><use href="#i-mountain"/></svg><span>山野徒步</span><small></small></button>
+      <button class="row" data-group="coast"><svg><use href="#i-waves"/></svg><span>海岸公路</span><small></small></button>
+      <button class="row" data-group="city"><svg><use href="#i-house"/></svg><span>古都漫步</span><small></small></button>
+    </nav>
+    <h2>最近阅读</h2>
+    <div id="recent"></div>
+    <div class="landscape" aria-hidden="true">
+      <img src="ridge.svg" alt="">
+    </div>
+  </aside>
+  <main>
+    <div class="top">
+      <button class="icon" id="show-nav" aria-label="展开侧栏"><svg><use href="#i-panel"/></svg></button>
+      <span><svg><use href="#i-book"/></svg>我的空间</span>
+      <svg class="trail"><use href="#i-next"/></svg><strong id="current"></strong>
+      <span class="issue">FIELD NOTES</span>
+    </div>
+    <section id="cover"></section>
+    <section id="gallery">
+      <div class="toolbar">
+        <h2 id="heading"></h2>
+        <div class="switch" role="group" aria-label="浏览方式">
+          <button class="icon" aria-label="网格" aria-pressed="true"><svg><use href="#i-tiles"/></svg></button>
+          <button class="icon" aria-label="列表" aria-pressed="false"><svg><use href="#i-list"/></svg></button>
+        </div>
+      </div>
+      <div class="grid" id="posts"></div>
+      <div id="empty" hidden><p></p><button>查看全部手记</button></div>
+    </section>
+    <article class="reader" hidden>
+      <header><button id="back"><svg><use href="#i-back"/></svg>返回手记</button><div id="save"></div></header>
+      <div id="story"></div>
+    </article>
+  </main>
+</div>
+<script>
+const notes = [
+  {
+    id:'azusa', group:'mountain', photo:'photos/azusa.webp', title:'上高地的清晨', date:'11.04',
+    place:'长野 · 上高地', slug:'KAMIKOCHI', alt:'梓川上空的一线晨雾，远处日光照亮了山巅',
+    text:['六点十五分，河童桥上只有两个人。一个人把三脚架架在桥头，另一个人靠在栏杆上，把手里的咖啡捂得很紧。',
+      '梓川的水是蓝绿色的。第一束光落在穗高连峰，接着是对岸的落叶松。等我想起要拍照的时候，桥下的雾已经散了。']
+  },
+  {
+    id:'cabin', group:'mountain', photo:'photos/cabin.webp', title:'林间的红屋顶', date:'10.16',
+    place:'长野 · 八岳', slug:'YATSUGATAKE', alt:'针叶林里被阳光照亮的红顶木屋',
+    text:['在林子里走了三个多小时，先看见的是一角红色。顺着木栈道往前，才一点点看清山屋的轮廓。',
+      '门廊下的长凳还湿着。我把背包放在脚边，听屋里的水壶一点一点烧开。']
+  },
+  {
+    id:'coast', group:'coast', photo:'photos/coast.webp', title:'向着灯塔的公路', date:'09.23',
+    place:'静冈 · 伊豆', slug:'IZU', alt:'海岬上孤独的白色灯塔与蓝色海岸线',
+    text:['离开公路，沿岬角的小路走下去。两侧都是齐腰高的草，风从海上来，吹出一层层金色的浪。',
+      '灯塔比想象中小。坐在它的影子里，正好能看见一艘渔船慢慢绕过礁石。']
+  },
+  {
+    id:'autumn', group:'city', photo:'photos/autumn.webp', title:'京都庭院，秋日午后', date:'11.21',
+    place:'京都 · 东山', slug:'HIGASHIYAMA', alt:'枫叶和青苔之间的木门',
+    text:['午后的雨停了。东山的小巷里，石板路上还积着薄薄一层水。走过一扇半开的木门，有人正把门前的叶子扫成小堆。',
+      '风又吹来几片，落在青苔上。那个人收起了扫帚。']
+  }
+];
+const $ = selector => document.querySelector(selector);
+const symbol = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const saved = new Set(['azusa','cabin']);
+const rows = [...document.querySelectorAll('.row')];
+const search = $('input');
+const app = $('#app');
+const narrow = matchMedia('(max-width:960px)');
+let group = 'all', article = null;
+let recent = [notes[0],notes[2],notes[1]];
+
+function showNav(open) {
+  app.classList.toggle('drawer', narrow.matches && open);
+  app.classList.toggle('compact', !narrow.matches && !open);
+}
+function belongs(note, key) {
+  return key === 'all' || (key === 'saved' ? saved.has(note.id) : note.group === key);
+}
+function bookmark(note) {
+  const marked = saved.has(note.id);
+  return `<button class="star icon" data-save="${note.id}" aria-pressed="${marked}"
+    aria-label="${marked ? '取消收藏' : '收藏'}${note.title}">${symbol('mark')}</button>`;
+}
+function cover(note) {
+  const tag = article ? 'div' : 'button';
+  return `<${tag} class="cover" ${article ? '' : 'data-open="' + note.id + '"'}>
+    <img src="${note.photo}" alt="${note.alt}">
+    <span class="cover-copy"><small>${symbol('pin')}${note.slug} &nbsp; / &nbsp; JAPAN</small>
+    <strong>${note.title}</strong><span>${note.place}　·　${note.date}</span></span>
+    ${article ? '' : '<span class="read">' + symbol('link') + '</span>'}</${tag}>`;
+}
+function render() {
+  const query = search.value.trim().toLowerCase();
+  const category = rows.find(row => row.dataset.group === group).querySelector('span').textContent;
+  $('#current').textContent = article ? article.title : query ? '搜索结果' : category;
+  for (const row of rows) {
+    if (row.dataset.group === group && !query) row.setAttribute('aria-current', 'page');
+    else row.removeAttribute('aria-current');
+    row.querySelector('small').textContent = notes.filter(n => belongs(n,row.dataset.group)).length;
+  }
+  $('#recent').innerHTML = recent.map(n => `<button class="recent" data-open="${n.id}">
+    <img src="${n.photo}" alt=""><span>${n.title}</span></button>`).join('');
+  const featured = article || (!query && group === 'all' && notes[0]);
+  $('#cover').innerHTML = featured ? cover(featured) : '';
+  $('.reader').hidden = !article;
+  $('#gallery').hidden = !!article;
+  if (article) {
+    $('#save').innerHTML = bookmark(article);
+    $('#story').innerHTML = article.text.map(paragraph => `<p>${paragraph}</p>`).join('');
+    return;
+  }
+  const list = notes.filter(n => n !== featured && (query ?
+    [n.title,n.place,n.slug,...n.text].join(' ').toLowerCase().includes(query) : belongs(n,group)));
+  $('#heading').textContent = featured ? '更多手记' : query ? '搜索结果' : category;
+  $('#posts').innerHTML = list.map(n => `<article class="entry">
+    <button class="open-post" data-open="${n.id}">
+      <span class="picture"><img src="${n.photo}" alt="${n.alt}"></span>
+      <span class="byline"><b>${n.title}</b><small>${symbol('pin')}${n.place}　·　${n.date}</small></span>
+    </button>${bookmark(n)}
+  </article>`).join('');
+  $('#empty').hidden = !!list.length;
+  $('#empty p').textContent = query ? '没有找到匹配的手记' : '这里还没有收藏的手记';
+}
+function choose(key) {
+  article = null;
+  search.value = '';
+  group = key;
+  if (narrow.matches) showNav(false);
+  render();
+  scrollTo(0,0);
+}
+$('#hide-nav').onclick = () => showNav(false);
+$('#show-nav').onclick = () => showNav(true);
+narrow.addEventListener('change', () => showNav(!narrow.matches));
+$('#empty button').onclick = () => choose('all');
+$('#back').onclick = () => { article = null; render(); scrollTo(0,0); };
+for (const row of rows) row.onclick = () => choose(row.dataset.group);
+for (const [index, toggle] of [...document.querySelectorAll('.switch button')].entries()) {
+  toggle.onclick = () => {
+    $('#posts').classList.toggle('list', index === 1);
+    for (const b of document.querySelectorAll('.switch button')) b.setAttribute('aria-pressed', String(b === toggle));
+  };
+}
+document.addEventListener('click', event => {
+  const open = event.target.closest('[data-open]');
+  const mark = event.target.closest('[data-save]');
+  if (open) {
+    article = notes.find(n => n.id === open.dataset.open);
+    recent = [article,...recent.filter(n => n !== article)].slice(0,3);
+    if (narrow.matches) showNav(false);
+    render();
+    scrollTo(0,0);
+  } else if (mark) {
+    const id = mark.dataset.save;
+    if (saved.has(id)) saved.delete(id);
+    else saved.add(id);
+    render();
+  } else if (app.classList.contains('drawer') && !event.target.closest('aside,#show-nav')) {
+    showNav(false);
+  }
+});
+search.addEventListener('input', () => { article = null; render(); });
+search.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && narrow.matches) { showNav(false); search.blur(); }
+});
+document.addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    showNav(true);
+    search.focus();
+    search.select();
+  }
+  if (event.key === 'Escape' && narrow.matches) showNav(false);
+});
+render();
+</script>
+</body>
+</html>

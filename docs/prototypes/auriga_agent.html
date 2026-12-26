@@ -434,9 +434,6 @@
     :root[data-platform="tauri-macos"] .shell.is-sidebar-closed .chat-header {
       padding-left: calc(14px + var(--mac-adj-safe-l));
     }
-    :root[data-platform="tauri-macos"] .shell.is-sidebar-closed .usage-topbar {
-      padding-left: var(--mac-adj-safe-l);
-    }
     /* =========================================================================
        ZONE 1: LEFTMOST ACTIVITY RAIL (48px) WITH PERMANENT AURIGA BRAND ICON
        ========================================================================= */
@@ -5400,7 +5397,6 @@
       width: 100%;
       min-width: 0;
     }
-    .usage-search-input::placeholder,
     .st-input::placeholder {
       color: var(--text-muted);
       opacity: 1;
@@ -5637,549 +5633,7 @@
     }
     .st-disclosure:hover { color: var(--text-primary); }
 
-    /* =========================================================================
-       ZONE USAGE: TOKEN & CACHE ANALYTICS WORKBENCH VIEW
-       ========================================================================= */
-    .zone-usage {
-      flex: 1;
-      min-width: 0;
-      min-height: 0;
-      background: var(--bg-chat);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      position: relative;
-    }
-    .usage-scroll {
-      flex: 1;
-      min-width: 0;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 0 24px 32px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .usage-inner {
-      width: 100%;
-      max-width: 1160px;
-      container: usage / inline-size;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-width: 0;
-    }
-    .usage-topbar {
-      flex: none;
-      width: calc(100% - 48px);
-      max-width: 1160px;
-      margin: 0 auto;
-      padding: 12px var(--win-ctrl-w) 12px 0;
-    }
-    .usage-title-block {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-    .usage-back {
-      position: relative;
-      flex-shrink: 0;
-    }
-    .usage-back-btn {
-      width: 34px;
-      height: 34px;
-      display: grid;
-      place-items: center;
-      border-radius: 8px;
-      border: 1px solid var(--border-hairline);
-      background: var(--bg-surface);
-      color: var(--text-secondary);
-      transition: background 120ms ease, color 120ms ease;
-    }
-    .usage-back-btn:is(:hover, :focus-visible) {
-      background: var(--bg-surface-hover);
-      color: var(--text-primary);
-    }
-    .usage-back-tip {
-      position: absolute;
-      inset-block-start: 100%;
-      inset-inline-start: 0;
-      z-index: 45;
-      padding: 4px 8px;
-      border: 1px solid var(--border-strong);
-      border-radius: 7px;
-      background: var(--bg-elevated);
-      box-shadow: var(--shadow-popover);
-      color: var(--text-primary);
-      font-size: 11.5px;
-      white-space: nowrap;
-    }
-    .usage-title {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 700;
-      letter-spacing: -0.015em;
-      color: var(--text-primary);
-    }
-    .usage-subtitle {
-      margin: 2px 0 0;
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      line-height: 1.45;
-    }
-    .usage-filters {
-      display: grid;
-      grid-template-columns: auto auto minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 12px;
-      padding: 12px 14px;
-      border-radius: 11px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border-hairline);
-    }
-    .usage-filter-title,
-    .usage-filter-reset {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      white-space: nowrap;
-    }
-    .usage-filter-title {
-      color: var(--text-primary);
-      font-size: 13px;
-      font-weight: 650;
-    }
-    .usage-filter-title svg { color: var(--text-muted); }
-    .usage-filter-reset {
-      justify-self: end;
-      padding: 0 3px;
-      height: 32px;
-      font-size: 12px;
-      font-weight: 550;
-      color: var(--accent-text);
-    }
-    .usage-filter-reset:hover:not(:disabled) { color: var(--accent-hover); }
-    .usage-filter-reset:disabled { color: var(--text-muted); cursor: default; }
-    .usage-filters .st-seg { flex-wrap: nowrap; }
-    .usage-filters .st-seg-btn {
-      height: 28px;
-      padding-inline: 8px;
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .usage-filter-group {
-      display: grid;
-      grid-template-columns: 1.2fr .9fr 1.06fr 1.1fr;
-      gap: 8px;
-      min-width: 0;
-    }
-    .usage-filter-group .st-dropdown-wrap,
-    .usage-search-wrap { min-width: 0; }
-    .usage-search-wrap { position: relative; display: flex; align-items: center; }
-    .usage-filter-group .st-dropdown-btn,
-    .usage-search-input {
-      width: 100%;
-      max-width: none;
-      height: 34px;
-      font-size: 12px;
-      color: var(--text-primary);
-      border: 1px solid var(--border-strong);
-      border-radius: 7px;
-      background: var(--bg-input);
-    }
-    .usage-filter-group .st-dropdown-btn { padding-inline: 7px; gap: 4px; }
-    .usage-filter-group .st-dropdown-btn .truncate { flex: 1; text-align: left; }
-    .usage-filter-group .st-dropdown-btn svg { flex-shrink: 0; color: var(--text-secondary); }
-    .usage-filter-group .st-dropdown-btn:hover,
-    .usage-search-input:hover { border-color: var(--accent-border); }
-    .usage-filter-group .st-dropdown-btn[aria-expanded="true"],
-    .usage-filter-group .is-filtered,
-    .usage-search-input:focus {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .usage-filter-group .is-filtered svg,
-    .usage-filter-group .st-dropdown-btn[aria-expanded="true"] svg { color: var(--accent); }
-    .usage-filter-group .st-dropdown-btn[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
-    .usage-filter-group .st-dropdown-menu {
-      max-height: min(320px, 46vh);
-      overflow-y: auto;
-    }
-    .usage-filter-group .pop-item { flex-shrink: 0; }
-    .usage-filter-group [data-usage-pick="node"]:disabled {
-      cursor: not-allowed;
-      color: var(--text-muted);
-    }
-    .usage-filter-group [data-usage-pick="node"]:disabled:not(.active):hover { background: transparent; }
-    .usage-node-name {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-    .usage-search-input { padding: 0 26px 0 28px; }
-    .usage-search-input:focus {
-      outline: none;
-      box-shadow: 0 0 0 2px var(--accent-soft);
-    }
-    .usage-search-clear {
-      position: absolute;
-      right: 4px;
-      top: 4px;
-      width: 26px;
-      height: 26px;
-      border-radius: 5px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--text-muted);
-    }
-    .usage-search-clear:hover {
-      background: var(--bg-surface-hover);
-      color: var(--text-primary);
-    }
-    .usage-kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-    }
-    .usage-kpi-card {
-      padding: 12px 14px;
-      border-radius: 10px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-hairline);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 0;
-    }
-    .usage-kpi-label {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 11.5px;
-      color: var(--text-muted);
-      font-weight: 500;
-    }
-    .usage-kpi-value {
-      font-size: 22px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--text-primary);
-      line-height: 1.15;
-    }
-    .usage-kpi-value.is-healthy { color: var(--emerald); }
-    .usage-kpi-sub {
-      font-size: 11px;
-      color: var(--text-secondary);
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      line-height: 1.4;
-    }
-    .usage-card {
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-hairline);
-      border-radius: 10px;
-      overflow: hidden;
-      min-width: 0;
-    }
-    .usage-card-head {
-      padding: 11px 14px;
-      background: var(--bg-chrome);
-      border-bottom: 1px solid var(--border-hairline);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .usage-card-title {
-      font-size: 13px;
-      font-weight: 650;
-      color: var(--text-primary);
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-wrap: wrap;
-    }
-    .usage-card-sub {
-      font-size: 11px;
-      color: var(--text-muted);
-      font-weight: 450;
-    }
-    .usage-chart-body {
-      padding: 14px 16px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      position: relative;
-      min-width: 0;
-    }
-    .usage-chart-wrap {
-      position: relative;
-      width: 100%;
-      min-width: 0;
-    }
-    .usage-legend {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .usage-legend-item {
-      height: 24px;
-      padding: 0 8px;
-      border-radius: 999px;
-      background: var(--bg-chrome);
-      border: 1px solid var(--border-hairline);
-      font-size: 11px;
-      color: var(--text-secondary);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      max-width: 100%;
-      transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
-    }
-    .usage-legend-item:hover {
-      border-color: var(--border-strong);
-      color: var(--text-primary);
-    }
-    .usage-legend-item.is-focused {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-      color: var(--text-primary);
-      font-weight: 600;
-    }
-    .usage-legend-item.is-dim {
-      opacity: 0.45;
-    }
-    .usage-legend-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 2px;
-      flex-shrink: 0;
-    }
-    .usage-tooltip {
-      position: absolute;
-      z-index: 40;
-      min-width: 220px;
-      width: max-content;
-      max-width: min(430px, calc(100% - 16px));
-      font-variant-numeric: tabular-nums;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-strong);
-      box-shadow: var(--shadow-popover);
-      pointer-events: none;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 11.5px;
-      color: var(--text-primary);
-    }
-    .usage-tooltip-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-weight: 650;
-      padding-bottom: 5px;
-      border-bottom: 1px solid var(--border-hairline);
-    }
-    .usage-tooltip-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      line-height: 1.45;
-    }
-    .usage-tooltip-name {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-      color: var(--text-secondary);
-      overflow-wrap: anywhere;
-    }
-    .usage-detail-controls,
-    .usage-expand-btn,
-    .usage-missing {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--text-secondary);
-    }
-    .usage-detail-controls {
-      gap: 14px;
-      margin-left: auto;
-    }
-    .usage-expand-btn:hover { color: var(--accent-text); }
-    .usage-missing {
-      border-top: 1px solid var(--border-hairline);
-      padding: 12px 14px;
-    }
-    .usage-scroll-hint {
-      padding: 4px 12px;
-      text-align: right;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-    .usage-table-scroll {
-      width: 100%;
-      overflow-x: auto;
-    }
-    .usage-table {
-      width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      font-size: 12px;
-      font-variant-numeric: tabular-nums;
-    }
-    .usage-table th,
-    .usage-table td {
-      text-align: left;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border-hairline);
-      white-space: nowrap;
-      background: var(--row-bg, var(--bg-elevated));
-      color: var(--text-primary);
-    }
-    .usage-table th:first-child,
-    .usage-table td:first-child {
-      position: sticky;
-      left: 0;
-      z-index: 1;
-      padding-left: 14px;
-      min-width: 205px;
-      white-space: normal;
-      box-shadow: 1px 0 var(--border-hairline);
-    }
-    .usage-table th {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text-muted);
-    }
-    .usage-table .is-num { text-align: right; }
-    .usage-sort-btn {
-      font-size: inherit;
-      font-weight: inherit;
-      color: inherit;
-    }
-    .usage-sort-btn:hover,
-    .usage-sort-btn.is-active { color: var(--text-primary); }
-    .usage-table tbody tr { cursor: pointer; }
-    .usage-table .usage-group-row,
-    .usage-table tfoot {
-      --row-bg: var(--bg-chrome);
-      font-weight: 600;
-    }
-    .usage-table [data-usage-kind="harness"] {
-      --row-bg: var(--bg-surface-hover);
-      font-weight: 700;
-    }
-    .usage-table tbody tr:hover { --row-bg: var(--bg-surface-hover); }
-    .usage-table tbody tr.is-focused { --row-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-surface)); }
-    .usage-table tfoot td { border-bottom: 0; }
-    .usage-table .usage-share { color: var(--text-secondary); }
-    .usage-table .usage-hit,
-    .usage-day-right .usage-hit { color: var(--emerald); }
-    .usage-entity-cell {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      padding-left: calc(var(--depth) * 16px);
-      text-align: left;
-      font-size: inherit;
-      font-weight: inherit;
-      color: inherit;
-      line-height: 1.45;
-      overflow-wrap: anywhere;
-    }
-    .usage-entity-cell svg { flex-shrink: 0; }
-    .usage-entity-cell .usage-legend-dot { margin: 0 2px; }
-    .usage-proxy {
-      padding: 1px 4px;
-      border-radius: 4px;
-      font-size: 10.5px;
-      font-weight: 500;
-      color: var(--cyan);
-      background: var(--cyan-soft);
-      white-space: nowrap;
-    }
-    .usage-day-list {
-      display: flex;
-      flex-direction: column;
-    }
-    .usage-details,
-    .usage-day-row { scroll-margin-top: 44px; }
-    .usage-day-row + .usage-day-row {
-      border-top: 1px solid var(--border-hairline);
-    }
-    .usage-day-row.is-highlighted {
-      box-shadow: inset 2px 0 0 var(--accent);
-    }
-    .usage-day-btn {
-      width: 100%;
-      padding: 10px 14px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      text-align: left;
-      transition: background 110ms ease;
-    }
-    .usage-day-btn:hover {
-      background: var(--bg-surface-hover);
-    }
-    .usage-day-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-    .usage-day-right {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-left: auto;
-    }
-    .usage-day-bar {
-      width: 120px;
-      height: 6px;
-      border-radius: 999px;
-      background: var(--bg-chrome);
-      border: 1px solid var(--border-hairline);
-      overflow: hidden;
-      display: flex;
-    }
-    .usage-day-right strong {
-      min-width: 90px;
-      text-align: right;
-      font-size: 12px;
-    }
-    .usage-day-right .usage-hit { font-size: 11.5px; }
-    .usage-day-btn[aria-expanded="true"] { border-bottom: 1px solid var(--border-hairline); }
-    .usage-empty {
-      padding: 36px 16px;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-    }
-    /* File Stage Search Strip, Diff Context Fold, Footer & HTML Usage Chart */
+    /* File Stage Search Strip, Diff Context Fold & Footer */
     .file-search-strip {
       display: flex;
       align-items: center;
@@ -6327,156 +5781,6 @@
       color: var(--text-muted);
       font-size: 12px;
     }
-    /* Crisp HTML Stacked Bar Chart (Eliminates preserveAspectRatio="none" SVG text distortion) */
-    .usage-html-chart {
-      position: relative;
-      height: 152px;
-      display: grid;
-      grid-template-columns: 48px minmax(0, 1fr);
-      gap: 8px;
-      padding: 8px 6px 4px 2px;
-      user-select: none;
-    }
-    .usage-y-axis {
-      position: relative;
-      height: 106px;
-      margin-top: 6px;
-      padding: 0 4px 0 0;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      align-items: flex-end;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      line-height: 1;
-      color: var(--text-muted);
-    }
-    .usage-plot-stage {
-      position: relative;
-      height: 138px;
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-    .usage-grid-lines {
-      position: absolute;
-      left: 0;
-      right: 0;
-      top: 6px;
-      height: 106px;
-      pointer-events: none;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-    .usage-grid-line {
-      width: 100%;
-      border-top: 1px dashed var(--border-hairline);
-    }
-    .usage-grid-line.is-zero {
-      border-top-style: solid;
-    }
-    .usage-bars-row {
-      position: relative;
-      z-index: 1;
-      height: 138px;
-      display: grid;
-      grid-auto-flow: column;
-      grid-auto-columns: minmax(0, 1fr);
-      gap: 2px;
-      align-items: stretch;
-    }
-    .usage-col-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 6px 2px 0;
-      border-radius: 6px;
-      background: transparent;
-      transition: background 110ms ease;
-      min-width: 0;
-    }
-    .usage-col-btn:hover,
-    .usage-col-btn:focus-visible,
-    .usage-col-btn.is-active {
-      background: var(--bg-surface-hover);
-    }
-    .usage-col-stack {
-      width: min(68%, 32px);
-      min-width: 6px;
-      height: 106px;
-      display: flex;
-      flex-direction: column-reverse;
-      justify-content: flex-start;
-      border-radius: 3px 3px 0 0;
-      overflow: hidden;
-    }
-    .usage-col-seg {
-      filter: saturate(0.82);
-      width: 100%;
-      min-height: 1.5px;
-      transition: opacity 120ms ease;
-    }
-    .usage-col-seg.is-dim {
-      opacity: 0.22;
-    }
-    .usage-col-tick {
-      height: 26px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--text-muted);
-      white-space: nowrap;
-    }
-    .usage-col-tick.is-today {
-      color: var(--accent-text);
-      font-weight: 650;
-    }
-    /* 筛选项常驻，按统计区可用宽度换行。 */
-    @container usage (max-width: 1056px) {
-      .usage-filters {
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        gap: 10px 14px;
-        padding: 10px 12px;
-      }
-      .usage-filters .st-seg { justify-self: start; }
-      .usage-filter-group { grid-area: 2 / 1 / 3 / -1; }
-    }
-    @container usage (max-width: 980px) {
-      .usage-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .usage-kpi-card { padding: 9px 12px; gap: 4px; }
-      .usage-card-head { padding: 8px 12px; }
-      .usage-chart-body { padding: 10px 12px; }
-    }
-    @container usage (max-width: 640px) {
-      .usage-filter-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .usage-filter-group .st-dropdown-wrap:nth-child(even) .st-dropdown-menu {
-        right: 0;
-        left: auto;
-      }
-      .usage-filters .st-seg-btn { padding: 0 6px; }
-    }
-    @container usage (max-width: 600px) {
-      .usage-day-bar { display: none; }
-      .usage-table th:first-child,
-      .usage-table td:first-child {
-        min-width: min(176px, 43cqi);
-        max-width: 43cqi;
-        padding-left: 8px;
-      }
-      .usage-entity-cell { padding-left: calc(var(--depth) * 9px); gap: 4px; }
-    }
-    @container usage (max-width: 440px) {
-      .usage-filters { grid-template-columns: 1fr auto; gap: 8px; }
-      .usage-filters .st-seg { grid-area: 2 / 1 / 3 / -1; justify-self: stretch; }
-      .usage-filters .st-seg-btn { padding: 0 3px; flex: 1; }
-      .usage-filter-group { grid-row: 3; }
-      .usage-col-tick.is-minor { visibility: hidden; }
-      .usage-kpi-grid { grid-template-columns: minmax(0, 1fr); }
-    }
     /* Controlled 120ms Rail Tooltip (Left 48px & Right 40px Rails) */
     .rail-tooltip {
       position: fixed;
@@ -6574,9 +5878,6 @@
       .chat-density-label {
         display: none !important;
       }
-      .usage-scroll {
-        padding: 0 12px 24px;
-      }
     }
     /* Prevent sticky hover highlight on touch-only / coarse-pointer devices (Defense Line 2) */
     @media (hover: none) {
@@ -6596,7 +5897,7 @@
       }
     }
     @media (pointer: coarse) {
-      .icon-btn, .row-more-btn, .tree-quick-btn, .tree-at-btn, .sidebar-search-clear, .usage-search-clear {
+      .icon-btn, .row-more-btn, .tree-quick-btn, .tree-at-btn, .sidebar-search-clear {
         min-width: 32px;
         min-height: 32px;
       }
@@ -6642,9 +5943,6 @@
 
     <!-- ZONE 5: COMPACT FAR-RIGHT RAIL (Files / Plan / Subagents) -->
     <nav id="zone-right-rail" class="zone-right-rail" aria-label="右侧协作导航轨"></nav>
-
-    <!-- ZONE USAGE: FULL-WIDTH TOKEN ANALYTICS VIEW (TOGGLED FROM LEFT RAIL) -->
-    <main id="zone-usage" class="zone-usage hidden" aria-label="Token 用量统计"></main>
   </div>
 
   <!-- MODALS -->
@@ -6846,96 +6144,6 @@
         : null;
       return (item && item.displayName) || id;
     }
-
-    // =========================================================================
-    // USAGE ANALYTICS MOCK LEDGER (14 Days · Per-Provider Isolation · Per-Harness)
-    // =========================================================================
-    // 同一模型不同供应商（provider）作为独立维度绝不合并：
-    // 例如 gpt-5.4 分别经过 openai (OpenAI 官方) 与 openrouter (OpenRouter 中转)；
-    // claude-sonnet-4.5 分别经过 anthropic (Anthropic 官方) 与 openrouter (OpenRouter 中转)。
-    const USAGE_PROVIDERS = {
-      'openai': { providerLabel: 'OpenAI 官方', isProxy: false },
-      'openrouter': { providerLabel: 'OpenRouter', isProxy: true },
-      'google-ai': { providerLabel: 'Google AI Studio', isProxy: false },
-      'anthropic': { providerLabel: 'Anthropic 官方', isProxy: false },
-      'google-vertex': { providerLabel: 'Google Vertex', isProxy: true },
-      'unknown': { providerLabel: '未知', isProxy: false },
-      'azure-east': { providerLabel: 'Azure EastUS', isProxy: true }
-    };
-    const USAGE_LEDGER_EVENTS = [
-      // 2026-12-12 (今天)
-      { date: '2026-12-12', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 16, uncached: 82400, cachedRead: 612800, cacheWrite: 18400, output: 38200, reasoning: 14100 },
-      { date: '2026-12-12', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: true, turns: 9, uncached: 41200, cachedRead: 194000, cacheWrite: 9600, output: 19800, reasoning: 6400 },
-      { date: '2026-12-12', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'openrouter', isSubagent: false, turns: 11, uncached: 69500, cachedRead: 318000, cacheWrite: 14200, output: 28600, reasoning: 9200 },
-      { date: '2026-12-12', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 12, uncached: 74000, cachedRead: 405000, cacheWrite: 12500, output: 34100, reasoning: 11800 },
-      { date: '2026-12-12', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'anthropic', isSubagent: false, turns: 8, uncached: 46800, cachedRead: 268400, cacheWrite: 22000, output: 24900, reasoning: 5200 },
-      { date: '2026-12-12', nodeId: 'gpu-prod-01', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'openrouter', isSubagent: false, turns: 5, uncached: 38200, cachedRead: 142000, cacheWrite: 11500, output: 15400, reasoning: 3100 },
-
-      // 2026-12-11
-      { date: '2026-12-11', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 22, uncached: 114000, cachedRead: 842000, cacheWrite: 24600, output: 52400, reasoning: 19600 },
-      { date: '2026-12-11', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: true, turns: 12, uncached: 58400, cachedRead: 264000, cacheWrite: 11200, output: 26200, reasoning: 8900 },
-      { date: '2026-12-11', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'openrouter', isSubagent: false, turns: 9, uncached: 54000, cachedRead: 226000, cacheWrite: 9800, output: 22800, reasoning: 7600 },
-      { date: '2026-12-11', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.3-codex', provider: 'openai', isSubagent: false, turns: 7, uncached: 31200, cachedRead: 178000, cacheWrite: 6400, output: 16500, reasoning: 4800 },
-      { date: '2026-12-11', nodeId: 'gpu-prod-01', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 10, uncached: 61500, cachedRead: 312000, cacheWrite: 9400, output: 29400, reasoning: 9800 },
-      { date: '2026-12-11', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3-flash', provider: 'google-vertex', isSubagent: false, turns: 14, uncached: 38600, cachedRead: 184000, cacheWrite: 4200, output: 19200, reasoning: 1600 },
-
-      // 2026-12-10
-      { date: '2026-12-10', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 18, uncached: 96000, cachedRead: 694000, cacheWrite: 21000, output: 44600, reasoning: 16200 },
-      { date: '2026-12-10', nodeId: 'gpu-prod-01', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'anthropic', isSubagent: false, turns: 13, uncached: 68200, cachedRead: 418000, cacheWrite: 31400, output: 36800, reasoning: 7400 },
-      { date: '2026-12-10', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'openrouter', isSubagent: false, turns: 6, uncached: 42600, cachedRead: 164000, cacheWrite: 13800, output: 18900, reasoning: 4100 },
-      { date: '2026-12-10', nodeId: 'local-mac', harnessId: 'agy', model: 'unknown', provider: 'unknown', isSubagent: false, turns: 4, uncached: 19400, cachedRead: 42000, cacheWrite: 0, output: 8600, reasoning: 0 },
-
-      // 2026-12-09
-      { date: '2026-12-09', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 14, uncached: 71000, cachedRead: 518000, cacheWrite: 16200, output: 33400, reasoning: 12100 },
-      { date: '2026-12-09', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: true, turns: 8, uncached: 34800, cachedRead: 168000, cacheWrite: 7400, output: 16900, reasoning: 5400 },
-      { date: '2026-12-09', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'azure-east', isSubagent: false, turns: 6, uncached: 38200, cachedRead: 152000, cacheWrite: 6800, output: 14200, reasoning: 4600 },
-      { date: '2026-12-09', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 9, uncached: 51200, cachedRead: 274000, cacheWrite: 8200, output: 24800, reasoning: 8200 },
-
-      // 2026-12-08
-      { date: '2026-12-08', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.3-codex', provider: 'openai', isSubagent: false, turns: 15, uncached: 68400, cachedRead: 462000, cacheWrite: 14800, output: 31200, reasoning: 10500 },
-      { date: '2026-12-08', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'openrouter', isSubagent: false, turns: 10, uncached: 62000, cachedRead: 288000, cacheWrite: 11400, output: 25600, reasoning: 8400 },
-      { date: '2026-12-08', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'anthropic', isSubagent: false, turns: 11, uncached: 54800, cachedRead: 342000, cacheWrite: 24200, output: 29400, reasoning: 6100 },
-
-      // 2026-12-07 (周末轻量)
-      { date: '2026-12-07', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 6, uncached: 29400, cachedRead: 192000, cacheWrite: 5800, output: 14200, reasoning: 4900 },
-      { date: '2026-12-07', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3-flash', provider: 'google-vertex', isSubagent: false, turns: 8, uncached: 21400, cachedRead: 98000, cacheWrite: 2600, output: 10800, reasoning: 900 },
-
-      // 2026-12-06 (周末轻量)
-      { date: '2026-12-06', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'openrouter', isSubagent: false, turns: 5, uncached: 26400, cachedRead: 112000, cacheWrite: 8400, output: 12100, reasoning: 2600 },
-      { date: '2026-12-06', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4-mini', provider: 'openai', isSubagent: false, turns: 7, uncached: 18600, cachedRead: 88000, cacheWrite: 2400, output: 9800, reasoning: 1800 },
-
-      // 2026-12-05
-      { date: '2026-12-05', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 19, uncached: 98200, cachedRead: 712000, cacheWrite: 19800, output: 46400, reasoning: 16800 },
-      { date: '2026-12-05', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: true, turns: 7, uncached: 31400, cachedRead: 146000, cacheWrite: 6200, output: 14800, reasoning: 4800 },
-      { date: '2026-12-05', nodeId: 'gpu-prod-01', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 11, uncached: 64200, cachedRead: 348000, cacheWrite: 10200, output: 30200, reasoning: 10400 },
-
-      // 2026-12-04
-      { date: '2026-12-04', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 16, uncached: 84600, cachedRead: 594000, cacheWrite: 17400, output: 39200, reasoning: 13900 },
-      { date: '2026-12-04', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'azure-east', isSubagent: false, turns: 9, uncached: 51400, cachedRead: 224000, cacheWrite: 9200, output: 21400, reasoning: 6900 },
-      { date: '2026-12-04', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'anthropic', isSubagent: false, turns: 10, uncached: 52000, cachedRead: 318000, cacheWrite: 22600, output: 27400, reasoning: 5800 },
-
-      // 2026-12-03
-      { date: '2026-12-03', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.3-codex', provider: 'openai', isSubagent: false, turns: 14, uncached: 64200, cachedRead: 432000, cacheWrite: 13600, output: 29800, reasoning: 9600 },
-      { date: '2026-12-03', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 8, uncached: 46800, cachedRead: 242000, cacheWrite: 7400, output: 21800, reasoning: 7200 },
-      { date: '2026-12-03', nodeId: 'local-mac', harnessId: 'agy', model: 'gemini-3-flash', provider: 'google-vertex', isSubagent: false, turns: 12, uncached: 31800, cachedRead: 152000, cacheWrite: 3800, output: 16200, reasoning: 1400 },
-
-      // 2026-12-02
-      { date: '2026-12-02', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 21, uncached: 108400, cachedRead: 792000, cacheWrite: 22800, output: 49800, reasoning: 18400 },
-      { date: '2026-12-02', nodeId: 'gpu-prod-01', harnessId: 'codex', model: 'gpt-5.4', provider: 'openrouter', isSubagent: false, turns: 7, uncached: 42800, cachedRead: 178000, cacheWrite: 8200, output: 17600, reasoning: 5800 },
-      { date: '2026-12-02', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'openrouter', isSubagent: false, turns: 6, uncached: 39400, cachedRead: 158000, cacheWrite: 12400, output: 18200, reasoning: 3900 },
-
-      // 2026-12-01
-      { date: '2026-12-01', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4', provider: 'openai', isSubagent: false, turns: 13, uncached: 69400, cachedRead: 498000, cacheWrite: 14600, output: 31600, reasoning: 11200 },
-      { date: '2026-12-01', nodeId: 'local-mac', harnessId: 'claude-code', model: 'claude-sonnet-4.5', provider: 'anthropic', isSubagent: false, turns: 9, uncached: 48200, cachedRead: 292000, cacheWrite: 19800, output: 24600, reasoning: 5100 },
-
-      // 2026-11-30
-      { date: '2026-11-30', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.3-codex', provider: 'openai', isSubagent: false, turns: 12, uncached: 56800, cachedRead: 384000, cacheWrite: 11800, output: 26400, reasoning: 8600 },
-      { date: '2026-11-30', nodeId: 'gpu-prod-01', harnessId: 'agy', model: 'gemini-3.1-pro', provider: 'google-ai', isSubagent: false, turns: 7, uncached: 41200, cachedRead: 214000, cacheWrite: 6400, output: 19200, reasoning: 6400 },
-
-      // 2026-11-29
-      { date: '2026-11-29', nodeId: 'local-mac', harnessId: 'codex', model: 'gpt-5.4-mini', provider: 'openai', isSubagent: false, turns: 10, uncached: 26400, cachedRead: 132000, cacheWrite: 3800, output: 13400, reasoning: 2600 },
-      { date: '2026-11-29', nodeId: 'local-mac', harnessId: 'codex', model: 'unknown', provider: 'unknown', isSubagent: false, turns: 3, uncached: 14200, cachedRead: 36000, cacheWrite: 0, output: 6800, reasoning: 0 }
-    ].map(event => ({ ...event, ...USAGE_PROVIDERS[event.provider] }));
 
     // =========================================================================
     // PROJECTS & MOCK WORKSPACE FILES
@@ -7204,25 +6412,6 @@
       activeModal: null, // null | 'settings' | 'cmd' | 'new-session' | 'rename-session'
       previewImage: null, // null | { url, name, sizeLabel }
       activeThreadId: 'th-auriga-stage',
-      mainView: 'chat', // 'chat' | 'usage'
-
-      usage: {
-        viewMode: 'model_provider', // 'model_provider' | 'harness_model'
-        period: 'total', // 'total' | 'daily'
-        providerId: 'all',
-        rangeDays: 14, // 1 | 7 | 14 | 30 | 0 (0 = 全部)
-        nodeId: 'all', // 'all' | nodeId
-        harnessId: 'all', // 'all' | 'codex' | 'agy' | 'claude-code' | 'pi'
-        query: '',
-        metric: 'total', // 'total' | 'input' | 'output'
-        sortBy: 'total', // 'total' | 'input' | 'uncached' | 'cachedRead' | 'cacheWrite' | 'output' | 'hitRate' | 'turns'
-        sortDir: 'desc',
-        focusSeriesKey: null,
-        highlightDate: null,
-        expandedDates: {},
-        collapsedGroups: new Set(),
-        openMenu: null // null | 'node' | 'harness' | 'provider'
-      },
 
       // Settings Center State (4 Groups · 12 Single-Responsibility Pages)
       settings: {
@@ -9355,7 +8544,7 @@
     function activeShellDrawer() {
       if (isNotifierOnly()) return null;
       const w = window.innerWidth;
-      if (w < STAGE_DOCK_MIN && state.stageOpen && state.mainView === 'chat') return 'stage';
+      if (w < STAGE_DOCK_MIN && state.stageOpen) return 'stage';
       if (w < SIDEBAR_DOCK_MIN && state.sidebarOpen) return 'sidebar';
       return null;
     }
@@ -9406,7 +8595,6 @@
       const drawer = activeShellDrawer();
       document.getElementById('shell-drawer-mask').classList.toggle('hidden', !drawer);
       document.getElementById('zone-chat').inert = Boolean(drawer);
-      document.getElementById('zone-usage').inert = Boolean(drawer);
       document.getElementById('zone-sidebar').inert = drawer === 'stage';
     }
 
@@ -9437,7 +8625,7 @@
     // 保留用户拖动后的偏好宽度，只在布局时收窄，窗口放大后自动恢复。
     function computeSidebarWidth(preferred = state.sidebarWidth) {
       const w = window.innerWidth;
-      const reserveStage = w >= STAGE_DOCK_MIN && state.stageOpen && state.mainView === 'chat' ? 261 : 0;
+      const reserveStage = w >= STAGE_DOCK_MIN && state.stageOpen ? 261 : 0;
       const max = w < SIDEBAR_DOCK_MIN ? 360 : Math.min(360, w - 88 - 1 - CHAT_MIN - reserveStage);
       return Math.max(240, Math.min(max, preferred));
     }
@@ -9459,7 +8647,7 @@
     function syncPanelLayout() {
       const panels = [
         ['sidebar', computeSidebarWidth, state.sidebarOpen],
-        ['stage', computeStageWidth, state.stageOpen && state.mainView === 'chat']
+        ['stage', computeStageWidth, state.stageOpen]
       ];
       for (const [id, widthOf, visible] of panels) {
         const width = widthOf();
@@ -10106,9 +9294,6 @@
         <div class="rail-spacer"></div>
 
         <div class="rail-group">
-          <button class="rail-btn ${state.mainView === 'usage' ? 'active' : ''}" data-action="toggle-usage" aria-pressed="${state.mainView === 'usage'}" data-rail-side="left" data-rail-tip="Token 用量" aria-label="用量统计">
-            ${icon('bar-chart', 16)}
-          </button>
           ${settingsButton}
         </div>
       `;
@@ -10324,7 +9509,7 @@
       let listHtml;
       const matchesStatusFilter = t => state.statusFilter === 'all' || state.statusFilter === sidebarGroup(t);
       const current = activeThread();
-      const filteredOut = state.mainView === 'chat' && current && isNodeConnected(current.nodeId)
+      const filteredOut = current && isNodeConnected(current.nodeId)
         && Boolean(current.archived) === (state.railMode === 'archived')
         && (!matchesBase(current) || (state.railMode === 'tree' && !matchesStatusFilter(current)));
 
@@ -10869,11 +10054,6 @@
           ${icon('eye-off', 18)}
           <span>此设备仅可转发通知，无法查看或操作会话。</span>
         </div>`;
-        return;
-      }
-      if (state.mainView === 'usage') {
-        el.classList.add('hidden');
-        el.innerHTML = '';
         return;
       }
       el.classList.remove('hidden');
@@ -11823,7 +11003,7 @@
 
     function stepStageItem(e) {
       const files = state.stageSection === 'files';
-      if (!state.stageOpen || state.mainView !== 'chat' || (!files && state.stageSection !== 'subagents')) return;
+      if (!state.stageOpen || (!files && state.stageSection !== 'subagents')) return;
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey
           || state.activeModal || state.previewImage || state.editingMsg || e.target.isContentEditable
           || e.target.closest('input, textarea, select, [role="textbox"]')
@@ -11866,7 +11046,7 @@
 
     function renderStage(precomputedDiff = null) {
       const el = document.getElementById('zone-stage');
-      if (isNotifierOnly() || state.mainView === 'usage' || !state.stageOpen) {
+      if (isNotifierOnly() || !state.stageOpen) {
         el.classList.remove('is-file-viewer');
         el.classList.add('hidden');
         el.innerHTML = '';
@@ -12146,7 +11326,7 @@
     function renderRightRail() {
       const rail = document.getElementById('zone-right-rail');
       if (!rail) return;
-      if (isNotifierOnly() || state.mainView === 'usage') {
+      if (isNotifierOnly()) {
         rail.classList.add('hidden');
         rail.innerHTML = '';
         return;
@@ -14054,7 +13234,6 @@
       const stageKeywords = { files: '变更树', plan: '步骤清单', subagents: '协同面板' };
       const quickActions = [
         { id: 'act-new', group: '快捷动作', label: '新建会话', badge: '会话', attr: 'data-action="open-new-session"' },
-        { id: 'act-usage', group: '快捷动作', label: '打开 Token 用量统计', badge: '统计', attr: 'data-action="open-usage"' },
         ...Object.entries(STAGE_SECTIONS).map(([key, name]) => ({
           id: `act-${key}`, group: '快捷动作', label: `查看${name}`, badge: '右侧面板',
           keywords: `打开右侧「${name}」${stageKeywords[key]} 舞台`, attr: `data-stage-section="${key}"`
@@ -14250,11 +13429,7 @@
         lastModalFocusReturn = captureFocus(preferredFocus);
         dismissWorkbenchPopovers();
         hideRailTooltip();
-        document.querySelectorAll('.chat-metric-tip, .usage-back-tip').forEach(tip => { tip.hidden = true; });
-        if (state.usage.openMenu) {
-          state.usage.openMenu = null;
-          renderUsage();
-        }
+        document.querySelectorAll('.chat-metric-tip').forEach(tip => { tip.hidden = true; });
       }
       renderedModalLayer = layer;
       app.inert = Boolean(layer);
@@ -14640,700 +13815,14 @@
       return Math.round(Number(n || 0)).toLocaleString('en-US');
     }
 
-    const USAGE_TODAY = '2026-12-12';
-    const USAGE_PALETTE = ['#7c6ef6', '#22d3ee', '#10b981', '#f59e0b', '#f43f5e', '#38bdf8', '#a78bfa', '#94a3b8'];
-
-    function parseUtcDayMs(ymd) {
-      const [y, m, d] = ymd.split('-').map(Number);
-      return Date.UTC(y, (m || 1) - 1, d || 1);
-    }
-
-    function formatUtcDay(ms) {
-      const dt = new Date(ms);
-      const y = dt.getUTCFullYear();
-      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(dt.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
-
-    function usageDateLabel(ymd) {
-      const diff = Math.round((parseUtcDayMs(USAGE_TODAY) - parseUtcDayMs(ymd)) / 86400000);
-      if (diff === 0) return `${ymd} · 今天`;
-      if (diff === 1) return `${ymd} · 昨天`;
-      return ymd;
-    }
-
-    function calcUsageTotal(ev) {
-      return calcUsageInputTotal(ev) + (ev.output || 0);
-    }
-
-    function calcUsageInputTotal(row) {
-      return (row.uncached || 0) + (row.cachedRead || 0) + (row.cacheWrite || 0);
-    }
-
-    function calcUsageHitRate(row) {
-      const denom = calcUsageInputTotal(row);
-      return denom > 0 ? Math.min(100, Math.max(0, (row.cachedRead / denom) * 100)) : 0;
-    }
-
-    function usageMetricValue(row, metric) {
-      if (metric === 'input') return calcUsageInputTotal(row);
-      if (metric === 'output') return row.output || 0;
-      return row.total || 0;
-    }
-
-    function computeUsageDashboard() {
-      const u = state.usage;
-      const todayMs = parseUtcDayMs(USAGE_TODAY);
-      const q = (u.query || '').trim().toLowerCase();
-      const onlineNodes = new Set(state.nodes.filter(n => n.status === 'connected').map(n => n.id));
-
-      const filtered = USAGE_LEDGER_EVENTS.filter(ev => {
-        if (u.rangeDays > 0) {
-          const diff = Math.round((todayMs - parseUtcDayMs(ev.date)) / 86400000);
-          if (diff < 0 || diff >= u.rangeDays) return false;
-        }
-        if (!onlineNodes.has(ev.nodeId) || (u.nodeId !== 'all' && ev.nodeId !== u.nodeId)) return false;
-        if (u.harnessId !== 'all' && ev.harnessId !== u.harnessId) return false;
-        if (u.providerId !== 'all' && ev.provider !== u.providerId) return false;
-        if (q) {
-          const hay = `${ev.model === 'unknown' ? '未知' : ev.model} ${ev.provider} ${ev.providerLabel} ${ev.harnessId} ${harnessName(ev.harnessId)}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      const byHarness = u.viewMode === 'harness_model';
-      const newGroup = fields => ({
-        total: 0, uncached: 0, cachedRead: 0, cacheWrite: 0, output: 0, reasoning: 0,
-        turns: 0, rootTurns: 0, subTurns: 0, children: new Map(), ...fields
-      });
-      const newPeriod = date => newGroup({ date, items: new Map() });
-      const totals = newPeriod(null);
-      const dayMap = new Map();
-      const seriesMap = totals.items;
-
-      const accumulateRow = (target, ev) => {
-        target.total += calcUsageTotal(ev);
-        target.uncached += ev.uncached;
-        target.cachedRead += ev.cachedRead;
-        target.cacheWrite += ev.cacheWrite;
-        target.output += ev.output;
-        target.reasoning += ev.reasoning;
-        target.turns += ev.turns;
-        if (ev.isSubagent) target.subTurns += ev.turns;
-        else target.rootTurns += ev.turns;
-      };
-
-      // 每条记录在区间和当日各累加一次。图表直接使用对应表格的模型行。
-      const addToPeriod = (period, ev) => {
-        accumulateRow(period, ev);
-        const addChild = (parent, id, fields) => {
-          if (!parent.children.has(id)) parent.children.set(id, newGroup(fields));
-          const child = parent.children.get(id);
-          accumulateRow(child, ev);
-          return child;
-        };
-        const harnessId = byHarness ? ev.harnessId : null;
-        const parent = byHarness ? addChild(period, harnessId, { kind: 'harness', harnessId }) : period;
-        const { provider, providerLabel, isProxy } = ev;
-        const supplier = addChild(parent, provider, { kind: 'provider', provider, providerLabel, isProxy, harnessId });
-        const key = byHarness ? `${harnessId}::${ev.model}::${provider}` : `${ev.model}::${provider}`;
-        const model = ev.model === 'unknown' ? '未知' : ev.model;
-        const item = addChild(supplier, ev.model, { kind: 'model', key, model, providerLabel, harnessId });
-        period.items.set(key, item);
-      };
-
-      filtered.forEach(ev => {
-        if (!dayMap.has(ev.date)) dayMap.set(ev.date, newPeriod(ev.date));
-        addToPeriod(totals, ev);
-        addToPeriod(dayMap.get(ev.date), ev);
-      });
-
-      const byMetricDesc = [...seriesMap.values()].sort((a, b) =>
-        usageMetricValue(b, u.metric) - usageMetricValue(a, u.metric) || b.total - a.total
-      );
-
-      const colorBySeries = new Map();
-      const chartSeries = [];
-      const TOP_LIMIT = 6;
-      const others = [];
-      byMetricDesc.forEach((row, idx) => {
-        // 聚焦项单独展示，取消后回到原来的分组。
-        if (idx < TOP_LIMIT || row.key === u.focusSeriesKey) {
-          const color = USAGE_PALETTE[chartSeries.length];
-          colorBySeries.set(row.key, color);
-          chartSeries.push({
-            key: row.key,
-            label: row.harnessId
-              ? `${harnessName(row.harnessId)} · ${row.model} (${row.providerLabel})`
-              : `${row.model} (${row.providerLabel})`,
-            shortLabel: row.harnessId
-              ? `${harnessName(row.harnessId)} / ${row.providerLabel} · ${row.model}`
-              : `${row.providerLabel} · ${row.model}`,
-            color,
-            metricValue: usageMetricValue(row, u.metric)
-          });
-        } else {
-          others.push(row);
-          colorBySeries.set(row.key, USAGE_PALETTE[7]);
-        }
-      });
-      if (others.length) {
-        const othersMetric = others.reduce((acc, r) => acc + usageMetricValue(r, u.metric), 0);
-        chartSeries.push({
-          key: '__others__',
-          label: `合并其余 ${others.length} 项`,
-          shortLabel: `其他（${others.length} 项）`,
-          color: USAGE_PALETTE[7],
-          metricValue: othersMetric
-        });
-      }
-
-      const spanDays = u.rangeDays || 1 + Math.round((todayMs - Math.min(...USAGE_LEDGER_EVENTS.map(ev => parseUtcDayMs(ev.date)))) / 86400000);
-      const chartDates = [];
-      for (let i = spanDays - 1; i >= 0; i -= 1) {
-        chartDates.push(formatUtcDay(todayMs - i * 86400000));
-      }
-
-      dayMap.forEach(d => {
-        d.itemsList = [...d.items.values()].sort((a, b) => b.total - a.total);
-      });
-
-      const dailyListDesc = [...dayMap.values()]
-        .sort((a, b) => b.date.localeCompare(a.date));
-
-      return {
-        filteredCount: filtered.length,
-        totals,
-        seriesMap,
-        chartSeries,
-        colorBySeries,
-        chartDates,
-        dayMap,
-        dailyListDesc
-      };
-    }
-
-    const usageTableObserver = new ResizeObserver(entries => {
-      for (const { target } of entries) {
-        const hint = target.previousElementSibling;
-        if (hint?.matches('.usage-scroll-hint')) hint.hidden = target.scrollWidth <= target.clientWidth;
-      }
-    });
-
-    function renderUsage() {
-      usageTableObserver.disconnect();
-      const el = document.getElementById('zone-usage');
-      if (!el) return;
-      if (state.mainView !== 'usage' || isNotifierOnly()) {
-        el.classList.add('hidden');
-        el.innerHTML = '';
-        return;
-      }
-      el.classList.remove('hidden');
-
-      const previousTop = el.querySelector('.usage-scroll')?.scrollTop || 0;
-      const tableOffsets = new Map();
-      el.querySelectorAll('.usage-table-scroll').forEach(table => {
-        if (table.scrollLeft) tableOffsets.set(table.dataset.period, table.scrollLeft);
-      });
-      const u = state.usage;
-      const byHarness = u.viewMode === 'harness_model';
-      const daily = u.period === 'daily';
-      const selectedNode = state.nodes.find(n => n.id === u.nodeId);
-      if (u.nodeId !== 'all' && !selectedNode) {
-        u.nodeId = 'all';
-        u.focusSeriesKey = null;
-        u.highlightDate = null;
-      }
-      const data = computeUsageDashboard();
-      if (u.focusSeriesKey && !data.seriesMap.has(u.focusSeriesKey)) {
-        u.focusSeriesKey = null;
-      }
-
-      const unavailableNodes = state.nodes.filter(n => n.status !== 'connected');
-      const unavailableCounts = new Map();
-      for (const node of unavailableNodes) {
-        const label = nodeStatusLabel(node.id);
-        unavailableCounts.set(label, (unavailableCounts.get(label) || 0) + 1);
-      }
-      const unavailableSummary = [...unavailableCounts].map(([label, count]) =>
-        `${count} 个节点${label === '未知' ? '状态未知' : label}`
-      ).join('、');
-      const allNodesLabel = '全部已连接节点';
-      const nodeLabel = selectedNode
-        ? `${nodeShortName(selectedNode.id)}${selectedNode.kind === 'local' ? '（本地）' : '（远程）'}`
-        : allNodesLabel;
-      const nodeFilterHint = selectedNode ? `${nodeLabel}，${nodeStatusLabel(selectedNode.id)}` : nodeLabel;
-      const nodeFilterIcon = selectedNode
-        ? `<span class="status-dot ${nodeDotClass(selectedNode.id)}" aria-hidden="true"></span>`
-        : icon('server', 13);
-      const harnessFilterLabel = u.harnessId === 'all' ? '全部驱动' : harnessName(u.harnessId);
-      const providers = new Map(USAGE_LEDGER_EVENTS.map(ev => [ev.provider, ev.providerLabel]));
-      const providerFilterLabel = providers.get(u.providerId) || '全部供应商';
-      const canResetFilters = u.rangeDays !== 14 || u.nodeId !== 'all' || u.harnessId !== 'all' || u.providerId !== 'all' || u.query !== '';
-
-      const nodeMenuHtml = u.openMenu === 'node' ? `
-        <div class="st-dropdown-menu align-left" role="listbox" aria-label="选择统计节点">
-          <button type="button" role="option" aria-selected="${u.nodeId === 'all'}" class="pop-item ${u.nodeId === 'all' ? 'active' : ''}" data-usage-pick="node" data-usage-value="all">
-            <span>${allNodesLabel}</span>
-            ${u.nodeId === 'all' ? icon('check', 12) : ''}
-          </button>
-          ${sortedNodes().map(n => {
-            const ok = n.status === 'connected';
-            return `
-              <button type="button" role="option" aria-selected="${u.nodeId === n.id}" class="pop-item ${u.nodeId === n.id ? 'active' : ''}" data-usage-pick="node" data-usage-value="${n.id}" ${ok ? '' : 'disabled'}>
-                <span class="usage-node-name">
-                  <span class="status-dot ${nodeDotClass(n.id)}" aria-hidden="true"></span>
-                  <span class="truncate">${escapeHtml(nodeShortName(n.id))}</span>
-                  ${n.kind === 'local' ? '<span class="tree-local-tag">本地</span>' : ''}
-                </span>
-                ${renderNodeStatusBadge(n)}
-              </button>`;
-          }).join('')}
-        </div>` : '';
-
-      const harnessMenuHtml = u.openMenu === 'harness' ? `
-        <div class="st-dropdown-menu align-left" role="listbox" aria-label="选择驱动">
-          <button type="button" role="option" aria-selected="${u.harnessId === 'all'}" class="pop-item ${u.harnessId === 'all' ? 'active' : ''}" data-usage-pick="harness" data-usage-value="all">
-            <span>全部驱动</span>
-            ${u.harnessId === 'all' ? icon('check', 12) : ''}
-          </button>
-          ${HARNESS_USAGE_CAPABILITIES.map(({ id: hid }) => `
-            <button type="button" role="option" aria-selected="${u.harnessId === hid}" class="pop-item ${u.harnessId === hid ? 'active' : ''}" data-usage-pick="harness" data-usage-value="${hid}">
-              <span style="display:inline-flex;align-items:center;gap:6px;">${harnessIcon(hid)}<span>${escapeHtml(harnessName(hid))}</span></span>
-              ${u.harnessId === hid ? icon('check', 12) : ''}
-            </button>`).join('')}
-        </div>` : '';
-
-      const providerMenuHtml = u.openMenu === 'provider' ? `
-        <div class="st-dropdown-menu align-left" role="listbox" aria-label="选择供应商">
-          ${[['all', '全部供应商'], ...providers].map(([id, label]) => `
-            <button type="button" role="option" aria-selected="${u.providerId === id}" class="pop-item ${u.providerId === id ? 'active' : ''}" data-usage-pick="provider" data-usage-value="${escapeHtml(id)}">
-              <span>${escapeHtml(label)}</span>
-              ${u.providerId === id ? icon('check', 12) : ''}
-            </button>`).join('')}
-        </div>` : '';
-
-      const renderFilter = (key, name, leadingIcon, label, active, menu, hint = label) => `
-        <div class="st-dropdown-wrap">
-          <button type="button" class="st-dropdown-btn ${active ? 'is-filtered' : ''}" data-usage-menu="${key}"
-            aria-label="${name}，${escapeHtml(hint)}" title="${escapeHtml(hint)}" aria-haspopup="listbox" aria-expanded="${u.openMenu === key}">
-            ${leadingIcon}
-            <span class="truncate">${escapeHtml(label)}</span>
-            ${icon('chevron-down', 12)}
-          </button>
-          ${menu}
-        </div>`;
-
-      const hitRate = calcUsageHitRate(data.totals);
-      const inputTotal = calcUsageInputTotal(data.totals);
-      const inputPct = data.totals.total > 0 ? Math.round((inputTotal / data.totals.total) * 100) : 0;
-      const outputPct = data.totals.total > 0 ? Math.max(0, 100 - inputPct) : 0;
-      const groupCount = ({ children }) => {
-        if (byHarness) return `${children.size} 个驱动`;
-        if (!children.has('unknown')) return `${children.size} 家供应商`;
-        return children.size === 1 ? '未知' : `${children.size - 1} 家供应商 + 未知`;
-      };
-
-      const dayStacks = data.chartDates.map(date => {
-        const dRow = data.dayMap.get(date);
-        if (!dRow) return { date, totalMetric: 0, segments: [], tooltipRows: [] };
-
-        const segBuckets = new Map();
-        const tooltipRows = [];
-        dRow.itemsList.forEach(item => {
-          const val = usageMetricValue(item, u.metric);
-          if (val <= 0) return;
-          const color = data.colorBySeries.get(item.key) || USAGE_PALETTE[7];
-          const separate = data.chartSeries.some(cs => cs.key === item.key);
-          const bucketKey = separate ? item.key : '__others__';
-          if (!segBuckets.has(bucketKey)) {
-            segBuckets.set(bucketKey, { key: bucketKey, color, val: 0 });
-          }
-          segBuckets.get(bucketKey).val += val;
-
-          tooltipRows.push({
-            key: item.key,
-            name: item.harnessId
-              ? `${harnessName(item.harnessId)} / ${item.providerLabel} · ${item.model}`
-              : `${item.providerLabel} · ${item.model}`,
-            color,
-            metricVal: val
-          });
-        });
-
-        // 按图例顺序堆叠，最稳定易读
-        const orderedSegments = [];
-        data.chartSeries.forEach(cs => {
-          const b = segBuckets.get(cs.key);
-          if (b && b.val > 0) orderedSegments.push(b);
-        });
-
-        const totalMetric = orderedSegments.reduce((sum, seg) => sum + seg.val, 0);
-        tooltipRows.sort((a, b) =>
-          Number(b.key === u.focusSeriesKey) - Number(a.key === u.focusSeriesKey) || b.metricVal - a.metricVal
-        );
-        return { date, totalMetric, segments: orderedSegments, tooltipRows };
-      });
-
-      window.__usageChartTooltipData = {};
-      dayStacks.forEach(ds => {
-        window.__usageChartTooltipData[ds.date] = ds;
-      });
-
-      const maxDayMetric = Math.max(1, ...dayStacks.map(ds => ds.totalMetric));
-      const yTicksHtml = [1, 0.5, 0].map(ratio => `<span>${escapeHtml(formatTok(Math.round(maxDayMetric * ratio)))}</span>`).join('');
-      const labelStride = dayStacks.length > 18 ? 4 : dayStacks.length > 10 ? 2 : 1;
-      const colsHtml = dayStacks.map((ds, idx) => {
-        const segsHtml = ds.segments.map(seg => {
-          const pct = Math.max(1, (seg.val / maxDayMetric) * 100);
-          const isDim = u.focusSeriesKey && seg.key !== u.focusSeriesKey;
-          return `<span class="usage-col-seg ${isDim ? 'is-dim' : ''}" style="height:${pct.toFixed(2)}%;background:${seg.color};"></span>`;
-        }).join('');
-        // 为最后一天保留一个完整的标签间隔，窄栏再减少中间刻度。
-        const remaining = dayStacks.length - 1 - idx;
-        const showTick = remaining === 0 || (idx % labelStride === 0 && remaining >= labelStride);
-        const minorTick = remaining > 0 && idx % (labelStride * 2) !== 0;
-        const isToday = ds.date === USAGE_TODAY;
-        const tickText = showTick ? (isToday ? '今天' : ds.date.slice(5)) : '';
-        const isHighlighted = daily && u.highlightDate === ds.date;
-        return `
-          <button type="button" class="usage-col-btn ${isHighlighted ? 'is-active' : ''}" data-usage-hover-date="${ds.date}" data-usage-day-focus="${ds.date}" ${data.dayMap.has(ds.date) ? '' : 'disabled'} aria-label="${escapeHtml(usageDateLabel(ds.date))}：${formatTokExact(ds.totalMetric)} Tokens">
-            <span class="usage-col-stack">${segsHtml}</span>
-            <span class="usage-col-tick ${isToday ? 'is-today' : ''} ${minorTick ? 'is-minor' : ''}">${escapeHtml(tickText)}</span>
-          </button>`;
-      }).join('');
-      const legendHtml = data.chartSeries.map(cs => {
-        const isOthers = cs.key === '__others__';
-        const isFocused = u.focusSeriesKey === cs.key;
-        const isDim = Boolean(u.focusSeriesKey && !isFocused);
-        return `
-          <button type="button" class="usage-legend-item ${isFocused ? 'is-focused' : ''} ${isDim ? 'is-dim' : ''}" ${isOthers ? 'disabled' : `data-usage-series="${escapeHtml(cs.key)}"`} title="${escapeHtml(cs.label)} · ${formatTokExact(cs.metricValue)}">
-            <span class="usage-legend-dot" style="background:${cs.color};"></span>
-            <span class="truncate" style="max-width:220px;">${escapeHtml(cs.shortLabel)}</span>
-            <span class="mono" style="color:var(--text-muted);">${formatTok(cs.metricValue)}</span>
-          </button>`;
-      }).join('');
-
-      const sortHeader = (colKey, label) => {
-        const active = u.sortBy === colKey;
-        const arrow = active ? (u.sortDir === 'desc' ? ' ↓' : ' ↑') : '';
-        return `<button type="button" class="usage-sort-btn ${active ? 'is-active' : ''}" data-usage-sort="${colKey}">${label}${arrow}</button>`;
-      };
-
-      const sortValue = row => {
-        if (u.sortBy === 'input') return calcUsageInputTotal(row);
-        if (u.sortBy === 'hitRate') return calcUsageHitRate(row);
-        return row[u.sortBy];
-      };
-      const compareRows = (a, b) => (sortValue(a) - sortValue(b)) * (u.sortDir === 'asc' ? 1 : -1);
-      const hierarchy = byHarness ? '驱动 / 供应商 / 模型' : '供应商 / 模型';
-      const renderPeriodTable = period => {
-        const renderValues = row => {
-          const share = period.total > 0 ? (row.total / period.total * 100).toFixed(1) + '%' : '—';
-          return `
-            <td class="is-num mono">${formatTokExact(row.total)}</td>
-            <td class="is-num mono usage-share">${share}</td>
-            <td class="is-num mono">${formatTokExact(calcUsageInputTotal(row))}</td>
-            <td class="is-num mono" title="含推理 ${formatTokExact(row.reasoning)}">${formatTokExact(row.output)}</td>
-            <td class="is-num mono">${formatTokExact(row.uncached)}</td>
-            <td class="is-num mono">${formatTokExact(row.cachedRead)}</td>
-            <td class="is-num mono">${formatTokExact(row.cacheWrite)}</td>
-            <td class="is-num mono usage-hit">${calcUsageHitRate(row).toFixed(1)}%</td>
-            <td class="is-num mono" title="主会话 ${row.rootTurns} 轮，子代理 ${row.subTurns} 轮">${row.turns}</td>`;
-        };
-        const renderRows = (parent, depth) => [...parent.children.values()].sort(compareRows).map(row => {
-          if (row.kind === 'model') {
-            const focused = u.focusSeriesKey === row.key;
-            return `
-              <tr data-usage-series="${escapeHtml(row.key)}" class="${focused ? 'is-focused' : ''}" title="在图中高亮">
-                <td>
-                  <button type="button" class="usage-entity-cell mono" style="--depth:${depth}" aria-pressed="${focused}">
-                    <span class="usage-legend-dot" style="background:${data.colorBySeries.get(row.key)};"></span>
-                    <span>${escapeHtml(row.model)}</span>
-                  </button>
-                </td>
-                ${renderValues(row)}
-              </tr>`;
-          }
-          const isHarness = row.kind === 'harness';
-          const key = [period.date, row.harnessId, row.provider].join('::');
-          const expanded = !u.collapsedGroups.has(key);
-          const label = isHarness ? harnessName(row.harnessId) : row.providerLabel;
-          return `
-            <tr class="usage-group-row" data-action="toggle-usage-group" data-usage-group="${escapeHtml(key)}" data-usage-kind="${row.kind}">
-              <td>
-                <button type="button" class="usage-entity-cell" style="--depth:${depth}" aria-expanded="${expanded}">
-                  ${icon(expanded ? 'chevron-down' : 'chevron-right', 12)}
-                  ${isHarness ? harnessIcon(row.harnessId) : ''}
-                  <span>${escapeHtml(label)}</span>
-                  ${row.isProxy ? '<span class="usage-proxy">中转</span>' : ''}
-                </button>
-              </td>
-              ${renderValues(row)}
-            </tr>
-            ${expanded ? renderRows(row, depth + 1) : ''}`;
-        }).join('');
-
-        return `
-          <div class="usage-scroll-hint" hidden>左右滚动查看更多列 ↔</div>
-          <div class="usage-table-scroll" data-period="${period.date || 'total'}">
-            <table class="usage-table" aria-label="${period.date || '区间汇总'} · ${hierarchy}">
-              <thead>
-                <tr>
-                  <th>${hierarchy}</th>
-                  <th class="is-num">${sortHeader('total', '总用量')}</th>
-                  <th class="is-num" title="占${period.date ? '当日' : '所选时段'}总用量的比例">${period.date ? '当日占比' : '区间占比'}</th>
-                  <th class="is-num" title="常规输入 + 缓存命中 + 缓存写入">${sortHeader('input', '总输入')}</th>
-                  <th class="is-num" title="含推理">${sortHeader('output', '总输出')}</th>
-                  <th class="is-num">${sortHeader('uncached', '常规输入')}</th>
-                  <th class="is-num">${sortHeader('cachedRead', '缓存命中')}</th>
-                  <th class="is-num">${sortHeader('cacheWrite', '缓存写入')}</th>
-                  <th class="is-num" title="缓存命中量 ÷ 总输入">${sortHeader('hitRate', '命中率')}</th>
-                  <th class="is-num">${sortHeader('turns', '轮数')}</th>
-                </tr>
-              </thead>
-              <tbody>${renderRows(period, 0)}</tbody>
-              <tfoot><tr><td>${period.date ? '当日合计' : '区间合计'}</td>${renderValues(period)}</tr></tfoot>
-            </table>
-          </div>`;
-      };
-
-      const hitRateLabel = '缓存命中率';
-
-      let summarySectionHtml;
-      if (data.filteredCount === 0) {
-        const unreported = HARNESS_USAGE_CAPABILITIES.some(h => h.id === u.harnessId && !h.supportsTelemetry);
-        const nodeUnavailable = selectedNode && selectedNode.status !== 'connected';
-        const noConnectedNodes = unavailableNodes.length === state.nodes.length;
-        const message = nodeUnavailable ? `「${nodeShortName(selectedNode.id)}」${nodeStatusLabel(selectedNode.id)}，连接后查看`
-          : noConnectedNodes ? '暂无已连接节点，连接后可查看用量'
-          : unreported ? `${harnessName(u.harnessId)} 暂未上报用量`
-          : '无匹配记录';
-        summarySectionHtml = `
-          ${unreported || nodeUnavailable || noConnectedNodes ? `
-            <section class="usage-kpi-grid" aria-label="用量汇总">
-              ${['总用量', '总输入', hitRateLabel, '总输出'].map(label => `
-                <div class="usage-kpi-card">
-                  <div class="usage-kpi-label">${label}</div>
-                  <div class="usage-kpi-value mono">—</div>
-                </div>`).join('')}
-            </section>` : ''}
-          <div class="usage-card">
-            <div class="usage-empty" role="status">
-              ${icon('bar-chart', 26)}
-              <div>${escapeHtml(message)}</div>
-            </div>
-          </div>`;
-      } else {
-        const isDayOpen = day => u.expandedDates[day.date] ?? (day === data.dailyListDesc[0]);
-        const canCollapse = !u.collapsedGroups.size && (!daily || data.dailyListDesc.every(isDayOpen));
-        const renderDay = day => {
-          const expanded = isDayOpen(day);
-          const segBars = day.itemsList.map(item => {
-            const width = day.total ? item.total / day.total * 100 : 0;
-            return `<span style="width:${width}%;background:${data.colorBySeries.get(item.key)};"></span>`;
-          }).join('');
-          return `
-            <div id="usage-day-${day.date}" class="usage-day-row ${u.highlightDate === day.date ? 'is-highlighted' : ''}">
-              <button type="button" class="usage-day-btn" data-usage-day="${day.date}" aria-expanded="${expanded}">
-                <span class="usage-day-left">
-                  ${icon(expanded ? 'chevron-down' : 'chevron-right', 13)}
-                  <strong class="mono">${escapeHtml(usageDateLabel(day.date))}</strong>
-                  <span class="st-badge muted">${groupCount(day)}</span>
-                </span>
-                <span class="usage-day-right">
-                  <span class="usage-day-bar" title="当日用量构成">${segBars}</span>
-                  <span class="usage-hit mono">命中率 ${calcUsageHitRate(day).toFixed(1)}%</span>
-                  <strong class="mono">${formatTokExact(day.total)}</strong>
-                </span>
-              </button>
-              ${expanded ? renderPeriodTable(day) : ''}
-            </div>`;
-        };
-        const showUnreported = byHarness && u.harnessId === 'all' && u.providerId === 'all' && !u.query.trim();
-        summarySectionHtml = `
-          <section class="usage-card usage-details" aria-label="用量明细">
-            <div class="usage-card-head">
-              <div class="usage-card-title">
-                <span>${byHarness ? '驱动明细' : '供应商明细'}</span>
-                ${daily ? `<span class="usage-card-sub">${data.dailyListDesc.length} 天有记录</span>` : ''}
-              </div>
-              <div class="usage-detail-controls">
-                <button type="button" class="usage-expand-btn" data-action="toggle-usage-all" data-expand="${!canCollapse}">
-                  ${icon(canCollapse ? 'fold' : 'unfold', 13)}
-                  ${canCollapse ? '折叠全部' : '展开全部'}
-                </button>
-                <div class="st-seg" role="group" aria-label="汇总方式">
-                  <button type="button" class="st-seg-btn ${daily ? '' : 'active'}" data-action="usage-period" data-usage-period="total" aria-pressed="${!daily}">汇总</button>
-                  <button type="button" class="st-seg-btn ${daily ? 'active' : ''}" data-action="usage-period" data-usage-period="daily" aria-pressed="${daily}">按日</button>
-                </div>
-              </div>
-            </div>
-            ${daily ? `<div class="usage-day-list">${data.dailyListDesc.map(renderDay).join('')}</div>` : renderPeriodTable(data.totals)}
-            ${showUnreported ? HARNESS_USAGE_CAPABILITIES.filter(h => !h.supportsTelemetry).map(h => `
-              <div class="usage-missing">${harnessIcon(h.id)} ${escapeHtml(harnessName(h.id))} 暂未上报用量</div>`).join('') : ''}
-          </section>`;
-      }
-      const focusLabel = data.chartSeries.find(series => series.key === u.focusSeriesKey)?.shortLabel;
-
-      el.innerHTML = `
-        <header class="usage-topbar">
-          <div class="usage-title-block">
-            <div class="usage-back">
-              <button type="button" class="usage-back-btn" data-action="close-usage" aria-label="返回对话">
-                ${icon('arrow-left', 17)}
-              </button>
-              <span class="usage-back-tip" role="tooltip" hidden>返回对话</span>
-            </div>
-            <div>
-              <h1 class="usage-title">Token 用量</h1>
-              ${unavailableSummary && u.nodeId === 'all' ? `
-                <p class="usage-subtitle" title="节点连接后自动计入">${escapeHtml(unavailableSummary)}，暂未计入</p>` : ''}
-            </div>
-          </div>
-        </header>
-        <div class="usage-scroll">
-          <div class="usage-inner">
-
-            <section class="usage-filters" aria-label="用量筛选">
-              <div class="usage-filter-title">${icon('sliders', 15)}筛选</div>
-              <div class="st-seg" role="group" aria-label="时间范围">
-                ${[
-                  { d: 1, label: '今日' },
-                  { d: 7, label: '近 7 天' },
-                  { d: 14, label: '近 14 天' },
-                  { d: 30, label: '近 30 天' },
-                  { d: 0, label: '全部' }
-                ].map(r => `<button type="button" class="st-seg-btn ${u.rangeDays === r.d ? 'active' : ''}" data-usage-range="${r.d}" aria-pressed="${u.rangeDays === r.d}">${r.label}</button>`).join('')}
-              </div>
-              <div class="usage-filter-group">
-                ${renderFilter('node', '节点', nodeFilterIcon, nodeLabel, Boolean(selectedNode), nodeMenuHtml, nodeFilterHint)}
-                ${renderFilter('harness', '驱动', icon('layers', 13), harnessFilterLabel, u.harnessId !== 'all', harnessMenuHtml)}
-                ${renderFilter('provider', '供应商', icon('cpu', 13), providerFilterLabel, u.providerId !== 'all', providerMenuHtml)}
-                <div class="usage-search-wrap">
-                  <span class="sidebar-search-icon">${icon('search', 12)}</span>
-                  <input id="usage-search-input" class="usage-search-input ${u.query.trim() ? 'is-filtered' : ''}" type="text" value="${escapeHtml(u.query)}" aria-label="搜索供应商或模型" placeholder="搜索供应商或模型" autocomplete="off" />
-                  ${u.query ? `<button type="button" class="usage-search-clear" data-action="clear-usage-search" aria-label="清除搜索">${icon('x', 11)}</button>` : ''}
-                </div>
-              </div>
-              <button type="button" class="usage-filter-reset" data-usage-reset-filters="1" aria-label="重置筛选" title="清除筛选并恢复近 14 天" ${canResetFilters ? '' : 'disabled'}>
-                ${icon('rotate-ccw', 13)}重置
-              </button>
-            </section>
-            ${data.filteredCount > 0 ? `
-            <section class="usage-kpi-grid" aria-label="用量汇总">
-              <div class="usage-kpi-card">
-                <div class="usage-kpi-label">
-                  <span>总用量</span>
-                  <span class="st-badge muted">${groupCount(data.totals)}</span>
-                </div>
-                <div class="usage-kpi-value mono">${formatTok(data.totals.total)}</div>
-                <div class="usage-kpi-sub">
-                  <span class="mono">${formatTokExact(data.totals.total)}</span>
-                  <span>· 输入 ${inputPct}% / 输出 ${outputPct}%</span>
-                </div>
-              </div>
-
-              <div class="usage-kpi-card">
-                <div class="usage-kpi-label">
-                  <span>总输入</span>
-                </div>
-                <div class="usage-kpi-value mono">${formatTok(inputTotal)}</div>
-                <div class="usage-kpi-sub mono">
-                  <span>常规 ${formatTok(data.totals.uncached)}</span>
-                  <span>·</span>
-                  <span style="color:var(--emerald);">命中 ${formatTok(data.totals.cachedRead)}</span>
-                  <span>·</span>
-                  <span>写入 ${formatTok(data.totals.cacheWrite)}</span>
-                </div>
-              </div>
-
-              <div class="usage-kpi-card">
-                <div class="usage-kpi-label">
-                  <span>${hitRateLabel}</span>
-                </div>
-                <div class="usage-kpi-value mono ${hitRate >= 70 ? 'is-healthy' : ''}">${hitRate.toFixed(1)}%</div>
-                <div class="usage-kpi-sub" title="按当前筛选范围计算">区间命中量 ÷ 总输入</div>
-              </div>
-
-              <div class="usage-kpi-card">
-                <div class="usage-kpi-label">
-                  <span>总输出</span>
-                </div>
-                <div class="usage-kpi-value mono">${formatTok(data.totals.output)}</div>
-                <div class="usage-kpi-sub mono">
-                  <span>含推理 ${formatTok(data.totals.reasoning)}</span>
-                  <span title="主会话 ${data.totals.rootTurns} 轮，子代理 ${data.totals.subTurns} 轮">· 共 ${data.totals.turns} 轮</span>
-                </div>
-              </div>
-            </section>
-
-            <section class="usage-card" aria-label="每日 Token 用量堆叠趋势图">
-              <div class="usage-card-head">
-                <div class="usage-card-title">
-                  <span>每日用量</span>
-                  <div class="st-seg" role="group" aria-label="统计维度">
-                    <button type="button" class="st-seg-btn ${u.viewMode === 'model_provider' ? 'active' : ''}" data-usage-view="model_provider" aria-pressed="${u.viewMode === 'model_provider'}">按供应商</button>
-                    <button type="button" class="st-seg-btn ${u.viewMode === 'harness_model' ? 'active' : ''}" data-usage-view="harness_model" aria-pressed="${u.viewMode === 'harness_model'}">按驱动</button>
-                  </div>
-                  ${focusLabel ? `
-                    <span class="st-badge accent" style="height:24px;padding-right:3px;">
-                      <span class="truncate" title="${escapeHtml(focusLabel)}">${escapeHtml(focusLabel)}</span>
-                      <button type="button" data-usage-clear-focus="1" style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;" aria-label="取消高亮">${icon('x', 11)}</button>
-                    </span>` : ''}
-                </div>
-                <div class="st-seg" role="group" aria-label="图表指标">
-                  <button type="button" class="st-seg-btn ${u.metric === 'total' ? 'active' : ''}" data-usage-metric="total">总量</button>
-                  <button type="button" class="st-seg-btn ${u.metric === 'input' ? 'active' : ''}" data-usage-metric="input">输入</button>
-                  <button type="button" class="st-seg-btn ${u.metric === 'output' ? 'active' : ''}" data-usage-metric="output">输出</button>
-                </div>
-              </div>
-              <div class="usage-chart-body">
-                  <div class="usage-chart-wrap" id="usage-chart-wrap">
-                    <div class="usage-html-chart" role="group" aria-label="每日堆叠柱状图">
-                      <div class="usage-y-axis" aria-hidden="true">${yTicksHtml}</div>
-                      <div class="usage-plot-stage">
-                        <div class="usage-grid-lines" aria-hidden="true">
-                          <div class="usage-grid-line"></div>
-                          <div class="usage-grid-line"></div>
-                          <div class="usage-grid-line is-zero"></div>
-                        </div>
-                        <div class="usage-bars-row">${colsHtml}</div>
-                      </div>
-                    </div>
-                    <div id="usage-chart-tooltip" class="usage-tooltip hidden"></div>
-                  </div>
-                  <div class="usage-legend" aria-label="图表系列图例">
-                    ${legendHtml}
-                  </div>
-              </div>
-            </section>` : ''}
-
-            ${summarySectionHtml}
-          </div>
-        </div>
-      `;
-      bindHoverFocusTooltip(el.querySelector('.usage-back'));
-      el.querySelector('.usage-scroll').scrollTop = previousTop;
-      el.querySelectorAll('.usage-table-scroll').forEach(table => {
-        usageTableObserver.observe(table);
-        table.scrollLeft = tableOffsets.get(table.dataset.period) || 0;
-      });
-    }
-
     let renderedScope = null;
     function renderAll() {
       if (isNotifierOnly() && renderedScope !== state.settings.scope) {
         // 切换身份时清除上一视角的弹窗、浮层和反馈，保留会话本身及其运行状态。
-        state.mainView = 'chat';
         state.activeModal = null;
         state.previewImage = null;
         state.nsForm = null;
         state.dirBrowser = null;
-        state.usage.openMenu = null;
         resetSettingsPanels(state.settings);
         dismissWorkbenchPopovers();
         hideRailTooltip();
@@ -15348,7 +13837,6 @@
       renderChat();
       renderStage();
       renderRightRail();
-      renderUsage();
       renderModal();
       syncResponsiveDrawerMask();
     }
@@ -15613,20 +14101,9 @@
         openNsDirHistory();
         return;
       }
-      const btn = e.target.closest('[data-action], [data-rail], [data-status-filter], [data-node-scope], [data-toggle-popover], [data-toggle-node], [data-toggle-dir], [data-pin-dir], [data-open-dir-menu], [data-probe-node], [data-save-local-name], [data-st-action], [data-open-settings-tab], [data-usage-view], [data-usage-range], [data-usage-menu], [data-usage-pick], [data-usage-metric], [data-usage-sort], [data-usage-series], [data-usage-day], [data-usage-day-focus], [data-usage-clear-focus], [data-usage-reset-filters], [data-toggle-stream-sec], [data-toggle-stream-date], [data-toggle-archive-node], [data-toggle-archive-dir], [data-request-delete-dir], [data-confirm-delete-dir], [data-new-at-node], [data-new-at-dir], [data-toggle-pin], [data-open-session-menu], [data-open-rename], [data-confirm-rename], [data-toggle-archive], [data-unarchive], [data-request-delete], [data-confirm-delete], [data-jump-thread], [data-ns-menu], [data-ns-pick], [data-ns-browse], [data-ns-toggle-worktree], [data-ns-harness-settings], [data-ns-db-close], [data-ns-db-go], [data-ns-db-pick], [data-ns-db-jump], [data-ns-db-create], [data-ns-db-create-cancel], [data-ns-db-create-confirm], [data-ns-db-select], [data-select-thread], [data-right-rail], [data-stage-section], [data-stage-file-filter], [data-toggle-stage-dir], [data-stage-back], [data-exit-file-view], [data-open-file], [data-set-file-view], [data-file-hunk-step], [data-file-search-step], [data-expand-diff-fold], [data-tree-quote-file], [data-copy-selected-lines], [data-copy-file-full], [data-toggle-turn-files], [data-open-subagent], [data-open-raw], [data-density], [data-pick-line], [data-quote-selection], [data-clear-lines], [data-quote-file], [data-open-ref], [data-rm-mention], [data-rm-attachment], [data-preview-image-att], [data-preview-msg-image], [data-close-preview], [data-pick-at-file], [data-pick-skill], [data-set-composer-param], [data-toggle-ro], [data-toggle-tool], [data-toggle-thinking], [data-toggle-compact], [data-scroll-bottom], [data-gate-nav], [data-refill-cancelled], [data-revert-msg], [data-revert-cancel], [data-revert-ask], [data-revert-confirm], [data-withdraw-queued], [data-drop-queued], [data-fork-msg], [data-msg-raw], [data-q-step], [data-q-pick], [data-q-toggle-all], [data-q-submit], [data-q-skip], [data-approve], [data-toggle-approval-more], [data-locate-gate], [data-copy-text], [data-close-modal], [data-set-theme], [data-create-session]');
+      const btn = e.target.closest('[data-action], [data-rail], [data-status-filter], [data-node-scope], [data-toggle-popover], [data-toggle-node], [data-toggle-dir], [data-pin-dir], [data-open-dir-menu], [data-probe-node], [data-save-local-name], [data-st-action], [data-open-settings-tab], [data-toggle-stream-sec], [data-toggle-stream-date], [data-toggle-archive-node], [data-toggle-archive-dir], [data-request-delete-dir], [data-confirm-delete-dir], [data-new-at-node], [data-new-at-dir], [data-toggle-pin], [data-open-session-menu], [data-open-rename], [data-confirm-rename], [data-toggle-archive], [data-unarchive], [data-request-delete], [data-confirm-delete], [data-jump-thread], [data-ns-menu], [data-ns-pick], [data-ns-browse], [data-ns-toggle-worktree], [data-ns-harness-settings], [data-ns-db-close], [data-ns-db-go], [data-ns-db-pick], [data-ns-db-jump], [data-ns-db-create], [data-ns-db-create-cancel], [data-ns-db-create-confirm], [data-ns-db-select], [data-select-thread], [data-right-rail], [data-stage-section], [data-stage-file-filter], [data-toggle-stage-dir], [data-stage-back], [data-exit-file-view], [data-open-file], [data-set-file-view], [data-file-hunk-step], [data-file-search-step], [data-expand-diff-fold], [data-tree-quote-file], [data-copy-selected-lines], [data-copy-file-full], [data-toggle-turn-files], [data-open-subagent], [data-open-raw], [data-density], [data-pick-line], [data-quote-selection], [data-clear-lines], [data-quote-file], [data-open-ref], [data-rm-mention], [data-rm-attachment], [data-preview-image-att], [data-preview-msg-image], [data-close-preview], [data-pick-at-file], [data-pick-skill], [data-set-composer-param], [data-toggle-ro], [data-toggle-tool], [data-toggle-thinking], [data-toggle-compact], [data-scroll-bottom], [data-gate-nav], [data-refill-cancelled], [data-revert-msg], [data-revert-cancel], [data-revert-ask], [data-revert-confirm], [data-withdraw-queued], [data-drop-queued], [data-fork-msg], [data-msg-raw], [data-q-step], [data-q-pick], [data-q-toggle-all], [data-q-submit], [data-q-skip], [data-approve], [data-toggle-approval-more], [data-locate-gate], [data-copy-text], [data-close-modal], [data-set-theme], [data-create-session]');
 
-      if (!btn) {
-        if (state.usage.openMenu) {
-          state.usage.openMenu = null;
-          renderAll();
-          if (e.target.id === 'usage-search-input') {
-            const input = document.getElementById('usage-search-input');
-            input?.focus({ preventScroll: true });
-            input?.setSelectionRange(e.target.selectionStart, e.target.selectionEnd);
-          }
-        }
-        return;
-      }
+      if (!btn) return;
 
       // 通知转发设备仅响应窗口与受限设置中的操作，旧会话控件不得继续分发。
       if (isNotifierOnly()) {
@@ -15642,152 +14119,6 @@
         state.activeModal = null;
         renderModal();
         modalTrigger = document.activeElement;
-        if (state.mainView === 'usage' && btn.matches('[data-open-file], [data-open-raw], [data-action="open-review"]')) {
-          state.mainView = 'chat';
-          renderAll();
-        }
-      }
-
-      if (state.usage.openMenu && !btn.closest('.st-dropdown-wrap')) {
-        state.usage.openMenu = null;
-      }
-
-      if (btn.hasAttribute('data-usage-period')) {
-        state.usage.period = btn.dataset.usagePeriod;
-        state.usage.highlightDate = null;
-        state.usage.collapsedGroups.clear();
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-group')) {
-        const key = btn.dataset.usageGroup;
-        const groups = state.usage.collapsedGroups;
-        if (groups.has(key)) groups.delete(key);
-        else groups.add(key);
-        renderUsage();
-        return;
-      }
-
-      if (btn.dataset.action === 'toggle-usage-all') {
-        const expand = btn.dataset.expand === 'true';
-        const u = state.usage;
-        u.collapsedGroups.clear();
-        if (u.period === 'daily') {
-          document.querySelectorAll('[data-usage-day]').forEach(day => {
-            u.expandedDates[day.dataset.usageDay] = expand;
-          });
-          u.highlightDate = null;
-        } else if (!expand) {
-          document.querySelectorAll('[data-usage-group]').forEach(row => u.collapsedGroups.add(row.dataset.usageGroup));
-        }
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-view')) {
-        state.usage.collapsedGroups.clear();
-        state.usage.viewMode = btn.dataset.usageView;
-        state.usage.focusSeriesKey = null;
-        state.usage.openMenu = null;
-        renderUsage();
-        document.querySelector('[data-usage-view][aria-pressed="true"]')?.focus({ preventScroll: true });
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-range')) {
-        state.usage.collapsedGroups.clear();
-        state.usage.rangeDays = Number(btn.getAttribute('data-usage-range'));
-        state.usage.highlightDate = null;
-        state.usage.openMenu = null;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-menu')) {
-        const menu = btn.getAttribute('data-usage-menu');
-        state.usage.openMenu = state.usage.openMenu === menu ? null : menu;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-pick')) {
-        if (btn.disabled) return;
-        const kind = btn.getAttribute('data-usage-pick');
-        const val = btn.getAttribute('data-usage-value');
-        if (kind === 'node') state.usage.nodeId = val;
-        if (kind === 'harness') state.usage.harnessId = val;
-        if (kind === 'provider') state.usage.providerId = val;
-        state.usage.highlightDate = null;
-        state.usage.collapsedGroups.clear();
-        state.usage.openMenu = null;
-        state.usage.focusSeriesKey = null;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-metric')) {
-        state.usage.metric = btn.getAttribute('data-usage-metric');
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-sort')) {
-        const col = btn.getAttribute('data-usage-sort');
-        if (state.usage.sortBy === col) {
-          state.usage.sortDir = state.usage.sortDir === 'desc' ? 'asc' : 'desc';
-        } else {
-          state.usage.sortBy = col;
-          state.usage.sortDir = 'desc';
-        }
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-series')) {
-        const key = btn.getAttribute('data-usage-series');
-        state.usage.focusSeriesKey = state.usage.focusSeriesKey === key ? null : key;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-clear-focus')) {
-        state.usage.focusSeriesKey = null;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-day')) {
-        const d = btn.getAttribute('data-usage-day');
-        state.usage.expandedDates[d] = btn.getAttribute('aria-expanded') !== 'true';
-        state.usage.highlightDate = state.usage.expandedDates[d] ? d : null;
-        renderUsage();
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-day-focus')) {
-        const d = btn.getAttribute('data-usage-day-focus');
-        state.usage.period = 'daily';
-        state.usage.highlightDate = d;
-        state.usage.expandedDates[d] = true;
-        renderUsage();
-        document.getElementById('usage-day-' + d)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
-
-      if (btn.hasAttribute('data-usage-reset-filters')) {
-        state.usage.rangeDays = 14;
-        state.usage.nodeId = 'all';
-        state.usage.harnessId = 'all';
-        state.usage.providerId = 'all';
-        state.usage.collapsedGroups.clear();
-        state.usage.expandedDates = {};
-        state.usage.query = '';
-        state.usage.focusSeriesKey = null;
-        state.usage.highlightDate = null;
-        state.usage.openMenu = null;
-        renderUsage();
-        return;
       }
 
       if (btn.hasAttribute('data-rail')) {
@@ -17055,7 +15386,6 @@
         const tid = btn.getAttribute('data-jump-thread');
         const target = state.threads.find(x => x.id === tid);
         if (target) {
-          state.mainView = 'chat';
           state.activeThreadId = target.id;
           state.sidebarOpen = window.innerWidth >= SIDEBAR_DOCK_MIN;
           state.activeModal = null;
@@ -17076,7 +15406,6 @@
       }
 
       if (btn.hasAttribute('data-select-thread')) {
-        state.mainView = 'chat';
         state.activeThreadId = btn.getAttribute('data-select-thread');
         state.openPopover = null;
         state.composerTrigger = null;
@@ -17100,7 +15429,6 @@
         const fromRail = btn.hasAttribute('data-right-rail');
         const nextSec = btn.dataset.rightRail || btn.dataset.stageSection;
         state.openPopover = null;
-        state.mainView = 'chat';
         if (nextSec === 'files' && isStageFileViewerOpen()) {
           closeFileViewer({ stayInFiles: true });
           return;
@@ -17847,7 +16175,6 @@
           events: []
         });
         state.activeThreadId = id;
-        state.mainView = 'chat';
         state.activeModal = null;
         state.nsForm = null;
         state.dirBrowser = null;
@@ -17943,25 +16270,6 @@
       } else if (action === 'toggle-cleanup-wt') {
         state.deleteCleanupWorktree = !state.deleteCleanupWorktree;
         renderModal();
-      } else if (action === 'toggle-usage' || action === 'open-usage') {
-        if (isNotifierOnly()) return;
-        state.mainView = action === 'toggle-usage' && state.mainView === 'usage' ? 'chat' : 'usage';
-        state.openPopover = null;
-        state.sessionMenu = null;
-        state.dirMenu = null;
-        state.usage.openMenu = null;
-        renderAll();
-      } else if (action === 'close-usage') {
-        state.mainView = 'chat';
-        state.usage.openMenu = null;
-        renderAll();
-        document.querySelector('[data-action="toggle-usage"]')?.focus({ preventScroll: true });
-      } else if (action === 'clear-usage-search') {
-        state.usage.query = '';
-        state.usage.collapsedGroups.clear();
-        state.usage.highlightDate = null;
-        renderUsage();
-        document.getElementById('usage-search-input')?.focus();
       } else if (action === 'open-settings') {
         openSettingsModal(state.settings.activeTab || 'general', { trigger: modalTrigger });
       } else if (action === 'open-cmd') {
@@ -18002,14 +16310,6 @@
         const pos = e.target.selectionStart;
         renderStage();
         const next = document.getElementById('stage-file-filter-input');
-        if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-      } else if (e.target.id === 'usage-search-input') {
-        state.usage.query = e.target.value;
-        state.usage.collapsedGroups.clear();
-        state.usage.highlightDate = null;
-        const pos = e.target.selectionStart;
-        renderUsage();
-        const next = document.getElementById('usage-search-input');
         if (next) { next.focus(); next.setSelectionRange(pos, pos); }
       } else if (e.target.id === 'cmd-search-input') {
         state.cmdQuery = e.target.value;
@@ -18189,7 +16489,7 @@
         toggleShellPane('sidebar');
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j' && !state.activeModal && state.mainView === 'chat') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j' && !state.activeModal) {
         e.preventDefault();
         toggleShellPane('stage');
         return;
@@ -18251,7 +16551,7 @@
           renderModal();
           return;
         }
-        const tooltip = document.querySelector('.chat-metric-tip:not([hidden]), .usage-back-tip:not([hidden])');
+        const tooltip = document.querySelector('.chat-metric-tip:not([hidden])');
         if (tooltip) tooltip.hidden = true;
         // Strict 5-Tier LIFO Escape Stack (openspec/specs/desktop-workbench/spec.md):
         // Tier 1: Floating popovers, context menus, and open dropdowns
@@ -18264,13 +16564,6 @@
         if (state.nsForm && state.nsForm.openMenu) {
           state.nsForm.openMenu = null;
           renderModal();
-          return;
-        }
-        if (state.mainView === 'usage' && state.usage.openMenu) {
-          const menu = state.usage.openMenu;
-          state.usage.openMenu = null;
-          renderUsage();
-          document.querySelector(`[data-usage-menu="${menu}"]`)?.focus({ preventScroll: true });
           return;
         }
         // Tier 2: Lightbox & Modal internal substates
@@ -18294,13 +16587,6 @@
         // Tier 3: Top-level modal
         if (state.activeModal) { state.activeModal = null; state.nsForm = null; renderModal(); return; }
         // Tier 4: View / Stage / Responsive overlay drawer substates
-        if (state.mainView === 'usage') {
-          if (state.usage.focusSeriesKey) { state.usage.focusSeriesKey = null; renderUsage(); return; }
-          if (state.usage.highlightDate) { state.usage.highlightDate = null; renderUsage(); return; }
-          state.mainView = 'chat';
-          renderAll();
-          return;
-        }
         if (isStageFileViewerOpen() && state.fileSearchOpen) {
           state.fileSearchOpen = false;
           state.fileSearchQuery = '';
@@ -18464,91 +16750,6 @@
       if (railTipTarget && e.target === railTipTarget) hideRailTooltip();
     });
     document.addEventListener('pointerdown', () => hideRailTooltip());
-
-    // 用量堆叠柱状图悬停 Tooltip 交互
-    function hideUsageChartTooltip() {
-      const tip = document.getElementById('usage-chart-tooltip');
-      if (tip && !tip.classList.contains('hidden')) {
-        tip.classList.add('hidden');
-        delete tip.dataset.date;
-      }
-    }
-
-    document.addEventListener('mousemove', (e) => {
-      if (state.mainView !== 'usage') {
-        hideUsageChartTooltip();
-        return;
-      }
-      const col = e.target.closest?.('[data-usage-hover-date]');
-      const wrap = document.getElementById('usage-chart-wrap');
-      const tip = document.getElementById('usage-chart-tooltip');
-      if (!col || !wrap || !tip) {
-        hideUsageChartTooltip();
-        return;
-      }
-      const date = col.getAttribute('data-usage-hover-date');
-      const dayData = date && window.__usageChartTooltipData?.[date];
-      if (!dayData) {
-        hideUsageChartTooltip();
-        return;
-      }
-
-      if (tip.dataset.date !== date) {
-        tip.dataset.date = date;
-        const rows = Array.isArray(dayData.tooltipRows) ? dayData.tooltipRows : [];
-        const visibleRows = rows.slice(0, 8);
-        const hiddenCount = Math.max(0, rows.length - visibleRows.length);
-        const rowsHtml = visibleRows.map(row => `
-          <div class="usage-tooltip-row">
-            <span class="usage-tooltip-name">
-              <span class="usage-legend-dot" style="background:${escapeHtml(row.color)};"></span>
-              ${escapeHtml(row.name)}
-            </span>
-            <strong>${formatTokExact(row.metricVal)}</strong>
-          </div>`).join('');
-        const moreHtml = hiddenCount > 0
-          ? `<div style="margin-top:4px;font-size:11px;opacity:0.8;">另有 ${hiddenCount} 项</div>`
-          : '';
-        tip.innerHTML = `
-          <div class="usage-tooltip-head">
-            <span>${escapeHtml(usageDateLabel(dayData.date))}</span>
-            <span>${formatTokExact(dayData.totalMetric)} Token</span>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:3px;">
-            ${rowsHtml || '<div style="font-size:11px;opacity:0.75;">当日无记录</div>'}
-          </div>
-          ${moreHtml}
-        `;
-      }
-
-      tip.classList.remove('hidden');
-      const wrapRect = wrap.getBoundingClientRect();
-      const tipRect = tip.getBoundingClientRect();
-      const offset = 12;
-      let left = e.clientX - wrapRect.left + offset;
-      if (left + tipRect.width > wrapRect.width - 8) {
-        left = e.clientX - wrapRect.left - tipRect.width - offset;
-      }
-      left = Math.max(8, Math.min(left, Math.max(8, wrapRect.width - tipRect.width - 8)));
-
-      let top = e.clientY - wrapRect.top - tipRect.height - offset;
-      if (top < 8) {
-        top = e.clientY - wrapRect.top + offset;
-      }
-      top = Math.max(8, Math.min(top, Math.max(8, wrapRect.height - tipRect.height - 8)));
-
-      tip.style.left = `${Math.round(left)}px`;
-      tip.style.top = `${Math.round(top)}px`;
-    });
-
-    document.addEventListener('mouseout', (e) => {
-      if (state.mainView !== 'usage') return;
-      const fromWrap = e.target.closest?.('#usage-chart-wrap');
-      if (!fromWrap) return;
-      if (!e.relatedTarget || !fromWrap.contains(e.relatedTarget)) {
-        hideUsageChartTooltip();
-      }
-    });
 
     // 目录 / 会话行右键菜单：更多操作唯一入口（键盘 Shift+F10 / 菜单键触发时按元素位置定位）
     function contextMenuAnchor(e, el) {
