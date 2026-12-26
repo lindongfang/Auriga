@@ -94,6 +94,10 @@ test("VAPP-002 清空偏好默认 780px、主列与草稿同宽且草稿不落�
     await choose(size + " px");
     for (const width of [1800, 390, 1800]) {
       await page.setViewportSize({ width, height: width === 390 ? 600 : 900 });
+      if (width === 390) {
+        // 视口已缩窄时，Vue 可能还在显示宽窗的停靠栏，等窄窗专用入口出现再测量。
+        await expect(page.getByTitle("返回会话列表", { exact: true })).toBeVisible();
+      }
       for (const element of [reader.locator("article").last(), page.locator(".dock")]) {
         if (width > 390) await expect(element).toHaveCSS("width", size + "px");
         else expect((await element.boundingBox())!.width).toBeLessThan(390);
