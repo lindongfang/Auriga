@@ -99,6 +99,8 @@
 | 文件 | 负责内容与维护时机 |
 |---|---|
 | [待规划事项](plans/backlog.md) | 未排期事项及约束，进入具体变更后更新去向 |
+| [Idea 模式与多会话协同探索](plans/idea-mode-exploration.md) | 面向「灵感池 + TodoList + 独立主会话协同推进」的痛点分析、市场调研、已确认方向与待决边界（前置探索，不代表已交付） |
+| [产品核心竞争力与体验对标分析](plans/product-competitiveness.md) | 面向“底线层不输原生 + 超越层结构性壁垒”的竞争策略、驱动分层矩阵、Codex 三大底线源码级核查缺口、演进优先级与竞争红线（策略分析，不代表规划项已交付） |
 | [上游跟踪](plans/upstream-tracking.md) | 外部协作、核实时间、影响和跟进状态 |
 | [Pi RPC 评估](plans/pi-rpc-assessment.md) | 原生 RPC 与现有 ACP 的对照评估、证据局限、暂缓原因及复评条件 |
 | [后端模块重构计划](plans/backend-refactor/overview.md) | 12 个 Rust 包的改动与验收、实施顺序、关联归档、插件接入、交付形态及跨资源故障验证 |
