@@ -36,7 +36,7 @@
 | Gate / Scope | Reviewer Agent | Review Focus | Pass Condition | Status | Reviewed Snapshot / Notes |
 | --- | --- | --- | --- | --- | --- |
 | 编码前门禁 | macos_reviewer | [Lens-Frontend] [Lens-Platform] 采样条件、设置恢复和原始断言 | 两项结构校验及独立审查通过 | passed | R1 通过。pre-code b7538529 规划快照的配置、提案、设计、用例、计划、任务分别为 bc8cf255、fcc44e7f、0a327261、32bb96f6、3745f99c、3f6980df。两项结构校验通过，无阻塞或重大问题 |
-| 集成交付门禁 | macos_reviewer | [Lens-Frontend] [Lens-Platform] 实际差异、失败传播与双内核实跑 | 同版必验项、独立验收与审查均通过，问题闭环 | pending | 待受测提交 |
+| 集成交付门禁 | macos_reviewer | [Lens-Frontend] [Lens-Platform] 实际差异、失败传播与双内核实跑 | 同版必验项、独立验收与审查均通过，问题闭环 | passed | R1，受测提交 7cca4b07ca2dbdb15b8d56d827243f09dd5b4dc7。macos_tester 三项全部通过，macos_reviewer 复核同一提交、三项原始证据和输入一致性后通过，无新增问题，无须 R2。 |
 
 ## Main E2E
 
@@ -68,7 +68,12 @@ mode: required
 
 ## Verification Results
 
-待受测提交。
+受测提交为 `7cca4b07ca2dbdb15b8d56d827243f09dd5b4dc7`。macos_tester 独立设计的脚本由主执行者推到授权临时分支执行。测试者以原始日志和 Git 对象独立核查受测提交与作业 51937632582 第一次运行，在 macOS 26.7.3 ARM64、Node 22.24.0 上确认以下结果。
 
 | Case ID | Executor | Commit SHA | Status | Evidence / Limitations |
 | --- | --- | --- | --- | --- |
+| MWT-001 | macos_tester | 7cca4b07ca2dbdb15b8d56d827243f09dd5b4dc7 | passed | 作业 160580719705 原始日志 335–343 行。WebKit 27.2 Tab 到达按钮，退出 0 和 47 后均恢复缺省。隔离替身核对已有整数、缺省、自托管拒绝、读取异常、写后读回不符和恢复失败。 |
+| MWT-002 | macos_tester | 7cca4b07ca2dbdb15b8d56d827243f09dd5b4dc7 | passed | 日志 344–356 行。原九个 WebKit 和一个 Chromium 实例均只执行一次并通过。精确标题排除宽窗同名按钮，五组往返仍检查草稿、节点、持久化、列宽和溢出。 |
+| MWT-003 | macos_tester | 7cca4b07ca2dbdb15b8d56d827243f09dd5b4dc7 | passed | 日志 359、677、754–2061 行。按引擎、文件、标题和视口比对原 992 个实例，全部首次通过。原始十例也在全量中通过，四份交付文件与受测作业一致。 |
+
+测试者独立复跑单变更校验、`npm run check:spec` 和差异检查，退出码均为 0。必验项无未执行或遗留问题。未修改长期规格和用例映射，三平台 PR 检查由 GitHub 在正式提交后触发。
