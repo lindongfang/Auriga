@@ -93,6 +93,10 @@ async function wheelAndSettle(
   await page.mouse.wheel(0, deltaY);
   if (afterWheel) await afterWheel();
   await expect.poll(() => reader.evaluate((el, target) => Math.abs(el.scrollTop - target), expectedTop)).toBeLessThan(2);
+  await waitForScrollToSettle(reader);
+}
+
+async function waitForScrollToSettle(reader: ReturnType<Page["getByLabel"]>) {
   await reader.evaluate(el => new Promise<void>(resolve => {
     let lastTop = el.scrollTop;
     let lastChange = performance.now();
@@ -434,17 +438,27 @@ async function verifyFirstWheel(page: Page, { button, errors, probe }: Awaited<R
   await expect(latest).toBeVisible();
   await expect.poll(async () => Math.abs((await measure()).scroll - initial.scroll - initial.delta)).toBeLessThan(2);
   await expect(reader).toBeFocused();
-  const paused = await measure();
-  expect(paused.bottom).toBe(initial.bottom);
-  expect(paused).toMatchObject({ fullyVisible: true, hit: true, separate: true });
-  expect(Math.abs(paused.delta)).toBeLessThan(2);
-  expect(paused.gap).toBeGreaterThanOrEqual(0);
-  // 按钮中心仍可见时，下半部即使被裁剪，指针也不能误触回到底部。
-  const halfButton = await action.evaluate(el => el.getBoundingClientRect().height / 2);
-  expect(halfButton).toBeGreaterThan(0);
-  expect(paused.gap).toBeGreaterThanOrEqual(halfButton);
-  expect(paused.overlap).toBe(0);
-  expect(paused.remaining).toBeGreaterThan(28);
+  const checkPosition = async () => {
+    const sample = await measure();
+    expect(sample.bottom).toBe(initial.bottom);
+    expect(sample).toMatchObject({ fullyVisible: true, hit: true, separate: true });
+    expect(Math.abs(sample.delta)).toBeLessThan(2);
+    expect(sample.gap).toBeGreaterThanOrEqual(0);
+    // 按钮中心仍可见时，下半部即使被裁剪，指针也不能误触回到底部。
+    const halfButton = await action.evaluate(el => el.getBoundingClientRect().height / 2);
+    expect(halfButton).toBeGreaterThan(0);
+    expect(sample.gap).toBeGreaterThanOrEqual(halfButton);
+    expect(sample.overlap).toBe(0);
+    expect(sample.remaining).toBeGreaterThan(28);
+    return sample;
+  };
+  // 首次到达就检查遮挡。WebKit 仍可能滚动最后一像素，停稳后再取鼠标点击前的严格比较基准。
+  const reached = await checkPosition();
+  let paused = reached;
+  if (input === "鼠标") {
+    await waitForScrollToSettle(reader);
+    paused = await checkPosition();
+  }
   expect(await probe()).toEqual([]);
 
   if (input === "键盘") {
@@ -462,7 +476,7 @@ async function verifyFirstWheel(page: Page, { button, errors, probe }: Awaited<R
   }
   const aligned = await measure();
   await test.info().attach("VI-021 阅读区与按钮", {
-    body: JSON.stringify({ initial, paused, aligned }), contentType: "application/json",
+    body: JSON.stringify({ initial, reached, paused, aligned }), contentType: "application/json",
   });
   expect(aligned).toMatchObject({ fullyVisible: true, hit: true, overlap: 0 });
   expect(aligned.gap).toBeGreaterThanOrEqual(0);

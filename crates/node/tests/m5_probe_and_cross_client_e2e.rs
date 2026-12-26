@@ -541,6 +541,41 @@ fn run_auri_cli(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+const PROBE_MAIN_SUBSCRIPTION: &str = "sub-main";
+
+// 上一回合的结束帧可能先于本次审批到达。先耗尽命令回执前缓存的帧，再从同一订阅等新卡。
+async fn wait_ws_pending_approval(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    session_id: &str,
+    prebuffered: Vec<ServerFrame>,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    let mut buffered = prebuffered.into_iter();
+    loop {
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        let next = match buffered.next() {
+            Some(frame) => frame,
+            None => ws_recv_server_frame(ws, remaining).await?,
+        };
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = next
+            && subscription_id == PROBE_MAIN_SUBSCRIPTION
+            && frame.stream_id == session_id
+            && let Some(card) = frame.delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+            && seen.insert(card.approval_id.clone())
+        {
+            assert_eq!(card.options.len(), 3);
+            assert!(card.subagent_session_id.is_some());
+            assert!(!card.approval_id.is_empty());
+            return Some(card.approval_id);
+        }
+    }
+}
+
 async fn wait_ws_turn_complete_and_collect_items(
     ws: &mut WebSocketStream<TlsStream<TcpStream>>,
     session_id: &str,
@@ -787,7 +822,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     ws_send_frame(
         &mut ws,
         &ClientFrame::Subscribe {
-            subscription_id: "sub-main".to_owned(),
+            subscription_id: PROBE_MAIN_SUBSCRIPTION.to_owned(),
             target: SubscriptionTarget::CursorStream {
                 stream_id: created.session_id.clone(),
                 resume_cursor: None,
@@ -833,8 +868,9 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent approval prompt");
-    let (_, _, apr_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let mut seen_approvals = std::collections::BTreeSet::new();
+    let apr_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     let apr_id = apr_id.expect("pending approval id");
     let mut buf = Vec::new();
     let _ = ws_send_command_collecting(
@@ -869,8 +905,8 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent reject prompt");
-    let (_, _, apr_reject_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_reject_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     let apr_reject_id = apr_reject_id.expect("pending approval id for cancelled decision");
     let mut buf = Vec::new();
     let CommandResponse::ApprovalDecide(decided_cancel) = ws_send_command_collecting(
@@ -906,8 +942,8 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent cancel prompt");
-    let (_, _, apr_cancel_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_cancel_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     assert!(apr_cancel_id.is_some());
     let _ = ws_send_command(
         &mut ws,
@@ -969,7 +1005,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     ws_send_frame(
         &mut ws,
         &ClientFrame::Unsubscribe {
-            subscription_id: "sub-main".to_owned(),
+            subscription_id: PROBE_MAIN_SUBSCRIPTION.to_owned(),
         },
     )
     .await;
@@ -978,7 +1014,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             Some(ServerFrame::SubscriptionClosed {
                 subscription_id,
                 reason: SubscriptionCloseReason::Unsubscribed,
-            }) if subscription_id == "sub-main" => break,
+            }) if subscription_id == PROBE_MAIN_SUBSCRIPTION => break,
             Some(_) => {}
             None => break,
         }
