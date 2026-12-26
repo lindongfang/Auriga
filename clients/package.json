@@ -27,21 +27,21 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
-    "@playwright/test": "^1.51.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "22.20.8",
-    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitejs/plugin-vue": "^6.1.2",
     "eslint": "^9.22.0",
     "eslint-plugin-vue": "^10.13.0",
     "globals": "^16.0.0",
-    "postcss": "^8.5.34",
+    "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
-    "typescript-eslint": "^8.26.1",
+    "typescript-eslint": "^8.76.0",
     "vite": "^6.2.2",
     "vitest": "^5.1.2",
     "vue-eslint-parser": "^10.5.1",
-    "vue-tsc": "^3.4.1"
+    "vue-tsc": "^3.4.3"
   },
   "dependencies": {
     "auriga": "file:.."
