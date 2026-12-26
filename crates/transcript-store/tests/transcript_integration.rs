@@ -325,34 +325,38 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
         fail_call_elapsed < Duration::from_millis(20),
         "写入故障路径单笔 append_delta 调用不得阻塞调用方，实际：{fail_call_elapsed:?}"
     );
-    std::thread::sleep(Duration::from_millis(80));
+    // 故障注入作用于整个下一批。先确认首笔失败，再投递后续增量和健康对照。
+    let assert_first_gap = || {
+        let Err(TranscriptError::DrainIncomplete {
+            first_seq,
+            last_seq,
+        }) = store.flush_session_clean("sess-fail")
+        else {
+            panic!("故障会话必须报告未完成的写入");
+        };
+        assert_eq!((first_seq, last_seq), (1, 1));
+    };
+    assert_first_gap();
 
-    let _ = store.append_delta(make_entry(
-        "sess-fail",
-        gen_fail,
-        2,
-        2,
-        0,
-        DeltaMergeMode::Append,
-        "later-ok",
-    ));
-    let _ = store.append_delta(make_entry(
-        "sess-clean",
-        gen_ok,
-        1,
-        1,
-        0,
-        DeltaMergeMode::Append,
-        "healthy",
-    ));
+    for (root, generation, seq, text) in [
+        ("sess-fail", gen_fail, 2, "later-ok"),
+        ("sess-clean", gen_ok, 1, "healthy"),
+    ] {
+        let accepted = store
+            .append_delta(make_entry(
+                root,
+                generation,
+                seq,
+                seq,
+                0,
+                DeltaMergeMode::Append,
+                text,
+            ))
+            .expect("投递后续增量");
+        assert_eq!(accepted, auriga_transcript_store::WriteAcceptance::Queued);
+    }
 
-    assert!(matches!(
-        store.flush_session_clean("sess-fail"),
-        Err(TranscriptError::DrainIncomplete {
-            first_seq: 1,
-            last_seq: 1
-        })
-    ));
+    assert_first_gap();
     store
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));

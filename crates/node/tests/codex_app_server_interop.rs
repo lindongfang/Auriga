@@ -136,7 +136,7 @@ async fn create_codex_session(client: &mut InProcessProtocolClient, workspace: &
     create_driver_session(client, workspace, "codex").await
 }
 
-async fn create_driver_session(
+async fn create_unsubscribed_driver_session(
     client: &mut InProcessProtocolClient,
     workspace: &Path,
     driver: &str,
@@ -158,14 +158,18 @@ async fn create_driver_session(
     else {
         panic!("expected SessionCreate");
     };
-    let sub_id = format!("{SUBSCRIPTION}-{}", created.session_id);
-    assert!(
-        client
-            .subscribe_cursor(&sub_id, &created.session_id, None)
-            .await
-            .is_none()
-    );
     created.session_id
+}
+
+async fn create_driver_session(
+    client: &mut InProcessProtocolClient,
+    workspace: &Path,
+    driver: &str,
+) -> String {
+    let sid = create_unsubscribed_driver_session(client, workspace, driver).await;
+    let sub_id = format!("{SUBSCRIPTION}-{sid}");
+    assert!(client.subscribe_cursor(&sub_id, &sid, None).await.is_none());
+    sid
 }
 
 fn is_turn_terminal(delta: &TimelineDelta) -> bool {
@@ -6666,6 +6670,19 @@ async fn issue461_codex_risk_errors_transparent_redaction_and_zero_circuit_break
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemon_idle_sleep() {
+    // 只确认新订阅已受理。固定静默窗口会与本例缩短后的空闲卸载窗口交叠。
+    async fn create_idle_session(client: &mut InProcessProtocolClient, workspace: &Path) -> String {
+        let sid = create_unsubscribed_driver_session(client, workspace, "codex").await;
+        let sub_id = format!("{SUBSCRIPTION}-{sid}");
+        assert!(
+            client
+                .subscribe_cursor_confirmed(&sub_id, &sid, None)
+                .await
+                .is_none()
+        );
+        sid
+    }
+
     // 空闲卸载现在会明确关闭时间线。核收上一条恢复订阅的终态后，再断言新会话静默挂接。
     async fn expect_idle_end(client: &mut InProcessProtocolClient, sid: &str) {
         let expected = format!("{SUBSCRIPTION}-resumed-{sid}");
@@ -6744,7 +6761,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
     let mut client = InProcessProtocolClient::connect_local_owner(&host).await;
 
     // 会话 1：运行期仅切换 model（切换后不发回合即等待空闲卸载 + 守护休眠），随后恢复发消息验证仅 model 保持、sandboxPolicy/approvalPolicy 严格为 null。
-    let sid_model = create_codex_session(&mut client, &ws).await;
+    let sid_model = create_idle_session(&mut client, &ws).await;
     client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_model.clone(),
@@ -6815,7 +6832,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
     expect_idle_end(&mut client, &sid_model).await;
 
     // 会话 2：运行期仅切换 permissionMode，触发卸载后恢复，验证仅 sandboxPolicy 保持、model/approvalPolicy 严格为 null。
-    let sid_mode = create_codex_session(&mut client, &ws).await;
+    let sid_mode = create_idle_session(&mut client, &ws).await;
     client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_mode.clone(),
@@ -6865,7 +6882,7 @@ async fn issue461_codex_runtime_config_override_retained_across_unload_and_daemo
     expect_idle_end(&mut client, &sid_mode).await;
 
     // 会话 3（对照组）：纯未修改会话，经历卸载 + resume（即使 resume 返回 Observed model/sandbox）后 turn/start 仍保持 100% 零覆写。
-    let sid_clean = create_codex_session(&mut client, &ws).await;
+    let sid_clean = create_idle_session(&mut client, &ws).await;
     client
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: sid_clean.clone(),
