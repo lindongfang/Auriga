@@ -26,6 +26,8 @@
 
 运行 `npm run check:web` 核对严格类型、扫描边界、锁文件中运行依赖的许可证与完整性字段、单元、构建隔离和双内核。单独执行端到端回归前先构建上表两份产物，再运行 `npm --prefix clients run test:e2e`。[Playwright 配置](../../clients/playwright.config.ts)分别在回环端口 4175、4176、4177 启动生产、构建预览和开发预览服务，不复用已运行的服务。开发预览允许本机热更新连接，两个预览入口均不得读写原生桥。端口冲突时先核实占用者。真实宿主与浏览器专项另用 [4186](transcript-store.md#tsref-008-至-tsref-010-真实宿主与浏览器)。
 
+macOS 上复验 WebKit 的 Tab 顺序时，先确认系统键盘导航允许 Tab 到达按钮。托管 macOS 作业用[键盘导航脚本](../ci/macos-keyboard.sh)临时设置并核对该项，命令退出时恢复原状。本地 `npm run check:web` 不修改系统设置。VAPP-002 缩至 390 像素时，等会话栏退出停靠、标题为“返回会话列表”的按钮可见，再检查列宽、草稿和溢出。
+
 性能命令为 `npm --prefix clients run bench:timeline`、`npm --prefix clients run bench:workbench` 和 `npm --prefix clients run bench:soak`。后两项使用正式构建与回环端口 15175，顺序执行。浏览器数据不能证明原生窗口和真实驱动已验收。
 
 ### 独立节点与 Windows 实窗
