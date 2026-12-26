@@ -4,34 +4,34 @@
 
 **退回 6.23，7.1 未通过。** 原 `techsec_reviewer_final` 核 P2 与增量。正式交回件 `testing/runs/integrate-vue-workbench/techsec-r2-45e51b3f53e2-p2/final-review.md`，SHA-256 `cc3c2762761bd9317179dedef05ac9b0d4a7b0503a6b6e55f4521cdb27fce3ec`。整合 84 过、1 败、693 未齐、18 本栏无目标。VI-093 按 22 次受控宿主实证和四号各自补验关闭。VI-091、092 以及 VI-040/041 连续场景维持有效。VSMS-007 的 15 条失败均指向 VI-094，主列表与侧栏取值时机不一致，major 退回。原时限失败保留，本版未测，普通节点两组预检尚未通过。
 
-下一版由原测和原 R2 核实时委派去重、空索引、重读、双核先后次序及增量，继续核 [同版剩余证据](../../openspec/changes/integrate-vue-workbench/plan.md#独验覆盖与未验范围-45e51b3f)。未授权发布或修改后端。
+下一版由原测和原 R2 核实时委派去重、空索引、重读、双核先后次序及增量，继续核 [同版剩余证据](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#独验覆盖与未验范围-45e51b3f)。未授权发布或修改后端。
 
 ## 同版交付复核 bc37173a
 
 **退回修复。** 原 `techsec_reviewer_final` 继续 R2。附记为 `testing/runs/integrate-vue-workbench/techsec-r2-bc37173a9d24/recovery-delivery-review.md`，SHA-256 `a049637860a4ab0644d72f887048636ba37973fedeaa1a06ba10d805a78c4439`。独立核 801 份树内封件、796 号、3,532 条观察和 6,402 个引用。未代签 193 份树外输入或副本。主执行者复核附记 28 处回链。清理前签字不继承。
 
 - VI-091 原触发不复开。VI-092 的空名单、弹层收起、还焦和无额外配置通过，关闭该问题。SQA-R1-10 维持原更正。
-- [VI-093 两段](../../openspec/changes/integrate-vue-workbench/plan.md#冷会话先跟随后发送-vi-093)是 major / P1。空闲跟随不能等下一条正文才解除占位。仅对经核实的同一会话、连接和代际恢复提交。重读需协调退订与基线重建，不得改用摘要水位、放宽跨代失效或自动重发。
-- 另六个时限号保留失败。BR-06 严格历史失败不抹除。IVW-008、009、011、016、018、023，IVL-002 与外部依赖、全历史等缺项按[同版表](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-bc37173a)分列。本次交付门禁未过。
+- [VI-093 两段](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#冷会话先跟随后发送-vi-093)是 major / P1。空闲跟随不能等下一条正文才解除占位。仅对经核实的同一会话、连接和代际恢复提交。重读需协调退订与基线重建，不得改用摘要水位、放宽跨代失效或自动重发。
+- 另六个时限号保留失败。BR-06 严格历史失败不抹除。IVW-008、009、011、016、018、023，IVL-002 与外部依赖、全历史等缺项按[同版表](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-bc37173a)分列。本次交付门禁未过。
 
 ## 同版交付复核 d4da648e
 
-**未放行。** 原 `techsec_reviewer_final` 在同一 R2 复核。附记为 `testing/runs/integrate-vue-workbench/techsec-r2-d4da648e373a/delivery-review.md`，SHA-256 `e98649deff34bd0bde6cd5477155703dc939b25062ccf2a1a34ccebf1973c92f`。38 处回链、354 份封件及 1,004 件树内原件一致。审查者只比对 95 件树外的记录，其中 37 件在树内有同摘要源。主执行者另按原路径核对全部 95 件，结果见[逐例结论](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-d4da648e)。
+**未放行。** 原 `techsec_reviewer_final` 在同一 R2 复核。附记为 `testing/runs/integrate-vue-workbench/techsec-r2-d4da648e373a/delivery-review.md`，SHA-256 `e98649deff34bd0bde6cd5477155703dc939b25062ccf2a1a34ccebf1973c92f`。38 处回链、354 份封件及 1,004 件树内原件一致。审查者只比对 95 件树外的记录，其中 37 件在树内有同摘要源。主执行者另按原路径核对全部 95 件，结果见[逐例结论](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-d4da648e)。
 
 - VI-091 原触发已关闭。VI-092 在模型或权限选项为空时仍显示禁用触发器，已展开的菜单失效并在名单恢复时自行展开。两内核两宽均复现。修后核零选择器、可见只读值、弹层消失、恢复不自开、编辑器与焦点、其他维度、显式选择及零额外写入。
 - IVW-012 按上传标识、独立回执与业务命令号分开核对。纯图、纯附件仍缺逐次桥接标识，配置与权限组合未全。没有要求修改附件协议。保留 VI-022、BR-02 原有效范围，SQA-R1-10 不重开。
-- [本轮交回](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-空枚举与菜单恢复复核-d4da648e)为 320 过、4 败、454 未齐、18 无整合目标。对本版未测时限及三项历史超限分别记账，未增加冷启动审查轮次。
+- [本轮交回](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-空枚举与菜单恢复复核-d4da648e)为 320 过、4 败、454 未齐、18 无整合目标。对本版未测时限及三项历史超限分别记账，未增加冷启动审查轮次。
 
 ## 同版交付复核 e9612d59
 
-**未放行。** 原 `techsec_reviewer_final` 同一 R2 的正式附记见 `testing/runs/integrate-vue-workbench/techsec-r2-e9612d597817/delivery-phase1-review.md`，SHA-256 为 `bc069508163cbdf6a1ed5627dd148d365f89107e4b6d4ea3d18c329a685a6959`。58 份证据回链、648 件封存文件、997 项输入和 5,870 份否定对照均已核。[独立结果与交回范围](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-交互与历史重读复核-e9612d59)仍按原适用版本区分。
+**未放行。** 原 `techsec_reviewer_final` 同一 R2 的正式附记见 `testing/runs/integrate-vue-workbench/techsec-r2-e9612d597817/delivery-phase1-review.md`，SHA-256 为 `bc069508163cbdf6a1ed5627dd148d365f89107e4b6d4ea3d18c329a685a6959`。58 份证据回链、648 件封存文件、997 项输入和 5,870 份否定对照均已核。[独立结果与交回范围](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-交互与历史重读复核-e9612d59)仍按原适用版本区分。
 
 - VI-085 至 VI-090 的原触发已通过。运行摘要抢先、同代旧历史页后回的 VI-091 由独立测试及两审共同确认。输入区按对象引用判断新清单，重读会换对象。四组重现和八组对照均已核实。修复后复验两核两宽、主子和同锚更新、切换、重连、归档与撤权，核对零额外写入和新轮仍在运行的全完成状态。
 - 原 VI-022 及 BR-02 在输入不变的组件范围沿用。SQA-R1-10 不重开。三项保留超限、换制品后缺计时、五项旧通过待重测和原专项未齐仍列账。没有启用第三轮审查。
 
 ## 同版交付复核 853d8a59
 
-**交付未通过。** 受测 `853d8a59c18a01be1427418d16493758ddb23ef6`。原技术审查者 `techsec_reviewer_final` 按第二表、旧证范围附记和第三表复核。原件均在 `testing/runs/integrate-vue-workbench/techsec-r2-853d8a59c18a/`。前两份为 `delivery-phase2-review.md`、`history-scope-addendum.md`，第三表为 `delivery-phase3-addendum.md`（`e9db304b300443dc`）。两位原审均使用同一[第三表与真实复测](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-请求顺序与实窗交付复验-853d8a59)。
+**交付未通过。** 受测 `853d8a59c18a01be1427418d16493758ddb23ef6`。原技术审查者 `techsec_reviewer_final` 按第二表、旧证范围附记和第三表复核。原件均在 `testing/runs/integrate-vue-workbench/techsec-r2-853d8a59c18a/`。前两份为 `delivery-phase2-review.md`、`history-scope-addendum.md`，第三表为 `delivery-phase3-addendum.md`（`e9db304b300443dc`）。两位原审均使用同一[第三表与真实复测](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-请求顺序与实窗交付复验-853d8a59)。
 
 - VI-022 的入队顺序与 IVW-021 对账原失败已复核，IVW-023 的工具原问题可关闭，另有工作树、审查交互与远端身份未齐。IVW-011 分层验收可采，不扩展为 Vue 内部游标实测。IVW-013 的完整选项、继承、原生引用与恢复仍需补证。
 - EX-21 中受影响的旧证按真实源码、调用关系及重挂记录复核。BR-02 修前另补对照，原日志缺失仍保留。性能和资源仅限已证的同条件旧问题按原专项承接，保留超限与失败。没有独立在线 npm 结果。
@@ -41,7 +41,7 @@
 
 ## 同版交付复核 854c65c8
 
-**未放行。** 独立验收和两位原 R2 均依据同一干净版本及[第三版逐例表](../../openspec/changes/integrate-vue-workbench/plan.md#逐例结论-854c65c8)。VI-084 在双内核受控浏览器范围内关闭。T7-R2-01、SQA-R2-01 与 SQA-R1-10 保持关闭。单一真实节点组合已通过，IVW-011 整例条件另核。
+**未放行。** 独立验收和两位原 R2 均依据同一干净版本及[第三版逐例表](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#逐例结论-854c65c8)。VI-084 在双内核受控浏览器范围内关闭。T7-R2-01、SQA-R2-01 与 SQA-R1-10 保持关闭。单一真实节点组合已通过，IVW-011 整例条件另核。
 
 - VI-022 实窗原序两次失败，两条并发退订的受控对照在两端都可复现。IVW-021 和 IVW-023 的原件均不足以签过。前者计量 21 个异常，后者种子检查错误地要求单个外部对象。两项开发验证须在正式工具和新候选上独立复验。
 - 两版的新根预算和九轮身份计数的同类超限仅在 `854c65c8` 已比对范围内按 BR-03、BR-06 分列。不能据此证明无泄漏，原失败保留。普通原根复启 1,750.787 ms 的对照仍缺，IVS-009 不整体转出。
@@ -49,7 +49,7 @@
 
 ## 两视角原轮复核 129a736d
 
-**交付仍未通过。** 原 Tech/Sec 和 Spec/QA R2 在 `129a736d` 分别确认 T7-R2-01 和 SQA-R2-01 已修复。两者的修复提交均为 `9e9082b1`。同一真实节点的双核连续组合复验通过，远端回应使用受控替身。VI-082、083 在原实测范围关闭。详见[同轮证据](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-分组键盘与两视角原轮复核-129a736d)。
+**交付仍未通过。** 原 Tech/Sec 和 Spec/QA R2 在 `129a736d` 分别确认 T7-R2-01 和 SQA-R2-01 已修复。两者的修复提交均为 `9e9082b1`。同一真实节点的双核连续组合复验通过，远端回应使用受控替身。VI-082、083 在原实测范围关闭。详见[同轮证据](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-分组键盘与两视角原轮复核-129a736d)。
 
 - 技术复核者单独导出复现，修前 6 败、38 过，修后 44/44，另 55 条不在筛选内。原件 `D:\a7check-a981\techsec-r2-129a736d-local\before.log` 和 `after.log` 摘要前 16 位为 `f9bacaacc73f37c6` 与 `f44abc83f4dc29a3`。仅对照原失败与邻项。原工作区遗留的 `0395c36f` 旧审查草稿不参与签署。
 - 两位复核者均核对独立测试者的[阶段二表](integrate-vue-workbench-sqa-r1-10-correction.md#129a736d-修复后的阶段二)。VPRD-002 的 WebKit 真实点击加键盘切换失败归 VI-084。部分通过的其他条目仍缺完整证据。先前纠偏 SQA-R1-10 的关闭不代表整套验收通过。
@@ -57,11 +57,11 @@
 
 ## 原判更正与当前交接
 
-`8849cf46` 的原 Spec/QA 审查者已核实[正式逐例纠偏](integrate-vue-workbench-sqa-r1-10-correction.md#8849cf46-同轮复核)。独立验收 243 条通过、3 条失败、532 条未验齐、18 条无目标。VI-082、083 对应三条失败。双核有效满环组合通过，交付仍为 `blocked`。详见[受测范围与后续工作](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-阅读位置与逐例纠偏-8849cf46)。
+`8849cf46` 的原 Spec/QA 审查者已核实[正式逐例纠偏](integrate-vue-workbench-sqa-r1-10-correction.md#8849cf46-同轮复核)。独立验收 243 条通过、3 条失败、532 条未验齐、18 条无目标。VI-082、083 对应三条失败。双核有效满环组合通过，交付仍为 `blocked`。详见[受测范围与后续工作](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-阅读位置与逐例纠偏-8849cf46)。
 
 以下 `6a48f581` 记录是首次复核的历史快照。按 [Spec/QA R2 复核](integrate-vue-workbench-specqa-r2-review.md)，撤回五个用例可直接关闭和原夹具已覆盖满环的判断。可以复原的是 `974407c2` 的 796 行原判，缺失的是 `0af4afe2` 的交接原件。逐例结论按[更正记录](integrate-vue-workbench-sqa-r1-10-correction.md)跟踪。
 
-`52707054` 首次完成单一连续满环、并读详情、实时衔接、重连及切换撤权的正式独立双核复验。见[活动计划](../../openspec/changes/integrate-vue-workbench/plan.md#wp7-满环历史与独立验收补证-52707054)。各版结果不得跨版本合并计数。尚未签署 7.1。
+`52707054` 首次完成单一连续满环、并读详情、实时衔接、重连及切换撤权的正式独立双核复验。见[活动计划](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-满环历史与独立验收补证-52707054)。各版结果不得跨版本合并计数。尚未签署 7.1。
 
 ## 历史受测点与证据边界
 

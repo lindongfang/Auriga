@@ -2,9 +2,9 @@
 
 从 `4477b1b0` 的双框架阶段转到唯一的[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
 
-本方案记录分阶段迁移与清退条件。当前整合依[七批方案](../frontend-integration-prep/integration-plan.md)推进，工作台行为和实施状态分别查[增量规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)和[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。
+本方案记录分阶段迁移与清退条件。[七批整合](../frontend-integration-prep/integration-plan.md)已完成。工作台行为见[长期规格](../../../openspec/specs/desktop-workbench/spec.md)，验收范围见[WP7 签收](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同轮终判-016f8341)。
 
-**当前阶段**　按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 在 `integrate-vue-workbench` 内提前清退，Vue 为唯一生产入口。实际状态以当前受测提交为准，整合验收与发布欠项各自跟踪。浏览器注入桥可以验证前端交互，不能证明真实桌面桥、节点、驱动或安装包的行为。实现与测试定位见[Vue 实现与验证入口](mapping.md#vue-实现与验证入口)。
+**当前阶段**　按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 在 `integrate-vue-workbench` 内提前清退，Vue 为唯一生产入口。整合提交已通过 [#608](https://github.com/lindongfang/Auriga/pull/608) 合入主干，[发布验收](../product-release-acceptance/overview.md)单独跟踪。浏览器注入桥可以验证前端交互，不能证明真实桌面桥、节点、驱动或安装包的行为。实现与测试定位见[Vue 实现与验证入口](mapping.md#vue-实现与验证入口)。
 
 ## 重构目标与复用边界
 
@@ -67,7 +67,7 @@ Vue 生产和预览共享应用与纯协议包。生产不得反向引入预览�
 | 4. 协作与设置 | 文件、任务、子代理、设置、命令中心及可用统计 | 验证来源返回、大文件分段、权限降级、外部预览和数据缺失状态 |
 | 5. 入口切换 | 以 Vue 替换正式入口，按[清退验收](#旧前端清退验收)移除全部旧前端及其专属依赖 | 对照原有预览和回归覆盖，完成 Chromium、WebKit 和三平台宿主验证，分别记录性能、安全、独立验收及未执行项 |
 
-单个生产窗口只创建一套连接、订阅、快捷键和关闭守护。逐项核对[现行测试](../../../clients/tests)及[原验收用例](../../../testing/suites/desktop-workbench/tests.md)。已改动的行为和编号由[本次增量](../../../openspec/changes/integrate-vue-workbench/tests.md)覆盖。步骤完成不能代替验收通过。
+单个生产窗口只创建一套连接、订阅、快捷键和关闭守护。逐项核对[现行测试](../../../clients/tests)及[长期验收用例](../../../testing/suites/desktop-workbench/tests.md)。改动的行为和编号由[归档用例](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md)覆盖。步骤完成不能代替验收通过。
 
 ## 功能迁移与入口切换
 

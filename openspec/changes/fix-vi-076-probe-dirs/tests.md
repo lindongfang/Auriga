@@ -6,7 +6,7 @@
 - 修前固定 `86e8568f`，只有回归测试和测试观察点可叠加，记录差异。修后在同一干净受测提交验收与审查。保留命令、版本、输入及程序摘要、样本数、退出状态、故障明细与清理结果。脱敏记录放 `testing/runs/fix-vi-076-probe-dirs/`，短根原件留在专项私有临时目录，双向注明位置和摘要。保留首败，不用后续补发、重启或其他脚本的成功抵消。
 - Windows 启动测试的 PowerShell 进程加载 [windows-owner.ps1](../../../testing/ci/windows-owner.ps1)，并行构建各用独享 `CARGO_TARGET_DIR`。使用隔离短根、合成配置、工作区、端口和受控子进程。仅处理本轮经身份核对的资源，失败或取消也要确认清理。禁止真实用户数据、厂商调用和在线审计。
 - 目录用例从不同句柄绑定父目录。分别调用 `Directory::neutral(Some(&root), name, &OnceLock::new())`，两名为 `acp-probe-cwd` 与 `codex-empty-cwd`。每次成功都核返回目录、根下预期路径和重开实体的身份，Windows 比卷号与文件索引，检查私有权限及 `check_empty()`。两个叶应不同，同名复用应一致。每项失败保留侧别、类别、阶段、系统码、副作用和回滚情况。并发观察设有限期限，超时应退出并报告，不能靠固定睡眠推定先后。
-- 对照 [IVW-013](../integrate-vue-workbench/tests.md#ivw-013-受控驱动实收参数与协议报文) 的冷探测与连续性相关路径、[ACP-057](../../../testing/suites/acp-driver/tests.md) 和[驱动管控](../../../docs/architecture/backend/harness.md)。只验本专项影响范围，不在此签署原整合验收。目录冲突的直接证据与实窗漏探测的现象分别下结论，未捕获系统码的实窗不推定为错误 32。
+- 对照 [IVW-013](../archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-013-受控驱动实收参数与协议报文) 的冷探测与连续性相关路径、[ACP-057](../../../testing/suites/acp-driver/tests.md) 和[驱动管控](../../../docs/architecture/backend/harness.md)。只验本专项影响范围，不在此签署原整合验收。目录冲突的直接证据与实窗漏探测的现象分别下结论，未捕获系统码的实窗不推定为错误 32。
 
 ## 需求关联
 

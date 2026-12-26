@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-本轮按[验收范围决定 D-13](../../../docs/plans/frontend-integration-prep/decisions-needed.md)、[首次使用决定 D-19](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue)、[单入口决定 D-20](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs)和[集成设计](design.md)核对第 0 至 6 批。分开判定当前整合和[独立发布验收](../../../docs/plans/product-release-acceptance/overview.md)。未标发布的步骤与断言均为整合必验。跨目标沿用原编号，按下列规则和各例正文分别判断。
+本轮按[验收范围决定 D-13](../../../../docs/plans/frontend-integration-prep/decisions-needed.md)、[首次使用决定 D-19](../../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue)、[单入口决定 D-20](../../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs)和[集成设计](design.md)核对第 0 至 6 批。分开判定当前整合和[独立发布验收](../../../../docs/plans/product-release-acceptance/overview.md)。未标发布的步骤与断言均为整合必验。跨目标沿用原编号，按下列规则和各例正文分别判断。
 
 - **整合**　验证唯一 Vue 生产入口、隔离预览、协议、模型、权限、下行、双内核与 Windows 实机。按同一受测提交核对 Windows 本地构建与原生执行、Linux 和 macOS 适用的交叉编译和静态检查。两端可在本机、隔离客体或合成对端直接验证的关键行为照验。保留各平台的目标三元组、依赖和特性、构建目标、诊断与断言数。交叉编译不代替原生运行，模拟桥不代替真实壳或节点。
 - **发布**　仅验实际交付的 Vue 入口及共享组件。保留原生平台、独立设备授权、可还原安装环境和专用驱动条件的原步骤和全部原阈值。仅在用例标明的范围内单列。发布承接记录须能按原编号追溯原版本、原失败与缺项、触发步骤、实际入口、风险、归属和复核责任。已有整合证据经复核适用时无需机械重跑，不能代签缺失身份、分支或平台。
@@ -11,11 +11,11 @@
 
 - **版本与证据**。先核对受测提交、干净工作区、依赖锁、操作系统、浏览器与原生运行时版本。命令以仓库根为起点。按 ID 记实际命令、目标、命中数、关键断言、失败分支与清理结果。一次运行可支持多例，须能逐一定位。零命中、跳过、只有截图或进程已启动不能证明通过。逐项记 `passed`、`failed` 或 `not-run`，保留原失败。按目标核对所需平台、真实入口、授权和有效输入，部分未覆盖的目标不得放行。验收期间不改受跟踪文件。
 - **隔离**。每组用独立的临时用户配置、端口、输出、工作区、节点数据和日志目录。合成两节点 A、B，含同名根会话、子会话及相同条目键，各用不同标记。用 G1、G2 表示两代会话，仅比较相等。C1、C2 分指同一远程节点换连前后的 `connectionGeneration`，与会话代际分开核对。构造在途结果时由测试桥或测试对端固定顺序、逐步放行，记录原目标、事件次序、已应用位置、订阅及业务调用次数。只在本轮合成根操作会话回退、删除、瘦身、备份或故障注入。正常、失败、超时及取消均按创建身份核对并收回本轮资源，先证明关窗后任务仍连续，再单独停止测试节点。
-- **数据**。只用合成正文和附件。在进程内比较完整参数与字节，证据只留脱敏分类、计数、时长、布尔结果及制品摘要。不得保存真实正文、密钥、设备标识、配对码、原生帧或私人路径。详细记录置于本机 `testing/runs/integrate-vue-workbench/`。按[外部数据复用规则](../../../docs/architecture/operations.md#4-验收中的外部数据复用)分别记录获取与执行，独立核实来源、版本、内容摘要、核实时间、平台、时效和工具实际读取的输入。固定文件可用 `node testing/ci/verify-input.mjs <文件> <可信摘要> fixed`。动态输入按计划与权威核实时间验证，失败不续期。暂时性获取故障同轮共享首次及最多两次追加尝试，禁止重放业务操作。
+- **数据**。只用合成正文和附件。在进程内比较完整参数与字节，证据只留脱敏分类、计数、时长、布尔结果及制品摘要。不得保存真实正文、密钥、设备标识、配对码、原生帧或私人路径。详细记录置于本机 `testing/runs/integrate-vue-workbench/`。按[外部数据复用规则](../../../../docs/architecture/operations.md#4-验收中的外部数据复用)分别记录获取与执行，独立核实来源、版本、内容摘要、核实时间、平台、时效和工具实际读取的输入。固定文件可用 `node testing/ci/verify-input.mjs <文件> <可信摘要> fixed`。动态输入按计划与权威核实时间验证，失败不续期。暂时性获取故障同轮共享首次及最多两次追加尝试，禁止重放业务操作。
 - **测试层次**。模型和传输测试用真实 TypeScript 模块与受控对端。浏览器端到端用例在 Chromium、WebKit 分别加载同版 Vue 生产资源，由页面外注入合成 Tauri 桥，覆盖 1280×800 与 390×600 的交互，另按用例检查断点和充足宽度。桥记录命令、事件、订阅、剪贴板与计时器，检查断言后清空。无桥、独立预览和原生实机分别运行。模拟桥只能证明前端行为，原生壳、真实节点、真实驱动、真实设备审批、安装服务和系统输入法有各自的用例。使用受控驱动时明确替换的只有下行程序或指定的故障点。
-- **运行入口**　按 [README](../../../README.md#快速开始) 安装锁定工具与浏览器。根目录执行 `npm run build:web` 和 `npm run check:web`。分项用 `npm --prefix clients run check:static`、`npm --prefix clients run test:unit -- <文件过滤词>`、`npm --prefix clients run test:e2e`。核对统一 `vite.config.ts`、`playwright.config.ts` 和 `tsconfig.json` 及实际测试文件、项目和服务根。单独运行端到端检查前先构建正式与预览两份产物。Playwright 在 `127.0.0.1` 分别启动正式页 4175、构建预览 4176 和开发预览 4177。前两者由 `vite preview` 提供，4177 使用 `vite --mode preview`。手工 `dev:preview` 仍用 5175，真实宿主和性能检查分别用 4186、15175。独占端口，不复用已有服务。核对原 4173 端口、`build:vue`、`test:e2e:vue` 和 `test:e2e:solid` 等专用接线均已移除。命令缺失、选择器无法定位或入口未加载均保留缺项。
+- **运行入口**　按 [README](../../../../README.md#快速开始) 安装锁定工具与浏览器。根目录执行 `npm run build:web` 和 `npm run check:web`。分项用 `npm --prefix clients run check:static`、`npm --prefix clients run test:unit -- <文件过滤词>`、`npm --prefix clients run test:e2e`。核对统一 `vite.config.ts`、`playwright.config.ts` 和 `tsconfig.json` 及实际测试文件、项目和服务根。单独运行端到端检查前先构建正式与预览两份产物。Playwright 在 `127.0.0.1` 分别启动正式页 4175、构建预览 4176 和开发预览 4177。前两者由 `vite preview` 提供，4177 使用 `vite --mode preview`。手工 `dev:preview` 仍用 5175，真实宿主和性能检查分别用 4186、15175。独占端口，不复用已有服务。核对原 4173 端口、`build:vue`、`test:e2e:vue` 和 `test:e2e:solid` 等专用接线均已移除。命令缺失、选择器无法定位或入口未加载均保留缺项。
 - **跨能力复用**　IVS、DESK-004 和 DESK-006 主归属 desktop-shell，IVW、CTI、各 V 系列、WKBN 和 WHS 用例主归属 desktop-workbench，IVL 主归属 session-execution，HAPI-001 和 ACP-037、STAGE-001、STAGE-004、STAGE-005、ACP-102 主归属 acp-driver。保留 `fc0232cf` 中工作台的 106 个新增定义及原编号，源端 VPRD-001、006、007 的适用部分分别转到 IVS 的构建、原生和同版重开用例。没有存量数据，不测旧前端迁入、版本回退或再次升级。安装服务事务恢复、会话编辑回退和旧键禁止访问仍按专例执行。
-- **范围统计**　`974407c2` 的 796 个原编号继续使用。本文件含 150 个增量编号、D-14 修订的 HAPI-001、[D-22](../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-22-windows-主窗口显式复制) 显式修订的 [DESK-004](../../../testing/suites/desktop-shell/tests.md#desk-004-桌面窗口严格-csp最小-capabilities已移除模式权限防回流与外部导航阻断校验)、D-20 修订的 DESK-006、WKBN-001～014、017～054、WHS-001～004 和 D-18 显式修订的 [IMB-025](../../../testing/suites/session-transcript/tests.md#imb-025-外置与预算)（主归属 session-transcript），以及按[附件交付与清理要求](../../specs/acp-driver/spec.md)显式修订的 ACP-037、STAGE-001、STAGE-004、STAGE-005、ACP-102，共 215 份正文。与 646 份存量正文合计 861 份。65 个修订编号各有两份定义，按一个编号分列原结果和当前判据。原文、原失败与缺项保留，修订范围内以本次增量和本文件为准，未被取代的业务步骤、反例及阈值照验。旧框架、旧界面布局、旧专用控件和专用执行入口仅留历史，不能作为当前命令。IMB-002、PROT-035、WGIT-005 等跨能力用例仍以原编号和归属逐项核验，涉及旧前端的步骤按 IVS-004、IVW-004、IVW-005 改用共享层和 Vue。引用不改变主归属，不继承签字。
+- **范围统计**　`974407c2` 的 796 个原编号继续使用。本文件含 150 个增量编号、D-14 修订的 HAPI-001、[D-22](../../../../docs/plans/frontend-integration-prep/decisions-needed.md#d-22-windows-主窗口显式复制) 显式修订的 [DESK-004](../../../../testing/suites/desktop-shell/tests.md#desk-004-桌面窗口严格-csp最小-capabilities已移除模式权限防回流与外部导航阻断校验)、D-20 修订的 DESK-006、WKBN-001～014、017～054、WHS-001～004 和 D-18 显式修订的 [IMB-025](../../../../testing/suites/session-transcript/tests.md#imb-025-外置与预算)（主归属 session-transcript），以及按[附件交付与清理要求](../../../specs/acp-driver/spec.md)显式修订的 ACP-037、STAGE-001、STAGE-004、STAGE-005、ACP-102，共 215 份正文。与 646 份存量正文合计 861 份。65 个修订编号各有两份定义，按一个编号分列原结果和当前判据。原文、原失败与缺项保留，修订范围内以本次增量和本文件为准，未被取代的业务步骤、反例及阈值照验。旧框架、旧界面布局、旧专用控件和专用执行入口仅留历史，不能作为当前命令。IMB-002、PROT-035、WGIT-005 等跨能力用例仍以原编号和归属逐项核验，涉及旧前端的步骤按 IVS-004、IVW-004、IVW-005 改用共享层和 Vue。引用不改变主归属，不继承签字。
 - **BR-02 取证**。在三平台隔离根分别记录 IVW-018 与 IVL 的实际覆盖。整合在 Windows 上完整执行，核对 Linux 和 macOS 对应实现与测试的目标编译、静态检查，保留可运行的隔离客体补证。发布另在 Linux 和 macOS 原生环境执行相同完整序列，原平台缺项保留。不得用交叉检查、客体运行或一组时序推断其他条件。复用 `crates/node/tests/driver_model_permission_switch/bindings/` 下的 `owner.rs`、`transactions.rs`、`closing.rs`，按 SESS-010、DAEM-009、TRNS-006/007 对照内存端口与真实展示库。核对本轮新增的测试屏障及实际用例命中。修复前以“新图记录和文件必须保留”的断言复现误删并保留失败证据，受测版按同序复验。屏障有期限，记录进入、排队、提交、返回和通道结束的实际顺序，超时或未命中不得按成功计。逐图核对原主体、期限、临时标志、目标根、`session_blob_refs`、文件字节和摘要，清理后独立查行与文件。除专测过期外租期覆盖全程。
 
 ### 回归入口
@@ -29,11 +29,11 @@
 | VSTG、VFIL、VAGT、VREF、VTOOL、VCARD | `vue-stage`、`vue-files`、`vue-code-diff-engine`、`vue-agents`、`vue-references`、`vue-tools`、`vue-cards` |
 | VREV、VFRK、VSBR、VFLD、VCMD、VAPP、VPREF | `vue-review`、`vue-fork`、`vue-sidebar`、`vue-folders`、`vue-commands`、`vue-appearance`、`vue-preferences` |
 | VSET、VSYS、VDRV、VGWY、VNOD、VWIN | `vue-settings`、`vue-system`、`vue-drivers`、`vue-gateway`、`vue-nodes`、`vue-lifecycle` |
-| 真实进程、协议、性能和交付 | [Vue 验证](../../../testing/guides/vue-workbench.md)、[驱动实机](../../../testing/guides/harness-verification.md)、[双进程与安装](../../../testing/guides/windows-node-desktop.md)、[协议用例](../../../testing/suites/client-protocol/tests.md)、[桌面壳用例](../../../testing/suites/desktop-shell/tests.md) |
+| 真实进程、协议、性能和交付 | [Vue 验证](../../../../testing/guides/vue-workbench.md)、[驱动实机](../../../../testing/guides/harness-verification.md)、[双进程与安装](../../../../testing/guides/windows-node-desktop.md)、[协议用例](../../../../testing/suites/client-protocol/tests.md)、[桌面壳用例](../../../../testing/suites/desktop-shell/tests.md) |
 | 组合反例 | `unit/vue-history-chain.test.ts`、`unit/vue-authorization.test.ts`、`unit/vue-receipts.test.ts`、`unit/vue-timeline.test.ts`、`unit/vue-management.test.ts`、`unit/vue-external.test.ts`、`unit/vue-prompts.test.ts`、`e2e/vue-lifecycle.spec.ts`、`e2e/vue-layout-regressions.spec.ts`、`host/vue-edit.spec.mjs`。检查真实断言，不按文件名或通过总数推断其他步骤 |
 | 节点与展示库 | 先构建同版 `mock_acp_harness`、`mock_codex_app_server`，再分开运行 `auriga-node` 的库测试、`driver_model_permission_switch`、`m4_remote_gateway_and_tls`，以及 `auriga-transcript-store` 的库测试和 `transcript_integration`。逐目标核对 `ivl_`、`ivw_018`、`dreg_005_reconnecting`、`hintg_008`、`trns_006`、`trns_007`，跨目标过滤不可把零例算成功 |
 
-按[功能对照表](../../../docs/plans/frontend-refactor/mapping.md)和[清退检查](../../../docs/plans/frontend-integration-prep/cutover-readiness.md)逐一核实生产根 `/` 的操作。WKBN 和 WHS 用例中的界面步骤在两个内核的宽窄视口分别执行。纯协议与算法分支使用共享客户端和当前 Vue 消费者，需真实节点、原生附件、窗口或下行的步骤另附相同提交的对应证据。证据索引须按断言反查原件，分别删去关键证据、错置编号或只留一个必需内核作对照，确认依赖的结果不能继续计为通过。每项保留动作、受权范围、实际派发和结果断言。反例须说明拒绝位置、可见提示及未发生的写入或派发。不得只按名称、页面可见、整套退出或模拟回执签署组合用例。
+按[功能对照表](../../../../docs/plans/frontend-refactor/mapping.md)和[清退检查](../../../../docs/plans/frontend-integration-prep/cutover-readiness.md)逐一核实生产根 `/` 的操作。WKBN 和 WHS 用例中的界面步骤在两个内核的宽窄视口分别执行。纯协议与算法分支使用共享客户端和当前 Vue 消费者，需真实节点、原生附件、窗口或下行的步骤另附相同提交的对应证据。证据索引须按断言反查原件，分别删去关键证据、错置编号或只留一个必需内核作对照，确认依赖的结果不能继续计为通过。每项保留动作、受权范围、实际派发和结果断言。反例须说明拒绝位置、可见提示及未发生的写入或派发。不得只按名称、页面可见、整套退出或模拟回执签署组合用例。
 
 ## 需求关联
 
@@ -183,12 +183,16 @@
 | specs/session-transcript/spec.md | 结构化历史和只读引用 | 共享对象与失效引用 | IMB-025、IVW-007 |
 | specs/session-transcript/spec.md | 结构化历史和只读引用 | 旧数据与来源可信度 | IMB-025、IVW-007 |
 
+[wp7-d18]: ../../../../testing/fixtures/d18/fulltext-positive-v1.json
+[wp7-adr-0049]: ../../../../docs/architecture/decisions.md#adr-0049-windows-主窗口剪贴板只写权限
+[wp7-preview]: ../../../../clients/tests/e2e/vue-preview.spec.ts
+
 ## Cases
 
 ### IMB-025 外置与预算
 
 - 用例级别：L5/L6（Windows 专项必验，展示库、独立节点、Vue 实窗分别判定）
-- 操作步骤：显式修订 session-transcript 的原用例。对本版新收到的公开文本分别检查展示窗口和原文。只用全新隔离根，核对受测提交、二进制摘要、[固定样本](../../../testing/fixtures/d18/fulltext-positive-v1.json)及独立生成的预期字节。两条记录含四个不同字段，分别为 `tool_call` 的 `message`、`tool_input`、`tool_output` 和 `unknown` 的 `message`。仅监督端和写端可构造样本，读端不得从预期值补数据。
+- 操作步骤：显式修订 session-transcript 的原用例。对本版新收到的公开文本分别检查展示窗口和原文。只用全新隔离根，核对受测提交、二进制摘要、[固定样本][wp7-d18]及独立生成的预期字节。两条记录含四个不同字段，分别为 `tool_call` 的 `message`、`tool_input`、`tool_output` 和 `unknown` 的 `message`。仅监督端和写端可构造样本，读端不得从预期值补数据。
   - **批次与事务**　按 TRNS-002 走真实展示库写队列。对 ToolCall、Unknown 分别在同根、同代际、同作用域、同锚点连续投递 2 条及 65 条有效小增量。固定批量上限 64，用受控长窗口排除计时干扰，最后显式刷净。另在两条之间插入刷净作对照。独立用默认 50 毫秒、64 条实测连续输入及不足一批后静默。记录每批事件数、起止时间、触发原因和 SQLite 数据写事务的开启、提交与回滚次数。缺口登记等维护事务单列，不能从最终行数或总耗时推算。
   - **交错与确认**　同批及跨批交错多根、主子、普通消息和工具更新。依次追加、替换再追加，分次只给正文、输入、输出或状态，区分缺字段与显式空值。对照逐次刷净的结果，逐事件核对来源序号、修订、实收字节、提交回执和预算占用。另测同锚类型冲突、批内写失败及未参与失败批次的正常根。
   - **窗口与分段**　按 TRNS-013～016 和 IMB-024 对照单批、同锚跨批追加、替换、主子重复工具、消息、公开推理、差异、计划与关键状态。混入跨会话重复 PNG、伪装 SVG 和错误魔数。独占执行 `transcript_anti_bloat_host` 中显式忽略的 `imb_025_per_field_writes_list_page_and_detail` 和 `imb_025_unknown_before_reopen`。后者保持默认窗口、同一锚点两次各写入 `part-{seq}`、五万次 `界🌱`、`尾-{seq}`，逐次刷净。在原库和连接仍打开时先查列表、分页和全部详情，再停机重开对照。记录写入量、解压量、序号和缺口。
@@ -208,14 +212,14 @@
 - 操作步骤：核对 `d194c78e`、`fc0232cf`、`8e94db30`、清退前的 `4477b1b0` 及受测 SHA。比对入口、生产资源配置、清退清单、测试与各批差异，追溯已有基线记录和原失败。干净检出当前版本执行 `npm run check:spec`、`cargo check --workspace --locked`、`npm run build:web`。核对 #594 的角色、输入校验及测试。逐项比对 crates、src-tauri、Cargo 清单和锁、契约与生成物、构建和包装脚本，包括新增文件及生成差异。
   - 按相同输入复核已知失败和受影响的存量用例。对照 `d194c78e` 及当前分支的外部消费者、生成协议、事件、命令、特性和版本窗口，单列 HAPI-001 指定的冻结消费者与现行消费者。对已取代的局部分支附生效规格、版本和替代断言，核对旧拒绝路径。
   - 按 D-14 和 HAPI-001 对照 #582 前后的两份冻结源码、迁移说明和当前独立示例。分别检查旧工厂未声明能力时的原有调用、下行参数、配置与缓存行为，以及客户端帧与生成物。
-- 预期结果：普通生产图由 `vue/index.html` 加载 `vue/main.ts`。无旧入口、专属实现、样式、模拟传输、插件、依赖、专用测试脚本或运行时分流。纯协议客户端、共享断言与原生核验仍可执行。保留 #594 和原工程门禁。后端默认零变动，任何例外均有先行的契约或复现、客户端方案不足、最小范围、独立提交、兼容与回退证据。按 [ADR-0049](../../../docs/architecture/decisions.md#adr-0049-windows-主窗口剪贴板只写权限) 核对唯一新增的主窗口只写权限。不得扩大其他权限、按驱动批量回填会话能力或改变数据归属。既有失败保留原判据，单列新增退化。
+- 预期结果：普通生产图由 `vue/index.html` 加载 `vue/main.ts`。无旧入口、专属实现、样式、模拟传输、插件、依赖、专用测试脚本或运行时分流。纯协议客户端、共享断言与原生核验仍可执行。保留 #594 和原工程门禁。后端默认零变动，任何例外均有先行的契约或复现、客户端方案不足、最小范围、独立提交、兼容与回退证据。按 [ADR-0049][wp7-adr-0049] 核对唯一新增的主窗口只写权限。不得扩大其他权限、按驱动批量回填会话能力或改变数据归属。既有失败保留原判据，单列新增退化。
   - 整合不得改变既有协议或扩大不兼容范围。旧消费者编译失败保留实际错误。仅凭旧基线也失败不能免除仍有效的兼容义务。无法确认适用性时保留待决，不能报通过。
   - `45d15eef` 只界定外部 Rust 源码迁移。R1-HAPI-01 保留迁移前示例在迁移后缺字段的编译失败。迁移后基准、旧驱动调用和运行时协议仍须验证。未说明的额外不兼容仍阻断。
 
 ### IVS-002 唯一生产构建与独立预览隔离
 
 - 用例级别：L5
-- 操作步骤：从干净检出仅执行 `npm run build:web`。另在两个独立根分别按生产→预览→生产、预览→生产→预览执行，预览用 `npm --prefix clients run build:preview`。每次核对两目录的相对路径、逐文件摘要、HTML、模块图、CSS、静态与异步块，抽查触发懒加载后的实际请求。另用 `npm --prefix clients run dev:preview` 在 5175 核对手工开发预览入口。在两内核访问生产 `/` 及历史参数与路径，如 `/?smoke=1`、`/?composer-preview=1`、`/vue.html?picker`。按 [Vue 预览用例](../../../clients/tests/e2e/vue-preview.spec.ts) 在两个内核分别加载 4176 的构建预览与 4177 的开发预览。页面脚本执行前为原生桥全局变量设置读写均计数并报错的观察点。记录模拟端口调用、请求和页面错误，打开只读会话并触发非缓存 `pagehide`，核对引导、监听、订阅与快捷键计数。构建预览另测宽窄窗重复装卸和缓存保留。正常观测结束后，分别在构建预览主动读取、开发预览主动写入测试观察点，核对拒绝及对应计数增量。生产另测无桥和 IVS-009 的真实桥。
+- 操作步骤：从干净检出仅执行 `npm run build:web`。另在两个独立根分别按生产→预览→生产、预览→生产→预览执行，预览用 `npm --prefix clients run build:preview`。每次核对两目录的相对路径、逐文件摘要、HTML、模块图、CSS、静态与异步块，抽查触发懒加载后的实际请求。另用 `npm --prefix clients run dev:preview` 在 5175 核对手工开发预览入口。在两内核访问生产 `/` 及历史参数与路径，如 `/?smoke=1`、`/?composer-preview=1`、`/vue.html?picker`。按 [Vue 预览用例][wp7-preview] 在两个内核分别加载 4176 的构建预览与 4177 的开发预览。页面脚本执行前为原生桥全局变量设置读写均计数并报错的观察点。记录模拟端口调用、请求和页面错误，打开只读会话并触发非缓存 `pagehide`，核对引导、监听、订阅与快捷键计数。构建预览另测宽窄窗重复装卸和缓存保留。正常观测结束后，分别在构建预览主动读取、开发预览主动写入测试观察点，核对拒绝及对应计数增量。生产另测无桥和 IVS-009 的真实桥。
 - 预期结果：默认命令只构建 `clients/apps/desktop/dist/web` 正式 Vue，Tauri 的 `frontendDist` 仅指向 `../dist/web`。另行构建的预览仅写 `dist/vue-preview`，重建任一图不改另一图。两种预览均只用 `preview/bridge.ts` 的模拟端口。每次加载仅引导一次，只读内容可见，不显示原生窗口控制。从加载到卸载，原生桥读取和写入均为零，无页面或控制台错误。仅开发预览允许同一回环开发服务的热更新连接。缓存保留时计数不变，非缓存卸载后监听、订阅与快捷键归零。两组测试侧反向对照均须被拒绝，各自对应计数仅增一，与应用读写分列。生产图及其全部请求不含预览、示例数据、替身和旧框架，旧参数或路径不能打开这些功能。无桥明确不可用，真实主窗单次装配且功能可用。没有旧输出备选、双框架开关或备用启动路径。
 
 ### IVS-003 单入口静态检查与漏扫反例
@@ -326,13 +330,13 @@
 
 - 用例级别：L6
 - 操作步骤：**整合**　在 Windows 核实 IVS-009 同一受测提交的 Vue 正式桌面与独立节点。用 `Fresh` 模式从全新合成根和空白 WebView2 配置启动真实窗口。`fresh` 阶段核对初始状态，明确创建本机会话、发送合成消息并等待终态，设置阅读宽度和普通侧栏视图，核对成功创建后记录的本机最近目录。有序关闭窗口并停止节点，确认进程退出、锁可重获。`reopen` 阶段用原根、原配置和同一对程序重开。
-  - 按[验证指南](../../../testing/guides/vue-workbench.md)另用 `Paste` 观察制品和不计费的受控驱动，保留原节点与驱动运行时的关窗、热附着和新图发送检查。三份合成附件均已转正后，核实历史及正式引用，有序关闭桌面并停止节点，确认两进程退出、锁可重获。
+  - 按[验证指南](../../../../testing/guides/vue-workbench.md)另用 `Paste` 观察制品和不计费的受控驱动，保留原节点与驱动运行时的关窗、热附着和新图发送检查。三份合成附件均已转正后，核实历史及正式引用，有序关闭桌面并停止节点，确认两进程退出、锁可重获。
   - 原进程均已退出后，测试侧仅在隔离合成根只读查询展示库，按原根会话核对 `session_blob_refs JOIN blobs USING (root_session_id, blob_id)`。将三项正式引用与原发送记录和已知合成输入的长度、摘要逐件对应，确认每件仅有一项正式引用。关闭只读连接。
   - 用同一对已核验的 `Paste` 桌面和节点程序、原配置和原根冷启动，核实节点取锁、身份及权限，从实际恢复的历史确认打开的是原会话。通过隔离测试输入仅向受控 WebView2 主窗传入已核验的本机附件 ID，按原权限经正式 `auriga-blob` 旁路逐件读取并与合成输入逐字节比对。两进程再次有序退出后，按相同只读查询复核引用归属及数量。历史正文不提供附件 ID，禁止猜测历史字段、让 WebView 直接访问数据库或修改协议及生产程序。
   - 两组分别核实制品和输入，逐次核对程序摘要、进程、实际界面、节点与原生会话身份、权限、历史条目及下行调用次数。停机后另用 `FreshScope` 和 `PasteScope` 在隔离副本演练恢复，控制库备份与匹配的展示库、附件分开核验。
 - 预期结果：首次使用无既有会话和最近目录，偏好采用默认值。原根重开后身份、权限和会话归属保持一致，历史无丢失或重复，三类偏好恢复为已确认值。启动和重开不隐式创建、重发、执行任务或回写配置。
   - `Paste` 冷启动后每份附件均按原权限可读，内容与发送时的合成输入逐字节一致，正式引用的归属和数量不变。重开及读取无重复上传、自动重发、隐式执行或新增业务写入。热附着、直读本地文件或离线副本均不能代替原根冷启动后的实际读取。观察制品结果与普通桌面、实装验证分列。
-  - 副本恢复后双库完整，历史、附件正式引用和实际读取的字节与对应源一致，源文件未变。无原密钥的恢复根按[宿主备份规则](../../specs/host-daemon/spec.md)轮换节点身份，不继承旧设备授权。只核对备份结构或偏好文件摘要不能证明恢复成功。安装服务事务恢复按 IVS-015 另验。
+  - 副本恢复后双库完整，历史、附件正式引用和实际读取的字节与对应源一致，源文件未变。无原密钥的恢复根按[宿主备份规则](../../../specs/host-daemon/spec.md)轮换节点身份，不继承旧设备授权。只核对备份结构或偏好文件摘要不能证明恢复成功。安装服务事务恢复按 IVS-015 另验。
 
 ### IVW-001 启动选择、手选优先与断线归属
 

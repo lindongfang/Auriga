@@ -611,7 +611,7 @@
 
 ## ADR-0032 会话卸载与原生恢复能力
 
-- **状态**　已实现。产品取舍见 [#513](https://github.com/lindongfang/Auriga/issues/513)，控制面与工作台分别随 #563（`04e5d6d1`）和 #566（`a6832f3d`）落地。下文保留决策时的实施计划，驱动归属校验的状态另见 ADR-0031。现行规则见[会话执行](../../openspec/specs/session-execution/spec.md#L107)与[工作台提示](../../openspec/specs/desktop-workbench/spec.md#L407)。
+- **状态**　已实现。产品取舍见 [#513](https://github.com/lindongfang/Auriga/issues/513)，控制面与工作台分别随 #563（`04e5d6d1`）和 #566（`a6832f3d`）落地。下文保留决策时的实施计划，驱动归属校验的状态另见 ADR-0031。现行规则见[会话执行](../../openspec/specs/session-execution/spec.md#L107)与[工作台提示](../../openspec/specs/desktop-workbench/spec.md#L368)。
 - **决策**：允许接入不支持原生恢复的工具。原会话仍在线就正常使用，所有会话沿用现有回收策略。原上下文释放后，用户再次发送时若工具不支持恢复，直接报错，提示用户手动新建。已保存的历史仍可查看。
 - **背景**：[会话执行规格](../../openspec/specs/session-execution/spec.md) 要求卸载后透明唤醒。[ACP 驱动规格](../../openspec/specs/acp-driver/spec.md) 和 [ACP-061](../../testing/suites/acp-driver/tests.md#acp-061-acp-握手能力矩阵同世代跨会话隔离部分成功与零覆写) 允许当前连接既不能续接原会话（`resume`），也不能加载原会话（`load`）。原生会话 ID 只能标识恢复目标，历史可读也无法证明工具能找回上下文。
 

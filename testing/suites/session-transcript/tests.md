@@ -2,7 +2,8 @@
 
 - 对应长期规格：openspec/specs/session-transcript/spec.md
 - Stable IDs: TRNS-001, TRNS-002, TRNS-003, TRNS-004, TRNS-005, TRNS-006, TRNS-007, TRNS-008, TRNS-009, TRNS-010, TRNS-011, TRNS-012, TRNS-013, TRNS-014, TRNS-015, TRNS-016, TRNS-017, TRNS-018, TRNS-019, TRNS-020, TRNS-021, TRNS-022, TRNS-023, TRNS-024, TRNS-025, TRNS-026, TRNS-027, TRNS-028, IMB-021, IMB-022, IMB-023, IMB-024, IMB-025, IMB-026
-- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md
+- Source definitions: openspec/changes/archive/2026-12-02-m1-driver-and-storage/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-transcript-anti-bloat-foundation/tests.md, openspec/changes/archive/2026-12-05-transcript-tiered-compaction-and-storage-ops/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-plan-checklist-b05/tests.md, openspec/changes/archive/2026-12-13-rename-transcript-and-harness-packages/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md, openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md
+- [IMB-025 的共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#共用执行条件与真实边界)
 
 ## 需求关联
 
@@ -30,10 +31,12 @@
 | openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 分级拒收与异步失败 | IMB-021 |
 | openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 排空和异常重启 | IMB-021 |
 | openspec/specs/session-transcript/spec.md | 主子写入确认与回退连续性 | 回退合并缺口和执行隔离 | IMB-022 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 执行事实及公开块往返 | IMB-024 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 分段追加与独立读取预算 | IMB-025 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 共享对象与失效引用 | IMB-026 |
-| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 旧数据与来源可信度 | IMB-023 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 执行事实及公开块往返 | IMB-024、IMB-025、IVW-006 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 分段追加与独立读取预算 | IMB-025、IVW-006、IVW-007 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 共享对象与失效引用 | IMB-026、IMB-025、IVW-007 |
+| openspec/specs/session-transcript/spec.md | 结构化历史和只读引用 | 旧数据与来源可信度 | IMB-023、IMB-025、IVW-007 |
+
+[wp7-d18]: ../../fixtures/d18/fulltext-positive-v1.json
 
 ## Cases
 
@@ -231,9 +234,20 @@
 
 ### IMB-025 外置与预算
 
-- 用例级别：L5
-- 操作步骤：单批及跨批追加超长 UTF-8 工具输入输出、Unknown、消息、推理、差异和关键状态。跨会话重复内联 PNG、伪装 SVG 和错误魔数。测列表、分页与分段读取，破坏外置文件或压低解压限额，观察写入字节。
-- 预期结果：过程字段独立保留合法首尾和精确累计丢弃数。核心、公开推理与差异免普通截断，可完整还原，异常明示。PNG 单物理件各自引用，伪装不提取。Zstd 仅复用一致对象，行内紧凑预览，追加不反复重写全量。列表不解压，页预算不足给分段引用，损坏保留引用并标缺口，预览降级不阻断整页。
+- 用例级别：L5/L6（Windows 专项必验，展示库、独立节点、Vue 实窗分别判定）
+- 操作步骤：显式修订 session-transcript 的原用例。对本版新收到的公开文本分别检查展示窗口和原文。只用全新隔离根，核对受测提交、二进制摘要、[固定样本][wp7-d18]及独立生成的预期字节。两条记录含四个不同字段，分别为 `tool_call` 的 `message`、`tool_input`、`tool_output` 和 `unknown` 的 `message`。仅监督端和写端可构造样本，读端不得从预期值补数据。
+  - **批次与事务**　按 TRNS-002 走真实展示库写队列。对 ToolCall、Unknown 分别在同根、同代际、同作用域、同锚点连续投递 2 条及 65 条有效小增量。固定批量上限 64，用受控长窗口排除计时干扰，最后显式刷净。另在两条之间插入刷净作对照。独立用默认 50 毫秒、64 条实测连续输入及不足一批后静默。记录每批事件数、起止时间、触发原因和 SQLite 数据写事务的开启、提交与回滚次数。缺口登记等维护事务单列，不能从最终行数或总耗时推算。
+  - **交错与确认**　同批及跨批交错多根、主子、普通消息和工具更新。依次追加、替换再追加，分次只给正文、输入、输出或状态，区分缺字段与显式空值。对照逐次刷净的结果，逐事件核对来源序号、修订、实收字节、提交回执和预算占用。另测同锚类型冲突、批内写失败及未参与失败批次的正常根。
+  - **窗口与分段**　按 TRNS-013～016 和 IMB-024 对照单批、同锚跨批追加、替换、主子重复工具、消息、公开推理、差异、计划与关键状态。混入跨会话重复 PNG、伪装 SVG 和错误魔数。独占执行 `transcript_anti_bloat_host` 中显式忽略的 `imb_025_per_field_writes_list_page_and_detail` 和 `imb_025_unknown_before_reopen`。后者保持默认窗口、同一锚点两次各写入 `part-{seq}`、五万次 `界🌱`、`尾-{seq}`，逐次刷净。在原库和连接仍打开时先查列表、分页和全部详情，再停机重开对照。记录写入量、解压量、序号和缺口。
+  - **边界与故障**　测 65535、65536、65537 字节及超展示上限一个字节。另在本版合成副本上压低还原限额，在节点和展示库两级队列核对 32 MiB 在途预算的共用、耗尽及释放，破坏或移除中段、模拟提交失败和刷盘前中断。按 IMB-026 对照冷态精简、分叉共享、回退、删除及末引用失效（核实冷态精简清除展示外置指针与 `text` 分段后仍保留 `raw_message` 原文分段、`witness` 校验分段与仍被有效引用的共享压缩对象，另留全局零引用时的物理回收正对照），按 IVW-007 取消续读、替换修订或撤权后放行迟到段。对缺源或仅余预览的条目核对状态。IMB-023 的旧数据迁移不在本次专项范围。
+  - **展示库跨进程**　Windows 下将 `TEMP`、`TMP` 和 `CARGO_TARGET_DIR` 指向专用目录，执行 `node testing/d18/store.mjs`。写进程向真实展示库提交，刷净并正常退出后，才启动独立读进程。只传根会话、代际、条目键和修订，核实同一库、同一水位和无写入缺口，逐字段取到末段及流结束。
+  - **节点重启与实窗**　在独立的 `d18*` 测试根使用其 `target` 作构建目录，离线构建正式 Vue 资源后执行 `node testing/d18/build.mjs`、`node testing/d18/node.mjs <测试根> --desktop`。核对生产节点、嵌入同版 Vue 资源的 Tauri 观测副本及独立 WebView 配置。仅替换下行程序为离线 ACP 驱动。主、对照会话各提交一次，核对实际启动参数和协议请求。待两轮结束，关窗并有序停止前台节点。确认退出后用同版新进程打开同一隔离根。从正常历史页取得实际引用，交错调用 `history_detail`。另请求错误会话、修订、字段及越界偏移。
+  - **连续性**　在重启后的节点上连续两次新开实窗。先浏览，再交错点击四字段的展开及继续读取。逐段采集实际渲染文本，另核请求和回执。分别收起重展、切至对照会话再返回，重读两个正文首段。比对冷读前后两库业务记录、驱动活动和历史水位。按 VMSG-001 回归普通复制并检查未恢复 TXT 另存为。记录进程身份、时序和退出码，核验本轮资源回收。观测副本不得打包，不使用安装版、已有用户数据或真实模型。
+- 预期结果：展示窗口仍受独立上限保护，按 UTF-8 字符边界保留首尾并精确统计窗口省略量。原例终序为 2，展示头尾分别为 104841、157260 字节，含标记共 262141 字节，省略 437921 字节。新写入的可用原文引用报告 700022 字节且无实际丢弃，重开前后均能完整读回。核心消息、公开推理、差异及关键事实保真，计划与审批保留原语义。合法图片去重、各自授权，伪装载荷不提取。压缩对象只复用一致内容，追加不重写已封存段。
+  - 无超时、冲突或中途刷净时，2 条同批只提交 1 笔数据事务，65 条按 64、1 分两批提交 2 笔。中途刷净隔开前后两条。默认窗口从批首计时，后续更新不延长窗口，未满批静默后自动落盘。同锚仅留一条最新记录，追加有序、覆盖语义保持，未提供的字段不丢失，各根与主子互不串写。原文逐事件核验，事务提交后才确认成功并释放相应预算。冲突不覆盖已保存原文，失败事务无部分提交或虚假确认，失败后释放预算，缺口与水位按受影响的根和代际核对，正常对照根无缺口。
+  - 正向样本列表和预览页零正文解压，详情每次返回 1～65536 字节，解压至多 131072 字节，读取不写对象。每段绑定同会话、代际、作用域、条目键、字段和修订。从偏移 0 按实际解码字节连续推进，末段恰达 700022 且无下一偏移。四字段分别逐字节和 SHA-256 一致，含跨段多字节字符、原换行、末尾标记、制表符和两个空格，总计 2800088 字节。展示库、节点、两轮实窗各自独立满足，不以摘要或预览代替正文。
+  - 每轮实窗点击前零详情请求，四字段各 11 段共 44 段，另两次首段重读从零开始。控制帧不超过 256 KiB，每字段最多显示四段，末段后无续读，切换后不混用其他会话或字段的内容。实收启动参数与登记值一致，正文无注入，无额外配置覆写。冷读无新增驱动启动、探测、原生恢复、重发或业务写入。普通复制保留，无专用另存入口。正向样本读写进程均正常退出，强杀、超时或缺少清理证据不计通过。
+  - 合法共享引用仍可读，失效、越权、错配和越界请求拒绝。缺源、损坏、写缺口、精简与读取失败可区分，无假完成或用预览补造丢失内容。超出在途预算时显式报缺口，提交后释放占用，不能以窗口代替原文。提交失败及中断不越过已提交水位，缺口重开后可辨。取消与迟到结果不污染新目标。冷态精简后仅移除展示侧外置指针与 `text` 分段，原文分段、校验分段及仍被有效引用的共享压缩对象完整留存；旧折叠前修订拒读，新修订在冷重开前后均完整读回本版保留的原文且重复精简严格幂等；仅当全部引用解除归零（如非共享独占 `tz-*` 折叠或彻底硬删）时物理对象才被清理回收。
 
 ### IMB-026 引用与冷态折叠
 

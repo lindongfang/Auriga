@@ -46,7 +46,7 @@
 |---|---|---|
 | 开发 Vue 功能模块 | [模块依赖方向](architecture/frontend/overview.md#21-依赖方向)与[编码规范](architecture/frontend/coding.md) | 共享数据查[状态归属](architecture/frontend/state.md#状态归属与更新路径)，新增界面查[设计系统](architecture/frontend/design-system.md)，调用宿主查[通信入口](architecture/frontend/overview.md#25-后端通信统一入口) |
 | 开发通用组件、调整样式与键盘交互 | [设计系统](architecture/frontend/design-system.md)与[组件编码规范](architecture/frontend/coding.md#组件与组合式函数) | 提取公共组件查[组件归属与复用](architecture/frontend/overview.md#32-组件归属与复用)，跨区域焦点查[浮层调度](architecture/frontend/overview.md#33-浮层与焦点调度) |
-| 调查会话切换异常 | [工作台规格](../openspec/specs/desktop-workbench/spec.md)、[工作台增量](../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)与[会话切换](architecture/frontend/state.md#会话-a-输出时切到-b) | 旧请求覆盖新视图查[过期结果处理](architecture/frontend/state.md#异步并发与过期结果处理)，事件缺失查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
+| 调查会话切换异常 | [工作台规格](../openspec/specs/desktop-workbench/spec.md)与[会话切换](architecture/frontend/state.md#会话-a-输出时切到-b) | 旧请求覆盖新视图查[过期结果处理](architecture/frontend/state.md#异步并发与过期结果处理)，事件缺失查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
 | 状态管理、异步并发与会话切换 | [状态归属与更新路径](architecture/frontend/state.md#状态归属与更新路径)与[异步处理](architecture/frontend/state.md#异步并发与过期结果处理) | 跨模块写入查[模型读写权限](architecture/frontend/overview.md#23-模型读写权限)与[写入规范](architecture/frontend/coding.md#状态与写入)，局部刷新查[订阅粒度](architecture/frontend/state.md#vue-响应式与订阅粒度)，换代或跳号查[增量续接](architecture/protocol.md#cursorstream-增量定序与续接) |
 
 ### 测试与专项工作
@@ -109,7 +109,7 @@
 | [功能对照表](plans/frontend-refactor/mapping.md) | 按场景关联原实现、Vue 实现、迁移策略、长期用例与回归入口，跟踪迁移状态、验收证据及旧实现与测试去向 |
 | [产品差异](plans/frontend-refactor/differences.md) | 区分已确认方向与待决问题，按实施阶段跟踪规格冲突与取代顺序 |
 | [产品发布验收](plans/product-release-acceptance/overview.md) | 发布条件、原始场景与[遗留事项清单](plans/product-release-acceptance/ledger.md)，承接本次整合受环境、授权限制的分项和有据的历史治理 |
-| [前后端整合与切换](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-20 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证与首次使用。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。复工查[执行记录](../openspec/changes/integrate-vue-workbench/plan.md)和[任务](../openspec/changes/integrate-vue-workbench/tasks.md) |
+| [前后端整合与切换](plans/frontend-integration-prep/integration-plan.md) | [D-01 至 D-20 决策](plans/frontend-integration-prep/decisions-needed.md)、七批顺序、协议差异、后端改动举证与首次使用。复验查[后端专项交接](plans/frontend-integration-prep/backend-blockers.md)。整合结论查[WP7 签收](../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同轮终判-016f8341)和[归档任务](../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tasks.md) |
 | [工作台原型](prototypes/auriga_agent.html) | 随产品迭代的视觉与交互参考，不能证明功能已经交付 |
 
 ## 其他依据

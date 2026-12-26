@@ -4,27 +4,27 @@
 
 ## 规格取代顺序
 
-Vue 唯一生产入口和旧前端彻底清退是已确定的技术方向。以下追溯各阶段原约束与取代范围，按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 在同一整合变更执行清退，实际生效范围以相应增量规格及归档结果为准。
+Vue 唯一生产入口和旧前端彻底清退是已确定的技术方向。以下追溯各阶段原约束与取代范围，按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 在同一整合变更执行清退，现行行为见[桌面壳](../../../openspec/specs/desktop-shell/spec.md)和[工作台](../../../openspec/specs/desktop-workbench/spec.md)长期规格。
 
 | 原阶段 | 当时约束 | 取代范围 |
 |---|---|---|
-| 工程基座编码前 | [桌面壳规格](../../../openspec/specs/desktop-shell/spec.md#L37)要求 SolidJS、旧三层依赖和框架规则，[DESK-006](../../../testing/suites/desktop-shell/tests.md#L63)绑定旧控件 | [壳增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)改为唯一 Vue 生产入口与隔离预览。采用新模块边界及模板检查，保持两包隔离、无障碍、内容安全和双内核验证 |
-| 工作台骨架编码前 | [主题与布局](../../../openspec/specs/desktop-workbench/spec.md#L125)和[根入口](../../../openspec/specs/desktop-workbench/spec.md#L336)指定默认主题、三栏及旧视图栈 | 确认下表的默认外观、布局、窄窗和 Esc 次序，给出适用入口与断点两侧的行为用例。原型固定场景可以用于对照，不据此改生产默认值 |
-| 会话闭环编码前 | [消息渲染](../../../openspec/specs/desktop-workbench/spec.md#L165)指定 SolidJS 节点，输入与预览用例依赖旧入口 | 在 Vue 范围改为受控结构渲染，保留不可信内容安全断言。同步单按钮、排队与停止的取代场景，确认纯附件接管规则 |
+| 工程基座编码前 | [桌面壳规格](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/openspec/specs/desktop-shell/spec.md#L37)要求 SolidJS、旧三层依赖和框架规则，[DESK-006](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/testing/suites/desktop-shell/tests.md#L63)绑定旧控件 | [壳增量](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/specs/desktop-shell/spec.md)改为唯一 Vue 生产入口与隔离预览。采用新模块边界及模板检查，保持两包隔离、无障碍、内容安全和双内核验证 |
+| 工作台骨架编码前 | [主题与布局](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/openspec/specs/desktop-workbench/spec.md#L125)和[根入口](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/openspec/specs/desktop-workbench/spec.md#L336)指定默认主题、三栏及旧视图栈 | 确认下表的默认外观、布局、窄窗和 Esc 次序，给出适用入口与断点两侧的行为用例。原型固定场景可以用于对照，不据此改生产默认值 |
+| 会话闭环编码前 | [消息渲染](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/openspec/specs/desktop-workbench/spec.md#L165)指定 SolidJS 节点，输入与预览用例依赖旧入口 | 在 Vue 范围改为受控结构渲染，保留不可信内容安全断言。同步单按钮、排队与停止的取代场景，确认纯附件接管规则 |
 | 协作与设置编码前 | 审阅、子代理、设置、用量与本地偏好存在行为或数据差异 | 确认返回路径、权限、数据来源及不可用状态。需要新宿主接口或持久化能力时先定义相应契约、迁移与失败用例 |
 | 正式切换前 | [工作台规格](../../../openspec/specs/desktop-workbench/spec.md)与旧预览、测试入口仍有绑定 | 确立 Vue 唯一生产入口，移除旧框架强制项及临时双入口约定，逐项迁移仍有效的检查与验收场景 |
 
 ## 已确认的输入方向
 
-按[活跃回合的新增消息](../../architecture/backend/harness.md#活跃回合的新增消息)保留单一主按钮和平台排队，不迁移[旧输入区规格](../../../openspec/specs/desktop-workbench/spec.md#L327)中的转向按钮、快捷键或命令调用。
+按[活跃回合的新增消息](../../architecture/backend/harness.md#活跃回合的新增消息)保留单一主按钮和平台排队，不迁移[旧输入区规格](https://github.com/lindongfang/Auriga/blob/0d0b12824b5559e03007a483b6556e36b99bfe37/openspec/specs/desktop-workbench/spec.md#L327)中的转向按钮、快捷键或命令调用。
 
-**取代范围**　[工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)中的「Vue 普通会话输入、共享队列和停止」取代旧输入区的转向入口。按修订后的 WKBN-037 与 VPRM 系列用例核验，外部接管另按 VEXT 验证。
+**取代范围**　[工作台增量](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/specs/desktop-workbench/spec.md)中的「Vue 普通会话输入、共享队列和停止」取代旧输入区的转向入口。按修订后的 WKBN-037 与 VPRM 系列用例核验，外部接管另按 VEXT 验证。
 
 - 运行中有草稿时，主按钮和 Enter 均提交排队。已有 3 条待发消息时保留草稿、附件及引用，不再提交。运行中无草稿时主按钮仍可停止。即使旧节点报告 `supportsSteer: true`，也不出现转向入口，Ctrl/⌘+Enter 不派发消息。
 
 ## 源方案差异与本次取代范围
 
-下表记录立项前差异。[整合决策](../frontend-integration-prep/decisions-needed.md)与[工作台增量](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)已确定 Vue 工作台的默认外观、五区、逐层返回、设置、单按钮和接管正文。历史用量不推算全局统计，窗口偏好按 [ADR-0047](../../architecture/decisions.md#adr-0047-桌面界面偏好由前端本地保存) 执行。原生产约束仅用于追溯。
+下表记录立项前差异。[整合决策](../frontend-integration-prep/decisions-needed.md)与[工作台增量](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/specs/desktop-workbench/spec.md)已确定 Vue 工作台的默认外观、五区、逐层返回、设置、单按钮和接管正文。历史用量不推算全局统计，窗口偏好按 [ADR-0047](../../architecture/decisions.md#adr-0047-桌面界面偏好由前端本地保存) 执行。原生产约束仅用于追溯。
 
 | 主题 | 原规格或实现 | 原型目标与原始差异 |
 |---|---|---|

@@ -1,12 +1,12 @@
 # Vue 工作台验证指南
 
-这些场景用于验证[前端架构](../../docs/architecture/frontend/overview.md)。执行前按[重构方案](../../docs/plans/frontend-refactor/overview.md)确认入口和已接入能力。行为预期依据[桌面工作台规格](../../openspec/specs/desktop-workbench/spec.md)及[本次增量](../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)。未确认的[产品差异](../../docs/plans/frontend-refactor/differences.md)单列，不计为通过。
+这些场景用于验证[前端架构](../../docs/architecture/frontend/overview.md)。执行前按[重构方案](../../docs/plans/frontend-refactor/overview.md)确认入口和已接入能力。行为预期依据[桌面工作台规格](../../openspec/specs/desktop-workbench/spec.md)。未确认的[产品差异](../../docs/plans/frontend-refactor/differences.md)单列，不计为通过。
 
 [工程检查](../../docs/architecture/frontend/coding.md#工程门禁与反例)先验证扫描范围和反例。性能测量同时记录平台、版本和入口，系统级目标见[质量基线](../../docs/architecture/operations.md#3-性能与资源质量基线)。
 
 ## 生产与预览构建隔离
 
-从仓库根运行 `npm run check:web`，按受测提交记录工作区差异、平台、工具版本、用例发现与实际执行数。对照[壳增量](../../openspec/changes/integrate-vue-workbench/specs/desktop-shell/spec.md)核实下列条件。
+从仓库根运行 `npm run check:web`，按受测提交记录工作区差异、平台、工具版本、用例发现与实际执行数。对照[桌面壳规格](../../openspec/specs/desktop-shell/spec.md#L78)核实下列条件。
 
 | 检查 | 操作与通过条件 |
 |---|---|
@@ -17,7 +17,7 @@
 
 ### 本地运行
 
-在根目录先执行 `npm ci`、`npm ci --prefix clients`，按 [README](../../README.md#快速开始) 准备两种浏览器。正式与预览都从 [vue/index.html](../../clients/apps/desktop/vue/index.html) 加载 [vue/main.ts](../../clients/apps/desktop/vue/main.ts)，共用同一工作树的协议包和 [Vite 配置](../../clients/apps/desktop/vite.config.ts)。运行结果查[整合记录](../../openspec/changes/integrate-vue-workbench/plan.md)。
+在根目录先执行 `npm ci`、`npm ci --prefix clients`，按 [README](../../README.md#快速开始) 准备两种浏览器。正式与预览都从 [vue/index.html](../../clients/apps/desktop/vue/index.html) 加载 [vue/main.ts](../../clients/apps/desktop/vue/main.ts)，共用同一工作树的协议包和 [Vite 配置](../../clients/apps/desktop/vite.config.ts)。运行结果查[整合记录](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md)。
 
 | 入口 | 构建 | 输出（相对 `clients/apps/desktop`） | 用途 |
 | --- | --- | --- | --- |
@@ -62,17 +62,17 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 
 | 模式 | 核对范围及额外输入 |
 | --- | --- |
-| `Empty` | 在全新空数据根只读切换目录、会话、归档，核对本机在线、管理入口和独立状态响应。关窗后同一节点仍在线，显式停机后核对受控驱动没有启动、双库中会话与展示内容均为空。见 [VSMS-008](../../openspec/changes/integrate-vue-workbench/tests.md#vsms-008-windows-隔离空宿主只读验证) |
-| `SharedQueue`、`SharedApproval` | 每次开启两扇普通 Vue 窗口，共用本轮独立节点，使用两个隔离的 WebView 配置目录。先让两端均取得可用操作，再用线程屏障同时调用窗口控件，必须实测两次调用重叠。队列争最后一格，检查接纳、明确拒绝、保留草稿和三项取消。审批同时选相反结果，检查两端收敛、审计、原生实收与零覆写。调用重叠只代表客户端竞争，节点按协议串行处理。见 [IVW-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-016-普通双进程的会话共享队列和审批闭环) |
+| `Empty` | 在全新空数据根只读切换目录、会话、归档，核对本机在线、管理入口和独立状态响应。关窗后同一节点仍在线，显式停机后核对受控驱动没有启动、双库中会话与展示内容均为空。见 [VSMS-008](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#vsms-008-windows-隔离空宿主只读验证) |
+| `SharedQueue`、`SharedApproval` | 每次开启两扇普通 Vue 窗口，共用本轮独立节点，使用两个隔离的 WebView 配置目录。先让两端均取得可用操作，再用线程屏障同时调用窗口控件，必须实测两次调用重叠。队列争最后一格，检查接纳、明确拒绝、保留草稿和三项取消。审批同时选相反结果，检查两端收敛、审计、原生实收与零覆写。调用重叠只代表客户端竞争，节点按协议串行处理。见 [IVW-016](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-016-普通双进程的会话共享队列和审批闭环) |
 | `SharedQuestions`、`SharedChild` | 使用上述两个窗口与屏障。多题给出冲突答案，核对去重后的选项、两端回看、实际答复及下一次审批取消。子代理一端接收实时事件，另一端重开后先按需展开子代理。检查两端子详情各有一张只读待办，主画布各有唯一操作，核对相反裁决和后续跳过。断言两种操作均保存正确来源 |
-| `ExternalPreview`、`ExternalRegister`、`ExternalSend` | 分别用新根先建立一条普通对照会话，显式打开目录菜单，翻页预览第二个受控原生线程。依次在独立运行中退出、仅登记、带正文发送接管。停机后比较双库与原生实收，预览不写入、登记不发送、提交不附加预览正文。在 `clients` 目录先 `npm run build`，再用 `node node_modules/@playwright/test/cli.js test --config playwright.host-vue.config.ts tests/host/vue-external.spec.mjs` 跨内核验证[首次跟随后实际发送](../../clients/tests/host/vue-external.spec.mjs)。见 [VEXT-001 至 003](../../openspec/changes/integrate-vue-workbench/tests.md#vext-001-目录入口分页与驱动切换) |
+| `ExternalPreview`、`ExternalRegister`、`ExternalSend` | 分别用新根先建立一条普通对照会话，显式打开目录菜单，翻页预览第二个受控原生线程。依次在独立运行中退出、仅登记、带正文发送接管。停机后比较双库与原生实收，预览不写入、登记不发送、提交不附加预览正文。在 `clients` 目录先 `npm run build`，再用 `node node_modules/@playwright/test/cli.js test --config playwright.host-vue.config.ts tests/host/vue-external.spec.mjs` 跨内核验证[首次跟随后实际发送](../../clients/tests/host/vue-external.spec.mjs)。见 [VEXT-001 至 003](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#vext-001-目录入口分页与驱动切换) |
 | `Loop` | 真实桌面启动独立节点，新建与冷读、普通与大文件、任务区、发送、允许一次、停止跟随、重开、中断。核对受控 Codex 的原文、覆写与审批响应 |
 | `Config` | 使用相同的受控 Codex。验证设置、主题、冷热新建、已取消选择、两个工作区、未声明模型及按需探测，核对两次启动、每条连接的请求序号与 8 个回合的原生参数。失败时只附请求号数字或无效标识，不能输出请求内容 |
 | `Acp` | 将 `MockPath` 与 `Driver` 摘要换成下述 Windows 静态 `mock_acp_harness`。验证首次发现、缓存、新建、连续多轮、数值审批选项、队列、中断及重启续聊。同一会话重启前后驱动复用请求号 9001，先选数字 `42`，再选字符串 `allow_once`，两张卡和两条审计必须各自匹配。停机后逐帧核对受控驱动实收和合成双库，结束项的合帧正文按存储约定核对空串，取消还要核对单独的原生请求与响应 |
 | `Compose`、`Queue` | 既有会话收到多字节长文后重读预览和详情，确认编辑并回退重发，核查原文、工作区文件与裁决来源。挂起审批时三条入队、第四条保留草稿、停止和长文回填。各在独立的根执行 |
 | `Frames` | 受控驱动按五个文件屏障暂停，真实主子各约 2 MiB，核对追加导致旧读取失效、UTF-8 边界、尾段和发送次数。256 KiB 封装边界另按 IVW-011 验证 |
 | `Maintenance` | 在隐藏进程中也按严格 UTF-8 读取诊断 JSON，避免默认代码页损坏多字节字段。合成会话完成后归档，检查账单、停用测试驱动的增删、瘦身、诊断、备份摘要与同版 CLI 回读。仅展示恢复命令，不执行恢复 |
-| `Compact` | [IVW-023](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-023-真实文件工作树和运维往返) 的非空瘦身分项。可用 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-compact.test.mjs` 复核 D-18 共享对象保留与全局零引用物理回收离线判据。实窗使用普通 Vue 程序、与 `Acp` 相同的 Windows 静态驱动及三项已核实摘要，Node 须提供 `node:zlib` 的 `zstdCompressSync`（离线反例）和 `zstdDecompressSync`。测试根独立启用受控 ACP v2，在窗口显式发送 `acp029-ansi-dup-delegation`，归档后停机，按合成输入核对 65536 与 18 字节的三类分段（展示 `text` 2 行、原文 `raw_message` 2 行、校验 `witness-raw_message-*` 2 行）、共享的 2 个 `tz-seg-*` 压缩对象、末段指针、原文清单哈希、引用和逐段解压原文。再启动，核对账单、取消零派发、首次确认瘦身、处理数、自动刷新及重复确认幂等。展示侧按原文与冷态预览的字节差（64620 字节）核对逻辑释放量；因共享的 2 个 `tz-seg-*` 仍被 D-18 原文与校验分段有效引用，真实物理释放为 0 个文件（0 B），账单外置与总文件字节按实保留且不虚报清零。第三次启动同根回读账单和主子历史，并在窗口通过新修订按 D-18 详情接口分两段（65536 + 18）完整读回 65554 字节原文。每轮退出后只读核对双库、受保护原文与终态、展示分段清除、原文/校验分段与共享对象留存及下行零新增实收。另保留全局零引用物理回收正对照（独立独占 `tz-*` 折叠或彻底硬删归零清理）与 `Maintenance` 零项对照 |
+| `Compact` | [IVW-023](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-023-真实文件工作树和运维往返) 的非空瘦身分项。可用 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-compact.test.mjs` 复核 D-18 共享对象保留与全局零引用物理回收离线判据。实窗使用普通 Vue 程序、与 `Acp` 相同的 Windows 静态驱动及三项已核实摘要，Node 须提供 `node:zlib` 的 `zstdCompressSync`（离线反例）和 `zstdDecompressSync`。测试根独立启用受控 ACP v2，在窗口显式发送 `acp029-ansi-dup-delegation`，归档后停机，按合成输入核对 65536 与 18 字节的三类分段（展示 `text` 2 行、原文 `raw_message` 2 行、校验 `witness-raw_message-*` 2 行）、共享的 2 个 `tz-seg-*` 压缩对象、末段指针、原文清单哈希、引用和逐段解压原文。再启动，核对账单、取消零派发、首次确认瘦身、处理数、自动刷新及重复确认幂等。展示侧按原文与冷态预览的字节差（64620 字节）核对逻辑释放量；因共享的 2 个 `tz-seg-*` 仍被 D-18 原文与校验分段有效引用，真实物理释放为 0 个文件（0 B），账单外置与总文件字节按实保留且不虚报清零。第三次启动同根回读账单和主子历史，并在窗口通过新修订按 D-18 详情接口分两段（65536 + 18）完整读回 65554 字节原文。每轮退出后只读核对双库、受保护原文与终态、展示分段清除、原文/校验分段与共享对象留存及下行零新增实收。另保留全局零引用物理回收正对照（独立独占 `tz-*` 折叠或彻底硬删归零清理）与 `Maintenance` 零项对照 |
 | `Approval`、`RestartApproval` | 两次显式裁决后在同一进程或节点重启后继续，逐件核对审批编号、选项、原生响应、卡片和来源审计 |
 | `Files` | 先执行 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-files.test.mjs`。用 `--observe-files` 生成独立观察副本，核对 `testOnly=files`。使用静态 Codex 和预先核实的三项摘要，在全新仓库的同一路径提交两种内容并保留第三种工作区内容。实窗依次核对历史补丁原件、当前与基线跨段中文、反向选择、内存复制、行号引用及定位。检查实际下行仅有显式一轮，离线复核双库、压缩历史段与原文件。仅在测试副本内派发带 Shift 的单击事件并观察内存剪贴板，不覆盖系统剪贴板或物理按键 |
 | `Workspace`、`Lifecycle` | 合成 Git 工程、文件与行内审阅，或目录创建、活动关窗、重附着和停机。另行运行 `Lifecycle -WindowButtons`，仅对本次普通程序的同一窗口检查三键、原生状态和 102 CSS 像素区域，关窗分支改用工作台关闭按钮。可选回环网关限隔离机器 |
@@ -81,9 +81,9 @@ if ($LASTEXITCODE) { throw 'native loop failed' }
 | `Latency` | 单独构建 `--observe-latency`，使用 [Windows 静态受控驱动](windows-node-desktop.md#3-普通窗口与受控长回合)中的 `mock_acp_harness` 替换 `MockPath` 及 `Driver` 哈希。独占机器测量，方法见下 |
 | `Handover` | 使用另一个独占输出和 `--observe-handover`。测试版在 Tauri 公共 API 调用处加计数及退订屏障，配合 `-Mode Handover` 复跑实际节点、真实窗口和新旧交叠。不得和 `--observe-refresh` 合用 |
 | `Fresh` | 仅给同一 Vue 桌面、独立节点和受控静态驱动的三个可信摘要。`fresh` 在全新合成根创建会话，实测写入和偏好，停机核对释放、备份及离线副本。`reopen` 只使用同版程序，检查身份、历史、权限、三项偏好和未重复执行。不接入旧程序或旧数据。附件组单独核对。安装事务另验 |
-| `Paste` | 先运行 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-paste.test.mjs testing/suites/desktop-workbench/vue-fresh.test.mjs`。另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。再有序退出窗口与节点，核实可重获锁，在停机时由测试侧只读核实原根会话的 `session_blob_refs` 与 `blobs`，按发送记录及合成样本确认正式引用和内容摘要。用同一对程序、原隔离配置和原根冷启后，以原授权打开实际恢复的原会话，向隔离观察窗提供经核实的三项本机附件标识，经桌面正式旁路逐件读取，再次停机后复核归属，逐份对照输入字节、身份、历史与权限，确认没有新下行、重新上传或发送。历史帧不提供附件标识，不猜测字段或将数据库交给页面。不得以热附着、副本或直接读磁盘替代。受控写队列交叠另见 [IVW-018](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
+| `Paste` | 先运行 `node --experimental-sqlite --test testing/suites/desktop-workbench/vue-paste.test.mjs testing/suites/desktop-workbench/vue-fresh.test.mjs`。另用 `--observe-paste` 与受控 Codex。测试副本显示四个合成文件按钮，UI 自动化逐次触发标准粘贴事件。核对超限未暂存、移除后释放和文本附件单发。在另一张图片已暂存但未发送时关闭窗口，保留原节点和驱动，重新附着后直接上传不同图片。核对旧临时图被回收、正式引用保留、图文和纯图片实际下行字节与零额外覆写。不访问系统剪贴板。再有序退出窗口与节点，核实可重获锁，在停机时由测试侧只读核实原根会话的 `session_blob_refs` 与 `blobs`，按发送记录及合成样本确认正式引用和内容摘要。用同一对程序、原隔离配置和原根冷启后，以原授权打开实际恢复的原会话，向隔离观察窗提供经核实的三项本机附件标识，经桌面正式旁路逐件读取，再次停机后复核归属，逐份对照输入字节、身份、历史与权限，确认没有新下行、重新上传或发送。历史帧不提供附件标识，不猜测字段或将数据库交给页面。不得以热附着、副本或直接读磁盘替代。受控写队列交叠另见 [IVW-018](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-018-br-02-同主体连接清理的三种顺序)。此项不覆盖原生文件选择器 |
 | `Receipts` | `--observe-receipts` 和受控 Codex，两个真实窗口分别指向独立 WebView 目录。第一窗口改名的成功回执暂扣，第二窗口再次改名后放行。复验一次回执不可用，检查可见提示、历史、命令标识、两库实收及重启后的状态 |
-| `Blob` | 在独立目录用 `--observe-blob` 构建 Vue 观察窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。过渡期旧入口的失败仅查[原始记录](../../openspec/changes/integrate-vue-workbench/plan.md)，不重跑或改判 |
+| `Blob` | 在独立目录用 `--observe-blob` 构建 Vue 观察窗。采用受控 Codex 作启动反例。空根要求不拉起驱动，无资源或内容安全策略异常。实收 11 次本机读取，核对边界、共享删除、关库后清理与日志。过渡期旧入口的失败仅查[原始记录](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md)，不重跑或改判 |
 | `Attachments`、`Resume` | 系统文件选择器、真实恢复需要独立环境。`-RealCodex` 另限事先授权、专用无个人记录的配置及独立核对的真实驱动与模型。不能以受控模拟替代 |
 
 单独验证附件旁路时，使用上面的 `$qa`、`$area` 和已核实的受控 Codex 驱动 `$driver`。保留普通组，另建 `Blob` 观察组。核对网页来源及程序摘要后执行，`--observe-blob` 不带参数。
@@ -113,7 +113,7 @@ if ($LASTEXITCODE) { throw 'concurrent refresh failed' }
 
 延迟观察版在[单独网页](../suites/desktop-workbench/vue-latency.mjs)旁听既有事件。受控 ACP 输出微秒标记，预热一次后取二十次，从驱动写入至窗口收到增量，保留发送、接收与独立墙钟检查值。按最近秩统计第 95 百分位。丢失、重复、负值、换代、中断或不匹配的回执均不能报通过。首屏另从用户点击重开起计时，核对完整有效的历史与侧表、末轮正文在阅读区实际可见，使用下一次动画帧取保守上界。离线检查驱动进程及建会话、加载与发送次数、历史水位和轮次。`node --experimental-sqlite --test testing/suites/desktop-workbench/vue-latency.test.mjs` 可复核边界和拒绝反例。观察版对测量本身有开销，单列此结果，不用它替代普通 Vue 程序的启动测量。
 
-这里的受控样本固定为 21 轮，每轮各有一条输入、输出和正常结束记录。按 [IVW-021](../../openspec/changes/integrate-vue-workbench/tests.md#ivw-021-双内核工作台负载与阅读位置) 对账。实时终态为未合帧的显式 `null`，持久化终态为空串。前者在 `latency-samples.json` 中以 `endTypes` 的 21 个零记录，`identity` 在采样结束后按有序条目计算，离线从本轮停机副本独立复算。缺少任一字段、条目有误或计时异常均不能报通过，不从旧证据推算实时形态。只将预热轮排除在分位数统计外，仍核对全部 63 条。
+这里的受控样本固定为 21 轮，每轮各有一条输入、输出和正常结束记录。按 [IVW-021](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-021-双内核工作台负载与阅读位置) 对账。实时终态为未合帧的显式 `null`，持久化终态为空串。前者在 `latency-samples.json` 中以 `endTypes` 的 21 个零记录，`identity` 在采样结束后按有序条目计算，离线从本轮停机副本独立复算。缺少任一字段、条目有误或计时异常均不能报通过，不从旧证据推算实时形态。只将预热轮排除在分位数统计外，仍核对全部 63 条。
 
 复验两会话和交接同时发生时，换用 `--observe-handover` 的配套路径及摘要，传 `-Mode Concurrent -Overlap`。旧页先退出与旧退订延迟两种顺序交错执行。在最后一页，两会话都就绪后按流与代际确定共同起点。先处理审批，再结束另一路持续输出，最后送达上一页的原始退订。核对两路全部交叠事件序号、节点余量、旧标识清理和完整持久化。此前新页尚未打开的旧消息不在共同区间，全页仍检查重复与关闭后迟到帧。
 
@@ -131,7 +131,7 @@ DESK-003 用同版 `m3_desktop_shell` 的发行版测试程序。两种受控静
 
 ### Vue 同版重开与副本恢复
 
-[IVS-016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-016-vue-首次使用与同版重开) 在 `Fresh` 两段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、同版成对程序与受测提交。`Paste` 使用同一受测提交，在单独目录构建观察版。核对两组的普通网页、节点程序和静态驱动摘要相同，桌面程序摘要须不同。若两组输入不匹配，保留原结果，按相同输入另跑受影响组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
+[IVS-016](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivs-016-vue-首次使用与同版重开) 在 `Fresh` 两段实窗与有序停机后，再演练离线恢复。仅使用这一轮已核实、退出成功的合成根。先保留测试根名、预期输入哈希、同版成对程序与受测提交。`Paste` 使用同一受测提交，在单独目录构建观察版。核对两组的普通网页、节点程序和静态驱动摘要相同，桌面程序摘要须不同。若两组输入不匹配，保留原结果，按相同输入另跑受影响组，不能混搭程序。不得传入正在使用的根、个人目录、真实账号、登录配置或原生会话。
 
 从仓库根打开独立 PowerShell 7.4 以上会话。`$target` 是隔离的 Cargo 目标绝对路径，`$build` 为全新、仅本用户可写的工具目录。只使用仓库指定工具链和本轮受信任的产物。`$parent`、`$fresh`、`$paste` 分别来自本轮专用父目录、首次使用记录和附件记录。`scope` 为对应私有根的 `vi-` 名称，`inputs` 沿用启动前独立核实的 `-ExpectedHashes` 对象。
 

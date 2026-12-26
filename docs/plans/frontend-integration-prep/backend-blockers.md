@@ -1,10 +1,10 @@
 # Vue 工作台后端专项接入与复验
 
-下表记录已接入的修复和仍需实测的边界。后文是原触发条件、修复建议与交回要求，供复现及回归定位。已修复的问题从当前候选复验，只有复现原故障时才重新调查。行为与验收按 [D-15 至 D-18](decisions-needed.md#d-15-保留-windows-超长工作目录的切换阻断)、D-21、对应规格和原用例裁定。请在取得专项授权后，按 [OpenSpec 流程](../../../openspec/config.yaml)处理。不要将本机实验副本直接当成提交或修复结果。
+[WP7 终判](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同轮终判-016f8341)已通过。下表保留当时接入的修复和待实测边界。后文是原触发条件、修复建议与交回要求，供复现及回归定位。已修复的问题从当前候选复验，只有复现原故障时才重新调查。行为与验收按 [D-15 至 D-18](decisions-needed.md#d-15-保留-windows-超长工作目录的切换阻断)、D-21、对应规格和原用例裁定。请在取得专项授权后，按 [OpenSpec 流程](../../../openspec/config.yaml)处理。不要将本机实验副本直接当成提交或修复结果。
 
 ## 接入状态
 
-以 [WP7 同版记录](../../../openspec/changes/integrate-vue-workbench/plan.md#wp7-同版交付复验-854c65c8) 为准。相对恢复点 `3e6a2c4a` 保留已合入的后端专项。自 `66b7ba2e` 到 `854c65c8`，后端只有 EX-18 至 EX-20 的回归测试，未改变产品逻辑。
+以 [WP7 同版记录](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同版交付复验-854c65c8) 为准。相对恢复点 `3e6a2c4a` 保留已合入的后端专项。自 `66b7ba2e` 到 `854c65c8`，后端只有 EX-18 至 EX-20 的回归测试，未改变产品逻辑。
 
 | 专项 | 已证范围 | 仍需区分的条件 |
 | --- | --- | --- |
@@ -24,13 +24,13 @@
 
 ## 基线和证据等级
 
-- 原三项位置按整合提交 `3e6a2c4a0939a9bf136a6224047be4d95e53b691` 标注。复核至 `c368357c`，这三项对应的产品代码未变，专项按符号复定位。对照后端 `d194c78e`。三项对应的既有代码路径在整合前已存在，不能据此豁免整合验收。另查[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md#verification-results)中的原始失败、勘误及 EX-11、EX-13。
+- 原三项位置按整合提交 `3e6a2c4a0939a9bf136a6224047be4d95e53b691` 标注。复核至 `c368357c`，这三项对应的产品代码未变，专项按符号复定位。对照后端 `d194c78e`。三项对应的既有代码路径在整合前已存在，不能据此豁免整合验收。另查[执行记录](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#verification-results)中的原始失败、勘误及 EX-11、EX-13。
 - 原三项的本机相对路径以 `D:\auri-vi-20261216\dot9b75a\` 为根。2026-12-18 核对到的文件列出 SHA-256，便于再次确认。旧 `testing/runs/integrate-vue-workbench/` 下的原始流水未在恢复时找到。只剩文件名的项目用于追溯条件，不能代替验收。另有非 Git 实验副本，不得混入受测源码。
 - 每次验证记录干净提交、测试叠加差异、锁、命令、目标与测试程序摘要、实际样本计数、退出码及清理。使用隔离导出、独占构建和合成目录。Windows 加载 [CI 测试进程所有者设置](../../../testing/ci/windows-owner.ps1)。只在输入、实现或受测环境有实质变化时复测已确认的失败。本轮没有修改这三个专项的后端产品实现，当前候选沿用已记录的原例和独立复核边界。
 
 ## Windows 长路径
 
-**分别判断四个节点环节，另查桌面窗口**。依据 [BR-05](../backend-refactor/remaining-issues.md#br-05)、[NPKG-005 第 2 至 5 步](../../../openspec/changes/package-windows-node-desktop/tests.md#npkg-005-双库独占恢复与故障隔离) 与 [IVS-008](../../../openspec/changes/integrate-vue-workbench/tests.md)。原关联编号为 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01 和 VI-046。
+**分别判断四个节点环节，另查桌面窗口**。依据 [BR-05](../backend-refactor/remaining-issues.md#br-05)、[NPKG-005 第 2 至 5 步](../../../openspec/changes/package-windows-node-desktop/tests.md#npkg-005-双库独占恢复与故障隔离) 与 [IVS-008](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md)。原关联编号为 DAEM-005-R1-WIN-LONG、HINTG-Q03、DREG-013、NPKG-Q01 和 VI-046。
 
 **当前整合口径（2026-12-19）**。NPKG-Q01 的部分长工作目录由 Windows `CreateProcessW` 直接返回错误 267，属于系统限制场景。该项在本次 Windows/Vue 整合中不再要求后端代码修复，原失败和复现资料继续作为专项交接依据。由于公开协议没有错误 267 字段，前端保持未知结果语义，提示提交未完成、正文已保留、附件需重新选择，且不会自动重发或改用替代路径。该口径不覆盖默认 WebView 配置目录长数据根反例，也不关闭 WPATH-T05 的首窗回收超时记录。
 
@@ -81,7 +81,7 @@ cargo test --locked --offline -p auriga-node --lib --all-features sess_005_full_
 
 **最小修复方向**。在同一个会话定序任务内划定一致水位并原子登记实时接收者，持有有界的留存序列，向接入层顺序交付 Reset、留存及其后的实时事件。保留内存与帧上限，避免在该任务内等待慢读者。对真正越界或积压无法继续的订阅按合同可靠发出滞后水位和明确的 `SubscriptionClosed(Lagged)`，与主动退订、撤权、停机分开处理。禁止只扩容队列、越过水位、静默断流、用历史回灌或客户端轮询重发代替交付。
 
-**回归和接入**。覆盖空环、无游标、最新及最早有效边界、早一条、255/256/257/511/512 帧与字节上限先触发、主子同根及多订阅。回放期间插入新事件，验证接缝无缺失、重复或乱序。慢端积压时健康端继续，取消、撤权、退出无挂起。核 [SESS-005、006](../../../testing/suites/session-execution/tests.md) 与 [IVW-008、009、011](../../../openspec/changes/integrate-vue-workbench/tests.md) 的本机和加密远程通道，Vue 仅按已应用位置续传，业务命令发一次。回退限对应节点改动，保持既有线协议，退回后恢复阻断。
+**回归和接入**。覆盖空环、无游标、最新及最早有效边界、早一条、255/256/257/511/512 帧与字节上限先触发、主子同根及多订阅。回放期间插入新事件，验证接缝无缺失、重复或乱序。慢端积压时健康端继续，取消、撤权、退出无挂起。核 [SESS-005、006](../../../testing/suites/session-execution/tests.md) 与 [IVW-008、009、011](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md) 的本机和加密远程通道，Vue 仅按已应用位置续传，业务命令发一次。回退限对应节点改动，保持既有线协议，退回后恢复阻断。
 
 ## 历史详情
 
@@ -99,11 +99,11 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 **最小修复方向**。在展示库单写事务内保留原 UTF-8 首尾窗口及精确累计损失，超过解压预算的保留文本改用现有 64 KiB 独立段。核实 `prepare`、`convert_legacy`、后续 Append / Replace、旧引用替换、回滚与垃圾回收。分段边界对齐字符，不能从用户正文中的分隔符反推截断元数据。只读端点不能隐式改库。若旧对象需格式迁移，先单独确认兼容与回退。禁止提高解压上限、缩窗、先重开、用摘要替换正文或把可截断规则扩到核心消息。
 
-**回归和接入**。页保留 Truncated 和丢弃量，对已保留的连续正文详情核 Complete。逐次 Base64 解码后比较原字节，每次取 1 至 65536 字节，解压不超 131072 字节，下一偏移严格接续，末段无下一偏移。验证列表和页零解压、详情无写入、真实缺口与版本失效、重开前后、主子与分叉、重复追加及替换、旧对象、边界多字节、取消与失败回滚。联跑 `imb_025_per_field_writes_list_page_and_detail`、IMB-026、TRNS-038，核 [IVW 历史及详情](../../../openspec/changes/integrate-vue-workbench/tests.md) 的真实宿主读取和 Vue 请求归属。回退前用隔离副本验证旧读者识别新写入，禁止对用户库试降级。
+**回归和接入**。页保留 Truncated 和丢弃量，对已保留的连续正文详情核 Complete。逐次 Base64 解码后比较原字节，每次取 1 至 65536 字节，解压不超 131072 字节，下一偏移严格接续，末段无下一偏移。验证列表和页零解压、详情无写入、真实缺口与版本失效、重开前后、主子与分叉、重复追加及替换、旧对象、边界多字节、取消与失败回滚。联跑 `imb_025_per_field_writes_list_page_and_detail`、IMB-026、TRNS-038，核 [IVW 历史及详情](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md) 的真实宿主读取和 Vue 请求归属。回退前用隔离副本验证旧读者识别新写入，禁止对用户库试降级。
 
 ## VI-076 Windows 首次并发准备驱动目录
 
-**独立于原三项。以下为 Windows 修复前的复现记录。** 6.17 在 `c368357c` 的普通及解包程序发现。影响 [IVW-013](../../../openspec/changes/integrate-vue-workbench/tests.md#ivw-013-受控驱动实收参数与协议报文) 和依赖双驱动冷探测的连续性。一次打开新建表单，即使两个受控程序都已启用并可用，也可能仅有一个实际启动。短根也会出现，与 VI-046 的目录长度条件分开。此项按现有断言记录失败，未增设产品决策或授权。
+**独立于原三项。以下为 Windows 修复前的复现记录。** 6.17 在 `c368357c` 的普通及解包程序发现。影响 [IVW-013](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivw-013-受控驱动实收参数与协议报文) 和依赖双驱动冷探测的连续性。一次打开新建表单，即使两个受控程序都已启用并可用，也可能仅有一个实际启动。短根也会出现，与 VI-046 的目录长度条件分开。此项按现有断言记录失败，未增设产品决策或授权。
 
 **依据及边界**
 
@@ -115,7 +115,7 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 1. Windows x64 在全新隔离的短路径下建空数据根，先不创建 `runtime`。无需 Vue、节点、数据库、用户凭据或真实驱动。用同版 `auriga-platform`，两个线程等同一个 `Barrier::new(2)`，同时调用 `Directory::neutral(Some(&root), name, &OnceLock::new())`。两个 `name` 分别为 `acp-probe-cwd`、`codex-empty-cwd`。对每个返回值分别查目录身份、空目录和错误分类，并在同轮结束后检查子目录是否存在。每轮用独立新根。
 2. 对照组各用新根，第一组顺次调用，第二组先通过同一平台 API 取得并释放 `Directory::runtime(&root)` 再并发。预建只用于定位。单独保留控制组，不能把预建写进启动器、产品或正式验收。
-3. 本机 `testing/runs/integrate-vue-workbench/resume-3e6a/` 下的 `d20-directory-c368357c.rs` 为开发探针。`d20-directory-c368357c-a/inputs.json`（SHA-256 前 16 位 `a340aead50dd383e`）含工具、编译参数、库与输出摘要。按该记录在新目录编译后给程序一个不存在的绝对目录参数。核 `groups.csv` 的每一行，程序正常退出仅代表记录完成。新根并发 12/12 组各一侧 `Occupied / Validate / Some(32)`，同轮仅一个目标子目录可见。顺序和预备目录各 3/3 组双侧成功。实窗证据见[6.17 同版开发复核](../../../openspec/changes/integrate-vue-workbench/plan.md#617-唯一入口同版开发复核)。
+3. 本机 `testing/runs/integrate-vue-workbench/resume-3e6a/` 下的 `d20-directory-c368357c.rs` 为开发探针。`d20-directory-c368357c-a/inputs.json`（SHA-256 前 16 位 `a340aead50dd383e`）含工具、编译参数、库与输出摘要。按该记录在新目录编译后给程序一个不存在的绝对目录参数。核 `groups.csv` 的每一行，程序正常退出仅代表记录完成。新根并发 12/12 组各一侧 `Occupied / Validate / Some(32)`，同轮仅一个目标子目录可见。顺序和预备目录各 3/3 组双侧成功。实窗证据见[6.17 同版开发复核](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#617-唯一入口同版开发复核)。
 
 **最小建议和交回条件**
 
@@ -131,11 +131,11 @@ cargo test --locked --offline -p auriga-node --all-features --test transcript_an
 
 **复现与交接**　原件在 `testing/runs/integrate-vue-workbench/wp7-tester/wp7-driver-854c65c8/` 的 `VI-022.md`（`adee9b5153728b7c`）、`vi022-scope.json`（`01145e8b8de0534c`）及各自的输入、事件和日志。使用同一受控对端、两个本地路由和 5 + 3 轮正常交互。先注销本地路由，再各发一次退订。两版串行对照均收到 1 至 16，并发首组均收到 1 至 14、16、15。以未改的接收断言验明。真实场景分别见 `shell-release-config-01.json`（`fcb2422ce7d4094f`）和 `-02.json`（`7836705552d1dbdb`）。
 
-**修复与复验**　用户要求由子 Agent 推进同连接发送定序。[EX-21](../../../openspec/changes/integrate-vue-workbench/plan.md#ex-21-同一连接请求定序) 已在 `e650b40e` 单独实施，其他后端范围保持冻结。开发侧固定交错已从实收 2、1 变为 1、2。以下实现约束在后续回归继续适用。保留当前顺序判据，核实共用编号空间的普通请求、退订和非阻塞中断。先在连接定序之外准备参数，待发送时在同一条连接内为取号、最终封装、待决登记和成功入队统一定序，区间外等待回应。单独挪动取号位置仍有被另一请求插入的可能。保留同一会话已经确定的语义顺序，并测量大字段的额外复制和等待成本。处理取消、编码失败、排队已满、超时和连接关闭，防止阻塞中断或遗漏清理。不得把记录排序后再比对、删除断言、重发请求或让前端串行等待掩盖问题。
+**修复与复验**　用户要求由子 Agent 推进同连接发送定序。[EX-21](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#ex-21-同一连接请求定序) 已在 `e650b40e` 单独实施，其他后端范围保持冻结。开发侧固定交错已从实收 2、1 变为 1、2。以下实现约束在后续回归继续适用。保留当前顺序判据，核实共用编号空间的普通请求、退订和非阻塞中断。先在连接定序之外准备参数，待发送时在同一条连接内为取号、最终封装、待决登记和成功入队统一定序，区间外等待回应。单独挪动取号位置仍有被另一请求插入的可能。保留同一会话已经确定的语义顺序，并测量大字段的额外复制和等待成本。处理取消、编码失败、排队已满、超时和连接关闭，防止阻塞中断或遗漏清理。不得把记录排序后再比对、删除断言、重发请求或让前端串行等待掩盖问题。
 
 **接入条件**　先按同样输入验证串行和并发，复核响应归属、每路恰好一次注销和退订、共享守护进程关闭及两实例独立。再以修复提交构建普通桌面并重跑 IVW-013 的配置及相关驱动场景，由独立验收者按原条件核实。出现回归时仅撤回专项改动，保留此次原件和未通过状态。
 
-**同版复核**　`853d8a59` 的[独立验收及同轮审查](../../../openspec/changes/integrate-vue-workbench/plan.md#wp7-请求顺序与实窗交付复验-853d8a59)核实原接收顺序。普通与解包 A 的两进程分别按原序收到 1 至 16 和 1、2，未重排。19 项边界组涵盖两入口、位数变化、4 MiB、超限后续号、末号竞争与回应匹配。VI-022 原问题关闭。IVW-013 的完整驱动选项、继承、原生引用及恢复仍须各自验收。此轮未再修改后端产品。
+**同版复核**　`853d8a59` 的[独立验收及同轮审查](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-请求顺序与实窗交付复验-853d8a59)核实原接收顺序。普通与解包 A 的两进程分别按原序收到 1 至 16 和 1、2，未重排。19 项边界组涵盖两入口、位数变化、4 MiB、超限后续号、末号竞争与回应匹配。VI-022 原问题关闭。IVW-013 的完整驱动选项、继承、原生引用及恢复仍须各自验收。此轮未再修改后端产品。
 
 ## CSTR-010 工作树展示路径的旧专项判据
 

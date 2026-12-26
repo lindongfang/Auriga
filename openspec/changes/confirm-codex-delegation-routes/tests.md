@@ -2,7 +2,7 @@
 
 ## 共用执行条件与真实边界
 
-- CDRT-001 至 CDRT-009 全部必验。按[提案](proposal.md)覆盖内部调整，主归属 `acp-driver`，交叉核对 [ACP-035、ACP-036](../../../testing/suites/acp-driver/tests.md#L311) 与 [SESS-011](../../../testing/suites/session-execution/tests.md#L124) 的相关约束。保留原有用例及其适用范围。
+- CDRT-001 至 CDRT-009 全部必验。按[提案](proposal.md)覆盖内部调整，主归属 `acp-driver`，交叉核对 [ACP-035、ACP-036](../../../testing/suites/acp-driver/tests.md#L313) 与 [SESS-011](../../../testing/suites/session-execution/tests.md#L128) 的相关约束。保留原有用例及其适用范围。
 - 基线 `c7caae438ec822607ef163d63ab18712916167e4` 与 `fd86034a04fbccdff6e9bfd7a4e0d974f04da34b` 仅有上一批验收记录差异。`testing/runs/backend-baseline/batch2-before.txt` 和 `testing/runs/backend-baseline/batch2-legacy.txt` 仅证明旧入口已有覆盖。开发者先在未改生产代码上加 CDRT-005 的受管回归和可用旧入口执行的对照，留存跨树失败断言、实收帧与进程的脱敏统计。修复后同输入、特性和期望复跑。独立验收核对前后测试差异，编译失败、超时或未触发混合通知均不能证明原缺陷。
 - 从仓库根目录按 [README](../../../README.md#快速开始) 和[受管测试指南](../../../testing/guides/driver-conformance.md)准备依赖，同一工作树的测试和夹具使用同一构建目录。仅用合成数据和本次构建的受管程序。隔离登录环境、工作区、数据目录、进程登记及所需的本机端口。用有界等待和明确的收发信号控制顺序，排空两侧事件后检查遗漏、重复及迟到项。成功、失败、取消和超时均释放本次资源，核对系统和受管登记中本次进程归零，清理本次临时目录。
 - 所有涉及下行的 L5/L6 均按[设计对照表](design.md#出站启动参数与线缆-json-对照表)核对适用阶段。用受管进程实收的启动参数、进程号和完整原始帧逐连接比对，包含通知、辅助请求及无方法名的回复。动态编号按本次请求逐个关联。核对未改项零覆写、恢复不回写观测或历史、无额外探测、启动、重发或热绑定变序。合成原文只在临时夹具内比较，失败只报告类别和计数，禁止打印原始帧、路径、环境或敏感标记。真实账号及付费模型禁用，[真实驱动专项](../../../docs/plans/backend-refactor/overview.md#专项验证)单列 `not-run`，不据此推断模型缓存命中率。

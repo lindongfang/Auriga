@@ -16,7 +16,7 @@
 ## 当前状态
 
 - **已交付主干能力**：三平台无头宿主与 `auri` 管理/探针 CLI、Tauri v2 多节点桌面工作台、Direct TLS 1.3 纯协议远程网关、RFC 9180 HPKE 加密远程通知摘要，以及 Draft 2020-12 协议 Schema 与确定性 `auri probe` 联调底座。
-- **当前分支**使用 Vue 作为唯一桌面工作台。整合验收与发布验收分开记录，受测版本、已验证范围与未通过项见[整合记录](openspec/changes/integrate-vue-workbench/plan.md)。
+- **当前分支**使用 Vue 作为唯一桌面工作台。整合验收与发布验收分开记录，受测版本、已验证范围与未通过项见[整合记录](openspec/changes/archive/2026-12-26-integrate-vue-workbench/plan.md#wp7-同轮终判-016f8341)。
 - **产品行为**以[长期规格](openspec/specs/)和适用的[活动变更增量](openspec/changes/)为准。历史交付记录见 [OpenSpec 归档](openspec/changes/archive/)。
 
 ## 快速开始

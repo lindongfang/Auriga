@@ -1,8 +1,9 @@
 # session-execution 长期验收套件
 
 - 对应长期规格：openspec/specs/session-execution/spec.md
-- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071, WGIT-007, WGIT-008, WGIT-009, IMB-010, IMB-011, IMB-016, IMB-027, CPN-001, CPN-002, CPN-003, CPN-004, CPN-005, CPN-006, CPN-007
-- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md, openspec/changes/archive/2026-12-14-merge-control-plane-into-node/tests.md
+- Stable IDs: SESS-001, SESS-002, SESS-003, SESS-004, SESS-005, SESS-006, SESS-007, SESS-008, SESS-009, SESS-010, SESS-011, SESS-012, SESS-013, SESS-014, SESS-015, SESS-016, SESS-017, SESS-018, DAEM-012, SESS-020, SESS-021, SESS-022, SESS-023, SESS-024, SESS-025, SESS-026, SESS-027, SESS-028, SESS-029, SESS-030, SESS-031, SESS-032, SESS-033, SESS-034, SESS-035, SESS-036, SESS-037, SESS-038, SESS-039, SESS-040, SESS-041, SESS-042, SESS-043, SESS-044, SESS-045, SESS-046, SESS-047, SESS-048, SESS-049, SESS-050, SESS-051, SESS-052, SESS-053, SESS-054, SESS-055, SESS-056, SESS-057, SESS-058, SESS-059, SESS-060, SESS-061, SESS-062, SESS-063, SESS-064, SESS-065, SESS-066, SESS-067, SESS-068, SESS-069, SESS-070, SESS-071, WGIT-007, WGIT-008, WGIT-009, IMB-010, IMB-011, IMB-016, IMB-027, CPN-001, CPN-002, CPN-003, CPN-004, CPN-005, CPN-006, CPN-007, IVL-001, IVL-002, IVL-003, IVL-004, IVL-005
+- Source definitions: openspec/changes/archive/2026-12-02-m1-headless-session-loop/tests.md, openspec/changes/archive/2026-12-03-m2-collab-idempotency-approvals/tests.md, openspec/changes/archive/2026-12-03-m2-lifecycle-external-backup/tests.md, openspec/changes/archive/2026-12-03-m2-subagent-tree-pi-compat/tests.md, openspec/changes/archive/2026-12-05-acp-prewarm-and-read-warmer/tests.md, openspec/changes/archive/2026-12-06-codex-superset-control-plane/tests.md, openspec/changes/archive/2026-12-06-control-session-rename-b01/tests.md, openspec/changes/archive/2026-12-06-driver-model-permission-switch/tests.md, openspec/changes/archive/2026-12-06-elicitation-barrier-b06/tests.md, openspec/changes/archive/2026-12-06-fix-queued-prompt-lifecycle/tests.md, openspec/changes/archive/2026-12-06-git-worktree-isolation/tests.md, openspec/changes/archive/2026-12-07-contract-cleanup-cln01/tests.md, openspec/changes/archive/2026-12-07-control-session-init-config-cp01/tests.md, openspec/changes/archive/2026-12-10-p3-qa1-harness-alignment-428/tests.md, openspec/changes/archive/2026-12-11-acp-url-elicitation-reverse-notice-420/tests.md, openspec/changes/archive/2026-12-12-fix-watch-summary-refresh/tests.md, openspec/changes/archive/2026-12-12-harness-capabilities-session-options-498/tests.md, openspec/changes/archive/2026-12-12-isolate-root-session-recovery/tests.md, openspec/changes/archive/2026-12-12-isolate-shared-server-hot-bindings/tests.md, openspec/changes/archive/2026-12-12-session-recovery-enforcement/tests.md, openspec/changes/archive/2026-12-12-track-permission-mode-discovery/tests.md, openspec/changes/archive/2026-12-14-harden-workspace-git/tests.md, openspec/changes/archive/2026-12-14-integrate-main-backend/tests.md, openspec/changes/archive/2026-12-14-merge-control-plane-into-node/tests.md, openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md
+- [IVL-001 至 IVL-005 的共用执行条件与真实边界](../../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#共用执行条件与真实边界)
 
 ## 需求关联
 
@@ -58,6 +59,9 @@
 | openspec/specs/session-execution/spec.md | 受管工作树清理须具备可复核的归属证据 | 首次清理归属不足 | PLAT-023、WGIT-007、WGIT-009、IMB-027 |
 | openspec/specs/session-execution/spec.md | 受管工作树清理须具备可复核的归属证据 | 已验证移除途中发生解绑或路径替换 | WGIT-008、WGIT-009 |
 | openspec/specs/session-execution/spec.md | 持久和瞬态命令共享请求键 | 跨窗口同键异参 | IMB-015 |
+| openspec/specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 最后断开与新暂存的三种时序 | IVW-018、IVL-001、IVL-002 |
+| openspec/specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 连续重连与迟到操作隔离 | IVW-018、IVL-002、IVL-003、IVL-004、IVL-005 |
+| openspec/specs/session-execution/spec.md | 同主体断开与重连时临时附件的归属和清理 | 旁路先上传与已授权连接接手 | IVL-001、IVL-003、IVL-004、IVL-005 |
 
 ## Cases
 
@@ -570,3 +574,53 @@
 - 用例级别：L5/L6
 - 操作步骤：按 SESS-022 执行迁入 Node 的入口及会话测试和 `cargo test --locked -p auriga-node --test codex_app_server_interop`。用 LocalOwner、RemoteClient、LocalAdmin、RemoteNotifier 分别调用带 effort 的 SessionPrompt 与 ExternalSessionPrompt、SessionSteer、SessionFork、SessionReview。冷态切换驱动握手能力后重试 effort、fork、review。无回合和活跃时分别插话，模拟服务先接收再返回 activeTurnNotSteerable 并继续原流。忙碌、有排队输入及空闲时分别派生和审查，核对源与派生快照，分别等待审查完成和在途取消。
 - 预期结果：后两角色均获 Unauthorized，下行调用为零。前两角色按握手刷新后的能力裁决。无回合插话被拒，活跃插话直发且 expectedTurnId 等于权威原生回合 ID，拒收仅使该请求返回 InvalidRequest，原流持续至完成。忙碌或排队时不可派生或审查。空闲派生获得独立逻辑与原生会话、独立代际，源时间线与快照不变。审查进入常规回合与看门狗监管，完成和取消均回到空闲。
+
+### IVL-001 控制连接并存与最后注销
+
+- 用例级别：L5
+- 操作步骤：通过普通入口和远程预认证入口分别核对授权复核、登记与对端收到 `Welcome` 的顺序。同一核验主体开两条连接，由一端上传，另一端分别认领、显式释放不同样本。另留未认领图，按两种顺序断开。分别在登记后令授权复核失败、欢迎帧发送失败，覆盖仍有同主体连接和只剩本条两种情况。以 HINTG-015 的宿主停机作对照。
+  - 在远程授权复核完成与首帧发布之间设置屏障，分别并发撤销、重配对。控制两种先后，直接排空节点内部出站通道至结束，记录首帧、后续帧及注销次数，失效后用旧连接尝试发送命令。
+  - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
+- 预期结果：每条连接只握手一次，登记与复核均在欢迎帧可见前完成。并存连接共享有效租约。计数从 2 到 1 不清理，从 1 到 0 才封存并清理本组一次，失败路径不遗留登记或重复注销。普通断开待清理返回后才结束读端。仅宿主停机允许先结束通道，原任务仍等清理及已获提交资格的事务收尾。
+  - 成功接入的首帧为唯一的 `Welcome`。若先发出 `Goodbye`，其后不得再发 `Welcome`。失效原因与操作一致，每条已登记连接恰好注销一次，旧授权不再受理命令。
+  - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。
+
+### IVL-002 临时租约交接、连续重连和倒序清理
+
+- 用例级别：L5
+- 操作步骤：用独立执行线程和屏障控制最后注销与下一次同主体暂存。第一组先完成旧清理再暂存。第二组停在旧清理入队前，新连接先完成暂存并查实落盘。第三组让清理与暂存同时在途，分别阻塞先进入写线程的一方，确认另一方已提交给写队列再放行，交换先后。另连续两次归零重连，三批各留不同临时图，第三批另用第一批已主动释放的标识暂存新图，再倒序放行前两批清理。单独重放一次旧清理验证幂等。暂停期间查询登记、让另一主体建连，另测同毫秒操作。
+  - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
+- 预期结果：新连接无需等旧通道结束。登记与其他主体建连不被旧清理阻塞。交叠组有两个调用同时在途及写线程串行处理的证据。逐次只回收该次封存的旧临时项，重复处理无新增删除，异主体和正式引用不变。最后一批能正常认领，余下临时项仅在其自身最后断开时回收。排空后无已回收对象的历史清单残留。
+  - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。
+
+### IVL-003 独立旁路的先行上传与迟到正文
+
+- 用例级别：L5
+- 操作步骤：沿 DESK-005、RMTG-004 分测本机旁路和远程 HTTPS。分别在无控制连接时合法上传、首条连接收到欢迎帧后立即上传，随后由同主体认领。在核权后读取正文前拦住旧上传，跨最后断开和重连后放行，另测新组先以相同标识上传不同正文。再在旧上传已进入写入时暂停，待重连后放行。远程另测提交前撤权、重配对与仅通知角色，本机核对无写权及自报其他归属。
+  - 另设无同名项的排队组。待旧旁路读完正文、授权与前置检查均通过，将任务停在阻塞执行队列中、尚未送至单写线程时，允许本次旧组清理先执行并完整返回。核对同名行与文件均不存在后放行旧任务，等其返回并排空写线程，再让新组用同一标识暂存不同内容并认领。内存端口在实际写入前作同序对照。
+  - 远程 HTTPS 另运行 `cargo test --locked -p auriga-node --all-features --test m4_remote_gateway_and_tls -- sideband::ivl_003_https_replace_same_device_authorization_before_body_commit --exact --test-threads=1`。在隔离测试身份实收 `100 Continue` 后、正文提交前做同设备重配对，保持同一宿主与网关。放行旧正文，新授权复用同一图片标识，继续两批认领、断开、重连和交付。
+  - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
+- 预期结果：授权先于读取正文，上传归属取自核验主体。先传后连及欢迎后立即上传均可正常认领一次。读正文前已固定归属，迟到正文不能转入新组或覆盖同标识新内容。旧组在途写入若成功且未转正则由旧组回收。无权或失效授权不产生新租约或引用，过期租约不可认领，拒绝不泄漏内容。旧回执不改变后续有效暂存。
+  - 清理先完成的排队组中，旧任务不得成功发布。放行后至新组写入前，旧行、文件及内存租约均不得出现。新组同标识暂存成功，认领和交付仅一次且内容为新图。另在新组先写的对照组核实旧任务不能覆盖新图。
+  - 必须命中该例。旧授权被拒且无行、文件或引用，新授权可重新暂存、认领并且只交付一次。控制连接重新授权或仅撤销不能证明这一旁路顺序。
+  - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。
+
+### IVL-004 迟到释放、批量认领与已获提交资格的事务
+
+- 用例级别：L5
+- 操作步骤：对旧连接的释放、普通发言、排队输入、追加及外部接管，分别在异步任务已派发尚未执行、幂等检查、恢复或执行体等待时暂停。清理旧租约后，同主体以原标识合法暂存不同内容，再放行旧操作。另在原组内重复显式释放、用不同主体尝试释放与认领。将有效图与异组、过期或无效图混合提交。沿 DBND-007 在取得提交资格前撤回或超时，取得资格后另测断连、迟到提交成功和真实提交失败，保留已接纳队列项作对照。
+  - 按 SESS-007 由受控协议对端在同一节点、同一有效授权主体下跨租约组复用 `(clientId, requestId)`。分别挂起已进入幂等处理的释放和带图发言，重连后提交同号同参，确认合并等待再放行。另在旧组成功释放 X 后重连，新组以 X 暂存新图，在原运行期缓存内重放原释放。对成功的普通发言、追加和外部接管按持久记录有效期重放。在途及已缓存两种情况下分别对照同号异参，再执行独立新操作。
+  - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
+- 预期结果：旧操作只作用于原组，不能删除、覆盖或转正同标识新图。重复合法释放幂等，越权及正式引用释放被拒。非法批次无部分转正、消息、入队或实发，新图可由新组正常使用。最早到期点及原五秒撤回窗口不延长。已取得资格的事务等待原结果，成功只认领一次，失败整批回滚，不因应答迟到重投。已排队正式引用仍保留，出队不二次认领。按 IVW-013 核实受控驱动实收与缓存边界。
+  - 租约分组不改变去重键。在途同参合并并取得原结果。释放仅复用有效运行期缓存，发言、追加和外部接管按原持久规则复用成功结果。跨组重放均无第二次释放、认领、入队或下行，新图 X 完整可用。同号异参返回 `InvalidRequest` 且无副作用。新操作用新号，前端不自动重发。
+  - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。
+
+### IVL-005 真实展示库重开与无标记临时项
+
+- 用例级别：L5
+- 操作步骤：保留合法旁路先传且未建连的临时图、已转正图、他人图和内部只读对象。排空写线程并关闭存储，重开同根。分组验证无进程内标记的旧行由原主体认领、释放、过期清理，另测越权、未清旧行碰撞、用无标记操作访问重开后新组。分别注入事务回滚和删除文件失败，解除故障后复查待回收及同标识重新登记的对象。
+  - 重开后另留原主体未过期的无标记临时图 X。首组仅接入，不上传也不认领，最后断开后暂停其清理。第二组先暂存 Y，再分别尝试认领和释放 X，查验后才放行首组清理。另用独立样本按 IVL-002 再次归零重连，倒序放行第二组、首组清理。
+  - **整合**　在 Windows 隔离根完整执行本例所有正反序列，逐项核对 Linux、macOS 目标编译和静态检查，在可执行的隔离客体另作补验。**发布**　在 Linux 和 macOS 原生环境各用独立根按相同顺序完整复验。
+- 预期结果：重开仍按原归属、租期、临时态和引用判定，无标记不授予处理新组的权限。未合法释放前不覆盖，回滚不丢失原租约。成功释放、过期或转正后清除对应临时标记。待回收对象可重试，已有有效记录或引用的文件不被误删。正式引用、他人图及内部只读对象按原规则保留。协议、数据库结构、主体字段及日志不含租约组标识。
+  - 首组即使没有上传也接手 X。其清理返回前，第二组不得认领或释放 X，操作后 X 仍为原临时项。首组清理后 X 行与文件均消失，仍在线的第二组 Y、他人图及正式引用不变。倒序组中 Y 由第二组清理，首组仅清 X，最新组仍可暂存、认领及正常释放未转正项。
+  - 各平台按实际命中、顺序与状态变化独立判断。整合不允许缺少可执行的竞争顺序或以串行代替重叠，客体和交叉检查不得代签原生发布结果。

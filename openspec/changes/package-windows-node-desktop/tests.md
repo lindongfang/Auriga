@@ -44,7 +44,7 @@
 | openspec/specs/control-store/spec.md | 持久命令回执的隔离与生命周期 | 静默期间改名及重放、异参冲突与结果不可用、扩展变更原子提交与恢复 | NPKG-004、NPKG-005 |
 | openspec/specs/session-transcript/spec.md | 有界时间窗批量合并落盘与零阻塞缺口降级 | 队列满与写入失败时零阻塞标记写入缺口 | NPKG-005 |
 | openspec/specs/session-transcript/spec.md | 会话级活跃脏表隔离与崩溃恢复水位读取 | 脏表精准隔离崩溃会话与损坏库保守降级 | NPKG-005 |
-| openspec/specs/desktop-shell/spec.md | 桌面前端 SolidJS 工具链、五道样式防线与双内核自动化门禁 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | NPKG-006 |
+| openspec/specs/desktop-shell/spec.md | Vue 桌面单入口与跨平台工程边界 | 静态安全边界、五道样式防线与 Playwright 双内核回归通过 | NPKG-006 |
 | openspec/specs/desktop-shell/spec.md | Tauri v2 桌面壳分离构建与 `AttachedOwnerPipe` 自动附着 | 无头与桌面二进制特性隔离及自动拉起附着与重启连续性 | NPKG-001、NPKG-007、NPKG-008 |
 | openspec/specs/desktop-shell/spec.md | 主窗口活跃任务关窗拦截确认、异常断连受控重连与桌面管道联合验收 | 活跃任务关窗拦截保留后台运行与断连受控重连不删锁 | NPKG-007、NPKG-008 |
 

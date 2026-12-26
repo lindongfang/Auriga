@@ -42,7 +42,7 @@ npm run check:package:windows -- --out "$area\a" --sha256 $hashA --scratch "$are
 
 1. 核对 `pair.json` 中 `desktop.frontendDist` 固定为 `../dist/web`。`webBuild` 记录 [Vite 构建](../../clients/apps/desktop/vite.config.ts)在网页目录外生成的 `clients/apps/desktop/dist/web-build.json` 的文件名、字节数和 SHA-256。按该记录核实正式模块图与输出，逐一回读 `web` 记录的所有网页、静态和异步资源。
 2. 用 `desktop.depInfo` 和发行目标 `auri-desktop.d` 核实实际程序路径和网页来源。对照同一目标的 `tauri-codegen-assets` 缓存及[程序中实际嵌入的资源](../ci/windows/embedded-assets.mjs)，逐一核实 `desktop.embedded` 中的名称、字节数和 SHA-256。HTML 经 Tauri 处理内容安全策略后重新序列化，原始与嵌入摘要分别保存。其他资源核对原始字节。保留原构建目录供复读。任一制品来源不符、资源缺失、目录错误、混入预览或摘要不一致时均须拒绝。
-3. 运行 `node --test testing/ci/windows/workbench.test.mjs` 验证已撤销选项、预览混入等拒绝条件。按 [IVS-013 至 016](../../openspec/changes/integrate-vue-workbench/tests.md#ivs-013-windows-默认安装包构建和来源回读)分别保存普通程序、解包启动、首次使用及同版重开的证据。实装与维护只在获授权且可还原的独立环境验证。
+3. 运行 `node --test testing/ci/windows/workbench.test.mjs` 验证已撤销选项、预览混入等拒绝条件。按 [IVS-013 至 016](../../openspec/changes/archive/2026-12-26-integrate-vue-workbench/tests.md#ivs-013-windows-默认安装包构建和来源回读)分别保存普通程序、解包启动、首次使用及同版重开的证据。实装与维护只在获授权且可还原的独立环境验证。
 
 ## 2. 独立客户端与本人授权
 
