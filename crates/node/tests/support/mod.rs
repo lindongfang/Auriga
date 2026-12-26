@@ -896,6 +896,89 @@ pub fn parse_mock_codex_wire_log_strict(
     })
 }
 
+/// 仅用于测试进程的哑占位订阅器，防止 `tracing-core` 0.1.36 在进程内仅有单个线程局部
+/// `Dispatch` 存活时将 `Dispatchers::has_just_one` 置为 `true` 并退回查询当前线程
+/// `dispatcher::get_default()`，从而避免并发无订阅测试线程把共享 callsite 兴趣缓存污染为
+/// `Interest::never()`。该占位器不安装为全局订阅器，不记录任何事件，且将 `max_level_hint`
+/// 固定为 `OFF`，不抬高全局过滤级别，也不遮盖实例间日志隔离。
+struct MultiDispatcherAnchor;
+
+impl tracing::Subscriber for MultiDispatcherAnchor {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::never()
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(tracing::metadata::LevelFilter::OFF)
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, _: &tracing::Event<'_>) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn ensure_multi_dispatcher_callsite_registry() {
+    static ANCHORS: std::sync::OnceLock<[tracing::Dispatch; 2]> = std::sync::OnceLock::new();
+    let _ = ANCHORS.get_or_init(|| {
+        [
+            tracing::Dispatch::new(MultiDispatcherAnchor),
+            tracing::Dispatch::new(MultiDispatcherAnchor),
+        ]
+    });
+}
+
+/// 单宿主实例独占的线程局部脱敏轮转日志订阅器夹具（禁止以全局订阅遮盖隔离）。
+pub struct ScopedTestLogger {
+    writer: auriga_node::test_support::logging::RotatingLogWriter,
+    dispatch: tracing::Dispatch,
+}
+
+impl ScopedTestLogger {
+    /// 为指定日志目录创建唯一独立的写入器与线程局部 `Dispatch`，并保持多订阅器 callsite 注册路径生效。
+    #[must_use]
+    pub fn for_dir(log_dir: &Path) -> Self {
+        ensure_multi_dispatcher_callsite_registry();
+        let writer = auriga_node::test_support::logging::RotatingLogWriter::new(
+            auriga_node::test_support::logging::RotatingLogConfig::for_dir(log_dir),
+            false,
+        );
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(writer.clone())
+            .with_ansi(false)
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        Self { writer, dispatch }
+    }
+
+    /// 在当前线程激活该实例专属日志订阅器；守卫离开作用域后自动恢复先前订阅器。
+    #[must_use]
+    pub fn enter(&self) -> tracing::dispatcher::DefaultGuard {
+        tracing::dispatcher::set_default(&self.dispatch)
+    }
+
+    /// 刷新并关闭写入器句柄，禁用后续迟到写入，确保断言前已落盘且不混入其他实例事件。
+    pub fn close_and_disable(&self) {
+        self.writer.close_and_disable();
+    }
+}
+
 /// 递归扫描目录下所有常规文件并检查是否出现任意违禁明文子串。
 pub fn assert_dir_zero_secret_occurrences(dir: &Path, forbidden_secrets: &[&str]) {
     let mut stack = vec![dir.to_path_buf()];

@@ -33,7 +33,6 @@ use auriga_node::test_support::harness_adapter::{
     PluginHostOptions,
 };
 use auriga_node::test_support::host_paths::HostPaths;
-use auriga_node::test_support::logging::{RotatingLogConfig, RotatingLogWriter};
 use auriga_node::test_support::login_env::LoginEnvProvider;
 use auriga_node::test_support::session_hub::{
     DEFAULT_IDLE_RECLAIM_SECONDS, DEFAULT_SHARED_SERVER_HOT_LRU_CAPACITY,
@@ -55,8 +54,9 @@ use auriga_protocol::{
 use auriga_transcript_store::{TurnPageDirection, blob_file_path};
 use serde_json::{Value, json};
 use support::{
-    AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir, admit_remote_client_grant,
-    assert_dir_zero_secret_occurrences, find_mock_acp_exe, live_os_process_ids,
+    AcceptMatchingTestJws, InProcessProtocolClient, ScopedTestLogger, TempTestDir,
+    admit_remote_client_grant, assert_dir_zero_secret_occurrences, find_mock_acp_exe,
+    live_os_process_ids,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -219,6 +219,68 @@ fn assert_dir_has_non_empty_logs_and_zero_secrets(log_dir: &Path, forbidden_secr
     assert_dir_zero_secret_occurrences(log_dir, forbidden_secrets);
 }
 
+#[derive(Debug, Eq, PartialEq)]
+struct InstanceLogAudit {
+    file_count: usize,
+    total_bytes: u64,
+    started_events: usize,
+    shutdown_events: usize,
+    own_node_id_hits: usize,
+    peer_node_id_hits: usize,
+}
+
+fn inspect_instance_logs_redacted(
+    log_dir: &Path,
+    own_node_id: &str,
+    peer_node_id: &str,
+) -> InstanceLogAudit {
+    let mut audit = InstanceLogAudit {
+        file_count: 0,
+        total_bytes: 0,
+        started_events: 0,
+        shutdown_events: 0,
+        own_node_id_hits: 0,
+        peer_node_id_hits: 0,
+    };
+    for entry in fs::read_dir(log_dir).expect("read log_dir").flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let bytes = fs::read(&path).expect("read log file");
+        audit.file_count += 1;
+        audit.total_bytes = audit
+            .total_bytes
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        let text = String::from_utf8_lossy(&bytes);
+        audit.started_events += text.matches("Auriga 无头守护宿主初始化完成").count();
+        audit.shutdown_events += text
+            .matches("Auriga 无头守护宿主已完成五步确定性停机")
+            .count();
+        audit.own_node_id_hits += text.matches(own_node_id).count();
+        audit.peer_node_id_hits += text.matches(peer_node_id).count();
+    }
+    audit
+}
+
+fn assert_instance_logs_isolated_and_clean(
+    label: &str,
+    log_dir: &Path,
+    own_node_id: &str,
+    peer_node_id: &str,
+    forbidden_secrets: &[&str],
+) {
+    assert_dir_has_non_empty_logs_and_zero_secrets(log_dir, forbidden_secrets);
+    let audit = inspect_instance_logs_redacted(log_dir, own_node_id, peer_node_id);
+    assert!(
+        audit.started_events == 1
+            && audit.shutdown_events == 1
+            && audit.own_node_id_hits >= 1
+            && audit.peer_node_id_hits == 0,
+        "实例 {label} 业务日志归属或隔离不符合预期（脱敏计数）：{audit:?}"
+    );
+}
+
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|win| win == needle)
 }
@@ -278,15 +340,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
     let (mut cfg, ws, log_dir) = base_host_config(&tmp, "main");
     let control_db_path = cfg.paths.control_db.clone();
     let harness_cfg_path = cfg.paths.data_dir.join("harness-config.json");
-    let _log_guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(RotatingLogWriter::new(
-                RotatingLogConfig::for_dir(&log_dir),
-                false,
-            ))
-            .with_ansi(false)
-            .finish(),
-    );
+    let logger = ScopedTestLogger::for_dir(&log_dir);
+    let log_guard = logger.enter();
     let mock_codex_exe = find_mock_codex_exe().to_string_lossy().into_owned();
     let missing_acp_exe = tmp.sub("missing-codex-acp").to_string_lossy().into_owned();
     cfg.harness_registry = HarnessRegistryConfig::from_lookup(|k| match k {
@@ -519,6 +574,8 @@ async fn d1_plugin_routing_declarative_acp_and_anti_injection_e2e() {
     drop(remote);
     drop(owner);
     host.shutdown().await;
+    drop(log_guard);
+    logger.close_and_disable();
     assert_dir_has_non_empty_logs_and_zero_secrets(
         &log_dir,
         &["CUSTOM_ARG_SENTINEL", "SECRET_ARG_INJECT"],
@@ -2592,15 +2649,8 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
     let tmp_rel = TempTestDir::new("d9-reload-env");
     let dump_file = tmp_rel.sub("reload-dump.json");
     let (mut cfg_rel, ws_rel, log_rel) = base_host_config(&tmp_rel, "reload");
-    let _log_guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(RotatingLogWriter::new(
-                RotatingLogConfig::for_dir(&log_rel),
-                false,
-            ))
-            .with_ansi(false)
-            .finish(),
-    );
+    let logger_rel = ScopedTestLogger::for_dir(&log_rel);
+    let log_guard = logger_rel.enter();
     let capture_calls = Arc::new(AtomicUsize::new(0));
     let capture_calls_ref = Arc::clone(&capture_calls);
     let dump_path_str = dump_file.to_string_lossy().into_owned();
@@ -2683,7 +2733,9 @@ async fn d9_whitelist_generation_swap_and_reload_env_local_only_e2e() {
     drop(remote_rel);
     drop(owner_rel);
     host_rel.shutdown().await;
-    assert_dir_zero_secret_occurrences(&log_rel, &["TOP_SECRET_ENV_VAL_999"]);
+    drop(log_guard);
+    logger_rel.close_and_disable();
+    assert_dir_has_non_empty_logs_and_zero_secrets(&log_rel, &["TOP_SECRET_ENV_VAL_999"]);
 }
 
 #[tokio::test]
@@ -2713,15 +2765,8 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     let data_dir_b = cfg_b.paths.data_dir.clone();
     let blobs_dir_b = cfg_b.paths.blobs_dir.clone();
 
-    let log_guard_b = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(RotatingLogWriter::new(
-                RotatingLogConfig::for_dir(&log_b),
-                false,
-            ))
-            .with_ansi(false)
-            .finish(),
-    );
+    let logger_b = ScopedTestLogger::for_dir(&log_b);
+    let log_guard_b = logger_b.enter();
     let host_b = HeadlessHost::start(cfg_b).expect("start host B");
     // 保留较长清理延迟（30s 默认），确保在实例 A 启动扫孤儿时，实例 B 的临时 localImage 处于真实活跃期。
     host_b
@@ -2925,15 +2970,8 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     fs::create_dir_all(blob_orig_a.parent().expect("parent")).expect("mkdir blob A");
     fs::write(&blob_orig_a, &blob_a_bytes).expect("write blob A");
 
-    let log_guard_a = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(RotatingLogWriter::new(
-                RotatingLogConfig::for_dir(&log_a),
-                false,
-            ))
-            .with_ansi(false)
-            .finish(),
-    );
+    let logger_a = ScopedTestLogger::for_dir(&log_a);
+    let log_guard_a = logger_a.enter();
 
     // 启动实例 A（持 host.lock），必须清空自身新旧孤儿与配对正对照，不跟随诱饵误删外部目标，
     // 同时完好保留工作区原件、链接目标、A/B 永久附件正本与实例 B 活跃临时图（全部逐字节核验）。
@@ -2999,15 +3037,7 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     drop(log_guard_a);
 
     // 切换实例 B 为短延迟清理窗口并运行第 2 轮大图回合，实测回合终结后延迟异步删除 temp 文件并保留 blobs 正本。
-    let _log_guard_b2 = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(RotatingLogWriter::new(
-                RotatingLogConfig::for_dir(&log_b),
-                false,
-            ))
-            .with_ansi(false)
-            .finish(),
-    );
+    let turn2_guard_b = logger_b.enter();
     host_b
         .harness_adapter()
         .set_staged_attachment_cleanup_delay(Duration::from_millis(80));
@@ -3090,11 +3120,98 @@ async fn d11_startup_orphan_sweep_and_multi_instance_isolation_e2e() {
     );
 
     drop(client_b);
-    host_a.shutdown().await;
     host_b.shutdown().await;
+    drop(turn2_guard_b);
+    logger_b.close_and_disable();
 
-    assert_dir_has_non_empty_logs_and_zero_secrets(&log_a, &["SECRET_PROMPT_D11_B"]);
-    assert_dir_has_non_empty_logs_and_zero_secrets(&log_b, &["SECRET_PROMPT_D11_B"]);
+    let shutdown_guard_a = logger_a.enter();
+    host_a.shutdown().await;
+    drop(shutdown_guard_a);
+    logger_a.close_and_disable();
+
+    assert_ne!(host_a.node_id(), host_b.node_id());
+    assert_instance_logs_isolated_and_clean(
+        "A",
+        &log_a,
+        host_a.node_id(),
+        host_b.node_id(),
+        &["SECRET_PROMPT_D11_B"],
+    );
+    assert_instance_logs_isolated_and_clean(
+        "B",
+        &log_b,
+        host_b.node_id(),
+        host_a.node_id(),
+        &["SECRET_PROMPT_D11_B"],
+    );
+}
+
+#[test]
+fn d11_scoped_logger_survives_concurrent_unsubscribed_callsite_registration() {
+    use std::sync::Barrier;
+
+    fn emit_isolated_probe_event(instance_tag: &str, phase: &str) {
+        tracing::info!(
+            instance = instance_tag,
+            phase,
+            "d11_concurrent_callsite_probe"
+        );
+    }
+
+    let tmp = TempTestDir::new("d11-callsite-race");
+    let log_b = tmp.sub("inst-b-logs");
+    let log_a = tmp.sub("inst-a-logs");
+    fs::create_dir_all(&log_b).expect("mkdir log_b");
+    fs::create_dir_all(&log_a).expect("mkdir log_a");
+
+    let ready_to_register = Arc::new(Barrier::new(2));
+    let registered_by_peer = Arc::new(Barrier::new(2));
+    let peer_ready = Arc::clone(&ready_to_register);
+    let peer_done = Arc::clone(&registered_by_peer);
+
+    let unsubscribed_peer = std::thread::spawn(move || {
+        peer_ready.wait();
+        emit_isolated_probe_event("peer-unsubscribed", "unsubscribed");
+        peer_done.wait();
+    });
+
+    // 先仅创建单个实例 B 的局部日志器，验证无订阅并发线程抢先注册新 callsite 不会毒化兴趣缓存。
+    let logger_b = ScopedTestLogger::for_dir(&log_b);
+    let guard_b1 = logger_b.enter();
+    ready_to_register.wait();
+    registered_by_peer.wait();
+    emit_isolated_probe_event("inst-b", "phase-1");
+    drop(guard_b1);
+    unsubscribed_peer.join().expect("join unsubscribed peer");
+
+    // 再创建实例 A 局部日志器并演练 B -> A -> B 切换、单写入器复用及 close_and_disable 防迟到串写。
+    let logger_a = ScopedTestLogger::for_dir(&log_a);
+    let guard_a = logger_a.enter();
+    emit_isolated_probe_event("inst-a", "phase-a");
+    drop(guard_a);
+    logger_a.close_and_disable();
+
+    let guard_b2 = logger_b.enter();
+    emit_isolated_probe_event("inst-b", "phase-2");
+    drop(guard_b2);
+    logger_b.close_and_disable();
+
+    let late_guard_a = logger_a.enter();
+    emit_isolated_probe_event("inst-a-late", "after-close");
+    drop(late_guard_a);
+
+    assert_dir_has_non_empty_logs_and_zero_secrets(
+        &log_a,
+        &["peer-unsubscribed", "inst-b", "inst-a-late"],
+    );
+    assert_dir_has_non_empty_logs_and_zero_secrets(
+        &log_b,
+        &["peer-unsubscribed", "inst-a", "inst-a-late"],
+    );
+    let alpha_log = fs::read_to_string(log_a.join("auriga.log")).expect("read log_a");
+    let beta_log = fs::read_to_string(log_b.join("auriga.log")).expect("read log_b");
+    assert!(alpha_log.contains("phase-a"));
+    assert!(beta_log.contains("phase-1") && beta_log.contains("phase-2"));
 }
 #[cfg(windows)]
 #[ignore = "仅在隔离的 ea934a25 升级样本上执行"]

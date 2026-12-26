@@ -121,6 +121,46 @@ pub(crate) struct StagedBlobFile {
     pub(crate) disk_len: u64,
 }
 
+/// 只借用本批已写完的文件。标记、发布、回读和事务仍由单写线程按序执行。
+pub(crate) fn sync_staged_files(staged: &[StagedBlobFile]) -> std::io::Result<()> {
+    fn sync_slice(items: &[StagedBlobFile]) -> std::io::Result<()> {
+        for item in items {
+            let file = item.file.as_ref().ok_or(std::io::ErrorKind::InvalidInput)?;
+            file.sync_all()?;
+        }
+        Ok(())
+    }
+
+    // Windows 上逐件串行等待刷盘会累积整批延迟。大批最多借三个短期线程，
+    // 小批直接在写线程处理，线程创建失败的分片也由写线程接手。
+    #[cfg(windows)]
+    if staged.len() >= 8 {
+        const LANES: usize = 4;
+        let size = staged.len().div_ceil(LANES);
+        let (local, rest) = staged.split_at(size);
+        return std::thread::scope(|scope| {
+            let mut workers = Vec::with_capacity(LANES - 1);
+            let mut result = Ok(());
+            for slice in rest.chunks(size) {
+                match std::thread::Builder::new().spawn_scoped(scope, move || sync_slice(slice)) {
+                    Ok(worker) => workers.push(worker),
+                    Err(_) => result = result.and(sync_slice(slice)),
+                }
+            }
+            result = result.and(sync_slice(local));
+            // 即使某一片失败，也必须收回其余线程，避免清理与刷盘交叠。
+            for worker in workers {
+                let synced = worker
+                    .join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("临时文件同步线程异常退出")));
+                result = result.and(synced);
+            }
+            result
+        });
+    }
+    sync_slice(staged)
+}
+
 /// 将字节载荷写入临时文件但不立即 `sync_all` 或 `rename`，交由批量事务在提交前统一同步并发布。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stage_blob_temp(

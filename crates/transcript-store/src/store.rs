@@ -2708,7 +2708,7 @@ impl BatchWriteTracker {
             .insert(blob_id.to_owned(), (raw_len, raw_sha256_hex));
     }
 
-    /// 事务提交前将全部暂存的临时文件依次 `sync_all`、登记发布标记、原子重命名并回读验证。
+    /// 事务提交前将全部暂存的临时文件逐一 `sync_all`、登记发布标记、原子重命名并回读验证。
     pub(in crate::store) fn publish_staged_blobs(
         &mut self,
         blobs_dir: &Path,
@@ -2721,25 +2721,16 @@ impl BatchWriteTracker {
             self.staged_index.remove(&item.blob_id);
         }
 
-        // 1. 逐文件落盘同步并关闭临时文件句柄。
-        for (idx, item) in staged.iter_mut().enumerate() {
-            let Some(file) = item.file.take() else {
-                continue;
-            };
-            let sync_res = file
-                .sync_all()
-                .map_err(|err| TranscriptError::io("刷盘同步临时 Blob", err));
-            drop(file);
-            if let Err(err) = sync_res {
-                for rem in &mut staged[idx..] {
-                    drop(rem.file.take());
-                    let _ = std::fs::remove_file(&rem.tmp_path);
-                }
-                for done in &staged[..idx] {
-                    let _ = std::fs::remove_file(&done.tmp_path);
-                }
-                return Err(err);
+        // 1. 全批同步完成并释放句柄后，才允许发布或清理临时文件。
+        let synced = crate::blob::sync_staged_files(&staged);
+        for item in &mut staged {
+            drop(item.file.take());
+        }
+        if let Err(err) = synced {
+            for item in &staged {
+                let _ = std::fs::remove_file(&item.tmp_path);
             }
+            return Err(TranscriptError::io("刷盘同步临时 Blob", err));
         }
 
         // 2. 在任何重命名之前落盘崩溃恢复发布标记（单对象沿用单文件标记，多对象合并单一批标记）。
@@ -6090,6 +6081,43 @@ fn query_storage_stats_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn staged_sync_failure_prevents_publication_and_cleans_every_slice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "staged-sync-{:016x}",
+            auriga_platform::random::generate_host_boot_id()?
+        ));
+        std::fs::create_dir(&dir)?;
+        let mut tracker = BatchWriteTracker::new(now_unix_ms());
+        for index in 0..13 {
+            tracker.staged_blobs.push(crate::blob::stage_blob_temp(
+                &dir,
+                &format!("tz-{index:016x}"),
+                b"test",
+                "other",
+                4,
+                "",
+                &mut tracker.ensured_shards,
+            )?);
+        }
+        // 末片用真实只读句柄触发刷盘失败，前面各片均不得发布。
+        let last = tracker.staged_blobs.last_mut().expect("last staged file");
+        let read_only = std::fs::File::open(&last.tmp_path)?;
+        assert!(read_only.sync_all().is_err());
+        last.file = Some(read_only);
+        assert!(matches!(
+            tracker.publish_staged_blobs(&dir),
+            Err(TranscriptError::Io { .. })
+        ));
+        assert!(tracker.newly_written_files.is_empty());
+        assert!(tracker.batch_markers.is_empty());
+        std::fs::remove_dir(dir.join("tz"))?;
+        std::fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn trns_002_window_deadline_is_anchored_to_first_arrival()
