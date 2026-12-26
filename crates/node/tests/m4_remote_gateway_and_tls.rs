@@ -1,7 +1,9 @@
 //! Milestone 4-2 远程纯协议网关、Direct TLS 1.3、`/blobs` 旁路、2A 配对窗口与脱敏全链路集成测试。
 //!
-//! 覆盖范围：`RMTG-001` ~ `RMTG-005`、`DAEM-017`、`DAEM-018`。
+//! 覆盖范围：`RMTG-001` ~ `RMTG-005`、`DAEM-017`、`DAEM-018`、`IVL-003`。
 
+#[path = "m4_remote_gateway_and_tls/sideband.rs"]
+mod sideband;
 mod support;
 
 use std::collections::BTreeMap;
@@ -924,6 +926,10 @@ async fn rmtg_002_wss_context_auth_role_caps_heartbeat_and_mock_acp_e2e() {
 }
 
 fn read_owner_frame(ipc: &mut LocalOwnerStream) -> ServerFrame {
+    read_ipc_frame(ipc)
+}
+
+fn read_ipc_frame<T: serde::de::DeserializeOwned>(ipc: &mut LocalOwnerStream) -> T {
     struct TimedReader<'a>(&'a mut LocalOwnerStream);
 
     impl std::io::Read for TimedReader<'_> {

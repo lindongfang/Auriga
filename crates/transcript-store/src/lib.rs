@@ -11,6 +11,7 @@
 
 pub mod blob;
 pub mod compaction;
+mod connection;
 pub mod error;
 #[cfg(feature = "performance-probe")]
 pub mod performance;
@@ -35,7 +36,7 @@ pub use error::TranscriptError;
 pub use schema::CURRENT_TRANSCRIPT_SCHEMA_VERSION;
 pub use store::{
     ColdCompactionReport, ColdCompactionRequest, DEFAULT_MAX_EPHEMERAL_BLOB_BYTES,
-    IdleMaintenanceReport, RevertSnapshotReport, StoredBlobMeta, StoredSubagentRecord,
+    IdleMaintenanceReport, LeaseScope, RevertSnapshotReport, StoredBlobMeta, StoredSubagentRecord,
     StoredTimelineItem, TranscriptDeltaEntry, TranscriptRecoverySnapshot, TranscriptStorageStats,
     TranscriptStore, TranscriptStoreConfig, TranscriptWatermark, TurnPage, WriteAcceptance,
 };

@@ -56,6 +56,259 @@ async fn old_fork_denial_cannot_cross_rebind() {
     }
 }
 
+#[tokio::test]
+async fn dbnd_r1_fork_denial_evidence_expires_with_the_dispatched_record() {
+    for (invalidate, replace, temporary) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let (registry, f) = setup(Some(
+            Declarations::default()
+                .with(C::Resume, D::Fixed)
+                .with(C::ForkLatest, D::Negotiated),
+        ));
+        let b = registry.backend_for("fixture").unwrap();
+        let source = spec();
+        let target = HarnessLaunchSpec {
+            workspace_path: "other".into(),
+            ..spec()
+        };
+        let supported = || {
+            b.capabilities_for_binding(&source, Some("yes"))
+                .unwrap()
+                .supports_fork
+        };
+        assert!(!b.capabilities().supports_fork);
+        assert_eq!(
+            b.confirm_operation(&source, Some("yes"), C::ForkLatest)
+                .await,
+            Ok(Some(true))
+        );
+        assert!(supported());
+        f.reject_fork.store(true, Ordering::Relaxed);
+        f.temporary_fork.store(temporary, Ordering::Relaxed);
+        let mut check = None;
+        let (result, replacement) = tokio::join!(biased;
+        b.fork_with_denial_check(source.workspace_path.clone(),target.clone(),"yes".into(),runtime(&f),&mut check),
+        async {
+            assert_eq!(f.calls.load(Ordering::Relaxed),1);
+            if invalidate {
+                b.bump_harness_generation("fixture");
+            }
+            let opened=if replace {
+                Some(b.resume_session(source.clone(),"yes".into(),runtime(&f)).await.unwrap())
+            } else {None};
+            assert_eq!(supported(),!invalidate || replace);
+            opened
+        });
+        let current = !invalidate && !replace && !temporary;
+        if temporary {
+            assert_eq!(result, Err(DriverError::InternalUnavailable));
+            assert!(check.is_none());
+        } else {
+            assert_eq!(result, Err(DriverError::CapabilityUnsupported));
+            assert_eq!(check.unwrap()(&source, Some("yes")), current);
+        }
+        assert_eq!(supported(), replace || temporary);
+        drop(replacement);
+        assert_eq!(supported(), replace || temporary);
+        assert_eq!(f.probes.load(Ordering::Relaxed), 1);
+        assert_eq!(f.resumes.load(Ordering::Relaxed), usize::from(replace));
+        f.reject_fork.store(false, Ordering::Relaxed);
+        f.temporary_fork.store(false, Ordering::Relaxed);
+        let retry = b
+            .fork_from_workspace(source.workspace_path, target, "yes".into(), runtime(&f))
+            .await;
+        if current {
+            assert_eq!(retry, Err(DriverError::CapabilityUnsupported));
+        } else {
+            assert_eq!(retry, Ok("forked".into()));
+        }
+        let calls = 1 + usize::from(!current);
+        assert_eq!(f.calls.load(Ordering::Relaxed), calls);
+        assert_eq!(
+            f.probes.load(Ordering::Relaxed),
+            1 + usize::from(replace || invalidate)
+        );
+        assert_eq!(*f.fork_targets.lock().unwrap(), vec!["other"; calls]);
+    }
+}
+
+async fn reject_mismatched_checks(
+    b: &dyn HarnessDriverBackend,
+    f: &Arc<Fixture>,
+    target: &HarnessLaunchSpec,
+) {
+    let source = spec();
+    for (candidate, native, replace) in [
+        (target.clone(), Some("yes"), false),
+        (
+            HarnessLaunchSpec {
+                harness_id: "different".into(),
+                ..spec()
+            },
+            Some("yes"),
+            false,
+        ),
+        (
+            HarnessLaunchSpec {
+                root_session_id: None,
+                ..spec()
+            },
+            Some("yes"),
+            false,
+        ),
+        (spec(), Some("different"), false),
+        (spec(), None, false),
+        (spec(), Some("yes"), true),
+    ] {
+        let mut check = None;
+        let retry = b
+            .fork_with_denial_check(
+                source.workspace_path.clone(),
+                target.clone(),
+                "yes".into(),
+                runtime(f),
+                &mut check,
+            )
+            .await;
+        assert_eq!(retry, Err(DriverError::CapabilityUnsupported));
+        // 最后一组保留相同的四个标识，但在执行核验前换成同号新记录。
+        let rebound = if replace {
+            Some(
+                b.resume_session(spec(), "yes".into(), runtime(f))
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        assert!(!check.unwrap()(&candidate, native));
+        if let Some(new) = rebound {
+            assert!(new.handle.effective_capabilities().unwrap().supports_fork);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ForkRefusal {
+    Negotiation,
+    LostEntry,
+    Dispatched,
+}
+
+#[tokio::test]
+async fn dbnd_006_active_fork_checks_the_original_source_at_each_refusal_point() {
+    for phase in [
+        ForkRefusal::Negotiation,
+        ForkRefusal::LostEntry,
+        ForkRefusal::Dispatched,
+    ] {
+        let (registry, f) = setup(Some(
+            Declarations::default()
+                .with(C::Resume, D::Fixed)
+                .with(C::ForkLatest, D::Negotiated),
+        ));
+        let b = registry.backend_for("fixture").unwrap();
+        let source = spec();
+        let target = HarnessLaunchSpec {
+            workspace_path: "other".into(),
+            ..spec()
+        };
+        let opened = registry
+            .open(spec(), HarnessInitialSessionConfig::default(), None)
+            .await
+            .unwrap();
+        assert!(
+            opened
+                .handle
+                .effective_capabilities()
+                .unwrap()
+                .supports_fork
+        );
+        if phase == ForkRefusal::Negotiation {
+            *f.negotiated.lock().unwrap() = Some(Ok(O::Unsupported));
+        }
+        f.reject_fork.store(true, Ordering::Relaxed);
+        let mut check = None;
+        let (result, ()) = tokio::join!(biased;
+            b.fork_with_denial_check(source.workspace_path.clone(), target.clone(), "yes".into(), runtime(&f), &mut check),
+            async {
+                assert_eq!(f.probes.load(Ordering::Relaxed), 1);
+                assert_eq!(f.calls.load(Ordering::Relaxed), 0);
+                f.hide_fork.store(phase == ForkRefusal::LostEntry, Ordering::Relaxed);
+            }
+        );
+        assert_eq!(result, Err(DriverError::CapabilityUnsupported));
+        f.hide_fork.store(false, Ordering::Relaxed);
+        assert!(check.unwrap()(&source, Some("yes")));
+        assert!(
+            !opened
+                .handle
+                .effective_capabilities()
+                .unwrap()
+                .supports_fork
+        );
+        reject_mismatched_checks(b.as_ref(), &f, &target).await;
+        assert_eq!(
+            f.calls.load(Ordering::Relaxed),
+            usize::from(phase == ForkRefusal::Dispatched)
+        );
+        assert_eq!(f.probes.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test]
+async fn dbnd_006_invalid_cancelled_or_timed_out_fork_cannot_supply_a_denial() {
+    let (registry, f) = setup(Some(
+        Declarations::default().with(C::ForkLatest, D::Negotiated),
+    ));
+    let b = registry.backend_for("fixture").unwrap();
+    let opened = registry
+        .open(spec(), HarnessInitialSessionConfig::default(), None)
+        .await
+        .unwrap();
+    for (id, cancel) in [(" ", false), ("yes", true), ("yes", false)] {
+        let mut rt = runtime(&f);
+        let mut check = None;
+        let (release, pending) = tokio::sync::oneshot::channel();
+        *f.pending_probe.lock().unwrap() = Some(pending);
+        if cancel {
+            rt.shutdown_token.cancel();
+        } else {
+            rt.request_timeout = std::time::Duration::from_millis(40);
+        }
+        let result = b
+            .fork_with_denial_check("work".into(), spec(), id.into(), rt, &mut check)
+            .await;
+        if id.trim().is_empty() {
+            assert_eq!(result, Err(DriverError::InvalidRequest));
+        } else {
+            assert_eq!(result, Err(DriverError::InternalUnavailable));
+        }
+        assert_eq!(release.send(()).is_err(), !cancel && id == "yes");
+        assert!(check.is_none());
+        assert!(
+            opened
+                .handle
+                .effective_capabilities()
+                .unwrap()
+                .supports_fork
+        );
+        assert_eq!(f.calls.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(f.probes.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        b.fork_thread(spec(), "yes".into(), runtime(&f)).await,
+        Ok("forked".into())
+    );
+    assert_eq!(f.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(f.probes.load(Ordering::Relaxed), 2);
+}
+
 struct Reject(AtomicUsize);
 impl HarnessSessionHandle for Reject {
     fn prompt(&self, _: &str, _: &[String]) -> BoxFuture<'_, Result<(), DriverError>> {
@@ -88,10 +341,9 @@ impl HarnessSessionHandle for Reject {
 #[tokio::test]
 async fn session_denials_are_visible_and_not_reissued() {
     let inner = Arc::new(Reject(AtomicUsize::new(0)));
-    let handle = super::super::session::BoundSession::new(
+    let handle = super::super::session::BoundSession::bind(
         inner.clone(),
-        Lease::default(),
-        HarnessCapabilities {
+        &mut HarnessCapabilities {
             supports_review: true,
             supports_revert: true,
             supports_steer: true,
@@ -103,7 +355,9 @@ async fn session_denials_are_visible_and_not_reissued() {
             .with(C::Revert, D::Fixed),
         None,
         |_| true,
-    );
+        |_| Some(Lease::default()),
+    )
+    .unwrap();
     for _ in 0..2 {
         assert_eq!(
             handle.start_review(ReviewTarget::UncommittedChanges).await,

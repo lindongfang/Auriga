@@ -64,6 +64,8 @@ ACP-107 共享取消使用相同的授权和计费前提，单独运行 `cargo t
 
 能力缓存使用同一测试二进制的 `real_capability_cache_matrix`，分别设置 `AURIGA_MATRIX_ID` 为 `pi` 和 `codex`，无需提示。Pi 还要将矩阵入口和参数同步给 `AURIGA_PI_ACP_CMD` 和 `AURIGA_PI_ACP_ARGS`，Codex 使用 `AURIGA_CODEX_APP_SERVER_CMD`。两个节点的启动次数依次为 1、2、2，只有原生轨道发送 model/list。
 
+无登录的 Codex 缓存测试在本次私有临时根内新建空白 `CODEX_HOME`。两个节点和出站审计使用同一份隔离环境快照，各自保留独立的节点缓存。不得借用个人配置、设置模型或发出提示。实际清单为空时保留失败。此项只验证可观测的原生协商与缓存，不覆盖登录、推理、真实续聊或取消。
+
 每次确认恰好执行一例。分别记录平台、版本、公开入口、阶段、协商能力、操作结果和退出码。缺少平台、程序、隔离环境或凭据的子项记 `not-run`。声明缺失、实际拒绝、调用失败及跳过分别记录。只保留脱敏摘要，禁止粘贴原始报文、诊断 JSON、私人路径、原生 ID 或对话。
 
 要核对模式发现差异，沿用同一程序和参数，单独运行下列命令。它在另一临时工作区直连并新建一个空会话，只统计 `modes` 与 `configOptions` 中 `category=mode` 的选项，便于和宿主结果对照。它不发送提示，也不替代配置接入验证。
@@ -109,3 +111,17 @@ cargo test -p auriga-node --locked --test real_acp_matrix -- --ignored --exact r
 1. 在导出目录设置独立的 `CARGO_TARGET_DIR`。运行 `cargo test --locked -p auriga-node --test mock_acp_harness --test mock_codex_app_server --test harness_governance_d1_d11_e2e --no-run`，再执行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e legacy_sample`。该测试保留一次性数据根和旧版只读孤儿，关停后重新取得实例锁。
 2. 在样本 `data/runtime` 下按 D11 兼容夹具增加 `codex-attachments/unknown`。这一项是手工对照。记录旧目录、只读孤儿与对照文件的创建时间、属性、权限及合成文件摘要。仅在内存比对访问控制列表。
 3. 保留 `AURI_SAMPLE`，切回新版及其独立构建目录。重新构建两个替身，运行 `cargo test --locked -p auriga-node --test harness_governance_d1_d11_e2e -- --ignored --exact upgrade_legacy_sample`。在 Windows 继承权限样本上，两次启动均须拒用不合规目录，允许清理已识别的只读孤儿，保留未知文件和正本。复测时剩余项目属性、身份与权限不变。对照新根须完成探测及可写副本交付。
+
+独立复验必须生成新样本。可将上文导出父目录替换为本轮独有的证据目录，保留 `legacy-ea934a25/sample` 后缀。不要复用已经清扫过的根。分别清点旧版孤儿、正本、未知文件及各自父目录。以首次升级前的对象身份、属性和权限对照第二次启动后的同一对象，文件另核摘要。只记录布尔结果和数量，不保留权限主体或绝对路径。一般用户身份不同、临时占用、继承权限过宽和物理对象替换分别判断。无法构造的环境保留为未执行。
+
+#### Windows 普通消息在启动执行器前失败
+
+按[受控目录和暂存](../../docs/architecture/backend/platform.md#受控目录和暂存)区分工作区和宿主的启动目录。新建逻辑会话成功后，首条普通消息仍须打开原生线程。旧版留下的 `runtime` 即使只含空目录，也可能因继承上级访问权限而被拒用。重装同一版本会保留数据根。界面显示结果未知时，保留草稿并先核对历史，不自动重发。
+
+1. 在隔离根运行下方回归。它通过本机所有者协议发送合成消息，先验证未观察到成功启动的驱动且模拟服务无请求记录，停机后确认旧 `runtime` 的平台错误为 `Permission / Validate` 且无副作用。只有目录权限、对象身份和调用阶段都对得上，才适用这一定位。父目录创建失败、目录非空、重解析点、握手异常须分别调查。
+2. 现场处理限所有者授权的停机维护。先核实宿主已退出、独占锁可得、目录归属和来源可信。仅当 `runtime` 恰好包含 `codex-empty-cwd`、`acp-probe-cwd` 两个无重解析点的空目录时，才按本例在持锁期间将整个目录原样备份到同级未占用名称。发现任何额外对象、暂存文件、链接或身份变化即停止。保留备份，不删除或递归改权限。
+3. 让平台按原规则创建并复核私有目录。用新会话显式发送全新的合成消息，核对一次 `turn/start`、非空回复和结束标记。另在安装版核对流式更新、输入框复位、关窗重开、续聊和冷读。核对存档时，`assistant_message` 中的 `:turn_end` 是回合结束标记，须与正文分开计数。
+
+```powershell
+cargo test --locked -p auriga-node --test mock_codex_app_server --test codex_app_server_interop -- codex_prompt_after_offline_runtime_backup --test-threads=1
+```

@@ -23,15 +23,16 @@ body:
     id: scenario_viewport
     attributes:
       label: 所属剧本与视口
-      description: 对照 testing/ai-qa/scenarios/workbench-exploratory.md 的剧本编号与复现视口
-      placeholder: S3 / 1024x700
+      description: 对照 testing/ai-qa/scenarios/workbench-exploratory.md 中的 S1 至 S9，注明复现视口
+      placeholder: S3 / 390x600
     validations:
       required: true
   - type: input
     id: target_context
     attributes:
-      label: 入口 URL 与基线 Commit
-      placeholder: http://localhost:4174/?multinode=1 / b268e2d
+      label: 受测入口与基线 Commit
+      description: 记录实际使用的只读预览、受控双内核测试或隔离实窗及版本，附浏览器内核或平台。
+      placeholder: http://127.0.0.1:5175/ / Chromium / <提交短哈希>
     validations:
       required: true
   - type: textarea
@@ -40,8 +41,9 @@ body:
       label: 复现步骤
       description: 按序号列出每一步点击、输入、按键或视口缩放动作
       placeholder: |
-        1. 打开 http://localhost:4174/?multinode=1 并切换至 1024x700 视口
-        2. ...
+        1. 打开 http://127.0.0.1:5175/ 并切换至 390x600 视口。
+        2. 打开“只读预览 · 项目概览”，在“消息正文”中输入合成草稿并按 Enter。
+        3. 观察拒绝提示及草稿内容。
     validations:
       required: true
   - type: textarea
@@ -58,12 +60,12 @@ body:
     id: evidence
     attributes:
       label: 客观证据（截图与 Console / DOM 摘录）
-      description: 附上截图（外链或拖拽上传）以及浏览器 Console / pageerror / DOM 原始报错信息
+      description: 只附获准公开的合成样本截图和脱敏的 Console、pageerror 或 DOM 证据，禁止上传真实会话、凭据或原始报文。
       placeholder: |
         ![证据截图](https://...)
 
         ```text
-        Console / DOM 原始报错摘录
+        Console / DOM 脱敏摘录
         ```
     validations:
       required: true
@@ -71,12 +73,12 @@ body:
     id: suspected_module
     attributes:
       label: 疑似源码模块
-      placeholder: clients/apps/desktop/src/workbench/composer/
+      placeholder: clients/apps/desktop/vue/features/conversation/composer/ComposerDock.vue
   - type: textarea
     id: e2e_regression
     attributes:
       label: 验收与 E2E 回归要求
       description: 修复 PR 须写明 Fixes #<编号> 并补齐对应确定性 Playwright 断言
       placeholder: |
-        - 目标文件：clients/tests/e2e/workbench-composer.spec.ts
-        - 最小断言：...
+        - 目标文件：clients/tests/e2e/vue-preview.spec.ts
+        - 在只读预览按 Enter 后，状态显示拒绝，消息正文仍为原草稿。

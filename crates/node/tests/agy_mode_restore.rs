@@ -161,7 +161,10 @@ impl Sample {
     }
 
     fn capture(&self) -> Check<Vec<u32>> {
-        let mut pids = live_os_process_ids().map_err(|_| "process enumeration")?;
+        let mut pids = live_os_process_ids().map_err(|err| {
+            eprintln!("agy_mode_restore capture process enumeration failed: {err}");
+            "process enumeration"
+        })?;
         pids.retain(|&pid| self.registry.is_pid_managed(pid));
         if pids.len() < 2 {
             return Err("relay or peer missing");
@@ -169,13 +172,59 @@ impl Sample {
         Ok(pids)
     }
 
-    fn exited(&self, pids: Check<Vec<u32>>) -> Check {
-        let live = live_os_process_ids().map_err(|_| "process enumeration")?;
-        let pids = pids?;
-        if live
+    fn inspect_exit(
+        &self,
+        phase: &'static str,
+        pids: Check<Vec<u32>>,
+        closed_err: Option<&str>,
+        op_ok: bool,
+    ) -> Check {
+        let live_res = live_os_process_ids();
+        let pids_err = pids.as_ref().err().copied();
+        let observed_pids = pids.as_ref().ok().cloned().unwrap_or_default();
+        let managed_observed: Vec<u32> = observed_pids
             .iter()
-            .any(|&pid| pids.contains(&pid) || self.registry.is_pid_managed(pid))
-        {
+            .copied()
+            .filter(|&pid| self.registry.is_pid_managed(pid))
+            .collect();
+        let (live_observed, live_managed, enum_err) = match &live_res {
+            Ok(live) => {
+                let lo: Vec<u32> = observed_pids
+                    .iter()
+                    .copied()
+                    .filter(|pid| live.contains(pid))
+                    .collect();
+                let lm: Vec<u32> = live
+                    .iter()
+                    .copied()
+                    .filter(|&pid| self.registry.is_pid_managed(pid))
+                    .collect();
+                (lo, lm, None)
+            }
+            Err(err) => (Vec::new(), Vec::new(), Some(err.as_str())),
+        };
+        let survived =
+            !managed_observed.is_empty() || !live_observed.is_empty() || !live_managed.is_empty();
+        if closed_err.is_some() || pids_err.is_some() || enum_err.is_some() || survived {
+            eprintln!(
+                "AGYMR-001 phase={phase} route={:?} closed_err={closed_err:?} pids_err={pids_err:?} observed_pids={observed_pids:?} managed_observed={managed_observed:?} live_observed={live_observed:?} live_managed={live_managed:?} enum_err={enum_err:?} op_ok={op_ok}",
+                self.route
+            );
+        }
+        if let Some(err) = closed_err {
+            return Err(if phase == "direct" {
+                let _ = err;
+                "direct shutdown"
+            } else {
+                let _ = err;
+                "host shutdown"
+            });
+        }
+        if enum_err.is_some() {
+            return Err("process enumeration");
+        }
+        let pids = pids?;
+        if survived {
             return Err("process survived");
         }
         println!("shutdown observed={} remaining=0", pids.len());
@@ -269,8 +318,13 @@ impl Sample {
         let closed = conn.shutdown().await;
         drain.abort();
         let _ = drain.await;
-        self.exited(pids)?;
-        closed.map_err(|_| "direct shutdown")?;
+        let closed_diag = closed.as_ref().err().map(|err| format!("{err:?}"));
+        self.inspect_exit(
+            "direct",
+            pids,
+            closed_diag.as_deref(),
+            matches!(result, Ok(Ok(_))),
+        )?;
         result.map_err(|_| "direct timeout")?
     }
 
@@ -342,8 +396,13 @@ impl Sample {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let closed = session.handle.shutdown().await;
         drop(session);
-        self.exited(pids)?;
-        closed.map_err(|_| "host shutdown")?;
+        let closed_diag = closed.as_ref().err().map(|err| format!("{err:?}"));
+        self.inspect_exit(
+            "host",
+            pids,
+            closed_diag.as_deref(),
+            matches!(result, Ok(Ok(_))),
+        )?;
         result.map_err(|_| "host timeout")?
     }
 

@@ -57,11 +57,11 @@ fn fixture(mode: &str) -> Spec {
 #[ignore = "仅由受管子进程执行"]
 fn supervised_fixture() {
     match std::env::var("AURIGA_TEST_SUPERVISION").as_deref() {
-        Ok("echo") => {
+        Ok(mode @ ("echo" | "saturated-retry")) => {
             let mut input = [0];
             std::io::stdin().read_exact(&mut input).unwrap();
             assert_eq!(input, [42]);
-            println!("supervision-ack");
+            println!("supervision-ack {mode}");
         }
         Ok("leader") => {
             // 故意先于后代退出，由受管组负责回收仍存活且不持有标准流的后代。
@@ -116,12 +116,14 @@ fn output(scope: &Registry, mut proc: SpawnedManagedProcess, has_descendant: boo
     text
 }
 
-fn check_echo(scope: &Registry, mut proc: SpawnedManagedProcess) {
+fn check_echo(scope: &Registry, mut proc: SpawnedManagedProcess) -> String {
     assert!(scope.is_pid_managed(proc.group.pid()));
     assert_eq!(proc.group.try_wait().unwrap(), None);
     assert!(proc.stderr.is_some());
     proc.stdin.take().unwrap().write_all(&[42]).unwrap();
-    assert!(output(scope, proc, false).contains("supervision-ack"));
+    let line = output(scope, proc, false);
+    assert!(line.contains("supervision-ack"));
+    line
 }
 
 // 屏障通道随测试栈展开自动断开，钩子超时也会退出。线程内的异常由池捕获，
@@ -309,6 +311,142 @@ fn plat_103_daem_102_close_only_retires_unclaimed_work_of_its_own_scope() {
     resume_b.send(()).unwrap();
     check_echo(&b, receive(&mut ongoing));
     drained(&b);
+}
+
+fn queued_with_probes(scope: &Arc<Registry>) -> (Vec<Ticket>, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let queued_starts = Arc::new(AtomicUsize::new(0));
+    let queued: Vec<_> = (0..60)
+        .map(|_| {
+            let starts = queued_starts.clone();
+            scope
+                .submit_instrumented(
+                    fixture("echo"),
+                    Box::new(move || {
+                        starts.fetch_add(1, Ordering::Release);
+                    }),
+                )
+                .unwrap()
+        })
+        .collect();
+    (queued, queued_starts)
+}
+
+fn check_closed_capacity(a: &Arc<Registry>, b: &Arc<Registry>) {
+    let closed = a.snapshot();
+    assert_eq!(
+        (closed.creating, closed.queued, closed.blocked),
+        (4, 60, Some(Admission::Closed))
+    );
+    // 另一枚探针验证取消不提前归还容量。原始请求要等到有余量才重投。
+    assert!(matches!(
+        b.submit(fixture("echo")),
+        Err((Admission::Busy, _))
+    ));
+    let other = b.snapshot();
+    assert_eq!(
+        (
+            other.creating,
+            other.queued,
+            other.registered,
+            other.blocked
+        ),
+        (0, 0, 1, Some(Admission::Busy))
+    );
+}
+
+#[test]
+fn hintg_003_saturated_close_preserves_both_the_live_pipe_and_the_returned_request() {
+    use auriga_platform::process::{LaunchFault, spawner::Outcome};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _guard = SERIAL.lock().unwrap();
+    let a = Registry::new();
+    let b = Registry::new();
+    let made_a = Arc::new(AtomicUsize::new(0));
+    let made_b = Arc::new(AtomicUsize::new(0));
+    assert!(a.observe_creations(Arc::new(()), made_a.clone()));
+    assert!(b.observe_creations(Arc::new(()), made_b.clone()));
+    let mut first = b.submit(fixture("echo")).unwrap();
+    let live = receive(&mut first);
+    assert_eq!(first.outcome(), Outcome::Taken);
+
+    let mut creators: Vec<_> = (0..4).map(|_| parked(&a, fixture("echo"))).collect();
+    assert_eq!(
+        creators.iter().map(|x| x.2).collect::<HashSet<_>>().len(),
+        4
+    );
+    let (mut queued, queued_starts) = queued_with_probes(&a);
+    let full = a.snapshot();
+    assert_eq!(
+        (full.creating, full.queued, full.blocked),
+        (4, 60, Some(Admission::Busy))
+    );
+    assert_eq!(b.snapshot().registered, 1);
+    let Err((Admission::Busy, retry)) = b.submit(fixture("saturated-retry")) else {
+        panic!("B 的第 65 件请求必须原样退还");
+    };
+    assert_eq!(
+        retry.env_overrides["AURIGA_TEST_SUPERVISION"],
+        "saturated-retry"
+    );
+    a.close_scope();
+    assert!(matches!(
+        a.submit(fixture("echo")),
+        Err((Admission::Closed, _))
+    ));
+    check_closed_capacity(&a, &b);
+    assert_eq!(made_b.load(Ordering::Acquire), 1);
+    assert!(b.is_pid_managed(live.group.pid()));
+    assert!(check_echo(&b, live).ends_with("ack echo"));
+    assert_eq!(made_a.load(Ordering::Acquire), 0);
+
+    let (mut late, release, _) = creators.pop().unwrap();
+    release.send(()).unwrap();
+    until(|| (a.snapshot().queued == 0 && b.snapshot().blocked.is_none()).then_some(()));
+    assert_eq!(a.snapshot().creating, 3);
+    for ticket in &mut queued {
+        assert_eq!(ticket.outcome(), Outcome::NotStarted);
+        assert!(matches!(
+            ticket.take_ready(),
+            Some(Err(LaunchFault::ScopeClosed))
+        ));
+    }
+    assert_eq!(queued_starts.load(Ordering::Acquire), 0);
+    let mut again = b.submit(*retry).unwrap();
+    let second = receive(&mut again);
+    assert_eq!(again.outcome(), Outcome::Taken);
+    assert_eq!(b.snapshot().registered, 1);
+    assert!(check_echo(&b, second).ends_with("ack saturated-retry"));
+    assert_eq!(made_b.load(Ordering::Acquire), 2);
+    assert_eq!(a.snapshot().creating, 3);
+
+    for (_, gate, _) in &creators {
+        gate.send(()).unwrap();
+    }
+    drained(&a);
+    let mut reclaimed = 0;
+    for ticket in std::iter::once(&mut late).chain(creators.iter_mut().map(|x| &mut x.0)) {
+        assert_eq!(ticket.outcome(), Outcome::Reclaimed);
+        reclaimed += 1;
+        assert!(matches!(
+            ticket.take_ready(),
+            Some(Err(LaunchFault::ScopeClosed))
+        ));
+    }
+    assert_eq!(made_a.load(Ordering::Acquire), 4);
+    assert_eq!(queued_starts.load(Ordering::Acquire), 0);
+    b.close_scope();
+    drained(&b);
+    assert_eq!(made_b.load(Ordering::Acquire), 2);
+    eprintln!(
+        "HINTG-003 A created={} reclaimed={reclaimed} queued={} started_from_queue={} B created={} drained={}",
+        made_a.load(Ordering::Acquire),
+        queued.len(),
+        queued_starts.load(Ordering::Acquire),
+        made_b.load(Ordering::Acquire),
+        a.snapshot().drained() && b.snapshot().drained()
+    );
 }
 
 #[test]

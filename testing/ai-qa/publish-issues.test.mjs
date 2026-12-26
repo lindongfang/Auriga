@@ -145,28 +145,49 @@ test('renderIssueBody 与 findDuplicateIssue 正确生成结构并识别重复�
       id: 'BUG-01',
       severity: 'P1',
       scenario: 'S3',
-      viewport: '1024x700',
-      steps: ['打开页面', '输入 @'],
-      actual: '浮层超出顶部边界',
-      expected: '浮层紧贴输入框且不裁切',
+      viewport: '390x600',
+      steps: ['打开只读预览 · 项目概览', '输入合成草稿并按 Enter'],
+      actual: '只读预览拒绝后清空了草稿',
+      expected: '显示拒绝提示，保留原草稿',
       consoleEvidence: 'TypeError: x is undefined',
-      suspectedModule: 'clients/apps/desktop/src/workbench/composer/',
-      e2eTarget: 'clients/tests/e2e/workbench-composer.spec.ts',
-      e2eAssertion: '断言浮层 top >= 0',
+      suspectedModule: 'clients/apps/desktop/vue/features/conversation/composer/ComposerDock.vue',
+      e2eTarget: 'clients/tests/e2e/vue-preview.spec.ts',
+      e2eAssertion: '断言拒绝后消息正文仍为合成草稿',
     },
-    { runId: '20261208-2250', targetUrl: 'http://localhost:4174/?multinode=1', baseCommit: 'abc1234' },
+    { runId: '20261208-2250', targetUrl: 'http://127.0.0.1:5175/', baseCommit: 'abc1234' },
     [{ relPath: 's3.png', secureUrl: 'https://res.cloudinary.com/demo/image/upload/v1/s3.png' }],
   );
 
   assert.match(body, /!\[s3\.png\]\(https:\/\/res\.cloudinary\.com\/demo\/image\/upload\/v1\/s3\.png\)/);
-  assert.match(body, /1\. 打开页面/);
+  assert.match(body, /1\. 打开只读预览 · 项目概览/);
+  assert.ok(body.includes('`http://127.0.0.1:5175/`'));
+  assert.ok(body.includes('`clients/apps/desktop/vue/features/conversation/composer/ComposerDock.vue`'));
+  assert.ok(body.includes('`clients/tests/e2e/vue-preview.spec.ts`'));
   assert.match(body, /Fixes #<本Issue编号>/);
 
-  const dup = findDuplicateIssue(' [UI-QA][S3][P1] 浮层遮挡 ', [
-    { number: 42, title: '[ui-qa][s3][p1] 浮层遮挡', url: 'https://github.com/x/y/issues/42' },
+  const dup = findDuplicateIssue(' [UI-QA][S3][P1] 草稿丢失 ', [
+    { number: 42, title: '[ui-qa][s3][p1] 草稿丢失', url: 'https://github.com/x/y/issues/42' },
   ]);
   assert.equal(dup?.number, 42);
   assert.equal(findDuplicateIssue('[UI-QA][S3][P1] 新问题', []), null);
+});
+
+test('renderIssueBody 缺省指向只读预览，保留批次及单项实测入口', () => {
+  const issue = { id: 'BUG-02', severity: 'P1', scenario: 'S7' };
+  const preview = renderIssueBody(issue, {}, []);
+  assert.ok(preview.includes('`http://127.0.0.1:5175/`'));
+  assert.ok(preview.includes('`clients/tests/e2e/vue-*.spec.ts`'));
+
+  const batch = { targetUrl: 'http://127.0.0.1:4176/' };
+  assert.ok(renderIssueBody(issue, batch, []).includes('`http://127.0.0.1:4176/`'));
+  const controlled = renderIssueBody(
+    { ...issue, targetUrl: 'http://127.0.0.1:4175/', e2eTarget: 'clients/tests/e2e/vue-commands.spec.ts' },
+    batch,
+    [],
+  );
+  assert.ok(controlled.includes('`http://127.0.0.1:4175/`'));
+  assert.ok(controlled.includes('`clients/tests/e2e/vue-commands.spec.ts`'));
+  assert.ok(!controlled.includes(batch.targetUrl));
 });
 
 test('isSafeCleanupDir 仅放行 artifacts 下的子目录', () => {

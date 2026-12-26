@@ -219,9 +219,11 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
 
     let mut cfg = build_test_config(paths.clone(), "auriga-daem021");
     cfg.storage_policy = load_storage_ops_config(&paths.data_dir);
+    let missing_dir = tmp.sub("missing-unreadable-native");
     cfg.native_harness_dir_overrides = Some(vec![
         ("codex".to_owned(), codex_home.clone()),
         ("pi".to_owned(), pi_dir.clone()),
+        ("agy".to_owned(), missing_dir),
     ]);
     let host = Arc::new(HeadlessHost::start(cfg).expect("start host"));
     let host_runner = Arc::clone(&host);
@@ -259,7 +261,14 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
         .await
         .expect("prompt session");
 
-    // 同步落盘快照并额外写入子代理记录与 Blob
+    // 先卸载活跃会话并等待异步快照写队列排空，避免与 SessionActor 并发写或偏离真实水位
+    host.app().unload_session(&sid).await;
+    assert!(
+        host.wait_for_snapshot_writer(Duration::from_secs(5)),
+        "等待快照写队列排空超时"
+    );
+
+    // 复用该会话已落盘的真实代际与递增序号补充子代理记录与 Blob，遵循 D-18 跨代拒写保护
     let ts = host.transcript_store().expect("transcript store");
     ts.put_blob(
         "ab0123456789abcdef",
@@ -269,10 +278,25 @@ async fn daem_021_auri_doctor_online_offline_storage_stats_redaction_and_rejects
         None,
     )
     .expect("put_blob");
-    let gen_seed = TimelineGeneration::new(0x2101, 1);
-    write_heavy_tool_call(ts, &sid, gen_seed, 10, 0, "sub-tc-1", Some("sub-1"), 2048);
+    let snap = ts.recovery_snapshot(&sid).expect("recovery snapshot");
+    assert!(!snap.is_dirty, "卸载并排空后会话不应残留活跃脏标记");
+    let watermark = snap.watermark.expect("prompt session watermark");
+    assert!(!watermark.has_write_gap, "真实提示词落盘后不应存在写入缺口");
+    let next_seq = watermark
+        .last_event_seq
+        .checked_add(1)
+        .expect("next event seq");
+    write_heavy_tool_call(
+        ts,
+        &sid,
+        watermark.generation,
+        next_seq,
+        0,
+        "sub-tc-1",
+        Some("sub-1"),
+        2048,
+    );
     ts.flush_session_clean(&sid).expect("flush clean");
-    host.app().unload_session(&sid).await;
 
     // 验证 auri status 在线成功
     let auri_status = auri.clone();
@@ -516,6 +540,21 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
             worktree_cleaned: false,
         })
         .expect("create arch-off");
+        cs.create_session(SessionRecord {
+            session_id: "sub-host-off".to_owned(),
+            workspace_id: "ws-off".to_owned(),
+            harness_id: "mock".to_owned(),
+            native_session_id: None,
+            title: Some("sub-host-off".to_owned()),
+            archived: false,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            git_branch: None,
+            is_worktree: false,
+            worktree_path: None,
+            worktree_cleaned: false,
+        })
+        .expect("create sub-host-off");
         cs.shutdown().expect("shutdown cs");
 
         let ts = TranscriptStore::open(
@@ -527,7 +566,59 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
         let gen_off = TimelineGeneration::new(0x2201, 1);
         write_heavy_tool_call(&ts, "arch-off", gen_off, 1, 0, "tc-off", None, 2048);
         ts.flush_session_clean("arch-off").expect("flush off");
+        // DAEM-022 默认关闭对照同步植入同条件超期已完结子代理。
+        ts.append_delta(TranscriptDeltaEntry {
+            root_session_id: "sub-host-off".to_owned(),
+            stamp: TimelineEventStamp::try_new_anchor(gen_off, NonZeroU64::new(1).expect("nz"))
+                .expect("stamp"),
+            merge_mode: DeltaMergeMode::Append,
+            delta: TimelineDelta {
+                display: None,
+                item_key: "del-sub-off".to_owned(),
+                kind: TimelineItemKind::SubagentDelegation,
+                turn_index: 0,
+                is_complete: true,
+                text_delta: None,
+                subagent_session_id: None,
+                delegation: Some(SubagentDelegationPayload {
+                    delegation_id: "del-off-1".to_owned(),
+                    subagent_session_id: "sub-off-expired".to_owned(),
+                    parent_session_id: "sub-host-off".to_owned(),
+                    parent_tool_call_id: None,
+                    title: "sub-off-expired".to_owned(),
+                    status: SubagentStatus::Completed,
+                }),
+                approval_card: None,
+                file_diff: None,
+                turn_usage: None,
+                prompt_status: None,
+                plan_checklist: None,
+                elicitation_card: None,
+                diagnostic_notice: None,
+                created_at_ms: None,
+            },
+        })
+        .expect("append sub-off delegation");
+        write_heavy_tool_call(
+            &ts,
+            "sub-host-off",
+            gen_off,
+            2,
+            0,
+            "tc-sub-off",
+            Some("sub-off-expired"),
+            2048,
+        );
+        ts.flush_session_clean("sub-host-off")
+            .expect("flush sub-host-off");
         ts.shutdown().expect("shutdown ts");
+        let conn_off = rusqlite::Connection::open(&paths_off.transcript_db).expect("open ts off");
+        conn_off
+            .execute(
+                "UPDATE session_subagents SET updated_at_ms = ?1 WHERE subagent_session_id = 'sub-off-expired'",
+                rusqlite::params![old_ms],
+            )
+            .expect("backdate sub-off-expired");
 
         let mut cfg_off = build_test_config(paths_off.clone(), "auriga-daem022-off");
         assert!(!cfg_off.storage_policy.auto_compact_enabled);
@@ -551,6 +642,23 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
         assert!(
             page_off.items[0].compacted_at_ms.is_none(),
             "默认关闭自动折叠时绝不能改写历史条目"
+        );
+        let sub_page_off = host_off
+            .transcript_store()
+            .expect("ts")
+            .query_turns_page_scoped(
+                "sub-host-off",
+                gen_off,
+                Some("sub-off-expired"),
+                TurnPageDirection::ForwardFromFirst,
+                None,
+                10,
+            )
+            .expect("query sub off");
+        assert_eq!(sub_page_off.items.len(), 1);
+        assert!(
+            sub_page_off.items[0].compacted_at_ms.is_none(),
+            "默认关闭自动折叠时超期已完结子代理同样绝不能被改写"
         );
         host_off.shutdown().await;
     }
@@ -918,12 +1026,13 @@ async fn daem_022_storage_toml_auto_compact_disabled_by_default_and_idle_only_wh
     );
     assert!(sessions_after.iter().any(|s| s.session_id == "arch-recent"));
 
-    // 停机确定性取消与锁/进程回收
+    // 停机确定性取消与锁/进程回收（须严格在 4s 停机取消上限内完成）。
     let shut_t0 = Instant::now();
     host.shutdown().await;
     assert!(
-        shut_t0.elapsed() < Duration::from_secs(5),
-        "停机后台调度退出超时"
+        shut_t0.elapsed() < Duration::from_secs(4),
+        "停机取消后台调度耗时必须严格低于 4s 上限，实际：{:?}",
+        shut_t0.elapsed()
     );
     let relock = DirectoryLock::try_acquire(&paths.lock_file, None).expect("host.lock 必须已释放");
     drop(relock);
@@ -993,9 +1102,11 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
     let paths = HostPaths::from_data_dir(&data_dir, &log_dir).expect("paths");
     let mut cfg = build_test_config(paths.clone(), "auriga-daem023");
     cfg.storage_policy = load_storage_ops_config(&paths.data_dir);
+    let missing_dir = tmp.sub("missing-unreadable-native");
     cfg.native_harness_dir_overrides = Some(vec![
         ("codex".to_owned(), codex_home.clone()),
         ("pi".to_owned(), pi_dir.clone()),
+        ("agy".to_owned(), missing_dir),
     ]);
 
     let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
@@ -1110,8 +1221,32 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
         ),
         "RemoteNotifier 不得触发 storage_compact_cold: {notifier_compact:?}"
     );
+    // DAEM-023：拒绝 RemoteNotifier 折叠操作后直连只读 SQLite 逐表核账零修改。
+    {
+        let ro_ts = rusqlite::Connection::open_with_flags(
+            &paths.transcript_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open readonly transcript.db after notifier deny");
+        let compacted_cnt: i64 = ro_ts
+            .query_row(
+                "SELECT COUNT(*) FROM transcript_events WHERE root_session_id = ?1 AND compacted_at_ms IS NOT NULL;",
+                rusqlite::params![arch_sid],
+                |r| r.get(0),
+            )
+            .expect("query compacted count");
+        let total_cnt: i64 = ro_ts
+            .query_row(
+                "SELECT COUNT(*) FROM transcript_events WHERE root_session_id = ?1;",
+                rusqlite::params![arch_sid],
+                |r| r.get(0),
+            )
+            .expect("query total events count");
+        assert_eq!(compacted_cnt, 0, "被拒折叠后不得改写任何 compacted_at_ms");
+        assert_eq!(total_cnt, 1, "被拒折叠后事件行数不得变化");
+    }
 
-    // 2.2 LocalOwner 与 LocalAdmin 正常返回含展示路径的账单
+    // 2.2 LocalOwner 与 LocalAdmin 正常返回含展示路径的账单（且缺失/不可读独立目录条目不中断账单）
     let owner_stats = match owner
         .send_command(CommandPayload::StorageStats(EmptyCommandParams {}))
         .await
@@ -1120,6 +1255,22 @@ async fn daem_023_rbac_redaction_symlink_loop_protection_and_auri_storage_lock_b
         CommandResponse::StorageStats(s) => s,
         other => panic!("unexpected owner stats: {other:?}"),
     };
+    assert!(
+        owner_stats
+            .native_harness_dirs
+            .iter()
+            .any(|d| d.harness_id == "codex")
+            && owner_stats
+                .native_harness_dirs
+                .iter()
+                .any(|d| d.harness_id == "pi")
+            && owner_stats
+                .native_harness_dirs
+                .iter()
+                .any(|d| d.harness_id == "agy" && d.byte_len == 0),
+        "独立目录缺失/不可访问条目绝不得中断整体账单返回：{:?}",
+        owner_stats.native_harness_dirs
+    );
     assert!(
         owner_stats
             .native_harness_dirs

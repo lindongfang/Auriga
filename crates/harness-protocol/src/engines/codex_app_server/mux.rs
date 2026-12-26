@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
+use super::notification::UnknownFrame;
 use auriga_platform::process::{ManagedProcessRegistry, ManagedProcessSpec, ProcessStdio};
 use serde_json::value::RawValue;
 use tokio::runtime::Handle;
@@ -53,6 +54,45 @@ use crate::transport::router::{PendingPermissionRegistry, RpcCorrelationId, Stdi
 pub const DEFAULT_MUX_EVENT_CHANNEL_CAPACITY: usize = 1024;
 /// 单根会话通知通道最小钳位容量。
 pub const MIN_MUX_EVENT_CHANNEL_CAPACITY: usize = 16;
+
+/// 读线程在同一次路由判定中产生的只读通知。标识只关联本次绑定，不延长路由生命周期。
+pub struct CodexRoutedNotification {
+    notification: CodexServerNotification,
+    unknown_frame: Option<UnknownFrame>,
+    confirmed: Option<Vec<String>>,
+    binding: Arc<()>,
+}
+
+impl CodexRoutedNotification {
+    /// 未裁剪的原生通知，含被拒绝的接收者。归属以 [`Self::confirmed_receivers`] 为准。
+    #[must_use]
+    pub fn notification(&self) -> &CodexServerNotification {
+        &self.notification
+    }
+
+    /// 仅本次绑定显式选择且收到未知通知时可读。原始帧不含分隔符，可能包含敏感信息。
+    #[must_use]
+    pub fn unknown_frame(&self) -> Option<&[u8]> {
+        self.unknown_frame.as_ref().map(UnknownFrame::bytes)
+    }
+
+    /// 委派按首次出现顺序返回本树确认的线程键。全拒返回空切片，非委派返回 `None`。
+    #[must_use]
+    pub fn confirmed_receivers(&self) -> Option<&[String]> {
+        self.confirmed.as_deref()
+    }
+}
+
+impl std::fmt::Debug for CodexRoutedNotification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodexRoutedNotification")
+            .field("confirmed_count", &self.confirmed.as_ref().map(Vec::len))
+            .finish_non_exhaustive()
+    }
+}
+
+/// 在释放路由锁后、入队前同步观察本次结果。回调不应阻塞读线程。
+pub type CodexRoutedNotificationObserver = Arc<dyn Fn(&CodexRoutedNotification) + Send + Sync>;
 
 /// 启动并连接共享 `codex app-server` 多路分流客户端的配置。
 #[derive(Clone)]
@@ -241,35 +281,82 @@ impl CodexMultiplexClient {
         DriverError,
     > {
         let (slot, notification_rx) = self.inner.core.allocate_slot(route_config);
-        let stdin_queue = self.inner.conn.router().stdin_queue().clone();
-        let conn_cancel = self.inner.conn.router().cancel_token().clone();
-        let mut guard = RouteRegistrationGuard::new(
-            Arc::clone(&self.inner.core),
-            stdin_queue.clone(),
-            conn_cancel.clone(),
-            Arc::clone(&slot),
-        );
+        let (result, handle) = self.start_slot(params, slot).await?;
+        Ok((result, handle, notification_rx))
+    }
 
-        let hook_core = Arc::clone(&self.inner.core);
-        let hook_slot = Arc::clone(&slot);
+    /// 建立新线程，观察器与有界队列接收同一份带归属判定的结果。
+    ///
+    /// # Errors
+    ///
+    /// 除 [`Self::thread_start`] 的错误外，配置旧通知观察器会在发送前返回 `InvalidPayload`。
+    pub async fn thread_start_routed(
+        &self,
+        params: &ThreadStartParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadStartResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, false)?;
+        let (result, handle) = self.start_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    /// 创建线程并仅为这次绑定的未知通知保留原帧。观察器与接收端共享同一结果。
+    ///
+    /// # Errors
+    /// 错误及回滚行为同 [`Self::thread_start_routed`]。
+    pub async fn thread_start_with_unknown_frames(
+        &self,
+        params: &ThreadStartParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadStartResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, true)?;
+        let (result, handle) = self.start_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    fn registration(&self, slot: Arc<MuxSessionSlot>) -> RouteRegistrationGuard {
+        RouteRegistrationGuard::new(
+            Arc::clone(&self.inner.core),
+            self.inner.conn.router().stdin_queue().clone(),
+            self.inner.conn.router().cancel_token().clone(),
+            slot,
+        )
+    }
+
+    async fn start_slot(
+        &self,
+        params: &ThreadStartParams,
+        slot: Arc<MuxSessionSlot>,
+    ) -> Result<(ThreadStartResult, CodexThreadRouteHandle), DriverError> {
+        let guard = self.registration(slot);
         let result = self
             .inner
             .conn
-            .thread_start_with_hook(params, move |established_id| {
-                hook_core.register_established_root(&hook_slot, established_id);
-            })
+            .thread_start_with_hook(params, guard.hook())
             .await?;
-
-        let root_thread_id = finalize_established_slot(&slot)?;
-        guard.disarm();
-        let handle = CodexThreadRouteHandle {
-            core: Arc::clone(&self.inner.core),
-            stdin_queue,
-            conn_cancel,
-            slot,
-            root_thread_id,
-        };
-        Ok((result, handle, notification_rx))
+        Ok((result, guard.finish()?))
     }
 
     /// 发起 `thread/resume`，在读线程响应瞬间零窗口原子绑定根 `thread.id` 并返回专属路由句柄。
@@ -289,6 +376,66 @@ impl CodexMultiplexClient {
         ),
         DriverError,
     > {
+        self.validate_resume(params)?;
+        let (slot, rx) = self.inner.core.allocate_slot(route_config);
+        let (result, handle) = self.resume_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    /// 恢复线程，观察器与有界队列接收同一份带归属判定的结果。
+    ///
+    /// # Errors
+    ///
+    /// 除 [`Self::thread_resume`] 的错误外，配置旧通知观察器会在发送前返回 `InvalidPayload`。
+    pub async fn thread_resume_routed(
+        &self,
+        params: &ThreadResumeParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadResumeResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        self.validate_resume(params)?;
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, false)?;
+        let (result, handle) = self.resume_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    /// 恢复线程并仅为新绑定的未知通知保留原帧。之前的绑定选择和积压不会继承。
+    ///
+    /// # Errors
+    /// 错误及回滚行为同 [`Self::thread_resume_routed`]。
+    pub async fn thread_resume_with_unknown_frames(
+        &self,
+        params: &ThreadResumeParams,
+        route_config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+    ) -> Result<
+        (
+            ThreadResumeResult,
+            CodexThreadRouteHandle,
+            mpsc::Receiver<CodexRoutedNotification>,
+        ),
+        DriverError,
+    > {
+        self.validate_resume(params)?;
+        let (slot, rx) = self
+            .inner
+            .core
+            .allocate_routed_slot(route_config, observer, true)?;
+        let (result, handle) = self.resume_slot(params, slot).await?;
+        Ok((result, handle, rx))
+    }
+
+    fn validate_resume(&self, params: &ThreadResumeParams) -> Result<(), DriverError> {
         let requested_id = params.thread_id.trim();
         if requested_id.is_empty() {
             return Err(DriverError::InvalidPayload {
@@ -301,36 +448,21 @@ impl CodexMultiplexClient {
             });
         }
 
-        let (slot, notification_rx) = self.inner.core.allocate_slot(route_config);
-        let stdin_queue = self.inner.conn.router().stdin_queue().clone();
-        let conn_cancel = self.inner.conn.router().cancel_token().clone();
-        let mut guard = RouteRegistrationGuard::new(
-            Arc::clone(&self.inner.core),
-            stdin_queue.clone(),
-            conn_cancel.clone(),
-            Arc::clone(&slot),
-        );
+        Ok(())
+    }
 
-        let hook_core = Arc::clone(&self.inner.core);
-        let hook_slot = Arc::clone(&slot);
+    async fn resume_slot(
+        &self,
+        params: &ThreadResumeParams,
+        slot: Arc<MuxSessionSlot>,
+    ) -> Result<(ThreadResumeResult, CodexThreadRouteHandle), DriverError> {
+        let guard = self.registration(slot);
         let result = self
             .inner
             .conn
-            .thread_resume_with_hook(params, move |established_id| {
-                hook_core.register_established_root(&hook_slot, established_id);
-            })
+            .thread_resume_with_hook(params, guard.hook())
             .await?;
-
-        let root_thread_id = finalize_established_slot(&slot)?;
-        guard.disarm();
-        let handle = CodexThreadRouteHandle {
-            core: Arc::clone(&self.inner.core),
-            stdin_queue,
-            conn_cancel,
-            slot,
-            root_thread_id,
-        };
-        Ok((result, handle, notification_rx))
+        Ok((result, guard.finish()?))
     }
 
     /// 发起 `thread/unsubscribe` 通知共享守护进程卸载指定原生线程（遇 `-32601` 精确映射为 `CapabilityUnsupported`）。
@@ -509,6 +641,12 @@ pub struct CodexThreadRouteHandle {
 }
 
 impl CodexThreadRouteHandle {
+    /// 只比较通知与句柄是否来自同一次绑定。当前存活状态另见 [`Self::is_registered`]。
+    #[must_use]
+    pub fn matches_notification(&self, notification: &CodexRoutedNotification) -> bool {
+        Arc::ptr_eq(&self.slot.binding, &notification.binding)
+    }
+
     /// 返回本句柄绑定的原生根 `threadId`。
     #[must_use]
     pub fn root_thread_id(&self) -> &str {
@@ -637,8 +775,22 @@ impl RouteRegistrationGuard {
         }
     }
 
-    fn disarm(&mut self) {
+    fn hook(&self) -> impl FnOnce(&str) + Send + 'static + use<> {
+        let core = Arc::clone(&self.core);
+        let slot = Arc::clone(&self.slot);
+        move |id| core.register_established_root(&slot, id)
+    }
+
+    fn finish(mut self) -> Result<CodexThreadRouteHandle, DriverError> {
+        let root_thread_id = finalize_established_slot(&self.slot)?;
         self.armed = false;
+        Ok(CodexThreadRouteHandle {
+            core: Arc::clone(&self.core),
+            stdin_queue: self.stdin_queue.clone(),
+            conn_cancel: self.conn_cancel.clone(),
+            slot: Arc::clone(&self.slot),
+            root_thread_id,
+        })
     }
 }
 
@@ -676,48 +828,91 @@ enum NotificationDeliveryFailure {
     Full,
 }
 
+// 每槽只持有一条有界队列。观察器与发送端配对，不在回调期间持锁。
+enum NotificationChannel {
+    Native {
+        observer: Option<CodexNotificationObserver>,
+        tx: Mutex<Option<mpsc::Sender<CodexServerNotification>>>,
+    },
+    Routed {
+        preserve_unknown: bool,
+        observer: Option<CodexRoutedNotificationObserver>,
+        tx: Mutex<Option<mpsc::Sender<CodexRoutedNotification>>>,
+    },
+}
+
+impl NotificationChannel {
+    fn close(&self) {
+        match self {
+            Self::Native { tx, .. } => drop(tx.lock().map(|mut tx| tx.take())),
+            Self::Routed { tx, .. } => drop(tx.lock().map(|mut tx| tx.take())),
+        }
+    }
+
+    fn deliver(
+        &self,
+        mut routed: CodexRoutedNotification,
+        frame: &[u8],
+    ) -> Result<(), NotificationDeliveryFailure> {
+        match self {
+            Self::Native { observer, tx } => {
+                if let Some(observe) = observer {
+                    observe(routed.notification());
+                }
+                match Self::send(tx, routed.notification) {
+                    // 旧接口允许只使用观察器并放弃接收端。
+                    Err(NotificationDeliveryFailure::Closed) => Ok(()),
+                    result => result,
+                }
+            }
+            Self::Routed {
+                observer,
+                tx,
+                preserve_unknown,
+            } => {
+                if *preserve_unknown {
+                    routed.unknown_frame = UnknownFrame::capture(&routed.notification, frame);
+                }
+                if let Some(observe) = observer {
+                    observe(&routed);
+                }
+                Self::send(tx, routed)
+            }
+        }
+    }
+
+    fn send<T>(
+        tx: &Mutex<Option<mpsc::Sender<T>>>,
+        value: T,
+    ) -> Result<(), NotificationDeliveryFailure> {
+        let guard = tx.lock().map_err(|_| NotificationDeliveryFailure::Closed)?;
+        let sender = guard.as_ref().ok_or(NotificationDeliveryFailure::Closed)?;
+        sender.try_send(value).map_err(|err| match err {
+            mpsc::error::TrySendError::Closed(_) => NotificationDeliveryFailure::Closed,
+            mpsc::error::TrySendError::Full(_) => NotificationDeliveryFailure::Full,
+        })
+    }
+}
+
 pub(crate) struct MuxSessionSlot {
     slot_id: u64,
+    binding: Arc<()>,
     root_thread_id: OnceLock<String>,
     subagent_threads: RwLock<BTreeSet<String>>,
     pending_interactive: Arc<PendingPermissionRegistry<RpcCorrelationId>>,
     terminal_error: OnceLock<DriverError>,
     closed: AtomicBool,
     conflict_detected: AtomicBool,
-    notification_tx: Mutex<Option<mpsc::Sender<CodexServerNotification>>>,
+    notifications: NotificationChannel,
     approval_handler: Option<CodexApprovalCallback>,
     approval_router: Option<CodexApprovalRouter>,
     user_input_handler: Option<CodexUserInputCallback>,
     user_input_router: Option<CodexUserInputRouter>,
-    notification_observer: Option<CodexNotificationObserver>,
     thread_established_observer: Option<CodexThreadEstablishedObserver>,
     unknown_reverse_request_observer: Option<UnknownReverseRequestObserver>,
 }
 
 impl MuxSessionSlot {
-    fn close_notification_tx(&self) {
-        if let Ok(mut guard) = self.notification_tx.lock() {
-            let _ = guard.take();
-        }
-    }
-
-    fn try_deliver_notification(
-        &self,
-        notif: CodexServerNotification,
-    ) -> Result<(), NotificationDeliveryFailure> {
-        let Ok(guard) = self.notification_tx.lock() else {
-            return Err(NotificationDeliveryFailure::Closed);
-        };
-        let Some(tx) = guard.as_ref() else {
-            return Err(NotificationDeliveryFailure::Closed);
-        };
-        match tx.try_send(notif) {
-            Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(NotificationDeliveryFailure::Closed),
-            Err(mpsc::error::TrySendError::Full(_)) => Err(NotificationDeliveryFailure::Full),
-        }
-    }
-
     fn resolve_approval_callback(&self, meta: &CodexApprovalMeta) -> Option<CodexApprovalCallback> {
         if let Some(router_cb) = &self.approval_router {
             router_cb(meta)
@@ -769,6 +964,17 @@ impl MuxRouterCore {
         self.active_route_count_tx.subscribe()
     }
 
+    fn sync_active_route_count(&self, count: usize) {
+        self.active_route_count_tx.send_if_modified(|current| {
+            if *current == count {
+                false
+            } else {
+                *current = count;
+                true
+            }
+        });
+    }
+
     pub(crate) fn is_thread_bound(&self, thread_id: &str) -> bool {
         let trimmed = thread_id.trim();
         if trimmed.is_empty() {
@@ -781,27 +987,56 @@ impl MuxRouterCore {
 
     pub(crate) fn allocate_slot(
         &self,
-        config: CodexThreadRouteConfig,
+        mut config: CodexThreadRouteConfig,
     ) -> (Arc<MuxSessionSlot>, mpsc::Receiver<CodexServerNotification>) {
-        let slot_id = self.next_slot_id.fetch_add(1, Ordering::Relaxed);
-        let cap = config
-            .event_channel_capacity
-            .max(MIN_MUX_EVENT_CHANNEL_CAPACITY);
-        let (tx, rx) = mpsc::channel(cap);
+        let observer = config.notification_observer.take();
+        self.allocate_channel(config, |tx| NotificationChannel::Native { observer, tx })
+    }
+
+    fn allocate_routed_slot(
+        &self,
+        config: CodexThreadRouteConfig,
+        observer: Option<CodexRoutedNotificationObserver>,
+        preserve_unknown: bool,
+    ) -> Result<(Arc<MuxSessionSlot>, mpsc::Receiver<CodexRoutedNotification>), DriverError> {
+        if config.notification_observer.is_some() {
+            return Err(DriverError::InvalidPayload {
+                context: "带路由判定的 Codex 订阅不可同时设置原生通知观察器",
+            });
+        }
+        Ok(
+            self.allocate_channel(config, |tx| NotificationChannel::Routed {
+                observer,
+                tx,
+                preserve_unknown,
+            }),
+        )
+    }
+
+    fn allocate_channel<T>(
+        &self,
+        config: CodexThreadRouteConfig,
+        wrap: impl FnOnce(Mutex<Option<mpsc::Sender<T>>>) -> NotificationChannel,
+    ) -> (Arc<MuxSessionSlot>, mpsc::Receiver<T>) {
+        let (tx, rx) = mpsc::channel(
+            config
+                .event_channel_capacity
+                .max(MIN_MUX_EVENT_CHANNEL_CAPACITY),
+        );
         let slot = Arc::new(MuxSessionSlot {
-            slot_id,
+            slot_id: self.next_slot_id.fetch_add(1, Ordering::Relaxed),
+            binding: Arc::new(()),
             root_thread_id: OnceLock::new(),
             subagent_threads: RwLock::new(BTreeSet::new()),
             pending_interactive: Arc::new(PendingPermissionRegistry::default()),
             terminal_error: OnceLock::new(),
             closed: AtomicBool::new(false),
             conflict_detected: AtomicBool::new(false),
-            notification_tx: Mutex::new(Some(tx)),
+            notifications: wrap(Mutex::new(Some(tx))),
             approval_handler: config.approval_handler,
             approval_router: config.approval_router,
             user_input_handler: config.user_input_handler,
             user_input_router: config.user_input_router,
-            notification_observer: config.notification_observer,
             thread_established_observer: config.thread_established_observer,
             unknown_reverse_request_observer: config.unknown_reverse_request_observer,
         });
@@ -821,7 +1056,7 @@ impl MuxRouterCore {
             if let Some(err) = &table.transport_closed_error {
                 let _ = slot.terminal_error.set(err.clone());
                 slot.closed.store(true, Ordering::Release);
-                slot.close_notification_tx();
+                slot.notifications.close();
                 return;
             }
             if slot.closed.load(Ordering::Acquire) {
@@ -838,7 +1073,7 @@ impl MuxRouterCore {
             table
                 .thread_to_slot
                 .insert(root_id.to_owned(), slot.slot_id);
-            self.active_route_count_tx.send_replace(table.slots.len());
+            self.sync_active_route_count(table.slots.len());
             true
         };
 
@@ -861,7 +1096,7 @@ impl MuxRouterCore {
             };
             let removed_slot = table.slots.remove(&slot_id);
             table.thread_to_slot.retain(|_, owner| *owner != slot_id);
-            self.active_route_count_tx.send_replace(table.slots.len());
+            self.sync_active_route_count(table.slots.len());
 
             let orphaned_ids: Vec<RpcCorrelationId> = table
                 .in_flight_requests
@@ -886,7 +1121,7 @@ impl MuxRouterCore {
             }
             slot.closed.store(true, Ordering::Release);
             slot.pending_interactive.clear_all();
-            slot.close_notification_tx();
+            slot.notifications.close();
         }
 
         for orphaned in orphaned_requests {
@@ -921,7 +1156,7 @@ impl MuxRouterCore {
                 .collect();
             let drained_slots: Vec<Arc<MuxSessionSlot>> =
                 table.slots.drain().map(|(_, slot)| slot).collect();
-            self.active_route_count_tx.send_replace(0);
+            self.sync_active_route_count(0);
             (effective_error, drained_slots, drained_requests)
         };
 
@@ -932,78 +1167,78 @@ impl MuxRouterCore {
             let _ = slot.terminal_error.set(effective_error.clone());
             slot.closed.store(true, Ordering::Release);
             slot.pending_interactive.clear_all();
-            slot.close_notification_tx();
+            slot.notifications.close();
         }
     }
 
     fn route_notification(
         &self,
         notif: CodexServerNotification,
+        frame: &[u8],
         stdin_queue: &StdinWriterQueue,
         conn_cancel: &CancellationToken,
     ) {
-        let (target_slot, peer_cancelled_token) = {
+        let (slot, routed, peer_cancelled_token) = {
             let Ok(mut table) = self.table.lock() else {
                 return;
             };
-            observe_collab_delegation_locked(&mut table, &notif);
-
-            let target_slot = notif
+            let Some(slot) = notif
                 .thread_id()
                 .map(str::trim)
                 .filter(|id| !id.is_empty())
                 .and_then(|tid| table.thread_to_slot.get(tid).copied())
                 .and_then(|slot_id| table.slots.get(&slot_id).cloned())
-                .filter(|slot| !slot.closed.load(Ordering::Acquire));
-
-            let peer_cancelled_token = if let (
-                CodexServerNotification::ServerRequestResolved { request_id, .. },
-                Some(slot),
-            ) = (&notif, target_slot.as_ref())
-            {
-                let owns_request = table
-                    .in_flight_requests
-                    .get(request_id)
-                    .is_some_and(|entry| entry.slot_id == slot.slot_id);
-                if owns_request {
-                    table.in_flight_requests.remove(request_id).map(|removed| {
-                        slot.pending_interactive
-                            .remove_if_seq(request_id, removed.seq);
-                        removed.req_cancel
-                    })
-                } else {
-                    None
-                }
-            } else {
-                None
+                .filter(|slot| !slot.closed.load(Ordering::Acquire))
+            else {
+                return;
             };
 
-            (target_slot, peer_cancelled_token)
+            let peer_cancelled_token =
+                if let CodexServerNotification::ServerRequestResolved { request_id, .. } = &notif {
+                    let owns_request = table
+                        .in_flight_requests
+                        .get(request_id)
+                        .is_some_and(|entry| entry.slot_id == slot.slot_id);
+                    if owns_request {
+                        table.in_flight_requests.remove(request_id).map(|removed| {
+                            slot.pending_interactive
+                                .remove_if_seq(request_id, removed.seq);
+                            removed.req_cancel
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+            let routed = CodexRoutedNotification {
+                confirmed: confirm_delegation_locked(&mut table, &slot, &notif),
+                notification: notif,
+                unknown_frame: None,
+                binding: Arc::clone(&slot.binding),
+            };
+            (slot, routed, peer_cancelled_token)
         };
 
         if let Some(token) = peer_cancelled_token {
             token.cancel();
         }
 
-        let Some(slot) = target_slot else {
-            return;
-        };
-
-        // 释放路由表锁后再触发会话通知观察器，防止重入死锁。
-        if let Some(observer) = &slot.notification_observer {
-            observer(&notif);
-        }
-
-        if slot.try_deliver_notification(notif) == Err(NotificationDeliveryFailure::Full) {
+        if let Err(failure) = slot.notifications.deliver(routed, frame) {
+            let reason = match failure {
+                NotificationDeliveryFailure::Full => {
+                    "Codex 会话通知缓冲区溢出，已隔离关闭该会话路由"
+                }
+                NotificationDeliveryFailure::Closed => "Codex 会话通知接收端已关闭",
+            };
             self.unregister_slot(
                 slot.slot_id,
                 stdin_queue,
                 conn_cancel,
                 Some(DriverError::TransportClosed {
                     hint: DriverErrorHint::None,
-                    stderr_summary: Some(
-                        "Codex 会话通知缓冲区溢出，已隔离关闭该会话路由".to_owned(),
-                    ),
+                    stderr_summary: Some(reason.to_owned()),
                 }),
             );
         }
@@ -1104,7 +1339,11 @@ impl MuxRouterCore {
     }
 }
 
-fn observe_collab_delegation_locked(table: &mut MuxRoutingTable, notif: &CodexServerNotification) {
+fn confirm_delegation_locked(
+    table: &mut MuxRoutingTable,
+    slot: &MuxSessionSlot,
+    notif: &CodexServerNotification,
+) -> Option<Vec<String>> {
     let (CodexServerNotification::ItemStarted {
         thread_id, item, ..
     }
@@ -1112,7 +1351,7 @@ fn observe_collab_delegation_locked(table: &mut MuxRoutingTable, notif: &CodexSe
         thread_id, item, ..
     }) = notif
     else {
-        return;
+        return None;
     };
     let CodexThreadItem::CollabAgentToolCall {
         sender_thread_id,
@@ -1120,48 +1359,39 @@ fn observe_collab_delegation_locked(table: &mut MuxRoutingTable, notif: &CodexSe
         ..
     } = item
     else {
-        return;
+        return None;
     };
 
     let outer = thread_id.trim();
     let sender = sender_thread_id.trim();
-    if outer.is_empty() || outer != sender {
-        return;
+    let mut confirmed = Vec::new();
+    if outer != sender {
+        return Some(confirmed);
     }
-
-    let Some(&parent_slot_id) = table.thread_to_slot.get(sender) else {
-        return;
-    };
-    let Some(parent_slot) = table.slots.get(&parent_slot_id).cloned() else {
-        return;
-    };
-    if parent_slot.closed.load(Ordering::Acquire) {
-        return;
-    }
-    let Some(parent_root_id) = parent_slot.root_thread_id.get().map(String::as_str) else {
-        return;
+    let Some(parent_root_id) = slot.root_thread_id.get() else {
+        return Some(confirmed);
     };
 
+    let mut seen = BTreeSet::new();
     for raw_child in receiver_thread_ids {
         let child = raw_child.trim();
-        if child.is_empty() || child == sender || child == parent_root_id {
+        if child.is_empty() || child == sender || child == parent_root_id || !seen.insert(child) {
             continue;
         }
         match table.thread_to_slot.get(child).copied() {
             None => {
-                table
-                    .thread_to_slot
-                    .insert(child.to_owned(), parent_slot_id);
-                if let Ok(mut set) = parent_slot.subagent_threads.write() {
-                    set.insert(child.to_owned());
-                }
+                let Ok(mut set) = slot.subagent_threads.write() else {
+                    continue;
+                };
+                set.insert(child.to_owned());
+                table.thread_to_slot.insert(child.to_owned(), slot.slot_id);
             }
-            Some(existing_slot_id) if existing_slot_id == parent_slot_id => {}
-            Some(_) => {
-                // 跨会话树抢占或伪造：严格拒绝覆盖其他活跃会话的线程绑定。
-            }
+            Some(owner) if owner == slot.slot_id => {}
+            Some(_) => continue,
         }
+        confirmed.push(child.to_owned());
     }
+    Some(confirmed)
 }
 
 fn write_fail_closed_cancel_response(
@@ -1239,10 +1469,17 @@ pub(crate) struct MuxInboundDispatcher {
     core: Arc<MuxRouterCore>,
 }
 
-impl CodexInboundDispatcher for MuxInboundDispatcher {
+#[cfg(test)]
+impl MuxInboundDispatcher {
     fn on_notification(&mut self, notif: CodexServerNotification) {
+        self.on_notification_frame(notif, &[]);
+    }
+}
+
+impl CodexInboundDispatcher for MuxInboundDispatcher {
+    fn on_notification_frame(&mut self, notif: CodexServerNotification, frame: &[u8]) {
         self.core
-            .route_notification(notif, &self.stdin_queue, &self.conn_cancel);
+            .route_notification(notif, frame, &self.stdin_queue, &self.conn_cancel);
     }
 
     fn on_server_request(
@@ -1483,6 +1720,8 @@ impl MuxInboundDispatcher {
 
 #[cfg(test)]
 mod tests {
+    mod routed;
+
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
 
@@ -1930,6 +2169,50 @@ mod tests {
             }]
         );
         assert!(second_captured.is_empty());
+    }
+
+    #[test]
+    fn redundant_unregister_does_not_emit_spurious_active_route_change() {
+        let core = Arc::new(MuxRouterCore::new());
+        let stdin_queue = StdinWriterQueue::new(8);
+        let conn_cancel = CancellationToken::new();
+        let mut route_rx = core.subscribe_active_route_count();
+        assert_eq!(*route_rx.borrow_and_update(), 0);
+
+        let (handle, _rx) = make_handle_for_test(
+            &core,
+            &stdin_queue,
+            &conn_cancel,
+            "thr_idempotent",
+            CodexThreadRouteConfig::default(),
+        );
+        assert!(route_rx.has_changed().expect("watch alive"));
+        assert_eq!(*route_rx.borrow_and_update(), 1);
+
+        // 首次注销使活跃路由从 1 归零，必须通知观察者。
+        handle.unregister();
+        assert!(route_rx.has_changed().expect("watch alive"));
+        assert_eq!(*route_rx.borrow_and_update(), 0);
+
+        // 重复幂等注销与随后 Drop、以及空表 fail_all_routes 均不得产生 0 -> 0 虚假变更事件。
+        handle.unregister();
+        assert!(
+            !route_rx.has_changed().expect("watch alive"),
+            "重复幂等 unregister 不得向空置监督器发送 0 -> 0 虚假变化"
+        );
+        drop(handle);
+        assert!(
+            !route_rx.has_changed().expect("watch alive"),
+            "已注销句柄的 Drop 不得发送 0 -> 0 虚假变化"
+        );
+        core.fail_all_routes(&DriverError::TransportClosed {
+            hint: DriverErrorHint::None,
+            stderr_summary: None,
+        });
+        assert!(
+            !route_rx.has_changed().expect("watch alive"),
+            "空路由表 fail_all_routes 不得发送 0 -> 0 虚假变化"
+        );
     }
 
     async fn futures_pending() {

@@ -16,10 +16,10 @@ use crate::model::{
     ReviewTarget, SubagentStatus, TimelineItemKind,
 };
 use auriga_harness_protocol::{
-    CodexReviewTarget, CodexSandboxPolicy, CodexServerNotification, CodexThreadItem,
-    CodexThreadRouteHandle, CodexTurnStatus, CollabAgentStatus, DriverError as ProtocolError,
-    DriverErrorHint, ReviewStartParams, ThreadRevertParams, ThreadUnsubscribeParams,
-    TurnInterruptParams, TurnStartParams, TurnSteerParams, sanitize_turn_error_message,
+    CodexReviewTarget, CodexRoutedNotification, CodexSandboxPolicy, CodexServerNotification,
+    CodexThreadItem, CodexThreadRouteHandle, CodexTurnStatus, CollabAgentState, CollabAgentStatus,
+    DriverError as ProtocolError, DriverErrorHint, ReviewStartParams, ThreadRevertParams,
+    ThreadUnsubscribeParams, TurnInterruptParams, sanitize_turn_error_message,
 };
 use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -30,6 +30,7 @@ use crate::harness_adapter::kernel::approvals::ReverseRequests;
 use crate::harness_adapter::kernel::attachments::{
     AttachmentAccessGuard, BlobPromptBudget, StagedAttachmentCleanup, StagedAttachmentManager,
 };
+use crate::harness_adapter::kernel::config::checked_error;
 use crate::harness_adapter::kernel::lifecycle::PumpFailure;
 use crate::harness_adapter::kernel::subagents::SubagentRegistry;
 use crate::harness_adapter::kernel::turn_wait::{
@@ -42,7 +43,7 @@ use super::approvals::{
     map_codex_driver_error, map_codex_driver_error_to_pump, map_codex_patch_change,
     map_codex_token_usage, map_codex_turn_plan, map_review_target_to_codex,
 };
-use super::attachments::{CodexTurnInputs, build_checked};
+use super::attachments::{CodexTurnInputs, build_checked, start_params, steer_params};
 use super::config_toml::{resolve_codex_turn_policy, validate_codex_config_model};
 use super::daemon::{
     DEFAULT_UNSUBSCRIBE_TIMEOUT, DaemonOpLease, SharedCodexDaemon, SharedDaemonInstance,
@@ -69,23 +70,23 @@ impl NativeThreadRoute {
     }
 
     pub(crate) fn owns_subagent(&self, thread_id: &str) -> bool {
-        self.subagents.contains(thread_id)
+        self.subagents.contains(thread_id.trim())
     }
 
     pub(crate) fn owns_thread(&self, thread_id: Option<&str>) -> bool {
         let Some(id) = thread_id else {
             return false;
         };
-        id == self.raw_root_id || self.owns_subagent(id)
+        id.trim() == self.raw_root_id || self.owns_subagent(id)
     }
 
     pub(crate) fn subagent_publication(&self, thread_id: &str) -> Option<watch::Receiver<bool>> {
-        self.subagents.publication_receiver(thread_id)
+        self.subagents.publication_receiver(thread_id.trim())
     }
 
     #[cfg(test)]
     pub(crate) fn subagent_publisher(&self, thread_id: &str) -> Option<watch::Sender<bool>> {
-        self.subagents.publication_sender(thread_id)
+        self.subagents.publication_sender(thread_id.trim())
     }
 
     async fn send_event(
@@ -108,38 +109,27 @@ impl NativeThreadRoute {
 
     pub(crate) fn try_mark_terminal_sent(&self, thread_id: &str) -> bool {
         self.subagents
-            .inspect_meta(thread_id, |sent| !sent.swap(true, Ordering::AcqRel))
+            .inspect_meta(thread_id.trim(), |sent| !sent.swap(true, Ordering::AcqRel))
             .unwrap_or(false)
     }
 
-    pub(crate) fn accepts_delegation(&self, sender: &str, child: &str) -> bool {
-        let valid_sender = sender == self.raw_root_id || self.owns_subagent(sender);
-        let trimmed_child = child.trim();
-        valid_sender
-            && !trimmed_child.is_empty()
-            && trimmed_child != self.raw_root_id
-            && trimmed_child != sender
-    }
-
-    pub(crate) fn register_subagent_if_valid(&self, sender: &str, child: &str) -> bool {
-        if !self.accepts_delegation(sender, child) {
-            return false;
+    // 只为分流器确认的线程准备发布信号。重复帧复用同一发布状态和终态标记。
+    pub(crate) fn prepare_publications(&self, confirmed: &[String]) {
+        for child in confirmed {
+            let _ = self.subagents.insert_if_absent_with_guard(
+                child.clone(),
+                |_| true,
+                || Arc::new(AtomicBool::new(false)),
+            );
         }
-        if self.subagents.contains(child) {
-            return true;
-        }
-        let _ = self.subagents.insert_if_absent_with_guard(
-            child.to_owned(),
-            |_| true,
-            || Arc::new(AtomicBool::new(false)),
-        );
-        self.subagents.contains(child)
     }
 
     // 主线程通知按原生执行标识隔离。子线程拥有自己的回合，仍走已有线程归属与发布栅栏。
     fn stale_root_notification(&self, notif: &CodexServerNotification, expected: &str) -> bool {
         use CodexServerNotification as N;
-        if expected.is_empty() || notif.thread_id() != Some(self.raw_root_id.as_str()) {
+        if expected.is_empty()
+            || notif.thread_id().map(str::trim) != Some(self.raw_root_id.as_str())
+        {
             return false;
         }
         let actual = match notif {
@@ -162,26 +152,6 @@ impl NativeThreadRoute {
             }
         };
         !actual.is_empty() && actual != expected
-    }
-
-    pub(crate) fn observe_notification(&self, notif: &CodexServerNotification) {
-        if let CodexServerNotification::ItemStarted {
-            thread_id, item, ..
-        }
-        | CodexServerNotification::ItemCompleted {
-            thread_id, item, ..
-        } = notif
-            && let CodexThreadItem::CollabAgentToolCall {
-                sender_thread_id,
-                receiver_thread_ids,
-                ..
-            } = item
-            && thread_id == sender_thread_id
-        {
-            for child in receiver_thread_ids {
-                let _ = self.register_subagent_if_valid(sender_thread_id, child);
-            }
-        }
     }
 }
 
@@ -209,6 +179,11 @@ pub(crate) struct QueuedTurnRequest {
     ack: oneshot::Sender<Result<String, DriverFault>>,
 }
 
+enum LaunchError {
+    RejectedBeforeSend,
+    Native(ProtocolError),
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct CodexSessionRuntimeConfig {
     model: Option<String>,
@@ -225,7 +200,7 @@ pub(crate) struct CodexSessionPump {
     instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
     route_handle: Arc<CodexThreadRouteHandle>,
-    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    notif_rx: mpsc::Receiver<CodexRoutedNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     stop: CancellationToken,
     pending_permissions_rx: watch::Receiver<usize>,
@@ -238,6 +213,7 @@ pub(crate) struct CodexSessionPump {
     soft_cancel_grace_timeout: Duration,
     skip_unsubscribe: Arc<AtomicBool>,
     attachment_cleanup: Arc<StagedAttachmentCleanup>,
+    max_frame_bytes: usize,
     item_kinds: HashMap<String, TimelineItemKind>,
     runtime_config: Arc<Mutex<CodexSessionRuntimeConfig>>,
 }
@@ -268,7 +244,7 @@ pub(crate) fn wrap_opened_codex_session(
     instance: Arc<SharedDaemonInstance>,
     route: NativeThreadRoute,
     route_handle: CodexThreadRouteHandle,
-    notif_rx: mpsc::Receiver<CodexServerNotification>,
+    notif_rx: mpsc::Receiver<CodexRoutedNotification>,
     events_tx: mpsc::Sender<HarnessStreamEvent>,
     events_rx: mpsc::Receiver<HarnessStreamEvent>,
     root_session_id: Option<String>,
@@ -314,6 +290,7 @@ pub(crate) fn wrap_opened_codex_session(
         soft_cancel_grace_timeout: runtime.soft_cancel_grace_timeout,
         skip_unsubscribe: Arc::clone(&skip_unsubscribe),
         attachment_cleanup: Arc::clone(&attachment_cleanup),
+        max_frame_bytes: runtime.attachment_budget.max_outgoing_frame_bytes,
         item_kinds: HashMap::new(),
         runtime_config: Arc::clone(&runtime_config),
     };
@@ -435,19 +412,19 @@ fn project_public_blocks(
     }
 }
 
-enum CodexTurnInput {
+enum CodexTurnInput<T> {
     Stop,
-    Notification(Option<CodexServerNotification>),
+    Notification(Option<T>),
     Control(TurnWaitSignal<PumpFailure>),
     IdleDeadline,
 }
 
-async fn next_codex_turn_input(
+async fn next_codex_turn_input<T>(
     stop: &CancellationToken,
-    notifications: &mut mpsc::Receiver<CodexServerNotification>,
+    notifications: &mut mpsc::Receiver<T>,
     control: impl Future<Output = TurnWaitSignal<PumpFailure>>,
     idle: impl Future<Output = ()>,
-) -> CodexTurnInput {
+) -> CodexTurnInput<T> {
     tokio::select! {
         biased;
         () = stop.cancelled() => CodexTurnInput::Stop,
@@ -520,8 +497,11 @@ impl CodexSessionPump {
 
     async fn forward_idle_notification(
         &mut self,
-        notif: &CodexServerNotification,
+        notif: &CodexRoutedNotification,
     ) -> Result<(), PumpFailure> {
+        if !self.route_handle.matches_notification(notif) {
+            return Ok(());
+        }
         let mapped = self.map_notification(notif);
         for event in mapped {
             if !self.send_event(event).await {
@@ -542,24 +522,21 @@ impl CodexSessionPump {
         (model, sandbox_policy)
     }
 
-    async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, ProtocolError> {
+    async fn launch_turn(&self, launch: TurnLaunchKind) -> Result<String, LaunchError> {
         match launch {
             TurnLaunchKind::Prompt { inputs, effort, .. } => {
-                let (selected_model, sandbox_policy) = self.snapshot_turn_runtime_config();
+                let mut params = start_params(self.route.raw_root_id.clone(), inputs);
+                (params.model, params.sandbox_policy) = self.snapshot_turn_runtime_config();
+                params.effort = effort;
+                params
+                    .budgeted_frame_len(self.max_frame_bytes)
+                    .map_err(|_| LaunchError::RejectedBeforeSend)?;
                 self.instance
                     .client
-                    .turn_start(&TurnStartParams {
-                        thread_id: self.route.raw_root_id.clone(),
-                        input: inputs,
-                        cwd: None,
-                        effort,
-                        model: selected_model,
-                        approval_policy: None,
-                        sandbox_policy,
-                        extra: BTreeMap::new(),
-                    })
+                    .turn_start(&params)
                     .await
                     .map(|started| started.turn.id)
+                    .map_err(LaunchError::Native)
             }
             TurnLaunchKind::Review { target } => self
                 .instance
@@ -571,8 +548,20 @@ impl CodexSessionPump {
                     extra: BTreeMap::new(),
                 })
                 .await
-                .map(|started| started.turn.id),
+                .map(|started| started.turn.id)
+                .map_err(LaunchError::Native),
         }
+    }
+
+    fn begin_submission(&self) -> bool {
+        if let Ok(mut guard) = self.submission.lock() {
+            if *guard == PromptSubmission::Cancelled {
+                *guard = PromptSubmission::Idle;
+                return false;
+            }
+            *guard = PromptSubmission::Submitting;
+        }
+        true
     }
 
     async fn run_turn(
@@ -581,17 +570,7 @@ impl CodexSessionPump {
         stop: &CancellationToken,
     ) -> Result<(), PumpFailure> {
         self.soft_cancel_baseline = *self.soft_cancel_rx.borrow_and_update();
-        let pre_cancelled = if let Ok(mut guard) = self.submission.lock() {
-            if *guard == PromptSubmission::Cancelled {
-                *guard = PromptSubmission::Idle;
-                true
-            } else {
-                *guard = PromptSubmission::Submitting;
-                false
-            }
-        } else {
-            false
-        };
+        let pre_cancelled = !self.begin_submission();
         let staged_images = match &mut req.launch {
             TurnLaunchKind::Prompt {
                 staged_local_images,
@@ -614,10 +593,16 @@ impl CodexSessionPump {
 
         let started_turn_id = match start_res {
             Ok(turn_id) => turn_id,
-            Err(err) => {
+            Err(failure) => {
                 if let Ok(mut guard) = self.submission.lock() {
                     *guard = PromptSubmission::Idle;
                 }
+                let LaunchError::Native(err) = failure else {
+                    // 目标请求未进入连接，无待确认的回合或副本，继续处理下一条。
+                    self.attachment_cleanup.discard(staged_images).await;
+                    let _ = req.ack.send(Err(DriverFault::InvalidRequest));
+                    return Ok(());
+                };
                 self.attachment_cleanup.schedule_turn(staged_images);
                 if matches!(err, ProtocolError::TransportClosed { .. }) {
                     self.skip_unsubscribe.store(true, Ordering::Release);
@@ -725,12 +710,16 @@ impl CodexSessionPump {
                     });
                 }
                 CodexTurnInput::Notification(notif) => {
-                    let Some(notif) = notif else {
+                    let Some(routed) = notif else {
                         self.skip_unsubscribe.store(true, Ordering::Release);
                         let err = self.current_transport_error();
                         self.retire_instance_unless_slot_overflow(&err);
                         return Err(map_codex_driver_error_to_pump(&err));
                     };
+                    if !self.route_handle.matches_notification(&routed) {
+                        continue;
+                    }
+                    let notif = routed.notification();
                     let owned = self.route.owns_thread(notif.thread_id());
                     if owned
                         && !watchdog
@@ -743,11 +732,11 @@ impl CodexSessionPump {
                         });
                     }
 
-                    if self.route.stale_root_notification(&notif, expected_turn_id) {
+                    if self.route.stale_root_notification(notif, expected_turn_id) {
                         continue;
                     }
                     // 优先向控制面交付增量，再裁决终态。
-                    let mapped = self.map_notification(&notif);
+                    let mapped = self.map_notification(&routed);
                     for event in mapped {
                         if !self.send_event(event).await {
                             return Err(PumpFailure {
@@ -757,8 +746,8 @@ impl CodexSessionPump {
                         }
                     }
 
-                    if let CodexServerNotification::TurnCompleted { thread_id, turn } = &notif
-                        && thread_id == &self.route.raw_root_id
+                    if let CodexServerNotification::TurnCompleted { thread_id, turn } = notif
+                        && thread_id.trim() == self.route.raw_root_id
                         && turn.id == expected_turn_id
                     {
                         match turn.status {
@@ -785,8 +774,8 @@ impl CodexSessionPump {
                         turn_id,
                         will_retry: false,
                         error,
-                    } = &notif
-                        && thread_id == &self.route.raw_root_id
+                    } = notif
+                        && thread_id.trim() == self.route.raw_root_id
                         && turn_id == expected_turn_id
                     {
                         let (hint, msg) = sanitize_turn_error_message(error);
@@ -837,6 +826,7 @@ impl CodexSessionPump {
     }
 
     fn thread_scope_for(&self, thread_id: &str) -> ThreadScope {
+        let thread_id = thread_id.trim();
         if thread_id == self.route.raw_root_id {
             ThreadScope::Root
         } else if self.route.owns_subagent(thread_id) {
@@ -847,7 +837,8 @@ impl CodexSessionPump {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn map_notification(&mut self, notif: &CodexServerNotification) -> Vec<HarnessStreamEvent> {
+    fn map_notification(&mut self, routed: &CodexRoutedNotification) -> Vec<HarnessStreamEvent> {
+        let notif = routed.notification();
         let mut out = Vec::new();
         match notif {
             CodexServerNotification::ItemStarted {
@@ -858,7 +849,7 @@ impl CodexSessionPump {
                     return out;
                 }
                 self.project_item(
-                    thread_id,
+                    routed.confirmed_receivers().unwrap_or_default(),
                     scope.into_subagent_id_opt(),
                     item,
                     false,
@@ -873,7 +864,7 @@ impl CodexSessionPump {
                     return out;
                 }
                 self.project_item(
-                    thread_id,
+                    routed.confirmed_receivers().unwrap_or_default(),
                     scope.into_subagent_id_opt(),
                     item,
                     true,
@@ -971,7 +962,7 @@ impl CodexSessionPump {
                 }
             }
             CodexServerNotification::TurnCompleted { thread_id, turn }
-                if thread_id != &self.route.raw_root_id
+                if thread_id.trim() != self.route.raw_root_id
                     && self.route.owns_subagent(thread_id)
                     && turn.status != CodexTurnStatus::InProgress
                     && self.route.try_mark_terminal_sent(thread_id) =>
@@ -982,7 +973,7 @@ impl CodexSessionPump {
                     _ => "end_turn",
                 };
                 out.push(HarnessStreamEvent::SubagentTurnFinished {
-                    subagent_session_id: thread_id.clone(),
+                    subagent_session_id: thread_id.trim().to_owned(),
                     stop_reason: stop_reason.to_owned(),
                 });
             }
@@ -1071,7 +1062,7 @@ impl CodexSessionPump {
     #[allow(clippy::too_many_lines)]
     fn project_item(
         &mut self,
-        source_thread_id: &str,
+        confirmed: &[String],
         sub_scope: Option<String>,
         item: &CodexThreadItem,
         is_complete: bool,
@@ -1080,32 +1071,18 @@ impl CodexSessionPump {
         match item {
             CodexThreadItem::CollabAgentToolCall {
                 id,
-                sender_thread_id,
-                receiver_thread_ids,
                 prompt,
                 agents_states,
                 ..
             } => {
-                if sender_thread_id != source_thread_id {
-                    return;
-                }
-                for child in receiver_thread_ids {
-                    if !self
-                        .route
-                        .register_subagent_if_valid(sender_thread_id, child)
-                    {
-                        continue;
-                    }
-                    let parent_session_id = if sender_thread_id == &self.route.raw_root_id {
-                        self.route.prefixed_root_id.clone()
-                    } else {
-                        sender_thread_id.clone()
-                    };
+                let parent = sub_scope.as_ref().unwrap_or(&self.route.prefixed_root_id);
+                let aliases = missing_collab_states(confirmed, agents_states);
+                for child in confirmed {
                     let status = agents_states
                         .get(child)
-                        .map_or(SubagentStatus::Running, |state| {
-                            map_collab_status(state.status)
-                        });
+                        .map(|state| state.status)
+                        .or_else(|| aliases.get(child.as_str()).copied().flatten())
+                        .map_or(SubagentStatus::Running, map_collab_status);
                     let title = prompt
                         .as_deref()
                         .map(str::trim)
@@ -1120,7 +1097,7 @@ impl CodexSessionPump {
                     out.push(HarnessStreamEvent::SubagentDelegated {
                         delegation_id: format!("collab:{id}:{child}"),
                         subagent_session_id: child.clone(),
-                        parent_session_id,
+                        parent_session_id: parent.clone(),
                         parent_tool_call_id: Some(id.clone()),
                         title,
                         status,
@@ -1325,6 +1302,34 @@ impl CodexSessionPump {
     }
 }
 
+// 精确键优先。只为缺少状态的已确认线程建立索引，避免逐子线程扫描整份原生状态表。
+fn missing_collab_states<'a>(
+    confirmed: &'a [String],
+    states: &BTreeMap<String, CollabAgentState>,
+) -> HashMap<&'a str, Option<CollabAgentStatus>> {
+    let mut missing = HashMap::new();
+    if states.is_empty() {
+        return missing;
+    }
+    for child in confirmed {
+        if !states.contains_key(child) {
+            missing.insert(child.as_str(), None);
+        }
+    }
+    if !missing.is_empty() {
+        for (raw, state) in states {
+            if let Some(status) = missing.get_mut(raw.trim()) {
+                // 多个别名给出冲突状态时，不能根据遍历顺序推断子线程已经结束。
+                *status = Some(match *status {
+                    Some(previous) if previous != state.status => CollabAgentStatus::Unknown,
+                    _ => state.status,
+                });
+            }
+        }
+    }
+    missing
+}
+
 pub(crate) const fn map_collab_status(status: CollabAgentStatus) -> SubagentStatus {
     match status {
         CollabAgentStatus::PendingInit
@@ -1393,6 +1398,7 @@ impl CodexHarnessSessionHandle {
             let built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
                 build_checked(
                     &raw_thread_id,
+                    None,
                     root_session_id.as_deref(),
                     &text,
                     &attachment_blob_ids,
@@ -1481,27 +1487,32 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         &'a self,
         patch: &'a SessionOptionPatch,
     ) -> BoxFuture<'a, Result<(), SessionConfigApplyError>> {
-        if !patch.session_options.is_empty() {
-            return Box::pin(async { Err(SessionConfigApplyError::unsupported()) });
-        }
-        let model = patch.model.clone();
-        let permission_mode = patch.permission_mode.clone();
         Box::pin(async move {
-            if model.is_none() && permission_mode.is_none() {
-                return Err(SessionConfigApplyError::new(DriverFault::InvalidRequest));
+            // 两项都在取得锁后一次写入。校验和取锁失败时没有交付任何配置。
+            let failed = |category| {
+                checked_error(
+                    &SessionOptionPatch::default(),
+                    SessionConfigApplyError::new(category),
+                )
+            };
+            if !patch.session_options.is_empty() {
+                return Err(failed(DriverFault::CapabilityUnsupported));
             }
-            let normalized_model = match model {
+            if patch.is_empty() {
+                return Err(failed(DriverFault::InvalidRequest));
+            }
+            let normalized_model = match &patch.model {
                 Some(raw) => Some(
-                    validate_codex_config_model(&raw)
-                        .ok_or_else(|| SessionConfigApplyError::new(DriverFault::InvalidRequest))?,
+                    validate_codex_config_model(raw)
+                        .ok_or_else(|| failed(DriverFault::InvalidRequest))?,
                 ),
                 None => None,
             };
-            let normalized_mode = match permission_mode {
+            let normalized_mode = match &patch.permission_mode {
                 Some(raw) => {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() || resolve_codex_turn_policy(trimmed).is_none() {
-                        return Err(SessionConfigApplyError::new(DriverFault::InvalidRequest));
+                        return Err(failed(DriverFault::InvalidRequest));
                     }
                     Some(trimmed.to_owned())
                 }
@@ -1510,7 +1521,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
             let mut guard = self
                 .runtime_config
                 .lock()
-                .map_err(|_| SessionConfigApplyError::new(DriverFault::InternalUnavailable))?;
+                .map_err(|_| failed(DriverFault::InternalUnavailable))?;
             if let Some(m) = normalized_model {
                 guard.model = Some(m);
             }
@@ -1540,7 +1551,7 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let root_session_id = self.root_session_id.clone();
         let text = text.to_owned();
         let attachment_blob_ids = attachment_blob_ids.to_vec();
-        let expected_turn_id = expected_native_turn_id.trim().to_owned();
+        let expected_turn_id = expected_native_turn_id.to_owned();
         let attachment_guard = self.attachment_guard.clone();
         let attachment_budget = self.attachment_budget;
         let limit = self.request_timeout;
@@ -1548,14 +1559,16 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
         let active_turn = Arc::clone(&self.active_turn);
         let instance = Arc::clone(&self.instance);
         Box::pin(async move {
-            if expected_turn_id.is_empty() {
+            if expected_turn_id.trim().is_empty() {
                 return Err(DriverFault::InvalidRequest);
             }
             let thread_id_for_input = raw_thread_id.clone();
+            let turn_for_input = expected_turn_id.clone();
             let staging = Arc::clone(&attachment_cleanup);
             let mut built = prepare_inputs(limit, Arc::clone(&attachment_cleanup), move |stop| {
                 build_checked(
                     &thread_id_for_input,
+                    Some(&turn_for_input),
                     root_session_id.as_deref(),
                     &text,
                     &attachment_blob_ids,
@@ -1566,18 +1579,17 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                 )
             })
             .await?;
+            let params = steer_params(raw_thread_id, expected_turn_id, built.inputs);
+            if params
+                .budgeted_frame_len(attachment_budget.max_outgoing_frame_bytes)
+                .is_err()
+            {
+                attachment_cleanup.discard(built.staged_local_images).await;
+                return Err(DriverFault::InvalidRequest);
+            }
             let _op_lease = DaemonOpLease::acquire_existing(&instance);
             // `turn/steer` 必须直接并发穿透当前共享连接，绝不可经过串行 `prompts` 队列以免死锁活跃回合。
-            let res = instance
-                .client
-                .turn_steer(&TurnSteerParams {
-                    thread_id: raw_thread_id,
-                    expected_turn_id: expected_turn_id.clone(),
-                    input: built.inputs,
-                    client_user_message_id: None,
-                    extra: BTreeMap::new(),
-                })
-                .await;
+            let res = instance.client.turn_steer(&params).await;
             if matches!(
                 &res,
                 Err(ProtocolError::JsonRpcError { .. }
@@ -1591,7 +1603,10 @@ impl HarnessSessionHandle for CodexHarnessSessionHandle {
                     let mut turn = active_turn
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(turn) = turn.as_mut().filter(|turn| turn.id == expected_turn_id) {
+                    if let Some(turn) = turn
+                        .as_mut()
+                        .filter(|turn| turn.id == params.expected_turn_id)
+                    {
                         turn.staged_images.append(&mut built.staged_local_images);
                     }
                 }
@@ -1729,7 +1744,6 @@ impl Drop for CodexHarnessSessionHandle {
 
 #[cfg(test)]
 mod tests {
-    use auriga_harness_protocol::CollabAgentToolCallStatus;
     use std::future::{pending, ready};
 
     use super::*;
@@ -1788,7 +1802,7 @@ mod tests {
             title: "child".to_owned(),
             status: SubagentStatus::Running,
         };
-        assert!(route.register_subagent_if_valid("root", "child"));
+        route.prepare_publications(&["child".into()]);
         let (tx, mut rx) = mpsc::channel(1);
         let stop = CancellationToken::new();
         stop.cancel();
@@ -1805,7 +1819,7 @@ mod tests {
                 .borrow()
         );
 
-        assert!(route.register_subagent_if_valid("root", "other"));
+        route.prepare_publications(&["other".into()]);
         drop(rx);
         assert!(!route.send_event(&tx, &stop, delegated("other")).await);
         assert!(
@@ -1819,7 +1833,7 @@ mod tests {
     #[tokio::test]
     async fn reverse_receipt_stop_releases_blocked_delegation_and_failure() {
         let route = NativeThreadRoute::new("root".to_owned());
-        assert!(route.register_subagent_if_valid("root", "child"));
+        route.prepare_publications(&["child".into()]);
         let published = route.subagent_publication("child").expect("registered");
         let (tx, mut rx) = mpsc::channel(1);
         tx.try_send(HarnessStreamEvent::TurnIdleWarningCleared)
@@ -1915,41 +1929,60 @@ mod tests {
     }
 
     #[test]
-    fn observe_notification_rejects_mismatched_outer_thread_source() {
-        let route = NativeThreadRoute::new("root-1".to_owned());
-        let spoofed = CodexServerNotification::ItemStarted {
-            thread_id: "external-rogue-thread".to_owned(),
-            turn_id: "t-1".to_owned(),
-            item: CodexThreadItem::CollabAgentToolCall {
-                id: "collab-spoof".to_owned(),
-                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
-                status: CollabAgentToolCallStatus::InProgress,
-                sender_thread_id: "root-1".to_owned(),
-                receiver_thread_ids: vec!["rogue-child".to_owned()],
-                prompt: None,
-                agents_states: BTreeMap::new(),
-            },
+    fn collab_state_aliases_are_limited_to_confirmed_missing_keys() {
+        use CollabAgentStatus::{Completed, Errored, Unknown};
+
+        let child = |status| CollabAgentState {
+            status,
+            message: None,
         };
-        route.observe_notification(&spoofed);
+        let states = BTreeMap::from([
+            (" X".into(), child(Completed)),
+            ("X\t".into(), child(Completed)),
+            ("Y ".into(), child(Errored)),
+            (" Z".into(), child(Completed)),
+            ("Z ".into(), child(Errored)),
+            (" exact ".into(), child(Errored)),
+            ("exact".into(), child(Completed)),
+        ]);
+        let confirmed = ["X", "Z", "exact", "missing"].map(str::to_owned);
+        let aliases = missing_collab_states(&confirmed, &states);
+        assert_eq!(aliases.len(), 3);
+        assert_eq!(aliases["X"], Some(Completed));
+        assert_eq!(aliases["Z"], Some(Unknown));
+        assert_eq!(aliases["missing"], None);
+        assert!(!aliases.contains_key("Y") && !aliases.contains_key("exact"));
+        assert_eq!(states[" exact "].status, Errored);
+    }
+
+    #[test]
+    fn only_confirmed_children_get_a_publication_and_one_terminal() {
+        let route = NativeThreadRoute::new("root-1".to_owned());
+        // 外层与发送者不符由分流器拒绝，交付空确认集。
+        route.prepare_publications(&[]);
         assert!(!route.owns_subagent("rogue-child"));
         assert!(!route.owns_thread(Some("rogue-child")));
-
-        let legitimate = CodexServerNotification::ItemStarted {
-            thread_id: "root-1".to_owned(),
-            turn_id: "t-1".to_owned(),
-            item: CodexThreadItem::CollabAgentToolCall {
-                id: "collab-real".to_owned(),
-                tool: auriga_harness_protocol::CollabAgentTool::SpawnAgent,
-                status: CollabAgentToolCallStatus::InProgress,
-                sender_thread_id: "root-1".to_owned(),
-                receiver_thread_ids: vec!["real-child".to_owned()],
-                prompt: None,
-                agents_states: BTreeMap::new(),
-            },
+        route.prepare_publications(&["real-child".into()]);
+        assert!(route.owns_subagent("real-child ") && route.owns_thread(Some(" real-child")));
+        assert!(route.subagent_publication("rogue-child").is_none());
+        let signal = route.subagent_publication("real-child").unwrap();
+        route
+            .subagent_publisher("\treal-child")
+            .unwrap()
+            .send_replace(true);
+        assert!(route.try_mark_terminal_sent(" real-child "));
+        route.prepare_publications(&["real-child".into()]);
+        assert!(*signal.borrow() && *route.subagent_publication("real-child").unwrap().borrow());
+        assert!(!route.try_mark_terminal_sent("real-child"));
+        assert_eq!(route.subagents.len(), 1);
+        let old = CodexServerNotification::AgentMessageDelta {
+            thread_id: "\troot-1".into(),
+            turn_id: " turn ".into(),
+            item_id: " msg ".into(),
+            delta: "old".into(),
         };
-        route.observe_notification(&legitimate);
-        assert!(route.owns_subagent("real-child"));
-        assert!(route.owns_thread(Some("real-child")));
+        assert!(route.stale_root_notification(&old, "turn"));
+        assert!(!route.stale_root_notification(&old, " turn "));
     }
 }
 

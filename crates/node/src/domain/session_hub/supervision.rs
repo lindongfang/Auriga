@@ -382,7 +382,7 @@ impl Registry {
         }
     }
 
-    fn drain(&mut self, workspace: Option<&str>) -> Vec<(String, Arc<Closing>)> {
+    fn drain(&mut self, workspace: Option<&str>, mode: CloseMode) -> Vec<(String, Arc<Closing>)> {
         let ids: Vec<_> = self
             .roots
             .iter()
@@ -398,10 +398,7 @@ impl Registry {
             })
             .collect();
         ids.into_iter()
-            .filter_map(|sid| {
-                self.close(&sid, CloseMode::Shutdown)
-                    .map(|exit| (sid, exit))
-            })
+            .filter_map(|sid| self.close(&sid, mode).map(|exit| (sid, exit)))
             .collect()
     }
 }
@@ -617,7 +614,10 @@ impl SessionHub {
     pub async fn shutdown_actors_for_workspace(&self, path: &str) -> usize {
         let (signals, exits) = {
             let mut table = self.supervisor.lock();
-            (table.invalidate_workspace(path), table.drain(Some(path)))
+            (
+                table.invalidate_workspace(path),
+                table.drain(Some(path), CloseMode::Shutdown),
+            )
         };
         for signal in signals {
             signal.cancel();
@@ -684,7 +684,9 @@ impl SessionHub {
             table.stopped = true;
             let ids: Vec<_> = table.roots.keys().cloned().collect();
             let signals: Vec<_> = ids.iter().filter_map(|sid| table.invalidate(sid)).collect();
-            (signals, table.drain(None))
+            // 活跃根由下方全局 `shutdown_token.cancel()` 统一驱动停机，此处不再重复投递
+            // `ActorCommand::Shutdown`，避免与取消退出路径形成额外邮箱竞态；已在关闭中的根仍复用原合流任务。
+            (signals, table.drain(None, CloseMode::AlreadyClosing))
         };
         for signal in signals {
             signal.cancel();
@@ -1331,5 +1333,50 @@ impl ActorContext {
         owner.remove_closed(&self.session_id, &exit, &self.live_summaries);
         self.watch_tx.sessions_changed();
         true
+    }
+}
+
+#[cfg(test)]
+impl SessionHub {
+    // 只替换一次测试请求的邮箱。命令重投和实际接手仍经过原来的执行体。
+    pub(crate) async fn intercept_steer<F: std::future::Future>(
+        &self,
+        sid: &str,
+        attempts: u8,
+        forward: bool,
+        request: F,
+    ) -> F::Output {
+        let replace = |sender| {
+            let mut table = self.supervisor.lock();
+            let Some(Root::Live(handle)) = table.roots.get_mut(sid) else {
+                panic!("expected live session");
+            };
+            std::mem::replace(&mut handle.tx, sender)
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let original = replace(tx);
+        let intercept = async {
+            for step in 1..=attempts {
+                let mut cmd = rx.recv().await.expect("steer request");
+                let super::ActorCommand::Steer { reply, .. } = &mut cmd else {
+                    panic!("expected steer");
+                };
+                if step == attempts {
+                    drop(replace(original.clone()));
+                }
+                if forward {
+                    let (tx, received) = tokio::sync::oneshot::channel();
+                    let caller = std::mem::replace(reply, tx);
+                    assert!(original.send(cmd).await.is_ok());
+                    assert!(received.await.expect("actor replied").is_ok());
+                    // 已经实际接手并成功追加。此时才让上游应答通道关闭。
+                    drop(caller);
+                } else {
+                    drop(cmd);
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(request, intercept);
+        result
     }
 }

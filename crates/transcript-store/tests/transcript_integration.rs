@@ -307,6 +307,7 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
     exercise_queue_saturation(&store, gen_sat);
 
     store.inject_fail_next_write_for_test();
+    let fail_call_start = Instant::now();
     let acc_fail = store
         .append_delta(make_entry(
             "sess-fail",
@@ -318,35 +319,44 @@ fn trns_003_queue_full_and_write_failure_nonblocking_gap() {
             "will-fail",
         ))
         .unwrap_or_else(|e| panic!("{e}"));
+    let fail_call_elapsed = fail_call_start.elapsed();
     assert_eq!(acc_fail, auriga_transcript_store::WriteAcceptance::Queued);
-    std::thread::sleep(Duration::from_millis(80));
+    assert!(
+        fail_call_elapsed < Duration::from_millis(20),
+        "写入故障路径单笔 append_delta 调用不得阻塞调用方，实际：{fail_call_elapsed:?}"
+    );
+    // 故障注入作用于整个下一批。先确认首笔失败，再投递后续增量和健康对照。
+    let assert_first_gap = || {
+        let Err(TranscriptError::DrainIncomplete {
+            first_seq,
+            last_seq,
+        }) = store.flush_session_clean("sess-fail")
+        else {
+            panic!("故障会话必须报告未完成的写入");
+        };
+        assert_eq!((first_seq, last_seq), (1, 1));
+    };
+    assert_first_gap();
 
-    let _ = store.append_delta(make_entry(
-        "sess-fail",
-        gen_fail,
-        2,
-        2,
-        0,
-        DeltaMergeMode::Append,
-        "later-ok",
-    ));
-    let _ = store.append_delta(make_entry(
-        "sess-clean",
-        gen_ok,
-        1,
-        1,
-        0,
-        DeltaMergeMode::Append,
-        "healthy",
-    ));
+    for (root, generation, seq, text) in [
+        ("sess-fail", gen_fail, 2, "later-ok"),
+        ("sess-clean", gen_ok, 1, "healthy"),
+    ] {
+        let accepted = store
+            .append_delta(make_entry(
+                root,
+                generation,
+                seq,
+                seq,
+                0,
+                DeltaMergeMode::Append,
+                text,
+            ))
+            .expect("投递后续增量");
+        assert_eq!(accepted, auriga_transcript_store::WriteAcceptance::Queued);
+    }
 
-    assert!(matches!(
-        store.flush_session_clean("sess-fail"),
-        Err(TranscriptError::DrainIncomplete {
-            first_seq: 1,
-            last_seq: 1
-        })
-    ));
+    assert_first_gap();
     store
         .flush_session_clean("sess-clean")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -383,7 +393,9 @@ fn exercise_queue_saturation(store: &TranscriptStore, gen_sat: TimelineGeneratio
     store.set_block_writer_for_test(true);
     let start = Instant::now();
     let mut dropped = 0_usize;
+    let mut per_call_ns = Vec::with_capacity(64);
     for i in 1..=64_u64 {
+        let call_t0 = Instant::now();
         let acc = store
             .append_delta(make_entry(
                 "sess-sat",
@@ -395,10 +407,18 @@ fn exercise_queue_saturation(store: &TranscriptStore, gen_sat: TimelineGeneratio
                 "burst",
             ))
             .unwrap_or_else(|e| panic!("{e}"));
+        per_call_ns.push(call_t0.elapsed().as_nanos());
         if acc == auriga_transcript_store::WriteAcceptance::DroppedWithWriteGap {
             dropped += 1;
         }
     }
+    per_call_ns.sort_unstable();
+    let p50_ns = per_call_ns[per_call_ns.len() / 2];
+    let max_ns = *per_call_ns.last().expect("max sample");
+    assert!(
+        p50_ns < 1_000_000,
+        "TRNS-003 队列饱和单笔中位耗时必须保持亚毫秒级非阻塞，实际 p50_ns={p50_ns} max_ns={max_ns}"
+    );
     assert!(
         start.elapsed() < Duration::from_millis(200),
         "队列饱和投递绝不能阻塞上游线程"
@@ -416,6 +436,35 @@ fn exercise_queue_saturation(store: &TranscriptStore, gen_sat: TimelineGeneratio
     assert!(sat_snap.watermark.is_some_and(|w| w.has_write_gap));
 }
 
+fn leave_originals_pending(store: &TranscriptStore, gen_a: TimelineGeneration) {
+    // D-18：长原文已入队，写线程尚未提交就中断。重启后只能承认前一个水位。
+    let mut pending = make_entry(
+        "A",
+        gen_a,
+        2,
+        2,
+        0,
+        DeltaMergeMode::Replace,
+        &"z".repeat(700_022),
+    );
+    pending.delta.kind = TimelineItemKind::Unknown;
+    assert_eq!(
+        store.append_delta(pending).expect("queue"),
+        auriga_transcript_store::WriteAcceptance::Queued
+    );
+    let mut more = make_entry("A", gen_a, 3, 2, 0, DeltaMergeMode::Append, "tail");
+    more.delta.kind = TimelineItemKind::Unknown;
+    assert_eq!(
+        store.append_delta(more).expect("append"),
+        auriga_transcript_store::WriteAcceptance::Queued
+    );
+    assert_eq!(
+        store.run_idle_maintenance(1).expect("fence").skip_reason,
+        Some("pending_batch")
+    );
+    store.set_block_writer_for_test(true);
+}
+
 #[test]
 fn trns_004_dirty_table_crash_isolation_and_corrupt_degradation() {
     if let Ok(dir_str) = std::env::var(CRASH_CHILD_ENV) {
@@ -423,7 +472,10 @@ fn trns_004_dirty_table_crash_isolation_and_corrupt_degradation() {
         let store = TranscriptStore::open(
             root.join("transcript.db"),
             root.join("blobs"),
-            TranscriptStoreConfig::default(),
+            TranscriptStoreConfig {
+                flush_window: Duration::from_secs(30),
+                ..Default::default()
+            },
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let gen_a = TimelineGeneration::new(0x4444, 1);
@@ -456,6 +508,7 @@ fn trns_004_dirty_table_crash_isolation_and_corrupt_degradation() {
         store
             .flush_session_clean("B")
             .unwrap_or_else(|e| panic!("{e}"));
+        leave_originals_pending(&store, gen_a);
         std::mem::forget(store);
         std::process::exit(0);
     }
@@ -486,6 +539,7 @@ fn trns_004_dirty_table_crash_isolation_and_corrupt_degradation() {
         .recovery_snapshot("B")
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(snap_a.is_dirty, "未排空会话 A 必须保持 dirty");
+    assert_eq!(snap_a.watermark.map(|w| w.last_event_seq), Some(1));
     assert!(!snap_b.is_dirty, "已排空冷会话 B 不得被异常重启误伤");
     assert_eq!(snap_b.watermark.map(|w| w.last_event_seq), Some(5));
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
@@ -690,7 +744,86 @@ fn trns_006_ephemeral_blob_size_cap_anti_overwrite_and_atomic_claim() {
     verify_trns_006_conflict_and_claim(&store, &db_path, now_ms, valid_exp, expired_exp);
 
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    // TRNS-006：在同组补充默认 16 MiB 真实硬上限边界（16 MiB 成功、16 MiB + 1 拒写且 SQL/磁盘零落盘）。
+    verify_trns_006_default_16mib_hard_limit(&root, valid_exp);
     let _ = fs::remove_dir_all(&root);
+}
+
+fn verify_trns_006_default_16mib_hard_limit(root: &Path, valid_exp: i64) {
+    let dir = root.join("default-16mib");
+    let db_path = dir.join("transcript.db");
+    let blobs_dir = dir.join("blobs");
+    let store = TranscriptStore::open(&db_path, &blobs_dir, TranscriptStoreConfig::default())
+        .unwrap_or_else(|e| panic!("打开默认 16 MiB 库失败：{e}"));
+
+    let limit = DEFAULT_MAX_EPHEMERAL_BLOB_BYTES;
+    let exact_id = "blob-16mib-exact-0001";
+    let over_id = "blob-16mib-over-00002";
+    let exact_bytes = vec![0x5A_u8; limit];
+    let exact_meta = store
+        .stage_ephemeral_blob(
+            exact_id,
+            "client-16m",
+            "application/octet-stream",
+            &exact_bytes,
+            valid_exp,
+        )
+        .unwrap_or_else(|e| panic!("恰好 16 MiB 必须暂存成功：{e}"));
+    assert_eq!(exact_meta.byte_len, limit as u64);
+    assert_eq!(
+        store.read_blob_range(exact_id, 0, 16).ok().as_deref(),
+        Some(&exact_bytes[..16])
+    );
+
+    let mut over_bytes = exact_bytes;
+    over_bytes.push(0x5B);
+    let over_err = store
+        .stage_ephemeral_blob(
+            over_id,
+            "client-16m",
+            "application/octet-stream",
+            &over_bytes,
+            valid_exp,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("16 MiB + 1 必须拒绝"));
+    assert!(matches!(
+        over_err,
+        TranscriptError::PayloadTooLarge {
+            byte_len,
+            limit_bytes
+        } if byte_len == limit + 1 && limit_bytes == limit
+    ));
+    assert!(
+        !auriga_transcript_store::blob_file_path(&blobs_dir, over_id)
+            .expect("over blob path")
+            .exists(),
+        "超 16 MiB 拒写绝不可在磁盘 blobs_dir 落盘"
+    );
+    store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let over_blob_rows: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM blobs WHERE blob_id = ?1;",
+            rusqlite::params![over_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1);
+    let over_ref_rows: i64 = ro
+        .query_row(
+            "SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1;",
+            rusqlite::params![over_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(-1);
+    assert_eq!(over_blob_rows, 0, "超 16 MiB 拒写绝不可写入 blobs 表");
+    assert_eq!(
+        over_ref_rows, 0,
+        "超 16 MiB 拒写绝不可写入 session_blob_refs 表"
+    );
 }
 
 fn verify_trns_006_size_limits(store: &TranscriptStore, limit: usize, valid_exp: i64) {
@@ -904,6 +1037,55 @@ fn trns_007_idempotent_release_owner_disconnect_cleanup_and_ttl_purge() {
     );
 
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
+
+    // TRNS-007：关闭后直连 SQLite 逐表核验已释放与已过期清理项在 blobs 与 session_blob_refs 彻底清零，
+    // 同主体 client-b 下未过期项与已转正项精确留存。
+    let ro = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for removed_id in [tmp1, tmp2, ttl_expired] {
+        let b_cnt: i64 = ro
+            .query_row(
+                "SELECT COUNT(*) FROM blobs WHERE blob_id = ?1;",
+                rusqlite::params![removed_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        let r_cnt: i64 = ro
+            .query_row(
+                "SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1;",
+                rusqlite::params![removed_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        assert_eq!(b_cnt, 0, "{removed_id} 在 blobs 表必须清零");
+        assert_eq!(r_cnt, 0, "{removed_id} 在 session_blob_refs 表必须清零");
+        assert!(
+            !auriga_transcript_store::blob_file_path(&blobs_dir, removed_id)
+                .expect("blob path")
+                .exists(),
+            "{removed_id} 磁盘文件必须清零"
+        );
+    }
+    let fresh_rows: (i64, i64) = ro
+        .query_row(
+            "SELECT is_ephemeral, (SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1)
+             FROM blobs WHERE blob_id = ?1;",
+            rusqlite::params![ttl_fresh],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("ttl_fresh row");
+    assert_eq!(fresh_rows, (1, 0), "同主体未过期项必须保持临时态且 0 引用");
+    let claimed_rows: (i64, i64) = ro
+        .query_row(
+            "SELECT is_ephemeral, (SELECT COUNT(*) FROM session_blob_refs WHERE blob_id = ?1)
+             FROM blobs WHERE blob_id = ?1;",
+            rusqlite::params![claimed_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("claimed row");
+    assert_eq!(claimed_rows, (0, 1), "已转正项必须保留且具 1 条会话引用");
+    drop(ro);
+
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1219,50 +1401,78 @@ fn trns_009_subagents_side_table_scoped_paging_and_hard_delete() {
     let g1 = TimelineGeneration::new(0x9999, 1);
     seed_trns_009_tree(&store, g1);
     verify_trns_009_paging_and_subagents(&store, g1);
-    verify_trns_009_keep_dirty_and_hard_delete(&store, g1);
+    verify_trns_009_keep_dirty_and_hard_delete(&store, &db_path, g1);
 
     store.shutdown().unwrap_or_else(|e| panic!("{e}"));
     let _ = fs::remove_dir_all(&root);
 }
 
 fn verify_trns_009_paging_and_subagents(store: &TranscriptStore, g1: TimelineGeneration) {
-    let root_p1 = store
-        .query_turns_page_scoped(
-            "root-1",
-            g1,
-            None,
-            TurnPageDirection::BackwardFromLatest,
-            None,
-            1,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(root_p1.items.len(), 2);
-    assert!(
-        root_p1
-            .items
-            .iter()
-            .all(|i| i.subagent_session_id.is_none() && i.turn_index == 1)
+    // TRNS-009：沿游标翻遍根会话全部倒序页直至 next_cursor_turn == None。
+    let mut root_cursor = None;
+    let mut root_turns = Vec::new();
+    let mut root_pages = 0usize;
+    loop {
+        let page = store
+            .query_turns_page_scoped(
+                "root-1",
+                g1,
+                None,
+                TurnPageDirection::BackwardFromLatest,
+                root_cursor,
+                1,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!page.items.is_empty());
+        assert!(page.items.iter().all(|i| i.subagent_session_id.is_none()));
+        root_turns.push(page.items[0].turn_index);
+        root_pages += 1;
+        root_cursor = page.next_cursor_turn;
+        if root_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(root_pages, 2);
+    assert_eq!(
+        root_turns,
+        vec![1, 0],
+        "根会话倒序翻页必须不重不漏覆盖全部轮次"
     );
-    assert_eq!(root_p1.next_cursor_turn, Some(0));
 
-    let sub_p1 = store
-        .query_turns_page_scoped(
-            "root-1",
-            g1,
-            Some("sub-alpha"),
-            TurnPageDirection::ForwardFromFirst,
-            None,
-            1,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(sub_p1.items.len(), 2);
-    assert!(
-        sub_p1
-            .items
-            .iter()
-            .all(|i| i.subagent_session_id.as_deref() == Some("sub-alpha") && i.turn_index == 0)
+    // TRNS-009：沿游标翻遍子会话全部正序页直至 next_cursor_turn == None。
+    let mut sub_cursor = None;
+    let mut sub_turns = Vec::new();
+    let mut sub_pages = 0usize;
+    loop {
+        let page = store
+            .query_turns_page_scoped(
+                "root-1",
+                g1,
+                Some("sub-alpha"),
+                TurnPageDirection::ForwardFromFirst,
+                sub_cursor,
+                1,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!page.items.is_empty());
+        assert!(
+            page.items
+                .iter()
+                .all(|i| i.subagent_session_id.as_deref() == Some("sub-alpha"))
+        );
+        sub_turns.push(page.items[0].turn_index);
+        sub_pages += 1;
+        sub_cursor = page.next_cursor_turn;
+        if sub_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(sub_pages, 2);
+    assert_eq!(
+        sub_turns,
+        vec![0, 1],
+        "子会话正序翻页必须不重不漏覆盖全部轮次"
     );
-    assert_eq!(sub_p1.next_cursor_turn, Some(1));
 
     assert!(matches!(
         store.query_turns_page_scoped(
@@ -1302,7 +1512,11 @@ fn verify_trns_009_paging_and_subagents(store: &TranscriptStore, g1: TimelineGen
     assert!(nested_subs[0].has_history);
 }
 
-fn verify_trns_009_keep_dirty_and_hard_delete(store: &TranscriptStore, g1: TimelineGeneration) {
+fn verify_trns_009_keep_dirty_and_hard_delete(
+    store: &TranscriptStore,
+    db_path: &Path,
+    g1: TimelineGeneration,
+) {
     store
         .mark_session_active("root-1")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -1315,6 +1529,20 @@ fn verify_trns_009_keep_dirty_and_hard_delete(store: &TranscriptStore, g1: Timel
         DeltaMergeMode::Append,
         "keep-dirty",
     ));
+    // 写入多页数据以便硬删除后验证增量真空确实降低 PRAGMA page_count。
+    for seq in 13..=44_u64 {
+        let mut bulk = make_entry(
+            "root-1",
+            g1,
+            seq,
+            seq,
+            2,
+            DeltaMergeMode::Append,
+            &"R".repeat(3500),
+        );
+        bulk.delta.kind = auriga_protocol::TimelineItemKind::AssistantMessage;
+        let _ = store.append_delta(bulk);
+    }
     store
         .flush_pending_keep_dirty("root-1")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -1322,12 +1550,19 @@ fn verify_trns_009_keep_dirty_and_hard_delete(store: &TranscriptStore, g1: Timel
         .recovery_snapshot("root-1")
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(snap.is_dirty, "flush_pending_keep_dirty 不得移除脏标记");
-    assert_eq!(snap.watermark.map(|w| w.last_event_seq), Some(12));
+    assert_eq!(snap.watermark.map(|w| w.last_event_seq), Some(44));
 
     let blob_id = "blobr10010123456789abcdef";
     store
         .put_blob(blob_id, Some("root-1"), "text/plain", b"hello", None)
         .unwrap_or_else(|e| panic!("{e}"));
+
+    let ro = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let pages_before: i64 = ro
+        .query_row("PRAGMA page_count;", [], |r| r.get(0))
+        .unwrap_or(0);
+
     store
         .delete_session_hard("root-1")
         .unwrap_or_else(|e| panic!("{e}"));
@@ -1345,6 +1580,32 @@ fn verify_trns_009_keep_dirty_and_hard_delete(store: &TranscriptStore, g1: Timel
         .list_subagents("root-2", g1, None)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(r2_subs.len(), 1);
+
+    // TRNS-009：逐表 SQL 核验 root-1 在全部相关表行数清零且 PRAGMA page_count 真实下降。
+    for table in [
+        "transcript_sessions",
+        "transcript_events",
+        "session_subagents",
+        "active_dirty_sessions",
+        "session_blob_refs",
+        "blobs",
+    ] {
+        let cnt: i64 = ro
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE root_session_id = 'root-1';"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        assert_eq!(cnt, 0, "硬删除后 {table} 中 root-1 行数必须清零");
+    }
+    let pages_after: i64 = ro
+        .query_row("PRAGMA page_count;", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert!(
+        pages_after < pages_before,
+        "硬删除多页会话后 PRAGMA page_count 必须下降：before={pages_before}, after={pages_after}"
+    );
 }
 
 fn make_delegation_entry(
@@ -1748,23 +2009,719 @@ fn trns_036_crash_publication_reconciles_without_deleting_reused_files()
     let db = tmp.join("t.db");
     let live = "aaaabbbbccccdddd1111";
     let orphan = "aaaabbbbccccdddd2222";
+    // 协议合法的 batch- 前缀单件外部附件（含纯数字与双连字符形态，与旧批量标记前缀相交）。
+    let prefixed_live = "batch-1234567891";
+    let prefixed_orphan = "batch-1234567890";
+    let prefixed_pid_seq_orphan = "batch-12345-67890";
+    for id in [prefixed_live, prefixed_orphan, prefixed_pid_seq_orphan] {
+        assert!(!auriga_transcript_store::is_reserved_internal_blob_id(id));
+    }
+
     let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
     store.put_blob(live, Some("s"), "text/plain", b"live", None)?;
+    store.put_blob(
+        prefixed_live,
+        Some("s"),
+        "text/plain",
+        b"live-prefixed",
+        None,
+    )?;
     store.shutdown()?;
     drop(store);
-    let path = auriga_transcript_store::blob_file_path(&dir, orphan)?;
-    fs::write(&path, b"uncommitted")?;
-    for id in [live, orphan] {
+
+    for id in [orphan, prefixed_orphan, prefixed_pid_seq_orphan] {
+        let path = auriga_transcript_store::blob_file_path(&dir, id)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, b"uncommitted")?;
+    }
+    for id in [
+        live,
+        orphan,
+        prefixed_live,
+        prefixed_orphan,
+        prefixed_pid_seq_orphan,
+    ] {
         fs::write(dir.join(format!(".publishing-{id}")), [])?;
     }
+
     let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
-    assert!(!path.exists());
-    assert_eq!(store.read_blob_range(live, 0, 4)?, b"live");
-    for id in [live, orphan] {
-        assert!(!dir.join(format!(".publishing-{id}")).exists());
+    for id in [orphan, prefixed_orphan, prefixed_pid_seq_orphan] {
+        let path = auriga_transcript_store::blob_file_path(&dir, id)?;
+        assert!(!path.exists(), "未提交单件孤儿 {id} 重启后必须回收");
     }
+    assert_eq!(store.read_blob_range(live, 0, 4)?, b"live");
+    assert_eq!(
+        store.read_blob_range(prefixed_live, 0, 13)?,
+        b"live-prefixed"
+    );
+    for id in [
+        live,
+        orphan,
+        prefixed_live,
+        prefixed_orphan,
+        prefixed_pid_seq_orphan,
+    ] {
+        assert!(
+            !dir.join(format!(".publishing-{id}")).exists(),
+            "单件发布标记 .publishing-{id} 对账后必须清除"
+        );
+    }
+    // 复用已登记的 batch- 前缀附件与新提交 batch- 前缀附件均应正常。
+    store.put_blob(
+        prefixed_live,
+        Some("s2"),
+        "text/plain",
+        b"live-prefixed",
+        None,
+    )?;
+    let fresh_prefixed = "batch-9999999999";
+    store.put_blob(
+        fresh_prefixed,
+        Some("s"),
+        "text/plain",
+        b"fresh-prefixed",
+        None,
+    )?;
+    assert!(!dir.join(format!(".publishing-{fresh_prefixed}")).exists());
+    store.shutdown()?;
+    drop(store);
+
+    // 连续二次重开保持幂等：已登记对象可读，孤儿仍不存在。
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    for id in [orphan, prefixed_orphan, prefixed_pid_seq_orphan] {
+        assert!(!auriga_transcript_store::blob_file_path(&dir, id)?.exists());
+    }
+    assert_eq!(store.read_blob_range(live, 0, 4)?, b"live");
+    assert_eq!(
+        store.read_blob_range(prefixed_live, 0, 13)?,
+        b"live-prefixed"
+    );
+    assert_eq!(
+        store.read_blob_range(fresh_prefixed, 0, 14)?,
+        b"fresh-prefixed"
+    );
     store.shutdown()?;
     drop(store);
     fs::remove_dir_all(tmp)?;
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn r1_batch_publication_marker_recovers_orphans_and_preserves_live_blobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = unique_temp_dir("batch-pub-recover");
+    let dir = tmp.join("blobs");
+    let db = tmp.join("t.db");
+    let live = "aaaabbbbccccdddd3333";
+    let live_prefixed = "batch-444455556666";
+    let orphan_a = "aaaabbbbccccdddd4444";
+    let orphan_b = "aaaabbbbccccdddd5555";
+    let orphan_v1 = "batch-777788889999";
+    let orphan_trunc = "aaaabbbbccccdddd6666";
+    let live_corrupt_single = "aaaabbbbccccdddd7777";
+
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    store.put_blob(live, Some("s"), "text/plain", b"live-batch", None)?;
+    store.put_blob(
+        live_prefixed,
+        Some("s"),
+        "text/plain",
+        b"live-prefixed-batch",
+        None,
+    )?;
+    store.put_blob(
+        live_corrupt_single,
+        Some("s"),
+        "text/plain",
+        b"live-corrupt-single",
+        None,
+    )?;
+    // 验证正常多对象批量写入提交后，不遗留任何 .publishing.batch.* 标记文件。
+    let g = TimelineGeneration::new(21, 1);
+    store.mark_session_active("s-batch-clean")?;
+    for seq in 1..=3_u64 {
+        let mut e = make_entry(
+            "s-batch-clean",
+            g,
+            seq,
+            seq,
+            0,
+            DeltaMergeMode::Replace,
+            &format!("unique-batch-body-{seq}"),
+        );
+        e.delta.kind = TimelineItemKind::ToolCall;
+        assert_eq!(
+            store.append_delta(e)?,
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+    }
+    store.flush_session_clean("s-batch-clean")?;
+    for entry in fs::read_dir(&dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with(".publishing"),
+            "正常提交后不得遗留发布标记：{name}"
+        );
+    }
+    store.shutdown()?;
+    drop(store);
+
+    for id in [orphan_a, orphan_b, orphan_v1, orphan_trunc] {
+        let p = auriga_transcript_store::blob_file_path(&dir, id)?;
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&p, b"uncommitted")?;
+    }
+
+    // 1. 兼容第一批遗留旧批量标记 `.publishing-batch-<pid>-<seq>`（非空有效清单）。
+    let legacy_batch_marker = dir.join(".publishing-batch-99999-1");
+    fs::write(
+        &legacy_batch_marker,
+        format!("{live}\n{orphan_a}\n{orphan_b}\n"),
+    )?;
+
+    // 2. 新版结构化批量标记 `.publishing.batch.<pid>.<seq>`（含 batch- 前缀有效与孤儿对象）。
+    let v1_batch_marker = dir.join(".publishing.batch.88888.2");
+    fs::write(
+        &v1_batch_marker,
+        format!("#auriga-batch-v1\n{live_prefixed}\n{orphan_v1}\n#end\n"),
+    )?;
+
+    // 3. 损坏/残缺/异常标记保守行为：
+    //    (a) 截断缺 #end 的新批量标记（含已登记活对象 + 未登记孤儿）
+    let truncated_v1_marker = dir.join(".publishing.batch.77777.3");
+    fs::write(
+        &truncated_v1_marker,
+        format!("#auriga-batch-v1\n{live}\n{orphan_trunc}\n"),
+    )?;
+    //    (b) 非 UTF-8 损坏新批量标记
+    let non_utf8_v1_marker = dir.join(".publishing.batch.77777.4");
+    fs::write(&non_utf8_v1_marker, [0xff, 0xfe, b'\n', b'b', b'a', b'd'])?;
+    //    (c) 0 字节异常新批量标记
+    let empty_v1_marker = dir.join(".publishing.batch.77777.5");
+    fs::write(&empty_v1_marker, [])?;
+    //    (d) 非 0 字节异常单件标记（指向已登记活对象）
+    let corrupt_single_marker = dir.join(format!(".publishing-{live_corrupt_single}"));
+    fs::write(&corrupt_single_marker, b"corrupt-non-empty")?;
+    //    (e) 目录伪装标记（不得误删或报错）
+    let dir_decoy_marker = dir.join(".publishing.batch.66666.1");
+    fs::create_dir(&dir_decoy_marker)?;
+
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    for id in [orphan_a, orphan_b, orphan_v1, orphan_trunc] {
+        let p = auriga_transcript_store::blob_file_path(&dir, id)?;
+        assert!(!p.exists(), "未提交孤儿 {id} 必须回收");
+    }
+    assert_eq!(store.read_blob_range(live, 0, 10)?, b"live-batch");
+    assert_eq!(
+        store.read_blob_range(live_prefixed, 0, 19)?,
+        b"live-prefixed-batch"
+    );
+    assert_eq!(
+        store.read_blob_range(live_corrupt_single, 0, 19)?,
+        b"live-corrupt-single"
+    );
+    assert!(
+        !legacy_batch_marker.exists(),
+        "完整兼容旧批量标记对账后必须清除"
+    );
+    assert!(!v1_batch_marker.exists(), "完整新版批量标记对账后必须清除");
+    // 损坏、残缺、非空异常单件及目录伪装标记均保守保留，且不阻断启动或损伤活对象。
+    assert!(truncated_v1_marker.exists());
+    assert!(non_utf8_v1_marker.exists());
+    assert!(empty_v1_marker.exists());
+    assert!(corrupt_single_marker.exists());
+    assert!(dir_decoy_marker.is_dir());
+    store.shutdown()?;
+    drop(store);
+
+    // 再次重启验证幂等性与活对象持久可读。
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    assert_eq!(store.read_blob_range(live, 0, 10)?, b"live-batch");
+    assert_eq!(
+        store.read_blob_range(live_prefixed, 0, 19)?,
+        b"live-prefixed-batch"
+    );
+    assert_eq!(
+        store.read_blob_range(live_corrupt_single, 0, 19)?,
+        b"live-corrupt-single"
+    );
+    store.shutdown()?;
+    drop(store);
+    fs::remove_dir_all(tmp)?;
+    Ok(())
+}
+
+#[test]
+fn r1_cross_transaction_damaged_cas_blob_is_never_bypassed()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+
+    let tmp = unique_temp_dir("r1-cross-tx-corrupt");
+    let dir = tmp.join("blobs");
+    let db = tmp.join("t.db");
+    let store = TranscriptStore::open(&db, &dir, TranscriptStoreConfig::default())?;
+    let g = TimelineGeneration::new(21, 9);
+    store.mark_session_active("s1")?;
+    store.mark_session_active("s2")?;
+    let mut e1 = make_entry("s1", g, 1, 1, 0, DeltaMergeMode::Replace, "shared-short-x");
+    e1.delta.kind = TimelineItemKind::ToolCall;
+    assert_eq!(
+        store.append_delta(e1)?,
+        auriga_transcript_store::WriteAcceptance::Queued
+    );
+    store.flush_pending_keep_dirty("s1")?;
+
+    // 跨事务篡改磁盘上已落盘的 CAS 分段文件，下一事务写相同短正文必须真读盘并拦截。
+    let digest = format!("{:x}", Sha256::digest(b"shared-short-x"));
+    let blob_id = format!("tz-seg-{}", &digest[..32]);
+    let blob_path = auriga_transcript_store::blob_file_path(&dir, &blob_id)?;
+    assert!(blob_path.exists());
+    let tampered = zstd::stream::encode_all(&b"tampered-short"[..], 3)?;
+    fs::write(&blob_path, tampered)?;
+
+    let mut e2 = make_entry("s2", g, 1, 1, 0, DeltaMergeMode::Replace, "shared-short-x");
+    e2.delta.kind = TimelineItemKind::ToolCall;
+    assert_eq!(
+        store.append_delta(e2)?,
+        auriga_transcript_store::WriteAcceptance::Queued
+    );
+    assert!(
+        store.flush_pending_keep_dirty("s2").is_err(),
+        "跨事务绝不得跳过磁盘真实性校验"
+    );
+    assert!(store.write_failure("s2").is_some());
+    assert!(store.write_failure("s1").is_none());
+    assert!(store.shutdown().is_err());
+    drop(store);
+    fs::remove_dir_all(tmp)?;
+    Ok(())
+}
+
+// IMB-021。先写下两个活跃根和一个已排空的对照根。单条成批，队列留出全部事件和停机指令的容量。
+fn imb_write(root: &str, seq: u64, child: bool) -> TranscriptDeltaEntry {
+    let generation = TimelineGeneration::new(21, if root == "b" { 2 } else { 1 });
+    let mut item = make_entry(root, generation, seq, seq, 1, DeltaMergeMode::Replace, "x");
+    item.delta.subagent_session_id = child.then(|| "child".into());
+    item
+}
+
+fn imb_active(dir: &Path) -> Result<TranscriptStore, TranscriptError> {
+    let store = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig {
+            max_batch_size: 1,
+            queue_capacity: 16,
+            ..TranscriptStoreConfig::default()
+        },
+    )?;
+    for root in ["a", "b", "clean"] {
+        store.mark_session_active(root)?;
+        store.append_delta(imb_write(root, 1, false))?;
+        store.flush_pending_keep_dirty(root)?;
+    }
+    store.flush_session_clean("clean")?;
+    Ok(store)
+}
+
+fn imb_check_ranges(
+    store: &TranscriptStore,
+    expected: auriga_transcript_store::store::FailureStage,
+) {
+    assert_eq!(store.unfinished().len(), 2);
+    for (root, generation, last) in [("a", 1, 4), ("b", 2, 3)] {
+        let failure = store.write_failure(root).expect("missing receipt");
+        assert_eq!(
+            failure.generation,
+            TimelineGeneration::new(21, generation).encode_token()
+        );
+        assert_eq!(failure.stage, expected);
+        assert_eq!(failure.seq, (2, last));
+        assert!(failure.accepted_failure);
+    }
+    assert!(store.write_failure("clean").is_none());
+}
+
+#[test]
+fn imb_021_gap_registration_failure_retries_all_unconfirmed_ranges()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::store::FailureStage;
+    let dir = unique_temp_dir("imb021-gap");
+    fs::create_dir(&dir)?;
+    let store = imb_active(&dir)?;
+    let clean = store.recovery_snapshot("clean")?;
+    assert!(!clean.is_dirty && !clean.watermark.expect("clean").has_write_gap);
+    let db = Connection::open(store.db_path())?;
+    db.execute_batch(
+        "CREATE TRIGGER imb_block BEFORE INSERT ON gap_ranges
+         WHEN NEW.root_session_id = 'a'
+         BEGIN SELECT RAISE(ABORT, 'synthetic registration failure'); END;",
+    )?;
+    for (root, seq, child) in [
+        ("a", 2, false),
+        ("b", 2, true),
+        ("a", 3, true),
+        ("a", 4, false),
+        ("b", 3, false),
+    ] {
+        store.inject_fail_next_write_for_test();
+        assert_eq!(
+            store.append_delta(imb_write(root, seq, child))?,
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+        assert!(matches!(
+            store.flush_pending_keep_dirty(root),
+            Err(TranscriptError::Sqlite {
+                source: rusqlite::Error::SqliteFailure(err, _),
+                ..
+            }) if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        ));
+    }
+    imb_check_ranges(&store, FailureStage::Transaction);
+    let count: i64 = db.query_row("SELECT count(*) FROM gap_ranges", [], |row| row.get(0))?;
+    assert_eq!(count, 0);
+    assert_eq!(store.recovery_snapshot("clean")?, clean);
+    db.execute_batch("DROP TRIGGER imb_block")?;
+    store.flush_pending_keep_dirty("a")?;
+    for (root, last) in [("a", 4), ("b", 3)] {
+        let range: (i64, i64) = db.query_row(
+            "SELECT first_seq, last_seq FROM gap_ranges WHERE root_session_id=?1 AND stage='transaction'",
+            [root], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(range, (2, i64::try_from(last)?));
+        assert!(matches!(
+            store.flush_session_clean(root),
+            Err(TranscriptError::DrainIncomplete { first_seq: 2, last_seq }) if last_seq == last
+        ));
+    }
+    drop(db);
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete { .. })
+    ));
+    drop(store);
+    let reopened = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig::default(),
+    )?;
+    for root in ["a", "b"] {
+        let state = reopened.recovery_snapshot(root)?;
+        let wm = state.watermark.expect("active");
+        assert!(state.is_dirty && wm.has_write_gap);
+        assert_eq!(wm.last_event_seq, 1);
+    }
+    assert_eq!(reopened.recovery_snapshot("clean")?, clean);
+    reopened.shutdown()?;
+    drop(reopened);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// 本测试独占写线程。首笔事务故障的回调只在该线程注入一次展开，不更改全局 panic 钩子。
+// 后续元素必须走真实队列的销毁路径，不能直接给它们填写 WriterExited。
+#[test]
+fn imb_021_writer_exit_reports_queued_main_and_child_before_reopen()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::store::FailureStage;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Unblock<'a>(&'a TranscriptStore);
+    impl Drop for Unblock<'_> {
+        fn drop(&mut self) {
+            self.0.set_block_writer_for_test(false);
+        }
+    }
+
+    let dir = unique_temp_dir("imb021-exit");
+    fs::create_dir(&dir)?;
+    let store = imb_active(&dir)?;
+    let clean = store.recovery_snapshot("clean")?;
+    let exited = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&exited);
+    store.on_failure(Arc::new(move || {
+        if std::thread::current().name() == Some("auriga-transcript-writer")
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            std::panic::resume_unwind(Box::new("IMB-021 synthetic writer exit"));
+        }
+    }));
+    store.set_block_writer_for_test(true);
+    let block = Unblock(&store);
+    store.inject_fail_next_write_for_test();
+    for (root, seq, child) in [
+        ("a", 2, false),
+        ("b", 2, true),
+        ("a", 3, true),
+        ("a", 4, false),
+        ("b", 3, false),
+    ] {
+        assert_eq!(
+            store.append_delta(imb_write(root, seq, child))?,
+            auriga_transcript_store::WriteAcceptance::Queued
+        );
+    }
+    assert!(!exited.load(Ordering::SeqCst));
+    drop(block);
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::StoreClosed)
+    ));
+    assert!(exited.load(Ordering::SeqCst));
+    imb_check_ranges(&store, FailureStage::WriterExited);
+    drop(store);
+    let reopened = TranscriptStore::open(
+        dir.join("t.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig::default(),
+    )?;
+    for (root, epoch) in [("a", 1), ("b", 2)] {
+        let before = reopened.recovery_snapshot(root)?;
+        assert!(before.is_dirty);
+        let wm = before.watermark.expect("still active");
+        assert_eq!(wm.generation, TimelineGeneration::new(21, epoch));
+        assert_eq!(wm.last_event_seq, 1);
+    }
+    assert_eq!(reopened.recovery_snapshot("clean")?, clean);
+    reopened.shutdown()?;
+    drop(reopened);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// 独立于需复制到旧版读取的 history_objects.rs，旧版没有 PendingDetail。
+#[test]
+fn d18_pending_pages_require_current_revision_and_gap() -> Result<(), Box<dyn std::error::Error>> {
+    use auriga_protocol::{HistoryDetailParams, HistoryField};
+    let dir = unique_temp_dir("late");
+    fs::create_dir(&dir)?;
+    let store = TranscriptStore::open(
+        dir.join("transcript.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig::default(),
+    )?;
+    let generation = TimelineGeneration::new(41, 1);
+    for (sid, failed) in [("revised", false), ("gap", true)] {
+        let mut entry = make_entry(
+            sid,
+            generation,
+            1,
+            1,
+            0,
+            DeltaMergeMode::Replace,
+            &"x".repeat(300_000),
+        );
+        entry.delta.kind = TimelineItemKind::Unknown;
+        store.append_delta(entry)?;
+        store.flush_session_clean(sid)?;
+        let view = store.history_view(sid)?.expect("snapshot");
+        let request = HistoryDetailParams {
+            session_id: sid.to_owned(),
+            generation,
+            item_key: "item-1".into(),
+            subagent_session_id: None,
+            field: HistoryField::Message,
+            revision: "1-1-0".into(),
+            offset: 262_144,
+        };
+        let pending = view.pending_detail(&request)?;
+        let mut update = make_entry(sid, generation, 2, 1, 0, DeltaMergeMode::Append, "尾");
+        update.delta.kind = TimelineItemKind::Unknown;
+        if failed {
+            store.inject_fail_next_write_for_test();
+        }
+        store.append_delta(update)?;
+        assert_eq!(store.flush_session_clean(sid).is_err(), failed);
+        let latest = store.history_view(sid)?.expect("after append");
+        assert_eq!(latest.gap, failed);
+        assert!(pending.confirm(&latest).is_err());
+    }
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete {
+            first_seq: 2,
+            last_seq: 2
+        })
+    ));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// 同一批内其他类型不能替换仍在等待提交的原文条目。
+#[test]
+fn d18_same_batch_type_change_must_not_erase_pending_original()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = unique_temp_dir("type-change");
+    fs::create_dir(&dir)?;
+    let store = TranscriptStore::open(
+        dir.join("transcript.db"),
+        dir.join("blobs"),
+        TranscriptStoreConfig {
+            flush_window: Duration::from_secs(30),
+            ..Default::default()
+        },
+    )?;
+    let generation = TimelineGeneration::new(42, 1);
+    let mut entry = make_entry(
+        "root",
+        generation,
+        1,
+        1,
+        0,
+        DeltaMergeMode::Replace,
+        "source",
+    );
+    entry.delta.kind = TimelineItemKind::Unknown;
+    store.append_delta(entry)?;
+    store.append_delta(make_entry(
+        "root",
+        generation,
+        2,
+        1,
+        0,
+        DeltaMergeMode::Replace,
+        "replacement",
+    ))?;
+    let flushed = store.flush_session_clean("root");
+    let page = store.query_turns_page(
+        "root",
+        generation,
+        TurnPageDirection::ForwardFromFirst,
+        None,
+        1,
+    )?;
+    let [item] = page.items.as_slice() else {
+        return Err("missing original".into());
+    };
+    assert_eq!(item.kind, TimelineItemKind::Unknown);
+    assert!(item.text == "source" && item.original_body == Some((6, false)) && item.event_seq == 1);
+    assert!(matches!(
+        flushed,
+        Err(TranscriptError::DrainIncomplete {
+            first_seq: 2,
+            last_seq: 2
+        })
+    ));
+    assert!(matches!(
+        store.shutdown(),
+        Err(TranscriptError::DrainIncomplete {
+            first_seq: 2,
+            last_seq: 2
+        })
+    ));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn d18_reserved_capacity_is_bounded_and_released_after_commit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::WriteAcceptance::{DroppedWithWriteGap, Queued};
+    let dir = unique_temp_dir("budget");
+    fs::create_dir(&dir)?;
+    let open = || {
+        TranscriptStore::open(
+            dir.join("transcript.db"),
+            dir.join("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+    };
+    let store = open()?;
+    let entry = |root| {
+        let mut event = make_entry(
+            root,
+            TimelineGeneration::new(43, 1),
+            1,
+            1,
+            0,
+            DeltaMergeMode::Replace,
+            "",
+        );
+        event.delta.kind = TimelineItemKind::ToolCall;
+        // 两段短字符串合计保留 34 MiB 容量，超过默认 32 MiB 在途预算。
+        let mut body = String::with_capacity(17 * 1024 * 1024);
+        body.push('x');
+        event.delta.text_delta = Some(body);
+        event
+    };
+    let held = store.reserve_delta(entry("first"));
+    assert!(held.admitted());
+    assert_eq!(store.append_delta(entry("over"))?, DroppedWithWriteGap);
+    assert!(store.write_failure("over").is_some());
+    assert_eq!(store.try_submit(held)?, Queued);
+    store.flush_session_clean("first")?;
+    assert_eq!(store.append_delta(entry("next"))?, Queued);
+    store.flush_session_clean("next")?;
+    store.shutdown()?;
+    let reopened = open()?;
+    for root in ["first", "over", "next"] {
+        let state = reopened.recovery_snapshot(root)?;
+        assert_eq!(
+            state.watermark.expect("watermark").has_write_gap,
+            root == "over"
+        );
+    }
+    reopened.shutdown()?;
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+// A writer-side FIFO fence observes pending work without requesting a flush.
+#[test]
+fn trns_002_no_early_commit_on_second_append() -> Result<(), Box<dyn std::error::Error>> {
+    use auriga_transcript_store::WriteAcceptance;
+    let generation = TimelineGeneration::new(91, 1);
+    let mut seen = Vec::new();
+    for kind in [
+        TimelineItemKind::AssistantMessage,
+        TimelineItemKind::ToolCall,
+        TimelineItemKind::Unknown,
+    ] {
+        let dir = unique_temp_dir("batch-fence");
+        fs::create_dir(&dir)?;
+        let store = TranscriptStore::open(
+            dir.join("transcript.db"),
+            dir.join("blobs"),
+            TranscriptStoreConfig {
+                flush_window: Duration::from_secs(30),
+                ..Default::default()
+            },
+        )?;
+        for seq in 1..=2 {
+            let mut entry = make_entry("root", generation, seq, 1, 0, DeltaMergeMode::Append, "a");
+            entry.delta.kind = kind;
+            assert_eq!(store.append_delta(entry)?, WriteAcceptance::Queued);
+        }
+        let _ = store.run_idle_maintenance(1)?;
+        let before = store
+            .recovery_snapshot("root")?
+            .watermark
+            .map(|w| w.last_event_seq);
+        seen.push(before);
+        store.flush_pending_keep_dirty("root")?;
+        assert_eq!(
+            store
+                .recovery_snapshot("root")?
+                .watermark
+                .ok_or("no commit")?
+                .last_event_seq,
+            2
+        );
+        store.shutdown()?;
+        fs::remove_dir_all(dir)?;
+    }
+    assert_eq!(
+        seen,
+        [None, None, None],
+        "visible before explicit drain: assistant/tool/unknown"
+    );
     Ok(())
 }

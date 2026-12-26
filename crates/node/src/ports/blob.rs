@@ -5,9 +5,16 @@
 //! - 控制面单元与并发测试使用零磁盘 I/O 的 [`InMemoryBlobLeasePort`] 或 [`NoopBlobLeasePort`]。
 
 #[cfg(test)]
+#[path = "../tests/blob_claim.rs"]
+mod blob_claim;
+
+#[cfg(test)]
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::Mutex;
+
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use auriga_protocol::ContractErrorCategory;
 #[cfg(test)]
@@ -20,8 +27,87 @@ pub const DEFAULT_PORT_MAX_EPHEMERAL_BLOB_BYTES: usize =
 
 pub use auriga_protocol::sideband::StagedBlobInfo;
 
+/// 单次非空认领的提交资格。执行体只能撤销，只有完成整批校验的写方能提交。
+/// 决定只写一次，未决定、撤销和不可撤销的提交分别对应 None、false 和 true。
+#[derive(Clone)]
+pub struct InputClaim {
+    pub(crate) deadline: Instant,
+    pub(crate) decision: Arc<OnceLock<bool>>,
+}
+
+impl InputClaim {
+    pub(crate) fn until(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            decision: Arc::default(),
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.decision.get().is_none() && Instant::now() < self.deadline
+    }
+
+    pub(crate) fn withdraw(&self) -> bool {
+        !*self.decision.get_or_init(|| false)
+    }
+
+    /// 仅供在锁内完成整批核验、即将改变归属的端口调用一次。落盘适配器交由写线程裁决。
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_commit(&self) -> bool {
+        let mut won = false;
+        self.decision.get_or_init(|| {
+            won = Instant::now() < self.deadline;
+            won
+        });
+        won
+    }
+}
+
+/// 操作发起时的临时附件归属。连接组不参与授权、幂等或持久化。
+#[derive(Clone)]
+pub struct LeaseOwner {
+    pub(crate) client_id: String,
+    pub(crate) end: Arc<OnceLock<()>>,
+    pub(crate) inherits_untagged: bool,
+}
+
+impl LeaseOwner {
+    pub(crate) fn bind(
+        &self,
+        port: &Arc<dyn BlobLeasePort>,
+    ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+        Arc::clone(port).for_lease_group(self)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl From<String> for LeaseOwner {
+    fn from(client_id: String) -> Self {
+        Self {
+            client_id,
+            end: Arc::default(),
+            inherits_untagged: true,
+        }
+    }
+}
+
 /// 控制面访问临时 `Blob` 租约的依赖反转窄端口。
 pub trait BlobLeasePort: Send + Sync {
+    /// 将后续临时操作限定在原组。未实现分组隔离的端口不可退回按主体操作。
+    ///
+    /// # Errors
+    /// 不支持隔离时返回不可用。
+    fn for_lease_group(
+        self: Arc<Self>,
+        _owner: &LeaseOwner,
+    ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+        Err(ContractErrorCategory::InternalUnavailable)
+    }
+
+    #[cfg(feature = "test-support")]
+    fn input_submitted_for_test(&self, _permit: &InputClaim) {}
+
     /// 仅由已核验读权限的服务调用。
     /// # Errors
     /// 无授权时拒绝，未装配端口时返回不可用。
@@ -49,6 +135,8 @@ pub trait BlobLeasePort: Send + Sync {
         expires_at_ms: i64,
     ) -> Result<StagedBlobInfo, ContractErrorCategory>;
 
+    // 旧显式时间的端口只由测试与 test-support 调用。实际输入始终走受控认领。
+    #[cfg(any(test, feature = "test-support"))]
     /// 在单一原子事务内校验并认领一组临时 `Blob` 转正为目标根会话持久附件。
     ///
     /// 任一附件不存在、非临时态、归属不匹配或已过期均整批回滚拒绝。
@@ -64,6 +152,26 @@ pub trait BlobLeasePort: Send + Sync {
         now_ms: i64,
     ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory>;
 
+    /// 执行体提交输入专用。写方在事务内按当时租期复核，紧邻提交争取本批资格。
+    /// 旧端口不能保证超时撤销时拒绝非空批，禁止改用显式时间入口。
+    ///
+    /// # Errors
+    ///
+    /// 租约不合法返回 `InvalidRequest`，撤销或存储不可用返回 `InternalUnavailable`。
+    fn claim_for_input(
+        &self,
+        blob_ids: &[String],
+        _root_session_id: &str,
+        _owner_client_id: &str,
+        _permit: InputClaim,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        if blob_ids.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(ContractErrorCategory::InternalUnavailable)
+        }
+    }
+
     /// 显式释放归属于指定客户端的未转正临时 `Blob`（不存在或已释放幂等成功；已转正或越权拒绝）。
     ///
     /// # Errors
@@ -75,7 +183,7 @@ pub trait BlobLeasePort: Send + Sync {
         owner_client_id: &str,
     ) -> Result<(), ContractErrorCategory>;
 
-    /// 按连接归零清理某权威客户端全部未转正临时 `Blob`（绝不误删已转正持久附件）。
+    /// 按连接归零清理指定主体在本组未转正的临时 `Blob`（绝不误删已转正持久附件）。
     ///
     /// # Errors
     ///
@@ -119,6 +227,13 @@ fn is_valid_blob_id(blob_id: &str) -> bool {
 pub struct NoopBlobLeasePort;
 
 impl BlobLeasePort for NoopBlobLeasePort {
+    fn for_lease_group(
+        self: Arc<Self>,
+        _: &LeaseOwner,
+    ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+        Ok(self)
+    }
+
     fn stage_ephemeral_blob(
         &self,
         _blob_id: &str,
@@ -130,6 +245,7 @@ impl BlobLeasePort for NoopBlobLeasePort {
         Err(ContractErrorCategory::InternalUnavailable)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn claim_for_session(
         &self,
         blob_ids: &[String],
@@ -176,11 +292,20 @@ impl BlobLeasePort for NoopBlobLeasePort {
 }
 
 /// 纯内存 [`BlobLeasePort`] 参考实现（供控制面单元与并发测试使用）。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg(test)]
 pub struct InMemoryBlobLeasePort {
     max_bytes: usize,
-    entries: Mutex<HashMap<String, StagedBlobInfo>>,
+    entries: Arc<Mutex<HashMap<String, MemoryBlob>>>,
+    group: Option<Arc<OnceLock<()>>>,
+    inherits_untagged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg(test)]
+struct MemoryBlob {
+    info: StagedBlobInfo,
+    group: Option<Arc<OnceLock<()>>>,
 }
 
 #[cfg(test)]
@@ -203,8 +328,22 @@ impl InMemoryBlobLeasePort {
     pub fn with_max_bytes(max_bytes: usize) -> Self {
         Self {
             max_bytes,
-            entries: Mutex::new(HashMap::new()),
+            entries: Arc::default(),
+            group: None,
+            inherits_untagged: true,
         }
+    }
+
+    fn owns(&self, blob: &MemoryBlob, owner: &str) -> bool {
+        blob.info.is_ephemeral
+            && blob.info.owner_client_id == owner
+            && match &blob.group {
+                Some(tag) => self
+                    .group
+                    .as_ref()
+                    .is_some_and(|target| Arc::ptr_eq(target, tag)),
+                None => self.inherits_untagged,
+            }
     }
 
     /// 只读查询某 `Blob` 当前状态（供单测断言转正/释放结果）。
@@ -213,12 +352,89 @@ impl InMemoryBlobLeasePort {
         self.entries
             .lock()
             .ok()
-            .and_then(|g| g.get(blob_id).cloned())
+            .and_then(|g| g.get(blob_id).map(|item| item.info.clone()))
+    }
+
+    fn claim_checked(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        clock: impl Fn() -> Result<i64, ContractErrorCategory>,
+        commit: impl FnOnce() -> bool,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        if root_session_id.trim().is_empty() || owner_client_id.trim().is_empty() {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if blob_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut unique = Vec::with_capacity(blob_ids.len());
+        let mut seen = HashSet::with_capacity(blob_ids.len());
+        for id in blob_ids {
+            if !is_valid_blob_id(id) {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            if seen.insert(id.clone()) {
+                unique.push(id.clone());
+            }
+        }
+
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
+        let now_ms = clock()?;
+        let mut first_expiry = i64::MAX;
+        for id in &unique {
+            let Some(entry) = guard.get(id) else {
+                return Err(ContractErrorCategory::InvalidRequest);
+            };
+            if !self.owns(entry, owner_client_id) {
+                return Err(ContractErrorCategory::InvalidRequest);
+            }
+            let expiry = entry
+                .info
+                .expires_at_ms
+                .filter(|t| *t > now_ms)
+                .ok_or(ContractErrorCategory::InvalidRequest)?;
+            first_expiry = first_expiry.min(expiry);
+        }
+        if first_expiry <= clock()? {
+            return Err(ContractErrorCategory::InvalidRequest);
+        }
+        if !commit() {
+            return Err(ContractErrorCategory::InternalUnavailable);
+        }
+
+        let mut out = Vec::with_capacity(unique.len());
+        for id in unique {
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.group = None;
+                let entry = &mut entry.info;
+                entry.is_ephemeral = false;
+                entry.expires_at_ms = None;
+                entry.root_session_id = Some(root_session_id.to_owned());
+                out.push(entry.clone());
+            }
+        }
+        Ok(out)
     }
 }
 
 #[cfg(test)]
 impl BlobLeasePort for InMemoryBlobLeasePort {
+    fn for_lease_group(
+        self: Arc<Self>,
+        owner: &LeaseOwner,
+    ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+        Ok(Arc::new(Self {
+            group: Some(Arc::clone(&owner.end)),
+            inherits_untagged: owner.inherits_untagged,
+            ..(*self).clone()
+        }))
+    }
+
     fn stage_ephemeral_blob(
         &self,
         blob_id: &str,
@@ -244,7 +460,8 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             .entries
             .lock()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        if guard.contains_key(blob_id) {
+        if self.group.as_ref().is_some_and(|end| end.get().is_some()) || guard.contains_key(blob_id)
+        {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         let info = StagedBlobInfo {
@@ -257,7 +474,13 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             expires_at_ms: Some(expires_at_ms),
             root_session_id: None,
         };
-        guard.insert(blob_id.to_owned(), info.clone());
+        guard.insert(
+            blob_id.to_owned(),
+            MemoryBlob {
+                info: info.clone(),
+                group: self.group.clone(),
+            },
+        );
         Ok(info)
     }
 
@@ -268,49 +491,35 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
         owner_client_id: &str,
         now_ms: i64,
     ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
-        if root_session_id.trim().is_empty() || owner_client_id.trim().is_empty() {
-            return Err(ContractErrorCategory::InvalidRequest);
-        }
-        if blob_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut unique = Vec::with_capacity(blob_ids.len());
-        let mut seen = HashSet::with_capacity(blob_ids.len());
-        for id in blob_ids {
-            if !is_valid_blob_id(id) {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-            if seen.insert(id.clone()) {
-                unique.push(id.clone());
-            }
-        }
+        self.claim_checked(
+            blob_ids,
+            root_session_id,
+            owner_client_id,
+            || Ok(now_ms),
+            || true,
+        )
+    }
 
-        let mut guard = self
-            .entries
-            .lock()
-            .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
-        for id in &unique {
-            let Some(entry) = guard.get(id) else {
-                return Err(ContractErrorCategory::InvalidRequest);
-            };
-            if !entry.is_ephemeral
-                || entry.owner_client_id != owner_client_id
-                || entry.expires_at_ms.is_none_or(|exp| exp <= now_ms)
-            {
-                return Err(ContractErrorCategory::InvalidRequest);
-            }
-        }
-
-        let mut out = Vec::with_capacity(unique.len());
-        for id in unique {
-            if let Some(entry) = guard.get_mut(&id) {
-                entry.is_ephemeral = false;
-                entry.expires_at_ms = None;
-                entry.root_session_id = Some(root_session_id.to_owned());
-                out.push(entry.clone());
-            }
-        }
-        Ok(out)
+    fn claim_for_input(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        permit: InputClaim,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        self.claim_checked(
+            blob_ids,
+            root_session_id,
+            owner_client_id,
+            || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| i64::try_from(d.as_millis()).ok())
+                    .ok_or(ContractErrorCategory::InternalUnavailable)
+            },
+            || permit.try_commit(),
+        )
     }
 
     fn release_ephemeral(
@@ -328,7 +537,7 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
         let Some(existing) = guard.get(blob_id) else {
             return Ok(());
         };
-        if !existing.is_ephemeral || existing.owner_client_id != owner_client_id {
+        if !self.owns(existing, owner_client_id) {
             return Err(ContractErrorCategory::InvalidRequest);
         }
         guard.remove(blob_id);
@@ -344,7 +553,7 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             .lock()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         let before = guard.len();
-        guard.retain(|_, info| !(info.is_ephemeral && info.owner_client_id == owner_client_id));
+        guard.retain(|_, item| !self.owns(item, owner_client_id));
         Ok(before.saturating_sub(guard.len()))
     }
 
@@ -354,7 +563,8 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             .lock()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         let before = guard.len();
-        guard.retain(|_, info| {
+        guard.retain(|_, item| {
+            let info = &item.info;
             !(info.is_ephemeral && info.expires_at_ms.is_some_and(|exp| exp <= now_ms))
         });
         Ok(before.saturating_sub(guard.len()))
@@ -384,6 +594,7 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             .lock()
             .map_err(|_| ContractErrorCategory::InternalUnavailable)?;
         if let Some(existing) = guard.get(blob_id) {
+            let existing = &existing.info;
             if existing.is_ephemeral
                 || existing.sha256_hex != sha256_hex
                 || existing.byte_len != byte_len
@@ -402,7 +613,13 @@ impl BlobLeasePort for InMemoryBlobLeasePort {
             expires_at_ms: None,
             root_session_id: None,
         };
-        guard.insert(blob_id.to_owned(), info.clone());
+        guard.insert(
+            blob_id.to_owned(),
+            MemoryBlob {
+                info: info.clone(),
+                group: None,
+            },
+        );
         Ok(info)
     }
 }

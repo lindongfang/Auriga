@@ -27,6 +27,20 @@ fn targets(raw: Option<&str>) -> Targets {
         .unwrap_or_else(|| Targets::new().with_default(tracing::Level::INFO))
 }
 
+// 桌面日志在调用线程同步落盘。只用本线程当前事件的写入结果判断是否已有反馈。
+#[cfg(windows)]
+thread_local! {
+    static STARTUP_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(windows)]
+#[must_use]
+pub fn startup_error_written(emit: impl FnOnce()) -> bool {
+    STARTUP_WRITTEN.set(false);
+    emit();
+    STARTUP_WRITTEN.replace(false)
+}
+
 #[derive(Clone)]
 struct Writer(Arc<Mutex<RotatingFile>>);
 impl Write for Writer {
@@ -36,6 +50,8 @@ impl Write for Writer {
             .lock()
             .map_err(|_| io::Error::other("日志锁中毒"))?
             .append(safe.as_bytes())?;
+        #[cfg(windows)]
+        STARTUP_WRITTEN.set(true);
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {

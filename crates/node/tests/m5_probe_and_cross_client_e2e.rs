@@ -541,6 +541,41 @@ fn run_auri_cli(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+const PROBE_MAIN_SUBSCRIPTION: &str = "sub-main";
+
+// 上一回合的结束帧可能先于本次审批到达。先耗尽命令回执前缓存的帧，再从同一订阅等新卡。
+async fn wait_ws_pending_approval(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    session_id: &str,
+    prebuffered: Vec<ServerFrame>,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    let mut buffered = prebuffered.into_iter();
+    loop {
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        let next = match buffered.next() {
+            Some(frame) => frame,
+            None => ws_recv_server_frame(ws, remaining).await?,
+        };
+        if let ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        } = next
+            && subscription_id == PROBE_MAIN_SUBSCRIPTION
+            && frame.stream_id == session_id
+            && let Some(card) = frame.delta.approval_card
+            && card.status == ApprovalCardStatus::Pending
+            && seen.insert(card.approval_id.clone())
+        {
+            assert_eq!(card.options.len(), 3);
+            assert!(card.subagent_session_id.is_some());
+            assert!(!card.approval_id.is_empty());
+            return Some(card.approval_id);
+        }
+    }
+}
+
 async fn wait_ws_turn_complete_and_collect_items(
     ws: &mut WebSocketStream<TlsStream<TcpStream>>,
     session_id: &str,
@@ -787,7 +822,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     ws_send_frame(
         &mut ws,
         &ClientFrame::Subscribe {
-            subscription_id: "sub-main".to_owned(),
+            subscription_id: PROBE_MAIN_SUBSCRIPTION.to_owned(),
             target: SubscriptionTarget::CursorStream {
                 stream_id: created.session_id.clone(),
                 resume_cursor: None,
@@ -833,8 +868,9 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent approval prompt");
-    let (_, _, apr_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let mut seen_approvals = std::collections::BTreeSet::new();
+    let apr_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     let apr_id = apr_id.expect("pending approval id");
     let mut buf = Vec::new();
     let _ = ws_send_command_collecting(
@@ -869,8 +905,8 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent reject prompt");
-    let (_, _, apr_reject_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_reject_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     let apr_reject_id = apr_reject_id.expect("pending approval id for cancelled decision");
     let mut buf = Vec::new();
     let CommandResponse::ApprovalDecide(decided_cancel) = ws_send_command_collecting(
@@ -906,8 +942,8 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     )
     .await
     .expect("subagent cancel prompt");
-    let (_, _, apr_cancel_id) =
-        wait_ws_turn_complete_and_collect_items(&mut ws, &created.session_id, buf).await;
+    let apr_cancel_id =
+        wait_ws_pending_approval(&mut ws, &created.session_id, buf, &mut seen_approvals).await;
     assert!(apr_cancel_id.is_some());
     let _ = ws_send_command(
         &mut ws,
@@ -969,7 +1005,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
     ws_send_frame(
         &mut ws,
         &ClientFrame::Unsubscribe {
-            subscription_id: "sub-main".to_owned(),
+            subscription_id: PROBE_MAIN_SUBSCRIPTION.to_owned(),
         },
     )
     .await;
@@ -978,7 +1014,7 @@ async fn daem_028_auri_probe_isolation_non_loopback_reject_eight_scenarios_and_c
             Some(ServerFrame::SubscriptionClosed {
                 subscription_id,
                 reason: SubscriptionCloseReason::Unsubscribed,
-            }) if subscription_id == "sub-main" => break,
+            }) if subscription_id == PROBE_MAIN_SUBSCRIPTION => break,
             Some(_) => {}
             None => break,
         }
@@ -1872,6 +1908,136 @@ async fn recv_attention_envelopes(
     }
 }
 
+async fn unsubscribe_cursor(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    id: &str,
+    max_in_flight: usize,
+) {
+    ws_send_frame(
+        ws,
+        &ClientFrame::Unsubscribe {
+            subscription_id: id.to_owned(),
+        },
+    )
+    .await;
+    for _ in 0..=max_in_flight {
+        match ws_recv_server_frame(ws, Duration::from_secs(2)).await {
+            Some(ServerFrame::SubscriptionClosed {
+                subscription_id,
+                reason: SubscriptionCloseReason::Unsubscribed,
+            }) if subscription_id == id => return,
+            Some(ServerFrame::StreamDelta {
+                subscription_id, ..
+            }) if subscription_id == id => {}
+            _ => panic!("daem029 未收到 {id} 的正常退订确认"),
+        }
+    }
+    panic!("daem029 {id} 退订前收到多余增量");
+}
+
+async fn replay_full_ring_and_trigger_failure(
+    ws: &mut WebSocketStream<TlsStream<TcpStream>>,
+    session_id: &str,
+    notice: auriga_protocol::StreamLaggedNotice,
+) {
+    use auriga_node::test_support::probe_harness::PROBE_LAG_DELTA_COUNT;
+    use auriga_protocol::DeltaMergeMode::{Append, Replace};
+    use auriga_protocol::TimelineItemKind::{AssistantMessage, ReasoningBlock, UserPrompt};
+
+    const RETAINED: u64 = 512;
+    const SUB: &str = "client-s1-full";
+    let timeout = Duration::from_secs(3);
+    // 单独探测同代最早有效游标，不把滞后通知当作客户端的已应用位置。
+    let floor = notice
+        .watermark_event_seq
+        .checked_sub(RETAINED)
+        .expect("full ring");
+    ws_send_frame(
+        ws,
+        &ClientFrame::Subscribe {
+            subscription_id: SUB.to_owned(),
+            target: SubscriptionTarget::CursorStream {
+                stream_id: session_id.to_owned(),
+                resume_cursor: Some(StreamResumeCursor {
+                    generation: notice.generation,
+                    last_event_seq: floor,
+                }),
+            },
+        },
+    )
+    .await;
+
+    // 先读一帧确认已订阅，保留后续命令回执之前抵达的所有增量。
+    let first = ws_recv_server_frame(ws, timeout)
+        .await
+        .expect("first replay frame");
+    let mut buffered = vec![first];
+    let prompt = format!("trigger {PROBE_TRIGGER_FAIL}");
+    ws_send_command_collecting(
+        ws,
+        "daem029-fail",
+        CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: session_id.to_owned(),
+            text: prompt.clone(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }),
+        &mut buffered,
+    )
+    .await
+    .expect("fail prompt");
+
+    // 511 条独立增量和回合结束帧之后，依次是新输入、推理和失败终态。
+    let count = PROBE_LAG_DELTA_COUNT as u64;
+    let retained = (count + 1 - RETAINED..count)
+        .map(|i| (AssistantMessage, Append, Some(format!("lag-frame-{i:03}"))));
+    let expected = retained.chain([
+        (AssistantMessage, Append, None),
+        (UserPrompt, Replace, Some(prompt)),
+        (
+            ReasoningBlock,
+            Append,
+            Some("Executing probe failure scenario...".to_owned()),
+        ),
+        (
+            AssistantMessage,
+            Replace,
+            Some("probe simulated deterministic failure".to_owned()),
+        ),
+    ]);
+    let mut pending = buffered.into_iter();
+    for (seq, (kind, mode, text)) in (floor + 1..).zip(expected) {
+        let next = match pending.next() {
+            Some(frame) => Some(frame),
+            None => ws_recv_server_frame(ws, timeout).await,
+        };
+        let Some(ServerFrame::StreamDelta {
+            subscription_id,
+            frame,
+        }) = next
+        else {
+            panic!("daem029 期望收到序号 {seq} 的增量");
+        };
+        assert_eq!(subscription_id, SUB);
+        assert_eq!(frame.stream_id, session_id);
+        assert_eq!(frame.stamp.generation(), notice.generation);
+        assert_eq!(frame.stamp.event_seq().get(), seq);
+        assert_eq!(frame.stamp.anchor_seq().get(), seq);
+        assert!(!frame.coalesced);
+        assert_eq!(frame.merge_mode, mode);
+        assert_eq!(frame.delta.kind, kind);
+        assert!(frame.delta.is_complete);
+        assert!(frame.delta.subagent_session_id.is_none());
+        assert!(
+            frame.delta.text_delta == text,
+            "daem029 增量内容不符，序号 {seq}"
+        );
+    }
+    assert!(pending.next().is_none(), "daem029 回执前有多余帧");
+    unsubscribe_cursor(ws, SUB, 0).await;
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak() {
@@ -2113,30 +2279,18 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
         },
     )
     .await;
-    let client_early_seq = loop {
-        if let Some(ServerFrame::StreamDelta { frame, .. }) =
-            ws_recv_server_frame(&mut ws_client, Duration::from_secs(3)).await
-        {
-            break frame.stamp.event_seq();
-        }
+    let Some(ServerFrame::StreamDelta {
+        subscription_id,
+        frame,
+    }) = ws_recv_server_frame(&mut ws_client, Duration::from_secs(3)).await
+    else {
+        panic!("daem029 未收到早期游标");
     };
-    ws_send_frame(
-        &mut ws_client,
-        &ClientFrame::Unsubscribe {
-            subscription_id: "client-s1".to_owned(),
-        },
-    )
-    .await;
-    for _ in 0..128 {
-        match ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await {
-            Some(ServerFrame::SubscriptionClosed {
-                subscription_id,
-                reason: SubscriptionCloseReason::Unsubscribed,
-            }) if subscription_id == "client-s1" => break,
-            Some(_) => {}
-            None => break,
-        }
-    }
+    assert_eq!(subscription_id, "client-s1");
+    assert_eq!(frame.stream_id, created.session_id);
+    assert_eq!(frame.stamp.generation(), created.generation);
+    let client_early_seq = frame.stamp.event_seq().get();
+    unsubscribe_cursor(&mut ws_client, "client-s1", 128).await;
     let _ = owner
         .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
             session_id: created.session_id.clone(),
@@ -2174,57 +2328,57 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
                 stream_id: created.session_id.clone(),
                 resume_cursor: Some(StreamResumeCursor {
                     generation: created.generation,
-                    last_event_seq: client_early_seq.get(),
+                    last_event_seq: client_early_seq,
                 }),
             },
         },
     )
     .await;
-    let mut client_saw_lag = false;
-    for _ in 0..64 {
-        match ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await {
-            Some(ServerFrame::StreamLagged {
-                subscription_id, ..
-            }) if subscription_id == "client-s1-lag" => {
-                client_saw_lag = true;
-            }
-            Some(ServerFrame::SubscriptionClosed {
-                subscription_id,
-                reason: SubscriptionCloseReason::Lagged,
-            }) if subscription_id == "client-s1-lag" => {
-                if client_saw_lag {
-                    break;
-                }
-            }
-            Some(_) => {}
-            None => break,
-        }
-    }
-    assert!(
-        client_saw_lag,
-        "daem029 RemoteClient 携过期游标重续必须触发 StreamLagged"
-    );
-    let CommandResponse::SessionHistoryPage(lag_page) = ws_send_command(
+    let Some(ServerFrame::StreamLagged {
+        subscription_id,
+        notice,
+    }) = ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await
+    else {
+        panic!("daem029 过期游标的首帧必须为 StreamLagged");
+    };
+    assert_eq!(subscription_id, "client-s1-lag");
+    assert_eq!(notice.generation, created.generation);
+    assert!(matches!(
+        ws_recv_server_frame(&mut ws_client, Duration::from_secs(2)).await,
+        Some(ServerFrame::SubscriptionClosed {
+            subscription_id,
+            reason: SubscriptionCloseReason::Lagged,
+        }) if subscription_id == "client-s1-lag"
+    ));
+
+    // 已停在本轮终点，等快照写入后独立核对通知水位。
+    let mut extra = Vec::new();
+    let CommandResponse::SessionHistoryPage(lag_page) = ws_send_command_collecting(
         &mut ws_client,
         "daem029-lag-hist",
         CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
             continuation: None,
             recovery_id: None,
-            recovery_after_seq: None,
-            target_seq: None,
-            expanded_scopes: None,
+            recovery_after_seq: Some(client_early_seq),
+            target_seq: Some(notice.watermark_event_seq),
+            expanded_scopes: Some(Vec::new()),
             session_id: created.session_id.clone(),
-            generation: None,
+            generation: Some(created.generation),
             cursor_turn: None,
             turns_per_page: Some(20),
             subagent_session_id: None,
             direction: Some(TurnPageDirectionWire::BackwardFromLatest),
         }),
+        &mut extra,
     )
     .await
     .expect("daem029 history page") else {
         panic!("expected SessionHistoryPage");
     };
+    assert!(extra.is_empty(), "daem029 关闭后仍有订阅帧");
+    assert!(!lag_page.has_write_gap);
+    assert_eq!(lag_page.generation, Some(created.generation));
+    assert_eq!(notice.watermark_event_seq, lag_page.persisted_watermark_seq);
     assert!(
         lag_page
             .items
@@ -2232,20 +2386,13 @@ async fn daem_029_three_party_concurrent_approval_lag_fail_cascade_and_zero_leak
             .any(|i| i.text.contains("lag-frame-559"))
     );
 
-    // 3. [PROBE_FAIL] 触发异常 Alert 摘要并真实解密
-    let _ = ws_send_command(
-        &mut ws_client,
-        "daem029-fail",
-        CommandPayload::SessionPrompt(SessionPromptParams {
-            session_id: created.session_id.clone(),
-            text: format!("trigger {PROBE_TRIGGER_FAIL}"),
-            attachment_blob_ids: Vec::new(),
-            effort: None,
-            turn_options: std::collections::BTreeMap::new(),
-        }),
+    // 3. 在满环回放中发送一次 [PROBE_FAIL]，验证实时接续，再解密异常 Alert 摘要。
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        replay_full_ring_and_trigger_failure(&mut ws_client, &created.session_id, notice),
     )
     .await
-    .expect("fail prompt");
+    .expect("daem029 满环回放或实时接续超时");
     let fail_envs = recv_attention_envelopes(&mut ws_notifier, Duration::from_secs(4)).await;
     assert_eq!(fail_envs[0].urgency, AttentionUrgency::Alert);
     let fail_plain =

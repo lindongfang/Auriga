@@ -138,6 +138,17 @@ async fn spawn_managed_process_with_options(
 }
 
 #[cfg(test)]
+pub(crate) fn spawner_pool_test_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(test)]
+pub(crate) async fn acquire_test_spawner_pool_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    spawner_pool_test_lock().lock().await
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
@@ -147,8 +158,53 @@ mod tests {
 
     use super::*;
 
+    /// 测试阻塞门闩：在正常显式放行之外，于栈展开析构时自动解除阻塞，避免异常时永久占用全局池线程。
+    struct TestBlockingGate {
+        inner: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl TestBlockingGate {
+        fn new() -> Self {
+            Self {
+                inner: Arc::new((Mutex::new(false), Condvar::new())),
+            }
+        }
+
+        fn waiter(&self) -> Arc<(Mutex<bool>, Condvar)> {
+            Arc::clone(&self.inner)
+        }
+
+        fn wait(inner: &(Mutex<bool>, Condvar)) {
+            let (lock, cv) = inner;
+            let mut open = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*open {
+                open = cv
+                    .wait(open)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+
+        fn open(&self) {
+            let (lock, cv) = &*self.inner;
+            let mut open = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *open = true;
+            cv.notify_all();
+        }
+    }
+
+    impl Drop for TestBlockingGate {
+        fn drop(&mut self) {
+            self.open();
+        }
+    }
+
     #[test]
     fn runtime_exit_cancels_even_when_future_survives() {
+        let _pool_guard = spawner_pool_test_lock().blocking_lock();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -205,16 +261,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn acp_060_spawner_pool_concurrent_dispatch_and_transient_caller_safety() {
+        let _pool_guard = acquire_test_spawner_pool_guard().await;
         let registry = ManagedProcessRegistry::new();
         let start = Instant::now();
 
         // 1. 先派发 2 个占满池一半（2/4）并发槽位的慢阻塞任务，再验证后续 2 个独立请求在阻塞解除前即可绕过队头立即完成。
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = TestBlockingGate::new();
         let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let blocked_handles: Vec<_> = (0..2)
             .map(|_| {
                 let reg = Arc::clone(&registry);
-                let g = Arc::clone(&gate);
+                let g = gate.waiter();
                 let tx = entered_tx.clone();
                 let (w_tx, w_rx) = oneshot::channel();
                 tokio::spawn(async move {
@@ -224,11 +281,7 @@ mod tests {
                         Some(w_tx),
                         Some(Box::new(move || {
                             let _ = tx.send("entered".to_owned());
-                            let (lock, cv) = &*g;
-                            let mut open = lock.lock().expect("gate lock");
-                            while !*open {
-                                open = cv.wait(open).expect("gate wait");
-                            }
+                            TestBlockingGate::wait(&g);
                         })),
                     )
                     .await?;
@@ -284,12 +337,7 @@ mod tests {
         );
 
         // 释放阻塞门闩并回收前 2 个任务，校验共观察到至少 2 个（实际可至 4 个）不同常驻线程名。
-        {
-            let (lock, cv) = &*gate;
-            let mut open = lock.lock().expect("unlock gate");
-            *open = true;
-            cv.notify_all();
-        }
+        gate.open();
         for h in blocked_handles {
             let (mut spawned, worker_name) = h
                 .await
@@ -308,6 +356,13 @@ mod tests {
             "常驻并发池至少应分派至 2 条独立工作线程：{worker_names:?}"
         );
         verify_ephemeral_caller_thread_safety(&registry).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !registry.snapshot().drained() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("acp_060 registry drained");
     }
 
     async fn verify_ephemeral_caller_thread_safety(registry: &Arc<ManagedProcessRegistry>) {
@@ -337,5 +392,171 @@ mod tests {
             let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::too_many_lines)]
+    async fn hintg_004_async_busy_wait_cancel_close_and_wakeup_without_duplicate_launch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _pool_guard = acquire_test_spawner_pool_guard().await;
+
+        // HINTG-004：经协议异步入口验证 64 许可饱和竞争（4 creating + 60 queued）：
+        // 1) Busy 等待中取消未受理等待者，实际启动增量为 0；
+        // 2) 对等待中独立 scope 调用 close_scope() 立即返 ScopeClosed，实际启动为 0；
+        // 3) 释放容量唤醒有效等待者，恰受理启动 1 次无重复创建，最终全部 scope 均 drained()。
+        let holder_scope = ManagedProcessRegistry::new();
+        let closed_scope = ManagedProcessRegistry::new();
+        let waiter_scope = ManagedProcessRegistry::new();
+
+        let gate = TestBlockingGate::new();
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+
+        let mut parked_handles = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let reg = Arc::clone(&holder_scope);
+            let g = gate.waiter();
+            let tx = entered_tx.clone();
+            parked_handles.push(tokio::spawn(async move {
+                spawn_managed_process_with_options(
+                    reg,
+                    short_lived_spec(),
+                    None,
+                    Some(Box::new(move || {
+                        let _ = tx.send(());
+                        TestBlockingGate::wait(&g);
+                    })),
+                )
+                .await
+            }));
+        }
+        for _ in 0..4 {
+            tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+                .await
+                .expect("parked worker entered")
+                .expect("entered signal");
+        }
+
+        let mut queued_handles = Vec::with_capacity(60);
+        for _ in 0..60 {
+            let reg = Arc::clone(&holder_scope);
+            queued_handles.push(tokio::spawn(async move {
+                spawn_managed_process_with_options(reg, short_lived_spec(), None, None).await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while holder_scope.snapshot().queued < 60 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("pool saturated at 4 creating + 60 queued");
+
+        let cancelled_launches = Arc::new(AtomicUsize::new(0));
+        let cancelled_ref = Arc::clone(&cancelled_launches);
+        let cancelled_waiter = tokio::spawn({
+            let reg = Arc::clone(&waiter_scope);
+            async move {
+                spawn_managed_process_with_options(
+                    reg,
+                    short_lived_spec(),
+                    None,
+                    Some(Box::new(move || {
+                        cancelled_ref.fetch_add(1, Ordering::SeqCst);
+                    })),
+                )
+                .await
+            }
+        });
+
+        let closed_launches = Arc::new(AtomicUsize::new(0));
+        let closed_ref = Arc::clone(&closed_launches);
+        let closed_waiter = tokio::spawn({
+            let reg = Arc::clone(&closed_scope);
+            async move {
+                spawn_managed_process_with_options(
+                    reg,
+                    short_lived_spec(),
+                    None,
+                    Some(Box::new(move || {
+                        closed_ref.fetch_add(1, Ordering::SeqCst);
+                    })),
+                )
+                .await
+            }
+        });
+
+        let valid_launches = Arc::new(AtomicUsize::new(0));
+        let valid_ref = Arc::clone(&valid_launches);
+        let valid_waiter = tokio::spawn({
+            let reg = Arc::clone(&waiter_scope);
+            async move {
+                spawn_managed_process_with_options(
+                    reg,
+                    short_lived_spec(),
+                    None,
+                    Some(Box::new(move || {
+                        valid_ref.fetch_add(1, Ordering::SeqCst);
+                    })),
+                )
+                .await
+            }
+        });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(cancelled_launches.load(Ordering::Acquire), 0);
+        assert_eq!(closed_launches.load(Ordering::Acquire), 0);
+        assert_eq!(valid_launches.load(Ordering::Acquire), 0);
+
+        cancelled_waiter.abort();
+        assert!(cancelled_waiter.await.expect_err("aborted").is_cancelled());
+
+        closed_scope.close_scope();
+        let closed_outcome = tokio::time::timeout(Duration::from_secs(3), closed_waiter)
+            .await
+            .expect("closed waiter must wake immediately")
+            .expect("join closed waiter");
+        assert!(matches!(
+            closed_outcome,
+            Err(DriverError::Launch(LaunchFault::ScopeClosed))
+        ));
+        assert_eq!(closed_launches.load(Ordering::Acquire), 0);
+
+        for h in queued_handles {
+            h.abort();
+        }
+        gate.open();
+
+        let mut valid_spawned = tokio::time::timeout(Duration::from_secs(10), valid_waiter)
+            .await
+            .expect("valid waiter must wake and launch")
+            .expect("join valid waiter")
+            .expect("valid waiter launch ok");
+        assert_eq!(valid_launches.load(Ordering::Acquire), 1);
+        assert_eq!(cancelled_launches.load(Ordering::Acquire), 0);
+
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = valid_spawned
+                .group
+                .terminate_and_wait(Duration::from_millis(500));
+        })
+        .await;
+        for h in parked_handles {
+            if let Ok(Ok(mut spawned)) = h.await {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = spawned.group.terminate_and_wait(Duration::from_millis(500));
+                })
+                .await;
+            }
+        }
+        assert!(waiter_scope.snapshot().drained());
+        assert!(closed_scope.snapshot().drained());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !holder_scope.snapshot().drained() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("holder_scope drained");
     }
 }

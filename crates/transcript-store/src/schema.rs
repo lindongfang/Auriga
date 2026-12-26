@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
 use crate::error::TranscriptError;
 
@@ -17,11 +17,8 @@ pub(crate) fn check_newer_schema_read_only(db_path: &Path) -> Result<(), Transcr
     if meta.len() == 0 {
         return Ok(());
     }
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|err| map_open_or_corrupt("只读打开检查版本", err))?;
+    let conn = crate::connection::reader(db_path)
+        .map_err(|err| map_open_or_corrupt("只读打开检查版本", err))?;
 
     let _ = conn.busy_timeout(std::time::Duration::ZERO);
     let version: u32 = conn

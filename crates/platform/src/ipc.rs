@@ -10,6 +10,9 @@ use crate::error::PlatformError;
 use crate::paths::canonicalize_workspace_path;
 use crate::process::ManagedProcessRegistry;
 
+#[cfg(unix)]
+mod unix_connect;
+
 /// Unix `sockaddr_un.sun_path` 安全字节长度上限（macOS 上限 104 字节含结尾 NUL，因此路径必须严格 `< 104`）。
 pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
 
@@ -541,6 +544,43 @@ pub fn read_exact_with_timeout(
 }
 
 impl LocalOwnerStream {
+    /// 在测试中向操作系统核对本机连接所属的服务进程。
+    ///
+    /// # Errors
+    /// 不是客户端连接、无法读取对端身份或 Unix 对端用户不匹配时返回错误。
+    #[cfg(feature = "test-support")]
+    pub fn test_server_pid(&self) -> Result<u32, PlatformError> {
+        #[cfg(unix)]
+        {
+            let identity = read_unix_peer_identity(&self.stream)?;
+            if identity.os_user_id != current_os_user_id()? {
+                return Err(PlatformError::PeerRejected {
+                    reason: "本机通道服务进程用户不匹配",
+                });
+            }
+            Ok(identity.pid)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+            let WindowsPipeStream::Client(file, _) = &self.inner else {
+                return Err(PlatformError::InvalidPath {
+                    context: "需要本机通道客户端",
+                });
+            };
+            let mut id = 0;
+            // SAFETY: 客户端仍持有管道句柄，id 是独立、可写的进程号缓冲区。
+            if unsafe { GetNamedPipeServerProcessId(file.as_raw_handle(), &raw mut id) } == 0 {
+                return Err(PlatformError::io(
+                    "读取管道服务进程编号",
+                    io::Error::last_os_error(),
+                ));
+            }
+            Ok(id)
+        }
+    }
+
     /// 有界写入一帧。Windows 首次写入后保持非阻塞模式，后续使用 `read_with_timeout`。
     /// # Errors
     /// 写入失败、到期或取消均须丢弃连接，不能重发可能已写出的前缀。
@@ -561,15 +601,7 @@ impl LocalOwnerStream {
         end: std::time::Instant,
         stop: &AtomicBool,
     ) -> io::Result<()> {
-        #[cfg(windows)]
-        if !matches!(self.inner, WindowsPipeStream::Client(_, true)) {
-            self.set_pipe_nonblocking(true)?;
-            if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
-                *enabled = true;
-            }
-        }
-        #[cfg(unix)]
-        self.set_pipe_nonblocking(true)?;
+        self.enable_nonblocking()?;
         let result = (|| {
             while !bytes.is_empty() {
                 if stop.load(Ordering::Acquire) {
@@ -579,20 +611,10 @@ impl LocalOwnerStream {
                 if rem.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                // 非阻塞字节管道可能在整个写请求放不下时返回零。分块不延长总期限。
-                let window = &bytes[..bytes.len().min(32 * 1024)];
-                match self.write(window) {
-                    Ok(n) if n > 0 => {
-                        bytes = &bytes[n..];
-                        continue;
-                    }
-                    Ok(_) => {}
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(e) => return Err(e),
+                let written = self.write_window(bytes)?;
+                if written != 0 {
+                    bytes = &bytes[written..];
+                    continue;
                 }
                 #[cfg(windows)]
                 std::thread::sleep(rem.min(Duration::from_millis(5)));
@@ -604,6 +626,55 @@ impl LocalOwnerStream {
         #[cfg(unix)]
         self.set_pipe_nonblocking(false)?;
         result
+    }
+
+    /// 帧泵单次推进至多 32 KiB。返回零表示尚无进展，原偏移留给调用方。
+    /// 背压时最多等一个短轮转，写出的前缀不能重发。Windows 后续使用 `read_with_timeout`。
+    ///
+    /// # Errors
+    /// 连接或模式切换失败时应丢弃连接。
+    pub fn write_chunk(&mut self, bytes: &[u8], wait: Duration) -> io::Result<usize> {
+        self.enable_nonblocking()?;
+        let result = self.write_window(bytes);
+        #[cfg(unix)]
+        self.set_pipe_nonblocking(false)?;
+        let written = result?;
+        if written == 0 && !wait.is_zero() && !bytes.is_empty() {
+            #[cfg(unix)]
+            self.wait_for_writable(Instant::now() + wait.min(Duration::from_millis(5)))?;
+            #[cfg(windows)]
+            std::thread::sleep(wait.min(Duration::from_millis(5)));
+        }
+        Ok(written)
+    }
+
+    fn enable_nonblocking(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        if !matches!(self.inner, WindowsPipeStream::Client(_, true)) {
+            self.set_pipe_nonblocking(true)?;
+            if let WindowsPipeStream::Client(_, enabled) = &mut self.inner {
+                *enabled = true;
+            }
+        }
+        #[cfg(unix)]
+        self.set_pipe_nonblocking(true)?;
+        Ok(())
+    }
+
+    fn write_window(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // 非阻塞字节管道可能在整个写请求放不下时返回零。
+        let window = &bytes[..bytes.len().min(32 * 1024)];
+        match self.write(window) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(0)
+            }
+            result => result,
+        }
     }
 
     // 小发送缓冲会频繁写满。等到可写立即继续，同时定期回到写循环检查取消和总期限。
@@ -672,7 +743,7 @@ impl LocalOwnerStream {
 
     fn connect_with_busy_retry(
         endpoint: &LocalOwnerEndpoint,
-        #[cfg_attr(unix, allow(unused_variables))] busy_retry: Duration,
+        busy_retry: Duration,
     ) -> Result<Self, PlatformError> {
         #[cfg(windows)]
         {
@@ -710,9 +781,77 @@ impl LocalOwnerStream {
 
         #[cfg(unix)]
         {
-            let stream = std::os::unix::net::UnixStream::connect(&endpoint.socket_path)
+            let stream = unix_connect::connect(&endpoint.socket_path, busy_retry)
                 .map_err(|err| PlatformError::io("连接 Unix 本机 Owner 套接字", err))?;
             Ok(Self { stream })
+        }
+    }
+
+    /// 非阻塞探测本机通道当前是否已有可读字节或已发生断开。
+    ///
+    /// 返回 `Ok(true)` 表示有入站数据可读或管道已断开（应进入有界读取路径处理完整帧或识别 EOF）；
+    /// 返回 `Ok(false)` 表示当前无入站字节到达。
+    ///
+    /// # Errors
+    ///
+    /// 底层系统探测调用失败时返回 [`io::Error`]。
+    pub fn has_pending_read_or_eof(&self) -> io::Result<bool> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{
+                ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+            };
+            use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+            let raw_handle: HANDLE = match &self.inner {
+                WindowsPipeStream::Server(pipe) => pipe.raw(),
+                WindowsPipeStream::Client(file, _) => file.as_raw_handle() as HANDLE,
+            };
+            let mut avail: u32 = 0;
+            // SAFETY: `raw_handle` 为有效存活的命名管道句柄，仅非阻塞窥探可用字节数。
+            let ok = unsafe {
+                PeekNamedPipe(
+                    raw_handle,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &raw mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                let raw = err.raw_os_error().unwrap_or(0);
+                if raw == i32::try_from(ERROR_BROKEN_PIPE).unwrap_or(109)
+                    || raw == i32::try_from(ERROR_PIPE_NOT_CONNECTED).unwrap_or(233)
+                {
+                    return Ok(true);
+                }
+                return Err(err);
+            }
+            Ok(avail > 0)
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+
+            let mut pfd = libc::pollfd {
+                fd: self.stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` 为有效栈上结构，`fd` 来自存活的 `UnixStream`，0 ms 非阻塞探测。
+            let rc = unsafe { libc::poll(&raw mut pfd, 1, 0) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    return Ok(false);
+                }
+                return Err(err);
+            }
+            Ok(rc > 0)
         }
     }
 
@@ -1416,6 +1555,60 @@ mod tests {
         format!("{prefix}-{:08x}", id & 0xffff_ffff)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn npkg_008_connected_stream_is_blocking_and_not_inherited() {
+        use std::os::fd::AsRawFd;
+
+        let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("connected")).unwrap();
+        let _server =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new()).unwrap();
+        let stream = LocalOwnerStream::try_connect(&endpoint).unwrap();
+        let fd = stream.stream.as_raw_fd();
+        // SAFETY: stream 保持描述符有效。两个只读查询均不需要第三参数。
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let descriptor = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(flags >= 0 && descriptor >= 0);
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+        assert_ne!(descriptor & libc::FD_CLOEXEC, 0);
+        #[cfg(feature = "test-support")]
+        assert_eq!(stream.test_server_pid().unwrap(), std::process::id());
+    }
+
+    // 监听者持有端点却不接收。旧实现即使调用 try_connect 也会停在 connect(2)。
+    #[cfg(unix)]
+    #[test]
+    fn npkg_008_full_local_queue_respects_both_connect_budgets() {
+        use std::os::fd::AsRawFd;
+        use std::sync::mpsc;
+
+        let endpoint = LocalOwnerEndpoint::from_tag(&unique_tag("busy")).unwrap();
+        let server =
+            LocalOwnerListener::bind(endpoint.clone(), ManagedProcessRegistry::new()).unwrap();
+        // SAFETY: 只缩小本次私有 Unix 监听器的队列，调用期间文件描述符有效。
+        assert_eq!(unsafe { libc::listen(server.listener.as_raw_fd(), 1) }, 0);
+        let (report, receive) = mpsc::sync_channel(1);
+        let _worker = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..16 {
+                let Ok(stream) = LocalOwnerStream::try_connect(&endpoint) else {
+                    break;
+                };
+                held.push(stream);
+            }
+            let busy = LocalOwnerStream::connect(&endpoint).is_err();
+            let _ = report.send((held.len(), busy));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(2));
+        drop(server);
+        if result.is_err() {
+            // 释放队列，让旧版阻塞的调用也有机会自行返回。
+            let _ = receive.recv_timeout(Duration::from_secs(1));
+        }
+        let (accepted, busy) = result.expect("local connect exceeded deadline");
+        assert!((1..16).contains(&accepted) && busy);
+    }
+
     #[test]
     fn ipc_client_helper_anchor() {
         let Ok(mode) = std::env::var(HELPER_MODE_ENV) else {
@@ -1948,6 +2141,91 @@ mod tests {
         assert!(
             dead_res.is_err(),
             "已退出回收的 PID {peer_pid} 不应再返回有效路径：{dead_res:?}"
+        );
+    }
+
+    #[test]
+    fn local_owner_stream_has_pending_read_or_eof_tracks_data_and_close() {
+        let registry = ManagedProcessRegistry::new();
+        let Ok(endpoint) = LocalOwnerEndpoint::from_tag(&unique_tag("peek")) else {
+            unreachable!("创建隔离测试端点失败");
+        };
+        let Ok(mut listener) = LocalOwnerListener::bind(endpoint.clone(), registry) else {
+            unreachable!("绑定测试监听器失败");
+        };
+
+        let server_thread = std::thread::spawn(move || {
+            let Ok((mut server, _)) = listener.accept() else {
+                return Err("accept 失败".to_owned());
+            };
+            // 等待客户端发来同步信号后再写入 1 字节，验证从 false 跃迁到 true。
+            let mut sync = [0_u8; 1];
+            server
+                .read_exact(&mut sync)
+                .map_err(|err| format!("读取第一阶段同步字节失败：{err}"))?;
+            server
+                .write_all(b"A")
+                .and_then(|()| server.flush())
+                .map_err(|err| format!("写入测试字节失败：{err}"))?;
+            // 等待第二阶段同步信号后关闭连接，验证 EOF 时返回 true。
+            server
+                .read_exact(&mut sync)
+                .map_err(|err| format!("读取第二阶段同步字节失败：{err}"))?;
+            drop(server);
+            Ok(())
+        });
+
+        let Ok(mut client) = LocalOwnerStream::connect(&endpoint) else {
+            unreachable!("连接测试端点失败");
+        };
+        assert!(
+            !client
+                .has_pending_read_or_eof()
+                .unwrap_or_else(|_| unreachable!("空闲探测不应失败"))
+        );
+
+        assert!(client.write_all(b"1").and_then(|()| client.flush()).is_ok());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !client
+            .has_pending_read_or_eof()
+            .unwrap_or_else(|_| unreachable!("探测可读字节失败"))
+        {
+            assert!(std::time::Instant::now() < deadline, "等待可读字节探测超时");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut recv = [0_u8; 1];
+        assert!(client.read_exact(&mut recv).is_ok());
+        assert_eq!(&recv, b"A");
+        assert!(
+            !client
+                .has_pending_read_or_eof()
+                .unwrap_or_else(|_| unreachable!("读空后探测不应失败"))
+        );
+
+        assert!(client.write_all(b"2").and_then(|()| client.flush()).is_ok());
+        let eof_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !client
+            .has_pending_read_or_eof()
+            .unwrap_or_else(|_| unreachable!("探测 EOF 不应失败"))
+        {
+            assert!(
+                std::time::Instant::now() < eof_deadline,
+                "等待对端关闭 EOF 探测超时"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            client
+                .read_with_timeout(&mut recv, Duration::from_millis(200))
+                .unwrap_or_else(|_| unreachable!("EOF 读取不应失败")),
+            Some(0)
+        );
+        assert!(
+            server_thread
+                .join()
+                .unwrap_or_else(|_| Err("服务端线程异常".to_owned()))
+                .is_ok()
         );
     }
 }

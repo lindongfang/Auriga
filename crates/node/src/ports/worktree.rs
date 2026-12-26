@@ -30,7 +30,7 @@ impl fmt::Debug for WorktreeCreateRequest {
     }
 }
 
-/// 成功创建的受管隔离 Git Worktree 结果（自定义脱敏 `Debug` 隐匿物理目录）。
+/// 成功创建的受管隔离 Git Worktree 结果（自定义脱敏 `Debug` 隐匿物理目录与相对展示路径，业务字段仍原样保留供存储与 UI 展示）。
 #[derive(Clone, Eq, PartialEq)]
 pub struct WorktreePrepared {
     /// 规范化后的隔离 Worktree 物理绝对路径。
@@ -46,7 +46,7 @@ impl fmt::Debug for WorktreePrepared {
         f.debug_struct("WorktreePrepared")
             .field("canonical_worktree_path", &"[REDACTED]")
             .field("git_branch", &self.git_branch)
-            .field("worktree_display_path", &self.worktree_display_path)
+            .field("worktree_display_path", &"[REDACTED]")
             .finish()
     }
 }

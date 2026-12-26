@@ -894,6 +894,97 @@ async fn trns_030_two_queues_and_async_feedback() {
     assert!(store.shutdown().is_err());
 }
 
+// D18-RV-03：只占一个队列名额。两段各一个字节的正文实际保留 34 MiB 容量。
+#[test]
+fn d18_rv_03_original_budget_spans_adapter_and_store() -> Result<(), Box<dyn std::error::Error>> {
+    use auriga_node::test_support::{HostSnapshotWriteAdapter, snapshot::SnapshotWriteSink};
+    use auriga_transcript_store::{WriteAcceptance, store::FailureStage};
+
+    let tmp = TempTestDir::new_private("d18-rv-03");
+    let open = || {
+        TranscriptStore::open(
+            tmp.sub("transcript.db"),
+            tmp.sub("blobs"),
+            TranscriptStoreConfig::default(),
+        )
+    };
+    let store = Arc::new(open()?);
+    let sink = HostSnapshotWriteAdapter::new(store.clone());
+    let g = TimelineGeneration::new(18, 3);
+    let entry = |root: &str| {
+        let mut e = history_entry(g, 1);
+        root.clone_into(&mut e.root_session_id);
+        let mut body = String::with_capacity(17 * 1024 * 1024);
+        body.push('x');
+        e.delta.text_delta = Some(body);
+        e
+    };
+    let submit = |root: &str| {
+        let e = entry(root);
+        sink.try_submit(root, e.stamp, e.merge_mode, e.delta)
+    };
+
+    // 先由 Store 占用预算，适配器应同步拒绝第二段，不能先入队再失败。
+    let held = store.reserve_delta(entry("held-store"));
+    assert!(held.admitted());
+    assert!(!submit("over-adapter"));
+    assert!(sink.has_write_gap("over-adapter", g));
+    assert_eq!(store.try_submit(held)?, WriteAcceptance::Queued);
+    store.flush_session_clean("held-store")?;
+
+    // 反向验证。先阻塞写线程上的登记，使第一段留在适配器 FIFO。
+    store.set_block_writer_for_test(true);
+    sink.mark_session_active("held-adapter");
+    let accepted = submit("held-adapter");
+    let refused = store.append_delta(entry("over-store"));
+    store.set_block_writer_for_test(false);
+    assert!(accepted);
+    assert_eq!(refused?, WriteAcceptance::DroppedWithWriteGap);
+    for (root, stage) in [
+        ("over-adapter", FailureStage::AdapterRejected),
+        ("over-store", FailureStage::StoreRejected),
+    ] {
+        let failure = store.write_failure(root).expect("budget rejection");
+        assert_eq!((failure.stage, failure.seq), (stage, (1, 1)));
+        assert!(!failure.accepted_failure && sink.has_write_gap(root, g));
+    }
+    sink.flush_session_clean("held-adapter");
+    assert!(sink.wait_queue_synced(Duration::from_secs(10)));
+    assert!(submit("next"));
+    sink.flush_session_clean("next");
+    sink.drain_timeout(Duration::from_secs(10)).expect("drain");
+    drop(sink);
+    store.shutdown()?;
+    drop(store);
+
+    let reopened = open()?;
+    for root in [
+        "held-store",
+        "held-adapter",
+        "next",
+        "over-adapter",
+        "over-store",
+    ] {
+        let rejected = root.starts_with("over-");
+        let wm = reopened
+            .recovery_snapshot(root)?
+            .watermark
+            .expect("watermark");
+        assert_eq!((wm.generation, wm.has_write_gap), (g, rejected));
+        let rows = reopened
+            .query_turns_page(root, g, TurnPageDirection::ForwardFromFirst, None, 1)?
+            .items;
+        if rejected {
+            assert!(rows.is_empty());
+        } else {
+            assert_eq!(wm.last_event_seq, 1);
+            assert!(rows.len() == 1 && rows[0].text == "x");
+        }
+    }
+    reopened.shutdown()?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn trns_031_timeout_revokes_late_clean() {
     use auriga_node::test_support::HostSnapshotWriteAdapter;
@@ -1349,3 +1440,6 @@ mod recovery;
 
 #[path = "transcript_anti_bloat_host/barriers.rs"]
 mod barriers;
+
+#[path = "transcript_anti_bloat_host/failure_matrix.rs"]
+mod failure_matrix;

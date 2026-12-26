@@ -4,7 +4,7 @@
 //! - 仅放行 `https://` 与受控回环 `http://localhost` / `http://127.0.0.1` / `http://[::1]`；
 //! - 硬拦截 `file:`、`javascript:`、`data:`、`vbscript:`、`cmd:` 等所有非白名单协议；
 //! - 硬拦截 userinfo (`@`)、控制字符、空白字符、反斜杠与非 ASCII 域名字母同形欺骗；
-//! - [`ValidatedExternalAuthUrl`] 自定义 [`fmt::Debug`] 严禁输出原始 URL、`?query` 或 `#fragment`。
+//! - [`ValidatedExternalAuthUrl`] 的调试输出只说明是否含查询参数，展示字段仅由专用访问器提供。
 
 use auriga_platform::browser::{WebUrlError, parse_web_url};
 use std::fmt;
@@ -69,7 +69,7 @@ impl std::error::Error for ExternalAuthUrlError {}
 /// 通过严格安全白名单校验的外部授权 URL 封装。
 ///
 /// 原始 `raw_url` 仅可通过 [`Self::as_str`] 在本机拉起系统浏览器时读取；
-/// `fmt::Debug` 严格隐藏原始链接与任何查询参数/片段。
+/// `fmt::Debug` 隐藏整个链接，包括源站、路径、查询值与片段。
 #[derive(Clone, Eq, PartialEq)]
 pub struct ValidatedExternalAuthUrl {
     raw_url: String,
@@ -121,8 +121,6 @@ impl ValidatedExternalAuthUrl {
 impl fmt::Debug for ValidatedExternalAuthUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValidatedExternalAuthUrl")
-            .field("display_origin", &self.display_origin)
-            .field("display_path", &self.display_path)
             .field("has_query_params", &self.has_query_params)
             .finish_non_exhaustive()
     }
@@ -234,8 +232,8 @@ mod tests {
             (ExternalAuthUrlError::InvalidPort, "invalid_port"),
             (ExternalAuthUrlError::NonAsciiHost, "non_ascii_host"),
         ] {
-            assert_eq!(reason.reason_code(), code);
-            assert_eq!(reason.to_string(), code);
+            assert!(reason.reason_code() == code, "授权地址拒绝原因码异常");
+            assert!(reason.to_string() == code, "授权地址拒绝原因展示异常");
         }
     }
 
@@ -245,39 +243,59 @@ mod tests {
             "HTTPS://Auth.Example.COM:443/oauth/authorize?code=SECRET_OAUTH_999&state=XYZ#frag",
         )
         .expect("valid https url");
-        assert_eq!(https.scheme(), "https");
-        assert_eq!(https.display_host(), "auth.example.com");
-        assert_eq!(https.display_origin(), "https://auth.example.com");
-        assert_eq!(https.display_path(), "/oauth/authorize");
+        assert!(https.scheme() == "https", "授权地址协议异常");
+        assert!(
+            https.display_host() == "auth.example.com"
+                && https.display_origin() == "https://auth.example.com"
+                && https.display_path() == "/oauth/authorize",
+            "授权地址展示字段异常"
+        );
         assert!(https.has_query_params());
         let dbg = format!("{https:?}");
-        assert!(dbg.contains("https://auth.example.com"));
-        assert!(!dbg.contains("SECRET_OAUTH_999"));
-        assert!(!dbg.contains("state="));
-        assert!(!dbg.contains("frag"));
+        assert!(dbg.contains("ValidatedExternalAuthUrl"));
+        assert!(!dbg.contains(https.display_host()), "调试输出含授权主机");
+        assert!(!dbg.contains(https.display_path()), "调试输出含授权路径");
+        for marker in ["SECRET_OAUTH_999", "state=", "frag"] {
+            assert!(!dbg.contains(marker), "调试输出含授权参数或片段");
+        }
 
         let custom_port = validate_external_auth_url("https://sso.corp.test:8443")
             .expect("valid https custom port");
-        assert_eq!(custom_port.display_host(), "sso.corp.test:8443");
-        assert_eq!(custom_port.display_origin(), "https://sso.corp.test:8443");
-        assert_eq!(custom_port.display_path(), "/");
+        assert!(
+            custom_port.display_host() == "sso.corp.test:8443"
+                && custom_port.display_origin() == "https://sso.corp.test:8443"
+                && custom_port.display_path() == "/",
+            "自定义端口授权地址展示异常"
+        );
         assert!(!custom_port.has_query_params());
 
         let localhost = validate_external_auth_url("http://localhost:8080/callback?token=abc")
             .expect("http localhost");
-        assert_eq!(localhost.scheme(), "http");
-        assert_eq!(localhost.display_origin(), "http://localhost:8080");
+        assert!(localhost.scheme() == "http", "回环授权协议异常");
+        assert!(
+            localhost.display_origin() == "http://localhost:8080",
+            "本机授权来源展示异常"
+        );
 
-        let v4_loopback = validate_external_auth_url("http://127.0.0.1/cb").expect("127.0.0.1");
-        assert_eq!(v4_loopback.display_origin(), "http://127.0.0.1");
+        let v4_loopback = validate_external_auth_url("http://127.0.0.1/cb").expect("IPv4 loopback");
+        assert!(
+            v4_loopback.display_origin() == "http://127.0.0.1",
+            "IPv4 回环授权来源展示异常"
+        );
 
         let v6_loopback =
             validate_external_auth_url("http://[::1]:3000/auth").expect("ipv6 loopback");
-        assert_eq!(v6_loopback.display_origin(), "http://[::1]:3000");
+        assert!(
+            v6_loopback.display_origin() == "http://[::1]:3000",
+            "IPv6 回环授权来源展示异常"
+        );
 
         let punycode = validate_external_auth_url("https://xn--bcher-kva.example/login")
             .expect("punycode ascii host");
-        assert_eq!(punycode.display_host(), "xn--bcher-kva.example");
+        assert!(
+            punycode.display_host() == "xn--bcher-kva.example",
+            "国际化域名展示异常"
+        );
     }
 
     #[test]
@@ -374,11 +392,10 @@ mod tests {
             ),
         ];
 
-        for (raw, expected) in cases {
-            assert_eq!(
-                validate_external_auth_url(raw).err(),
-                Some(expected),
-                "unexpected result for {raw:?}"
+        for (index, (raw, expected)) in cases.into_iter().enumerate() {
+            assert!(
+                validate_external_auth_url(raw).err() == Some(expected),
+                "授权地址校验类别错误，样本序号 {index}"
             );
         }
 
@@ -386,9 +403,9 @@ mod tests {
             "https://example.com/{}",
             "a".repeat(MAX_EXTERNAL_AUTH_URL_BYTES)
         );
-        assert_eq!(
-            validate_external_auth_url(&too_long).err(),
-            Some(ExternalAuthUrlError::TooLong)
+        assert!(
+            validate_external_auth_url(&too_long).err() == Some(ExternalAuthUrlError::TooLong),
+            "超长授权地址校验类别错误"
         );
     }
 }

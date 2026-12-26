@@ -16,6 +16,7 @@ import {
   type TimelineGenerationToken,
   type WelcomeFrame,
 } from "@auriga/contract-client";
+import { capabilities } from "../support/contract-capabilities";
 
 const TEST_GEN = "gen-1" as TimelineGenerationToken;
 
@@ -234,7 +235,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       state: { topic: "sessions_summary", snapshot: [{
         sessionId, workspacePath: "/repo", harnessId: "codex", title: "丙", model: "current",
         generation: TEST_GEN, isRunning: true, pendingApprovals: 0, queuedInputs: 0, archived: false,
-        idleWarning,
+        idleWarning, isWorktree: false, worktreeCleaned: false, capabilities,
       }] },
     });
     for (const [requestId, action] of [["config", "session_config_update"], ["rename", "session_rename"]] as const) {
@@ -292,6 +293,9 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
       pendingApprovals: 0,
       queuedInputs: 0,
       archived: false,
+      isWorktree: false,
+      worktreeCleaned: false,
+      capabilities,
     };
 
     mock.emitFrame({
@@ -472,13 +476,12 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
           data: {
             deviceId: "dev-2",
             role: "notifier",
-            revoked: false,
             authGeneration: 1,
           },
         },
       },
     });
-    await expect(approveReq).resolves.toMatchObject({
+    await expect(approveReq).resolves.toEqual({
       deviceId: "dev-2",
       role: "notifier",
       authGeneration: 1,
@@ -649,6 +652,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
                 enabled: true,
                 customProgram: null,
                 detectedProgram: "/usr/local/bin/agy",
+                capabilities,
               },
             ],
           },
@@ -677,6 +681,7 @@ describe("WKBN-001: FrameSessionTransport 纯协议状态机与并发控制", ()
             customProgram: "/opt/google/agy",
             detectedProgram: null,
             defaultPermissionMode: "ask",
+            capabilities,
           },
         },
       },
@@ -808,4 +813,81 @@ it("IMB-028 文件清单可用性只接受布尔值或缺省", async () => {
     expect((await request("valid-" + value, { changesAvailable: value })).changesAvailable).toBe(value);
   }
   transport.dispose();
+});
+
+it("IVS-010 页面前缀隔离旧流和迟到退订并保留首帧发送结果", async () => {
+  const mock = createMockChannel({ preAuthorizedWelcome: async () => createWelcome() });
+  const events: string[] = [];
+  const subscribe = async (prefix: string) => {
+    const client = new FrameSessionTransport({ ...mock.channel, subscriptionPrefix: prefix });
+    await client.handshake(createHello());
+    let initial: Promise<void> | undefined;
+    const stop = client.subscribeStream<TimelineDelta>("s-1", {
+      onFrame: () => events.push(prefix),
+      onClose: () => events.push(prefix + "closed"),
+      onSubscribeSend: sent => { initial = sent; },
+    });
+    expect(initial).toBeDefined();
+    await initial;
+    return { client, stop };
+  };
+  const old = await subscribe("page1-");
+  const current = await subscribe("page2-");
+  const frames = mock.sentFrames.filter(f => f.type === "subscribe");
+  expect(frames.map(f => f.subscriptionId)).toEqual(["page1-stream-1", "page2-stream-1"]);
+  old.stop();
+  await Promise.resolve();
+  expect(mock.sentFrames.at(-1)).toMatchObject({ type: "unsubscribe", subscriptionId: "page1-stream-1" });
+  mock.emitFrame({ type: "subscription_closed", subscriptionId: "page1-stream-1", reason: "stream_ended" });
+  expect(events).toEqual([]);
+  mock.emitFrame({ type: "subscription_closed", subscriptionId: "page2-stream-1", reason: "stream_ended" });
+  expect(events).toEqual(["page2-closed"]);
+  current.stop();
+  old.client.dispose();
+  current.client.dispose();
+});
+
+it("IVS-010 旧页状态、增量和退订回执不影响同连接新页的回调或缓存", async () => {
+  const mock = createMockChannel({ preAuthorizedWelcome: async () => createWelcome() });
+  const events: string[] = [];
+  const open = async (page: string) => {
+    const client = new FrameSessionTransport({ ...mock.channel, subscriptionPrefix: page + "-" });
+    await client.handshake(createHello());
+    const close = () => events.push(page + "-closed");
+    const stopWatch = client.subscribeWatch("sessions_summary",
+      frame => events.push(page + "-watch-" + frame.revision), { onClose: close });
+    const stopStream = client.subscribeStream<TimelineDelta>("s-1", {
+      onFrame: frame => events.push(page + "-stream-" + frame.stamp.eventSeq), onClose: close,
+    });
+    const ids = mock.sentFrames.filter(f => f.type === "subscribe").slice(-2).map(f => f.subscriptionId);
+    expect(ids).toEqual([page + "-watch-1", page + "-stream-2"]);
+    return { client, stopWatch, stopStream };
+  };
+  const old = await open("old");
+  old.stopWatch();
+  old.stopStream();
+  old.client.dispose();
+  const next = await open("next");
+  const send = (page: string, revision: number) => {
+    mock.emitFrame({ type: "watch_update", subscriptionId: page + "-watch-1", revision,
+      state: { topic: "sessions_summary", snapshot: [] } });
+    mock.emitFrame({ type: "stream_delta", subscriptionId: page + "-stream-2", frame: {
+      streamId: "s-1", stamp: { generation: TEST_GEN, eventSeq: 1, anchorSeq: 1 },
+      mergeMode: "append", coalesced: false,
+      delta: { itemKey: "item", kind: "assistant_message", turnIndex: 1, isComplete: false,
+        textDelta: "x", subagentSessionId: null },
+    } });
+  };
+  send("old", 99);
+  for (const id of ["old-watch-1", "old-stream-2"]) {
+    mock.emitFrame({ type: "subscription_closed", subscriptionId: id, reason: "unsubscribed" });
+  }
+  expect(events).toEqual([]);
+  expect(next.client.getCachedWatchState("sessions_summary")).toBe(null);
+  send("next", 1);
+  expect(events).toEqual(["next-watch-1", "next-stream-1"]);
+  expect(next.client.getCachedWatchState("sessions_summary")?.revision).toBe(1);
+  next.stopWatch();
+  next.stopStream();
+  next.client.dispose();
 });

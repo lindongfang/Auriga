@@ -54,7 +54,7 @@ impl LifecycleHooks {
 
     pub(super) fn create_session(
         &self,
-        inner: &InMemoryControlStore,
+        inner: &dyn ControlStore,
         record: SessionRecord,
     ) -> Result<SessionRecord, ControlStoreError> {
         let next = self.next.lock().unwrap().take();
@@ -79,7 +79,7 @@ impl LifecycleHooks {
 
     pub(super) fn delete_session_hard(
         &self,
-        inner: &InMemoryControlStore,
+        inner: &dyn ControlStore,
         sid: &str,
     ) -> Result<bool, ControlStoreError> {
         self.deletes.read(sid);
@@ -845,4 +845,52 @@ async fn sess_048_shutdown_wakes_recovery_waiters_drains_unload_and_closes_admis
         assert!(!hub.lru_contains("a"));
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qa_final_008_shutdown_all_drains_live_and_closing_under_concurrent_commands() {
+    for round in 0..16 {
+        exercise(&["a", "b"], |f| async move {
+            let hub = &f.hub;
+            f.prompt("a").await.unwrap();
+            f.prompt("b").await.unwrap();
+
+            let h_unload = Arc::clone(hub);
+            let unload = tokio::spawn(async move {
+                h_unload.unload_session("a").await;
+            });
+            let h_cmd = Arc::clone(hub);
+            let cancel = tokio::spawn(async move {
+                let _ = h_cmd.cancel_session("b").await;
+            });
+            let h_stop = Arc::clone(hub);
+            let stop = tokio::spawn(async move {
+                h_stop.shutdown_all().await;
+            });
+
+            timeout(Duration::from_secs(2), async {
+                stop.await.unwrap();
+                unload.await.unwrap();
+                cancel.await.unwrap();
+            })
+            .await
+            .unwrap_or_else(|_| panic!("round={round} 并发停机与卸载/取消交叠超过 2s"));
+
+            for sid in ["a", "b"] {
+                assert_eq!(
+                    f.snapshots.memory.recovery_state(sid).dirty,
+                    SessionDirtyState::Clean
+                );
+                assert!(!hub.lru_contains(sid));
+            }
+            {
+                let shutdown_calls = f.harness.calls.shutdowns.calls.lock().unwrap();
+                assert!(shutdown_calls.iter().any(|sid| sid == "a"));
+                assert!(shutdown_calls.iter().any(|sid| sid == "b"));
+            }
+            assert_eq!(hub.active_session_count().await, 0);
+            assert!(hub.live_summaries().is_empty());
+        })
+        .await;
+    }
 }

@@ -53,7 +53,7 @@
 
 - 修改[客户端协议](docs/architecture/protocol.md#5-演进规则)时以 `auriga-protocol` 为准，同步生成 TypeScript 类型和 JSON Schema，核对兼容样本及直接消费者。重连只恢复同节点仍获授权的订阅，按已应用游标续接，不自动重发结果未知的命令。
 - 对接原生驱动时保留 ACP 语义和结构化内容，原样传递原生审批选项、未知扩展字段和大整数。未知或不支持的能力按协议明确处理，不静默丢弃、降为文本或虚报支持。按[驱动能力的前后端分工](docs/architecture/backend/harness.md#驱动能力的前后端分工)核对能力来源及节点、驱动、会话隔离，前端禁止按厂商或模型特判。
-- 当前桌面入口使用 SolidJS 和严格模式 TypeScript，按[前端重构方案](docs/plans/frontend-refactor/overview.md)维护兼容性。后端改动按需联调协议、桌面壳和工作台。Vue 3 迁移按[前端架构](docs/architecture/frontend/overview.md)和[编码规范](docs/architecture/frontend/coding.md)单独推进。
+- 桌面工作台仅用 Vue 3 和严格模式 TypeScript，按[前端架构](docs/architecture/frontend/overview.md)与[编码规范](docs/architecture/frontend/coding.md)开发。保持[正式构建与只读预览隔离](testing/guides/vue-workbench.md#生产与预览构建隔离)。后端改动按需联调协议、桌面壳和工作台。
 - 遵守[设计系统](docs/architecture/frontend/design-system.md)的跨桌面 WebView 样式约束。严禁使用 `innerHTML` 渲染不可信内容。Tauri 保持严格的内容安全策略（CSP）和最小窗口能力白名单。
 
 ### 敏感数据与依赖
@@ -78,4 +78,4 @@
 - 验收依赖外部数据时按[外部数据复用规则](docs/architecture/operations.md#4-验收中的外部数据复用)优先核验已有输入，协调获取和重试。独立执行检查，区分数据获取失败与产品检查失败。保留明确要求的在线、实机和发布验证。
 - 完成后检查实际差异及格式，不混入临时文件或无关修改。交付说明包含改动、验证范围和实质性限制。
 - 用户明确授权实施某变更且工作区无无关未提交修改时，允许在该本地功能分支按 OpenSpec 门禁节点创建常规提交。其他情况未获要求不提交。任何时候未获明确要求不推送、变基、改写历史、修改文件执行位、触碰用户无关修改或发布。
-- 获准推送时一律推送功能分支并创建 Pull Request，待 CI 通过后再合入。不直接推送 `main`，也不借助账号权限绕过分支保护规则。
+- 获准推送时只更新指定的远程功能分支。阶段性保存可以单独推送，无需创建 Pull Request（PR）。用户要求创建 PR 时默认使用草稿。按[变更流程](openspec/config.yaml)完成适用门禁后，方可申请正式合入。禁止直接推送 `main` 或绕过分支保护。

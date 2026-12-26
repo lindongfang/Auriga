@@ -1,10 +1,14 @@
 # 前端重构方案
 
-从[现有 SolidJS 入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx)迁入[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
+从 `4477b1b0` 的双框架阶段转到唯一的[Vue 工作台](../../architecture/frontend/overview.md)。[原型](../../prototypes/auriga_agent.html)用于视觉与交互对照，涉及行为变更时先核对[产品差异](differences.md)，通过 OpenSpec 明确取代关系。
+
+本方案记录分阶段迁移与清退条件。当前整合依[七批方案](../frontend-integration-prep/integration-plan.md)推进，工作台行为和实施状态分别查[增量规格](../../../openspec/changes/integrate-vue-workbench/specs/desktop-workbench/spec.md)和[执行记录](../../../openspec/changes/integrate-vue-workbench/plan.md)。
+
+**当前阶段**　按 [D-20](../frontend-integration-prep/decisions-needed.md#d-20-立即清退-solidjs) 在 `integrate-vue-workbench` 内提前清退，Vue 为唯一生产入口。实际状态以当前受测提交为准，整合验收与发布欠项各自跟踪。浏览器注入桥可以验证前端交互，不能证明真实桌面桥、节点、驱动或安装包的行为。实现与测试定位见[Vue 实现与验证入口](mapping.md#vue-实现与验证入口)。
 
 ## 重构目标与复用边界
 
-交付目标是 Vue 3 成为桌面工作台唯一生产实现，彻底移除 SolidJS、Kobalte 和旧工作台专属代码。旧入口只在过渡期承担生产服务、行为对照和回归验证，不保留运行时框架切换、兼容桥或长期备用入口。切换后的回退使用经过验证的旧版本。
+交付目标是 Vue 3 成为桌面工作台唯一生产实现，彻底移除 SolidJS、Kobalte 和旧工作台专属代码。过渡期已结束，不保留运行时框架切换、兼容桥或长期备用入口。按 [D-19](../frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue) 从全新环境启用 Vue，无旧数据迁移或降级要求。
 
 | 对象 | 迁移处理 |
 |---|---|
@@ -15,7 +19,7 @@
 
 ## Desktop 工程迁移
 
-按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)已单独归并桌面工程。继续使用 SolidJS 工作台，Vue 集成另行推进。
+按[桌面应用边界](../../architecture/frontend/overview.md#2-两包边界与目录)已单独归并桌面工程。以下保留当时的迁移范围与验收条件，当前 Vue 工作台沿用同一桌面工程。
 
 1. 工作台位于 `clients/apps/desktop/`，原生壳位于其 `src-tauri/`。保留包名、二进制名称、应用标识和数据目录。
 2. 同步更新 Cargo 与 npm 工作区、锁文件、Tauri 构建与资源路径、测试、打包脚本和持续集成配置。验证窗口权限、内容安全策略和附件来源校验不变。
@@ -23,28 +27,25 @@
    - 检查[桌面集成测试](../../../clients/apps/desktop/src-tauri/tests/m3_desktop_shell.rs)、构建脚本和打包配置中的 `CARGO_MANIFEST_DIR`、`../../` 与逐级父目录定位。原生包到仓库根由两级变为四级，优先统一定位工作区根。分别从仓库根和应用目录验证资源、测试夹具及二进制路径。
 3. 在 Windows、macOS、Linux 验证普通桌面不链接 Node、无头节点不引入图形库，显式进程内模式仍能构建。冷启动拉起、热启动附着，退出再打开后确认后台任务连续。用 Chromium 和 WebKit 复核工作台只建立一套连接与订阅。
 
-若目录迁移失败，成组回退路径和构建配置，保留用户数据与原入口。后续步骤见[三个模块的整合顺序](../backend-refactor/overview.md#三个模块的整合顺序)。
+若目录迁移失败，停止交付并检查路径与构建配置，保留用户数据。后续步骤见[三个模块的整合顺序](../backend-refactor/overview.md#三个模块的整合顺序)。
 
 ## 双入口期间的约束
 
-在 `clients/apps/desktop/` 内隔离建设，以下为迁移期间的路径约定。最终目录以[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)为准。
+过渡期列仅追溯 `4477b1b0:clients/apps/desktop/`。现行代码按[前端架构](../../architecture/frontend/overview.md#2-两包边界与目录)组织，由[统一 Vite 配置](../../../clients/apps/desktop/vite.config.ts)和[应用类型配置](../../../clients/apps/desktop/tsconfig.json)管理。
 
-| 用途 | 过渡期 | 正式切换后 |
+| 用途 | 过渡期 | 现行入口与构建 |
 |---|---|---|
-| 生产 | `index.html` → `src/app.tsx`。现有 `src/main.ts` 仍用于旧模块导出 | `index.html` → `src/main.ts` → `App.vue`，统一采用 Vue |
-| Vue 源码 | 独立 `vue/` 源码根，内部布局对应最终的 `src/`。真实装配用 `vue/main.ts`，预览装配用 `vue/dev/` | 旧源码退役后将 Vue 源码根归位到 `src/`，清除临时别名与过渡目录 |
-| 预览与构建 | `vue.html` 只作为独立预览入口。独立构建使用 `dist/vue-preview/`，不得清空或写入 Tauri 使用的 `dist/web/` | 移除过渡入口。仍需的开发预览从 `src/dev/` 独立构建，不进入生产依赖图与安装包 |
+| 旧入口 | `index.html` → `src/app.tsx`，原脚本导出 `src/main.ts` | 清退源码、静态资源、专属控件与插件，不保留备用入口 |
+| Vue 正式 | 独立候选输出 | [vue/index.html](../../../clients/apps/desktop/vue/index.html) → [vue/main.ts](../../../clients/apps/desktop/vue/main.ts)，默认输出 `dist/web/` 和同级来源记录 `dist/web-build.json` |
+| Vue 预览 | 独立开发构建 | 同一 Vue 入口，仅预览构建替换为[合成数据桥](../../../clients/apps/desktop/preview/bridge.ts)，输出到 `dist/vue-preview/`，不进入生产图或安装包 |
 
-Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态加载。两套入口可各自使用协议内核。在每次构建中只加载本入口的框架插件、样式和运行时。旧生产构建中的存量预览按现行规格维护，不向其中接入 Vue 模拟传输。
+Vue 生产和预览共享应用与纯协议包。生产不得反向引入预览、按参数切换实现、接入其他框架的插件或静态资源。用正反序构建、模块图和装包来源核实。
 
 ## 首批变更范围
 
-首批只解决 Vue 工程基座，按[仓库流程](../../../openspec/config.yaml)准备变更制品与编码前审查。将[规格取代顺序](differences.md#规格取代顺序)中的首批要求写入对应增量，保留旧入口的生产职责。此阶段不改变用户默认主题、布局、快捷键、宿主接口或持久化行为。
+首批只建立 Vue 工程基座。按[规格取代顺序](differences.md#规格取代顺序)隔离当时两种框架的入口、类型工程、样式和测试环境，保留了原生产职责。该阶段已由 D-20 结束，原验证结果仅供追溯。
 
-1. 核对工具链兼容性、许可证、供应链和锁文件。先引入编译、类型检查、组件测试与基础样式所需依赖。组件源码及其依赖按实际使用引入，核对来源与许可，不预装全部控件。
-2. 隔离 Vite 入口、TypeScript 工程、框架插件、样式入口和测试环境。保留既有 SolidJS 检查。Vue 模板与脚本通过 `vue-tsc` 和 ESLint 检查，补齐源码扫描、依赖及安全反例。
-3. 用最小 Vue 预览验证组件挂载、样式、交互与卸载，无真实宿主副作用。接入工作区和 CI，核对生产产物与预览产物隔离。验收按[双入口验证](../../../testing/guides/vue-workbench.md#双入口与构建隔离)执行。
-4. 开工前记录旧入口受测版本与工作区差异，固定可回退的构建和数据兼容条件。集成验收绑定实际受测提交，不能用之前的本地结果代签。
+现行检查覆盖实际用到的工具、组件与依赖，核对来源、许可、供应链和锁文件。Vue 模板与脚本用 `vue-tsc` 和 ESLint 检查，保留源码扫描、依赖及安全反例。按[生产与预览构建隔离](../../../testing/guides/vue-workbench.md#生产与预览构建隔离)复核挂载、交互、卸载与真实宿主边界。集成验收绑定干净的受测提交。
 
 ## 旧入口回归基线
 
@@ -52,9 +53,9 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 
 ### 过渡期原有检查
 
-**静态防误用与内部单向分层门禁**：源码门禁与 `eslint-plugin-solid` 强制校验 `src/styles/ → src/components/timeline/ → src/workbench/` 单向导入，并将 `solid/reactivity`、`solid/no-destructure`、`solid/prefer-for`、`solid/no-innerhtml` 设为错误级阻断。 现有 `createStore` 细粒度更新和 Kobalte 控件在旧入口退役前继续维护。
+原脚本检查限于旧源码及响应式框架，随框架专用测试一起移除。保留纯协议层与桌面分层、受控渲染、模板安全和可访问控件检查。
 
-[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)是阶段 1 要建立的检查及后续回归要求。现有[源码扫描](../../../clients/tests/support/source-scan.mjs#L16)和 [ESLint 配置](../../../clients/eslint.config.mjs#L26)尚未覆盖 Vue 单文件组件。双入口并存时保留 SolidJS 原检查，按入口隔离框架规则，并将 Vue 检查接入工作区与持续集成。
+在实际 Vue 入口核验模板、普通脚本与样式。对照[Vue 工程门禁](../../architecture/frontend/coding.md#工程门禁与反例)，从[工作区脚本](../../../clients/package.json)、[ESLint 配置](../../../clients/eslint.config.mjs)、[源码边界与反例](../../../clients/tests/vue-boundaries.test.mjs)和[构建产物检查](../../../clients/tests/production-build.test.mjs)核对接线。工作区与持续集成的实跑结果仍按受测版本记录。
 
 ## 实施顺序
 
@@ -66,36 +67,36 @@ Vue 与旧工作台之间禁止直接导入、转导出、别名绕行或动态�
 | 4. 协作与设置 | 文件、任务、子代理、设置、命令中心及可用统计 | 验证来源返回、大文件分段、权限降级、外部预览和数据缺失状态 |
 | 5. 入口切换 | 以 Vue 替换正式入口，按[清退验收](#旧前端清退验收)移除全部旧前端及其专属依赖 | 对照原有预览和回归覆盖，完成 Chromium、WebKit 和三平台宿主验证，分别记录性能、安全、独立验收及未执行项 |
 
-迁移期间使用独立预览入口。真实接入后、正式切换前，另行构建不含模拟模块的 Vue 候选产物，在隔离环境验证真实宿主。候选产物与预览产物分目录，不覆盖旧生产目录。单个生产窗口只创建一套连接、订阅、快捷键和关闭守护。视图切换前核对[既有测试](../../../clients/tests)及[长期验收用例](../../../testing/suites/desktop-workbench/tests.md)，保留可回退的旧入口直到新入口满足验收。阶段顺序是实施建议，不代表已通过相应门禁。
+单个生产窗口只创建一套连接、订阅、快捷键和关闭守护。逐项核对[现行测试](../../../clients/tests)及[原验收用例](../../../testing/suites/desktop-workbench/tests.md)。已改动的行为和编号由[本次增量](../../../openspec/changes/integrate-vue-workbench/tests.md)覆盖。步骤完成不能代替验收通过。
 
 ## 功能迁移与入口切换
 
-阶段 1 以[功能迁移对照表](mapping.md)建立基线，各阶段按功能更新规格、测试和证据。阶段 2 先验证导航与资源释放，阶段 3 接入真实时间线前完成[性能验收](../../../testing/guides/vue-workbench.md#性能验收场景)中的投影验证。正式切换前逐项核销保留、重写、调整和废弃项，补齐新旧入口共用的回归及回退验证。产品差异未确认或缺少必要证据时保留旧入口。
+阶段 1 以[功能迁移对照表](mapping.md)建立基线，各阶段按功能更新规格、测试和证据。阶段 2 先验证导航与资源释放，阶段 3 接入真实时间线前完成[性能验收](../../../testing/guides/vue-workbench.md#性能验收场景)中的投影验证。整合放行前逐项核销保留、重写、调整和废弃项，补齐共享路径的必要回归及 Vue 同版重开验证。产品差异未确认或缺少必要证据时不得放行。
 
-## 偏好迁移验收
+## 偏好恢复验收
 
-切换正式入口前，核对[旧入口](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L279)的三类本地数据。以下测试用于确认原有行为，宿主迁移和重启恢复另行验证。
+依据 [ADR-0047](../../architecture/decisions.md#adr-0047-桌面界面偏好由前端本地保存) 和 [D-19](../frontend-integration-prep/decisions-needed.md#d-19-仅交付-vue)，直接在全新 Vue 环境操作。用[偏好单元测试](../../../clients/tests/unit/vue-preferences.test.ts)、[双内核测试](../../../clients/tests/e2e/vue-preferences.spec.ts)和同版实窗分别取证。
 
-| 已有数据 | 迁移检查 |
+| 本机偏好 | 首次使用与同版重开 |
 |---|---|
-| [阅读宽度](../../../clients/tests/unit/workbench-settings-command.test.ts#L672) | 恢复有效宽度，临时缩窗后再放大仍保留原选择 |
-| [侧栏视图](../../../clients/tests/unit/workbench-sidebar-modals.test.ts#L463) | 保留层级树或状态优先级偏好，临时进入归档箱不覆盖常用视图 |
-| [各节点最近工作目录](../../../clients/tests/unit/workbench-ops-inspector.test.ts#L162) | 按[节点间的数据边界](../../architecture/overview.md#节点间的数据边界)，仅迁移可确认属于本机的目录。远程目录只在内存中按节点隔离，不同步偏好记录 |
+| 阅读宽度 | 初始默认，用户调整后可恢复，临时缩窗不覆盖 |
+| 侧栏视图 | 层级树或状态优先级随显式设置保存，临时归档箱不覆盖普通视图 |
+| 最近工作目录 | 只有当前连接成功创建的本机目录可保存，重开不恢复远程路径。远程目录只在各自有效连接的内存中使用 |
 
-[旧入口建会话后](../../../clients/apps/desktop/src/workbench/DesktopWorkbenchApp.tsx#L1617)仍将各节点路径写入 `localStorage`。验收时用本机与两个远程节点分别建会话，检查新写入的浏览器存储和宿主偏好均无远程路径。重启后只恢复本机目录。旧记录中远程及归属不明的路径不得导入，旧值清理与回退策略在迁移实施前通过 OpenSpec 明确。
-
-覆盖首次迁移、重复启动、旧值损坏、读取迟到和保存失败。验证已确认的新值不会被旧数据再次覆盖，未保存的修改不显示为成功。检查恢复过程没有触发偏好回写、会话配置更新或远程偏好请求。
+覆盖空存储、仅有旧入口键、当前值损坏、重复启动、迟到结果和读写失败。核对本机和两个远程节点，禁止访问旧入口记录。初始化和恢复不写回、不提交配置、不向宿主或远端请求偏好。不能把保存失败显示为成功。
 
 ## 原型与组件映射
 
+工作台组合左右导航轨，任务由协作区展示。全局用量没有完整账本，不能汇总已加载的轮次或线程样本来补齐。
+
 | 原型区域 | 装配位置 | 数据或操作来源 |
 |---|---|---|
-| `zone-rail` | `shell/layout/ActivityRail` | 导航位置、节点连接摘要、待处理计数 |
-| `zone-sidebar` | `features/sidebar` | 节点和会话索引、筛选、按需加载的外部会话 |
-| `zone-chat` | `features/conversation` 组合 `timeline` 和 `composer` | 当前会话、待审批事项、草稿与能力 |
-| `zone-stage` | `features/stage` 组合文件、审阅、任务、子代理和原始载荷检查器 | 导航位置、工作区数据和时间线派生结果 |
-| `zone-right-rail` | `shell/layout/RightRail` | 通过导航操作切换协作区 |
-| `zone-usage` | `features/usage` | 独立主视图，按真实可用统计范围展示 |
+| `zone-rail` | [SessionWorkspace](../../../clients/apps/desktop/vue/shell/SessionWorkspace.vue) 与 [NodeSwitcher](../../../clients/apps/desktop/vue/shell/NodeSwitcher.vue) | 导航位置、节点连接摘要、待处理计数 |
+| `zone-sidebar` | [侧栏](../../../clients/apps/desktop/vue/shell/sidebar.ts)与[会话功能](../../../clients/apps/desktop/vue/features/sessions/) | 节点和会话索引、筛选、按需加载的外部会话 |
+| `zone-chat` | [时间线](../../../clients/apps/desktop/vue/features/timeline/)与[输入区](../../../clients/apps/desktop/vue/features/conversation/composer/) | 当前会话、待审批事项、草稿与能力 |
+| `zone-stage` | [SessionStage](../../../clients/apps/desktop/vue/features/stage/SessionStage.vue) | 文件、审阅、任务、子代理和原始载荷检查 |
+| `zone-right-rail` | [五区布局](../../../clients/apps/desktop/vue/shell/layout/WorkbenchLayout.vue)与工作台 | 切换协作区 |
+| `zone-usage` | [设置中心](../../../clients/apps/desktop/vue/features/settings/SettingsCenter.vue) | 仅展示可核实的范围，缺少全局数据时提示不可用 |
 
 ## 框架对照实验
 
@@ -114,13 +115,13 @@ WebKit 启动阶段出现约 2.7 秒的动画帧等待，无框架对照页也�
 
 ## 旧前端清退验收
 
-正式切换前逐项确认行为覆盖和版本回退可行。清退后从干净检出重新安装、构建与验收。按[清退验证方法](../../../testing/guides/vue-workbench.md#旧前端清退与版本回退)记录结果。
+按 [D-13 至 D-21](../frontend-integration-prep/decisions-needed.md) 执行。NPKG-Q01 按 Windows 系统限制处理，核拒绝提示、保稿和不重发。VI-040 的满环回放、VI-041 的历史详情仍须通过[原例及组合复验](../frontend-integration-prep/backend-blockers.md)。[前端整合验收](../frontend-integration-prep/integration-plan.md#前端整合验收)以第 6 批唯一入口为准，保留第 5 批原始记录。先按 D-20 实施清退，放行前仍须逐项确认行为覆盖、同版重开、两道门禁与问题复核。清退后从干净检出重新安装、构建与验收。按[清退验证方法](../../../testing/guides/vue-workbench.md#旧前端清退与首次使用)记录结果。
 
 - **代码与入口**。生产只启动 Vue，移除旧组件、样式、状态装配、模拟传输、预览参数、临时目录和兼容分支。无旧入口可达路径。
 - **依赖与产物**。包清单、锁文件和实际依赖树无旧框架专属依赖。删除旧 JSX、插件、类型配置和临时构建脚本。检查 HTML、静态与异步分块及 Tauri 打包目录，排除旧框架、旧实现和开发模拟模块。
-- **验收与数据**。所有有效行为均有新入口证据，废弃项有生效的取代依据和不可达验证。完成偏好迁移、双内核、三平台宿主、安全、性能、真实驱动和独立验收。失败、受阻与未执行项不得记为通过。
+- **验收与数据**。所有有效行为均有新入口证据，废弃项有生效的取代依据和不可达验证。完成偏好恢复、双内核、Windows 实壳与双进程、三平台适用编译和静态检查、制品与同版重开、安全、性能对照、下行与缓存保护及独立验收。按[产品发布计划](../product-release-acceptance/overview.md)逐项保留发布前的原生平台、驱动与安装等实测责任。失败、受阻与未执行项不得记为通过。
 - **工程与文档**。同步长期规格、测试、CI、工作区说明、Agent 与审查规则。核查旧路径相关的 UI 验收指南、缺陷模板、技能示例及密钥扫描例外。移除失效例外，不扩大豁免范围。历史 ADR 和归档变更保留当时的技术背景。
 
 ## 专项结束条件
 
-入口切换与回退验收完成后，将长期约束、行为变更与验证证据分别归入架构、规格和测试，将所有仍在使用的索引、审查与开发入口改指长期依据，核对引用后清理本目录。
+入口切换与清退验收完成后，将长期约束、行为变更与验证证据分别归入架构、规格和测试，将所有仍在使用的索引、审查与开发入口改指长期依据，核对引用后清理本目录。

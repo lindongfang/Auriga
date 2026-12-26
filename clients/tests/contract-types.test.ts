@@ -72,6 +72,8 @@ import {
   type ReviewTargetWire,
   type SessionArchivedResult,
   type SessionCreatedResult,
+  type SessionMutationAck,
+  type DeviceApprovedResult,
   type SessionDeletedResult,
   type SessionForkedResult,
   type SessionHistoryPageResult,
@@ -317,6 +319,19 @@ export async function verifyStrongCommandAndWatchTypes(
       approve: true,
     },
   );
+  // IVW-004 / P-01 设备授权回执只确认目标、实际角色和授权代际。
+  if (decidedPair.approvedDevice) {
+    const approved: DeviceApprovedResult = decidedPair.approvedDevice;
+    const generation: number = approved.authGeneration;
+    void generation;
+    // @ts-expect-error 指纹来自待审和信任设备快照。
+    void approved.publicKeyFingerprint;
+    // @ts-expect-error 撤销状态只来自信任设备快照。
+    void approved.revoked;
+    // @ts-expect-error 授权代际不可作为字符串传递。
+    const invalidGrant: DeviceApprovedResult = { ...approved, authGeneration: "1" };
+    void invalidGrant;
+  }
   // 正向匹配（PROT-023）：推送目标注册/注销、摘要明文与脱敏绑定摘要扩展类型。
   const ptRegistered: PushTargetRegisteredResult = await port.sendCommand(
     "req-pt-reg",
@@ -669,6 +684,15 @@ export async function verifyStrongCommandAndWatchTypes(
   const removedDoctorNotice: unknown = docHarnesses[0]?.guardrailNotice;
   // @ts-expect-error PROT-038：HarnessRuntimeConfigItem 不再存在 deploymentAdvisory 字段
   const removedRuntimeAdvisory: unknown = harnessUpdated.deploymentAdvisory;
+  // @ts-expect-error PROT-038：诊断结果也不再携带 deploymentAdvisory
+  const removedDoctorAdvisory: unknown = docHarnesses[0]?.deploymentAdvisory;
+  // @ts-expect-error PROT-038：公共包不再导出熔断器状态
+  type RemovedCircuit = import("@auriga/contract-client").HarnessCircuitStateWire;
+  // @ts-expect-error PROT-038：公共包不再导出全局进程数默认值
+  type RemovedMax = typeof import("@auriga/contract-client").DEFAULT_GLOBAL_MAX_CONCURRENT_PROCESSES;
+  const removedExports: [RemovedCircuit?, RemovedMax?] = [];
+  void removedExports;
+  void removedDoctorAdvisory;
   void removedDoctorCircuit;
   void removedDoctorNotice;
   void removedRuntimeAdvisory;
@@ -896,6 +920,21 @@ export async function verifyStrongCommandAndWatchTypes(
     approve: true,
     grantedRole: "notifier",
   });
+  // IVW-004 / P-02、P-03 变更目标只按回执标识核对，能力与配置另查摘要。
+  const createdAck: SessionCreatedResult = { sessionId: createdWt.sessionId, generation: createdWt.generation };
+  const mutations: SessionMutationAck[] = [renamedSummary, cfgUpdatedSummary];
+  void createdAck;
+  void mutations;
+  // @ts-expect-error 创建回执必须带初始时间线代际。
+  const noGeneration: SessionCreatedResult = { sessionId: createdWt.sessionId };
+  void noGeneration;
+  // @ts-expect-error 普通变更只确认字符串标识。
+  const invalidTarget: SessionMutationAck = { sessionId: 42 };
+  void invalidTarget;
+  // @ts-expect-error 更新配置的结果不是实时模型快照。
+  void cfgUpdatedSummary.model;
+  // @ts-expect-error 更新配置的结果不是能力快照。
+  void cfgUpdatedSummary.capabilities;
   // @ts-expect-error 改名回执不携带标题
   void renamedSummary.title;
   // @ts-expect-error 配置回执不携带实时状态

@@ -3,6 +3,14 @@
 //! 覆盖：`ACP-042`、`ACP-043`、`SESS-026`（宿主 `HeadlessHost` + `SessionsSummary` 端到端）以及 `ACP-044`（`#[ignore]` L6）。
 #![allow(clippy::too_many_lines)]
 
+#[path = "support/extension_traffic.rs"]
+mod extension_traffic;
+#[path = "support/local_pump.rs"]
+mod local_pump;
+#[path = "driver_model_permission_switch/native_receipts.rs"]
+mod native_receipts;
+#[path = "driver_model_permission_switch/receipts.rs"]
+mod receipts;
 mod support;
 
 use std::collections::BTreeMap;
@@ -37,6 +45,7 @@ use auriga_protocol::{
     SessionListParams, SessionPromptParams, TimelineDelta, WatchState, WatchTopic,
 };
 use serde_json::Value;
+use support::process_identity::{self, Launch, Snapshot};
 use support::{
     AcceptMatchingTestJws, InProcessProtocolClient, TempTestDir,
     assert_dir_zero_secret_occurrences, find_mock_acp_exe, live_os_process_ids,
@@ -174,6 +183,29 @@ fn install_test_logger(tmp: &TempTestDir) -> tracing::subscriber::DefaultGuard {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     tracing::subscriber::set_default(subscriber)
+}
+
+// 只检查本例隔离日志。断言失败也不输出路径、正文、标记或配置。
+fn check_receipt_logs(tmp: &TempTestDir, forbidden: &[&str]) {
+    let mut control = false;
+    let mut files = vec![tmp.sub("logs")];
+    while let Some(dir) = files.pop() {
+        for entry in std::fs::read_dir(dir).expect("log directory") {
+            let path = entry.expect("log entry").path();
+            if path.is_dir() {
+                files.push(path);
+                continue;
+            }
+            let data = std::fs::read(path).expect("log file");
+            let raw = String::from_utf8_lossy(&data);
+            control |= raw.contains("receipt log control");
+            assert!(
+                !forbidden.iter().any(|s| raw.contains(s)),
+                "receipt log exposure"
+            );
+        }
+    }
+    assert!(control, "log probe absent");
 }
 
 fn is_turn_terminal(delta: &TimelineDelta) -> bool {
@@ -2277,10 +2309,18 @@ async fn issue_389_codex_local_config_sandbox_mode_and_native_permission_alignme
 struct ProbeLogEntry {
     event: String,
     pid: u32,
+    created: Option<u64>,
     arg_count: Option<u64>,
     cwd: Option<String>,
     method: Option<String>,
     params: Value,
+}
+
+impl ProbeLogEntry {
+    fn launch(&self) -> Launch {
+        assert_eq!(self.event, "spawn");
+        Launch::new(self.pid, self.created)
+    }
 }
 
 fn read_probe_log(path: &Path) -> Vec<ProbeLogEntry> {
@@ -2293,6 +2333,7 @@ fn read_probe_log(path: &Path) -> Vec<ProbeLogEntry> {
         .map(|val| ProbeLogEntry {
             event: val["event"].as_str().unwrap_or_default().to_owned(),
             pid: u32::try_from(val["pid"].as_u64().unwrap_or(0)).unwrap_or(0),
+            created: val["created"].as_u64(),
             arg_count: val["argCount"].as_u64(),
             cwd: val["cwd"].as_str().map(str::to_owned),
             method: val["method"].as_str().map(str::to_owned),
@@ -2341,30 +2382,40 @@ fn build_probe_acp_spec(
     }
 }
 
-fn assert_no_managed_or_recorded_pids_alive(
-    host: &HeadlessHost,
-    recorded_pids: &[u32],
-    stage: &str,
-) {
-    let live = live_os_process_ids().expect("enumerate OS processes");
-    let leaked_managed: Vec<u32> = live
-        .iter()
-        .copied()
-        .filter(|&pid| host.process_registry().is_pid_managed(pid))
-        .collect();
+fn assert_no_managed_or_recorded_pids_alive(host: &HeadlessHost, launches: &[Launch], stage: &str) {
+    let (leaked_managed, leaked_recorded) = process_residuals(host, launches);
     assert!(
         leaked_managed.is_empty(),
         "{stage}: OS 进程表仍残留受管进程：{leaked_managed:?}"
     );
-    let leaked_recorded: Vec<u32> = recorded_pids
-        .iter()
-        .copied()
-        .filter(|pid| *pid > 0 && live.contains(pid))
-        .collect();
     assert!(
         leaked_recorded.is_empty(),
         "{stage}: 探测子进程尚未退出：{leaked_recorded:?}"
     );
+    process_identity::report(stage, launches);
+}
+
+fn process_residuals(host: &HeadlessHost, launches: &[Launch]) -> (Vec<u32>, Vec<u32>) {
+    let live = Snapshot::read(launches).expect("enumerate OS processes");
+    let managed = live
+        .pids()
+        .filter(|&pid| host.process_registry().is_pid_managed(pid))
+        .collect();
+    (managed, live.remaining(launches))
+}
+
+#[tokio::test]
+async fn dbnd_011_probe_checks_process_identity() {
+    process_identity::assert_identity_controls();
+    let tmp = TempTestDir::new("dbnd-011-probe");
+    let host = HeadlessHost::start_with_device_verifier(
+        build_host_config(&tmp, HarnessRegistryConfig::new()),
+        Box::new(AcceptMatchingTestJws),
+    )
+    .unwrap();
+    host.shutdown().await;
+    let prior = Launch::new(std::process::id(), Some(1));
+    assert_no_managed_or_recorded_pids_alive(&host, &[prior], "DBND-011 prior identity");
 }
 
 fn write_preseeded_harness_config(data_dir: &Path, json: &Value) {
@@ -2573,7 +2624,7 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
         .filter_map(|e| e.method.as_deref())
         .collect();
     assert_eq!(rpcs_1, vec!["initialize"], "探测阶段严禁调用 session/new");
-    let mut pids_1: Vec<u32> = spawns_1.iter().map(|e| e.pid).collect();
+    let mut pids_1: Vec<_> = spawns_1.iter().map(|e| e.launch()).collect();
 
     let fail_spawns_1 = read_probe_log(&agy_fail_log)
         .iter()
@@ -2591,12 +2642,14 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
         timeout_spawns_1, 1,
         "agy-timeout 并发列表刷新也必须单飞合并为 1 次"
     );
-    pids_1.extend(
-        read_probe_log(&agy_timeout_log)
-            .into_iter()
-            .filter(|e| e.event == "spawn")
-            .map(|e| e.pid),
-    );
+    for path in [&agy_timeout_log, &agy_fail_log] {
+        pids_1.extend(
+            read_probe_log(path)
+                .into_iter()
+                .filter(|e| e.event == "spawn")
+                .map(|e| e.launch()),
+        );
+    }
     assert_no_managed_or_recorded_pids_alive(&host, &pids_1, "单飞与超时探测回收后");
 
     // === 2. 命中缓存与非白名单字段变更零重探 ===
@@ -2984,10 +3037,12 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
     drop(client2);
     drop(client3);
     host.shutdown().await;
-    let all_agy_pids: Vec<u32> = agy_all_events
+    let all_agy_pids: Vec<_> = agy_all_events
         .into_iter()
+        .chain(read_probe_log(&agy_timeout_log))
+        .chain(read_probe_log(&agy_fail_log))
         .filter(|e| e.event == "spawn")
-        .map(|e| e.pid)
+        .map(|e| e.launch())
         .collect();
     assert_no_managed_or_recorded_pids_alive(&host, &all_agy_pids, "ACP-057 主宿主停机后");
 
@@ -3014,32 +3069,50 @@ async fn acp_057_standard_acp_ondemand_singleflight_probe_cooldown_and_zero_over
             .expect("start hang HeadlessHost"),
     );
     let mut hang_client = InProcessProtocolClient::connect_local_owner(&hang_host).await;
-    let list_task = tokio::spawn(async move {
-        let _ = hang_client
-            .send_command(CommandPayload::HarnessConfigList(EmptyCommandParams {}))
-            .await;
-    });
+    // 主动停机允许命令通道先于响应关闭。直接投递后检查通道排空，不能吞掉后台任务的 panic。
+    hang_client
+        .send_raw(auriga_protocol::ClientFrame::Command {
+            request_id: "hang-probe".into(),
+            command: CommandPayload::HarnessConfigList(EmptyCommandParams {}),
+        })
+        .await;
 
     // 等待挂起探针子进程启动并进入 initialize 阻塞。
     let wait_spawn_deadline = Instant::now() + WAIT;
-    let hang_pids: Vec<u32> = loop {
-        let spawns: Vec<u32> = read_probe_log(&hang_log)
-            .into_iter()
-            .filter(|e| e.event == "spawn")
-            .map(|e| e.pid)
-            .collect();
-        if !spawns.is_empty() {
-            break spawns;
+    let hang_pids: Vec<_> = loop {
+        let log = read_probe_log(&hang_log);
+        if log
+            .iter()
+            .any(|e| e.method.as_deref() == Some("initialize"))
+        {
+            break log
+                .iter()
+                .filter(|e| e.event == "spawn")
+                .map(ProbeLogEntry::launch)
+                .collect();
         }
         assert!(Instant::now() < wait_spawn_deadline, "等待挂起探针拉起超时");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
 
+    let (managed, recorded) = process_residuals(&hang_host, &hang_pids);
+    assert_eq!(hang_pids.len(), 1);
+    assert!(managed.contains(&hang_pids[0].pid));
+    assert_eq!(recorded, [hang_pids[0].pid]);
     tokio::time::timeout(Duration::from_secs(3), hang_host.shutdown())
         .await
         .expect("停机取消必须立即中止挂起探测而不阻塞 5s/10s 超时");
-    let _ = tokio::time::timeout(Duration::from_secs(2), list_task).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(frame) = hang_client.recv_frame().await {
+            if let ServerFrame::CommandResult { request_id, .. } = frame {
+                assert_eq!(request_id, "hang-probe");
+            }
+        }
+    })
+    .await
+    .expect("停机后命令通道应关闭");
     assert_no_managed_or_recorded_pids_alive(&hang_host, &hang_pids, "ACP-057 停机取消后");
+    assert!(hang_host.process_registry().snapshot().drained());
 
     assert_dir_zero_secret_occurrences(
         &tmp.sub("logs"),
@@ -3414,7 +3487,7 @@ async fn acp_058_session_new_only_acp_zero_token_connect_sync_and_non_degrading(
     drop(client);
     drop(watch_client);
     host.shutdown().await;
-    let all_pids: Vec<u32> = all_spawns.into_iter().map(|e| e.pid).collect();
+    let all_pids: Vec<_> = all_spawns.iter().map(ProbeLogEntry::launch).collect();
     assert_no_managed_or_recorded_pids_alive(&host, &all_pids, "ACP-058 停机后");
 
     assert_dir_zero_secret_occurrences(
@@ -3518,7 +3591,7 @@ async fn sess_058_saved_permission_is_checked_only_after_session_new() {
         assert_eq!(probe.len(), 2);
         assert_eq!(probe[0].arg_count, Some(0));
         assert_eq!(probe[1].method.as_deref(), Some("initialize"));
-        assert_no_managed_or_recorded_pids_alive(&host, &[probe[0].pid], "after initialize");
+        assert_no_managed_or_recorded_pids_alive(&host, &[probe[0].launch()], "after initialize");
         let sid = create_with_mode(&mut client, &ws, saved.as_deref())
             .await
             .expect("register saved mode");
@@ -3564,7 +3637,7 @@ async fn sess_058_saved_permission_is_checked_only_after_session_new() {
         drop(client);
         drop(watch);
         host.shutdown().await;
-        assert_no_managed_or_recorded_pids_alive(&host, &[wire[2].pid], "SESS-058");
+        assert_no_managed_or_recorded_pids_alive(&host, &[wire[2].launch()], "SESS-058");
     }
 }
 
@@ -3630,7 +3703,7 @@ async fn sess_059_open_rejection_closes_process_and_confirms_scope() {
             methods
         );
         assert_eq!(wire[0].arg_count, Some(0));
-        assert_no_managed_or_recorded_pids_alive(&host, &[wire[0].pid], "rejected connection");
+        assert_no_managed_or_recorded_pids_alive(&host, &[wire[0].launch()], "rejected connection");
         let hub = host.app().session_hub();
         assert_eq!(hub.live_summaries().len(), 1);
         assert_eq!(
@@ -3662,8 +3735,9 @@ async fn sess_061_workspace_and_generation_isolate_create_permissions() {
     let a = tmp.sub("a");
     let b = tmp.sub("b");
     let c = tmp.sub("c");
+    let d_override = tmp.sub("d-override");
     write_handshake(&a, json!({}), json!({}));
-    for (ws, default) in [(&b, "edit"), (&c, "plan")] {
+    for (ws, default) in [(&b, "edit"), (&c, "plan"), (&d_override, "edit")] {
         write_handshake(
             ws,
             json!({}),
@@ -3692,7 +3766,15 @@ async fn sess_061_workspace_and_generation_isolate_create_permissions() {
         create_with_mode(&mut client, &a, Some("plan")).await,
         Err(ContractErrorCategory::CapabilityUnsupported)
     );
-    for (ws, requested) in [(&c, "edit"), (&b, "plan")] {
+    // SESS-061：从目录 A 切至自定义独立覆盖目录 d_override 时不得继承目录 A 的拒绝，
+    // 且中立目录探测不会覆盖既有新建结论。
+    let _catalog_again = acp_061_catalog(&mut client).await;
+    assert_eq!(
+        create_with_mode(&mut client, &a, Some("plan")).await,
+        Err(ContractErrorCategory::CapabilityUnsupported),
+        "中立目录探测不得覆写目录 A 既有拒绝结论"
+    );
+    for (ws, requested) in [(&c, "edit"), (&b, "plan"), (&d_override, "plan")] {
         let sid = create_with_mode(&mut client, ws, Some(requested))
             .await
             .expect("other workspace");
@@ -3748,13 +3830,13 @@ async fn sess_061_workspace_and_generation_isolate_create_permissions() {
     );
     drop(client);
     host.shutdown().await;
-    let pids = [&a, &b, &c]
+    let pids = [&a, &b, &c, &d_override]
         .into_iter()
         .flat_map(|ws| read_probe_log(&ws.join("wire.jsonl")))
         .filter(|e| e.event == "spawn")
-        .map(|e| e.pid)
+        .map(|e| e.launch())
         .collect::<Vec<_>>();
-    assert_eq!(pids.len(), 5);
+    assert_eq!(pids.len(), 6);
     assert_no_managed_or_recorded_pids_alive(&host, &pids, "SESS-061");
 }
 
@@ -4207,7 +4289,7 @@ async fn check_acp_061_pair(order: ConnectOrder, b_config: Value) {
         .into_iter()
         .flat_map(|ws| read_probe_log(&ws.join("wire.jsonl")))
         .filter(|event| event.event == "spawn")
-        .map(|event| event.pid)
+        .map(|event| event.launch())
         .collect::<Vec<_>>();
     assert_no_managed_or_recorded_pids_alive(&host, &pids, "ACP-061");
     for dir in ["data", "logs"] {

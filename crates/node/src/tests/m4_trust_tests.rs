@@ -1539,9 +1539,39 @@ fn trst_005_scope_isolation_dynamic_spki_and_no_replay_pollution() {
                 &ws_hello,
                 &DeviceAssertion {
                     device_id: "dev-client".to_owned(),
-                    compact_jws: jws_old_spki,
+                    compact_jws: jws_old_spki.clone(),
                 },
                 &spki_custom,
+                "ws",
+            )
+            .err(),
+        Some(ContractErrorCategory::Unauthorized)
+    );
+    // TRST-005：错指纹 jws_old_spki 遭 SPKI_CUSTOM 拒绝后绝不污染 (device_id, jti) 防重放滑窗，
+    // 在匹配其原 SPKI_SELF 上下文时首次仍必须获准，随后再次重放才被拒绝。
+    assert!(
+        trust
+            .admit_remote_with_context(
+                &ws_hello,
+                &DeviceAssertion {
+                    device_id: "dev-client".to_owned(),
+                    compact_jws: jws_old_spki.clone(),
+                },
+                &spki_self,
+                "ws",
+            )
+            .is_ok(),
+        "错指纹被拒的 jws_old_spki 不得污染防重放滑窗"
+    );
+    assert_eq!(
+        trust
+            .admit_remote_with_context(
+                &ws_hello,
+                &DeviceAssertion {
+                    device_id: "dev-client".to_owned(),
+                    compact_jws: jws_old_spki,
+                },
+                &spki_self,
                 "ws",
             )
             .err(),
@@ -2151,15 +2181,18 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
             "ws",
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-    let (in_tx, mut out_rx) = crate::ingress::open_pre_authenticated_channel(
+    let channel = crate::ingress::open_pre_authenticated_channel(
         Arc::clone(&app),
         Arc::clone(&registry),
         remote_grant,
         &ws_hello,
         shutdown.clone(),
+        64,
     )
+    .await
     .unwrap_or_else(|e| panic!("{e:?}"));
 
+    let (in_tx, mut out_rx) = (channel.tx, channel.rx);
     // 首帧必须直接是 Welcome，无需客户端发第二次 Hello。
     let first_frame = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
         .await
@@ -2199,16 +2232,17 @@ async fn trst_006_pairing_window_bounded_queue_rate_limit_and_pre_auth_channel()
     )
     .await
     .unwrap_or_else(|e| panic!("{e:?}"));
-    let bye = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
+    tokio::time::timeout(Duration::from_secs(1), channel.invalidated.cancelled())
         .await
-        .unwrap_or_else(|_| panic!("timeout waiting goodbye"))
-        .unwrap_or_else(|| unreachable!());
+        .unwrap();
     assert_eq!(
-        bye,
-        ServerFrame::Goodbye {
-            reason: DisconnectReason::DeviceRevoked
-        }
+        (channel.check)().map(|v| v.0),
+        Some(DisconnectReason::DeviceRevoked)
     );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), out_rx.recv()).await,
+        Ok(None)
+    ));
 
     // 5. 推进时钟越过 TTL 验证所有配对窗口关闭后提交返 WindowClosed (404)，且超过滑窗限流返 RateLimitedOrFull。
     now_ms.fetch_add(40_000, Ordering::AcqRel);

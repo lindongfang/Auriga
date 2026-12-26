@@ -22,12 +22,20 @@ use crate::elicitation::{
 use crate::engines::acp::protocol::JsonRpcId;
 
 /// ACP `mode: "url"` 危险/非法链接被 fail-close 拦截后的脱敏诊断通知（零原 URL）。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct BlockedUrlAuthNotice {
     /// 脱敏拦截原因枚举。
     pub reason: ExternalAuthUrlError,
     /// 可选来源原生会话标识。
     pub native_session_id: Option<String>,
+}
+
+impl fmt::Debug for BlockedUrlAuthNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockedUrlAuthNotice")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 读线程拦截到非法 `mode: "url"` 授权请求（已立即回复取消）的同步回调（必须迅速返回）。
@@ -56,7 +64,6 @@ pub struct AcpExplicitOptionWire {
 impl fmt::Debug for AcpExplicitOptionWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AcpExplicitOptionWire")
-            .field("id", &self.id)
             .field("label", &"[REDACTED]")
             .field(
                 "description",
@@ -94,14 +101,13 @@ pub struct AcpExplicitQuestionWire {
 impl fmt::Debug for AcpExplicitQuestionWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AcpExplicitQuestionWire")
-            .field("id", &self.id)
             .field(
                 "short_stem",
                 &self.short_stem.as_ref().map(|_| "[REDACTED]"),
             )
             .field("prompt", &"[REDACTED]")
             .field("multi_select", &self.multi_select)
-            .field("options", &self.options)
+            .field("option_count", &self.options.len())
             .finish_non_exhaustive()
     }
 }
@@ -179,10 +185,7 @@ impl Eq for AcpElicitationParams {}
 impl fmt::Debug for AcpElicitationParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AcpElicitationParams")
-            .field("session_id", &self.session_id)
-            .field("mode", &self.mode)
             .field("url", &self.url.as_ref().map(|_| "[REDACTED]"))
-            .field("elicitation_id", &self.elicitation_id)
             .field("message", &self.message.as_ref().map(|_| "[REDACTED]"))
             .field(
                 "has_requested_schema",
@@ -193,13 +196,13 @@ impl fmt::Debug for AcpElicitationParams {
                 &self.questions.as_ref().map_or(0, Vec::len),
             )
             .field("allow_custom_input", &self.allow_custom_input)
-            .field("tool_call_id", &self.tool_call_id)
+            .field("extra_count", &self.extra.len())
             .finish_non_exhaustive()
     }
 }
 
 /// ACP 解析与归一化结果。
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum AcpElicitationParseOutcome {
     /// 合法表单提问，已归一化为 `1..N` 子题。
     Normalized {
@@ -224,6 +227,23 @@ pub enum AcpElicitationParseOutcome {
     },
     /// 其他未支持的提问模式，必须立即安全回复 `{"action":"cancel"}` 且不污染看门狗。
     UnsupportedMode,
+}
+
+impl fmt::Debug for AcpElicitationParseOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Normalized { questions, .. } => f
+                .debug_struct("Normalized")
+                .field("question_count", &questions.len())
+                .finish_non_exhaustive(),
+            Self::UrlAuth { .. } => f.write_str("UrlAuth"),
+            Self::BlockedUrlAuth { reason } => f
+                .debug_struct("BlockedUrlAuth")
+                .field("reason", reason)
+                .finish(),
+            Self::UnsupportedMode => f.write_str("UnsupportedMode"),
+        }
+    }
 }
 
 /// 解析并校验 ACP `elicitation/create` 原始 JSON 参数。
@@ -736,19 +756,18 @@ impl fmt::Debug for AcpElicitationPayload {
                 allow_custom_input,
             } => f
                 .debug_struct("Form")
-                .field("questions", questions)
+                .field("question_count", &questions.len())
                 .field("allow_custom_input", allow_custom_input)
                 .finish(),
             Self::UrlAuth {
                 validated_url,
                 message,
-                upstream_elicitation_id,
+                ..
             } => f
                 .debug_struct("UrlAuth")
                 .field("validated_url", validated_url)
                 .field("message", &message.as_ref().map(|_| "[REDACTED]"))
-                .field("upstream_elicitation_id", upstream_elicitation_id)
-                .finish(),
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -829,15 +848,16 @@ mod tests {
             custom_note: Some("ELICIT_NOTE_SENTINEL".to_owned()),
         };
         let encoded = build_acp_elicitation_response_value(&questions, &decision);
-        assert_eq!(
-            encoded,
-            json!({
-                "action": "accept",
-                "content": {
-                    "q1": ["alpha", 42],
-                    "customNote": "ELICIT_NOTE_SENTINEL"
-                }
-            })
+        assert!(
+            encoded
+                == json!({
+                    "action": "accept",
+                    "content": {
+                        "q1": ["alpha", 42],
+                        "customNote": "ELICIT_NOTE_SENTINEL"
+                    }
+                }),
+            "提问回复编码异常"
         );
 
         let dbg = format!("{params:?} {questions:?} {decision:?}");
@@ -848,7 +868,7 @@ mod tests {
             "ELICIT_DESC_SENTINEL",
             "ELICIT_NOTE_SENTINEL",
         ] {
-            assert!(!dbg.contains(sentinel), "Debug 泄漏哨兵 {sentinel}: {dbg}");
+            assert!(!dbg.contains(sentinel), "ACP 提问调试输出含敏感内容");
         }
     }
 
@@ -961,13 +981,21 @@ mod tests {
         else {
             panic!("expected UrlAuth");
         };
-        assert_eq!(validated_url.display_host(), "example.com");
+        assert!(
+            validated_url.display_host() == "example.com",
+            "授权主机展示异常"
+        );
         assert!(validated_url.has_query_params());
-        assert_eq!(message.as_deref(), Some("ELICIT_URL_MSG_SENTINEL"));
-        assert_eq!(upstream_elicitation_id.as_deref(), Some("el-up-1"));
+        assert!(
+            message.as_deref() == Some("ELICIT_URL_MSG_SENTINEL")
+                && upstream_elicitation_id.as_deref() == Some("el-up-1"),
+            "授权消息或关联编号不一致"
+        );
         let dbg = format!("{url_params:?} {validated_url:?}");
-        assert!(!dbg.contains("SECRET_CODE_999"));
-        assert!(!dbg.contains("ELICIT_URL_MSG_SENTINEL"));
+        assert!(
+            !dbg.contains("SECRET_CODE_999") && !dbg.contains("ELICIT_URL_MSG_SENTINEL"),
+            "授权调试输出含敏感内容"
+        );
         assert_eq!(
             build_acp_elicitation_response_value(&[], &DriverElicitationDecision::UrlAuthCompleted),
             json!({ "action": "accept" })

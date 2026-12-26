@@ -34,6 +34,10 @@ impl DesktopPaths {
                 context: "桌面数据或日志目录不能为空",
             });
         }
+        #[cfg(windows)]
+        let data_dir = auriga_platform::paths::absolute_directory(data_dir)?;
+        #[cfg(windows)]
+        let log_dir = auriga_platform::paths::absolute_directory(log_dir)?;
         Ok(Self {
             blobs_dir: data_dir.join("blobs"),
             lock_file: data_dir.join("host.lock"),
@@ -189,6 +193,22 @@ mod tests {
             assert_eq!(desktop::map_key_protection_level(level), wire);
             assert_eq!(node::map_key_protection_level(level), wire);
             assert_eq!(node::is_keyring_available(wire), available);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_roots_match_node_and_preserve_absolute_spelling() -> Result<(), PlatformError> {
+        for root in [r"br05\data", r"C:\br05\.\data", r"\\?\C:\br05\data"] {
+            let desktop = DesktopPaths::from_data_dir(root, "logs")?;
+            let node = HostPaths::from_data_dir(root, "logs")?;
+            assert_eq!(desktop.data_dir.as_os_str(), node.data_dir.as_os_str());
+            assert_eq!(desktop.log_dir, node.log_dir);
+            assert!(desktop.data_dir.is_absolute() && desktop.log_dir.is_absolute());
+            if std::path::Path::new(root).is_absolute() {
+                assert_eq!(desktop.data_dir.as_os_str(), root);
+            }
         }
         Ok(())
     }

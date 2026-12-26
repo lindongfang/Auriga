@@ -682,8 +682,12 @@ fn test_stderr_risk_diagnosis_and_redaction() {
         );
         let err = transport.transport_error();
         assert_eq!(err.risk_hint(), DriverErrorHint::RateLimited);
-        assert!(!err.to_string().contains("SYNTHETIC_SECRET_EVENT_STREAM"));
-        assert!(!format!("{err:?}").contains("SYNTHETIC_SECRET_EVENT_STREAM"));
+        for output in [err.to_string(), format!("{err:?}")] {
+            assert!(
+                !output.contains("SYNTHETIC_SECRET_EVENT_STREAM"),
+                "事件流错误含敏感内容"
+            );
+        }
         transport.shutdown().await.expect("shutdown");
     });
 }

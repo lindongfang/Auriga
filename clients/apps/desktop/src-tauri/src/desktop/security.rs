@@ -101,8 +101,16 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         .ok_or_else(|| "capabilities 缺少 permissions 数组".to_owned())?;
     let perm_names: Vec<&str> = perms.iter().filter_map(Value::as_str).collect();
     for perm in &perm_names {
-        if perm.contains("shell:") || perm.contains("fs:") || perm.contains("dialog:") {
-            return Err(format!("capabilities 禁止授权宽泛插件权限 `{perm}`"));
+        if perm.contains("shell:")
+            || perm.contains("fs:")
+            || perm.contains("dialog:")
+            || perm.contains("clipboard-manager:")
+            || perm.contains("read-clipboard")
+            || perm.contains("clipboard:allow-read")
+        {
+            return Err(format!(
+                "capabilities 禁止授权宽泛或剪贴板读取插件权限 `{perm}`"
+            ));
         }
         if *perm == "allow-desktop-select-startup-mode"
             || *perm == "allow-desktop-enable-local-host"
@@ -130,6 +138,7 @@ pub fn validate_capabilities_json(raw: &str) -> Result<(), String> {
         "allow-desktop-stage-ephemeral-blob",
         "allow-desktop-query-close-guard",
         "allow-desktop-pick-directory",
+        "allow-desktop-write-clipboard-text",
         "allow-desktop-confirm-close-window",
         "allow-desktop-reconnect-host",
         "allow-desktop-remote-send-frame",

@@ -83,25 +83,34 @@ export async function recoverLaggedStream(
       if (page.generation != null && page.generation !== notice.generation) {
         return { outcome: "reset", newGeneration: page.generation };
       }
-      if (!page.generation || page.hasWriteGap || !page.recoveryId ||
+      if (!page.generation || page.hasWriteGap !== false || !page.recoveryId?.trim() ||
+          !Number.isSafeInteger(page.persistedWatermarkSeq) ||
+          (page.nextContinuation != null && !page.nextContinuation.trim()) ||
           page.boundarySeq == null || !Number.isSafeInteger(page.boundarySeq) ||
           page.persistedWatermarkSeq < page.boundarySeq || page.boundarySeq < Math.max(localAppliedSeq, notice.watermarkEventSeq)) return gap();
       boundary ??= page.boundarySeq;
       recoveryId ??= page.recoveryId;
       required ??= page.requiredScopes;
       if (page.boundarySeq !== boundary || page.recoveryId !== recoveryId ||
-          !required || required.length !== scopes.length) return gap();
+          !required || required.length !== scopes.length || page.requiredScopes?.length !== required.length ||
+          !scopes.every(scope => required?.some(r => (r.subagentSessionId ?? null) === scope))) return gap();
       const range = required.find(r => (r.subagentSessionId ?? null) === subagentSessionId);
       if (!range || !page.requiredScopes?.every((r, i) =>
             r.requiredFromTurn === required?.[i]?.requiredFromTurn &&
             r.requiredThroughTurn === required?.[i]?.requiredThroughTurn &&
             r.subagentSessionId === required?.[i]?.subagentSessionId) ||
-          page.firstTurnComplete == null || page.lastTurnComplete == null) return gap();
+          typeof page.firstTurnComplete !== "boolean" || typeof page.lastTurnComplete !== "boolean") return gap();
       const main = subagentSessionId === null;
       const empty = range.requiredFromTurn === null && range.requiredThroughTurn === null;
       if ((range.requiredFromTurn === null) !== (range.requiredThroughTurn === null) ||
           empty !== (page.items.length === 0) ||
+          (empty && (page.firstTurn != null || page.lastTurn != null || !page.firstTurnComplete || !page.lastTurnComplete)) ||
+          (!empty && (!Number.isSafeInteger(range.requiredFromTurn) || !Number.isSafeInteger(range.requiredThroughTurn) ||
+            (range.requiredFromTurn ?? 0) < 0 || (range.requiredThroughTurn ?? 0) < (range.requiredFromTurn ?? 0))) ||
           page.items.some((item, i) => item.stamp.generation !== notice.generation ||
+              !Number.isSafeInteger(item.turnIndex) || !Number.isSafeInteger(item.stamp.eventSeq) ||
+              !Number.isSafeInteger(item.stamp.anchorSeq) || item.stamp.anchorSeq < 0 ||
+              item.stamp.eventSeq < item.stamp.anchorSeq ||
               item.turnIndex < (range.requiredFromTurn ?? 0) ||
               item.turnIndex > (range.requiredThroughTurn ?? 0) ||
               (page.items[i - 1]?.turnIndex ?? 0) > item.turnIndex ||
@@ -119,6 +128,9 @@ export async function recoverLaggedStream(
           ? !page.lastTurnComplete || page.lastTurn !== range.requiredThroughTurn
           : !page.firstTurnComplete || page.firstTurn !== range.requiredFromTurn)) return gap();
       } else if (previous) {
+        // 固定恢复仍用令牌取页。宿主同时声明下一轮时，续页必须从该轮开始。
+        if (previous.nextCursorTurn != null &&
+            previous.nextCursorTurn !== (main ? page.lastTurn : page.firstTurn)) return gap();
         if (main && (!previous.firstTurnComplete || !page.lastTurnComplete) &&
             previous.firstTurn !== page.lastTurn) return gap();
         if (!main && (!previous.lastTurnComplete || !page.firstTurnComplete) &&
@@ -130,14 +142,14 @@ export async function recoverLaggedStream(
         if (left.lastTurnComplete !== right.firstTurnComplete ||
             (left.lastTurn ?? 0) > (right.firstTurn ?? 0) ||
             (left.lastTurn === right.firstTurn &&
-             (left.lastTurnComplete || (left.items[0]?.stamp.anchorSeq ?? 0) >=
-               (right.items[0]?.stamp.anchorSeq ?? 0) || (left.items.at(-1)?.stamp.anchorSeq ?? 0) >=
-               (right.items.at(-1)?.stamp.anchorSeq ?? 0)))) return gap();
+             (left.lastTurnComplete || (left.items.at(-1)?.stamp.anchorSeq ?? 0) >=
+               (right.items[0]?.stamp.anchorSeq ?? 0)))) return gap();
       }
       target.push(page);
       continuation = page.nextContinuation ?? undefined;
       if (continuation) {
-        if (empty || seen.has(continuation)) return gap();
+        if (empty || seen.has(continuation) ||
+            (page.nextCursorTurn != null && !(main ? page.firstTurnComplete : page.lastTurnComplete))) return gap();
         seen.add(continuation);
         continue;
       }
@@ -283,8 +295,10 @@ export function createStreamWithRecovery(
                 err.category === "internal_unavailable" && err.publicMessage === "history_wait_timeout") {
               throw new Error("等待历史提交超时，订阅未恢复，请重新加载");
             }
-            if (cancelled() || !(err instanceof Error) ||
-                !err.message.includes("history_restart_required")) throw err;
+            if (cancelled() || !(err instanceof ContractCommandError) || err.action !== "session_history_page") throw err;
+            // 位置错配只重建一次，沿用最初的已应用序号。重读错误交由界面显式处理。
+            if (err.category === "invalid_request" && err.publicMessage === "history_position_invalid") return recover();
+            if (err.category !== "internal_unavailable" || err.publicMessage !== "history_restart_required") throw err;
             // 旧组可能因换代、过期或 WAL 压力释放。先摆脱旧代约束，再决定重建或重读。
             const latest = await options.transport.sendCommand(options.createRequestId(), "session_history_page", {
               sessionId: options.sessionId, generation: null, subagentSessionId: null,

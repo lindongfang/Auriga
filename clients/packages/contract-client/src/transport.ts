@@ -100,6 +100,8 @@ export interface WatchSubscribeOptions {
 
 /** 底层控制帧双工抽象通道（与 Tauri IPC、WSS 或内存 Mock 解耦）。 */
 export interface RawFrameChannel {
+  /** 共享窗口事件通道时，由页面提供独立前缀，隔离跨重载的迟到帧。 */
+  readonly subscriptionPrefix?: string;
   send(frame: ClientFrame): Promise<void>;
   onFrame(handler: (frame: ServerFrame) => void): () => void;
   onDisconnect?(handler: (reason: string) => void): () => void;
@@ -504,7 +506,7 @@ export class FrameSessionTransport implements SessionTransportPort {
 
   private nextSubscriptionId(prefix: "watch" | "stream"): string {
     this.subscriptionSeq += 1;
-    return `${prefix}-${this.subscriptionSeq}`;
+    return `${this.channel.subscriptionPrefix ?? ""}${prefix}-${this.subscriptionSeq}`;
   }
 
   private handleServerFrame(frame: ServerFrame): void {

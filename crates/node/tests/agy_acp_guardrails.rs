@@ -143,71 +143,111 @@ async fn run_command_async(mut cmd: Command) -> std::process::Output {
 }
 
 fn collect_source_files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_source_files_under(&p, out);
-        } else if let Some(ext) = p.extension().and_then(|e| e.to_str())
-            && matches!(ext, "rs" | "ts" | "tsx")
-        {
-            out.push(p);
+    for entry in fs::read_dir(dir).expect("read production directory") {
+        let entry = entry.expect("read production entry");
+        let file = entry.path();
+        if entry.file_type().expect("source type").is_dir() {
+            collect_source_files_under(&file, out);
+        } else if matches!(
+            file.extension().and_then(|ext| ext.to_str()),
+            Some("rs" | "ts" | "tsx" | "vue")
+        ) {
+            out.push(file);
         }
     }
 }
 
-fn assert_zero_credential_touch_in_production_src() {
-    let root = repo_root();
-    let mut src_files = Vec::new();
-    for entry in fs::read_dir(root.join("crates"))
-        .expect("crates dir")
-        .flatten()
-    {
-        let src_dir = entry.path().join("src");
+const REQUIRED_SOURCES: &[&str] = &[
+    "clients/packages/contract-client/src/index.ts",
+    "clients/apps/desktop/vue/main.ts",
+    "clients/apps/desktop/vue/App.vue",
+    "clients/apps/desktop/vue/shell/layout/PanelDivider.vue",
+    "clients/apps/desktop/code/density.ts",
+    "clients/apps/desktop/code/diff-engine.ts",
+    "clients/apps/desktop/markdown/highlight.ts",
+    "clients/apps/desktop/markdown/parser.ts",
+    "clients/apps/desktop/src-tauri/src/lib.rs",
+    "clients/apps/desktop/src-tauri/src/bin/auri_desktop.rs",
+];
+
+fn production_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root.join("crates")).expect("crates dir") {
+        let src_dir = entry.expect("crate entry").path().join("src");
         if src_dir.is_dir() {
-            collect_source_files_under(&src_dir, &mut src_files);
+            collect_source_files_under(&src_dir, &mut files);
         }
     }
-    collect_source_files_under(
-        &root.join("clients/packages/contract-client/src"),
-        &mut src_files,
-    );
-    collect_source_files_under(&root.join("clients/apps/desktop/src"), &mut src_files);
-
-    let native = root.join("clients/apps/desktop/src-tauri/src");
-    collect_source_files_under(&native, &mut src_files);
-    for entry in [
-        native.join("lib.rs"),
-        native.join("bin/auri_desktop.rs"),
-        root.join("clients/apps/desktop/src/main.ts"),
+    for dir in [
+        "clients/packages/contract-client/src",
+        "clients/apps/desktop/vue",
+        "clients/apps/desktop/code",
+        "clients/apps/desktop/markdown",
+        "clients/apps/desktop/src-tauri/src",
     ] {
-        assert!(
-            src_files.contains(&entry),
-            "生产凭据检查未覆盖 {}",
-            entry.display()
-        );
+        collect_source_files_under(&root.join(dir), &mut files);
     }
+    files
+}
 
-    let forbidden = [".config/antigravity", "antigravity-cli"];
-    for file in src_files {
+fn missing_guard_source(root: &Path, files: &[PathBuf]) -> Option<PathBuf> {
+    REQUIRED_SOURCES
+        .iter()
+        .map(|path| root.join(path))
+        .find(|path| !files.contains(path))
+}
+
+fn forbidden_source_access(file: &Path, content: &str) -> Option<&'static str> {
+    let source = if file.extension().is_some_and(|ext| ext == "rs") {
+        content.split("#[cfg(test)]").next().unwrap_or(content)
+    } else {
+        content
+    };
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .find_map(|line| {
+            [".config/antigravity", "antigravity-cli"]
+                .into_iter()
+                .find(|needle| line.contains(needle))
+        })
+}
+
+fn assert_zero_credential_touch_in_production_src() {
+    let root = repo_root();
+    let files = production_sources(&root);
+    if let Some(entry) = missing_guard_source(&root, &files) {
+        panic!("生产凭据检查未覆盖 {}", entry.display());
+    }
+    for file in files {
         let content = fs::read_to_string(&file).expect("read source file");
-        let prod_slice = content.split("#[cfg(test)]").next().unwrap_or(&content);
-        let code_only: String = prod_slice
-            .lines()
-            .filter(|line| {
-                let t = line.trim_start();
-                !t.starts_with("//")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        for needle in forbidden {
-            assert!(
-                !code_only.contains(needle),
+        if let Some(needle) = forbidden_source_access(&file, &content) {
+            panic!(
                 "生产源码 {} 不得触碰 Antigravity 凭证目录 {needle}",
                 file.display()
             );
+        }
+    }
+}
+
+#[test]
+fn production_guard_collects_vue_components() {
+    let root = repo_root();
+    let mut files = production_sources(&root);
+    assert_eq!(missing_guard_source(&root, &files), None);
+    for path in REQUIRED_SOURCES {
+        let file = root.join(path);
+        let index = files.iter().position(|p| p == &file).expect("entry");
+        let removed = files.swap_remove(index);
+        assert_eq!(missing_guard_source(&root, &files), Some(file));
+        files.push(removed);
+    }
+    for name in ["main.ts", "Nested.vue", "shared.ts"] {
+        let file = Path::new(name);
+        assert_eq!(forbidden_source_access(file, "const safe = true;"), None);
+        for needle in [".config/antigravity", "antigravity-cli"] {
+            let sample = format!("// #[cfg(test)]\nconst value = '{needle}';");
+            assert_eq!(forbidden_source_access(file, &sample), Some(needle));
         }
     }
 }
@@ -1418,15 +1458,18 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
         assert!(!boot_err.1.contains(secret_sentinel));
     }
 
-    // 切换模拟桩恢复正常后（无任何重置），同一宿主立即允许新建会话跑通
+    // 切换模拟桩恢复正常后（无任何重置），同一宿主立即允许新建会话跑通，
+    // 且验证冷会话恢复续聊、ExternalSessionPreview 只读预览与非风控取消后直通放行（ACP-033）。
     let mut ok_env = BTreeMap::new();
     ok_env.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    ok_env.insert("AURIGA_MOCK_ACP_LIST_SESSIONS".to_owned(), "1".to_owned());
+    ok_env.insert("AURIGA_MOCK_LOAD_UPDATE_COUNT".to_owned(), "2".to_owned());
     host_boot.harness_adapter().set_command(
         "agy",
         HarnessCommandSpec {
             program: find_mock_acp_exe(),
             args: vec![OsString::from("acp")],
-            env_overrides: ok_env,
+            env_overrides: ok_env.clone(),
             ..HarnessCommandSpec::default()
         },
     );
@@ -1441,6 +1484,112 @@ async fn acp_033_risk_error_passthrough_without_cross_session_circuit_lockout() 
     .await
     .expect("瞬态启动风控报错后后续会话不得锁死");
     assert!(ok_after_boot_err.contains("ack:"));
+
+    // 1) 卸载该会话使其进入冷态，再次制造一次 429 风控报错后切回正常，验证冷会话恢复续聊与外部预览直通放行。
+    host_boot.app().unload_session(&s_boot_next).await;
+    let mut err_env_again = BTreeMap::new();
+    err_env_again.insert("AURIGA_HOST_TEST_MOCK_ACP".to_owned(), "1".to_owned());
+    err_env_again.insert(
+        "MOCK_ACP_EXIT_STDERR".to_owned(),
+        "429 Quota exhausted ANTIGRAVITY_RAW_SECRET_AGAIN".to_owned(),
+    );
+    host_boot.harness_adapter().set_command(
+        "agy",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe(),
+            args: vec![OsString::from("acp")],
+            env_overrides: err_env_again,
+            ..HarnessCommandSpec::default()
+        },
+    );
+    let s_fail_again =
+        create_test_session(&mut owner_boot, &ws_boot, "agy", "boot-err-again").await;
+    let err_again = owner_boot
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: s_fail_again,
+            text: "trigger 429 again".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: None,
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect_err("429 必须返回 HarnessQuotaExhausted");
+    assert_eq!(err_again.0, ContractErrorCategory::HarnessQuotaExhausted);
+
+    host_boot.harness_adapter().set_command(
+        "agy",
+        HarnessCommandSpec {
+            program: find_mock_acp_exe(),
+            args: vec![OsString::from("acp")],
+            env_overrides: ok_env,
+            ..HarnessCommandSpec::default()
+        },
+    );
+    // 冷会话恢复续聊直通放行。
+    let (resumed_text, _) = run_prompt_until_terminal(
+        &mut owner_boot,
+        "sub-boot-resume",
+        &s_boot_next,
+        "resume-after-429",
+        false,
+    )
+    .await
+    .expect("风控报错恢复正常后冷会话恢复续聊必须直通放行");
+    assert!(resumed_text.contains("ack:"));
+
+    // ExternalSessionPreview 外部只读预览直通放行。
+    let CommandResponse::ExternalSessionsList(ext_list) = owner_boot
+        .send_command(CommandPayload::ExternalSessionsList(
+            auriga_protocol::ExternalSessionsListParams {
+                workspace_path: ws_boot.to_string_lossy().into_owned(),
+                harness_id: "agy".to_owned(),
+                cursor: None,
+            },
+        ))
+        .await
+        .expect("风控后 external_sessions_list 必须放行")
+    else {
+        panic!("expected ExternalSessionsList");
+    };
+    assert!(!ext_list.sessions.is_empty());
+    let first_native = ext_list.sessions[0].native_session_id.clone();
+    let CommandResponse::ExternalSessionPreview(preview) = owner_boot
+        .send_command(CommandPayload::ExternalSessionPreview(
+            auriga_protocol::ExternalSessionPreviewParams {
+                workspace_path: ws_boot.to_string_lossy().into_owned(),
+                harness_id: "agy".to_owned(),
+                native_session_id: first_native,
+            },
+        ))
+        .await
+        .expect("风控后 external_session_preview 必须直通放行")
+    else {
+        panic!("expected ExternalSessionPreview");
+    };
+    assert!(!preview.items.is_empty());
+
+    // 非风控错误（用户主动取消 / 不支持超集）后，同一 harness_id 后续回合仍直通放行。
+    let unsup_err = owner_boot
+        .send_command(CommandPayload::SessionPrompt(SessionPromptParams {
+            session_id: s_boot_next.clone(),
+            text: "non-risk unsupported".to_owned(),
+            attachment_blob_ids: Vec::new(),
+            effort: Some("high".to_owned()),
+            turn_options: std::collections::BTreeMap::new(),
+        }))
+        .await
+        .expect_err("标准 ACP 传 effort 必须返回 CapabilityUnsupported");
+    assert_eq!(unsup_err.0, ContractErrorCategory::CapabilityUnsupported);
+    let (after_non_risk, _) = run_prompt_until_terminal(
+        &mut owner_boot,
+        "sub-after-non-risk",
+        &s_boot_next,
+        "after-non-risk-ok",
+        false,
+    )
+    .await
+    .expect("非风控报错后后续回合必须直通放行");
+    assert!(after_non_risk.contains("ack:"));
     host_boot.shutdown().await;
 
     let _ = &remote_client;
@@ -1681,6 +1830,158 @@ async fn daem_024_doctor_online_offline_probe_acp_and_zero_secret_leak() {
         "风控错误后 auri doctor --probe-acp 不再被跳过，应执行单次握手探测"
     );
     assert_all_logged_pids_dead(&pid_log, "在线 doctor --probe-acp 探测后子进程必须立即退出").await;
+
+    // 4. ACP-082 跨进程在线双路径实证（P1 != P2 且 CLI 无程序时零借用 P1）：
+    //    先清除第 2 节写入共享 harness-config.json 的 custom_program（持久化覆盖对所有进程生效，优先级高于环境变量），
+    //    使在线宿主继续由自身注册表解析 P1（mock_exe），而 CLI 进程按自身环境解析独立 P2 或缺失路径。
+    let _ = owner
+        .send_command(CommandPayload::HarnessConfigUpdate(
+            HarnessConfigUpdateParams {
+                harness_id: "agy".to_owned(),
+                enabled: true,
+                custom_program: Some(String::new()),
+                default_permission_mode: None,
+                display_name: None,
+                custom_args: None,
+                source: None,
+            },
+        ))
+        .await
+        .expect("clear shared custom_program before P1/P2 divergence check");
+    let p2_dir = tmp.sub("cli-p2-bin");
+    fs::create_dir_all(&p2_dir).expect("p2 dir");
+    let p2_exe = p2_dir.join(if cfg!(windows) {
+        "p2-cli-mock-acp.exe"
+    } else {
+        "p2-cli-mock-acp"
+    });
+    fs::copy(&mock_exe, &p2_exe).expect("copy executable P2 mock_acp_harness");
+    let p2_spawn_file = tmp.sub("p2-spawns.log");
+    let p2_pid_log = tmp.sub("p2-pids.log");
+    let _ = fs::remove_file(&spawn_file);
+
+    // 4a) 普通在线 auri doctor（无 --probe-acp）：完整保留宿主整行（P1），且 P1/P2 均零启动
+    let mut ord_online_cmd = Command::new(&auri);
+    ord_online_cmd
+        .args([
+            "doctor",
+            "--data-dir",
+            &data_dir.to_string_lossy(),
+            "--log-dir",
+            &log_dir.to_string_lossy(),
+            "--json",
+        ])
+        .env("AURIGA_AGY_ACP_CMD", &p2_exe)
+        .env("AURIGA_HOST_TEST_MOCK_ACP", "1")
+        .env("MOCK_ACP_SPAWN_COUNT_FILE", &p2_spawn_file);
+    let ord_online = run_command_async(ord_online_cmd).await;
+    assert!(ord_online.status.success());
+    let ord_json: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&ord_online.stdout)).expect("ord json");
+    let ord_agy = ord_json["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["harnessId"] == "agy")
+        .expect("ord agy");
+    assert_eq!(ord_agy["binaryFound"], Value::Bool(true));
+    assert_eq!(
+        ord_agy["binaryPath"].as_str(),
+        Some(mock_exe.to_string_lossy().as_ref()),
+        "普通在线 doctor 必须原样保留宿主 P1 路径"
+    );
+    assert!(ord_agy["acpProbeOk"].is_null());
+    assert_eq!(count_lines_non_empty(&spawn_file), 0);
+    assert_eq!(count_lines_non_empty(&p2_spawn_file), 0);
+
+    // 4b) 在线 auri doctor --probe-acp（CLI 指向 P2 != 宿主 P1）：握手与能力真实来自 P2 且 P1 零启动
+    let mut probe_p2_cmd = Command::new(&auri);
+    probe_p2_cmd
+        .args([
+            "doctor",
+            "--data-dir",
+            &data_dir.to_string_lossy(),
+            "--log-dir",
+            &log_dir.to_string_lossy(),
+            "--probe-acp",
+            "--json",
+        ])
+        .env("AURIGA_AGY_ACP_CMD", &p2_exe)
+        .env("AURIGA_HOST_TEST_MOCK_ACP", "1")
+        .env("AURIGA_MOCK_AGENT_NAME", "cli-p2-distinct")
+        .env("AURIGA_MOCK_AGENT_VERSION", "7.7.7-p2")
+        .env("MOCK_ACP_SPAWN_COUNT_FILE", &p2_spawn_file)
+        .env("AURIGA_MOCK_PID_LOG", &p2_pid_log);
+    let probe_p2 = run_command_async(probe_p2_cmd).await;
+    assert!(probe_p2.status.success());
+    let p2_json: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&probe_p2.stdout)).expect("p2 json");
+    let p2_agy = p2_json["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["harnessId"] == "agy")
+        .expect("p2 agy");
+    assert_eq!(p2_agy["binaryFound"], Value::Bool(true));
+    assert_eq!(p2_agy["acpProbeOk"], Value::Bool(true));
+    assert_eq!(
+        p2_agy["binaryPath"].as_str(),
+        Some(p2_exe.to_string_lossy().as_ref()),
+        "在线 --probe-acp 必须使用 CLI 自身可执行路径 P2"
+    );
+    assert!(
+        p2_agy["versionSummary"]
+            .as_str()
+            .is_some_and(|v| v.contains("cli-p2-distinct") && v.contains("7.7.7-p2")),
+        "在线 --probe-acp 必须返回 P2 实收握手版本摘要：{p2_agy}"
+    );
+    assert_eq!(
+        count_lines_non_empty(&p2_spawn_file),
+        1,
+        "CLI 可执行 P2 必须实际完成一次握手"
+    );
+    assert_eq!(
+        count_lines_non_empty(&spawn_file),
+        0,
+        "在线 --probe-acp 绝不得借用宿主 P1 启动探测"
+    );
+    assert_all_logged_pids_dead(&p2_pid_log, "P2 探测子进程必须立即退出").await;
+
+    // 4c) 在线 auri doctor --probe-acp（宿主仍持 P1，但 CLI 隔离空 PATH 且无环境覆盖）：
+    //     验证 CLI 缺失程序时绝不借用宿主 P1。
+    let empty_path_dir = tmp.sub("empty-path");
+    fs::create_dir_all(&empty_path_dir).expect("empty path dir");
+    let mut probe_missing_cmd = Command::new(&auri);
+    probe_missing_cmd
+        .args([
+            "doctor",
+            "--data-dir",
+            &data_dir.to_string_lossy(),
+            "--log-dir",
+            &log_dir.to_string_lossy(),
+            "--probe-acp",
+            "--json",
+        ])
+        .env_remove("AURIGA_AGY_ACP_CMD")
+        .env("PATH", &empty_path_dir);
+    let probe_missing = run_command_async(probe_missing_cmd).await;
+    assert!(probe_missing.status.success());
+    let missing_json: Value = serde_json::from_str(&String::from_utf8_lossy(&probe_missing.stdout))
+        .expect("missing json");
+    let missing_agy = missing_json["harnesses"]
+        .as_array()
+        .expect("harnesses")
+        .iter()
+        .find(|h| h["harnessId"] == "agy")
+        .expect("missing agy");
+    assert_eq!(missing_agy["binaryFound"], Value::Bool(false));
+    assert!(missing_agy["binaryPath"].is_null());
+    assert!(missing_agy["acpProbeOk"].is_null());
+    assert_eq!(
+        count_lines_non_empty(&spawn_file),
+        0,
+        "CLI 缺程序时绝不得借用宿主 P1"
+    );
 
     host.shutdown().await;
     let _ = redact_sensitive_text(&off_stdout);

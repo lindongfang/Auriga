@@ -1,7 +1,9 @@
 //! 标准 ACP 反向权限审批透传、结构化提问转发与驱动错误映射。
 
 use super::session::NativeSessionRoute;
-use crate::harness_adapter::kernel::approvals::{ReverseTarget, driver_questions_to_wire};
+use crate::harness_adapter::kernel::approvals::{
+    ReverseTarget, approval_id, driver_questions_to_wire,
+};
 use crate::harness_guardrails::map_error_hint_to_category;
 use crate::logging::redact_sensitive_text;
 use crate::model::{DriverError, ElicitationUrlAuth};
@@ -9,15 +11,15 @@ use crate::model::{
     HarnessElicitationUrlAuth, HarnessPermissionDecision, HarnessPermissionOption,
     HarnessStreamEvent,
 };
+use auriga_harness_protocol::engines::acp::approval::{PermissionOption, ToolMeta};
 use auriga_harness_protocol::engines::acp::external_auth::ExternalAuthUrlError;
 use auriga_harness_protocol::{
     AcpDriverError, AcpElicitationPayload, AcpElicitationRequest, AcpElicitationRouter,
     AcpLaunchConfig, AcpPermissionDecision, AcpPermissionRequest, DriverElicitationDecision,
     PermissionDecisionOutcome, PermissionRouter,
 };
-use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -26,85 +28,39 @@ use tokio::sync::mpsc;
 pub(crate) static NEXT_APPROVAL_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_ELICITATION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RawToolCallMeta {
-    #[serde(default)]
-    tool_call_id: Option<String>,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    tool_name: Option<String>,
-    #[serde(default)]
-    tool: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    kind: Option<String>,
+fn extract_redacted_tool_meta(tool_call_raw: &RawValue, seq: u64) -> (String, String) {
+    let meta = ToolMeta::parse(tool_call_raw);
+    let id = meta
+        .id
+        .as_deref()
+        .map_or_else(|| format!("tc_{seq}"), redact_sensitive_text);
+    let name = redact_sensitive_text(meta.name.as_deref().unwrap_or("tool"));
+    (id, name)
 }
 
-#[derive(Deserialize)]
-pub(crate) struct RawPermissionOption<'a> {
-    #[serde(borrow, rename = "optionId")]
-    option_id: &'a RawValue,
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    kind: Option<String>,
-}
-
-pub(crate) fn extract_redacted_tool_meta(tool_call_raw: &RawValue, seq: u64) -> (String, String) {
-    let parsed = serde_json::from_str::<RawToolCallMeta>(tool_call_raw.get()).ok();
-    let raw_id = parsed
-        .as_ref()
-        .and_then(|m| m.tool_call_id.as_ref().or(m.id.as_ref()))
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| format!("tc_{seq}"), str::to_owned);
-    let raw_name = parsed
-        .as_ref()
-        .and_then(|m| {
-            m.tool_name
-                .as_ref()
-                .or(m.tool.as_ref())
-                .or(m.name.as_ref())
-                .or(m.kind.as_ref())
-        })
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| "tool".to_owned(), str::to_owned);
-    (
-        redact_sensitive_text(&raw_id),
-        redact_sensitive_text(&raw_name),
-    )
-}
-
-pub(crate) fn parse_permission_options(
-    raw_options: &[Box<RawValue>],
-) -> Option<Vec<HarnessPermissionOption>> {
-    let mut out = Vec::with_capacity(raw_options.len());
-    for raw_opt in raw_options {
-        let raw_json = raw_opt.get().to_owned();
-        let parsed = serde_json::from_str::<RawPermissionOption<'_>>(&raw_json).ok()?;
-        let option_id_raw_json = parsed.option_id.get().to_owned();
-        let option_id = serde_json::from_str::<String>(&option_id_raw_json)
-            .unwrap_or_else(|_| option_id_raw_json.clone());
-        let label = parsed
-            .label
-            .or(parsed.name)
-            .map(|s| redact_sensitive_text(&s));
-        let kind = parsed.kind.map(|s| redact_sensitive_text(&s));
-        out.push(HarnessPermissionOption {
-            option_id,
-            option_id_raw_json,
-            label,
-            kind,
-            raw_json,
-        });
+fn parse_permission_options(raw_options: &[Box<RawValue>]) -> Option<Vec<HarnessPermissionOption>> {
+    if raw_options.is_empty() {
+        return None;
     }
-    if out.is_empty() { None } else { Some(out) }
+    let options = raw_options
+        .iter()
+        .map(|raw| {
+            let option = PermissionOption::parse(raw)?;
+            Some(HarnessPermissionOption {
+                option_id: option.id,
+                option_id_raw_json: option.id_raw.get().to_owned(),
+                label: option.label.as_deref().map(redact_sensitive_text),
+                kind: option.kind.as_deref().map(redact_sensitive_text),
+                raw_json: option.raw.get().to_owned(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // 客户端只回传字符串标识。原始类型或转义不同的两个选项也可能映射成同一个值。
+    let mut ids = BTreeSet::new();
+    if !options.iter().all(|opt| ids.insert(opt.option_id.as_str())) {
+        return None;
+    }
+    Some(options)
 }
 
 pub(crate) async fn forward_permission_request(
@@ -113,7 +69,9 @@ pub(crate) async fn forward_permission_request(
 ) -> AcpPermissionDecision {
     tracing::debug!("acp_tool_update");
     let seq = NEXT_APPROVAL_ID_SEQ.fetch_add(1, Ordering::Relaxed);
-    let approval_id = format!("appr_{seq}");
+    let Some(approval_id) = approval_id("appr", seq) else {
+        return cancelled_permission();
+    };
     let Some((tool_call_id, tool_name)) = req
         .params
         .tool_call()
@@ -135,17 +93,13 @@ pub(crate) async fn forward_permission_request(
             options,
         )
         .await;
-    let outcome = match decision {
+    let selected = match decision {
         Some(HarnessPermissionDecision::Selected { option_id_raw_json }) => {
-            if let Ok(raw) = RawValue::from_string(option_id_raw_json) {
-                PermissionDecisionOutcome::Selected { option_id: raw }
-            } else {
-                PermissionDecisionOutcome::Cancelled
-            }
+            Some(option_id_raw_json)
         }
-        Some(HarnessPermissionDecision::Cancelled) | None => PermissionDecisionOutcome::Cancelled,
+        Some(HarnessPermissionDecision::Cancelled) | None => None,
     };
-
+    let outcome = PermissionDecisionOutcome::from_selection(selected);
     AcpPermissionDecision {
         outcome,
         extra: BTreeMap::new(),
@@ -394,6 +348,47 @@ mod tests {
     use super::*;
     use auriga_harness_protocol::{AcpProtocolGeneration, BlockedUrlAuthNotice};
     use auriga_platform::process::ManagedProcessSpec;
+
+    #[test]
+    fn ndc_007_ambiguous_client_ids_cancel_the_entire_group_in_either_order() {
+        for (first, second) in [
+            ("42", r#""42""#),
+            (r#""yes""#, r#""y\u0065s""#),
+            (r#""x""#, r#""x""#),
+            ("900719925474099312345", r#""900719925474099312345""#),
+        ] {
+            let options = |id: &str, label: &str| {
+                RawValue::from_string(format!(
+                    r#"{{"optionId":{id},"label":{label},"name":"same"}}"#
+                ))
+                .unwrap()
+            };
+            let mut group = [
+                options(first, "7"),
+                options(r#""unique""#, r#""ok""#),
+                options(second, r#""ok""#),
+            ];
+            assert!(parse_permission_options(&group).is_none());
+            group.reverse();
+            assert!(parse_permission_options(&group).is_none());
+        }
+    }
+
+    #[test]
+    fn ndc_007_empty_or_missing_id_rejects_whole_request() {
+        let raw = |s: &str| RawValue::from_string(s.into()).unwrap();
+        assert!(parse_permission_options(&[]).is_none());
+        let options = [raw(r#"{"optionId":42}"#), raw(r#"{"name":"invalid"}"#)];
+        assert!(parse_permission_options(&options).is_none());
+        let options = [
+            raw(r#"{"optionId":"a","name":"one","label":3}"#),
+            raw(r#"{"optionId":42,"kind":false}"#),
+        ];
+        let parsed = parse_permission_options(&options).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].label.as_deref(), Some("one"));
+        assert!(parsed[1].kind.is_none() && parsed[1].option_id_raw_json == "42");
+    }
 
     #[test]
     fn blocked_url_notices_preserve_text_and_session_scope() {

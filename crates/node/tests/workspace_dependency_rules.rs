@@ -535,6 +535,41 @@ fn independent_driver_api_shares_host_types() {
     );
 }
 
+fn verify_transcript_features(tree: &str, expected: bool) {
+    let rows: Vec<_> = tree
+        .lines()
+        .filter(|line| line.starts_with("auriga-transcript-store "))
+        .collect();
+    assert_eq!(!rows.is_empty(), expected);
+    assert!(rows.iter().all(|row| !row.contains("test-support")));
+}
+
+#[test]
+fn production_node_excludes_transcript_test_controls() {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "--locked",
+            "--offline",
+            "-p",
+            "auriga-node",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--format",
+            "{p} {f}",
+        ])
+        .output()
+        .expect("cargo tree");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    verify_transcript_features(&String::from_utf8_lossy(&output.stdout), true);
+}
+
 #[test]
 fn desktop_only_embeds_a_node_when_requested() {
     for embedded in [false, true] {
@@ -568,6 +603,7 @@ fn desktop_only_embeds_a_node_when_requested() {
             .collect();
         assert_eq!(!nodes.is_empty(), embedded);
         assert!(nodes.iter().all(|line| !line.contains("test-support")));
+        verify_transcript_features(&text, embedded);
         if !embedded {
             for line in text.lines().filter(|l| l.starts_with("auriga-")) {
                 assert!(

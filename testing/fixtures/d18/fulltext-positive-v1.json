@@ -1,0 +1,134 @@
+{
+  "format": "auriga.d18.fixture-spec.v1",
+  "id": "d18-positive-fulltext-v1",
+  "kind": "non-executable acceptance specification and expected fixture data only",
+  "manifestIsNotATestReceipt": true,
+  "scope": "Same Windows machine and account only if a supported independent test instance is available. Synthetic data only; no paid provider, actual account/app data, or production permission or guard changes.",
+  "identity": {
+    "encoding": "UTF-8, no BOM, no Unicode normalization, preserve CRLF/TAB/ASCII tail spaces",
+    "totalBytes": 2800088,
+    "bytesPerField": 700022,
+    "unitTokens": [
+      "label",
+      "ASCII vertical bar",
+      "U+5B57",
+      "ASCII vertical bar",
+      "U+1F680",
+      "CR",
+      "LF"
+    ],
+    "expectedKinds": [
+      "tool_call",
+      "unknown"
+    ],
+    "body": "Repeat unit floor((nBytes - UTF8 length of tail) / UTF8 length of unit) times, append fillAscii repeated for the remaining byte count, append tail without any extra line ending.",
+    "count": 4,
+    "fieldsDiffer": true,
+    "relativeCorpusProposal": "testing/fixtures/d18/fulltext-positive-v1.json",
+    "digest": "lowercase SHA-256 of each entire original UTF-8 field; not its preview, pages, Base64, JSON or rendered HTML",
+    "tailTokens": [
+      "label",
+      "ASCII :EOF",
+      "TAB",
+      "SPACE",
+      "SPACE"
+    ],
+    "seed": "none"
+  },
+  "specimens": [
+    {
+      "kind": "tool_call",
+      "item": "d18-tool",
+      "field": "message",
+      "anchor": 8,
+      "event": 10,
+      "expectedRevision": "8-10-0",
+      "label": "tool-message",
+      "fillAscii": 77,
+      "nBytes": 700022,
+      "unitBytes": 23,
+      "unitRepeats": 30434,
+      "fillBytes": 21,
+      "sha256": "4659624118d6226373d6c001f1e07837f0d64f5b476a3d3b7c1ac0880027f27d"
+    },
+    {
+      "kind": "tool_call",
+      "item": "d18-tool",
+      "field": "tool_input",
+      "anchor": 8,
+      "event": 10,
+      "expectedRevision": "8-10-0",
+      "label": "tool-input",
+      "fillAscii": 73,
+      "nBytes": 700022,
+      "unitBytes": 21,
+      "unitRepeats": 33333,
+      "fillBytes": 12,
+      "sha256": "3b7500683509fa0948a54f4c9d2d7ac6c1e78a4421f6a14682ed9084603101b8"
+    },
+    {
+      "kind": "tool_call",
+      "item": "d18-tool",
+      "field": "tool_output",
+      "anchor": 8,
+      "event": 10,
+      "expectedRevision": "8-10-0",
+      "label": "tool-output",
+      "fillAscii": 79,
+      "nBytes": 700022,
+      "unitBytes": 22,
+      "unitRepeats": 31818,
+      "fillBytes": 8,
+      "sha256": "f667e40d6c0c27daa695aa0ce94044f1fd68e1eab4ab79bd1f7eff47de973303"
+    },
+    {
+      "kind": "unknown",
+      "item": "d18-unknown",
+      "field": "message",
+      "anchor": 12,
+      "event": 15,
+      "expectedRevision": "12-15-0",
+      "label": "unknown-message",
+      "fillAscii": 85,
+      "nBytes": 700022,
+      "unitBytes": 26,
+      "unitRepeats": 26923,
+      "fillBytes": 2,
+      "sha256": "0b511b56289457b4f05c06ec137236b043a322394d944a02787b6782e8243a54"
+    }
+  ],
+  "revisionAndPageRules": [
+    "Use real committed generation and server-projected item key, field and revision from the same approved fixture. Numeric event/revision values are expected only from the stated fixture stamps and zero compaction; never inject/rewrite a revision to make a live route pass.",
+    "Normal detail pages start at byte offset zero, preserve exact bytes, use the same scope/generation/item key/field/revision, and advance nextOffset by the actual decoded byte count with no missing or duplicated bytes. Each payload respects the normal protocol bound; lengths need not be identical.",
+    "Accept the terminal page only without nextOffset and at exactly nBytes; compare independently against the manifest digest. A test supervisor can also compare bytes with an independent synthetic oracle. No reader may derive expected bytes, receive fixture bodies as input, or use expected hashes to supply a payload."
+  ],
+  "receiptSchemas": {
+    "windowsStore": {
+      "state": "NOT_RUN",
+      "evidence": [
+        "testId, exact release/commit-or-source digest, Windows test build identity and approved independence proof",
+        "owned writer and reader lifecycle with completed normal writer, actual writer exit before reader start, reader locator only, normal EOF and scoped cleanup",
+        "real committed generation/revisions with no write gap, per-field expected and actual bytes/digest, segment count/offset proof, whole readback total, final verdict"
+      ],
+      "scope": "Store only. Does not prove Node/Tauri, installed build, authentication or external providers."
+    },
+    "windowsNativeTauri": {
+      "state": "NOT_RUN",
+      "evidence": [
+        "testId, exact installed or test-only package identity, parity to the supported fixture entry, approved independent instance proof",
+        "normal lifecycle with a new backend process after full prior backend exit; ordinary Vue historyDetail for each server-listed item/field/revision",
+        "per-field native history byte counts/digests, final pagination state and cleanup, final verdict"
+      ],
+      "scope": "Same-build native Vue-to-Node history path only. Does not sign ordinary live provider send or turn TXT/Copy into diagnostics or test output."
+    }
+  },
+  "engineeringState": {
+    "supportedWindowsIndependentInstance": "UNVERIFIED",
+    "codeOrRuntimeChanged": false,
+    "previousTestRerun": false,
+    "generatedFrom": "The existing isolated Rust pure-format unit corpus definition. New digest expectations computed from synthetic values only, not imported from passed receipts.",
+    "nodeUnitLocation": "crates/node/src/snapshot_adapter/history.rs: detail_response_tests (isolated handoff; test-only caller)",
+    "vueUnitLocation": "clients/tests/unit/vue-history-detail.test.ts: D18 positive synthetic long history (isolated handoff; different pre-existing stimulus remains unchanged)",
+    "sharedHelperDesign": "One versioned data-only manifest consumed only by two pure test-local corpus builders (Rust cfg(test), Vue test file). No common executable across languages, no product dependency or API; do not call or import the corpus builder from the cold reader. Keep prior passes/source identities unchanged. Candidate dependency/include paths and positive review are future work."
+  }
+}

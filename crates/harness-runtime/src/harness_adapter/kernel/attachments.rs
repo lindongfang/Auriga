@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use crate::model::DriverError;
 use auriga_harness_protocol::MAX_ACP_LINE_BYTES;
-use serde_json::value::RawValue;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -535,14 +534,6 @@ pub trait AttachmentAccessGuard: Send + Sync {
     ) -> Result<bool, DriverError>;
 }
 
-pub(crate) fn to_raw_value_block(value: &serde_json::Value) -> Result<Box<RawValue>, DriverError> {
-    RawValue::from_string(value.to_string()).map_err(|_| DriverError::InvalidRequest)
-}
-
-pub(crate) fn build_text_prompt_block(text: &str) -> Result<Box<RawValue>, DriverError> {
-    to_raw_value_block(&serde_json::json!({ "type": "text", "text": text }))
-}
-
 /// 校验并按只读共享删除模式打开已声明归属的附件，返回 `(物理路径, 只读句柄, 字节数, 安全 MIME)`。
 pub(crate) fn validate_and_open_claimed_attachment(
     root_session_id: &str,
@@ -870,6 +861,7 @@ mod tests {
         assert_eq!(scope.snapshot().resources, 1);
 
         let closing = Arc::clone(&cleanup);
+        let shutdown_started = std::time::Instant::now();
         let closed = tokio::spawn(async move { closing.shutdown().await });
         cleanup.closing.cancelled().await;
         assert!(
@@ -880,9 +872,11 @@ mod tests {
             staged.is_file(),
             "directory cleanup must wait for the workers"
         );
+        // 关闭后迟到任务登记与新增暂存均必须立即拒绝且零新增任务。
         cleanup.schedule_turn(vec![staged.clone()]);
-        assert!(
-            cleanup.tasks.lock().expect("tasks").is_empty(),
+        assert_eq!(
+            cleanup.tasks.lock().expect("tasks").len(),
+            0,
             "closed tasks reject additions"
         );
         assert_eq!(
@@ -894,6 +888,11 @@ mod tests {
             .await
             .expect("the grace timer must not block shutdown")
             .expect("join shutdown");
+        let shutdown_elapsed = shutdown_started.elapsed();
+        assert!(
+            shutdown_elapsed < DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY / 10,
+            "关闭排空必须在 30 秒宽限到期前快速完成，实际：{shutdown_elapsed:?}"
+        );
         assert!(scope.snapshot().drained());
         assert!(!staged.parent().expect("session directory").exists());
         assert_eq!(std::fs::read(source).expect("source survives"), b"source");
@@ -991,6 +990,7 @@ mod tests {
                 .open(&staged)
                 .expect("deny FILE_SHARE_DELETE");
             assert!(std::fs::remove_file(&staged).is_err());
+            let started = std::time::Instant::now();
             let remove = async {
                 tokio::time::timeout(Duration::from_secs(2), cleanup.shutdown())
                     .await
@@ -1001,9 +1001,21 @@ mod tests {
                     tokio::time::sleep(Duration::from_millis(80)).await;
                     drop(lock);
                 });
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed >= Duration::from_millis(70)
+                        && elapsed < DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY / 10,
+                    "短占用必须经历重试等待后在宽限前完成，实际：{elapsed:?}"
+                );
                 assert!(!staged.exists());
+                assert!(!staged.parent().expect("session dir").exists());
             } else {
                 remove.await;
+                let elapsed = started.elapsed();
+                assert!(
+                    elapsed < DEFAULT_STAGED_ATTACHMENT_CLEANUP_DELAY / 10,
+                    "持续占用必须在固定重试预算内退出而不拖到 30 秒宽限，实际：{elapsed:?}"
+                );
                 assert!(
                     staged.exists(),
                     "the file remains in the controlled directory while held"
@@ -1022,18 +1034,38 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn sweep_orphan_staged_attachments_isolates_instances_and_ignores_symlinks() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let root_a = std::env::temp_dir().join(format!("auriga-staged-sweep-a-{nanos}"));
         let root_b = std::env::temp_dir().join(format!("auriga-staged-sweep-b-{nanos}"));
+
+        // 工作区原件（模拟用户工作区内的受保护图片源文件）
+        let ws_a = root_a.join("workspace-a");
+        std::fs::create_dir_all(&ws_a).expect("ws_a");
+        let ws_orig_a = ws_a.join("original-image.png");
+        let ws_orig_bytes = b"\x89PNG\r\n\x1a\nworkspace-original-a-bytes".to_vec();
+        std::fs::write(&ws_orig_a, &ws_orig_bytes).expect("write ws_orig_a");
+
+        // A / B 永久 Blob 附件正本
         let blobs_a = root_a.join("blobs");
         std::fs::create_dir_all(&blobs_a).expect("blobs_a");
-        let authentic_blob = blobs_a.join("00aa000000000001");
-        std::fs::write(&authentic_blob, b"authentic-payload").expect("write blob");
+        let authentic_blob_a = blobs_a.join("00aa000000000001");
+        let owner_a_blob_bytes = b"\x89PNG\r\n\x1a\nauthentic-permanent-blob-a".to_vec();
+        std::fs::write(&authentic_blob_a, &owner_a_blob_bytes).expect("write blob a");
 
-        let orphan_dir = staged_attachments_dir_for_harness(&root_a, "codex").join("s-321-1-456");
+        let blobs_b = root_b.join("blobs");
+        std::fs::create_dir_all(&blobs_b).expect("blobs_b");
+        let authentic_blob_b = blobs_b.join("00bb000000000001");
+        let peer_b_blob_bytes = b"\x89PNG\r\n\x1a\nauthentic-permanent-blob-b".to_vec();
+        std::fs::write(&authentic_blob_b, &peer_b_blob_bytes).expect("write blob b");
+
+        let staged_root_a = staged_attachments_dir_for_harness(&root_a, "codex");
+
+        // 实例 A 只读孤儿样本
+        let orphan_dir = staged_root_a.join("s-321-1-456");
         std::fs::create_dir_all(&orphan_dir).expect("mkdir orphan");
         let orphan_file = orphan_dir.join("1-dead.png");
         std::fs::write(&orphan_file, b"orphan").expect("write orphan");
@@ -1041,26 +1073,71 @@ mod tests {
         ro_perms.set_readonly(true);
         std::fs::set_permissions(&orphan_file, ro_perms).expect("set ro file");
 
+        // 正对照（Positive Control）：真实普通目录与只读文件，与下方符号链接诱饵及外部目标完全同规则命名
+        let pos_ctrl_dir = staged_root_a.join("s-9001-2-9002");
+        std::fs::create_dir_all(&pos_ctrl_dir).expect("mkdir positive control");
+        let pos_ctrl_file = pos_ctrl_dir.join("1-outside-target.png");
+        std::fs::write(&pos_ctrl_file, b"positive-control-should-be-swept")
+            .expect("write positive control");
+        let mut pos_perms = std::fs::metadata(&pos_ctrl_file)
+            .expect("pos meta")
+            .permissions();
+        pos_perms.set_readonly(true);
+        std::fs::set_permissions(&pos_ctrl_file, pos_perms).expect("set ro pos ctrl");
+
+        // 外部受保护链接目标：目录内文件同样采用可命中真实清扫规则的 `<seq>-<token>.png` 命名
         let outside_dir = root_b.join("outside-target");
         std::fs::create_dir_all(&outside_dir).expect("outside_dir");
-        let outside_file = outside_dir.join("keep.txt");
-        std::fs::write(&outside_file, b"keep-intact").expect("write outside");
-        let decoy = staged_attachments_dir_for_harness(&root_a, "codex").join("decoy-link");
-        #[cfg(unix)]
-        let symlink_created = std::os::unix::fs::symlink(&outside_dir, &decoy).is_ok();
-        #[cfg(windows)]
-        let symlink_created = std::os::windows::fs::symlink_dir(&outside_dir, &decoy).is_ok();
+        let outside_file = outside_dir.join("1-outside-target.png");
+        let outside_bytes = b"\x89PNG\r\n\x1a\noutside-symlink-target-intact".to_vec();
+        std::fs::write(&outside_file, &outside_bytes).expect("write outside");
 
+        // 符号链接诱饵名 `s-9001-1-9002` 严格命中 depth==0 的 `s-<d>-<d>-<d>` 清扫规则
+        let decoy = staged_root_a.join("s-9001-1-9002");
+        #[cfg(unix)]
+        let symlink_res = std::os::unix::fs::symlink(&outside_dir, &decoy);
+        #[cfg(windows)]
+        let symlink_res = std::os::windows::fs::symlink_dir(&outside_dir, &decoy);
+        let symlink_created = match symlink_res {
+            Ok(()) => {
+                assert!(
+                    std::fs::symlink_metadata(&decoy)
+                        .expect("decoy symlink metadata")
+                        .file_type()
+                        .is_symlink(),
+                    "STAGE-004 建链成功后目标必须是真实符号链接"
+                );
+                true
+            }
+            Err(err) => {
+                assert!(
+                    std::env::var_os("AURIGA_REQUIRE_SYMLINK").is_none(),
+                    "STAGE-004 强制符号链接模式（AURIGA_REQUIRE_SYMLINK=1）下建链失败：{err}"
+                );
+                eprintln!(
+                    "STAGE-004 runtime_symlink_subcheck=not-run-privilege-required kind={:?} raw_os_error={:?}",
+                    err.kind(),
+                    err.raw_os_error()
+                );
+                false
+            }
+        };
+
+        // 实例 B 活跃暂存副本
         let live_b = staged_attachments_dir_for_harness(&root_b, "codex")
             .join("s-live-1")
             .join("1-live.png");
+        let live_b_bytes = b"\x89PNG\r\n\x1a\nlive-b-active-copy-bytes".to_vec();
         std::fs::create_dir_all(live_b.parent().expect("parent")).expect("mkdir live_b");
-        std::fs::write(&live_b, b"live-b").expect("write live_b");
+        std::fs::write(&live_b, &live_b_bytes).expect("write live_b");
 
-        let unknown = staged_attachments_dir_for_harness(&root_a, "codex").join("s-unrelated");
+        // 负对照：不命中清扫规则的同级目录不得被删
+        let unknown = staged_root_a.join("s-unrelated");
         std::fs::create_dir_all(&unknown).unwrap();
         let unrelated = unknown.join("1-dead.png");
-        std::fs::write(&unrelated, b"keep").unwrap();
+        let unrelated_bytes = b"keep-unrelated-bytes".to_vec();
+        std::fs::write(&unrelated, &unrelated_bytes).unwrap();
+
         let lock = auriga_platform::lock::DirectoryLock::try_acquire_scoped(
             &root_a.join("host.lock"),
             None,
@@ -1069,19 +1146,48 @@ mod tests {
         .unwrap();
         sweep_orphan_staged_attachments_for_harness(&lock, "codex");
         drop(lock);
-        assert!(unrelated.exists());
-        assert!(!orphan_file.exists());
-        assert!(!orphan_dir.exists());
+
+        // 1) 正对照与真实只读孤儿必须已被清扫
+        assert!(!orphan_file.exists() && !orphan_dir.exists());
+        assert!(
+            !pos_ctrl_file.exists() && !pos_ctrl_dir.exists(),
+            "STAGE-004 配对真实目录正对照 s-9001-2-9002/1-outside-target.png 必须命中规则并被清扫"
+        );
+        // 2) 非规则目录保持逐字节不变
+        assert_eq!(
+            std::fs::read(&unrelated).expect("unrelated"),
+            unrelated_bytes
+        );
+        // 3) 受保护对象全集逐字节不变：工作区原件、链接目标、A/B 永久附件、B 活跃副本
+        assert_eq!(
+            std::fs::read(&ws_orig_a).expect("ws_orig_a"),
+            ws_orig_bytes,
+            "工作区原件必须逐字节不变"
+        );
+        assert_eq!(
+            std::fs::read(&outside_file).expect("outside"),
+            outside_bytes,
+            "链接外部目标文件必须逐字节不变"
+        );
+        assert!(outside_dir.is_dir(), "外部目标目录不得被删除");
         if symlink_created {
-            assert_eq!(
-                std::fs::read_to_string(&outside_file).expect("outside"),
-                "keep-intact"
-            );
-        } else {
-            eprintln!("staged attachment symlink assertion skipped: cannot create test link");
+            eprintln!("STAGE-004 runtime_symlink_subcheck=passed positive_control_swept=true");
         }
-        assert!(authentic_blob.is_file());
-        assert!(live_b.is_file());
+        assert_eq!(
+            std::fs::read(&authentic_blob_a).expect("blob a"),
+            owner_a_blob_bytes,
+            "实例 A 永久附件正本必须逐字节不变"
+        );
+        assert_eq!(
+            std::fs::read(&authentic_blob_b).expect("blob b"),
+            peer_b_blob_bytes,
+            "实例 B 永久附件正本必须逐字节不变"
+        );
+        assert_eq!(
+            std::fs::read(&live_b).expect("live b"),
+            live_b_bytes,
+            "实例 B 活跃副本必须逐字节不变"
+        );
 
         let _ = std::fs::remove_dir_all(&root_a);
         let _ = std::fs::remove_dir_all(&root_b);

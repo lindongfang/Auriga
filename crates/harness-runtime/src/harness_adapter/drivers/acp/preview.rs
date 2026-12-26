@@ -1,15 +1,13 @@
 //! 标准 ACP 历史加载（`session/load`）非阻塞排水与时间线预览条目映射。
 
-use super::dialect::{
-    delegation_parent, subagent_id, translate_acp_update, translate_subagent_delegated,
-};
+use super::dialect::{translate_acp_update, translate_subagent_delegated};
 use crate::logging::redact_sensitive_text;
 use crate::model::{ExternalPreviewBudget, ExternalPreviewEntry, HarnessStreamEvent};
 use crate::model::{PlanChecklistItemStatus, SubagentStatus, TimelineItemKind};
+use auriga_harness_protocol::engines::acp::update::{Update, UpdateKind};
 use auriga_harness_protocol::{
     AcpConnection, AcpDriverError, AcpUpdateEvent, DriverErrorHint, SessionLoadParams,
 };
-use serde_json::Value;
 use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -128,22 +126,20 @@ pub(crate) fn translate_update_to_preview(
     } else {
         return None;
     };
-    let Ok(val) = serde_json::from_str::<Value>(event.update.get()) else {
-        return None;
-    };
-    let update_kind = val.get("sessionUpdate").and_then(Value::as_str);
-    if matches!(update_kind, Some("state_update" | "subagent_turn_finished")) {
+    let val = Update::parse(&event.update).ok()?;
+    let update_kind = val.kind();
+    if matches!(update_kind, UpdateKind::State | UpdateKind::LegacyFinished) {
         return None;
     }
-    let mapped = if update_kind == Some("subagent_delegated") {
-        let child = subagent_id(&val)?;
-        let parent = delegation_parent(&val, event_sid);
+    let mapped = if update_kind == UpdateKind::LegacyDelegation {
+        let child = val.legacy_child()?;
+        let parent = val.legacy_parent(event_sid);
         if !tracker.register_delegation(child, parent) {
             return None;
         }
         translate_subagent_delegated(&val, Some(child), parent, scope_sub, seq_counter)
     } else {
-        translate_acp_update(&val, update_kind, scope_sub, seq_counter)?
+        translate_acp_update(&val, scope_sub, seq_counter)?
     };
     match mapped {
         HarnessStreamEvent::Delta {
@@ -308,20 +304,24 @@ mod tests {
             translate_update_to_preview(&ev, &mut tracker, &mut seq).expect("preview entry");
         assert_eq!(preview.kind, TimelineItemKind::PlanChecklist);
         assert!(!preview.is_complete);
-        assert!(preview.text.contains("[x] "));
-        assert!(preview.text.contains("[~] 检查配置"));
-        assert!(!preview.text.contains("sk-1234567890abcdef"));
+        assert!(preview.text.contains("[x] "), "预览缺少已完成项");
+        assert!(preview.text.contains("[~] 检查配置"), "预览缺少进行中条目");
+        assert!(
+            !preview.text.contains("sk-1234567890abcdef"),
+            "预览含敏感内容"
+        );
     }
 
     #[test]
     fn acp_042_plain_text_plan_update_falls_back_to_reasoning_block() {
         for update_kind in ["plan", "plan_update"] {
-            let payload: Value = serde_json::from_str(&format!(
-                r#"{{"sessionUpdate":"{update_kind}","text":"plain plan note"}}"#
-            ))
-            .expect("json");
-            let mut seq = 0_u64;
-            let event = translate_acp_update(&payload, Some(update_kind), None, &mut seq);
+            let raw = update_event(
+                "root",
+                &format!(r#"{{"sessionUpdate":"{update_kind}","text":"plain plan note"}}"#),
+            );
+            let payload = Update::parse(&raw.update).unwrap();
+            let mut seq = 0;
+            let event = translate_acp_update(&payload, None, &mut seq);
             match event {
                 Some(HarnessStreamEvent::Delta {
                     kind, text_delta, ..

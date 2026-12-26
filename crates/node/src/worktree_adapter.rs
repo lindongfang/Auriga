@@ -106,15 +106,40 @@ impl WorktreePort for HostWorktreeAdapter {
             if trimmed.is_empty() {
                 return None;
             }
+            let started = std::time::Instant::now();
             let opts = self.build_exec_options().await?;
+            let env_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _cancel = CancelQuery(Arc::downgrade(&opts.operation));
             let path = PathBuf::from(trimmed);
-            tokio::task::spawn_blocking(move || probe_git_repo(&path, &opts))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .and_then(|probe| probe.current_branch)
+            let probe_started = std::time::Instant::now();
+            let join_res = tokio::task::spawn_blocking(move || probe_git_repo(&path, &opts)).await;
+            let probe_ms = u64::try_from(probe_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let total_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let (outcome, branch) = match join_res {
+                Ok(Ok(Some(probe))) => {
+                    let has_branch = probe.current_branch.is_some();
+                    (
+                        if has_branch {
+                            "branch"
+                        } else {
+                            "detached_head"
+                        },
+                        probe.current_branch,
+                    )
+                }
+                Ok(Ok(None)) => ("non_repo", None),
+                Ok(Err(_)) => ("probe_error", None),
+                Err(_) => ("join_error", None),
+            };
+            if total_ms >= 1000 || matches!(outcome, "probe_error" | "join_error") {
+                warn!(
+                    env_ms,
+                    probe_ms, total_ms, outcome, "Git 分支探测耗时偏高或未完成"
+                );
+            } else {
+                tracing::debug!(env_ms, probe_ms, total_ms, outcome, "Git 分支探测完成");
+            }
+            branch
         })
     }
 

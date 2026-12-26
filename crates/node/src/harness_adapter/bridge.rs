@@ -675,14 +675,35 @@ impl IntoHost for ext::ExternalPreviewResult {
         }
     }
 }
-struct SessionHandle(Arc<dyn api::HarnessSessionHandle>);
+struct SessionHandle {
+    inner: Arc<dyn api::HarnessSessionHandle>,
+    checks_inputs: bool,
+}
+
 impl cp::HarnessSessionHandle for SessionHandle {
+    fn dispatch_capabilities(&self) -> Option<wire::HarnessCapabilities> {
+        if !self.checks_inputs {
+            return None;
+        }
+        self.inner.effective_capabilities().map(IntoHost::into_host)
+    }
+
+    fn current_binding_capabilities(
+        &self,
+        spec: cp::HarnessLaunchSpec,
+        native: Option<&str>,
+    ) -> Option<wire::HarnessCapabilities> {
+        self.inner
+            .current_binding_capabilities(&spec.into_driver(), native)
+            .map(IntoHost::into_host)
+    }
+
     fn prompt(
         &self,
         text: &str,
         attachment_blob_ids: &[String],
     ) -> cp::BoxFuture<'_, Result<(), wire::ContractErrorCategory>> {
-        let fut = self.0.prompt(text, attachment_blob_ids);
+        let fut = self.inner.prompt(text, attachment_blob_ids);
         Box::pin(async move { fut.await.map_err(IntoHost::into_host) })
     }
     fn prompt_with_effort<'a>(
@@ -692,7 +713,7 @@ impl cp::HarnessSessionHandle for SessionHandle {
         effort: Option<&'a str>,
     ) -> cp::BoxFuture<'a, Result<(), wire::ContractErrorCategory>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .prompt_with_effort(text, attachment_blob_ids, effort)
                 .await
                 .map_err(IntoHost::into_host)
@@ -705,23 +726,25 @@ impl cp::HarnessSessionHandle for SessionHandle {
         options: &'a cp::TurnPromptOptions,
     ) -> cp::BoxFuture<'a, Result<(), wire::ContractErrorCategory>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .prompt_with_options(text, attachment_blob_ids, &options.clone().into_driver())
                 .await
                 .map_err(IntoHost::into_host)
         })
     }
     fn accepts_retained_model(&self) -> Option<bool> {
-        self.0.accepts_retained_model()
+        self.inner.accepts_retained_model()
     }
     fn delivered_initial_config(&self) -> Option<cp::SessionOptionPatch> {
-        self.0.delivered_initial_config().map(IntoHost::into_host)
+        self.inner
+            .delivered_initial_config()
+            .map(IntoHost::into_host)
     }
     fn reported_health(&self) -> Option<cp::HarnessConnectionHealth> {
-        self.0.reported_health().map(IntoHost::into_host)
+        self.inner.reported_health().map(IntoHost::into_host)
     }
     fn connection_health(&self) -> cp::HarnessConnectionHealth {
-        self.0.connection_health().into_host()
+        self.inner.connection_health().into_host()
     }
     fn steer<'a>(
         &'a self,
@@ -730,7 +753,7 @@ impl cp::HarnessSessionHandle for SessionHandle {
         expected_native_turn_id: &'a str,
     ) -> cp::BoxFuture<'a, Result<String, wire::ContractErrorCategory>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .steer(text, attachment_blob_ids, expected_native_turn_id)
                 .await
                 .map_err(IntoHost::into_host)
@@ -741,7 +764,7 @@ impl cp::HarnessSessionHandle for SessionHandle {
         before_native_turn_id: &'a str,
     ) -> cp::BoxFuture<'a, Result<(), wire::ContractErrorCategory>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .revert_thread(before_native_turn_id)
                 .await
                 .map_err(IntoHost::into_host)
@@ -752,7 +775,7 @@ impl cp::HarnessSessionHandle for SessionHandle {
         target: wire::ReviewTargetWire,
     ) -> cp::BoxFuture<'_, Result<String, wire::ContractErrorCategory>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .start_review(target.into_driver())
                 .await
                 .map_err(IntoHost::into_host)
@@ -763,25 +786,25 @@ impl cp::HarnessSessionHandle for SessionHandle {
         patch: &'a cp::SessionOptionPatch,
     ) -> cp::BoxFuture<'a, Result<(), cp::SessionConfigApplyError>> {
         Box::pin(async move {
-            self.0
+            self.inner
                 .set_session_config(&patch.clone().into_driver())
                 .await
                 .map_err(IntoHost::into_host)
         })
     }
     fn requires_runtime_config_reapply_on_resume(&self) -> bool {
-        self.0.requires_runtime_config_reapply_on_resume()
+        self.inner.requires_runtime_config_reapply_on_resume()
     }
 
     /// 建连时已消费的显式配置是否仅驻留句柄。原生已持久化的创建参数不重放。
     fn requires_initial_config_reapply_on_resume(&self) -> bool {
-        self.0.requires_initial_config_reapply_on_resume()
+        self.inner.requires_initial_config_reapply_on_resume()
     }
     fn cancel(&self) -> cp::BoxFuture<'_, Result<(), wire::ContractErrorCategory>> {
-        Box::pin(async move { self.0.cancel().await.map_err(IntoHost::into_host) })
+        Box::pin(async move { self.inner.cancel().await.map_err(IntoHost::into_host) })
     }
     fn shutdown(&self) -> cp::BoxFuture<'_, Result<(), wire::ContractErrorCategory>> {
-        Box::pin(async move { self.0.shutdown().await.map_err(IntoHost::into_host) })
+        Box::pin(async move { self.inner.shutdown().await.map_err(IntoHost::into_host) })
     }
 }
 
@@ -801,44 +824,49 @@ where
     });
     tx
 }
-impl IntoHost for api::StartedHarnessSession {
-    type Host = cp::StartedHarnessSession;
-    fn into_host(self) -> Self::Host {
-        cp::StartedHarnessSession {
-            session: self.session.into_host(),
-            initial_config_applied: self.initial_config_applied,
-        }
+pub(super) fn started_session(
+    started: api::StartedHarnessSession,
+    checks_inputs: bool,
+) -> cp::StartedHarnessSession {
+    cp::StartedHarnessSession {
+        session: opened_session(started.session, checks_inputs),
+        initial_config_applied: started.initial_config_applied,
     }
 }
-impl IntoHost for api::OpenedHarnessSession {
-    type Host = cp::OpenedHarnessSession;
-    fn into_host(self) -> Self::Host {
-        let mut input = self.events;
-        let (tx, events) = mpsc::channel(1);
-        tokio::spawn(async move {
-            let mut jobs = JoinSet::new();
-            loop {
-                tokio::select! {
-                ()=tx.closed()=>break,
-                _=jobs.join_next(),if !jobs.is_empty()=>{},
-                event=input.recv()=>{
-                let Some(event)=event else{break};
-                if tx.send(map_streamevent(event,&mut jobs)).await.is_err(){break}
-                }
-                }
+
+pub(super) fn opened_session(
+    opened: api::OpenedHarnessSession,
+    checks_inputs: bool,
+) -> cp::OpenedHarnessSession {
+    let mut input = opened.events;
+    let (tx, events) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut jobs = JoinSet::new();
+        loop {
+            tokio::select! {
+            ()=tx.closed()=>break,
+            _=jobs.join_next(),if !jobs.is_empty()=>{},
+            event=input.recv()=>{
+            let Some(event)=event else{break};
+            if tx.send(map_streamevent(event,&mut jobs)).await.is_err(){break}
             }
-        });
-        cp::OpenedHarnessSession {
-            native_session_id: self.native_session_id,
-            handle: Arc::new(SessionHandle(self.handle)),
-            events,
-            session_capabilities: self.session_capabilities.map(IntoHost::into_host),
-            initial_model: self.initial_model,
-            initial_permission_mode: self.initial_permission_mode,
-            initial_session_options: self.initial_session_options,
+            }
         }
+    });
+    cp::OpenedHarnessSession {
+        native_session_id: opened.native_session_id,
+        handle: Arc::new(SessionHandle {
+            inner: opened.handle,
+            checks_inputs,
+        }),
+        events,
+        session_capabilities: opened.session_capabilities.map(IntoHost::into_host),
+        initial_model: opened.initial_model,
+        initial_permission_mode: opened.initial_permission_mode,
+        initial_session_options: opened.initial_session_options,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

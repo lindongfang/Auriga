@@ -102,6 +102,12 @@ impl RpcTransport {
         self.runtime.pid()
     }
 
+    /// 非阻塞检查当前是否仍有未释放的待决出站 RPC 请求槽位。
+    #[must_use]
+    pub fn has_pending_requests(&self) -> bool {
+        self.router.has_pending()
+    }
+
     /// 检查底层传输管道与受管子进程句柄是否仍处于活跃可用状态。
     #[must_use]
     pub fn is_alive(&self) -> bool {

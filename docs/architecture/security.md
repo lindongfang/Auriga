@@ -40,6 +40,7 @@
 
 - **WebView 隔离**。不可信内容使用[受控渲染](frontend/coding.md#内容安全)。严格 CSP 禁止外部脚本、内联脚本、动态求值和外部 `connect-src`，禁止主窗口导航到外部地址。仅向本地主窗口开放明确授权的通信与管控命令，不开放通用文件或 Shell 权限。远程连接由桌面 Rust 侧建立。
 - **资源隔离**。`auriga-blob` 精确校验主窗口 `Origin`，固定返回 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff` 和 `Cross-Origin-Resource-Policy: same-site`。非安全位图降级为 `text/plain` 或 `application/octet-stream`，阻断 SVG 和 HTML 执行。
+- **系统剪贴板**　按 [ADR-0049](decisions.md#adr-0049-windows-主窗口剪贴板只写权限) 仅允许 Windows 前台主窗口响应用户显式复制。前台状态本身不能证明用户意图。浏览、恢复、订阅和后台事件不得触发写入。禁止通过本命令读取旧内容、向节点转发或把原文写入日志。
 - **全链路脱敏与运行时附件隔离**：私钥、签名断言、能力令牌与配对码使用脱敏包装类型，默认日志、公开错误、审计记录与测试快照严禁包含提示词、工具参数/输出或文件路径；远程查询 `harness_config_list` 强制抹除宿主机本地物理路径与 `customArgs`（`Debug` 仅记 `custom_args_len`）；Codex 大图 `localImage` 的独立临时副本在写入和交付后均由启动 Auriga 的本机用户私有读写，Unix 模式为 `0600`，驱动修改不回写正本。副本受 `host.lock` 隔离，宿主启动持锁清扫孤儿且严禁跟随符号链接（见[运行时附件](backend/overview.md#运行时附件)与[日志脱敏](operations.md#22-脱敏)）。
 
 ## 5. 已知局限与可选加固边界

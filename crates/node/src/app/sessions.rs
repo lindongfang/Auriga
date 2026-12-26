@@ -122,16 +122,23 @@ impl ControlPlaneApp {
         write: &SessionWriteToken,
         params: SessionPromptParams,
     ) -> Result<SessionPromptAcceptedResult, ContractErrorCategory> {
-        self.session_prompt_detailed(grant, write, params)
-            .await
-            .map_err(Into::into)
+        self.session_prompt_detailed(
+            self.lease_owner(grant),
+            write,
+            params,
+            #[cfg(feature = "test-support")]
+            None,
+        )
+        .await
+        .map_err(Into::into)
     }
 
     pub(super) async fn session_prompt_detailed(
         &self,
-        grant: &ConnectionGrant,
+        owner: super::LeaseOwner,
         _write: &SessionWriteToken,
         params: SessionPromptParams,
+        #[cfg(feature = "test-support")] request_id: Option<String>,
     ) -> Result<SessionPromptAcceptedResult, PromptError> {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest.into());
@@ -146,42 +153,47 @@ impl ControlPlaneApp {
                     effort: params.effort,
                     turn_options: params.turn_options,
                 },
-                grant.client_id().to_owned(),
+                owner,
+                #[cfg(feature = "test-support")]
+                request_id,
             )
             .await
     }
 
     /// 向处于活跃执行中的原生回合发送实时插话纠偏（需持 [`SessionWriteToken`] 与 [`ConnectionGrant`]）。
     ///
-    /// 复用与 `session_prompt` 一致的附件租约转正机制（严格校验权威 `grant.client_id()`），随后并发注入活跃连接。
+    /// 由目标会话执行体确认活跃回合后，使用已准入的 `grant.client_id()` 认领本次附件。
     ///
     /// # Errors
     ///
     /// 会话无活跃可插话回合、引擎不支持、附件非法/越权或对端业务拒绝时返回对应错误。
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn session_steer(
         &self,
         grant: &ConnectionGrant,
+        write: &SessionWriteToken,
+        params: SessionSteerParams,
+    ) -> Result<SessionSteeredResult, ContractErrorCategory> {
+        self.session_steer_in_group(self.lease_owner(grant), write, params)
+            .await
+    }
+
+    pub(super) async fn session_steer_in_group(
+        &self,
+        owner: super::LeaseOwner,
         _write: &SessionWriteToken,
         params: SessionSteerParams,
     ) -> Result<SessionSteeredResult, ContractErrorCategory> {
         if params.text.trim().is_empty() {
             return Err(ContractErrorCategory::InvalidRequest);
         }
-        if !params.attachment_blob_ids.is_empty() {
-            self.session_hub
-                .ensure_session_ready(&params.session_id)
-                .await?;
-            let blob_lease = Arc::clone(&self.blob_lease);
-            let blob_ids = params.attachment_blob_ids.clone();
-            let sid = params.session_id.clone();
-            let owner = grant.client_id().to_owned();
-            let now_ms = current_unix_ms();
-            spawn_blocking(move || blob_lease.claim_for_session(&blob_ids, &sid, &owner, now_ms))
-                .await
-                .map_err(|_| ContractErrorCategory::InternalUnavailable)??;
-        }
         self.session_hub
-            .steer_session(&params.session_id, params.text, params.attachment_blob_ids)
+            .steer_session_in_group(
+                &params.session_id,
+                params.text,
+                params.attachment_blob_ids,
+                owner,
+            )
             .await
     }
 

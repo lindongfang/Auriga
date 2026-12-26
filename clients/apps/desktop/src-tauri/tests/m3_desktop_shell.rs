@@ -5,6 +5,14 @@
 #[path = "../../../../../crates/node/tests/support/mod.rs"]
 mod support;
 
+#[cfg(windows)]
+#[path = "m3_desktop_shell/attachment.rs"]
+mod attachment;
+#[path = "m3_desktop_shell/ingress_boundary.rs"]
+mod ingress_boundary;
+#[path = "m3_desktop_shell/request_stall.rs"]
+mod request_stall;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -67,26 +75,6 @@ fn build_test_paths(root: &TempTestDir) -> (HostPaths, PathBuf) {
         HostPaths::from_data_dir(data_dir, log_dir).expect("from_data_dir"),
         workspace,
     )
-}
-
-fn shutdown_daemon_and_wait(data_dir: &Path, log_dir: &Path) {
-    let paths = HostPaths::from_data_dir(data_dir, log_dir).expect("paths");
-    let endpoint = LocalOwnerEndpoint::for_data_dir(data_dir).expect("endpoint");
-    let _ = execute_local_admin_rpc(
-        &endpoint,
-        CommandPayload::HostShutdown(EmptyCommandParams {}),
-        Duration::from_secs(5),
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if LocalOwnerStream::try_connect(&endpoint).is_err()
-            && let Ok(lock) = DirectoryLock::try_acquire(&paths.lock_file, None)
-        {
-            drop(lock);
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -508,112 +496,10 @@ async fn desk_002_attached_pipe_lifecycle_lock_safety_close_guard_and_disconnect
         "CARGO_BIN_EXE_auri-desktop 与 CARGO_BIN_EXE_auri 必须位于同级目录以通过默认受托路径核验"
     );
 
-    let tmp_smoke = TempTestDir::new("desk002-real-smoke");
-    let smoke_data = tmp_smoke.sub("data");
-    let smoke_logs = tmp_smoke.sub("logs");
-
-    let cold_out = Command::new(&debug_desktop)
-        .args([
-            "--data-dir",
-            &smoke_data.display().to_string(),
-            "--log-dir",
-            &smoke_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run debug auri-desktop cold smoke");
-    assert!(
-        cold_out.status.success(),
-        "真实桌面壳冷启动冒烟失败 {:?}: stderr={}",
-        cold_out.status,
-        String::from_utf8_lossy(&cold_out.stderr)
-    );
-
-    // 确认关闭桌面窗口后，后台 auri daemon 仍保持运行并响应 status。
-    let smoke_endpoint = LocalOwnerEndpoint::for_data_dir(&smoke_data).expect("smoke endpoint");
-    assert!(
-        LocalOwnerStream::try_connect(&smoke_endpoint).is_ok(),
-        "桌面壳关窗退出后，后台守护进程应继续存活"
-    );
-    let status_before_hot = Command::new(&debug_auri)
-        .args([
-            "status",
-            "--json",
-            "--data-dir",
-            &smoke_data.display().to_string(),
-        ])
-        .output()
-        .expect("auri status before hot attach");
-    assert!(status_before_hot.status.success());
-
-    let hot_out = Command::new(&debug_desktop)
-        .args([
-            "--data-dir",
-            &smoke_data.display().to_string(),
-            "--log-dir",
-            &smoke_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("run debug auri-desktop hot smoke");
-    assert!(
-        hot_out.status.success(),
-        "真实桌面壳热附着冒烟失败 {:?}: stderr={}",
-        hot_out.status,
-        String::from_utf8_lossy(&hot_out.stderr)
-    );
-    shutdown_daemon_and_wait(&smoke_data, &smoke_logs);
+    startup::debug_smoke(debug_desktop.parent().unwrap());
 
     // 3.3 后台真实 auri daemon 被 OS 强杀时，对端通道立即观测到 EOF 断连且绝不删改 host.lock。
-    let tmp_kill = TempTestDir::new("desk002-daemon-kill");
-    let kill_data = tmp_kill.sub("data");
-    let kill_logs = tmp_kill.sub("logs");
-    let mut daemon_child = Command::new(&debug_auri)
-        .args([
-            "daemon",
-            "start",
-            "--foreground",
-            "--data-dir",
-            &kill_data.display().to_string(),
-            "--log-dir",
-            &kill_logs.display().to_string(),
-        ])
-        .spawn()
-        .expect("spawn foreground auri daemon for kill test");
-    let kill_ep = LocalOwnerEndpoint::for_data_dir(&kill_data).expect("kill endpoint");
-    let mut watch_stream = {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(s) = LocalOwnerStream::try_connect(&kill_ep) {
-                break s;
-            }
-            assert!(Instant::now() < deadline, "等待测试守护进程就绪超时");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let hello_bytes = encode_frame_bytes(&ClientFrame::Hello {
-        hello: HelloFrame::current(ClientKind::LocalAdminCli),
-        device_assertion: None,
-    })
-    .expect("encode hello");
-    watch_stream.write_all(&hello_bytes).expect("write hello");
-    watch_stream.flush().expect("flush hello");
-    let welcome = read_frame::<_, ServerFrame>(&mut watch_stream).expect("read welcome");
-    assert!(matches!(welcome, ServerFrame::Welcome { .. }));
-
-    daemon_child.kill().expect("OS kill background daemon");
-    let _ = daemon_child.wait();
-
-    // 强杀后读取通道必须明确报 EOF / 断开错误，同时 host.lock 依然存在不被私自删除。
-    let eof_res = read_frame::<_, ServerFrame>(&mut watch_stream);
-    assert!(
-        eof_res.is_err(),
-        "强杀后台守护后连接读取必须返回 EOF 断连错误"
-    );
-    assert!(
-        kill_data.join("host.lock").exists(),
-        "后台守护意外强杀后客户端不得私自删除 host.lock"
-    );
+    startup::standalone::check_foreground_disconnect(&debug_auri).await;
 }
 
 fn median_ms(samples: &mut [f64]) -> f64 {
@@ -633,11 +519,8 @@ fn parse_smoke_metrics(stdout: &[u8]) -> (f64, f64) {
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or_else(|| {
-            panic!("auri-desktop --smoke-exit-after-ready 未输出耗时 JSON: {text:?}")
-        });
-    let json: Value = serde_json::from_str(line)
-        .unwrap_or_else(|err| panic!("解析 auri-desktop 耗时 JSON 失败 ({err}): {line:?}"));
+        .unwrap_or_else(|| panic!("auri-desktop --smoke-exit-after-ready 未输出耗时 JSON"));
+    let json: Value = serde_json::from_str(line).expect("解析 auri-desktop 耗时 JSON 失败");
     let attach = json["attachHandshakeMs"]
         .as_f64()
         .expect("missing attachHandshakeMs");
@@ -645,168 +528,16 @@ fn parse_smoke_metrics(stdout: &[u8]) -> (f64, f64) {
     (attach, ready)
 }
 
+#[path = "m3_desktop_shell/disconnect.rs"]
+mod disconnect;
+
+#[path = "m3_desktop_shell/startup.rs"]
+mod startup;
+
 #[test]
 #[ignore = "DESK-003: M3 desktop shell release startup/attach baseline"]
 fn desk_003_release_cold_start_and_hot_attach_baseline() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .ancestors()
-        .find(|dir| {
-            dir.join("Cargo.lock").is_file() && dir.join("crates/node/Cargo.toml").is_file()
-        })
-        .expect("workspace root")
-        .to_path_buf();
-    let release_dir = PathBuf::from(env!("CARGO_BIN_EXE_auri-desktop"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("target dir")
-        .join("release");
-    let desktop_bin = if cfg!(windows) {
-        release_dir.join("auri-desktop.exe")
-    } else {
-        release_dir.join("auri-desktop")
-    };
-    let daemon_bin = if cfg!(windows) {
-        release_dir.join("auri.exe")
-    } else {
-        release_dir.join("auri")
-    };
-
-    // 防假阳性断言：缺失对应 Release 产物立即显式失败。
-    assert!(
-        desktop_bin.is_file(),
-        "DESK-003 前置失败：未找到 Release 桌面二进制 {}（请先执行 `npm run build:web && cargo build --release -p auriga-node -p auriga-desktop --bin auri-desktop --bin auri --locked`）",
-        desktop_bin.display()
-    );
-    assert!(
-        daemon_bin.is_file(),
-        "DESK-003 前置失败：未找到 Release 守护二进制 {}",
-        daemon_bin.display()
-    );
-
-    // 5 轮冷启动样本：每轮从全新隔离 data/log 目录冷启 auri-desktop（自动拉起 auri daemon 并完成 WebView 首屏就绪）到 --smoke-exit-after-ready 退出。
-    let mut cold_attach_ms = Vec::with_capacity(5);
-    let mut cold_total_ms = Vec::with_capacity(5);
-    let mut cold_first_ready_ms = Vec::with_capacity(5);
-    for round in 0..5 {
-        let tmp = TempTestDir::new(&format!("desk003-cold-{round}"));
-        let data_dir = tmp.sub("data");
-        let log_dir = tmp.sub("logs");
-        let t0 = Instant::now();
-        let output = Command::new(&desktop_bin)
-            .args([
-                "--data-dir",
-                &data_dir.display().to_string(),
-                "--log-dir",
-                &log_dir.display().to_string(),
-                "--smoke-exit-after-ready",
-            ])
-            .output()
-            .expect("spawn release auri-desktop cold");
-        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            output.status.success(),
-            "DESK-003 冷启动第 {round} 轮失败: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let (attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
-        cold_attach_ms.push(attach_ms);
-        cold_total_ms.push(total_ms);
-        cold_first_ready_ms.push(first_ready_ms);
-        shutdown_daemon_and_wait(&data_dir, &log_dir);
-    }
-
-    // 5 轮热附着样本：预先存在健康后台守护时连续启动 auri-desktop，记录热附着握手耗时与完整首屏/进程退出耗时。
-    let tmp_hot = TempTestDir::new("desk003-hot");
-    let hot_data = tmp_hot.sub("data");
-    let hot_logs = tmp_hot.sub("logs");
-    let warmup = Command::new(&desktop_bin)
-        .args([
-            "--data-dir",
-            &hot_data.display().to_string(),
-            "--log-dir",
-            &hot_logs.display().to_string(),
-            "--smoke-exit-after-ready",
-        ])
-        .output()
-        .expect("warmup hot daemon");
-    assert!(
-        warmup.status.success(),
-        "DESK-003 热附着预热失败: stderr={}",
-        String::from_utf8_lossy(&warmup.stderr)
-    );
-
-    let mut hot_attach_handshake_ms = Vec::with_capacity(5);
-    let mut hot_first_ready_ms = Vec::with_capacity(5);
-    let mut hot_total_process_ms = Vec::with_capacity(5);
-    for round in 0..5 {
-        let t0 = Instant::now();
-        let output = Command::new(&desktop_bin)
-            .args([
-                "--data-dir",
-                &hot_data.display().to_string(),
-                "--log-dir",
-                &hot_logs.display().to_string(),
-                "--smoke-exit-after-ready",
-            ])
-            .output()
-            .expect("spawn release auri-desktop hot");
-        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(
-            output.status.success(),
-            "DESK-003 热附着第 {round} 轮失败: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let (attach_ms, first_ready_ms) = parse_smoke_metrics(&output.stdout);
-        hot_attach_handshake_ms.push(attach_ms);
-        hot_first_ready_ms.push(first_ready_ms);
-        hot_total_process_ms.push(total_ms);
-    }
-    shutdown_daemon_and_wait(&hot_data, &hot_logs);
-
-    let cold_total_median = median_ms(&mut cold_total_ms.clone());
-    let cold_ready_median = median_ms(&mut cold_first_ready_ms.clone());
-    let hot_handshake_median = median_ms(&mut hot_attach_handshake_ms.clone());
-    let hot_ready_median = median_ms(&mut hot_first_ready_ms.clone());
-    let hot_total_median = median_ms(&mut hot_total_process_ms.clone());
-
-    let out_dir = repo_root
-        .join("testing")
-        .join("runs")
-        .join("m3-desktop-shell-and-foundation");
-    fs::create_dir_all(&out_dir).expect("create testing runs dir");
-    let record = serde_json::json!({
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "coldAttachHandshakeMs": cold_attach_ms,
-        "coldTotalProcessMs": cold_total_ms,
-        "coldTotalProcessMedianMs": cold_total_median,
-        "coldFirstReadyMs": cold_first_ready_ms,
-        "coldFirstReadyMedianMs": cold_ready_median,
-        "coldBudgetMs": 1500.0,
-        "hotAttachHandshakeMs": hot_attach_handshake_ms,
-        "hotAttachHandshakeMedianMs": hot_handshake_median,
-        "hotFirstReadyMs": hot_first_ready_ms,
-        "hotFirstReadyMedianMs": hot_ready_median,
-        "hotTotalProcessMs": hot_total_process_ms,
-        "hotTotalProcessMedianMs": hot_total_median,
-        "hotAttachBudgetMs": 300.0,
-    });
-    fs::write(
-        out_dir.join("desk-003-baseline.json"),
-        serde_json::to_vec_pretty(&record).expect("serialize desk-003 baseline"),
-    )
-    .expect("write desk-003-baseline.json");
-    println!("DESK-003 baseline: {record}");
-
-    assert!(
-        cold_ready_median <= 1500.0 && cold_total_median <= 1500.0,
-        "DESK-003 冷启动中位数超标：ready={cold_ready_median:.2} ms, total={cold_total_median:.2} ms > 1500 ms"
-    );
-    assert!(
-        hot_handshake_median <= 300.0,
-        "DESK-003 守护就绪时桌面热附着握手中位数超标：{hot_handshake_median:.2} ms > 300 ms（样本：{hot_attach_handshake_ms:?}）"
-    );
+    startup::baseline();
 }
 
 #[test]
@@ -839,6 +570,7 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         "desktop_stage_ephemeral_blob",
         "desktop_query_close_guard",
         "desktop_pick_directory",
+        "desktop_write_clipboard_text",
         "desktop_confirm_close_window",
         "desktop_reconnect_host",
         "desktop_remote_send_frame",
@@ -893,8 +625,9 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
     assert!(
         !host_cargo_raw.contains("tauri-plugin-shell")
             && !host_cargo_raw.contains("tauri-plugin-fs")
-            && !host_cargo_raw.contains("tauri-plugin-dialog"),
-        "auriga-desktop 严禁引入宽泛 Shell、全盘文件系统或对话框 Tauri 插件"
+            && !host_cargo_raw.contains("tauri-plugin-dialog")
+            && !host_cargo_raw.contains("tauri-plugin-clipboard-manager"),
+        "auriga-desktop 严禁引入宽泛 Shell、全盘文件系统、对话框或剪贴板读写 Tauri 插件"
     );
 
     // 3. 验证反例均被守卫拒绝（含缺失白名单、dialog: 越权与已移除启动模式权限回流）。
@@ -905,13 +638,26 @@ fn desk_004_desktop_shell_csp_capabilities_and_navigation_guards() {
         )
         .is_err()
     );
-    let all_perms = r#""core:event:allow-listen","core:event:allow-unlisten","core:window:allow-start-dragging","core:window:allow-internal-toggle-maximize","core:window:allow-is-maximized","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","allow-desktop-remote-send-frame","allow-desktop-remote-nodes-list","allow-desktop-preview-pairing-code","allow-desktop-submit-pairing","allow-desktop-poll-pairing","allow-desktop-connect-remote-node","allow-desktop-disconnect-remote-node","allow-desktop-remove-remote-node","allow-desktop-probe-remote-connections","allow-desktop-inspect-tls-cert""#;
+    let all_perms = r#""core:event:allow-listen","core:event:allow-unlisten","core:window:allow-start-dragging","core:window:allow-internal-toggle-maximize","core:window:allow-is-maximized","core:window:allow-minimize","core:window:allow-toggle-maximize","core:window:allow-close","allow-desktop-bootstrap-state","allow-desktop-send-frame","allow-desktop-stage-ephemeral-blob","allow-desktop-query-close-guard","allow-desktop-pick-directory","allow-desktop-write-clipboard-text","allow-desktop-confirm-close-window","allow-desktop-reconnect-host","allow-desktop-remote-send-frame","allow-desktop-remote-nodes-list","allow-desktop-preview-pairing-code","allow-desktop-submit-pairing","allow-desktop-poll-pairing","allow-desktop-connect-remote-node","allow-desktop-disconnect-remote-node","allow-desktop-remove-remote-node","allow-desktop-probe-remote-connections","allow-desktop-inspect-tls-cert""#;
     assert!(
         validate_capabilities_json(&format!(
             r#"{{"windows":["main"],"permissions":[{all_perms},"dialog:allow-open"]}}"#
         ))
         .is_err()
     );
+    for forbidden_clip_perm in [
+        "clipboard-manager:allow-read-text",
+        "allow-desktop-read-clipboard-text",
+        "clipboard:allow-read",
+    ] {
+        assert!(
+            validate_capabilities_json(&format!(
+                r#"{{"windows":["main"],"permissions":[{all_perms},"{forbidden_clip_perm}"]}}"#
+            ))
+            .is_err(),
+            "validate_capabilities_json 必须拒绝剪贴板读取或宽泛插件权限: {forbidden_clip_perm}"
+        );
+    }
     assert!(
         validate_capabilities_json(&format!(
             r#"{{"windows":["main"],"permissions":[{all_perms},"core:window:allow-destroy"]}}"#
@@ -2992,6 +2738,7 @@ fn desk_bootstrap_state_separates_desktop_and_local_host_versions() {
     assert_eq!(local.protocol_version, PROTOCOL_VERSION);
 
     let boot_json = serde_json::to_value(&boot).expect("serialize DesktopBootstrapState");
+    assert_eq!(boot_json["nativeClipboardWrite"], cfg!(windows));
     assert_eq!(boot_json["desktopProductVersion"], PRODUCT_VERSION);
     assert_eq!(boot_json["desktopProtocolVersion"], PROTOCOL_VERSION);
     assert_eq!(boot_json["productVersion"], legacy_daemon_version);

@@ -76,6 +76,9 @@ impl FactoryBackend {
     ) -> Result<(), DriverError> {
         let Some(declarations) = &self.declarations else {
             if self.observations.current_open(spec, id, previous) {
+                opened.handle = Arc::new(super::session::BoundSession::legacy(Arc::clone(
+                    &opened.handle,
+                )));
                 return Ok(());
             }
             let _ = opened.handle.shutdown().await;
@@ -88,25 +91,27 @@ impl FactoryBackend {
                 driver_track: DriverTrack::Native,
                 ..Default::default()
             });
-        let capabilities = self.project(raw, true);
-        let Some(binding) = self.observations.replace(
-            spec,
-            id,
-            previous,
-            opened.native_session_id.as_deref(),
-            capabilities.clone(),
+        let mut capabilities = self.project(raw, true);
+        let Some(handle) = super::session::BoundSession::bind(
+            opened.handle.clone(),
+            &mut capabilities,
+            declarations,
+            delivered,
+            |op| self.available(op),
+            |binding| {
+                self.observations.replace(
+                    spec,
+                    id,
+                    previous,
+                    opened.native_session_id.as_deref(),
+                    binding,
+                )
+            },
         ) else {
             let _ = opened.handle.shutdown().await;
             return Err(DriverError::InternalUnavailable);
         };
-        opened.handle = Arc::new(super::session::BoundSession::new(
-            opened.handle.clone(),
-            binding,
-            capabilities.clone(),
-            declarations,
-            delivered,
-            |op| self.available(op),
-        ));
+        opened.handle = Arc::new(handle);
         opened.session_capabilities = Some(capabilities);
         Ok(())
     }
@@ -133,33 +138,63 @@ impl FactoryBackend {
         let Some(decl) = &self.declarations else {
             return Ok(None);
         };
-        if binding.denied(op) || !self.available(op) {
+        if binding.denied(op) {
             return Ok(Some(false));
         }
-        match decl.get(op) {
+        let mode = decl.get(op);
+        // 缓存的肯定仍须有真实入口。检查驱动时不持有索引锁或结果表锁。
+        let needs_content = op == C::StructuredContent
+            && (mode == D::Fixed || binding.observed(op) == O::Supported);
+        let available = self.available(op) && (!needs_content || binding.has_content_entry());
+        if !self.observations.current(spec, id, binding) {
+            return Err(DriverError::InternalUnavailable);
+        }
+        if !available {
+            binding.deny(op);
+            return Ok(Some(false));
+        }
+        match mode {
             D::Unsupported => return Ok(Some(false)),
-            D::Fixed => return Ok(Some(true)),
+            D::Fixed => return Ok(Some(!binding.denied(op))),
             D::Negotiated => {}
         }
         let slot = binding.flight(op);
+        let current_denial = || {
+            if !self.observations.current(spec, id, binding) {
+                return Err(DriverError::InternalUnavailable);
+            }
+            Ok(binding.denied(op))
+        };
         let observed = slot
             .get_or_try_init(|| async {
-                let driver = self.instance()?;
-                if !Self::implements(driver.as_ref(), op) {
+                // 取消或失败后，等待者仍可能持有已被实发否定替换的旧槽。
+                if current_denial()? {
                     return Ok(O::Unsupported);
                 }
-                match driver.negotiate(op, spec, id).await {
+                let driver = self.instance()?;
+                let implemented = Self::implements(driver.as_ref(), op);
+                // 自定义入口检查允许回调，期间原记录可能被替换或收窄。
+                if current_denial()? || !implemented {
+                    return Ok(O::Unsupported);
+                }
+                let answer = match driver.negotiate(op, spec, id).await {
                     Ok(O::Unknown) if op == C::Resume => Ok(O::Unknown),
                     Ok(O::Unknown) => Err(DriverError::InternalUnavailable),
                     Err(DriverError::CapabilityUnsupported) => Ok(O::Unsupported),
                     other => other,
-                }
+                }?;
+                // 句柄可同步读取此槽。核实反证、入口和原记录之后，才让肯定可见。
+                let denied = answer == O::Unsupported
+                    || !Self::implements(driver.as_ref(), op)
+                    || (op == C::StructuredContent && !binding.has_content_entry());
+                Ok(if current_denial()? || denied {
+                    O::Unsupported
+                } else {
+                    answer
+                })
             })
             .await?;
-        if !self.observations.current(spec, id, binding) {
-            return Err(DriverError::InternalUnavailable);
-        }
-        if binding.denied(op) || !self.available(op) {
+        if current_denial()? {
             return Ok(Some(false));
         }
         Ok(match observed {
@@ -168,6 +203,13 @@ impl FactoryBackend {
             O::Unsupported => Some(false),
         })
     }
+}
+
+pub(super) fn invalid_model(value: &str) -> bool {
+    value.trim().is_empty()
+        || value.len() > 512
+        || value.chars().count() > 256
+        || value.chars().any(char::is_control)
 }
 
 pub(super) fn safe_key(key: &str) -> bool {
@@ -220,13 +262,7 @@ impl FactoryBackend {
         {
             return Err(DriverError::CapabilityUnsupported);
         }
-        if config.model.as_ref().is_some_and(|s| {
-            s.trim().is_empty()
-                || s.len() > 512
-                || s.chars().count() > 256
-                || s.chars().any(char::is_control)
-        }) || config.session_options.len() > 32
-        {
+        if config.model.as_deref().is_some_and(invalid_model) || config.session_options.len() > 32 {
             return Err(DriverError::InvalidRequest);
         }
         if config.is_empty() {
@@ -271,10 +307,10 @@ impl FactoryBackend {
             config.permission_mode = None;
         }
         config.session_options.retain(|key, value| {
-            !caps
-                .option_descriptors
+            caps.option_descriptors
                 .iter()
-                .any(|d| &d.key == key && d.default_value.as_ref() == Some(value))
+                .find(|d| &d.key == key)
+                .is_none_or(|d| d.default_value.as_ref() != Some(value))
         });
         Ok(())
     }

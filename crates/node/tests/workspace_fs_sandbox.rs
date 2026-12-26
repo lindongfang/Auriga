@@ -628,7 +628,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     let noop_blob = Arc::new(auriga_node::test_support::blob::NoopBlobLeasePort);
     let adapter = HostWorkspaceFsAdapter::new(Arc::clone(&registry), noop_blob);
 
-    // 1. 真实临时 Git 仓库：Modified(+3/-1)、Added(中文空格)、Deleted、重命名、二进制变更、重型目录、pathPrefix 段边界。
+    // 1. 真实临时 Git 仓库（保留原有 +4/-1 覆盖）：Modified(+4/-1)、Added(中文空格)、Deleted、重命名、二进制变更、重型目录、pathPrefix 段边界。
     let repo = tmp.sub("repo_main");
     init_local_git_repo(&repo);
     fs::create_dir_all(repo.join("src")).expect("src");
@@ -643,7 +643,7 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "initial"]);
 
-    // 制造变更：Modified (+3/-1)、Added（未跟踪中文空格）、Deleted、Rename、二进制更新、以及重型构建目录。
+    // 制造变更：Modified (+4/-1)、Added（未跟踪中文空格）、Deleted、Rename、二进制更新、以及重型构建目录。
     fs::write(
         repo.join("src/lib.rs"),
         "line1\nchanged2\nadded_a\nadded_b\nadded_c\nline3\n",
@@ -738,6 +738,92 @@ fn daem_031_managed_git_stats_non_git_fallback_heavy_skip_and_bounded_frame() {
             .files
             .iter()
             .any(|e| e.path.starts_with("src_other/"))
+    );
+
+    // 1b. DAEM-031 验收正文精确 +3/-1 独立真实临时 Git 仓库样本（含中文/空格路径、段边界与控制帧预算验证）。
+    let repo_exact = tmp.sub("repo_exact_3_1");
+    init_local_git_repo(&repo_exact);
+    fs::create_dir_all(repo_exact.join("src")).expect("exact src");
+    fs::create_dir_all(repo_exact.join("src_other")).expect("exact src_other");
+    fs::create_dir_all(repo_exact.join("docs")).expect("exact docs");
+    fs::write(repo_exact.join("src/lib.rs"), "line1\nline2\nline3\n").expect("exact lib.rs");
+    fs::write(repo_exact.join("src_other/keep.rs"), "pub fn keep() {}\n").expect("exact src_other");
+    fs::write(repo_exact.join("docs/old.md"), "to delete\n").expect("exact old.md");
+    run_git(&repo_exact, &["add", "."]);
+    run_git(&repo_exact, &["commit", "-m", "initial exact 3-1"]);
+
+    // 精确删 1 行（line2）、增 3 行（changed2/added_a/added_b）=> +3/-1。
+    fs::write(
+        repo_exact.join("src/lib.rs"),
+        "line1\nchanged2\nadded_a\nadded_b\nline3\n",
+    )
+    .expect("exact modify +3/-1");
+    fs::write(repo_exact.join("src/新增 文件.rs"), "pub fn zh() {}\n").expect("exact zh file");
+    fs::remove_file(repo_exact.join("docs/old.md")).expect("exact delete old.md");
+
+    let repo_exact_canon = repo_exact.canonicalize().expect("canon exact repo");
+    let exact_res = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-git-exact".to_owned(),
+            canonical_workspace_path: repo_exact_canon.to_string_lossy().into_owned(),
+            changed_only: false,
+            path_prefix: None,
+        })
+        .expect("exact list_files");
+    assert_eq!(exact_res.changes_available, Some(true));
+    assert!(!exact_res.truncated);
+    let exact_lib = exact_res
+        .files
+        .iter()
+        .find(|e| e.path == "src/lib.rs")
+        .expect("exact src/lib.rs");
+    assert_eq!(
+        exact_lib.change_kind,
+        Some(WorkspaceFileChangeKind::Modified)
+    );
+    assert_eq!(exact_lib.additions, Some(3), "精确样本必须为 +3");
+    assert_eq!(exact_lib.deletions, Some(1), "精确样本必须为 -1");
+    assert_eq!(
+        exact_res
+            .files
+            .iter()
+            .find(|e| e.path == "src/新增 文件.rs")
+            .and_then(|e| e.change_kind),
+        Some(WorkspaceFileChangeKind::Added)
+    );
+    assert_eq!(
+        exact_res
+            .files
+            .iter()
+            .find(|e| e.path == "docs/old.md")
+            .and_then(|e| e.change_kind),
+        Some(WorkspaceFileChangeKind::Deleted)
+    );
+    let exact_src = adapter
+        .list_files(&WorkspaceFilesListRequest {
+            session_id: "s-git-exact".to_owned(),
+            canonical_workspace_path: repo_exact_canon.to_string_lossy().into_owned(),
+            changed_only: true,
+            path_prefix: Some("src".to_owned()),
+        })
+        .expect("exact src changed");
+    assert_eq!(exact_src.files.len(), 2);
+    assert!(
+        exact_src
+            .files
+            .iter()
+            .all(|e| e.path.starts_with("src/") && !e.path.starts_with("src_other/"))
+    );
+    let exact_frame = auriga_protocol::codec::encode_frame_bytes(&ServerFrame::CommandResult {
+        request_id: "req-daem031-exact".to_owned(),
+        outcome: auriga_protocol::CommandOutcome::Ok {
+            response: auriga_protocol::CommandResponse::WorkspaceFilesList(exact_res),
+        },
+    })
+    .expect("encode exact frame");
+    assert!(
+        exact_frame.len() < auriga_protocol::MAX_CONTROL_FRAME_BYTES,
+        "编码控制帧必须严格小于 256 KiB 上限"
     );
 
     // 2. 子目录工作区映射（packages/core/）校验 status 与 diff --numstat 同步裁剪。
@@ -987,6 +1073,17 @@ impl BlobLeasePort for FailSecondStageBlobPort {
     ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
         self.inner
             .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+    }
+
+    fn claim_for_input(
+        &self,
+        blob_ids: &[String],
+        root_session_id: &str,
+        owner_client_id: &str,
+        permit: auriga_node::test_support::blob::InputClaim,
+    ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+        self.inner
+            .claim_for_input(blob_ids, root_session_id, owner_client_id, permit)
     }
 
     fn release_ephemeral(

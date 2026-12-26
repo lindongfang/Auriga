@@ -1,7 +1,7 @@
 //! 普通目录单次清理权。业务方已经证明归属，平台仅验证目录与身份。
 use super::{
-    Arc, Budget, Directory, DirectoryIdentity, Disposition, Exclusive, Fault, Kind, Path, Report,
-    Selection, os, valid,
+    Arc, Budget, Directory, DirectoryIdentity, Exclusive, Fault, Kind, Path, Report, Selection, os,
+    valid,
 };
 
 /// 一次性授权不能用于重建的同名对象。
@@ -73,6 +73,8 @@ impl Binding<'_> {
         let handle = os::root(base)?;
         let parent = Arc::new(Directory {
             path: base.into(),
+            #[cfg(windows)]
+            native_path: base.into(),
             pin: DirectoryIdentity::bind(handle)?,
             parent: None,
             private: false,
@@ -99,7 +101,7 @@ impl TreeCleanup<'_> {
         let result = (|| {
             let dir = loop {
                 match scope.pin(budget) {
-                    Err(e) if e.disposition() == Disposition::RetryWithIdentity => {
+                    Err(e) if budget.should_retry(e) => {
                         budget.retry()?;
                     }
                     other => break other?,

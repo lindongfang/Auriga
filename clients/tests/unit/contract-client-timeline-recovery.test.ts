@@ -1,8 +1,8 @@
-import { createWorkbenchStore, historyPosition } from "../../apps/desktop/src/workbench/workbench-store.js";
 import { describe, expect, it } from "vitest";
 import {
   FrameSessionTransport,
   MultiNodeSessionStore,
+  TimelineIndex,
   PROTOCOL_VERSION,
   applyHistoryPage,
   applyInitialHistory,
@@ -562,6 +562,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t1",
         anchorSeq: 1,
         lastItemEventSeq: 1,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -581,6 +583,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t2",
         anchorSeq: 2,
         lastItemEventSeq: 2,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -600,6 +604,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t3",
         anchorSeq: 3,
         lastItemEventSeq: 3,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -619,6 +625,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t4",
         anchorSeq: 4,
         lastItemEventSeq: 4,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -638,6 +646,8 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
         itemKey: "t5",
         anchorSeq: 5,
         lastItemEventSeq: 5,
+        createdAtMs: null,
+        diagnosticNotice: null,
         turnIndex: 0,
         kind: "tool_call" as const,
         isComplete: true,
@@ -693,12 +703,41 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
     expect(summary.totalLines).toBe(40);
   });
 
+  it("VTOOL-001 资源标识按协议字符集完整匹配，不截取非法长串或路径前缀", () => {
+    const start = "auriga-blob://localhost/";
+    const windows = "http://auriga-blob.localhost/";
+    const min = "a".repeat(15) + "-";
+    const max = "b".repeat(63) + "-";
+    const exact = "c".repeat(64);
+    for (const scheme of [start, windows]) {
+      expect(extractBlobReferences(scheme + min)).toEqual([min]);
+      expect(extractBlobReferences(scheme + max)).toEqual([max]);
+      expect(extractBlobReferences("(" + scheme + exact + ").")).toEqual([exact]);
+      expect(extractBlobReferences(scheme + min + "。")).toEqual([min]);
+      for (const suffix of ["-", "-d", "X", "_", ".txt", "/part", "\\part", "%20", "?next", "#part",
+        "+extra", "@extra", ":80", "&tail", "=more", "中"]) {
+        expect(extractBlobReferences(scheme + exact + suffix)).toEqual([]);
+      }
+      expect(extractBlobReferences("other-" + scheme + min)).toEqual([]);
+      expect(extractBlobReferences("链接：" + scheme + min + "， 继续")).toEqual([min]);
+      expect(extractBlobReferences("`" + scheme + exact + "`")).toEqual([exact]);
+    }
+    expect(extractBlobReferences(start + min + " " + windows + min + "\n" + start + max)).toEqual([min, max]);
+  });
+
   it("PROT-025 投影器透传 promptStatus：applyHistoryPage 与 applyStreamDelta（replace/append）", () => {
     let state = createEmptySessionTimeline("node-a", "sess-1", GEN1);
     const hist: SessionHistoryPageResult = {
       sessionId: "sess-1",
       generation: GEN1,
       persistedWatermarkSeq: 5,
+      boundarySeq: 5,
+      hasWriteGap: false,
+      firstTurn: 1,
+      lastTurn: 2,
+      firstTurnComplete: true,
+      lastTurnComplete: true,
+      nextContinuation: null,
       subagentSessionId: null,
       items: [
         {
@@ -726,7 +765,7 @@ describe("WKBN-002: CursorStream 恢复协调器、多节点隔离与时间线�
       ],
       nextCursorTurn: null,
     };
-    state = applyHistoryPage(state, hist, true);
+    state = applyHistoryPage(state, hist, { updateCursorTurn: true });
     expect(state.mainItems.find((i) => i.itemKey === "hist-cancelled")?.promptStatus).toBe(
       "cancelled_queued",
     );
@@ -1610,6 +1649,47 @@ it("TSREF-003/004 主子各一万项中断后按位置继续，应用前不推�
   expect([...state.mainItems,...state.subagentTimelines.child!.items].filter(it=>it.text==="new").map(it=>it.anchorSeq)).toEqual([1,9001,10001,20000]);
 });
 
+it.each([
+  { declared: 0, start: 0, outcome: "recovered" },
+  { declared: null, start: 0, outcome: "recovered" },
+  { declared: 1, start: 0, outcome: "gap" },
+  { declared: 0, start: 1, outcome: "gap" },
+])("IVW-009 预算暂停后仍按令牌续读，复核声明的 $declared 轮和实际 $start 轮", async ({ declared, start, outcome }) => {
+  const calls: SessionHistoryPageParams[] = [];
+  let deliver!: (frame: ServerFrame) => void;
+  const transport = new FrameSessionTransport({
+    preAuthorizedWelcome: async () => welcome(),
+    onFrame(handler) { deliver = handler; return () => {}; },
+    async send(frame) {
+      if (frame.type !== "command" || frame.command.action !== "session_history_page") return;
+      calls.push(frame.command.payload);
+      const first = calls.length === 1;
+      const turns = first ? [2] : start === 0 ? [0] : [0, 1];
+      const data: SessionHistoryPageResult = {
+        sessionId: "sess-1", generation: GEN1, recoveryId: "fixed", boundarySeq: 8,
+        requiredScopes: [{ requiredFromTurn: 0, requiredThroughTurn: 2 }],
+        firstTurn: turns[0]!, lastTurn: turns.at(-1)!, firstTurnComplete: true, lastTurnComplete: true,
+        nextContinuation: first ? "opaque" : null, nextCursorTurn: first ? declared : null,
+        hasWriteGap: false, persistedWatermarkSeq: 10,
+        items: turns.map(turnIndex => makeHistItem(6 + turnIndex, 6 + turnIndex, "same", "item", { turnIndex })),
+      };
+      queueMicrotask(() => deliver({ type: "command_result", requestId: frame.requestId,
+        outcome: { status: "ok", response: { action: "session_history_page", data } } }));
+    },
+  });
+  await transport.handshake(hello());
+  const paused = await recoverLaggedStream({
+    transport, sessionId: "sess-1", localAppliedSeq: 5, maxPages: 1,
+    createRequestId: () => String(calls.length), notice: { generation: GEN1, watermarkEventSeq: 8 },
+  });
+  if (paused.outcome !== "paused") throw new Error(paused.outcome);
+  expect(calls).toHaveLength(1);
+  expect((await paused.resume()).outcome).toBe(outcome);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatchObject({ recoveryId: "fixed", continuation: "opaque" });
+  expect(calls[1]).not.toHaveProperty("cursorTurn");
+});
+
 it("DQA-01 旧代重启错误通过无代际查询重新发现宿主当前代", async () => {
   const sent: ClientFrame[] = [];
   const listeners = new Set<(f: ServerFrame) => void>();
@@ -1724,75 +1804,83 @@ it("TSREF-004 keeps separate anchors when executions reuse an item key", () => {
   ]);
 });
 
-it("IMB-QA-02 工作台按执行锚点更新同名条目", () => {
-  const store = createWorkbenchStore();
-  const page = {
-    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
-    items: [makeHistItem(1, 1, "shared", "history"), makeHistItem(2, 2, "shared", "history")],
-    nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
+function indexPage(scope: string | null, items: TimelineHistoryItem[]): SessionHistoryPageResult {
+  return {
+    sessionId: "sess-1", generation: GEN1, subagentSessionId: scope, items,
+    firstTurnComplete: true, lastTurnComplete: true, nextCursorTurn: null,
+    persistedWatermarkSeq: 2, boundarySeq: 2, hasWriteGap: false,
   };
-  store.mergeHistoryPage("node-a", page);
+}
+
+function loadPage(index: TimelineIndex, page: SessionHistoryPageResult, moveCursor = true) {
+  const ticket = index.begin({ kind: "history", scope: page.subagentSessionId ?? null });
+  expect(index.complete(ticket, page, moveCursor)).toBe(true);
+}
+
+it("IMB-QA-02 共享索引按执行锚点更新同名条目，旧页不覆盖后续增量", () => {
+  const index = new TimelineIndex("node-a", "sess-1", GEN1);
+  const page = indexPage(null, [
+    makeHistItem(1, 1, "shared", "history"), makeHistItem(2, 2, "shared", "history"),
+  ]);
+  loadPage(index, page);
   for (const [seq, anchor] of [[3, 1], [4, 2], [5, 2]] as const) {
-    store.mergeStreamDelta("node-a", makeDelta(seq, anchor, "shared", "x"));
+    index.apply(makeDelta(seq, anchor, "shared", "x"));
   }
-  store.mergeHistoryPage("node-a", page);
-  const items = store.state.timelinesByKey["node-a::sess-1"]!.mainItems;
-  expect(items.map(i => [i.anchorSeq, i.text, i.lastItemEventSeq])).toEqual([
+  loadPage(index, page);
+  expect(index.range(null, 0, 2).items.map(i => [i.anchorSeq, i.text, i.lastItemEventSeq])).toEqual([
     [1, "historyx", 3], [2, "historyxx", 5],
   ]);
 });
 
-it("IMB-QA-03 工作台独立保存主子同轮续读位置，刷新不覆盖", () => {
-  const store = createWorkbenchStore();
-  const page = {
-    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
-    items: [], nextCursorTurn: null, persistedWatermarkSeq: 2, hasWriteGap: false,
-  };
-  store.mergeHistoryPage("node-a", { ...page, nextContinuation: "main" });
-  store.mergeHistoryPage("node-a", { ...page, subagentSessionId: "child", nextContinuation: "sub" });
-  store.mergeHistoryPage("node-a", page, { updateCursorTurn: false });
-  const state = store.state.timelinesByKey["node-a::sess-1"]!;
-  expect(state.mainNextContinuation).toBe("main");
-  expect(historyPosition(0, state.mainNextContinuation)).toEqual({ continuation: "main", cursorTurn: null });
-  expect(historyPosition(0, null)).toEqual({ cursorTurn: 0 });
-  expect(state.subagentTimelines.child?.nextContinuation).toBe("sub");
-  store.mergeHistoryPage("node-a", { ...page, nextCursorTurn: 0 });
-  expect(state.mainNextContinuation).toBeNull();
-  expect(state.mainNextCursorTurn).toBe(0);
+it("IMB-QA-03 主子同轮续读位置独立，刷新不覆盖，零号游标有效", () => {
+  const index = new TimelineIndex("node-a", "sess-1", GEN1);
+  const main = indexPage(null, [makeHistItem(1, 1, "shared", "first")]);
+  const child = indexPage("child", [makeHistItem(2, 2, "shared", "child", { subagentSessionId: "child" })]);
+  loadPage(index, { ...main, nextContinuation: "main", firstTurnComplete: false });
+  loadPage(index, { ...child, nextContinuation: "sub", lastTurnComplete: false });
+  loadPage(index, main, false);
+  expect(index.snapshot().mainNextContinuation).toBe("main");
+  expect(index.snapshot().subagentTimelines.child?.nextContinuation).toBe("sub");
+  loadPage(index, { ...main, nextCursorTurn: 0 });
+  expect(index.snapshot().mainNextContinuation).toBeNull();
+  expect(index.snapshot().mainNextCursorTurn).toBe(0);
+  expect(index.snapshot().subagentTimelines.child?.nextContinuation).toBe("sub");
 });
 
-it("IMB-TECH-02 工作台不拼接截断的正文预览，完整替换才移除引用", () => {
-  const store = createWorkbenchStore();
-  store.mergeHistoryPage("node-a", {
-    sessionId: "sess-1", generation: GEN1, subagentSessionId: null,
-    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
-    items: [{ ...makeHistItem(1, 1, "m", "preview"), details: [
-      { field: "message", revision: "1-1-0", status: "available", rawBytes: 65536 },
-    ] }],
-  });
-  const item = () => store.state.timelinesByKey["node-a::sess-1"]!.mainItems[0]!;
-  store.mergeStreamDelta("node-a", makeDelta(2, 1, "m", "tail"));
-  expect(item().text).toBe("preview");
-  expect(item().details?.[0]).toMatchObject({ revision: "1-2-0", rawBytes: null });
-  store.mergeStreamDelta("node-a", makeDelta(3, 1, "m", "full", { mergeMode: "replace" }));
-  expect(item().text).toBe("full");
-  expect(item().details?.length ?? 0).toBe(0);
+it("IMB-TECH-02 主子域不拼接截断的预览，完整替换才移除引用", () => {
+  const index = new TimelineIndex("node-a", "sess-1", GEN1);
+  for (const subagentSessionId of [null, "child"]) {
+    const page = indexPage(subagentSessionId, [{
+      ...makeHistItem(1, 1, "m", "preview", { subagentSessionId }),
+      details: [{ field: "message", revision: "1-1-0", status: "available", rawBytes: 65536 }],
+    }]);
+    loadPage(index, { ...page, boundarySeq: 1, persistedWatermarkSeq: 1 });
+    const item = () => index.read(subagentSessionId, "m", 1).item!;
+    index.apply(makeDelta(2, 1, "m", "tail", { subagentSessionId }));
+    expect(item().text).toBe("preview");
+    expect(item().details?.[0]).toMatchObject({ revision: "1-2-0", rawBytes: null });
+    index.apply(makeDelta(3, 1, "m", "full", { subagentSessionId, mergeMode: "replace" }));
+    expect(item().text).toBe("full");
+    expect(item().details?.length ?? 0).toBe(0);
+  }
 });
 
-it("IMB-QA-04 主首屏换代重置子域，迟到的主子分页不能恢复旧代", () => {
-  const store = createWorkbenchStore();
-  const page = {
-    sessionId: "sess-1", generation: GEN1, subagentSessionId: null, items: [],
-    nextCursorTurn: null, persistedWatermarkSeq: 1, hasWriteGap: false,
+it("IMB-QA-04 换代清除子域，迟到的主子分页均不能恢复旧代", () => {
+  const index = new TimelineIndex("node-a", "sess-1", GEN1);
+  const child = {
+    ...indexPage("child", [makeHistItem(2, 2, "c", "old", { subagentSessionId: "child" })]),
+    nextContinuation: "sub", lastTurnComplete: false,
   };
-  const sub = { ...page, subagentSessionId: "child", nextContinuation: "sub" };
-  const timeline = () => store.state.timelinesByKey["node-a::sess-1"]!;
-  store.mergeHistoryPage("node-a", sub);
-  expect(timeline().subagentTimelines.child?.hasLoadedHistory).toBe(true);
-  store.mergeHistoryPage("node-a", { ...page, generation: GEN2 });
-  expect(timeline().subagentTimelines.child).toBeUndefined();
-  store.mergeHistoryPage("node-a", sub, { expectedGeneration: GEN1 });
-  store.mergeHistoryPage("node-a", page, { expectedGeneration: GEN1 });
-  expect(timeline().generation).toBe(GEN2);
-  expect(timeline().subagentTimelines.child).toBeUndefined();
+  loadPage(index, child);
+  expect(index.snapshot().subagentTimelines.child?.hasLoadedHistory).toBe(true);
+  const mainRequest = index.begin({ kind: "history", scope: null });
+  const childRequest = index.begin({ kind: "history", scope: "child" });
+  index.reset(GEN2);
+  expect(index.snapshot().subagentTimelines.child).toBeUndefined();
+  expect(index.complete(mainRequest, indexPage(null, [makeHistItem(1, 1, "m", "old")]))).toBe(false);
+  expect(index.complete(childRequest, child)).toBe(false);
+  expect(index.complete(index.begin({ kind: "history", scope: "child" }), child)).toBe(false);
+  expect(index.generation).toBe(GEN2);
+  expect(index.snapshot().mainItems).toEqual([]);
+  expect(index.snapshot().subagentTimelines.child).toBeUndefined();
 });

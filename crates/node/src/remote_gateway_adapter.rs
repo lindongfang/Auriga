@@ -107,9 +107,29 @@ impl HostRemoteBackend {
     }
 }
 
+impl From<crate::ingress::session::PreAuthenticatedChannel> for RemoteWsChannel {
+    fn from(channel: crate::ingress::session::PreAuthenticatedChannel) -> Self {
+        Self {
+            tx: channel.tx,
+            rx: channel.rx,
+            host_shutdown: channel.host_shutdown,
+            invalidated: channel.invalidated,
+            check: channel.check,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn pump_test_channel(
+    stream: tokio::io::DuplexStream,
+    channel: crate::ingress::session::PreAuthenticatedChannel,
+) {
+    super::super::transport::remote::server::pump_test_channel(stream, channel.into()).await;
+}
+
 impl RemoteBackend for HostRemoteBackend {
     type Session = RemoteWsChannel;
-    type BlobWriteTicket = ConnectionGrant;
+    type BlobWriteTicket = (ConnectionGrant, crate::ports::blob::LeaseOwner);
 
     fn authenticate_ws<'a>(
         &'a self,
@@ -127,7 +147,7 @@ impl RemoteBackend for HostRemoteBackend {
             let role = grant
                 .remote_role()
                 .ok_or(ContractErrorCategory::InternalUnavailable)?;
-            let (tx, rx) = open_pre_authenticated_channel(
+            let channel = open_pre_authenticated_channel(
                 self.app
                     .upgrade()
                     .ok_or(ContractErrorCategory::InternalUnavailable)?,
@@ -135,8 +155,10 @@ impl RemoteBackend for HostRemoteBackend {
                 grant,
                 &hello,
                 self.shutdown_token.child_token(),
-            )?;
-            AdmittedRemotePeer::try_new(role, RemoteWsChannel { tx, rx })
+                64,
+            )
+            .await?;
+            AdmittedRemotePeer::try_new(role, channel.into())
         })
     }
 
@@ -210,7 +232,12 @@ impl RemoteBackend for HostRemoteBackend {
                     "当前远程设备角色无权上传会话附件",
                 ));
             }
-            Ok(grant)
+            let owner = self
+                .app
+                .upgrade()
+                .ok_or_else(|| RemoteHttpError::internal("宿主已关闭"))?
+                .lease_owner(&grant);
+            Ok((grant, owner))
         })
     }
 
@@ -220,6 +247,7 @@ impl RemoteBackend for HostRemoteBackend {
         req: RemoteBlobUploadInput,
     ) -> BoxFuture<'_, Result<RemoteBlobStagedOutcome, RemoteHttpError>> {
         Box::pin(async move {
+            let (ticket, owner) = ticket;
             if !self.trust.is_grant_current(&ticket) {
                 return Err(RemoteHttpError::unauthorized("授权代态已失效或设备已撤销"));
             }
@@ -235,7 +263,7 @@ impl RemoteBackend for HostRemoteBackend {
                 .upgrade()
                 .ok_or_else(|| RemoteHttpError::internal("宿主已关闭"))?
                 .stage_ephemeral_blob(
-                    &ticket,
+                    owner,
                     write_token,
                     req.blob_id,
                     req.media_type,

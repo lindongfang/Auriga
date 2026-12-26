@@ -6,6 +6,8 @@ context: |
   全仓采用 spec-driven。先读变更目录下的 .openspec.yaml，按依赖顺序准备适用产物。CLI 返回指引不代表获准执行。x-deferred: true 仅准备 proposal、specs、design，保持冻结。获准开工后先解除冻结并补齐其余产物。纯内部调整按 schema 判断是否设置 skip_specs: true。
   从当前阶段继续已授权且条件齐备的工作。角色交接由主执行者发起。遵守所用工作流的授权边界，遇到未确认的范围、产品行为、安全或数据权威变更时，说明影响并取得确认。
   按任务选用 README.md 和 package.json 中的工程检查，产品集成时按 AGENTS.md 完成完整验证。冻结变更只用 `node testing/suites/verify-suite.mjs --change <name> --deferred` 做单变更校验。归档前不单独运行 openspec-sync-specs。
+  阶段性保存与正式交付分开。经用户授权，可在验收或归档前将已核对的提交推送到指定功能分支。仅推送时无需创建 PR。需要协作或提前运行 CI 时，获准后可创建草稿 PR，列明已验证范围、失败项及未验证项。
+  推送或草稿 PR 不改变任务、门禁和归档状态。创建非草稿 PR 或将草稿转为就绪前，须完成本次拟交付变更适用的独立验收、审查与归档。获准合入后，须等当前提交的必需 CI 检查和分支保护要求全部满足，再通过 PR squash 合入 `main`。
 
 rules:
   proposal:
@@ -69,5 +71,5 @@ operations:
         映射与无引用废弃用例，`retire_capabilities: true`
         退役能力前先迁移仍被引用的共用用例主归属再删套件目录；`skip_specs: true` 无长期套件改动时跳过）；④ 运行 `npm run
         check:spec` 与适用检查确保全绿。'
-      - '由主执行者统一完成归档，tester 提供用例归属与映射核对结果。PR 前在本地功能分支完成，不因目录已移动就宣告归档成功。仅纯归档提交按受测版本继承规则处理，获准推送后通过 PR squash 合入 main。'
+      - '由主执行者在本地功能分支统一完成归档提交，tester 提供用例归属与映射核对结果。不因目录已移动就宣告归档成功。仅纯归档提交按受测版本继承规则处理。'
 skillsScope: project

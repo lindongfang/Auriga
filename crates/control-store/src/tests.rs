@@ -1,10 +1,12 @@
 use super::*;
 use std::fs;
 
-struct Fixture(PathBuf);
+mod appr_005;
+
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "auri-control-{label}-{}-{}",
             std::process::id(),
@@ -318,5 +320,65 @@ fn v8_variants_preserve_receipts_and_transcript_state() -> Result<(), Box<dyn st
             9
         );
     }
+    Ok(())
+}
+
+#[test]
+fn cstr_001_writer_connection_holds_exclusive_locking_mode_and_blocks_writers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("cstr001-excl");
+    let path = fixture.0.join("control.db");
+    let migrations: Vec<(u32, String)> = DEFAULT_MIGRATIONS
+        .iter()
+        .map(|m| (m.target_version, m.sql.to_owned()))
+        .collect();
+    let holder = open_exclusive_and_migrate(
+        &path,
+        ControlStoreConfig::default(),
+        CURRENT_CONTROL_SCHEMA_VERSION,
+        &migrations,
+    )?;
+
+    // 在持锁连接本身上直接验证 PRAGMA locking_mode 精确为 exclusive。
+    let holder_mode: String = holder.query_row("PRAGMA locking_mode;", [], |r| r.get(0))?;
+    assert!(
+        holder_mode.eq_ignore_ascii_case("exclusive"),
+        "持锁连接 PRAGMA locking_mode 必须为 exclusive，实际：{holder_mode}"
+    );
+
+    // 独立外部连接不得写入，返回合法锁冲突错误。
+    match Connection::open(&path) {
+        Ok(ext) => {
+            ext.busy_timeout(Duration::ZERO)?;
+            let err = ext
+                .execute(
+                    "INSERT INTO workspaces (workspace_id, canonical_path, display_name, created_at_ms)
+                     VALUES ('ws-ext-check', 'D:/ext', 'Ext', 1)",
+                    [],
+                )
+                .expect_err("独占持锁期间独立外部连接不得写入");
+            assert!(
+                matches!(
+                    err.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ),
+                "预期 SQLITE_BUSY/LOCKED，实际：{err}"
+            );
+        }
+        Err(err) => {
+            assert!(
+                matches!(
+                    err.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ),
+                "打开外部连接失败但非锁冲突错误：{err}"
+            );
+        }
+    }
+
+    // 释放持锁连接后，新实例可正常独占打开并写入。
+    drop(holder);
+    let reopened = SqliteControlStore::open(&path, ControlStoreConfig::default())?;
+    reopened.shutdown()?;
     Ok(())
 }

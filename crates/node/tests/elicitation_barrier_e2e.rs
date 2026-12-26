@@ -302,6 +302,7 @@ async fn wait_for_pending_elicitation(
     panic!("timeout waiting for pending elicitation card on {session_id}");
 }
 
+/// 严格等待常规回合正常成功终态（`:turn_end`），严禁 `:error` 或 `:cancelled` 顶替成功。
 async fn wait_for_turn_end_collecting(
     client: &mut InProcessProtocolClient,
     session_id: &str,
@@ -322,14 +323,53 @@ async fn wait_for_turn_end_collecting(
             if let Some(text) = d.delta.text_delta {
                 texts.push(text);
             }
+            if d.delta.subagent_session_id.is_none() {
+                assert!(
+                    !d.delta.item_key.ends_with(":error")
+                        && !d.delta.item_key.ends_with(":cancelled"),
+                    "常规成功路径不得由错误或取消终态顶替：session={session_id} key={} texts={texts:?}",
+                    d.delta.item_key
+                );
+                if d.delta.item_key.ends_with(":turn_end") {
+                    return (cards, texts);
+                }
+            }
+        }
+    }
+    panic!("timeout waiting for normal :turn_end on {session_id}");
+}
+
+/// 专用于显式取消场景的终态等待器（允许 `:cancelled` / `:turn_end` / `:error`）。
+async fn wait_for_turn_cancelled_collecting(
+    client: &mut InProcessProtocolClient,
+    session_id: &str,
+) -> (Vec<ElicitationCardPayload>, Vec<String>) {
+    let deadline = Instant::now() + WAIT;
+    let mut cards = Vec::new();
+    let mut texts = Vec::new();
+    while Instant::now() < deadline {
+        let Some(frame) = client.next_frame(Duration::from_secs(2)).await else {
+            continue;
+        };
+        if let ServerFrame::StreamDelta { frame: d, .. } = frame
+            && d.stream_id == session_id
+        {
+            if let Some(card) = d.delta.elicitation_card {
+                cards.push(card);
+            }
+            if let Some(text) = d.delta.text_delta {
+                texts.push(text);
+            }
             if d.delta.subagent_session_id.is_none()
-                && (d.delta.item_key.ends_with(":turn_end") || d.delta.item_key.ends_with(":error"))
+                && (d.delta.item_key.ends_with(":cancelled")
+                    || d.delta.item_key.ends_with(":turn_end")
+                    || d.delta.item_key.ends_with(":error"))
             {
                 return (cards, texts);
             }
         }
     }
-    panic!("timeout waiting for turn end on {session_id}");
+    panic!("timeout waiting for cancelled turn terminal on {session_id}");
 }
 
 async fn query_history_elicitations(
@@ -988,6 +1028,601 @@ async fn acp_046_codex_user_input_and_peer_cancel_watchdog() {
     verify_acp045_codex_happy_part().await;
     verify_acp045_codex_subagent_and_resolved_part().await;
     verify_acp045_peer_cancel_watchdog_part().await;
+    verify_acp046_idle_warning_cleared_by_elicitation_and_crash_cleanup().await;
+    verify_acp046_codex_idle_warning_rearm_peer_resolved_and_crash_cleanup().await;
+}
+
+async fn wait_for_idle_warning_state(
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    expect_present: bool,
+    timeout: Duration,
+    context: &str,
+) -> Instant {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let sum = owner.read_summary(sid).await;
+        if sum.idle_warning.is_some() == expect_present {
+            return Instant::now();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timeout waiting for idle_warning.is_some()=={expect_present} ({context})");
+}
+
+async fn wait_for_last_pid_in_file(path: &Path) -> u32 {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Ok(raw) = fs::read_to_string(path)
+            && let Some(pid) = raw
+                .lines()
+                .rev()
+                .find_map(|line| line.trim().parse::<u32>().ok())
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "target driver pid file {} was not written",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn verify_acp046_idle_warning_cleared_by_elicitation_and_crash_cleanup() {
+    let tmp = TempTestDir::new("acp046-elicit-crash");
+    let pid_log = tmp.sub("mock_acp.pid");
+    let gate_dir = tmp.sub("acp_gates");
+    fs::create_dir_all(&gate_dir).expect("create acp gate dir");
+    let registry = mock_harness_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_PID_LOG".to_owned(),
+            pid_log.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICIT_GATE_DIR".to_owned(),
+            gate_dir.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(600));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start acp046 host");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut owner, &ws, "mock", "sub-acp046-seq").await;
+
+    let card_a_id = verify_acp046_phase_a_idle_warning_timing(&mut owner, &sid, &gate_dir).await;
+    verify_acp046_phase_b_crash_cancels_same_card(
+        &host, &mut owner, &sid, &card_a_id, &gate_dir, &pid_log,
+    )
+    .await;
+
+    drop(owner);
+    host.shutdown().await;
+    assert!(host.process_registry().snapshot().drained());
+}
+
+async fn verify_acp046_phase_a_idle_warning_timing(
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    gate_dir: &Path,
+) -> String {
+    // 阶段 A（标准 ACP）：先警告 -> 提问清除软提示 -> 挂起 > 2 * 600ms 保活 ->
+    // Submit 回答 -> < 600ms 无误报 -> 满 600ms 重新触发软提示 -> 放行后严格 :turn_end 正常完结
+    send_prompt(
+        owner,
+        sid,
+        "[ELICIT_IDLE_WARN_THEN_HOLD:t1] verify warning timing then resume",
+    )
+    .await;
+
+    let t_warn = wait_for_idle_warning_state(
+        owner,
+        sid,
+        true,
+        Duration::from_secs(5),
+        "ACP 静默跨越 600ms 后必须先触发 TurnIdleWarning 软提示",
+    )
+    .await;
+    fs::write(gate_dir.join("emit_t1"), "go").expect("release ACP elicit t1");
+
+    let card_a = wait_for_pending_elicitation(owner, sid).await;
+    let t_elicit = Instant::now();
+    assert_eq!(card_a.status, ElicitationCardStatus::Pending);
+    assert!(t_elicit >= t_warn, "提问必须在软提示触发之后到达");
+
+    // 提问入队后必须立即清除 idle_warning（TurnIdleWarningCleared）
+    let _ = wait_for_idle_warning_state(
+        owner,
+        sid,
+        false,
+        Duration::from_secs(2),
+        "ACP 提问入队挂起瞬间必须立即发射 TurnIdleWarningCleared 清除软提示",
+    )
+    .await;
+
+    // 保持提问待决超过 2 * turn_idle_timeout（1300ms），确认绝不误杀也不再重新触发软提示
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let mid_sum = owner.read_summary(sid).await;
+    assert!(mid_sum.is_running, "提问待决期间回合必须持续运行不被误杀");
+    assert!(
+        mid_sum.idle_warning.is_none(),
+        "提问待决期间看门狗暂停，不得再次触发静默软提示"
+    );
+    let mid_cards = query_history_elicitations(owner, sid, None).await;
+    assert!(
+        mid_cards
+            .iter()
+            .any(|c| c.elicitation_id == card_a.elicitation_id
+                && c.status == ElicitationCardStatus::Pending),
+        "提问挂起 > 2*turn_idle_timeout 期间，card_a 必须仍保持 Pending 待决态"
+    );
+
+    let t_submit = Instant::now();
+    let submit_res = respond_elicitation(
+        owner,
+        sid,
+        &card_a.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["us-east".to_owned()],
+            }],
+            custom_note: None,
+        },
+    )
+    .await
+    .expect("submit answer after idle warning cleared");
+    assert_eq!(submit_res.status, ElicitationCardStatus::Submitted);
+
+    // 回答后 350ms (< 600ms 满额窗口) 内绝不得提前误报软提示，证明按完整窗口重新计时
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let pre_rearm = owner.read_summary(sid).await;
+    assert!(
+        pre_rearm.is_running,
+        "回答后未满 600ms 窗口时回合应继续运行"
+    );
+    assert!(
+        pre_rearm.idle_warning.is_none(),
+        "回答后仅经过 350ms (< 600ms) 不得沿用旧计时提前触发软提示"
+    );
+
+    // 继续等待跨过完整 600ms 窗口，确认看门狗确实恢复倒计时并重新触发 TurnIdleWarning
+    let t_rearm_warn = wait_for_idle_warning_state(
+        owner,
+        sid,
+        true,
+        Duration::from_secs(4),
+        "ACP 提问回答归零后须按完整 600ms 窗口重新起算并再次触发 TurnIdleWarning",
+    )
+    .await;
+    assert!(
+        t_rearm_warn.duration_since(t_submit) >= Duration::from_millis(450),
+        "ACP 回答后重新触发软提示时间过早，未按完整窗口重起算：{:?}",
+        t_rearm_warn.duration_since(t_submit)
+    );
+
+    // 放行驱动完成输出，严格校验正常成功终态 :turn_end（不允许 :error 顶替）
+    fs::write(gate_dir.join("finish_t1"), "go").expect("release ACP finish t1");
+    let (_, texts_a) = wait_for_turn_end_collecting(owner, sid).await;
+    assert!(
+        texts_a.concat().contains("idle-warn-elicit-resumed:accept"),
+        "回答归零后须正常完结，实际={texts_a:?}"
+    );
+    let after_a = owner.read_summary(sid).await;
+    assert!(!after_a.is_running);
+    assert_eq!(after_a.pending_approvals, 0);
+    assert!(after_a.idle_warning.is_none());
+    card_a.elicitation_id
+}
+
+async fn verify_acp046_phase_b_crash_cancels_same_card(
+    host: &HeadlessHost,
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    prev_card_id: &str,
+    gate_dir: &Path,
+    pid_log: &Path,
+) {
+    // 阶段 B（标准 ACP）：先警告 -> 提问清除软提示 -> 精确定位目标受管进程并强杀（核对退出码）->
+    // 断言进程退出、同一提问卡解除、故障终止终态与迟到回应拒绝
+    send_prompt(
+        owner,
+        sid,
+        "[ELICIT_IDLE_WARN_THEN_HOLD:crash] hold before crash",
+    )
+    .await;
+    let _ = wait_for_idle_warning_state(
+        owner,
+        sid,
+        true,
+        Duration::from_secs(5),
+        "ACP 阶段 B 静默跨过 600ms 应触发软提示",
+    )
+    .await;
+    fs::write(gate_dir.join("emit_crash"), "go").expect("release ACP elicit crash");
+
+    let card_b = wait_for_pending_elicitation(owner, sid).await;
+    assert_eq!(card_b.status, ElicitationCardStatus::Pending);
+    assert_ne!(card_b.elicitation_id, prev_card_id);
+    let _ = wait_for_idle_warning_state(
+        owner,
+        sid,
+        false,
+        Duration::from_secs(2),
+        "ACP 阶段 B 提问入队必须清除软提示",
+    )
+    .await;
+
+    let target_pid = wait_for_last_pid_in_file(pid_log).await;
+    verify_fault_injection_crash_cleanup(
+        host,
+        owner,
+        sid,
+        &card_b.elicitation_id,
+        target_pid,
+        "ACP",
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn verify_acp046_codex_idle_warning_rearm_peer_resolved_and_crash_cleanup() {
+    let tmp = TempTestDir::new("acp046-codex-seq");
+    let pid_file = tmp.sub("mock_codex.pid");
+    let gate_dir = tmp.sub("codex_gates");
+    fs::create_dir_all(&gate_dir).expect("create codex gate dir");
+    let registry = mock_codex_registry(BTreeMap::from([
+        (
+            "AURIGA_MOCK_CODEX_MODE".to_owned(),
+            "elicit_idle_warn_then_hold".to_owned(),
+        ),
+        (
+            "AURIGA_MOCK_CODEX_PID_FILE".to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "AURIGA_MOCK_ELICIT_GATE_DIR".to_owned(),
+            gate_dir.to_string_lossy().into_owned(),
+        ),
+    ]));
+    let (cfg, ws) = build_isolated_host_config(&tmp, registry, Duration::from_millis(600));
+    let host = HeadlessHost::start_with_device_verifier(cfg, Box::new(AcceptMatchingTestJws))
+        .expect("start acp046 codex host");
+    let mut owner = InProcessProtocolClient::connect_local_owner(&host).await;
+    let sid = create_and_subscribe_session(&mut owner, &ws, "codex", "sub-acp046-codex").await;
+
+    // Turn 1（Codex 原生）：先警告 -> 提问清除软提示 -> 挂起 > 2 * 600ms 保活 ->
+    // Submit 回答 -> < 600ms 无误报 -> 满 600ms 重新触发软提示 -> 放行后严格 :turn_end 正常完结
+    send_prompt(&mut owner, &sid, "codex turn 1 idle warning then hold").await;
+    let t_warn = wait_for_idle_warning_state(
+        &mut owner,
+        &sid,
+        true,
+        Duration::from_secs(5),
+        "Codex 静默跨越 600ms 后必须先触发 TurnIdleWarning 软提示",
+    )
+    .await;
+    fs::write(gate_dir.join("codex_emit_elicit_t1"), "go").expect("release codex elicit t1");
+
+    let card_t1 = wait_for_pending_elicitation(&mut owner, &sid).await;
+    let t_elicit = Instant::now();
+    assert_eq!(card_t1.status, ElicitationCardStatus::Pending);
+    assert!(t_elicit >= t_warn, "Codex 提问必须在软提示触发之后到达");
+
+    let _ = wait_for_idle_warning_state(
+        &mut owner,
+        &sid,
+        false,
+        Duration::from_secs(2),
+        "Codex 提问入队挂起瞬间必须立即发射 TurnIdleWarningCleared 清除软提示",
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let mid_sum = owner.read_summary(&sid).await;
+    assert!(
+        mid_sum.is_running,
+        "Codex 提问待决期间回合必须持续运行不被误杀"
+    );
+    assert!(
+        mid_sum.idle_warning.is_none(),
+        "Codex 提问待决期间看门狗暂停，不得再次触发静默软提示"
+    );
+    let mid_cards = query_history_elicitations(&mut owner, &sid, None).await;
+    assert!(
+        mid_cards
+            .iter()
+            .any(|c| c.elicitation_id == card_t1.elicitation_id
+                && c.status == ElicitationCardStatus::Pending),
+        "Codex 提问挂起 > 2*turn_idle_timeout 期间必须保持 Pending"
+    );
+
+    let t_submit = Instant::now();
+    let submit_res = respond_elicitation(
+        &mut owner,
+        &sid,
+        &card_t1.elicitation_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["us-east".to_owned()],
+            }],
+            custom_note: None,
+        },
+    )
+    .await
+    .expect("submit codex answer after idle warning cleared");
+    assert_eq!(submit_res.status, ElicitationCardStatus::Submitted);
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let pre_rearm = owner.read_summary(&sid).await;
+    assert!(
+        pre_rearm.is_running,
+        "Codex 回答后未满 600ms 窗口时回合应继续运行"
+    );
+    assert!(
+        pre_rearm.idle_warning.is_none(),
+        "Codex 回答后仅经过 350ms (< 600ms) 不得提前触发软提示"
+    );
+
+    let t_rearm_warn = wait_for_idle_warning_state(
+        &mut owner,
+        &sid,
+        true,
+        Duration::from_secs(4),
+        "Codex 回答归零后须按完整 600ms 窗口重新起算并再次触发 TurnIdleWarning",
+    )
+    .await;
+    assert!(
+        t_rearm_warn.duration_since(t_submit) >= Duration::from_millis(450),
+        "Codex 回答后重新触发软提示时间过早，未按完整窗口重起算：{:?}",
+        t_rearm_warn.duration_since(t_submit)
+    );
+
+    fs::write(gate_dir.join("codex_finish_after_rearm_t1"), "go").expect("release codex finish t1");
+    let (_, texts_t1) = wait_for_turn_end_collecting(&mut owner, &sid).await;
+    assert!(
+        texts_t1.concat().contains("codex-idle-warn-elicit-resumed"),
+        "Codex Turn 1 必须正常完结，实际={texts_t1:?}"
+    );
+    let after_t1 = owner.read_summary(&sid).await;
+    assert!(!after_t1.is_running);
+    assert_eq!(after_t1.pending_approvals, 0);
+    assert!(after_t1.idle_warning.is_none());
+
+    // Turn 2（Codex 原生）：并发权限审批 + 结构化提问 -> 对端 serverRequest/resolved 撤回提问 ->
+    // 剩余审批仍保持看门狗挂起 > 2 * 600ms -> 审批放行后严格 :turn_end 正常完结
+    send_prompt(&mut owner, &sid, "codex turn 2 concurrent perm and elicit").await;
+    let mut perm_id: Option<String> = None;
+    let mut elicit_t2_id: Option<String> = None;
+    let dl_t2 = Instant::now() + WAIT;
+    while Instant::now() < dl_t2 && !(perm_id.is_some() && elicit_t2_id.is_some()) {
+        if let Some(ServerFrame::StreamDelta { frame: d, .. }) =
+            owner.next_frame(Duration::from_millis(250)).await
+            && d.stream_id == sid
+        {
+            if let Some(appr) = d.delta.approval_card
+                && appr.status == ApprovalCardStatus::Pending
+            {
+                perm_id = Some(appr.approval_id);
+            }
+            if let Some(ec) = d.delta.elicitation_card
+                && ec.status == ElicitationCardStatus::Pending
+            {
+                elicit_t2_id = Some(ec.elicitation_id);
+            }
+        }
+    }
+    let appr_id = perm_id.expect("Codex Turn 2 pending approval");
+    let elicit_t2_id = elicit_t2_id.expect("Codex Turn 2 pending elicitation");
+    fs::write(gate_dir.join("codex_resolve_elicit_t2"), "go").expect("release codex resolve t2");
+
+    let dl_cancel = Instant::now() + WAIT;
+    let mut saw_elicit_cancelled = false;
+    while Instant::now() < dl_cancel && !saw_elicit_cancelled {
+        if let Some(ServerFrame::StreamDelta { frame: d, .. }) =
+            owner.next_frame(Duration::from_millis(250)).await
+            && d.stream_id == sid
+            && let Some(ec) = d.delta.elicitation_card
+            && ec.elicitation_id == elicit_t2_id
+            && ec.status == ElicitationCardStatus::Cancelled
+        {
+            saw_elicit_cancelled = true;
+        }
+    }
+    assert!(
+        saw_elicit_cancelled,
+        "Codex serverRequest/resolved 必须将同一提问卡转为 Cancelled"
+    );
+
+    // 提问撤回后，剩余 1 条审批仍须维持看门狗挂起 > 2 * 600ms（1300ms）且零软提示
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let mid_t2 = owner.read_summary(&sid).await;
+    assert!(mid_t2.is_running, "剩余审批待决期间 Codex 回合不得被误杀");
+    assert!(
+        mid_t2.idle_warning.is_none(),
+        "剩余审批待决期间 Codex 看门狗必须持续挂起，不得触发软提示"
+    );
+    assert_eq!(mid_t2.pending_approvals, 1, "剩余待决审批计数应严格为 1");
+
+    owner
+        .approval_decide(
+            &sid,
+            &appr_id,
+            PermissionDecisionInput::Selected {
+                option_id: "accept".to_owned(),
+            },
+        )
+        .await
+        .expect("approve remaining codex permission");
+    let (_, texts_t2) = wait_for_turn_end_collecting(&mut owner, &sid).await;
+    assert!(
+        texts_t2.concat().contains("codex-peer-resolved-perm-kept"),
+        "Codex Turn 2 必须正常完结，实际={texts_t2:?}"
+    );
+    let after_t2 = owner.read_summary(&sid).await;
+    assert!(!after_t2.is_running);
+    assert_eq!(after_t2.pending_approvals, 0);
+
+    // Turn 3（Codex 原生）：先警告 -> 提问清除软提示 -> 强杀精确 Codex PID 并核对退出码与回收
+    send_prompt(&mut owner, &sid, "codex turn 3 hold before crash").await;
+    let _ = wait_for_idle_warning_state(
+        &mut owner,
+        &sid,
+        true,
+        Duration::from_secs(5),
+        "Codex Turn 3 静默跨过 600ms 应触发软提示",
+    )
+    .await;
+    fs::write(gate_dir.join("codex_emit_elicit_t3"), "go").expect("release codex elicit t3");
+
+    let card_t3 = wait_for_pending_elicitation(&mut owner, &sid).await;
+    assert_eq!(card_t3.status, ElicitationCardStatus::Pending);
+    assert_ne!(card_t3.elicitation_id, card_t1.elicitation_id);
+    let _ = wait_for_idle_warning_state(
+        &mut owner,
+        &sid,
+        false,
+        Duration::from_secs(2),
+        "Codex Turn 3 提问入队必须清除软提示",
+    )
+    .await;
+
+    let target_pid = wait_for_last_pid_in_file(&pid_file).await;
+    verify_fault_injection_crash_cleanup(
+        &host,
+        &mut owner,
+        &sid,
+        &card_t3.elicitation_id,
+        target_pid,
+        "Codex",
+    )
+    .await;
+
+    drop(owner);
+    host.shutdown().await;
+    assert!(host.process_registry().snapshot().drained());
+}
+
+async fn verify_fault_injection_crash_cleanup(
+    host: &HeadlessHost,
+    owner: &mut InProcessProtocolClient,
+    sid: &str,
+    card_id: &str,
+    target_pid: u32,
+    driver_label: &str,
+) {
+    assert!(
+        host.process_registry().is_pid_managed(target_pid),
+        "{driver_label} 目标故障注入进程 PID={target_pid} 必须由当前宿主 process_registry 纳管"
+    );
+    assert!(
+        live_os_process_ids()
+            .expect("list os pids before fault injection")
+            .contains(&target_pid),
+        "{driver_label} 目标故障注入进程 PID={target_pid} 在终止前必须在 OS 进程表存活"
+    );
+
+    let kill_status = kill_exact_os_pid_for_test(target_pid);
+    assert!(
+        kill_status.success(),
+        "{driver_label} 终止命令必须返回成功退出状态，实际={kill_status:?}"
+    );
+    assert_pid_reaped(target_pid).await;
+
+    let deadline = Instant::now() + WAIT;
+    let mut saw_same_elicitation_cancelled = false;
+    let mut terminal_item_key: Option<String> = None;
+    while Instant::now() < deadline
+        && !(saw_same_elicitation_cancelled && terminal_item_key.is_some())
+    {
+        if let Some(ServerFrame::StreamDelta { frame, .. }) =
+            owner.next_frame(Duration::from_millis(250)).await
+            && frame.stream_id == sid
+        {
+            if let Some(ec) = &frame.delta.elicitation_card
+                && ec.elicitation_id == card_id
+                && ec.status == ElicitationCardStatus::Cancelled
+            {
+                saw_same_elicitation_cancelled = true;
+            }
+            if frame.delta.subagent_session_id.is_none()
+                && (frame.delta.item_key.ends_with(":error")
+                    || frame.delta.item_key.ends_with(":cancelled"))
+            {
+                terminal_item_key = Some(frame.delta.item_key.clone());
+            }
+        }
+    }
+    assert!(
+        saw_same_elicitation_cancelled,
+        "{driver_label} 受管进程 PID={target_pid} 崩溃后必须精确将同一提问卡 {card_id} 转为 Cancelled"
+    );
+    assert!(
+        terminal_item_key.is_some(),
+        "{driver_label} 受管进程崩溃后必须收到明确故障终止事件（:error / :cancelled）"
+    );
+
+    let summary_after = owner.read_summary(sid).await;
+    assert_eq!(
+        summary_after.pending_approvals, 0,
+        "{driver_label} 崩溃后待决计数必须归零"
+    );
+    assert!(
+        !summary_after.is_running,
+        "{driver_label} 崩溃后会话必须处于非运行终态"
+    );
+    assert!(
+        summary_after.idle_warning.is_none(),
+        "{driver_label} 崩溃后软提示必须清除"
+    );
+
+    let hist_cards = query_history_elicitations(owner, sid, None).await;
+    assert!(
+        hist_cards
+            .iter()
+            .any(|c| c.elicitation_id == card_id && c.status == ElicitationCardStatus::Cancelled),
+        "{driver_label} 持久化历史中也必须保留同一提问卡 {card_id} 的 Cancelled 终态"
+    );
+    let late_submit = respond_elicitation(
+        owner,
+        sid,
+        card_id,
+        ElicitationDecisionInput::Submit {
+            answers: vec![ElicitationQuestionAnswerWire {
+                question_id: "region".to_owned(),
+                selected_option_ids: vec!["us-east".to_owned()],
+            }],
+            custom_note: None,
+        },
+    )
+    .await
+    .expect_err("崩溃自动清理后同一提问卡槽位必须已清除，不得再接受回答");
+    assert_eq!(
+        late_submit.0,
+        ContractErrorCategory::InvalidRequest,
+        "{driver_label} 崩溃清理后迟到回答应返回 InvalidRequest，实际={late_submit:?}"
+    );
+}
+
+fn kill_exact_os_pid_for_test(pid: u32) -> std::process::ExitStatus {
+    #[cfg(windows)]
+    let output = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .output()
+        .expect("spawn taskkill for ACP-046 fault injection");
+    #[cfg(unix)]
+    let output = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .output()
+        .expect("spawn kill for ACP-046 fault injection");
+    assert!(
+        output.status.success(),
+        "ACP-046 故障注入终止目标进程 PID={pid} 失败，exit={:?}",
+        output.status.code()
+    );
+    output.status
 }
 
 async fn verify_sess027_auth_and_validation(
@@ -1214,7 +1849,7 @@ async fn verify_sess028_cancel_and_hard_delete(client: &mut InProcessProtocolCli
         }))
         .await
         .expect("SessionCancel");
-    let (cancel_cards, _) = wait_for_turn_end_collecting(client, &sid_cancel).await;
+    let (cancel_cards, _) = wait_for_turn_cancelled_collecting(client, &sid_cancel).await;
     assert!(cancel_cards.iter().any(|c| {
         c.elicitation_id == pending_cancel.elicitation_id
             && c.status == ElicitationCardStatus::Cancelled
@@ -1449,6 +2084,10 @@ async fn wait_for_browser_opened_update(
             let serialized = serde_json::to_string(&card).expect("serialize opened card");
             assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_CODE"));
             assert!(!serialized.contains("AURIGA_E2E_URL_SECRET_STATE"));
+            assert!(!serialized.contains("AURIGA_E2E_URL_LOOPBACK_SECRET"));
+            assert!(!serialized.contains("AURIGA_E2E_PATH_TAIL"));
+            assert!(!serialized.contains("AURIGA_E2E_HTTP_FRAGMENT"));
+            assert!(!serialized.contains("AURIGA_E2E_HTTPS_FRAGMENT"));
             return;
         }
     }
@@ -1535,11 +2174,11 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
         .map(|l| serde_json::from_str::<Value>(l.trim()).expect("parse init line"))
         .collect();
     assert!(init_lines.len() >= 2);
+    // ACP-045：冷启动短探测未配置 elicitation_router 时，initialize.capabilities.elicitation 整体必须为 None。
     assert!(
-        init_lines[0]["capabilities"]["elicitation"]
-            .get("url")
-            .is_none(),
-        "冷启动探针不应宣告 elicitation.url"
+        init_lines[0]["capabilities"].get("elicitation").is_none(),
+        "冷启动探针不应宣告任何 elicitation 能力：{}",
+        init_lines[0]["capabilities"]
     );
     assert_eq!(
         init_lines.last().expect("session init")["capabilities"]["elicitation"]["url"],
@@ -1582,10 +2221,16 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
         panic!("expected ElicitationOpenUrl");
     };
     assert!(open_res.opened);
-    assert_eq!(
-        browser_port.opened_urls.lock().expect("lock").as_slice(),
-        &["https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE".to_owned()]
-    );
+    let https = "https://oauth.example.com/authorize?code=AURIGA_E2E_URL_SECRET_CODE&state=AURIGA_E2E_URL_SECRET_STATE#AURIGA_E2E_HTTPS_FRAGMENT";
+    // 逐项核实完整地址，失败时也不将授权参数格式化到测试输出。
+    let check_opened = |expected: &[&str]| {
+        let urls = browser_port.opened_urls.lock().expect("lock");
+        assert!(
+            urls.iter().map(String::as_str).eq(expected.iter().copied()),
+            "browser URL mismatch"
+        );
+    };
+    check_opened(&[https]);
     wait_for_browser_opened_update(&mut owner, &sid, &card.elicitation_id).await;
 
     let done = respond_elicitation(
@@ -1607,6 +2252,35 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
     send_prompt(&mut owner, &sid, "[ELICIT_URL_CANCEL] loopback").await;
     let loopback_card = wait_for_pending_elicitation(&mut owner, &sid).await;
     assert_eq!(loopback_card.mode, ElicitationMode::Url);
+    let loopback = loopback_card.url_auth.as_ref().expect("loopback summary");
+    assert_eq!(loopback.scheme, "http");
+    assert_eq!(loopback.display_origin, "http://127.0.0.1:4312");
+    assert_eq!(loopback.display_host, "127.0.0.1:4312");
+    assert!(
+        loopback
+            .display_path
+            .eq(&format!("/callback/{}…", "x".repeat(118))),
+        "display path mismatch"
+    );
+    assert!(loopback.has_query_params && !loopback.browser_opened);
+    let open = CommandPayload::ElicitationOpenUrl(ElicitationOpenUrlParams {
+        session_id: sid.clone(),
+        elicitation_id: loopback_card.elicitation_id.clone(),
+    });
+    assert_eq!(
+        remote.send_command(open.clone()).await.unwrap_err().0,
+        ContractErrorCategory::Unauthorized
+    );
+    assert_eq!(browser_port.opened_urls.lock().expect("lock").len(), 1);
+    assert!(
+        matches!(owner.send_command(open).await, Ok(CommandResponse::ElicitationOpenUrl(response)) if response.opened)
+    );
+    let http = format!(
+        "http://127.0.0.1:4312/callback/{}AURIGA_E2E_PATH_TAIL?code=AURIGA_E2E_URL_LOOPBACK_SECRET#AURIGA_E2E_HTTP_FRAGMENT",
+        "x".repeat(128)
+    );
+    check_opened(&[https, &http]);
+    wait_for_browser_opened_update(&mut owner, &sid, &loopback_card.elicitation_id).await;
     let cancel_done = respond_elicitation(
         &mut owner,
         &sid,
@@ -1628,13 +2302,13 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
 
     drop(remote);
     drop(owner);
-    let url_pids_before = live_os_process_ids().unwrap_or_default();
+    let url_pids_before = live_os_process_ids().expect("enumerate before shutdown");
     let url_managed_before: Vec<u32> = url_pids_before
         .into_iter()
         .filter(|pid| host.process_registry().is_pid_managed(*pid))
         .collect();
     host.shutdown().await;
-    let url_pids_after = live_os_process_ids().unwrap_or_default();
+    let url_pids_after = live_os_process_ids().expect("enumerate after shutdown");
     for pid in url_managed_before {
         assert!(
             !url_pids_after.contains(&pid),
@@ -1646,7 +2320,16 @@ async fn d10b_url_mode_browser_auth_rbac_and_zero_leak() {
         "AURIGA_E2E_URL_SECRET_CODE",
         "AURIGA_E2E_URL_SECRET_STATE",
         "AURIGA_E2E_URL_LOOPBACK_SECRET",
+        "AURIGA_E2E_HTTPS_FRAGMENT",
+        "AURIGA_E2E_HTTP_FRAGMENT",
+        "AURIGA_E2E_PATH_TAIL",
     ];
+    for marker in forbidden {
+        assert!(!history_json.contains(marker));
+        for card in [&card, &loopback_card] {
+            assert!(!serde_json::to_string(card).unwrap().contains(marker));
+        }
+    }
     assert_dir_zero_secret_occurrences(&tmp.sub("logs"), forbidden);
     assert_data_dbs_zero_secret_occurrences(&tmp.sub("data"), forbidden);
 }
@@ -1784,11 +2467,10 @@ async fn d10b_unknown_reverse_request_acp_and_codex_diagnostic_notice() {
 fn assert_subagent_diagnostic_wire(path: &Path) {
     let wire = fs::read_to_string(path).expect("Codex stdin");
     assert!(!wire.contains(CODEX_UNKNOWN_SECRET));
-    let frames: Vec<Value> = wire
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str(line).expect("request or reply"))
-        .collect();
+    let frames: Vec<Value> =
+        support::parse_mock_codex_wire_log_strict(&wire, &path.display().to_string())
+            .expect("strict parse Codex subagent wire")
+            .protocol_frames;
     for method in ["thread/start", "turn/start"] {
         let frame = frames
             .iter()

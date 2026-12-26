@@ -88,6 +88,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+auriga-transcript-store = { workspace = true, features = ["test-support"] }
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 auriga-client.workspace = true
 auriga-workspace = { workspace = true, features = ["test-support"] }

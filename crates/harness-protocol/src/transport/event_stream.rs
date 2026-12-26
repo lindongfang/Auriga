@@ -5,6 +5,7 @@
 //! 本模块基于 [`StdioPipeRuntime`]、[`CorrelationTable`] 与 [`PendingPermissionRegistry`]
 //! 提供统一传输基座，不耦合具体厂商方言字段语义。
 
+use std::fmt;
 use std::sync::Arc;
 
 use auriga_platform::process::ManagedProcessRegistry;
@@ -53,7 +54,6 @@ impl EventStreamConfig {
 }
 
 /// 同步读线程对单行入站 `TaggedRecordJsonl` 帧的分类结果。
-#[derive(Debug)]
 pub enum TaggedInboundFrame<E, R, C> {
     /// 无 ID 流式事件帧，投递到事件流接收端。
     Event(E),
@@ -78,6 +78,18 @@ pub enum TaggedInboundFrame<E, R, C> {
     },
     /// 可安全忽略的帧（如方言特定心跳/无关类型）。
     Ignore,
+}
+
+impl<E: fmt::Debug, R: fmt::Debug, C: fmt::Debug> fmt::Debug for TaggedInboundFrame<E, R, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Event(_) => "Event",
+            Self::ControlResponse { .. } => "ControlResponse",
+            Self::ReverseRequest { .. } => "ReverseRequest",
+            Self::ReverseRequestCancel { .. } => "ReverseRequestCancel",
+            Self::Ignore => "Ignore",
+        })
+    }
 }
 
 /// 方言单帧分类结果别名。

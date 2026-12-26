@@ -1044,6 +1044,8 @@ fn in_memory_control_store_enforces_session_contracts_and_error_mapping() {
 
 #[allow(clippy::too_many_lines)]
 mod runtime_tests {
+    mod greeting_window;
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -1332,6 +1334,98 @@ mod runtime_tests {
                     initial_session_options: std::collections::BTreeMap::new(),
                 })
             })
+        }
+    }
+
+    // 同一执行体握手前只有目录承诺，握手后已明确不支持。即使驱动会返回同一错误，
+    // 也不能提前分配序号或调用执行登记，下一条合法发言应拿到第一个运行号。
+    #[tokio::test]
+    async fn dbnd_007_unavailable_at_open_never_admits_execution() {
+        use crate::domain::session_hub::SessionHub;
+        use auriga_protocol::{HarnessCapabilities, ReviewTargetWire};
+
+        struct CatalogOnly(FakeHarnessPort);
+        impl HarnessPort for CatalogOnly {
+            fn capabilities(&self, _: &str) -> BoxFuture<'_, HarnessCapabilities> {
+                Box::pin(async {
+                    HarnessCapabilities {
+                        supports_review: true,
+                        supports_effort: true,
+                        supported_efforts: vec!["high".into()],
+                        ..Default::default()
+                    }
+                })
+            }
+            fn start_session(
+                &self,
+                spec: HarnessLaunchSpec,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                Box::pin(async move {
+                    let mut opened = self.0.start_session(spec).await?;
+                    opened.session_capabilities = Some(HarnessCapabilities::default());
+                    Ok(opened)
+                })
+            }
+            fn resume_session(
+                &self,
+                spec: HarnessLaunchSpec,
+                native: String,
+            ) -> BoxFuture<'_, Result<OpenedHarnessSession, ContractErrorCategory>> {
+                self.0.resume_session(spec, native)
+            }
+        }
+
+        for review in [true, false] {
+            let sink = Arc::new(BlockingGateSnapshotSink::new(Arc::new(AtomicBool::new(
+                false,
+            ))));
+            let driver = Arc::new(CatalogOnly(FakeHarnessPort::new(FakeMode::EmitAndFinish {
+                count: 0,
+            })));
+            let hub = SessionHub::new(
+                0xF00D,
+                SessionResourcePolicy::standard(),
+                64,
+                Arc::new(InMemoryControlStore::default()),
+                Arc::new(StaticRecovery(super::fresh_session())),
+                sink.clone(),
+                driver.clone(),
+            );
+            let created = hub
+                .create_session(
+                    env!("CARGO_MANIFEST_DIR").to_owned(),
+                    "codex".to_owned(),
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| unreachable!("create: {e:?}"));
+            let sid = &created.session_id;
+            let error = if review {
+                hub.review_session(sid, ReviewTargetWire::UncommittedChanges)
+                    .await
+                    .err()
+            } else {
+                hub.prompt_session_with_effort(
+                    sid,
+                    "input".into(),
+                    vec![],
+                    Some("high".into()),
+                    "owner".into(),
+                )
+                .await
+                .err()
+            };
+            assert_eq!(error, Some(ContractErrorCategory::CapabilityUnsupported));
+            assert_eq!(driver.0.start_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(sink.active_calls.load(Ordering::Relaxed), 0);
+            assert_eq!(sink.delta_calls.load(Ordering::Relaxed), 0);
+            let accepted = hub
+                .prompt_session(sid, "next".into(), vec![], "owner".into())
+                .await
+                .unwrap_or_else(|e| unreachable!("prompt: {e:?}"));
+            assert_eq!(accepted.run_id, format!("run_{sid}_1"));
+            assert_eq!(sink.active_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(driver.0.start_calls.load(Ordering::Relaxed), 1);
         }
     }
 
@@ -2361,7 +2455,7 @@ mod runtime_tests {
         // 连接 B（极小出站通道容量 = 2 且停止消费）作为慢连接。
         let (tx_b_in, rx_b_in) = mpsc::channel(16);
         let (tx_b_out, mut rx_b_out) = mpsc::channel(2);
-        tokio::spawn(serve_connection(
+        let task_b = tokio::spawn(serve_connection(
             Arc::clone(&app),
             Arc::clone(&registry),
             IngressPeerAuth::Local(LocalPeerEvidence::InProcessChannel),
@@ -2389,6 +2483,17 @@ mod runtime_tests {
             })
             .await;
 
+        // 同连接屏障，保证慢端挂接时尚未产生第一条增量。
+        tx_b_in
+            .send(ClientFrame::Command {
+                request_id: "ready".into(),
+                command: CommandPayload::HostStatus(auriga_protocol::EmptyCommandParams {}),
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(rx_b_out.recv().await,Some(ServerFrame::CommandResult{request_id,..}) if request_id=="ready")
+        );
         let _ = tx_a
             .send(ClientFrame::Subscribe {
                 subscription_id: "sub-fast".to_owned(),
@@ -2412,18 +2517,18 @@ mod runtime_tests {
             .await;
 
         // 健康连接 A 快速消费至少 5 帧，期间不读取 B，让 B 通道饱和积压。
-        let mut fast_frames = 0_usize;
+        let mut fast_frames = Vec::new();
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(600), rx_a.recv()).await
         {
-            if matches!(frame, ServerFrame::StreamDelta { .. }) {
-                fast_frames += 1;
-                if fast_frames >= 5 {
+            if let ServerFrame::StreamDelta { frame, .. } = frame {
+                fast_frames.push(frame.stamp);
+                if fast_frames.len() >= 5 {
                     break;
                 }
             }
         }
-        assert!(fast_frames >= 5, "健康端 A 不得受慢连接 B 阻塞");
+        assert!(fast_frames.len() >= 5, "健康端 A 不得受慢连接 B 阻塞");
 
         // 通过 A 取消执行，随后停机广播 Goodbye。
         let _ = tx_a
@@ -2455,18 +2560,26 @@ mod runtime_tests {
         assert!(saw_cancel_ack && saw_complete);
         assert!(sink.flush_calls.load(Ordering::Relaxed) >= 1);
 
-        // 检查慢连接 B 最终收到了 StreamLagged + SubscriptionClosed(Lagged)（或等待片刻排出 B 队列）。
-        let mut saw_b_lagged = false;
-        while let Ok(Some(frame)) =
-            tokio::time::timeout(Duration::from_millis(200), rx_b_out.recv()).await
-        {
-            if matches!(frame, ServerFrame::StreamLagged { .. }) {
-                saw_b_lagged = true;
+        // 出站已有两帧。第 3、4 条各占 48 字节，第 5 条触发 128 字节预算。
+        let check_slow = async {
+            for stamp in &fast_frames[..2] {
+                assert!(
+                    matches!(rx_b_out.recv().await,Some(ServerFrame::StreamDelta {subscription_id,frame}) if subscription_id=="sub-slow" && frame.stamp==*stamp)
+                );
             }
-        }
-        assert!(saw_b_lagged, "慢连接 B 必须触发 StreamLagged 降级");
+            assert!(
+                matches!(rx_b_out.recv().await,Some(ServerFrame::StreamLagged{subscription_id,notice}) if subscription_id=="sub-slow" && notice.generation==fast_frames[4].generation() && notice.watermark_event_seq==fast_frames[4].event_seq().get())
+            );
+            assert!(
+                matches!(rx_b_out.recv().await,Some(ServerFrame::SubscriptionClosed{subscription_id,reason:auriga_protocol::SubscriptionCloseReason::Lagged}) if subscription_id=="sub-slow")
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(2), check_slow)
+            .await
+            .unwrap();
 
-        // 广播停机 Goodbye。
+        // B 已读完滞后通知并恢复可写。停机必须分别告别两条连接。
+        assert_eq!(registry.active_count().await, 2);
         registry
             .broadcast_goodbye_and_drain(DisconnectReason::HostShutdown, Duration::from_millis(100))
             .await;
@@ -2474,17 +2587,43 @@ mod runtime_tests {
         while let Ok(Some(frame)) =
             tokio::time::timeout(Duration::from_millis(200), rx_a.recv()).await
         {
-            if matches!(
-                frame,
+            match frame {
                 ServerFrame::Goodbye {
-                    reason: DisconnectReason::HostShutdown
+                    reason: DisconnectReason::HostShutdown,
+                } => {
+                    saw_goodbye = true;
+                    break;
                 }
-            ) {
-                saw_goodbye = true;
-                break;
+                ServerFrame::StreamLagged { .. }
+                | ServerFrame::SubscriptionClosed {
+                    reason: SubscriptionCloseReason::Lagged,
+                    ..
+                } => panic!("健康连接 A 停机时误报滞后"),
+                _ => {}
             }
         }
         assert!(saw_goodbye, "活跃连接必须收到停机 Goodbye 帧");
+        let timeout = Duration::from_secs(1);
+        assert!(
+            matches!(
+                tokio::time::timeout(timeout, rx_b_out.recv()).await,
+                Ok(Some(ServerFrame::Goodbye {
+                    reason: DisconnectReason::HostShutdown,
+                }))
+            ),
+            "B 的滞后订阅关闭后，下一帧必须是停机 Goodbye"
+        );
+        for rx in [&mut rx_a, &mut rx_b_out] {
+            assert!(matches!(
+                tokio::time::timeout(timeout, rx.recv()).await,
+                Ok(None)
+            ));
+        }
+        tokio::time::timeout(timeout, task_b)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(registry.active_count().await, 0);
 
         shutdown.cancel();
         app.shutdown_sessions().await;
@@ -3994,6 +4133,13 @@ mod runtime_tests {
             claim_calls: AtomicUsize,
         }
         impl BlobLeasePort for CountingBlobPort {
+            fn for_lease_group(
+                self: Arc<Self>,
+                _: &crate::ports::blob::LeaseOwner,
+            ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+                Ok(self)
+            }
+
             fn stage_ephemeral_blob(
                 &self,
                 blob_id: &str,
@@ -4021,6 +4167,18 @@ mod runtime_tests {
                 self.claim_calls.fetch_add(1, Ordering::SeqCst);
                 self.inner
                     .claim_for_session(blob_ids, root_session_id, owner_client_id, now_ms)
+            }
+
+            fn claim_for_input(
+                &self,
+                blob_ids: &[String],
+                root_session_id: &str,
+                owner_client_id: &str,
+                permit: crate::ports::blob::InputClaim,
+            ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+                self.claim_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .claim_for_input(blob_ids, root_session_id, owner_client_id, permit)
             }
 
             fn release_ephemeral(
@@ -4789,12 +4947,22 @@ mod superset_control_tests {
         }
     }
 
+    type SteerClaim = (Vec<String>, String, String);
+
     #[derive(Default)]
     struct MemBlobPort {
         readonly_blobs: Mutex<HashMap<String, Vec<u8>>>,
+        claims: Mutex<Vec<SteerClaim>>,
     }
 
     impl BlobLeasePort for MemBlobPort {
+        fn for_lease_group(
+            self: Arc<Self>,
+            _: &crate::ports::blob::LeaseOwner,
+        ) -> Result<Arc<dyn BlobLeasePort>, ContractErrorCategory> {
+            Ok(self)
+        }
+
         fn stage_ephemeral_blob(
             &self,
             _blob_id: &str,
@@ -4808,11 +4976,35 @@ mod superset_control_tests {
 
         fn claim_for_session(
             &self,
-            _blob_ids: &[String],
-            _root_session_id: &str,
-            _owner_client_id: &str,
+            blob_ids: &[String],
+            root_session_id: &str,
+            owner_client_id: &str,
             _now_ms: i64,
         ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+            self.claims.lock().unwrap().push((
+                blob_ids.to_vec(),
+                root_session_id.to_owned(),
+                owner_client_id.to_owned(),
+            ));
+            Ok(Vec::new())
+        }
+
+        fn claim_for_input(
+            &self,
+            blob_ids: &[String],
+            root_session_id: &str,
+            owner_client_id: &str,
+            permit: crate::ports::blob::InputClaim,
+        ) -> Result<Vec<StagedBlobInfo>, ContractErrorCategory> {
+            let mut claims = self.claims.lock().unwrap();
+            if !permit.try_commit() {
+                return Err(ContractErrorCategory::InternalUnavailable);
+            }
+            claims.push((
+                blob_ids.to_vec(),
+                root_session_id.to_owned(),
+                owner_client_id.to_owned(),
+            ));
             Ok(Vec::new())
         }
 
@@ -5340,6 +5532,211 @@ mod superset_control_tests {
         let recorded_deltas = snap.state.lock().map_or(0, |g| g.deltas.len());
         assert!(recorded_deltas >= 2);
         app.shutdown_sessions().await;
+    }
+
+    // 使用真实的命令授权、邮箱与执行体；计数端口记录完整的认领批次。
+    async fn steer_target(app: &ControlPlaneApp, owner: &ConnectionGrant, active: bool) -> String {
+        let CommandOutcome::Ok {
+            response: auriga_protocol::CommandResponse::SessionCreate(created),
+        } = app
+            .execute_idempotent_command(
+                owner,
+                "make",
+                CommandPayload::SessionCreate(SessionCreateParams {
+                    workspace_path: env!("CARGO_MANIFEST_DIR").into(),
+                    harness_id: "codex".into(),
+                    title: None,
+                    model: None,
+                    permission_mode: None,
+                    use_worktree: None,
+                    base_branch: None,
+                    new_branch: None,
+                    session_options: BTreeMap::new(),
+                }),
+            )
+            .await
+        else {
+            panic!("create")
+        };
+        let sid = created.session_id;
+        if active {
+            let reply = app
+                .execute_idempotent_command(
+                    owner,
+                    "initial",
+                    CommandPayload::SessionPrompt(SessionPromptParams {
+                        session_id: sid.clone(),
+                        text: "held".into(),
+                        attachment_blob_ids: vec![],
+                        effort: None,
+                        turn_options: BTreeMap::new(),
+                    }),
+                )
+                .await;
+            assert!(matches!(reply, CommandOutcome::Ok { .. }));
+            // 事件和邮箱独立到达，用不含附件的成功追加确认原生回合已开始。
+            for n in 0.. {
+                let reply = app
+                    .execute_idempotent_command(
+                        owner,
+                        &format!("ready-{n}"),
+                        CommandPayload::SessionSteer(SessionSteerParams {
+                            session_id: sid.clone(),
+                            text: "ready".into(),
+                            attachment_blob_ids: vec![],
+                        }),
+                    )
+                    .await;
+                if matches!(reply, CommandOutcome::Ok { .. }) {
+                    break;
+                }
+                assert!(matches!(
+                    reply,
+                    CommandOutcome::Err {
+                        category: ContractErrorCategory::InvalidRequest,
+                        ..
+                    }
+                ));
+                tokio::task::yield_now().await;
+            }
+        }
+        sid
+    }
+
+    fn steer_principal(
+        app: &ControlPlaneApp,
+        owner: &ConnectionGrant,
+        notifier: bool,
+    ) -> ConnectionGrant {
+        let (device, kind, client) = if notifier {
+            (
+                "steer-notifier",
+                PairedDeviceKind::Notifier {
+                    notifier_scope_id: 91,
+                },
+                ClientKind::RemoteNotifierRelay,
+            )
+        } else {
+            (
+                "steer-client",
+                PairedDeviceKind::Client,
+                ClientKind::RemoteSessionClient,
+            )
+        };
+        app.trust()
+            .approve_pairing(
+                owner.admin_token().unwrap(),
+                PairedDevice {
+                    device_id: device.into(),
+                    kind,
+                    public_key: vec![1, 2, 3],
+                },
+            )
+            .unwrap();
+        app.trust()
+            .admit_remote(
+                &HelloFrame::current(client),
+                &DeviceAssertion {
+                    device_id: device.into(),
+                    compact_jws: "test-jws".into(),
+                },
+            )
+            .unwrap()
+    }
+
+    async fn lost_steer(active: bool, skipped: u8, delivered: bool) {
+        use ContractErrorCategory::{InternalUnavailable, InvalidRequest, Unauthorized};
+        let (app, harness, _, blob, owner, admin) = build_superset_app(true);
+        let remote = steer_principal(&app, &owner, false);
+        let notifier = steer_principal(&app, &owner, true);
+        let sid = steer_target(&app, &owner, active).await;
+        let ids = vec![
+            "blob-last-0000001".to_owned(),
+            "blob-first-000001".to_owned(),
+        ];
+        let cmd = CommandPayload::SessionSteer(SessionSteerParams {
+            session_id: sid.clone(),
+            text: "  data\n".into(),
+            attachment_blob_ids: ids.clone(),
+        });
+        for actor in [&notifier, &admin] {
+            let result = app
+                .execute_idempotent_command(actor, "forbidden", cmd.clone())
+                .await;
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: Unauthorized,
+                    ..
+                }
+            ));
+        }
+        assert_ne!(owner.client_id(), remote.client_id());
+        assert!(blob.claims.lock().unwrap().is_empty());
+        let before = harness.steer_calls.load(Ordering::Relaxed);
+        assert_eq!(before, usize::from(active));
+        let request = app.execute_idempotent_command(&remote, "steer", cmd);
+        let result = app
+            .session_hub()
+            .intercept_steer(&sid, skipped, delivered, request)
+            .await;
+        let expect_delivery = active && skipped == 1;
+        assert_eq!(
+            harness.steer_calls.load(Ordering::Relaxed),
+            before + usize::from(expect_delivery)
+        );
+        if delivered || skipped == 2 {
+            assert!(
+                matches!(
+                    result,
+                    CommandOutcome::Err {
+                        category: InternalUnavailable,
+                        ..
+                    }
+                ),
+                "lost reply or second close"
+            );
+        } else if active {
+            assert!(
+                matches!(result, CommandOutcome::Ok {response: auriga_protocol::CommandResponse::SessionSteer(ref reply)} if reply.turn_id == "native-turn-0" && reply.session_id == sid)
+            );
+        } else {
+            assert!(matches!(
+                result,
+                CommandOutcome::Err {
+                    category: InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        let claims = std::mem::take(&mut *blob.claims.lock().unwrap());
+        if expect_delivery {
+            assert_eq!(claims, [(ids, sid.clone(), remote.client_id().to_owned())]);
+        } else {
+            assert!(claims.is_empty());
+        }
+        assert_eq!(app.session_hub().live_summaries()[&sid].is_running, active);
+        harness.release_active_turn.notify_one();
+        app.shutdown_sessions().await;
+    }
+
+    #[tokio::test]
+    async fn dbnd_007_dispatch_dropped_before_actor_can_retry_once() {
+        for (active, attempts) in [(true, 1), (false, 1), (true, 2)] {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                lost_steer(active, attempts, false),
+            )
+            .await
+            .expect("unclaimed request");
+        }
+    }
+
+    #[tokio::test]
+    async fn dbnd_007_dispatch_lost_reply_after_delivery_never_retries() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), lost_steer(true, 1, true))
+            .await
+            .expect("delivered request");
     }
 
     #[tokio::test]
@@ -7981,9 +8378,10 @@ mod worktree_control_plane_tests {
             base_branch: Some("main".to_owned()),
             new_branch: "feat/demo".to_owned(),
         };
-        let req_dbg = format!("{req:?}");
-        assert!(!req_dbg.contains("D:/secret/user/project"));
-        assert!(req_dbg.contains("[REDACTED]"));
+        for req_dbg in [format!("{req:?}"), format!("{req:#?}")] {
+            assert!(!req_dbg.contains("D:/secret/user/project"));
+            assert!(req_dbg.contains("[REDACTED]"));
+        }
 
         let prep = WorktreePrepared {
             canonical_worktree_path: "C:/Users/alice/AppData/Local/Auriga/worktrees/ab/feat"
@@ -7991,10 +8389,13 @@ mod worktree_control_plane_tests {
             git_branch: "feat/demo".to_owned(),
             worktree_display_path: "worktrees/ab/feat-1234".to_owned(),
         };
-        let prep_dbg = format!("{prep:?}");
-        assert!(!prep_dbg.contains("C:/Users/alice"));
-        assert!(prep_dbg.contains("[REDACTED]"));
-        assert!(prep_dbg.contains("worktrees/ab/feat-1234"));
+        // CSTR-010④：Debug 同时隐藏物理路径与相对工作树展示路径，业务字段本身保持原值供 UI 展示与持久化。
+        assert_eq!(prep.worktree_display_path, "worktrees/ab/feat-1234");
+        for prep_dbg in [format!("{prep:?}"), format!("{prep:#?}")] {
+            assert!(!prep_dbg.contains("C:/Users/alice"));
+            assert!(!prep_dbg.contains("worktrees/ab/feat-1234"));
+            assert!(prep_dbg.contains("[REDACTED]"));
+        }
 
         let rec = SessionRecord {
             session_id: "s-dbg".to_owned(),
@@ -8010,10 +8411,42 @@ mod worktree_control_plane_tests {
             created_at_ms: 1,
             updated_at_ms: 1,
         };
-        let session_record_dbg = format!("{rec:?}");
-        assert!(!session_record_dbg.contains("TopSecretSessionTitle"));
-        assert!(!session_record_dbg.contains("D:/private/wt/secret_path"));
-        assert!(session_record_dbg.contains("[REDACTED]"));
+        for session_record_dbg in [format!("{rec:?}"), format!("{rec:#?}")] {
+            assert!(!session_record_dbg.contains("TopSecretSessionTitle"));
+            assert!(!session_record_dbg.contains("D:/private/wt/secret_path"));
+            assert!(session_record_dbg.contains("[REDACTED]"));
+        }
+
+        let summary = auriga_protocol::SessionSummary {
+            session_id: "s-dbg".to_owned(),
+            workspace_path: "D:/secret/user/project".to_owned(),
+            harness_id: "codex".to_owned(),
+            title: Some("TopSecretSessionTitle".to_owned()),
+            generation: auriga_protocol::TimelineGeneration::new(1, 1),
+            is_running: false,
+            pending_approvals: 0,
+            queued_inputs: 0,
+            archived: false,
+            capabilities: auriga_protocol::HarnessCapabilities::default(),
+            model: None,
+            permission_mode: None,
+            git_branch: Some("feat/demo".to_owned()),
+            is_worktree: true,
+            worktree_path: Some("worktrees/ab/feat-1234".to_owned()),
+            worktree_cleaned: false,
+            idle_warning: None,
+            session_options: std::collections::BTreeMap::new(),
+        };
+        assert_eq!(
+            summary.worktree_path.as_deref(),
+            Some("worktrees/ab/feat-1234")
+        );
+        for summary_dbg in [format!("{summary:?}"), format!("{summary:#?}")] {
+            assert!(!summary_dbg.contains("D:/secret/user/project"));
+            assert!(!summary_dbg.contains("TopSecretSessionTitle"));
+            assert!(!summary_dbg.contains("worktrees/ab/feat-1234"));
+            assert!(summary_dbg.contains("[REDACTED]"));
+        }
     }
 
     #[test]

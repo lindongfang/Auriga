@@ -32,7 +32,7 @@ pub enum HarnessNativeLifecycle {
 }
 
 /// 会话初始与运行期选项补丁（涵盖模型、权限模式及作用域受控的扩展会话选项，遵循 Observed/Override 物理隔离）。
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct SessionOptionPatch {
     /// 显式选择的初始或目标模型标识（缺省或等于默认项时为 `None`）。
     pub model: Option<String>,
@@ -40,6 +40,17 @@ pub struct SessionOptionPatch {
     pub permission_mode: Option<String>,
     /// 经控制面能力与语法白名单放行的会话级扩展选项集合（`scope == "session"`）。
     pub session_options: BTreeMap<String, String>,
+}
+
+// 配置值及扩展键均可能包含私有内容。嵌套的部分成功错误也沿用这份摘要。
+impl std::fmt::Debug for SessionOptionPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionOptionPatch")
+            .field("has_model", &self.model.is_some())
+            .field("has_permission_mode", &self.permission_mode.is_some())
+            .field("option_count", &self.session_options.len())
+            .finish()
+    }
 }
 
 impl SessionOptionPatch {
@@ -408,6 +419,20 @@ pub enum HarnessStreamEvent {
 
 /// 单个已建立的下行受管会话句柄。
 pub trait HarnessSessionHandle: Send + Sync {
+    /// 本次接收输入的句柄自身限制。只用于派发，不能据此更新已发布的会话能力。
+    fn dispatch_capabilities(&self) -> Option<HarnessCapabilities> {
+        None
+    }
+
+    /// 只在完整目标仍属于本次活跃绑定时返回证据。缺失时保留既有摘要。
+    fn current_binding_capabilities(
+        &self,
+        _spec: HarnessLaunchSpec,
+        _native: Option<&str>,
+    ) -> Option<HarnessCapabilities> {
+        None
+    }
+
     /// 向当前下行会话投递用户输入提示词及已转正附件 `Blob` 标识列表并启动一轮执行。
     fn prompt(
         &self,
@@ -890,8 +915,21 @@ pub enum ColdOperation {
     Effort,
 }
 
+/// 在源会话执行体上核对本次分叉拒绝的归属。只可使用一次。
+pub type ForkDenialCheck = Box<dyn FnOnce(HarnessLaunchSpec, Option<&str>) -> bool + Send>;
+
 /// 控制面向下行 ACP 驱动发起调度的依赖反转端口。
 pub trait HarnessPort: Send + Sync {
+    /// 分叉由后端端口执行。直接管理绑定的端口沿用源目标证据，工厂适配器还须核验活跃租约。
+    fn active_fork_capabilities(
+        &self,
+        spec: HarnessLaunchSpec,
+        id: Option<&str>,
+        _handle: &dyn HarnessSessionHandle,
+    ) -> Option<HarnessCapabilities> {
+        self.capabilities_for_binding(spec, id)
+    }
+
     /// 仅查询当前源绑定的有效能力，不能拉起驱动。
     fn capabilities_for_binding(
         &self,
@@ -1074,6 +1112,24 @@ pub trait HarnessPort: Send + Sync {
         id: String,
     ) -> BoxFuture<'_, Result<String, ContractErrorCategory>> {
         self.fork_thread(target, id)
+    }
+    /// 直接管理单一源目标的端口保留目标核验，工厂适配器核验从确认起持有的源记录。
+    fn fork_with_denial_check<'a>(
+        &'a self,
+        source_workspace: String,
+        target: HarnessLaunchSpec,
+        id: String,
+        check: &'a mut Option<ForkDenialCheck>,
+    ) -> BoxFuture<'a, Result<String, ContractErrorCategory>> {
+        let source = HarnessLaunchSpec {
+            workspace_path: source_workspace.clone(),
+            ..target.clone()
+        };
+        let native = id.clone();
+        *check = Some(Box::new(move |spec, current| {
+            spec == source && current == Some(native.as_str())
+        }));
+        self.fork_from_workspace(source_workspace, target, id)
     }
     fn fork_thread(
         &self,

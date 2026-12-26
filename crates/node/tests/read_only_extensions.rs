@@ -1,12 +1,19 @@
 //! 真实嵌入节点、首帧协商与模拟 ACP 进程。
+#[path = "read_only_extensions/dual.rs"]
+mod dual;
+#[path = "read_only_extensions/owner.rs"]
+mod extension_owner;
+#[path = "read_only_extensions/registration.rs"]
+mod registration;
+use extension_owner::{Owner, owner};
+use registration::record_once;
 mod support;
 use auriga_extension::api::{Event, Kind, Reception};
 use auriga_node::test_support::extension_probe::{Probe, observe_next_start};
 use auriga_node::{Node, NodeConfig};
 use auriga_protocol::{
-    ClientFrame, ClientKind, CommandOutcome, CommandPayload, CommandResponse, ExtensionCommand,
-    ExtensionKind as K, ExtensionOp as Op, ExtensionStatus, FEATURE_READ_ONLY_EXTENSIONS_V1,
-    HelloFrame, ServerFrame, SessionCreateParams, SessionPromptParams,
+    ClientKind, CommandOutcome, CommandPayload, CommandResponse, ExtensionKind as K,
+    ExtensionOp as Op, SessionCreateParams, SessionPromptParams,
 };
 use auriga_protocol::{SessionCancelParams, SessionListParams};
 use std::{
@@ -15,136 +22,73 @@ use std::{
     time::Duration,
 };
 use support::{TempTestDir, find_mock_acp_exe};
-use tokio::sync::mpsc::{Receiver, Sender};
 
 fn start(root: &TempTestDir) -> Node {
     Node::start(NodeConfig::new(root.sub("data"), root.sub("logs")).unwrap()).unwrap()
 }
-struct Owner {
-    node: String,
-    tx: Sender<ClientFrame>,
-    rx: Receiver<ServerFrame>,
-    seq: u32,
-}
 impl Owner {
     async fn connect(node: &Node, kind: ClientKind, feature: bool) -> Self {
-        let (tx, mut rx) = node.open_in_process_channel();
-        let mut hello = HelloFrame::current(kind);
-        if feature {
-            hello.features.push(FEATURE_READ_ONLY_EXTENSIONS_V1.into());
-        }
-        tx.send(ClientFrame::Hello {
-            hello,
-            device_assertion: None,
-        })
-        .await
-        .unwrap();
-        let Some(ServerFrame::Welcome { welcome }) = rx.recv().await else {
-            panic!("welcome")
-        };
-        assert_eq!(
-            welcome
-                .accepted_features
-                .iter()
-                .any(|f| f == FEATURE_READ_ONLY_EXTENSIONS_V1),
-            feature
-        );
-        Self {
-            node: node.node_id().into(),
-            tx,
-            rx,
-            seq: 0,
-        }
-    }
-    async fn send(&mut self, id: &str, command: CommandPayload) -> CommandOutcome {
-        self.tx
-            .send(ClientFrame::Command {
-                request_id: id.into(),
-                command,
-            })
-            .await
-            .unwrap();
-        let Some(ServerFrame::CommandResult {
-            request_id,
-            outcome,
-        }) = tokio::time::timeout(Duration::from_secs(12), self.rx.recv())
-            .await
-            .unwrap()
-        else {
-            panic!("response")
-        };
-        assert_eq!(request_id, id);
-        outcome
-    }
-    fn op(&self, name: &str, operation: Op, kind: Option<K>) -> CommandPayload {
-        CommandPayload::ReadOnlyExtension(ExtensionCommand {
-            extension_id: name.into(),
-            operation,
+        Self::handshake(
+            node.node_id(),
+            node.open_in_process_channel(),
             kind,
-            node_id: self.node.clone(),
-        })
-    }
-    async fn change(&mut self, key: &str, name: &str, op: Op, kind: Option<K>) -> ExtensionStatus {
-        let command = self.op(name, op, kind);
-        let result = self.send(key, command).await;
-        let CommandOutcome::Ok {
-            response: CommandResponse::ReadOnlyExtension(status),
-        } = result
-        else {
-            panic!("extension command failed {key}")
-        };
-        status
-    }
-    async fn status(&mut self, name: &str) -> ExtensionStatus {
-        self.seq += 1;
-        self.change(&format!("status-{}", self.seq), name, Op::Status, None)
-            .await
-    }
-    async fn wait(&mut self, name: &str, count: u32) {
-        tokio::time::timeout(Duration::from_secs(12), async {
-            loop {
-                let s = self.status(name).await;
-                assert_eq!(s.enqueue_errors, 0);
-                assert!(s.received <= count, "unexpected delivery");
-                if s.received == count && s.pending == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
+            feature,
+        )
         .await
-        .unwrap();
     }
+
     async fn prompt(&mut self, root: &TempTestDir, tag: &str, text: &str) -> String {
+        self.prompt_via(root, tag, text, "agy").await
+    }
+
+    async fn prompt_via(
+        &mut self,
+        root: &TempTestDir,
+        tag: &str,
+        text: &str,
+        driver: &str,
+    ) -> String {
+        let sid = self.create_via(root, tag, driver).await;
+        self.submit(&sid, tag, text).await;
+        sid
+    }
+
+    async fn try_create(&mut self, root: &TempTestDir, tag: &str, driver: &str) -> CommandOutcome {
         let ws = root.sub(tag);
         fs::create_dir_all(&ws).unwrap();
-        let result = self
-            .send(
-                &format!("create-{tag}"),
-                CommandPayload::SessionCreate(SessionCreateParams {
-                    workspace_path: ws.display().to_string(),
-                    harness_id: "agy".into(),
-                    title: None,
-                    model: None,
-                    permission_mode: None,
-                    use_worktree: None,
-                    base_branch: None,
-                    new_branch: None,
-                    session_options: std::collections::BTreeMap::new(),
-                }),
-            )
-            .await;
+        self.send(
+            &format!("create-{tag}"),
+            CommandPayload::SessionCreate(SessionCreateParams {
+                workspace_path: ws.display().to_string(),
+                harness_id: driver.into(),
+                title: None,
+                model: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                new_branch: None,
+                session_options: std::collections::BTreeMap::new(),
+            }),
+        )
+        .await
+    }
+    async fn create_via(&mut self, root: &TempTestDir, tag: &str, driver: &str) -> String {
+        let result = self.try_create(root, tag, driver).await;
         let CommandOutcome::Ok {
             response: CommandResponse::SessionCreate(res),
         } = result
         else {
             panic!("create session")
         };
+        res.session_id
+    }
+
+    async fn submit(&mut self, id: &str, tag: &str, text: &str) {
         let outcome = self
             .send(
                 &format!("prompt-{tag}"),
                 CommandPayload::SessionPrompt(SessionPromptParams {
-                    session_id: res.session_id.clone(),
+                    session_id: id.into(),
                     text: text.into(),
                     attachment_blob_ids: vec![],
                     effort: None,
@@ -153,15 +97,13 @@ impl Owner {
             )
             .await;
         assert!(matches!(outcome, CommandOutcome::Ok { .. }));
-        res.session_id
     }
     async fn state(&mut self, id: &str, running: bool, pending: u32) {
         tokio::time::timeout(Duration::from_secs(12), async {
             loop {
-                self.seq += 1;
                 let result = self
                     .send(
-                        &format!("list-{}", self.seq),
+                        &extension_owner::query_id("list"),
                         CommandPayload::SessionList(SessionListParams {
                             include_archived: false,
                         }),
@@ -255,13 +197,23 @@ async fn roext_003_004_owner_negotiation_and_restart() {
     let status = owner.op("counter", Op::Status, None);
     assert!(matches!(
         owner.send("grant", status).await,
-        CommandOutcome::Err { .. }
+        CommandOutcome::Err {
+            category: auriga_protocol::ContractErrorCategory::InvalidRequest,
+            ..
+        }
     ));
-    owner.status("counter").await;
+    // 双向占键用例显式指定相同请求号，不依赖轮询次数。
+    assert_eq!(
+        owner.change("status-2", "counter", Op::Status, None).await,
+        granted
+    );
     let mutating = owner.op("counter", Op::Disable, None);
     assert!(matches!(
         owner.send("status-2", mutating).await,
-        CommandOutcome::Err { .. }
+        CommandOutcome::Err {
+            category: auriga_protocol::ContractErrorCategory::InvalidRequest,
+            ..
+        }
     ));
     owner.change("revoke", "counter", Op::Revoke, k).await;
     node.shutdown().await;
@@ -361,12 +313,18 @@ async fn roext_010_broadcast_to_subscribers_only() {
     assert_eq!(first[0].id, second[2].id);
 }
 #[derive(Default)]
-struct Events(Mutex<Vec<(String, Event)>>);
+struct Events(Mutex<Vec<(String, Event)>>, Option<std::path::PathBuf>);
 impl Probe for Events {
     fn receive(&self, id: &str, event: &Event) -> Option<Reception> {
         let Event { id: key, kind: _ } = event;
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(dir) = &self.1 {
+            assert!(
+                !record_once(dir, event),
+                "repeated effect after abnormal exit"
+            );
+        }
         self.0.lock().unwrap().push((id.into(), event.clone()));
         None
     }
@@ -412,6 +370,7 @@ struct Crash(std::path::PathBuf);
 impl Probe for Crash {
     fn receive(&self, id: &str, event: &Event) -> Option<Reception> {
         assert_eq!(id, "counter");
+        assert!(record_once(&self.0.join("effects"), event));
         fs::write(self.0.join("received"), &event.id).unwrap();
         std::process::exit(17);
     }
@@ -454,6 +413,7 @@ async fn roext_009_011_013_restart_and_restore() {
     store.shutdown().unwrap();
     let backup = root.sub("backup.aurigabk");
     create_offline_backup(&data, &backup).unwrap();
+    fs::create_dir(root.sub("effects")).unwrap();
     fs::write(root.sub("test.marker"), b"roext-isolated").unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "roext_009_011_013_restart_and_restore"])
@@ -475,7 +435,7 @@ async fn roext_009_011_013_restart_and_restore() {
         key
     );
     store.shutdown().unwrap();
-    let events = Arc::new(Events::default());
+    let events = Arc::new(Events(Mutex::default(), Some(root.sub("effects"))));
     for count in [1, 0] {
         observe_next_start(events.clone());
         let node = start(&root);
@@ -484,6 +444,7 @@ async fn roext_009_011_013_restart_and_restore() {
         o.wait(a, 0).await;
         node.shutdown().await;
     }
+    assert_eq!(fs::read_dir(root.sub("effects")).unwrap().count(), 1);
     assert_eq!(
         *events.0.lock().unwrap(),
         [(
@@ -532,7 +493,23 @@ fn configure_mock(root: &TempTestDir) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
 async fn roext_012_sqlite_failure_does_not_fail_session() {
+    struct HoldAndRecord {
+        started: tokio::sync::Notify,
+        first_event_id: Mutex<Option<String>>,
+    }
+    impl Probe for HoldAndRecord {
+        fn receive(&self, id: &str, event: &Event) -> Option<Reception> {
+            assert_eq!(id, "counter");
+            let mut slot = self.first_event_id.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(event.id.clone());
+            }
+            self.started.notify_one();
+            Some(Box::pin(std::future::pending()))
+        }
+    }
     let root = TempTestDir::new("ext-fault");
     configure_mock(&root);
     let node = start(&root);
@@ -564,39 +541,252 @@ async fn roext_012_sqlite_failure_does_not_fail_session() {
     })
     .await
     .unwrap();
+    // ROEXT-012：核验对外状态与日志目录中均零出现触发器合成敏感标记 'redact-me'。
+    let fault_status_dbg = format!("{:?}", owner.status("counter").await);
+    assert!(!fault_status_dbg.contains("redact-me"));
     node.shutdown().await;
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute_batch("DROP TRIGGER test_fault;")
-        .unwrap();
+    support::assert_dir_zero_secret_occurrences(&root.sub("logs"), &["redact-me"]);
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        for table in ["extension_publication", "extension_delivery"] {
+            assert_eq!(
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        c.execute_batch("DROP TRIGGER test_fault;").unwrap();
+    }
+
+    // ROEXT-012：移除故障后的下一回合，先令新事件首次接收挂起（记下 event.id 且确认未确认），
+    // 再正常重启，验证重启保留授权并以完全相同的 event.id 重投确认。
+    let hold_probe = Arc::new(HoldAndRecord {
+        started: tokio::sync::Notify::new(),
+        first_event_id: Mutex::new(None),
+    });
+    observe_next_start(hold_probe.clone());
     let node = start(&root);
     let mut owner = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
     owner.prompt(&root, "healthy", "normal").await;
+    tokio::time::timeout(Duration::from_secs(12), hold_probe.started.notified())
+        .await
+        .unwrap();
+    let first_event_id = hold_probe
+        .first_event_id
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("recorded first event id");
+    let before_restart = owner.status("counter").await;
+    // Counter::receive 进入时递增本次运行 received，但因未返回 Accepted，数据库 pending 仍保持 1。
+    assert_eq!(before_restart.received, 1);
+    assert_eq!(before_restart.pending, 1);
+    node.shutdown().await;
+
+    let redelivered = Arc::new(Events::default());
+    observe_next_start(redelivered.clone());
+    let node = start(&root);
+    let mut owner = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
     owner.wait("counter", 1).await;
     node.shutdown().await;
+    let delivered_ids: Vec<String> = redelivered
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(id, _)| id == "counter")
+        .map(|(_, ev)| ev.id.clone())
+        .collect();
+    assert_eq!(
+        delivered_ids,
+        vec![first_event_id],
+        "ROEXT-012 重启后必须以完全相同的 event.id 重投并确认"
+    );
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn roext_011_upgrade_v6_keeps_control_state() {
-    use auriga_control_store::{ControlStoreConfig, SqliteControlStore};
+    use auriga_control_store::{
+        ControlStoreConfig, ControlStoreInitError, PersistentIdempotencyEntry, SqliteControlStore,
+        extensions::{Mutation, Policy},
+    };
+    use auriga_transcript_store::{TranscriptStore, TranscriptStoreConfig};
+    use sha2::{Digest, Sha256};
+
     let root = TempTestDir::new("ext-v6");
     let path = root.sub("control.db");
     let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
     store.shutdown().unwrap();
+    // 1) 在 v6 源库预置既有 workspaces、paired_devices 与 approval_audit 记录。
     rusqlite::Connection::open(&path).unwrap().execute_batch(
 "DROP TABLE transcript_recovery; DROP TABLE session_provenance;
 DROP TABLE extension_delivery; DROP TABLE extension_grants; DROP TABLE extension_policy; DROP TABLE extension_publication;
 DROP TABLE command_idempotency;
 CREATE TABLE command_idempotency(client_id TEXT, request_id TEXT, fingerprint TEXT, outcome_json TEXT, created_at_ms INTEGER, PRIMARY KEY(client_id,request_id));
 INSERT INTO workspaces VALUES('ws','/fixture','fixture',1);
+INSERT INTO paired_devices VALUES('dev-v6-keep','client','pk-b64',1,0,NULL,'sig-v6',100);
+INSERT INTO approval_audit(session_id,approval_id,decision,selected_option_id,source_channel,source_actor,decided_at_ms,subagent_session_id)
+  VALUES('s-v6','appr-v6','selected','allow','in_process','local:owner',200,NULL);
 PRAGMA user_version=6;"
 ).unwrap();
     let store = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
     assert_eq!(store.readiness().unwrap().schema_version, 9);
     assert!(!store.extension_policy("counter".into()).unwrap().enabled);
+    assert!(
+        store
+            .extension_policy("counter".into())
+            .unwrap()
+            .grants
+            .is_empty()
+    );
     assert_eq!(store.list_workspaces().unwrap().len(), 1);
+    assert_eq!(store.list_paired_device_records().unwrap().len(), 1);
+    assert_eq!(store.list_approval_audits("s-v6").unwrap().len(), 1);
+
+    // 2) 校验迁移前备份可独立只读打开且保留 v6 原记录（忽略 SQLite 只读打开 WAL 库时可能生成的 -wal/-shm 旁文件）。
+    let list_backup_dbs = || -> Vec<std::ffi::OsString> {
+        let mut names: Vec<std::ffi::OsString> = fs::read_dir(root.sub("backups"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| {
+                let s = n.to_string_lossy();
+                !s.ends_with("-wal") && !s.ends_with("-shm")
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let backup_names_before = list_backup_dbs();
+    assert_eq!(backup_names_before.len(), 1);
+    {
+        let ro_bak = rusqlite::Connection::open_with_flags(
+            root.sub("backups").join(&backup_names_before[0]),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let v: u32 = ro_bak
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 6);
+        let dev_cnt: i64 = ro_bak
+            .query_row(
+                "SELECT COUNT(*) FROM paired_devices WHERE device_id='dev-v6-keep';",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dev_cnt, 1);
+    }
+
+    // 3) 写入扩展授权、已确认与未确认投递记录后重复打开：不重复迁移（备份数不变）且账本保留不清空。
+    store
+        .change_extension(Mutation {
+            id: "counter".into(),
+            policy: Policy {
+                enabled: true,
+                revision: 1,
+                grants: vec![(1, 1)],
+                pending: 0,
+                failures: 0,
+            },
+            receipt: PersistentIdempotencyEntry {
+                client_id: "local:owner".into(),
+                request_id: "roext011-req-1".into(),
+                fingerprint: "fp-roext011".into(),
+                receipt: auriga_control_store::Receipt::ReadOnlyExtension {
+                    extension_id: "counter".into(),
+                    version: "1.0.0".into(),
+                    subscriptions: vec![K::TurnCompleted],
+                    enabled: true,
+                    grants: vec![K::TurnCompleted],
+                    pending: 0,
+                    received: 0,
+                    failures: 0,
+                    enqueue_errors: 0,
+                    revision: Some(1),
+                },
+                created_at_ms: 1000,
+            },
+            max_per_client: 512,
+            prune_before_ms: 0,
+        })
+        .unwrap();
+    store
+        .publish_extension("ev-ack".into(), 1, vec![("counter".into(), 1)])
+        .unwrap();
+    let ack_item = store
+        .next_extension("counter".into(), 1001)
+        .unwrap()
+        .expect("ev-ack due");
+    store
+        .finish_extension("counter".into(), ack_item, true, 1002)
+        .unwrap();
+    store
+        .publish_extension("ev-pending".into(), 1, vec![("counter".into(), 1)])
+        .unwrap();
     store.shutdown().unwrap();
-    assert_eq!(fs::read_dir(root.sub("backups")).unwrap().count(), 1);
+
+    let reopened = SqliteControlStore::open(&path, ControlStoreConfig::default()).unwrap();
+    assert_eq!(
+        list_backup_dbs(),
+        backup_names_before,
+        "重复打开已迁移的 v9 库不得触发二次迁移或新增备份文件"
+    );
+    let pol = reopened.extension_policy("counter".into()).unwrap();
+    assert!(pol.enabled && pol.grants.contains(&(1, 1)) && pol.pending == 1);
+    let pending_item = reopened
+        .next_extension("counter".into(), 2000)
+        .unwrap()
+        .expect("pending ev-pending preserved across reopen");
+    assert_eq!(pending_item.event, "ev-pending");
+    reopened.shutdown().unwrap();
+
+    // 4) 同目录展示库 transcript.db 中零 extension_* 表（双库物理隔离）。
+    let ts_path = root.sub("transcript.db");
+    let ts = TranscriptStore::open(
+        &ts_path,
+        root.sub("blobs"),
+        TranscriptStoreConfig::default(),
+    )
+    .unwrap();
+    ts.shutdown().unwrap();
+    let ro_ts =
+        rusqlite::Connection::open_with_flags(&ts_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let ext_tables: i64 = ro_ts
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'extension_%';",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        ext_tables, 0,
+        "展示库 transcript.db 绝不可存在任何 extension_* 表"
+    );
+    drop(ro_ts);
+
+    // 5) 紧邻高版本 PRAGMA user_version = 10 零字节改写拒启。
+    let high_path = root.sub("control-v10.db");
+    fs::copy(&path, &high_path).unwrap();
+    {
+        let c = rusqlite::Connection::open(&high_path).unwrap();
+        c.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA user_version = 10;")
+            .unwrap();
+    }
+    let sha_before = format!("{:x}", Sha256::digest(fs::read(&high_path).unwrap()));
+    let high_err = SqliteControlStore::open(&high_path, ControlStoreConfig::default());
+    assert!(matches!(
+        high_err,
+        Err(ControlStoreInitError::IncompatibleNewerSchema {
+            found: 10,
+            supported: 9
+        })
+    ));
+    let sha_after = format!("{:x}", Sha256::digest(fs::read(&high_path).unwrap()));
+    assert_eq!(sha_before, sha_after, "紧邻高版本 v10 拒启必须零字节改写");
 }
 
 use auriga_extension::runtime::Outbox;
@@ -767,4 +957,205 @@ async fn roext_005_inflight_revoke_and_shutdown() {
     let mut o = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
     o.wait("counter", 1).await;
     node.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn roext_006_three_party_isolation_replay_and_minimal_disclosure() {
+    use auriga_extension::api::{API_VERSION, Declaration, Subscriber};
+    use auriga_extension::runtime::Registry;
+    use auriga_protocol::SessionHistoryPageParams;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    // ROEXT-006：同次受控场景三方隔离：
+    // A (ext-a) 仅授权 TurnCompleted + TurnFailed；
+    // B (ext-b) 仅授权 ApprovalPending；
+    // C (ext-c) 已启用但不授权（零入队、账本零行）。
+    struct TriSub {
+        decl: Declaration,
+        hits: Arc<AtomicU32>,
+        log: Arc<Mutex<Vec<(String, Event)>>>,
+    }
+    impl Subscriber for TriSub {
+        fn declaration(&self) -> Declaration {
+            self.decl.clone()
+        }
+        fn receive(&self, event: Event) -> Reception {
+            self.hits.fetch_add(1, Ordering::AcqRel);
+            self.log.lock().unwrap().push((self.decl.id.clone(), event));
+            Box::pin(async { auriga_extension::api::Receipt::Accepted })
+        }
+    }
+    struct TriProbe {
+        log: Arc<Mutex<Vec<(String, Event)>>>,
+    }
+    impl Probe for TriProbe {
+        fn register_subscribers(
+            &self,
+            registry: &mut Registry,
+        ) -> BTreeMap<String, Arc<AtomicU32>> {
+            let mut map = BTreeMap::new();
+            for id in ["ext-a", "ext-b", "ext-c"] {
+                let hits = Arc::new(AtomicU32::new(0));
+                let sub = Arc::new(TriSub {
+                    decl: Declaration {
+                        id: id.into(),
+                        version: "1.0.0".into(),
+                        api_version: API_VERSION,
+                        subscriptions: vec![
+                            Kind::TurnCompleted,
+                            Kind::TurnFailed,
+                            Kind::ApprovalPending,
+                        ],
+                    },
+                    hits: hits.clone(),
+                    log: self.log.clone(),
+                });
+                registry.register(sub).expect("register tri subscriber");
+                map.insert(id.into(), hits);
+            }
+            map
+        }
+    }
+
+    let root = TempTestDir::new("roext-006-tri");
+    configure_mock(&root);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    observe_next_start(Arc::new(TriProbe { log: log.clone() }));
+    let node = start(&root);
+    let mut o = Owner::connect(&node, ClientKind::LocalWorkbench, true).await;
+
+    o.change("en-a", "ext-a", Op::Enable, None).await;
+    o.change("ga-c", "ext-a", Op::Grant, Some(K::TurnCompleted))
+        .await;
+    o.change("ga-f", "ext-a", Op::Grant, Some(K::TurnFailed))
+        .await;
+    o.change("en-b", "ext-b", Op::Enable, None).await;
+    o.change("gb-p", "ext-b", Op::Grant, Some(K::ApprovalPending))
+        .await;
+    o.change("en-c", "ext-c", Op::Enable, None).await;
+
+    let sentinels = [
+        "ROEXT06_BODY_SECRET",
+        "ROEXT06_TOOL_SECRET",
+        "ROEXT06_PATH_SECRET",
+        "ROEXT06_CMD_SECRET",
+        "ROEXT06_CRED_SECRET",
+        "ROEXT06_EXT_SECRET",
+        "ROEXT06_ERR_SECRET",
+    ];
+    let sid_ok = o
+        .prompt(
+            &root,
+            "ok-roext06",
+            &format!("{} {} {}", sentinels[0], sentinels[1], sentinels[4]),
+        )
+        .await;
+    o.state(&sid_ok, false, 0).await;
+    o.wait("ext-a", 1).await;
+
+    let sid_fail = o
+        .prompt(
+            &root,
+            "fail-roext06",
+            &format!("[FAIL_RUN] {} {}", sentinels[3], sentinels[6]),
+        )
+        .await;
+    o.state(&sid_fail, false, 0).await;
+    o.wait("ext-a", 2).await;
+
+    let sid_pend = o
+        .prompt(
+            &root,
+            "pend-roext06",
+            &format!("[PERM_ASK] {} {}", sentinels[2], sentinels[5]),
+        )
+        .await;
+    o.state(&sid_pend, true, 1).await;
+    o.wait("ext-b", 1).await;
+
+    // 历史回放（SessionHistoryPage）不得产生任何额外扩展通知，且待决审批保持待决直至取消/裁决。
+    let hist_out = o
+        .send(
+            "hist-replay",
+            CommandPayload::SessionHistoryPage(SessionHistoryPageParams {
+                session_id: sid_ok.clone(),
+                generation: None,
+                subagent_session_id: None,
+                direction: None,
+                cursor_turn: None,
+                turns_per_page: Some(10),
+                continuation: None,
+                recovery_id: None,
+                recovery_after_seq: None,
+                target_seq: None,
+                expanded_scopes: None,
+            }),
+        )
+        .await;
+    assert!(matches!(hist_out, CommandOutcome::Ok { .. }));
+    // 取消待决会话不得产生额外失败或独立通知。
+    let cancel_out = o
+        .send(
+            "cancel-pend",
+            CommandPayload::SessionCancel(SessionCancelParams {
+                session_id: sid_pend.clone(),
+            }),
+        )
+        .await;
+    assert!(matches!(cancel_out, CommandOutcome::Ok { .. }));
+    o.state(&sid_pend, false, 0).await;
+
+    // 核对三方投递计数与隔离。
+    assert_eq!(o.status("ext-a").await.received, 2);
+    assert_eq!(o.status("ext-b").await.received, 1);
+    let st_c = o.status("ext-c").await;
+    assert_eq!((st_c.received, st_c.pending), (0, 0));
+
+    let st_dbg = format!(
+        "{:?} {:?} {:?}",
+        o.status("ext-a").await,
+        o.status("ext-b").await,
+        st_c
+    );
+    node.shutdown().await;
+
+    let entries = log.lock().unwrap();
+    let a_kinds: Vec<Kind> = entries
+        .iter()
+        .filter(|(id, _)| id == "ext-a")
+        .map(|(_, e)| e.kind)
+        .collect();
+    let b_kinds: Vec<Kind> = entries
+        .iter()
+        .filter(|(id, _)| id == "ext-b")
+        .map(|(_, e)| e.kind)
+        .collect();
+    let c_cnt = entries.iter().filter(|(id, _)| id == "ext-c").count();
+    assert_eq!(a_kinds, vec![Kind::TurnCompleted, Kind::TurnFailed]);
+    assert_eq!(b_kinds, vec![Kind::ApprovalPending]);
+    assert_eq!(c_cnt, 0);
+
+    // 接收对象、状态文本、扩展数据库与日志均零泄漏全部合成敏感哨兵。
+    let events_dbg = format!("{entries:?}");
+    for s in sentinels {
+        assert!(!events_dbg.contains(s), "扩展事件对象不得泄漏哨兵 {s}");
+        assert!(!st_dbg.contains(s), "扩展状态输出不得泄漏哨兵 {s}");
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        root.sub("data").join("control.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let c_rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM extension_delivery WHERE id = 'ext-c';",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(c_rows, 0, "未授权扩展 C 在账本必须零行");
+    drop(db);
+    support::assert_dir_zero_secret_occurrences(&root.sub("logs"), &sentinels);
 }
