@@ -33,4 +33,5 @@ Run the complete local gate with `npm run verify`.
 
 Use an isolated branch or worktree for each requirement. Keep one requirement per pull request. Record requirements, design decisions, and verification evidence under `docs/`.
 
-The pstack skills are installed under `.agents/skills`. Start a new task with `poteto-mode` and use the narrower skills it selects for clarification, design, implementation, review, and verification.
+The pstack skills are restored into `.agents/skills` by `npx skills install`. The directory is generated locally and ignored, while `skills-lock.json` pins the installation. Start a new task with `poteto-mode` and use the narrower skills it selects for clarification, design, implementation, review, and verification.
+

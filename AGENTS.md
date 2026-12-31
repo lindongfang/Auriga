@@ -75,6 +75,7 @@
 
 ## 当前初始化状态
 
-- pstack 技能已安装到 `.agents/skills/`。
+- pstack 技能由 `skills-lock.json` 固定，当前环境已安装到 `.agents/skills/`。如果目录不存在，先运行 `npx skills install`。
 - `docs/verification/pstack-probe.md` 记录阶段 0 探针结果。
 - 第一个业务需求开始前，先补充需求文件和设计记录，再按 pstack 流程推进。
+
