@@ -1,0 +1,25 @@
+{
+  "name": "auriga",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Auriga project scaffold with pstack workflow foundations.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0 <23",
+    "npm": ">=10.9.3 <11"
+  },
+  "scripts": {
+    "format": "node scripts/format-check.mjs",
+    "lint": "node scripts/lint.mjs",
+    "typecheck": "tsc --noEmit -p jsconfig.json",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "deps:check": "node scripts/dependency-check.mjs",
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "verify": "npm run format && npm run lint && npm run typecheck && npm run secret-scan && npm run deps:check && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}
