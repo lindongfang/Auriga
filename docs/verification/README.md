@@ -9,3 +9,5 @@
 从[阶段 1 验收表和复跑命令](phase-one-v01.md)查看 11 项标准的实测结果与限制。分项记录包括[节点接入](node-device-pairing-2027-01-01.md)、[事件与恢复](node-events-v01.md)、[双驱动直聊](direct-harness-v01.md)、[Codex](codex-driver-v01.md)、[Pi](pi-driver-v01.md)和[工作台](workbench-v01.md)。
 
 [会话底座加固验证](session-kernel-v01.md)记录审批重放、并发回执、超时隔离和监听清理的回归用例。
+
+[直聊状态与缓存保护](session-status-v01.md)记录 2027-01-02 新增的两项验收要求。两项均待实测。

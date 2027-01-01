@@ -1,6 +1,6 @@
 # V0.1 直聊与远程审批验收
 
-2027-01-01，Windows x64，L3。[需求 002](../requirements/002-direct-session-and-remote-approval.md#验收表) 的 5 个切片共 11 项验收标准，全部通过。PR #9 合入后，用户在 iPhone 和 Android 上完成了[真机复验](#真机复验)。
+2027-01-01，Windows x64，L3。当日[需求 002](../requirements/002-direct-session-and-remote-approval.md#验收表) 的 5 个切片共 11 项验收标准，全部通过。PR #9 合入后，用户在 iPhone 和 Android 上完成了[真机复验](#真机复验)。本次结果不覆盖次日新增的[直聊状态与缓存保护验收](session-status-v01.md)。
 
 ## 复跑
 

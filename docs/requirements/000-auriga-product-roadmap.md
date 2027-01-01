@@ -49,6 +49,7 @@ Windows Node (node_id, 授权工作区白名单, 设备授权, 事件 Journal)
 - 配置传参默认支持 `Unset` 与 `Set(value)`，`Clear` 按字段级 `clearable` 能力如实声明；`actions` 支持结构化动作与自由文本斜杠命令两类形态。
 - 两者均不具备 OS 级进程冻结式 `pause`，所有“暂停”均严格定义为**协作式中断当前回合或暂停下一轮派发**。
 - **会话正文权威留在 Harness（零正文复制）与缓存保护**：完整对话历史、Prompt、上下文与原生缓存归 Harness 原生存储管理，Auriga 节点只持久化最小必要控制元数据，严禁向 `systemPrompt` 注入隐藏内容；`auriga-pi-host` 复用 CLI 同源 `createAgentSessionServices` 保证前缀字节一致，Codex 经共享 daemon 实现与原终端实时双端无感同步。
+- **三个阶段的状态展示都优先保护原生运行和缓存**。Auriga 只汇总已有事件和经验证无副作用的只读信息。缺少依据时标明可见范围或同步缺口，不为补全进度额外调用模型或恢复会话。具体约束见 [Harness 运行时](../architecture/auriga-harness-runtime.md#状态观察与缓存保护)。
 
 ### 3. 尊重原生与两层审批安全模型
 平台严格区分“平台控制层审批”与“Harness 原生行为”，绝不伪造 Harness 本身没有的安全门禁：
