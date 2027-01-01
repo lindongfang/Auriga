@@ -35,3 +35,9 @@ export {
 } from './auth/refresh-lock.js';
 export { buildNodeApiUrl } from './transport/http.js';
 export { createNodeQueryKey, createNodeScope, type NodeScope } from './nodes/node-scope.js';
+export {
+  discoverNode,
+  NodeConnection,
+  type AuthorizedWorkspace,
+  type NodeConnectionState,
+} from './nodes/connection.js';

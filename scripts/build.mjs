@@ -1,5 +1,5 @@
 import { existsSync, statSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +113,17 @@ if (isMain) {
   await mkdir(webDist, { recursive: true });
   await mkdir(desktopDist, { recursive: true });
 
+  const client = resolve('packages/auriga-client/dist');
+  for (const file of await readDirectoryFiles(client)) {
+    if (!file.relPath.endsWith('.js')) continue;
+    const output = join(webDist, 'client', file.relPath);
+    await mkdir(dirname(output), { recursive: true });
+    await writeFile(output, file.content, { flag: 'wx' });
+  }
+  const entry = join(webDist, 'pairing.js');
+  const source = await readFile(entry, 'utf8');
+  await writeFile(entry, source.replaceAll(/from (['"])@auriga\/client\1/g, "from './client/index.js'"));
+
   const conflicts = [
     ...(await copyPublicWithoutOverwrite(resolve(rootDir, 'apps/web/public'), webDist, rootDir)),
     ...(await copyPublicWithoutOverwrite(
@@ -195,7 +206,12 @@ if (isMain) {
   }
 
   // 校验随双端发布的全部静态/入口脚本均无未受控 navigator.locks 调用
-  const distLockViolations = validateNoRawNavigatorLocks(distScripts);
+  const wrapper = 'apps/web/dist/client/auth/refresh-lock.js';
+  const builtWrapper = await readFile(wrapper);
+  if (!builtWrapper.equals(await readFile(join(client, 'auth/refresh-lock.js')))) {
+    throw new Error('Web refresh lock must match the compiled SDK wrapper');
+  }
+  const distLockViolations = validateNoRawNavigatorLocks(distScripts, [wrapper]);
   if (distLockViolations.length > 0) {
     console.error(distLockViolations.join('\n'));
     process.exit(1);

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 520" fill="none">
+  <defs>
+    <radialGradient id="glow">
+      <stop stop-color="#cffff6" stop-opacity=".9"/>
+      <stop offset=".1" stop-color="#7af2dd" stop-opacity=".55"/>
+      <stop offset=".35" stop-color="#31d6cb" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#22aac0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="trace" x1="0" y1="0" x2=".85" y2=".8">
+      <stop stop-color="#dfffe3"/><stop offset="1" stop-color="#62c2bb"/>
+    </linearGradient>
+    <pattern id="dust" width="167" height="133" patternUnits="userSpaceOnUse">
+      <path d="M10 13h.1M43 4h.1M82 58h.1M140 77h.1M28 101h.1M103 31h.1M155 117h.1M39 47h.1M118 118h.1M61 94h.1M8 55h.1" stroke="#87c9cf" opacity=".65" stroke-width="1.4" stroke-linecap="round"/>
+      <path d="M96 104h.1M145 19h.1M24 62h.1" stroke="#efffff" opacity=".9" stroke-width="1.8" stroke-linecap="round"/>
+    </pattern>
+    <g id="star">
+      <circle r="48" fill="url(#glow)"/>
+      <path d="M0-21Q1-1 19 0Q1 1 0 21Q-1 1-19 0Q-1-1 0-21" fill="#ecfff5"/>
+      <circle r="3.3" fill="white"/>
+    </g>
+  </defs>
+  <circle cx="260" cy="260" r="257" fill="url(#dust)"/>
+  <g stroke="#6cabb4" stroke-width=".75">
+    <circle cx="260" cy="260" r="212" opacity=".44"/>
+    <circle cx="260" cy="260" r="206" opacity=".55" stroke-width="6" stroke-dasharray="1 12.48"/>
+    <circle cx="260" cy="260" r="160" opacity=".35" stroke-dasharray="3 5"/>
+    <circle cx="260" cy="260" r="100" opacity=".25"/>
+    <path d="M260 36v448M35 260h450M100 100l320 320M100 420l320-320" opacity=".24"/>
+    <path d="M260 37v22m0 402v22M37 260h22m402 0h22"/>
+    <ellipse cx="260" cy="260" rx="257" ry="93" transform="rotate(-31 260 260)" opacity=".52"/>
+    <ellipse cx="260" cy="260" rx="185" ry="247" transform="rotate(50 260 260)" opacity=".24"/>
+  </g>
+  <g fill="#93b6bc" font-family="Consolas,monospace" font-size="11" text-anchor="middle">
+    <text x="260" y="25">N</text><text x="260" y="503">S</text>
+    <text x="21" y="264">E</text><text x="499" y="264">W</text>
+  </g>
+  <path d="m303 123 82 128-90 139-131-48-30-153Z" stroke="url(#trace)" stroke-width="1.5" fill="#3bdab1" fill-opacity=".035"/>
+  <path d="m303 123 9 48 35 21-4 17-31-38" stroke="#aad6ce"/>
+  <use href="#star" transform="translate(134 189) scale(.8)"/>
+  <use href="#star" transform="translate(164 342) scale(.6)"/>
+  <use href="#star" transform="translate(295 390) scale(.9)"/>
+  <use href="#star" transform="translate(385 251) scale(.74)"/>
+  <use href="#star" transform="translate(312 171) scale(.45)"/>
+  <use href="#star" transform="translate(347 192) scale(.34)"/>
+  <use href="#star" transform="translate(343 209) scale(.34)"/>
+  <use href="#star" transform="translate(303 123) scale(1.7)"/>
+  <circle cx="303" cy="123" r="19" stroke="#aefeef" opacity=".48"/>
+  <g font-family="Consolas,monospace">
+    <text x="331" y="117" fill="#cffff0" font-size="12">Capella</text>
+    <text x="260" y="258" text-anchor="middle" fill="#d6f9ec" letter-spacing="5" font-size="15">AURIGA</text>
+    <text x="260" y="282" text-anchor="middle" fill="#93b6bc" font-size="11" letter-spacing="4">御夫座</text>
+  </g>
+</svg>
