@@ -26,7 +26,9 @@
   "devDependencies": {
     "@ast-grep/cli": "^0.51.4",
     "@types/node": "^24.10.1",
+    "@types/ws": "^8.18.2",
     "parse5": "^8.1.1",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "ws": "^8.23.4"
   }
 }

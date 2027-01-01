@@ -6,6 +6,20 @@
 //! - 诚实定位 Git Worktree 为并发防写冲突隔离（非 OS 强沙箱），并明示 `git diff` 不含 NTFS ADS。
 
 use auriga_platform::fs_guard::{PathGuardError, validate_relative_subpath};
+use std::path::{Path, PathBuf};
+
+pub fn register_root(path: &Path) -> anyhow::Result<PathBuf> {
+    let root = dunce::canonicalize(path)?;
+    anyhow::ensure!(
+        root.is_dir() && root.to_str().is_some(),
+        "工作区必须是可访问的目录"
+    );
+    Ok(root)
+}
+
+pub(crate) fn authorized_root(root: &Path) -> bool {
+    register_root(root).is_ok_and(|current| current == root)
+}
 
 /// 节点自调 Git 命令时必须强制注入的禁用外部 hook 参数。
 pub const GIT_SAFE_HOOKS_ARGS: [&str; 2] = ["-c", "core.hooksPath=NUL"];

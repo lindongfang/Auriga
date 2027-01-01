@@ -2,7 +2,7 @@
 
 功能需求文件按 `<id>-<slug>.md` 命名，状态使用 `Draft`、`Approved`、`Implemented`、`Verified`、`Released` 或 `Closed`。
 
-每个需求在进入实现前，必须具备目标、非目标、约束、验收表、垂直切片和验证计划。当前已完成三阶段产品需求收敛、架构与技术选型裁剪及 `interrogate` 对抗性审查闭环（文档均为 `Draft`，尚无业务代码实现）。
+每个需求在进入实现前，必须具备目标、非目标、约束、验收表、垂直切片和验证计划。需求文档当前均为 `Draft`。阶段 1 已开始实现，进展见[单节点接入验证记录](../verification/node-device-pairing-2027-01-01.md)。
 
 ## 需求索引
 

@@ -1,7 +1,13 @@
-//! 节点唯一对外网络入口模块骨架。
-//!
-//! 边界纪律：全节点仅允许本模块依赖 HTTP/WebSocket 框架（如后续引入的 Axum），
-//! 严禁在本模块内编写领域状态机或直接操作数据库。
+//! 节点 HTTP 与 WebSocket 入口。
+
+mod access;
+mod console;
+mod http_api;
+mod origin;
+mod server;
+mod socket;
+
+pub use server::Listener;
 
 /// 节点静态前端资源托管模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +18,7 @@ pub enum WebAssetMode {
     Headless,
 }
 
-/// 节点对外网关基础配置骨架。
+/// 节点对外网关配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatewayConfig {
     /// 默认本地监听地址。

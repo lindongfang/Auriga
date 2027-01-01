@@ -1,6 +1,8 @@
 //! 节点启动装配层与确定性重启恢复编排器。
 
 pub mod plugins;
+mod start;
+pub use start::Options;
 
 use auriga_harness::PluginHost;
 
