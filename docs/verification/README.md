@@ -3,3 +3,7 @@
 每次验证按 `<id>-<run>.md` 记录，结果使用 `PASS`、`FAIL` 或 `PARTIAL`。
 
 记录实际执行的命令、结果证据、未执行的检查及原因、不稳定行为和剩余风险。
+
+## V0.1 直聊与远程审批
+
+从[阶段 1 验收表和复跑命令](phase-one-v01.md)查看 11 项标准的实测结果与限制。分项记录包括[节点接入](node-device-pairing-2027-01-01.md)、[事件与恢复](node-events-v01.md)、[双驱动直聊](direct-harness-v01.md)、[Codex](codex-driver-v01.md)、[Pi](pi-driver-v01.md)和[工作台](workbench-v01.md)。

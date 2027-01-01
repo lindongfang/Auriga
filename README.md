@@ -106,6 +106,17 @@ npm run build
 npm run verify
 ```
 
+## Windows 集成与长任务验证
+
+装好本机的 Codex CLI、托管版 Pi、Edge、WebView2 和 PowerShell 7 后，在仓库根目录运行以下命令。使用本地模型夹具，没有外部推理费用。
+
+```powershell
+npm run test:integration
+npm run test:renewal
+```
+
+第一条会重新构建并验证双驱动、节点崩溃恢复、大段工具输出、HTTPS 与 HTTP 三标签续期，以及独立设备的审批交接。第二条需要约 15 分 20 秒，用于验证长任务跨访问令牌有效期时的 WebSocket 原地续签。详见 [V0.1 验收记录与未验证范围](docs/verification/phase-one-v01.md)。
+
 ## 开发工作流
 
 每个需求或 Issue 使用独立分支或 Git worktree 开发，保持单 PR 单目标，并将需求、设计决策与验证证据记录在 `docs/` 下。
