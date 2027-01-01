@@ -68,7 +68,30 @@ export async function discoverNode(origin: string): Promise<NodeScope> {
   });
 }
 
+function deviceNamespace(scope: NodeScope) {
+  const { nodeId, baseUrl } = scope.endpoint;
+  const origin = new URL(baseUrl).origin;
+  return globalThis.location?.origin === origin ? nodeId : origin + '/' + nodeId;
+}
+
+export function deviceStorageKey(scope: NodeScope) {
+  return 'auriga:device:' + deviceNamespace(scope);
+}
+
+function cursorOf(value: unknown) {
+  const nodeBootId = field(value, 'node_boot_id');
+  const nodeSequence = (value as Record<string, unknown>).node_sequence;
+  if (typeof nodeSequence !== 'number' || !Number.isSafeInteger(nodeSequence) || nodeSequence < 0) {
+    throw new Error('Invalid event sequence');
+  }
+  return { nodeBootId, nodeSequence };
+}
+
+type Listener = (data: Record<string, unknown>) => void;
+
 export class NodeConnection {
+  private readonly listeners = new Set<Listener>();
+  private stream: 'pending' | 'ready' | 'subscribed' = 'pending';
   private readonly key: string;
   private readonly channel: BroadcastChannel | undefined;
   private readonly useCookie: boolean;
@@ -84,11 +107,11 @@ export class NodeConnection {
     private readonly storage: DeviceStorage,
     private readonly update: (state: NodeConnectionState) => void
   ) {
-    const { nodeId, baseUrl } = scope.endpoint;
-    this.key = `auriga:device:${nodeId}`;
+    const { baseUrl } = scope.endpoint;
+    this.key = deviceStorageKey(scope);
     this.useCookie = new URL(baseUrl).protocol === 'https:' && globalThis.location?.origin === baseUrl;
     if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(scope.authBroadcastChannel);
+      this.channel = new BroadcastChannel('auriga:auth:' + deviceNamespace(scope));
       this.channel.onmessage = ({ data }) => {
         if (!data || typeof data.deviceId !== 'string' || data.deviceId !== this.device()?.deviceId) return;
         if (data.type === 'request') {
@@ -150,6 +173,63 @@ export class NodeConnection {
     return buildNodeApiUrl(this.scope.endpoint, path);
   }
 
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    this.startSubscription();
+    return () => this.listeners.delete(listener);
+  }
+
+  private startSubscription() {
+    if (this.stream !== 'ready' || !this.listeners.size || !this.socket) return;
+    const last = this.scope.cursor;
+    this.stream = 'subscribed';
+    this.socket.send(JSON.stringify({ type: 'events.subscribe', cursor: last && {
+      node_boot_id: last.nodeBootId, node_sequence: last.nodeSequence,
+    } }));
+  }
+
+  async api(path: string, body?: object): Promise<Record<string, unknown>> {
+    const access = this.access;
+    if (this.closed || !access) throw new RequestFailure(401);
+    const result = await request(this.url(path), body, access);
+    if (this.closed || this.access?.deviceId !== access.deviceId) throw new Error('Connection closed');
+    return result;
+  }
+
+  private emit(data: Record<string, unknown>) {
+    for (const listener of this.listeners) listener(data);
+  }
+
+  private events(message: Record<string, unknown>) {
+    const end = cursorOf(message.cursor);
+    const previous = this.scope.cursor;
+    if (message.type === 'RESET_REQUIRED') {
+      this.scope.cursor = end;
+      this.emit({ type: 'reset', reason: message.reason });
+      return;
+    }
+    if (!previous || end.nodeBootId !== previous.nodeBootId || !Array.isArray(message.events)) {
+      throw new Error('Invalid event batch');
+    }
+    const gap = message.history_required === true;
+    let sequence = previous.nodeSequence;
+    for (const event of message.events) {
+      const cursor = cursorOf(event.cursor);
+      if (cursor.nodeBootId !== end.nodeBootId || cursor.nodeSequence > end.nodeSequence) {
+        throw new Error('Invalid event cursor');
+      }
+      if (cursor.nodeSequence <= sequence) continue;
+      if (!gap && cursor.nodeSequence !== sequence + 1) throw new Error('Event missing');
+      field(event.data, 'type');
+      this.emit(event.data);
+      this.scope.cursor = cursor;
+      sequence = cursor.nodeSequence;
+    }
+    if (!gap && sequence < end.nodeSequence) throw new Error('Incomplete event batch');
+    if (end.nodeSequence > sequence) this.scope.cursor = end;
+    if (gap) this.emit({ type: 'reset', reason: 'history_required' });
+  }
+
   private remember(data: Record<string, unknown>, previous?: RememberedDevice): Access {
     const deviceId = field(data, 'device_id');
     if (data.node_id !== this.scope.endpoint.nodeId || typeof data.expires_at !== 'number' ||
@@ -185,7 +265,7 @@ export class NodeConnection {
   }
 
   private async refresh(expectedDeviceId: string): Promise<Access> {
-    const { value } = await withTokenRefreshLock(this.scope.endpoint.nodeId, async () => {
+    const { value } = await withTokenRefreshLock(deviceNamespace(this.scope), async () => {
       await this.askPeers(expectedDeviceId);
       if (this.closed) throw new Error('Connection closed');
       const device = this.device();
@@ -213,6 +293,7 @@ export class NodeConnection {
   private invalidate(deviceId: string) {
     if (this.device()?.deviceId === deviceId) this.storage.removeItem(this.key);
     this.access = undefined;
+    this.scope.cursor = null;
     this.update({ status: 'revoked' });
   }
 
@@ -270,7 +351,11 @@ export class NodeConnection {
         if (message.type === 'ready' && message.device_id === deviceId) {
           this.retryMs = 1_000;
           this.scheduleRenewal(socket, access);
+          this.stream = 'ready';
+          this.startSubscription();
           this.update({ status: 'online', deviceId, workspaces });
+        } else if (message.type === 'events' || message.type === 'RESET_REQUIRED') {
+          this.events(message);
         } else if (message.type === 'auth.renewed' && Number.isSafeInteger(message.expires_at)) {
           this.scheduleRenewal(socket, { ...access, expiresAt: message.expires_at });
         } else {
@@ -307,6 +392,7 @@ export class NodeConnection {
   private dropSocket() {
     clearTimeout(this.timer);
     const socket = this.socket;
+    this.stream = 'pending';
     this.socket = undefined;
     socket?.close();
   }
@@ -322,6 +408,7 @@ export class NodeConnection {
     this.closed = true;
     this.dropSocket();
     this.channel?.close();
+    this.listeners.clear();
     this.access = undefined;
   }
 }

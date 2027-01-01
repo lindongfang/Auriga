@@ -329,3 +329,50 @@ test('opening a third LAN tab during a delayed refresh keeps all three tabs auth
   }
   assert.equal(entries.size, 1);
 });
+
+test('a paired device resumes missed commits once and resets after a process restart', async (t) => {
+  const { start, workspace } = fixture(t);
+  const first = await start('--workspace', workspace);
+  const { access_token: access, node_id } = (await first.api('auth/pair', {
+    body: { code: first.code, device_name: 'browser' },
+  })).json();
+  denied((await first.api('snapshot')).status);
+  const snapshot = (await first.api('snapshot', { access })).json();
+  assert.equal(snapshot.node_id, node_id);
+  assert.equal(snapshot.workspaces.length, 1);
+  const { cursor } = snapshot;
+
+  /** @param {typeof first} node @param {object} from */
+  async function subscribe(node, from) {
+    const { ticket } = (await node.api('auth/ws-ticket', { body: { node_id }, access })).json();
+    const ws = new WebSocket(node.origin.replace('http:', 'ws:') + '/api/v1/events/ws?ticket=' + ticket,
+      { origin: node.origin, handshakeTimeout: 3000 });
+    t.after(() => ws.terminate());
+    const read = async () => JSON.parse((await once(ws, 'message', {
+      signal: AbortSignal.timeout(3000),
+    }))[0].toString());
+    assert.equal((await read()).type, 'ready');
+    ws.send(JSON.stringify({ type: 'events.subscribe', cursor: from }));
+    return { ws, read };
+  }
+
+  const { ws, read } = await subscribe(first, cursor);
+  const live = await read();
+  assert.equal(live.type, 'events');
+  assert.deepEqual(live.events, []);
+  ws.terminate();
+  const missed = await (await subscribe(first, { ...cursor, node_sequence: 0 })).read();
+  assert.equal(missed.events.length, 1);
+  assert.deepEqual(missed.events[0].cursor, cursor);
+  assert.equal(missed.events[0].data.type, 'changed');
+  const resumed = await (await subscribe(first, missed.cursor)).read();
+  assert.deepEqual(resumed.events, []);
+  const other = await start();
+  const reset = await (await subscribe(other, cursor)).read();
+  assert.equal(reset.type, 'RESET_REQUIRED');
+  assert.notEqual(reset.cursor.node_boot_id, cursor.node_boot_id);
+  const latest = (await other.api('snapshot', { access })).json();
+  assert.deepEqual(latest.cursor, reset.cursor);
+  const beyond = { ...latest.cursor, node_sequence: latest.cursor.node_sequence + 1 };
+  assert.equal((await (await subscribe(other, beyond)).read()).type, 'RESET_REQUIRED');
+});

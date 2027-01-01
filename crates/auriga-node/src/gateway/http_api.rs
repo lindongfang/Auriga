@@ -11,7 +11,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-fn bearer(headers: &HeaderMap) -> Result<String> {
+pub(super) fn bearer(headers: &HeaderMap) -> Result<String> {
     single(headers, "authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|v| !v.is_empty() && v.len() <= 512)
@@ -130,6 +130,25 @@ async fn authorized(node: &Node, headers: &HeaderMap) -> Result<Vec<Workspace>> 
             .into_iter()
             .filter(|w| authorized_root(&w.root))
             .collect())
+    })
+    .await
+}
+
+pub(super) async fn snapshot(State(node): State<Node>, headers: HeaderMap) -> Result<Json<Value>> {
+    let token = bearer(&headers)?;
+    node.run(move |a| {
+        a.authenticate(&token)?;
+        let roots: Vec<_> =
+            a.db.workspaces()?
+                .into_iter()
+                .filter(|w| authorized_root(&w.root))
+                .map(summary)
+                .collect();
+        Ok(Json(json!({
+            "node_id":a.db.node_id(),
+            "cursor":super::socket::cursor_json(&a.db.events().cursor()),
+            "workspaces":roots
+        })))
     })
     .await
 }

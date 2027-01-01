@@ -58,6 +58,7 @@ fn router(node: Node, web_dir: Option<PathBuf>) -> Router {
         .route("/api/v1/auth/refresh", post(http_api::refresh))
         .route("/api/v1/auth/ws-ticket", post(http_api::ticket))
         .route("/api/v1/events/ws", get(socket::upgrade))
+        .route("/api/v1/snapshot", get(http_api::snapshot))
         .route("/api/v1/workspaces", get(http_api::workspaces))
         .route("/api/v1/workspaces/{id}", get(http_api::workspace));
     if let Some(dir) = web_dir {
