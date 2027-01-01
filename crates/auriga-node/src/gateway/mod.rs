@@ -2,12 +2,18 @@
 
 mod access;
 mod console;
+mod direct;
 mod http_api;
 mod origin;
 mod server;
 mod socket;
 
 pub use server::Listener;
+
+pub struct DirectPolicy {
+    pub approval_timeout: i64,
+    pub trusted: Vec<std::path::PathBuf>,
+}
 
 /// 节点静态前端资源托管模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

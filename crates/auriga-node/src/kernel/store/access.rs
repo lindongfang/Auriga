@@ -15,6 +15,8 @@ const RETRY_WINDOW: i64 = 12;
 pub struct AccessStore {
     pub(super) db: Connection,
     pub(super) events: EventHub,
+    pub(super) running: std::collections::HashMap<String, i64>,
+    pub(super) pending: std::collections::HashMap<String, super::direct::Pending>,
     pub(super) changed: watch::Sender<()>,
     node_id: String,
     _writer_lock: File,
@@ -52,7 +54,7 @@ pub enum Refresh {
     Revoked(String),
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|error| anyhow!("系统随机数生成失败 {error}"))?;
     Ok(bytes)
@@ -117,12 +119,16 @@ impl AccessStore {
                     [hex::encode(random::<16>()?)],
                 )?;
             }
-            1 | 2 => {}
+            1..=3 => {}
             version => bail!("不支持的节点数据库版本 {version}"),
         }
         if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
             tx.execute_batch(include_str!("../../../migrations/002_control_events.sql"))?;
         }
+        if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 2 {
+            tx.execute_batch(include_str!("../../../migrations/003_direct.sql"))?;
+        }
+        super::direct::recover(&tx)?;
         let node_id = tx.query_row("SELECT node_id FROM node_identity", [], |row| row.get(0))?;
         if let Some(roots) = roots {
             replace_workspaces(&tx, roots)?;
@@ -131,6 +137,8 @@ impl AccessStore {
         Ok(Self {
             db,
             node_id,
+            pending: Default::default(),
+            running: Default::default(),
             events: EventHub::new(hex::encode(random::<16>()?), 256, 1024),
             changed: watch::channel(()).0,
             _writer_lock: writer_lock,

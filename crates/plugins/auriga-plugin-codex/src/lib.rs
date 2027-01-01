@@ -8,6 +8,12 @@
 //!   绝不纳入节点 `KILL_ON_JOB_CLOSE` Job Object）；
 //! - 通过 `auriga-platform::ipc` 守住 Windows AF_UNIX 108 字节 `SUN_LEN` 路径上限。
 
+mod discovery;
+mod driver;
+mod events;
+mod interaction;
+mod rpc;
+mod socket;
 use std::collections::BTreeMap;
 
 use auriga_platform::ipc::{IpcPathError, validate_af_unix_socket_path};
@@ -22,10 +28,10 @@ use auriga_plugin_spi::{
 /// 内置 Codex 插件驱动标识常量。
 pub const CODEX_DRIVER_ID: &str = "builtin.codex";
 
-/// 内置官方 Codex 插件骨架实现。
-#[derive(Debug)]
+/// 内置 Codex 插件通过官方共享 daemon 管理会话。
 pub struct CodexPlugin {
     manifest: PluginManifest,
+    sessions: driver::Sessions,
 }
 
 impl Default for CodexPlugin {
@@ -38,6 +44,7 @@ impl CodexPlugin {
     /// 构造内置官方 Codex 插件实例。
     pub fn new() -> Self {
         Self {
+            sessions: driver::Sessions::default(),
             manifest: PluginManifest {
                 driver_id: DriverId::parse(CODEX_DRIVER_ID).expect("内置 codex 标识合法"),
                 display_name: "Codex CLI".to_string(),
@@ -56,6 +63,9 @@ impl CodexPlugin {
 }
 
 impl HarnessPlugin for CodexPlugin {
+    fn direct(&self) -> Option<&dyn auriga_plugin_spi::direct::DirectDriver> {
+        Some(self)
+    }
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
@@ -77,9 +87,9 @@ impl HarnessPlugin for CodexPlugin {
             runtime_topology: PluginRuntimeTopology::ExternalSharedDaemon,
             core: CoreCapabilities {
                 resume: CapabilitySupport::Supported,
-                fork: CapabilitySupport::Supported,
+                fork: CapabilitySupport::Unsupported,
                 steer: CapabilitySupport::Supported,
-                follow_up: CapabilitySupport::Supported,
+                follow_up: CapabilitySupport::Unsupported,
                 interrupt: CapabilitySupport::Supported,
                 native_history_watch: CapabilitySupport::Supported,
                 concurrent_multi_writer: CapabilitySupport::Supported,
@@ -87,7 +97,7 @@ impl HarnessPlugin for CodexPlugin {
                     isolation_level: IsolationLevel::OsEnforcedSandbox,
                     approval_mediation: ApprovalMediation::NativeCallback,
                     security_notes: vec![
-                        "复用 Codex 原生 Windows Sandbox 与服务端审批回调（运行期以 windowsSandbox/readiness 实测为准）"
+                        "仅允许在 Windows Sandbox 就绪后启动。默认只读沙箱，命令由原生策略请求人工审批。"
                             .to_string(),
                     ],
                 },
@@ -101,33 +111,14 @@ impl HarnessPlugin for CodexPlugin {
                 native_sessions: true,
             },
             open_extensions: OpenExtensions {
-                config_schema: vec![
-                    ConfigFieldDescriptor {
-                        key: "sandbox".to_string(),
-                        clearable: false,
-                        scope: ConfigApplyScope::SessionCreate,
-                    },
-                    ConfigFieldDescriptor {
-                        key: "sandboxPolicy".to_string(),
+                config_schema: ["model", "effort", "summary", "serviceTier"]
+                    .into_iter()
+                    .map(|key| ConfigFieldDescriptor {
+                        key: key.into(),
                         clearable: false,
                         scope: ConfigApplyScope::NextTurn,
-                    },
-                    ConfigFieldDescriptor {
-                        key: "effort".to_string(),
-                        clearable: false,
-                        scope: ConfigApplyScope::NextTurn,
-                    },
-                    ConfigFieldDescriptor {
-                        key: "summary".to_string(),
-                        clearable: false,
-                        scope: ConfigApplyScope::NextTurn,
-                    },
-                    ConfigFieldDescriptor {
-                        key: "serviceTier".to_string(),
-                        clearable: false,
-                        scope: ConfigApplyScope::NextTurn,
-                    },
-                ],
+                    })
+                    .collect(),
                 actions: vec![
                     ActionDescriptor::Structured {
                         action_id: "review/start".to_string(),
@@ -152,10 +143,9 @@ impl HarnessPlugin for CodexPlugin {
 
     fn list_native_sessions(
         &self,
-        _workspace: &WorkspaceSecurityContext,
+        workspace: &WorkspaceSecurityContext,
     ) -> Result<Vec<NativeSessionSummary>, PluginError> {
-        // 阶段 1 垂直切片接入共享 daemon 的 `thread/list` 后返回真实原生会话列表。
-        Ok(Vec::new())
+        discovery::sessions(workspace)
     }
 
     fn translate_skill_intent(&self, skill_name: &str) -> String {

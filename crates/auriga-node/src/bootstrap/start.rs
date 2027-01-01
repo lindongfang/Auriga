@@ -43,6 +43,12 @@ pub struct Options {
     /// 本次授权的完整目录列表，可重复指定，省略时沿用上次授权
     #[arg(long)]
     workspace: Vec<PathBuf>,
+    /// 在已授权目录中显式信任项目扩展，仅本次启动有效
+    #[arg(long)]
+    trusted_workspace: Vec<PathBuf>,
+    /// 审批和交互等待秒数，超时默认拒绝
+    #[arg(long,default_value_t=300,value_parser=clap::value_parser!(i64).range(1..=86400))]
+    approval_timeout: i64,
     /// 取消全部工作区授权，保留设备配对与目录内容
     #[arg(long, conflicts_with = "workspace")]
     clear_workspaces: bool,
@@ -89,7 +95,17 @@ impl Options {
         .await?;
         let replace = self.clear_workspaces || !roots.is_empty();
         let store = AccessStore::open(&data, replace.then_some(&roots))?;
-        listener.serve(store).await
+        let trusted = self
+            .trusted_workspace
+            .iter()
+            .map(|path| register_root(path))
+            .collect::<Result<Vec<_>>>()?;
+        let policy = crate::gateway::DirectPolicy {
+            approval_timeout: self.approval_timeout,
+            trusted,
+        };
+        let app = super::assemble_default_node(store.events().boot_id());
+        listener.serve(store, app.direct, policy).await
     }
 }
 

@@ -26,7 +26,10 @@ interface RememberedDevice {
 
 const RENEW_EARLY_MS = 60_000;
 
-type DeviceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type DeviceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & {
+  /** Refresh an asynchronous credential store after another desktop window rotated the token. */
+  sync?(): Promise<void>;
+};
 
 class RequestFailure extends Error {
   constructor(readonly status: number) {
@@ -91,6 +94,15 @@ type Listener = (data: Record<string, unknown>) => void;
 
 export class NodeConnection {
   private readonly listeners = new Set<Listener>();
+  private viewing: string | null = null;
+
+  viewSession(id: string | null) {
+    if (this.viewing === id) return;
+    this.viewing = id;
+    if (this.socket?.readyState === 1 && this.stream === 'subscribed') {
+      this.socket.send(JSON.stringify({ type: 'events.view', session_id: id }));
+    }
+  }
   private stream: 'pending' | 'ready' | 'subscribed' = 'pending';
   private readonly key: string;
   private readonly channel: BroadcastChannel | undefined;
@@ -186,6 +198,7 @@ export class NodeConnection {
     this.socket.send(JSON.stringify({ type: 'events.subscribe', cursor: last && {
       node_boot_id: last.nodeBootId, node_sequence: last.nodeSequence,
     } }));
+    if (this.viewing) this.socket.send(JSON.stringify({ type: 'events.view', session_id: this.viewing }));
   }
 
   async api(path: string, body?: object): Promise<Record<string, unknown>> {
@@ -254,6 +267,7 @@ export class NodeConnection {
       const data = await request(this.url('auth/pair'), { code, device_name: deviceName });
       if (this.closed) return;
       this.remember(data);
+      await this.storage.sync?.();
     } catch (error) {
       if (this.closed) return;
       const reason = error instanceof RequestFailure && error.status < 500 ? 'invalid'
@@ -267,6 +281,7 @@ export class NodeConnection {
   private async refresh(expectedDeviceId: string): Promise<Access> {
     const { value } = await withTokenRefreshLock(deviceNamespace(this.scope), async () => {
       await this.askPeers(expectedDeviceId);
+      await this.storage.sync?.();
       if (this.closed) throw new Error('Connection closed');
       const device = this.device();
       if (!device || device.deviceId !== expectedDeviceId) throw new RequestFailure(401);
@@ -278,6 +293,7 @@ export class NodeConnection {
       try {
         const data = await request(this.url('auth/refresh'), { refresh_token: refreshToken });
         const access = this.remember(data, device);
+        await this.storage.sync?.();
         if (!this.closed) this.channel?.postMessage({ type: 'refreshed', ...access });
         return access;
       } catch (error) {

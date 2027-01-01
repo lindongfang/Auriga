@@ -1,4 +1,4 @@
-use super::{access::Node, console, http_api, origin::Origins, socket};
+use super::{access::Node, console, direct, http_api, origin::Origins, socket};
 use crate::kernel::store::AccessStore;
 use anyhow::{Context, Result};
 use axum::{
@@ -45,14 +45,13 @@ async fn guard(
         header::REFERRER_POLICY,
         HeaderValue::from_static("same-origin"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-    ));
+    headers.insert(header::CONTENT_SECURITY_POLICY, node.origins.csp.clone());
     response
 }
 
 fn router(node: Node, web_dir: Option<PathBuf>) -> Router {
     let mut router = Router::new()
+        .merge(direct::routes())
         .route("/api/v1/node", get(http_api::identity))
         .route("/api/v1/auth/pair", post(http_api::pair))
         .route("/api/v1/auth/refresh", post(http_api::refresh))
@@ -115,8 +114,14 @@ impl Listener {
         })
     }
 
-    pub async fn serve(self, store: AccessStore) -> Result<()> {
-        let node = Node::new(store, self.origins);
+    pub async fn serve(
+        self,
+        store: AccessStore,
+        domain: crate::domains::direct::DirectChatDomain,
+        policy: super::DirectPolicy,
+    ) -> Result<()> {
+        let node = Node::new(store, self.origins, domain, policy);
+        direct::schedule_expiry(node.clone());
         if self.web_dir.is_none() {
             eprintln!("无头模式仅提供 API。请在独立客户端中使用配对码。");
         } else if self.tcp.local_addr()?.ip().is_loopback()

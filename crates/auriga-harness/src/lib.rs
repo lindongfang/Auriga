@@ -108,8 +108,9 @@ fn extract_panic_message(payload: Box<dyn Any + Send>) -> String {
 }
 
 /// 统一契约守卫包装器：对内置插件与外部插件无差别强制执行安全、路径、配置与信任边界不变量。
+#[derive(Clone)]
 pub struct GuardedPlugin {
-    inner: Box<dyn HarnessPlugin>,
+    inner: std::sync::Arc<dyn HarnessPlugin>,
     state: PluginLifecycleState,
 }
 
@@ -117,9 +118,18 @@ impl GuardedPlugin {
     /// 构造受宿主守卫包裹的插件实例。
     fn new(inner: Box<dyn HarnessPlugin>) -> Self {
         Self {
-            inner,
+            inner: inner.into(),
             state: PluginLifecycleState::Registered,
         }
+    }
+
+    pub fn direct(&self) -> Result<&dyn auriga_plugin_spi::direct::DirectDriver, PluginError> {
+        if self.state != PluginLifecycleState::Ready {
+            return Err(PluginError::Runtime("驱动尚未通过工作区探测".into()));
+        }
+        self.inner
+            .direct()
+            .ok_or_else(|| PluginError::Unsupported("驱动未提供直聊接口".into()))
     }
 
     /// 返回底层插件清单。
