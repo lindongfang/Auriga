@@ -1,6 +1,8 @@
 //! 节点控制元数据与启动恢复。会话正文由 Harness 原生存储维护。
 
 mod access;
+mod journal;
+use journal::Change;
 
 pub use access::{AccessStore, Credentials, Device, Grant, REFRESH_TTL_SECS, Refresh, Workspace};
 

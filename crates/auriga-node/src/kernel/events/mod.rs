@@ -86,6 +86,13 @@ impl EventHub {
         &self.boot_id
     }
 
+    pub fn cursor(&self) -> NodeCursor {
+        NodeCursor {
+            node_boot_id: self.boot_id.clone(),
+            node_sequence: self.next_sequence,
+        }
+    }
+
     /// 事务提交后同步发布控制面事件。
     pub fn publish_control(&mut self, payload: impl Into<String>) -> NodeCursor {
         self.publish(EventTrack::Control, payload.into())

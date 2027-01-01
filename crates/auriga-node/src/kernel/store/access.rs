@@ -1,5 +1,7 @@
+use crate::kernel::events::EventHub;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use tokio::sync::watch;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use hmac::{Hmac, Mac};
@@ -11,7 +13,9 @@ pub const REFRESH_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 const RETRY_WINDOW: i64 = 12;
 
 pub struct AccessStore {
-    db: Connection,
+    pub(super) db: Connection,
+    pub(super) events: EventHub,
+    pub(super) changed: watch::Sender<()>,
     node_id: String,
     _writer_lock: File,
 }
@@ -113,8 +117,11 @@ impl AccessStore {
                     [hex::encode(random::<16>()?)],
                 )?;
             }
-            1 => {}
+            1 | 2 => {}
             version => bail!("不支持的节点数据库版本 {version}"),
+        }
+        if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
+            tx.execute_batch(include_str!("../../../migrations/002_control_events.sql"))?;
         }
         let node_id = tx.query_row("SELECT node_id FROM node_identity", [], |row| row.get(0))?;
         if let Some(roots) = roots {
@@ -124,6 +131,8 @@ impl AccessStore {
         Ok(Self {
             db,
             node_id,
+            events: EventHub::new(hex::encode(random::<16>()?), 256, 1024),
+            changed: watch::channel(()).0,
             _writer_lock: writer_lock,
         })
     }
@@ -172,14 +181,14 @@ impl AccessStore {
             refresh_token: hex::encode(random::<32>()?),
             expires_at: now + ACCESS_TTL,
         };
-        let tx = self.db.transaction()?;
-        tx.execute(
+        self.write(|tx| {
+            tx.execute(
             "INSERT INTO paired_devices (device_id, device_name, issued_at) VALUES (?1, ?2, ?3)",
             params![pair.device_id, name, now],
         )?;
-        pair.persist_hashes(&tx, now)?;
-        tx.commit()?;
-        Ok(pair)
+            pair.persist_hashes(tx, now)?;
+            Ok((pair, Some(super::Change::Devices)))
+        })
     }
 
     pub fn authenticate(&self, access: &str, now: i64) -> Result<Option<Grant>> {
@@ -201,56 +210,57 @@ impl AccessStore {
     }
 
     pub fn revoke(&mut self, id: &str) -> Result<bool> {
-        let tx = self.db.transaction()?;
-        let changed = revoke(&tx, id)?;
-        tx.commit()?;
-        Ok(changed)
+        self.write(|tx| {
+            let changed = revoke(tx, id)?;
+            Ok((changed, changed.then_some(super::Change::Devices)))
+        })
     }
 
     pub fn refresh(&mut self, token: &str, now: i64) -> Result<Refresh> {
-        let tx = self.db.transaction()?;
-        let found = tx
-            .query_row(
-                "SELECT d.device_id, d.generation - h.generation, d.issued_at, d.rotation_nonce
+        self.write(|tx| {
+            let found = tx
+                .query_row(
+                    "SELECT d.device_id, d.generation - h.generation, d.issued_at, d.rotation_nonce
                  FROM refresh_hashes h JOIN paired_devices d USING (device_id)
                  WHERE h.digest = ?1 AND NOT d.revoked AND d.issued_at > ?2",
-                params![digest(token), now - REFRESH_TTL_SECS],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, Option<Vec<u8>>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((id, age, issued_at, nonce)) = found else {
-            return Ok(Refresh::Rejected);
-        };
-        let outcome = match age {
-            0 => {
-                let nonce = random::<32>()?;
-                tx.execute(
-                    "UPDATE paired_devices SET generation = generation + 1,
+                    params![digest(token), now - REFRESH_TTL_SECS],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, Option<Vec<u8>>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((id, age, issued_at, nonce)) = found else {
+                return Ok((Refresh::Rejected, None));
+            };
+            let outcome = match age {
+                0 => {
+                    let nonce = random::<32>()?;
+                    tx.execute(
+                        "UPDATE paired_devices SET generation = generation + 1,
                      issued_at = ?1, rotation_nonce = ?2 WHERE device_id = ?3",
-                    params![now, nonce, id],
-                )?;
-                let pair = Credentials::rotated(id, token, &nonce, now);
-                pair.persist_hashes(&tx, now)?;
-                Refresh::Issued(pair)
-            }
-            1 if (issued_at..issued_at + RETRY_WINDOW).contains(&now) => {
-                let nonce = nonce.context("缺少设备轮换 nonce")?;
-                Refresh::Issued(Credentials::rotated(id, token, &nonce, issued_at))
-            }
-            _ => {
-                revoke(&tx, &id)?;
-                Refresh::Revoked(id)
-            }
-        };
-        tx.commit()?;
-        Ok(outcome)
+                        params![now, nonce, id],
+                    )?;
+                    let pair = Credentials::rotated(id, token, &nonce, now);
+                    pair.persist_hashes(tx, now)?;
+                    Refresh::Issued(pair)
+                }
+                1 if (issued_at..issued_at + RETRY_WINDOW).contains(&now) => {
+                    let nonce = nonce.context("缺少设备轮换 nonce")?;
+                    Refresh::Issued(Credentials::rotated(id, token, &nonce, issued_at))
+                }
+                _ => {
+                    revoke(tx, &id)?;
+                    Refresh::Revoked(id)
+                }
+            };
+            let change = matches!(outcome, Refresh::Revoked(_)).then_some(super::Change::Devices);
+            Ok((outcome, change))
+        })
     }
 }
 

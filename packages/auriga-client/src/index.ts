@@ -36,6 +36,7 @@ export {
 export { buildNodeApiUrl } from './transport/http.js';
 export { createNodeQueryKey, createNodeScope, type NodeScope } from './nodes/node-scope.js';
 export {
+  deviceStorageKey,
   discoverNode,
   NodeConnection,
   type AuthorizedWorkspace,

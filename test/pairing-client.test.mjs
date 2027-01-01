@@ -140,3 +140,36 @@ test('reopened LAN tabs share a rotated grant, then reject an expired refresh on
   assert.deepEqual(f.refreshRequests, [f.refresh, f.nextRefresh]);
   assert.equal(f.entries.size, 0);
 });
+
+test('stream consumers resume in order, deduplicate and request history on eviction', async (t) => {
+  const f = await nodeFixture(t);
+  const { client, until } = f.tab();
+  await client.pair(randomUUID(), '浏览器');
+  await until('online');
+  const [socket] = f.sockets.clients;
+  assert.ok(socket);
+  const first = once(socket, 'message', { signal: AbortSignal.timeout(3000) });
+  const changes = new EventTarget();
+  /** @type {unknown[]} */
+  const seen = [];
+  const unsubscribe = client.subscribe((data) => {
+    seen.push(data.type);
+    changes.dispatchEvent(new Event('change'));
+  });
+  assert.deepEqual(JSON.parse((await first)[0].toString()), { type: 'events.subscribe', cursor: null });
+  /** @param {number} seq */
+  const cursor = (seq) => ({ node_boot_id: 'boot', node_sequence: seq });
+  /** @param {object} message */
+  async function deliver(message) {
+    const done = once(changes, 'change', { signal: AbortSignal.timeout(2000) });
+    socket.send(JSON.stringify(message));
+    await done;
+  }
+  await deliver({ type: 'RESET_REQUIRED', cursor: cursor(0) });
+  const event = { cursor: cursor(1), data: { type: 'changed' } };
+  await deliver({ type: 'events', events: [event, event], cursor: cursor(1) });
+  await deliver({ type: 'events', events: [], cursor: cursor(4), history_required: true });
+  assert.deepEqual(seen, ['reset', 'changed', 'reset']);
+  unsubscribe();
+  client.close();
+});
