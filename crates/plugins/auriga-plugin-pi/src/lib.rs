@@ -10,9 +10,12 @@
 //! - 列会话必须按规范化 `cwd` 严格过滤以根治目录编码碰撞（如 `app-one` 与 `app/one`）；
 //! - 纯只读历史回看严禁调用 `SessionManager.open()` 改写源文件。
 
+mod direct;
+mod transport;
+
 use std::collections::BTreeMap;
 
-use auriga_platform::fs_guard::is_same_or_within_root;
+use auriga_platform::fs_guard::normalize_for_compare;
 use auriga_plugin_spi::{
     ActionDescriptor, ActionRisk, ApprovalMediation, CapabilitySupport, ConfigApplyScope,
     ConfigFieldDescriptor, CoreCapabilities, DriverCapabilities, DriverId, ExtensionValue,
@@ -27,10 +30,11 @@ pub const PI_DRIVER_ID: &str = "builtin.pi";
 /// 本 crate 私有 Node.js 共享宿主脚本相对路径。
 pub const PI_HOST_SCRIPT_REL_PATH: &str = "host/auriga-pi-host.mjs";
 
-/// 内置官方 Pi 插件骨架实现。
+/// 每个节点只注册一个 Pi 插件。
 #[derive(Debug)]
 pub struct PiPlugin {
     manifest: PluginManifest,
+    runtime: transport::Runtime,
 }
 
 impl Default for PiPlugin {
@@ -43,6 +47,7 @@ impl PiPlugin {
     /// 构造内置官方 Pi 插件实例。
     pub fn new() -> Self {
         Self {
+            runtime: transport::Runtime::default(),
             manifest: PluginManifest {
                 driver_id: DriverId::parse(PI_DRIVER_ID).expect("内置 pi 标识合法"),
                 display_name: "Pi Coding Agent".to_string(),
@@ -64,13 +69,18 @@ impl PiPlugin {
             .filter(|item| {
                 allowed_roots
                     .iter()
-                    .any(|root| is_same_or_within_root(&item.normalized_cwd, root))
+                    .filter_map(|root| normalize_for_compare(root))
+                    .any(|root| Some(root) == normalize_for_compare(&item.normalized_cwd))
             })
             .collect()
     }
 }
 
 impl HarnessPlugin for PiPlugin {
+    fn direct(&self) -> Option<&dyn auriga_plugin_spi::direct::DirectDriver> {
+        Some(self)
+    }
+
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
@@ -94,9 +104,9 @@ impl HarnessPlugin for PiPlugin {
             runtime_topology: PluginRuntimeTopology::NodeManagedSharedHost,
             core: CoreCapabilities {
                 resume: CapabilitySupport::Supported,
-                fork: CapabilitySupport::Supported,
+                fork: CapabilitySupport::Unsupported,
                 steer: CapabilitySupport::Supported,
-                follow_up: CapabilitySupport::Supported,
+                follow_up: CapabilitySupport::Unsupported,
                 interrupt: CapabilitySupport::Supported,
                 native_history_watch: CapabilitySupport::Supported,
                 concurrent_multi_writer: CapabilitySupport::Unsupported,
@@ -120,6 +130,11 @@ impl HarnessPlugin for PiPlugin {
             open_extensions: OpenExtensions {
                 config_schema: vec![
                     ConfigFieldDescriptor {
+                        key: "model".to_string(),
+                        clearable: false,
+                        scope: ConfigApplyScope::NextTurn,
+                    },
+                    ConfigFieldDescriptor {
                         key: "thinkingLevel".to_string(),
                         clearable: true,
                         scope: ConfigApplyScope::NextTurn,
@@ -137,7 +152,7 @@ impl HarnessPlugin for PiPlugin {
                     ConfigFieldDescriptor {
                         key: "autoCompaction".to_string(),
                         clearable: true,
-                        scope: ConfigApplyScope::SessionCreate,
+                        scope: ConfigApplyScope::NextTurn,
                     },
                 ],
                 actions: vec![
@@ -153,10 +168,6 @@ impl HarnessPlugin for PiPlugin {
                         input_schema: None,
                         risk: ActionRisk::ReadOnly,
                     },
-                    ActionDescriptor::SlashCommand {
-                        command: "/skill:help".to_string(),
-                        description: Some("动态斜杠命令示例（风险诚实标为未定）".to_string()),
-                    },
                 ],
                 features,
             },
@@ -167,9 +178,8 @@ impl HarnessPlugin for PiPlugin {
         &self,
         workspace: &WorkspaceSecurityContext,
     ) -> Result<Vec<NativeSessionSummary>, PluginError> {
-        // 阶段 1 垂直切片对接 `auriga-pi-host` 列表结果后经 `filter_sessions_by_cwd` 严格过滤。
         Ok(Self::filter_sessions_by_cwd(
-            Vec::new(),
+            self.native_sessions(workspace)?,
             &workspace.allowed_cwd_roots,
         ))
     }
@@ -213,6 +223,14 @@ mod tests {
             ApprovalMediation::Unsupported
         );
         assert!(!caps.core.security_posture.security_notes.is_empty());
+        let compaction = caps
+            .open_extensions
+            .config_schema
+            .iter()
+            .find(|field| field.key == "autoCompaction")
+            .unwrap();
+        assert!(compaction.clearable);
+        assert_eq!(compaction.scope, ConfigApplyScope::NextTurn);
 
         let filtered = PiPlugin::filter_sessions_by_cwd(
             vec![

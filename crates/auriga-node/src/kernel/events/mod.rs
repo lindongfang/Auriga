@@ -56,6 +56,7 @@ pub struct EventHub {
     next_sequence: u64,
     control_capacity: usize,
     ephemeral_capacity: usize,
+    ephemeral_bytes: usize,
     control_ring: VecDeque<SequencedEvent>,
     ephemeral_ring: VecDeque<SequencedEvent>,
     control_evicted_max_sequence: u64,
@@ -74,6 +75,7 @@ impl EventHub {
             next_sequence: 0,
             control_capacity: control_capacity.max(1),
             ephemeral_capacity: ephemeral_capacity.max(1),
+            ephemeral_bytes: 0,
             control_ring: VecDeque::new(),
             ephemeral_ring: VecDeque::new(),
             control_evicted_max_sequence: 0,
@@ -127,14 +129,15 @@ impl EventHub {
                 self.control_ring.push_back(entry);
             }
             EventTrack::Ephemeral => {
-                if self.ephemeral_ring.len() >= self.ephemeral_capacity
-                    && let Some(evicted) = self.ephemeral_ring.pop_front()
-                {
-                    self.ephemeral_evicted_max_sequence = self
-                        .ephemeral_evicted_max_sequence
-                        .max(evicted.cursor.node_sequence);
-                }
+                self.ephemeral_bytes += entry.payload.len();
                 self.ephemeral_ring.push_back(entry);
+                while self.ephemeral_ring.len() > self.ephemeral_capacity
+                    || self.ephemeral_bytes > 8 * 1024 * 1024
+                {
+                    let evicted = self.ephemeral_ring.pop_front().expect("nonempty buffer");
+                    self.ephemeral_bytes -= evicted.payload.len();
+                    self.ephemeral_evicted_max_sequence = evicted.cursor.node_sequence;
+                }
             }
         }
         cursor

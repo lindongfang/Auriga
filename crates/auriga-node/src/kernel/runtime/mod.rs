@@ -3,7 +3,7 @@
 //! 边界纪律：仅通过 `auriga-harness::PluginHost` 与 `auriga-plugin-spi` 交互，
 //! 严禁直接导入任何具体内置插件 crate。
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Mutex};
 
 use auriga_harness::{GuardedPlugin, PluginHost};
 use auriga_plugin_spi::{DriverId, PluginManifest};
@@ -11,7 +11,7 @@ use auriga_plugin_spi::{DriverId, PluginManifest};
 /// 节点内插件运行时门面，统一承接能力查询与前端活跃观察者计数。
 pub struct PluginRuntimeFacade {
     host: PluginHost,
-    active_viewers_by_session: BTreeMap<String, usize>,
+    active_viewers_by_session: Mutex<BTreeMap<String, usize>>,
 }
 
 impl PluginRuntimeFacade {
@@ -19,7 +19,7 @@ impl PluginRuntimeFacade {
     pub fn new(host: PluginHost) -> Self {
         Self {
             host,
-            active_viewers_by_session: BTreeMap::new(),
+            active_viewers_by_session: Mutex::default(),
         }
     }
 
@@ -48,25 +48,31 @@ impl PluginRuntimeFacade {
         self.host.len()
     }
 
+    pub fn viewed(&self, id: &str) -> bool {
+        self.active_viewers_by_session
+            .lock()
+            .unwrap()
+            .contains_key(id)
+    }
+
     /// 登记前端打开查看某会话，返回是否从无观察者跃迁为有观察者（用于按需开启 Pi `.jsonl` 监听）。
-    pub fn attach_viewer(&mut self, session_id: &str) -> bool {
-        let count = self
-            .active_viewers_by_session
-            .entry(session_id.to_string())
-            .or_insert(0);
+    pub fn attach_viewer(&self, session_id: &str) -> bool {
+        let mut viewers = self.active_viewers_by_session.lock().unwrap();
+        let count = viewers.entry(session_id.to_string()).or_insert(0);
         let became_observed = *count == 0;
         *count += 1;
         became_observed
     }
 
     /// 注销前端观察者，返回是否已归零（用于关闭按需文件监听）。
-    pub fn detach_viewer(&mut self, session_id: &str) -> bool {
-        if let Some(count) = self.active_viewers_by_session.get_mut(session_id) {
+    pub fn detach_viewer(&self, session_id: &str) -> bool {
+        let mut viewers = self.active_viewers_by_session.lock().unwrap();
+        if let Some(count) = viewers.get_mut(session_id) {
             if *count > 1 {
                 *count -= 1;
                 return false;
             }
-            self.active_viewers_by_session.remove(session_id);
+            viewers.remove(session_id);
             return true;
         }
         false

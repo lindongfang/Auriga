@@ -8,6 +8,7 @@
 //!   彻底消除类型双重定义与漂移；
 //! - 所有启动与回合输入契约严禁包含任何隐藏指令注入字段，以保护各 Harness 原生 Prompt Cache。
 
+pub mod direct;
 use std::collections::BTreeMap;
 
 /// 当前统一 Harness 插件 SPI 主次版本号。
@@ -461,6 +462,10 @@ pub enum PluginError {
 
 /// 统一 Harness 插件基础 SPI Trait（内置官方插件与外部子进程桥接均实现同一契约）。
 pub trait HarnessPlugin: Send + Sync {
+    fn direct(&self) -> Option<&dyn direct::DirectDriver> {
+        None
+    }
+
     /// 返回插件清单。
     fn manifest(&self) -> &PluginManifest;
 

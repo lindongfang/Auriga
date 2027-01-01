@@ -6,6 +6,8 @@
 #[cfg(not(windows))]
 compile_error!("auriga-platform 首版仅支持 Windows 平台。");
 
+mod ipc_windows;
+
 /// 当前编译目标平台标识。
 pub const TARGET_PLATFORM: &str = "windows";
 
@@ -26,6 +28,7 @@ pub mod process {
 
 /// Windows 平台 IPC 原语守卫模块（收口 AF_UNIX 路径限制等 OS 差异）。
 pub mod ipc {
+    pub use super::ipc_windows::{LocalStream, connect_local};
     /// Windows AF_UNIX `sockaddr_un::sun_path` 最大字节数（含 NUL 终止符为 108 字节，有效路径上限 107 字节）。
     pub const WINDOWS_AF_UNIX_MAX_PATH_BYTES: usize = 107;
 
@@ -71,8 +74,10 @@ pub mod ipc {
 /// - 对离线/不存在路径，通过 Windows 原生 `CompareStringOrdinal(..., bIgnoreCase = TRUE)` 逐段按 NTFS 真实规则比对。
 pub mod fs_guard {
     use std::ffi::OsStr;
+    use std::io::{self, ErrorKind};
     use std::os::windows::ffi::OsStrExt;
-    use std::path::{Component, Path};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Component, Path, PathBuf, Prefix};
     use std::ptr;
 
     #[repr(C)]
@@ -178,7 +183,10 @@ pub mod fs_guard {
             return None;
         }
         let _guard = HandleGuard(handle);
+        file_id_from_handle(handle)
+    }
 
+    fn file_id_from_handle(handle: isize) -> Option<WindowsFileId> {
         let mut info = ByHandleFileInformation {
             file_attributes: 0,
             creation_time: FileTime {
@@ -236,6 +244,44 @@ pub mod fs_guard {
             )
         };
         cmp == CSTR_EQUAL
+    }
+
+    /// 外部 CLI 只接收普通盘符或 UNC 绝对路径。无法安全简化的扩展路径直接拒绝。
+    pub fn canonical_cli_path(path: &Path) -> io::Result<PathBuf> {
+        let resolved = soft_canonicalize::soft_canonicalize(path)?;
+        let cli = dunce::simplified(&resolved);
+        if !matches!(cli.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..)))
+            || cli.to_str().and_then(parse_windows_absolute_path).is_none()
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(cli.to_owned())
+    }
+
+    /// 使用已登记的规范根目录打开句柄，后续枚举仅通过该句柄进行。
+    pub fn open_workspace_dir(root: &Path) -> io::Result<cap_std::fs::Dir> {
+        let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+        let id =
+            file_id_from_handle(dir.as_raw_handle() as isize).ok_or(ErrorKind::PermissionDenied)?;
+        if canonical_cli_path(root)? != root || query_existing_windows_file_id(root) != Some(id) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(dir)
+    }
+
+    /// 新建目标可以不存在，但必须能沿解析后的祖先链找到真实授权目录。
+    pub fn resolve_workspace_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
+        validate_relative_subpath(relative).map_err(|_| ErrorKind::InvalidInput)?;
+        let root_id = query_existing_windows_file_id(root).ok_or(ErrorKind::NotFound)?;
+        if canonical_cli_path(root)? != root {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let path = canonical_cli_path(&root.join(relative))?;
+        if !has_ancestor(&path, root_id) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(path)
     }
 
     /// 工作区子路径校验错误。
@@ -479,26 +525,18 @@ pub mod fs_guard {
         }
     }
 
-    /// 沿磁盘已存在候选路径的祖先链向上核对 Windows 物理目录身份是否命中授权根目录。
-    fn existing_candidate_within_existing_root(candidate: &Path, root_id: WindowsFileId) -> bool {
-        // 优先走 `canonicalize` 解析符号链接/Junction，防止通过链接点逃逸授权目录外；
-        // 若 canonicalize 失败则直接退回遍历原始路径祖先句柄身份。
-        let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
-        let mut current: Option<&Path> = Some(resolved.as_path());
-        while let Some(dir) = current {
-            if query_existing_windows_file_id(dir) == Some(root_id) {
-                return true;
-            }
-            current = dir.parent();
-        }
-        false
+    /// 调用方已解析 Junction，即使末端尚未创建也可沿祖先链比对物理身份。
+    fn has_ancestor(resolved: &Path, root_id: WindowsFileId) -> bool {
+        resolved
+            .ancestors()
+            .any(|dir| query_existing_windows_file_id(dir) == Some(root_id))
     }
 
     /// 判断候选路径是否等于或在授权根目录之内（审查 #1 治本实现）：
     /// 1. 先经结构化词法安全初筛（拦截 `..`、ADS、控制字符、首尾空白、段尾点号与 Verbatim `.`）；
-    /// 2. 当授权根目录与候选路径均在磁盘上真实存在时，直接以 Windows 内核目录身份
+    /// 2. 当授权根目录存在时，直接以 Windows 内核目录身份
     ///    （`GetFileInformationByHandle` 卷序列号 + 文件索引）权威裁决，杜绝字符级错判与符号链接逃逸；
-    /// 3. 当路径不存在于磁盘（离线/历史/单测路径）时，退回 Windows 原生 `CompareStringOrdinal` 逐段比对。
+    /// 3. 仅当根目录离线时，退回 Windows 原生 `CompareStringOrdinal` 逐段比对。
     pub fn is_same_or_within_root(candidate: &str, allowed_root: &str) -> bool {
         let (Some(cand), Some(root)) = (
             parse_windows_absolute_path(candidate),
@@ -507,13 +545,11 @@ pub mod fs_guard {
             return false;
         };
 
-        // 磁盘双存在路径直接以 Windows OS 物理目录身份裁决（精确区分 `K` vs `K`，正确归并 `ΟΣ` == `οσ`）
         let root_path = Path::new(allowed_root);
         let cand_path = Path::new(candidate);
-        if let Some(root_id) = query_existing_windows_file_id(root_path)
-            && query_existing_windows_file_id(cand_path).is_some()
-        {
-            return existing_candidate_within_existing_root(cand_path, root_id);
+        if let Some(root_id) = query_existing_windows_file_id(root_path) {
+            return canonical_cli_path(cand_path)
+                .is_ok_and(|resolved| has_ancestor(&resolved, root_id));
         }
 
         if !roots_equal_windows(&cand.root, &root.root) || cand.segments.len() < root.segments.len()
@@ -780,3 +816,4 @@ mod tests {
         );
     }
 }
+pub mod job;

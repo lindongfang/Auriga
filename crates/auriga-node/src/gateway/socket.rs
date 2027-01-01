@@ -48,6 +48,8 @@ enum ClientFrame {
     Renew { access_token: String },
     #[serde(rename = "events.subscribe")]
     Subscribe { cursor: Option<Cursor> },
+    #[serde(rename = "events.view")]
+    View { session_id: Option<String> },
 }
 
 #[derive(Deserialize)]
@@ -130,6 +132,7 @@ async fn listen(
     let Ok(mut updates) = node.run(|a| Ok(a.db.updates())).await else {
         return;
     };
+    let viewer = super::direct::viewer(node.clone());
     let mut subscribed = false;
     let mut cursor = None;
     let mut flush = interval(Duration::from_millis(32));
@@ -165,6 +168,10 @@ async fn listen(
                             subscribed = true;
                             cursor = from.map(|c| NodeCursor{node_boot_id:c.node_boot_id,node_sequence:c.node_sequence});
                             updates.mark_changed();
+                            continue;
+                        }
+                        Ok(ClientFrame::View{session_id}) if subscribed => {
+                            viewer.send_replace(session_id);
                             continue;
                         }
                         Ok(ClientFrame::Renew{access_token}) => access_token,

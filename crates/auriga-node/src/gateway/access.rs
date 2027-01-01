@@ -35,6 +35,9 @@ impl IntoResponse for Error {
 
 impl From<anyhow::Error> for Error {
     fn from(value: anyhow::Error) -> Self {
+        if value.is::<crate::kernel::store::direct::Conflict>() {
+            return Self::Rejected(StatusCode::CONFLICT);
+        }
         Self::Internal(value)
     }
 }
@@ -51,7 +54,7 @@ pub(super) fn now() -> i64 {
         .as_secs() as i64
 }
 
-fn secret<const N: usize>() -> anyhow::Result<String> {
+pub(super) fn secret<const N: usize>() -> anyhow::Result<String> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("系统随机数不可用"))?;
     Ok(hex::encode(bytes))
@@ -68,6 +71,8 @@ struct Ticket {
 
 pub(super) struct Access {
     pub db: AccessStore,
+    pub gates: HashMap<String, std::sync::Weak<Mutex<()>>>,
+    pub active: HashMap<String, (i64, auriga_harness::GuardedPlugin)>,
     pairing: Option<([u8; 32], Instant)>,
     tickets: HashMap<[u8; 32], Ticket>,
     revoked: broadcast::Sender<String>,
@@ -162,16 +167,27 @@ impl Access {
 pub(super) struct Node {
     pub node_id: Arc<str>,
     pub origins: Arc<Origins>,
-    access: Arc<Mutex<Access>>,
+    pub(super) access: Arc<Mutex<Access>>,
+    pub(super) direct: Arc<crate::domains::direct::DirectChatDomain>,
+    pub(super) policy: Arc<super::DirectPolicy>,
 }
 
 impl Node {
-    pub fn new(db: AccessStore, origins: Origins) -> Self {
+    pub fn new(
+        db: AccessStore,
+        origins: Origins,
+        direct: crate::domains::direct::DirectChatDomain,
+        policy: super::DirectPolicy,
+    ) -> Self {
         Self {
             node_id: db.node_id().into(),
             origins: Arc::new(origins),
+            direct: Arc::new(direct),
+            policy: Arc::new(policy),
             access: Arc::new(Mutex::new(Access {
                 db,
+                gates: HashMap::new(),
+                active: HashMap::new(),
                 pairing: None,
                 tickets: HashMap::new(),
                 revoked: broadcast::channel(64).0,

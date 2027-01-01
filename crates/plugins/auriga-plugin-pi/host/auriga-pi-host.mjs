@@ -1,14 +1,10 @@
-/**
- * `auriga-plugin-pi` 私有共享 Pi SDK 宿主进程骨架（纯 Node.js 内置模块，零第三方依赖）。
- *
- * 边界纪律：
- * - 物理收口于 `crates/plugins/auriga-plugin-pi/host/`，严禁被任何前端 workspace 导入；
- * - 阶段 1 垂直切片接入本机官方 `@earendil-works/pi-coding-agent` SDK 时，必须复用与原生 CLI 同源的
- *   `createAgentSessionServices` 装配管线以保证 `systemPrompt + tools` 前缀字节一致；
- * - 所有 stdio JSONL 通信严格按 LF (`0x0A`) 字节切帧，绝不误切 `U+2028`/`U+2029`；
- * - 与 Rust `auriga_plugin_spi::framing::LfFrameDecoder` 保持逐项一致的防走私、CRLF 上限、逐帧保留与致命 UTF-8 校验语义；
- * - 严禁实现或调用跨工作区切换会话接口，严禁伪造工具审批拦截保安。
- */
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { lstatSync, readFileSync, realpathSync, statSync, watchFile, unwatchFile } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /** 与 `auriga-plugin-spi::PLUGIN_SPI_VERSION` 强制同步的宿主握手版本号。 */
 export const PLUGIN_SPI_VERSION = '1.0';
@@ -151,4 +147,557 @@ export function describePiHostHandshake() {
     spiVersion: PLUGIN_SPI_VERSION,
     runtime: 'node-pi-sdk-host',
   };
+}
+
+/**
+ * @typedef {{cwd: string, trusted: boolean}} Workspace
+ * @typedef {{type: string, [key: string]: any}} Event
+ * @typedef {(event: Event) => void} Emit
+ * @typedef {{id: string, parentId?: string | null, type: string, cwd?: string, message?: any}} Entry
+ * @typedef {{signal?: AbortSignal, timeout?: number}} DialogOptions
+ * @typedef {{provider: string, id: string}} Model
+ * @typedef {{cwd: string, id: string, path: string, name?: string, firstMessage: string}} SessionInfo
+ * @typedef {{id: number, command: string, session: string, workspace: Workspace, native?: string, turn: string, text: string, attachments: string[], config: Record<string, string | null>, interaction: string, reply?: string | boolean}} Request
+ */
+
+/** 仅从本机官方安装目录装载，工作区 node_modules 不参与解析。 */
+export async function loadSdk() {
+  const root = process.env.PI_MANAGED_INSTALL_ROOT || join(homedir(), '.pi', 'agent', 'install');
+  const version = readFileSync(join(root, 'current-version'), 'utf8').trim();
+  if (!/^1\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) throw new Error('不兼容的 Pi SDK 版本');
+  const dist = join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist');
+  const sdk = await import(pathToFileURL(join(dist, 'index.js')).href);
+  const { builtInExtensions } = await import(pathToFileURL(join(dist, 'extensions', 'index.js')).href);
+  const required = [sdk.createAgentSessionServices, sdk.createAgentSessionFromServices,
+    sdk.ModelRuntime?.create, sdk.SessionManager?.list, sdk.SessionManager?.findById,
+    sdk.SettingsManager?.create, sdk.SessionManager?.open, sdk.SessionManager?.create];
+  if (version !== sdk.VERSION || !Array.isArray(builtInExtensions) || required.some(f => typeof f !== 'function')) {
+    throw new Error('Pi SDK 导出签名不兼容');
+  }
+  return { ...sdk, builtInExtensions };
+}
+
+/** @param {string} path */
+function cwdKey(path) {
+  return isAbsolute(path) && !path.split(/[\\/]/).includes('..') ? resolve(path).toLowerCase() : null;
+}
+
+/** @param {string} agentDir @param {string} cwd */
+export function defaultDirectory(agentDir, cwd) {
+  return join(agentDir, 'sessions', '--' + resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-') + '--');
+}
+
+/** @param {string} path */
+function stamp(path) {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return stat ? stat.mtimeMs + ':' + stat.size : '';
+}
+
+/** @param {string} path @param {string} cwd @param {string} id @returns {Entry[]} */
+export function readEntries(path, cwd, id) {
+  if (!lstatSync(path).isFile()) throw new Error('Pi 会话文件无效');
+  const rows = readFileSync(path, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+  const header = rows.shift();
+  if (header?.type !== 'session' || header.id !== id || !header.cwd || !cwdKey(cwd) ||
+      cwdKey(header.cwd) !== cwdKey(cwd)) throw new Error('Pi 会话工作区不匹配');
+  return rows;
+}
+
+/** @param {Entry[]} entries @param {string | undefined} previous */
+export function hasBranch(entries, previous) {
+  let i = previous ? entries.findIndex(row => row.id === previous) + 1 : 0;
+  if (previous && !i) return true;
+  for (; i < entries.length; i++) {
+    if (entries[i].parentId !== (entries[i - 1]?.id ?? null)) return true;
+  }
+  return false;
+}
+
+/** @param {any} message */
+function displayText(message) {
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return String(message.output ?? message.errorMessage ?? '');
+  return message.content.filter(/** @param {any} part */ part => part.type !== 'thinking')
+    .map(/** @param {any} part */ part => {
+      if (part.type === 'toolCall') return part.name + ' ' + JSON.stringify(part.arguments);
+      return part.text ?? '[' + part.type + ']';
+    }).join('\n') || message.errorMessage || '';
+}
+
+/** @param {Entry[]} entries */
+export function projectHistory(entries) {
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const result = [];
+  let row = entries.at(-1);
+  while (row) {
+    if (row.message && row.message.role !== 'system') result.push({ role: row.message.role, text: displayText(row.message) });
+    if (!row.parentId) break;
+    byId.delete(row.id);
+    row = byId.get(row.parentId);
+    if (!row) throw new Error('Pi 会话父链损坏');
+  }
+  return result.reverse();
+}
+
+export class Dialogs {
+  /** @type {Map<string, (reply?: string | boolean) => void>} */
+  pending = new Map();
+  /** @param {Emit} emit @param {AbortSignal} signal @param {number} [timeout] */
+  constructor(emit, signal, timeout = 120000) {
+    this.emit = emit;
+    this.signal = signal;
+    this.timeout = timeout;
+  }
+
+  /** @param {string} id @param {string | boolean} [reply] */
+  answer(id, reply) {
+    const pending = this.pending.get(id);
+    if (!pending) throw new Error('Pi 交互已结束');
+    pending(reply);
+  }
+
+  /** @param {string} kind @param {string} title @param {string[]} options @param {object} detail @param {DialogOptions} [opts] */
+  ask(kind, title, options, detail, opts) {
+    const deny = kind === 'confirm' ? false : undefined;
+    const signal = opts?.signal ? AbortSignal.any([this.signal, opts.signal]) : this.signal;
+    if (signal.aborted) return Promise.resolve(deny);
+    const requestId = randomUUID();
+    return new Promise(resolve => {
+      const duration = Math.max(0, Math.min(opts?.timeout ?? this.timeout, this.timeout));
+      const expires_at = Math.floor((Date.now() + duration) / 1000);
+      const dismiss = (/** @type {boolean} */ timed_out) => {
+        this.pending.get(requestId)?.();
+        this.emit({ type: 'dismiss', request_id: requestId, timed_out });
+      };
+      const cancel = () => dismiss(false);
+      const timer = setTimeout(() => dismiss(true), duration);
+      signal.addEventListener('abort', cancel, { once: true });
+      this.pending.set(requestId, reply => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        this.pending.delete(requestId);
+        if (kind === 'confirm') resolve(reply === true);
+        else resolve(typeof reply === 'string' && (kind !== 'select' || options.includes(reply)) ? reply : deny);
+      });
+      this.emit({ type: 'interaction', request_id: requestId, kind, title, options, detail, expires_at });
+    });
+  }
+
+  /** @param {any} theme */
+  ui(theme) {
+    const methods = {
+      theme,
+      confirm: (/** @type {string} */ title, /** @type {string} */ message, /** @type {DialogOptions} */ opts) =>
+        this.ask('confirm', title, [], { message }, opts),
+      input: (/** @type {string} */ title, /** @type {string} */ placeholder, /** @type {DialogOptions} */ opts) =>
+        this.ask('input', title, [], { placeholder }, opts),
+      editor: (/** @type {string} */ title, /** @type {string} */ prefill, /** @type {DialogOptions} */ opts) =>
+        this.ask('editor', title, [], { prefill }, opts),
+      select: (/** @type {string} */ title, /** @type {string[]} */ options, /** @type {DialogOptions} */ opts) =>
+        this.ask('select', title, options, {}, opts),
+      getEditorText: () => '',
+      getToolsExpanded: () => false,
+      getAllThemes: () => [],
+      getTheme: () => undefined,
+      setTheme: () => ({ success: false, error: 'Remote session' }),
+      onTerminalInput: () => () => {},
+      custom: async () => undefined,
+    };
+    const updates = ['notify', 'setStatus', 'setWidget', 'setTitle', 'setWorkingMessage',
+      'setWorkingVisible', 'setWorkingIndicator', 'setHiddenThinkingLabel', 'setEditorText',
+      'pasteToEditor', 'setToolsExpanded', 'setFooter', 'setHeader', 'setEditorComponent',
+      'addAutocompleteProvider'];
+    return Object.assign(methods, Object.fromEntries(updates.map(name => [
+      name, (/** @type {unknown[]} */ ...args) => this.emit({ type: 'extension', name, detail: args }),
+    ])));
+  }
+}
+
+/** @param {any} sdk @param {Workspace} workspace */
+function storage(sdk, { cwd, trusted }) {
+  const agentDir = sdk.getAgentDir();
+  const settingsManager = sdk.SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+  const fallback = defaultDirectory(agentDir, cwd);
+  const sessionDir = trusted
+    ? process.env.PI_CODING_AGENT_SESSION_DIR || settingsManager.getSessionDir() || fallback
+    : fallback;
+  return { cwd, agentDir, settingsManager, sessionDir };
+}
+
+/** @param {any} sdk @param {Workspace} workspace @param {string | undefined} native */
+function locate(sdk, workspace, native) {
+  if (!native) throw new Error('Pi 会话尚未落盘');
+  const { cwd } = workspace;
+  const sessionDir = workspace.trusted
+    ? storage(sdk, workspace).sessionDir
+    : defaultDirectory(sdk.getAgentDir(), cwd);
+  const path = sdk.SessionManager.findById(cwd, native, sessionDir);
+  if (!path) throw new Error('找不到 Pi 原生会话');
+  return { path, entries: readEntries(path, cwd, native) };
+}
+
+/** @param {any} sdk @param {any} runtime @param {Workspace} workspace */
+async function services(sdk, runtime, workspace) {
+  const { cwd, agentDir, settingsManager, sessionDir } = storage(sdk, workspace);
+  const services = await sdk.createAgentSessionServices({
+    cwd, agentDir, settingsManager, modelRuntime: runtime,
+    resourceLoaderOptions: {
+      packageCommandOutput: 'capture',
+      noExtensions: !workspace.trusted,
+      extensionFactories: sdk.builtInExtensions,
+    },
+  });
+  return { services, sessionDir };
+}
+
+/** @param {any} session @param {Record<string, string | null>} config @param {boolean} defaultCompaction */
+export async function applyPatch(session, config, defaultCompaction) {
+  if (config.model) {
+    const slash = config.model.indexOf('/');
+    const model = session.modelRuntime.getModel(config.model.slice(0, slash), config.model.slice(slash + 1));
+    if (slash <= 0 || !model) throw new Error('Pi 模型不可用');
+    await session.setModel(model);
+  }
+  const settings = session.settingsManager;
+  if ('thinkingLevel' in config) {
+    const level = config.thinkingLevel ?? settings.getDefaultThinkingLevel() ?? 'off';
+    if (!session.getAvailableThinkingLevels().includes(level)) throw new Error('Pi 不支持此思考档位');
+    session.setThinkingLevel(level);
+  }
+  for (const key of ['steeringMode', 'followUpMode']) {
+    if (!(key in config)) continue;
+    const mode = config[key] ?? (key === 'steeringMode' ? settings.getSteeringMode() : settings.getFollowUpMode());
+    if (!['all', 'one-at-a-time'].includes(mode)) throw new Error('无效队列模式');
+    session.agent[key] = mode;
+  }
+  if ('autoCompaction' in config) {
+    const value = config.autoCompaction;
+    if (value !== null && !['true', 'false'].includes(value)) throw new Error('无效压缩模式');
+    settings.applyOverrides({ compaction: { enabled: value === null ? defaultCompaction : value === 'true' } });
+  }
+}
+
+const imageTypes = new Map([['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'], ['.webp', 'image/webp']]);
+
+/** @param {Request} request */
+async function prepareInput({ text, attachments, workspace }) {
+  /** @type {{type: 'image', mimeType: string, data: string}[]} */
+  const images = [];
+  if (!attachments.length) return { text, images };
+  const cwd = realpathSync.native(workspace.cwd);
+  let size = 0;
+  for (const name of attachments) {
+    if (isAbsolute(name) || name.includes(':') || name.split(/[\\/]/).includes('..')) throw new Error('无效附件路径');
+    const path = realpathSync.native(join(cwd, name));
+    const local = relative(cwd, path);
+    if (isAbsolute(local) || local.split(/[\\/]/)[0] === '..') throw new Error('附件越界');
+    const file = await open(path, 'r');
+    try {
+      const meta = await file.stat({ bigint: true });
+      const current = statSync(path, { bigint: true });
+      if (!meta.isFile() || meta.dev !== current.dev || meta.ino !== current.ino || realpathSync.native(path) !== path) {
+        throw new Error('附件路径发生变化');
+      }
+      size += Number(meta.size);
+      if (size > 8 * 1024 * 1024) throw new Error('Pi 附件总量超过 8 MiB');
+      const content = await file.readFile();
+      const mimeType = imageTypes.get(extname(local).toLowerCase());
+      if (mimeType) {
+        images.push({ type: 'image', mimeType, data: content.toString('base64') });
+      } else {
+        text += '\n<file name="' + path + '">\n' + new TextDecoder('utf-8', { fatal: true }).decode(content) + '\n</file>\n';
+      }
+    } finally {
+      await file.close();
+    }
+  }
+  return { text, images };
+}
+
+class Slot {
+  /** @type {any} */
+  session;
+  /** @type {AbortController | undefined} */
+  active;
+  /** @type {string | undefined} */
+  watched;
+  observing = false;
+  defaultCompaction = true;
+  version = '';
+  scope = '';
+  bound = false;
+  turn = '';
+  /** @type {string | undefined} */
+  writing;
+
+  /** @param {(event: Event, turn: string) => void} send */
+  constructor(send) {
+    this.send = send;
+    this.dialogs = new Dialogs(event => send(event, this.turn), AbortSignal.abort());
+  }
+
+  changed = () => {
+    if (this.watched && !this.active && stamp(this.watched) !== this.version) {
+      this.send({ type: 'external' }, '');
+    }
+  };
+
+  /** @param {string} path */
+  watch(path) {
+    if (this.watched === path) return;
+    if (this.watched) unwatchFile(this.watched, this.changed);
+    this.watched = path;
+    watchFile(path, { interval: 500, persistent: false }, this.changed);
+  }
+
+  unwatch() {
+    if (this.watched) unwatchFile(this.watched, this.changed);
+    this.watched = undefined;
+  }
+
+  dispose() {
+    this.unwatch();
+    this.session?.dispose();
+    this.session = undefined;
+    this.bound = false;
+  }
+
+  /** @param {Event} event */
+  stream(event) {
+    const emit = (/** @type {Event} */ value) => this.send(value, this.turn);
+    if (!this.bound && stamp(this.session.sessionFile)) {
+      this.bound = true;
+      emit({ type: 'bound', native: this.session.sessionId });
+    }
+    if (event.type === 'message_update') {
+      const { type, delta } = event.assistantMessageEvent;
+      if (type === 'text_delta') emit({ type: 'text', text: delta });
+      if (type === 'thinking_delta') emit({ type: 'thinking', text: delta });
+    } else if (event.type.startsWith('tool_execution_')) {
+      const content = event.partialResult || event.result;
+      emit({ type: 'tool', text: content ? displayText(content) : event.toolName + ' ' + JSON.stringify(event.args) });
+    } else if (!['message_end', 'message_start', 'agent_start', 'agent_end', 'turn_start', 'turn_end'].includes(event.type)) {
+      emit({ type: 'extension', name: event.type, detail: event });
+    }
+  }
+
+  /** @param {Request} req @param {any} sdk @param {any} runtime */
+  async run(req, sdk, runtime) {
+    const { workspace, native, config } = req;
+    const control = new AbortController();
+    this.active = control;
+    this.writing = native;
+    this.turn = req.turn;
+    this.dialogs.signal = control.signal;
+    let before;
+    let error;
+    try {
+      const file = native ? locate(sdk, workspace, native) : undefined;
+      if (config.action) {
+        if (!file) throw new Error('先选择已落盘的 Pi 会话');
+        if (config.action === 'get_tree') {
+          const detail = file.entries.map(({id, parentId, type, message}) =>
+            ({ id, parentId, type, role: message?.role }));
+          this.send({ type: 'extension', name: 'session_tree', detail }, req.turn);
+          return;
+        }
+        if (config.action !== 'compact') throw new Error('未知 Pi 结构化动作');
+      }
+      before = file?.entries.at(-1)?.id;
+      const scope = JSON.stringify([workspace.cwd, workspace.trusted]);
+      if (this.session && (this.scope !== scope || this.session.sessionId !== native || this.session.sessionFile !== file?.path ||
+          this.version !== stamp(this.session.sessionFile))) {
+        this.dispose();
+      }
+      if (!this.session) {
+        const loaded = await services(sdk, runtime, workspace);
+        control.signal.throwIfAborted();
+        const manager = file
+          ? sdk.SessionManager.open(file.path, loaded.sessionDir, workspace.cwd)
+          : sdk.SessionManager.create(workspace.cwd, loaded.sessionDir);
+        const { session } = await sdk.createAgentSessionFromServices({
+          services: loaded.services, sessionManager: manager,
+        });
+        if (control.signal.aborted) {
+          session.dispose();
+          control.signal.throwIfAborted();
+        }
+        this.scope = scope;
+        this.session = session;
+        this.defaultCompaction = session.settingsManager.getCompactionEnabled();
+        this.writing = session.sessionId;
+        this.bound = Boolean(native);
+        session.subscribe(/** @param {Event} event */ event => this.stream(event));
+        session.agent.subscribe(async () => {
+          if (process.stdout.writableNeedDrain) await once(process.stdout, 'drain');
+        });
+        await session.bindExtensions({ mode: 'rpc', uiContext: this.dialogs.ui(sdk.theme) });
+      }
+      control.signal.throwIfAborted();
+      await applyPatch(this.session, config, this.defaultCompaction);
+      control.signal.throwIfAborted();
+      const start = this.session.getSessionStats().tokens;
+      const previous = this.session.messages.at(-1);
+      if (config.action === 'compact') await this.session.compact(req.text || undefined);
+      else {
+        const input = await prepareInput(req);
+        control.signal.throwIfAborted();
+        await this.session.prompt(input.text, { source: 'rpc', images: input.images });
+      }
+      await this.session.waitForIdle();
+      const end = this.session.getSessionStats().tokens;
+      this.send({ type: 'usage', input: end.input - start.input, output: end.output - start.output }, req.turn);
+      const last = this.session.messages.at(-1);
+      if (last !== previous && last?.stopReason === 'error') error = last.errorMessage || 'Pi 请求失败';
+      if (last !== previous && last?.stopReason === 'aborted') control.abort();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      const cancelled = control.signal.aborted;
+      control.abort();
+      try {
+        const session = this.session;
+        if (config.action !== 'get_tree' && session && stamp(session.sessionFile)) {
+          this.version = stamp(session.sessionFile);
+          if (!this.bound) {
+            this.bound = true;
+            this.send({ type: 'bound', native: session.sessionId }, req.turn);
+          }
+          const entries = readEntries(session.sessionFile, workspace.cwd, session.sessionId);
+          if (hasBranch(entries, before) || entries.at(-1)?.id !== session.sessionManager.getLeafId()) {
+            this.version = '';
+            this.send({ type: 'diverged', text: '检测到 Pi 会话并发分叉，请核对会话父链。' }, req.turn);
+          }
+          if (this.observing) this.watch(session.sessionFile);
+        }
+      } catch (e) {
+        this.version = '';
+        error = String(e);
+      }
+      this.writing = undefined;
+      this.active = undefined;
+      this.send({ type: 'finished', cancelled, error }, req.turn);
+    }
+  }
+
+  async interrupt() {
+    if (!this.active) throw new Error('Pi 会话已空闲');
+    this.active.abort();
+    await this.session?.abort();
+  }
+}
+
+/** @param {any} sdk @param {(frame: object) => void} output */
+export async function createHost(sdk, output) {
+  const runtime = await sdk.ModelRuntime.create({ allowModelNetwork: false });
+  /** @type {Map<string, Slot>} */
+  const slots = new Map();
+
+  /** @param {Request} req */
+  return async function dispatch(req) {
+    const { command, workspace, session, native } = req;
+    if (command === 'hello') return { ...describePiHostHandshake(), version: sdk.VERSION };
+    if (command === 'catalog') {
+      const { services: loaded } = await services(sdk, runtime, workspace);
+      const models = (await runtime.getAvailable()).map(/** @param {Model} model */ model => model.provider + '/' + model.id);
+      const skills = loaded.resourceLoader.getSkills().skills.map(/** @param {{name:string}} skill */ skill => skill.name);
+      return { models, skills };
+    }
+    if (command === 'list') {
+      const { cwd, sessionDir } = storage(sdk, workspace);
+      /** @type {SessionInfo[]} */
+      const list = await sdk.SessionManager.list(cwd, sessionDir);
+      return list.filter(s => s.cwd && cwdKey(s.cwd) === cwdKey(cwd) && lstatSync(s.path).isFile())
+        .map(s => ({ native: s.id, cwd: s.cwd, title: (s.name || s.firstMessage).slice(0, 160) }));
+    }
+    if (command === 'history') return projectHistory(locate(sdk, workspace, native).entries);
+    let slot = slots.get(session);
+    if (command === 'start' && (slot?.active || native && [...slots.values()].some(s => s.writing === native))) {
+      throw new Error('Pi 会话已有活跃写入者');
+    }
+    if (command === 'start' || command === 'observe') {
+      if (!slot) {
+        slot = new Slot((event, turn) => output({ session, turn, event }));
+        slots.set(session, slot);
+      }
+      if (command === 'observe') {
+        if (!slot.active) slot.watch(locate(sdk, workspace, native).path);
+        slot.observing = true;
+        return;
+      }
+      slot.observing = true;
+      void slot.run(req, sdk, runtime);
+      return;
+    }
+    if (command === 'unobserve') {
+      if (slot) {
+        slot.observing = false;
+        slot.unwatch();
+        if (!slot.active && !slot.session) slots.delete(session);
+      }
+      return;
+    }
+    if (command === 'close') {
+      if (slot?.active) await slot.interrupt();
+      slot?.dispose();
+      slots.delete(session);
+      return;
+    }
+    if (!slot?.active) throw new Error('Pi 会话未运行');
+    switch (command) {
+      case 'steer':
+        if (!slot.session?.isStreaming) throw new Error('Pi 会话尚未进入流式回合');
+        await slot.session.steer(req.text, undefined, { source: 'rpc' });
+        return;
+      case 'interrupt':
+        return slot.interrupt();
+      case 'respond':
+        return slot.dialogs.answer(req.interaction, req.reply);
+      default:
+        throw new Error('未知 Pi 命令');
+    }
+  };
+}
+
+/**
+ * 历史可能只有一条超长消息。按 UTF-8 字节切开整个 JSON，预留外层字符串转义空间。
+ * @param {number} id @param {unknown} history
+ * @param {(frame: object) => boolean} output
+ */
+export async function sendHistory(id, history, output) {
+  const bytes = Buffer.from(JSON.stringify(history));
+  for (let offset = 0; offset < bytes.length;) {
+    let end = Math.min(offset + DEFAULT_MAX_FRAME_BYTES / 4, bytes.length);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+    if (!output({ id, offset, chunk: bytes.toString('utf8', offset, end) })) {
+      await once(process.stdout, 'drain');
+    }
+    offset = end;
+  }
+  output({ id, result: bytes.length });
+}
+
+export async function serve() {
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = process.stderr.write.bind(process.stderr);
+  /** @param {object} message */
+  const output = message => {
+    const bytes = Buffer.from(JSON.stringify(message) + '\n');
+    if (bytes.length > DEFAULT_MAX_FRAME_BYTES + 1) throw new Error('Pi 响应超出单帧上限');
+    return write(bytes);
+  };
+  const dispatch = await createHost(await loadSdk(), output);
+  const decoder = new StrictLfFrameDecoder();
+  for await (const chunk of process.stdin) {
+    for (const item of decoder.pushChunk(chunk)) {
+      if (!item.ok) throw item.error;
+      const req = JSON.parse(item.frame);
+      void dispatch(req).then(async result => {
+        if (req.command === 'history') await sendHistory(req.id, result, output);
+        else output({ id: req.id, result: result ?? null });
+      })
+        .catch(error => output({ id: req.id, error: String(error) }));
+    }
+  }
 }

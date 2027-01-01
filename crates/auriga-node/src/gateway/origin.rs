@@ -8,6 +8,7 @@ use tower_http::cors::CorsLayer;
 pub(super) struct Origins {
     pub public: String,
     allowed: Vec<HeaderValue>,
+    pub csp: HeaderValue,
     host: HeaderValue,
     secure: bool,
 }
@@ -63,13 +64,23 @@ impl Origins {
             HeaderValue::from_static("http://tauri.localhost"),
             HeaderValue::from_static("tauri://localhost"),
         ];
+        let mut csp = String::from(
+            "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'",
+        );
         for origin in extra {
-            let (url, _) = parse_origin(origin)?;
+            let (url, host) = parse_origin(origin)?;
+            ensure!(
+                host.bytes().all(|b| b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b':' | b'[' | b']' | b'-' | b'_')),
+                "额外来源主机名无效"
+            );
+            csp.push_str(&format!(" {url} {}", url.replacen("http", "ws", 1)));
             allowed.push(url.parse()?);
         }
         Ok(Self {
             public,
             allowed,
+            csp: csp.parse()?,
             host: host.parse()?,
             secure,
         })

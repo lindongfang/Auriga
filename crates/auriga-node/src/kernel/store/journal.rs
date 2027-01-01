@@ -6,6 +6,7 @@ use tokio::sync::watch;
 
 pub(super) enum Change {
     Devices,
+    Session(String),
 }
 
 impl AccessStore {
@@ -29,6 +30,7 @@ impl AccessStore {
         };
         let (topic, session_id): (&str, Option<&str>) = match &change {
             Change::Devices => ("devices", None),
+            Change::Session(id) => ("session", Some(id)),
         };
         let cursor = self.events.cursor();
         let sequence = cursor.node_sequence + 1;

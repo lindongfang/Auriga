@@ -125,6 +125,10 @@ test('headless node pairs once, enforces origins and only exposes authorized wor
   const [accepted, reused] = first.status === 200 ? [first, second] : [second, first];
   denied(reused.status);
   assert.equal(accepted.headers['access-control-allow-origin'], allowed);
+  const csp = accepted.headers['content-security-policy'];
+  assert.ok(csp);
+  assert.ok(csp.includes("connect-src 'self' https://client.test wss://client.test"));
+  assert.ok(!csp.includes('*'));
   assert.ok(!accepted.headers['set-cookie']);
   const { access_token: access, refresh_token, node_id } = accepted.json();
   assert.ok(access && refresh_token && access !== refresh_token);
@@ -330,6 +334,42 @@ test('opening a third LAN tab during a delayed refresh keeps all three tabs auth
   assert.equal(entries.size, 1);
 });
 
+test('a sleeping desktop window re-reads credentials rotated by a window that closed', async (t) => {
+  const { discoverNode, NodeConnection } = await import('../packages/auriga-client/dist/index.js');
+  const { origin, api, code } = await fixture(t).start();
+  const scope = await discoverNode(origin);
+  const initial = (await api('auth/pair', { body: { code, device_name: 'desktop' } })).json();
+  const first = (await api('auth/refresh', { body: { refresh_token: initial.refresh_token } })).json();
+  const second = (await api('auth/refresh', { body: { refresh_token: first.refresh_token } })).json();
+  const deviceId = initial.device_id;
+  let saved = JSON.stringify({ deviceId, refreshToken: second.refresh_token });
+  let cache = JSON.stringify({ deviceId, refreshToken: initial.refresh_token });
+  let syncs = 0;
+  const socketDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  assert.ok(socketDescriptor);
+  class DesktopSocket extends WebSocket {
+    /** @param {URL | string} url */
+    constructor(url) {
+      super(url, { origin });
+    }
+  }
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: DesktopSocket });
+  t.after(() => { Object.defineProperty(globalThis, 'WebSocket', socketDescriptor); });
+  const ready = new EventTarget();
+  const settled = once(ready, 'online', { signal: AbortSignal.timeout(6000) });
+  const client = new NodeConnection(scope, {
+    getItem: () => cache,
+    setItem: (_key, value) => { saved = value; },
+    removeItem: () => { saved = ''; },
+    async sync() { syncs++; cache = saved; },
+  }, ({ status }) => ready.dispatchEvent(new Event(status)));
+  t.after(() => client.close());
+  await client.connect();
+  await settled;
+  assert.ok(syncs >= 2);
+  assert.ok(cache === saved && JSON.parse(saved).refreshToken !== second.refresh_token);
+});
+
 test('a paired device resumes missed commits once and resets after a process restart', async (t) => {
   const { start, workspace } = fixture(t);
   const first = await start('--workspace', workspace);
@@ -375,4 +415,39 @@ test('a paired device resumes missed commits once and resets after a process res
   assert.deepEqual(latest.cursor, reset.cursor);
   const beyond = { ...latest.cursor, node_sequence: latest.cursor.node_sequence + 1 };
   assert.equal((await (await subscribe(other, beyond)).read()).type, 'RESET_REQUIRED');
+});
+
+test('workspace files and git diff stay inside the selected root', async (t) => {
+  const { start, workspace } = fixture(t);
+  const { api, code } = await start('--workspace', workspace);
+  const { access_token: access } = (await api('auth/pair', {
+    body: { code, device_name: 'diff-test' },
+  })).json();
+  const { workspaces: [{ workspace_id: id }] } = (await api('snapshot', { access })).json();
+  const { writeFileSync } = await import('node:fs');
+  const external = workspace + '-outside';
+  mkdirSync(external);
+  writeFileSync(join(external, 'outside.txt'), 'private');
+  writeFileSync(join(workspace, 'inside.txt'), 'inside\n');
+  const alias = join(workspace, 'link');
+  symlinkSync(external, alias, 'junction');
+  try {
+    denied((await api('files?workspace_id=' + id)).status);
+    denied((await api('diff?workspace_id=unknown', { access })).status);
+    denied((await api('drivers?workspace_id=unknown', { access })).status);
+    denied((await api('history?session_id=unknown', { access })).status);
+    assert.deepEqual((await api('files?workspace_id=' + id, { access })).json().files, ['inside.txt']);
+    const git = (/** @type {string[]} */ ...args) => execFileSync('git', [
+      '-c', 'core.hooksPath=NUL', ...args,
+    ], { cwd: workspace, windowsHide: true });
+    git('init', '-q');
+    git('add', 'inside.txt');
+    writeFileSync(join(workspace, 'inside.txt'), 'changed\n');
+    const { diff } = (await api('diff?workspace_id=' + id, { access })).json();
+    assert.match(diff, /\+changed/);
+    assert.match(diff, /\+inside/);
+    assert.ok(!diff.includes('outside.txt'));
+  } finally {
+    unlinkSync(alias);
+  }
 });

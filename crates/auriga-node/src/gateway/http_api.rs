@@ -142,12 +142,14 @@ pub(super) async fn snapshot(State(node): State<Node>, headers: HeaderMap) -> Re
             a.db.workspaces()?
                 .into_iter()
                 .filter(|w| authorized_root(&w.root))
-                .map(summary)
                 .collect();
+        let allowed = roots.iter().map(|w| w.workspace_id.clone()).collect();
+        let (sessions, approvals) = a.db.snapshot(&allowed)?;
+        let roots: Vec<_> = roots.into_iter().map(summary).collect();
         Ok(Json(json!({
             "node_id":a.db.node_id(),
             "cursor":super::socket::cursor_json(&a.db.events().cursor()),
-            "workspaces":roots
+            "workspaces":roots,"sessions":sessions,"approvals":approvals
         })))
     })
     .await
