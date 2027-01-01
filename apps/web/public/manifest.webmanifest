@@ -5,5 +5,5 @@
   "display": "standalone",
   "background_color": "#081318",
   "theme_color": "#081318",
-  "icons": [{ "src": "/auriga.svg", "type": "image/svg+xml", "sizes": "any" }]
+  "icons": [{ "src": "./auriga.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

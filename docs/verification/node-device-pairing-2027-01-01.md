@@ -42,6 +42,15 @@ git diff --check
 - 首轮全量门禁通过。新增回归测试初版的 WebSocket 构造器模拟不兼容，改用真实客户端子类补充浏览器 Origin。更新说明时全量检查发现两条指向本文件的断链，补齐记录后重新验证。
 - 修复后再次独立复核。延迟 500 毫秒的三个页面全部保持在线，三组地址的主页与 API 都返回 200。复核未发现新的可复现功能偏差。
 
+## 同步品牌资源后的复验
+
+功能分支在 `c4f2a55` 上合入 `remote/main` 的 `d726ad0`。保留配对页、动态清单、主题色和 Web SDK 构建步骤。移除 Web 目录的重复图标，两端都从 `packages/auriga-ui/brand/auriga-icon-obsidian.svg` 生成 `auriga.svg`。
+
+- `git ls-files --unmerged` 和 `git diff --cached --check` 均无输出。独立只读复核确认网关已提供图标路径，无需调整高风险目录。
+- `npm run verify` 通过全部 8 项检查。Rust 29 项和 Node.js 22 项测试通过，失败和跳过均为 0。架构检查覆盖 35 份文档、405 条链接，断链 0 条。
+- `Get-FileHash packages/auriga-ui/brand/auriga-icon-obsidian.svg, apps/web/dist/auriga.svg, apps/desktop/dist/auriga.svg` 返回三个相同的 SHA-256 摘要。
+- 真实节点的回环页面在 390 × 844 视口加载成功。页头、标签页和唯一动态清单的图标均指向 `/auriga.svg`。响应为 HTTP 200、`image/svg+xml`，浏览器解码成功。配对后重载仍显示授权工作区，终端吊销设备后页面清空列表。未重测手机真机安装和桌面原生图标。
+
 ## 尚未验证
 
 - 手机摄像头、真实局域网、Tailscale Serve、浏览器 HTTPS Cookie 跨进程恢复和 PWA 安装仍需实机验证。集成测试在回环连接上模拟反代请求头，未建立外部 TLS 链路。
