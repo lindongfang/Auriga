@@ -1,0 +1,121 @@
+<header>
+  <div class="brand"><img src="./auriga.svg" alt="" width="36" height="36" />Auriga</div>
+  <div class="switcher">
+    <span id="status" role="status">正在查找节点</span>
+    <select id="nodes" aria-label="当前节点" hidden></select>
+    <button id="add" title="添加节点" aria-label="添加节点" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>
+    </button>
+  </div>
+</header>
+<div id="persistence" role="alert" hidden></div>
+<main id="setup">
+  <div class="chart" aria-hidden="true"><img src="./sky.svg" alt="" width="520" height="520" /></div>
+  <section aria-labelledby="heading">
+    <div class="endpoint">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+      <bdi id="host"></bdi>
+    </div>
+    <h1 id="heading">正在连接节点</h1>
+    <p id="description"></p>
+    <form id="pair" hidden autocomplete="off">
+      <label for="code">配对码</label>
+      <input id="code" type="password" required placeholder="粘贴配对码或配对链接" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <label for="device">设备名称</label>
+      <input id="device" required maxlength="32" placeholder="例如，我的手机" />
+      <button id="submit" type="submit">
+        <span id="action">配对并连接</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+      </button>
+    </form>
+    <p id="error" role="alert"></p>
+    <button id="retry" type="button" hidden>立即重试</button>
+    <button id="choose" type="button" hidden>添加节点</button>
+    <p id="risk" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0m-4 7v3"/></svg>
+      当前使用 HTTP 明文连接，配对凭证可能被截获。请仅在可信网络中使用。
+    </p>
+  </section>
+</main>
+<dialog id="add-node" aria-labelledby="add-title">
+  <form id="address-form" autocomplete="off">
+    <h2 id="add-title">添加节点</h2>
+    <label for="address">节点地址或完整配对链接</label>
+    <input id="address" type="url" placeholder="http://192.168.1.10:8787" autocapitalize="off" spellcheck="false" required />
+    <p>请核对节点地址，只连接你信任的节点。跨源连接需要节点允许当前客户端的来源。</p>
+    <p id="address-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="ghost" id="cancel-node">取消</button>
+      <button type="submit" class="primary">下一步</button>
+    </div>
+  </form>
+</dialog>
+<main id="connected" hidden></main>
+<template id="bench">
+  <aside id="sidebar">
+    <label for="workspaces" class="eyebrow">已授权工作区</label>
+    <select id="workspaces"></select>
+    <button id="new-session" class="primary">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建会话
+    </button>
+    <button id="takeover" class="outline">接管原生会话</button>
+    <div class="nav-heading"><span class="eyebrow">会话</span><button id="refresh" class="ghost" aria-label="刷新会话和驱动" title="刷新会话和驱动">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5m0-10v5h-5"/></svg>
+    </button></div>
+    <nav id="sessions" aria-label="会话列表"></nav>
+    <details id="node-info">
+      <summary>设备与连接</summary>
+      <dl><dt>节点 ID</dt><dd id="node-id"></dd><dt>设备 ID</dt><dd id="device-id"></dd></dl>
+    </details>
+  </aside>
+  <button id="shade" class="ghost" aria-label="收起会话列表"></button>
+  <div id="stage">
+    <div class="toolbar">
+      <button id="menu" aria-label="工作区与会话" aria-controls="sidebar" aria-expanded="false" class="ghost">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="title-group"><h1 id="session-title"></h1><p id="turn-status" role="status"></p></div>
+      <button id="pending" class="outline" hidden></button>
+      <button id="diff" class="outline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 9h8m-8 6h8m-4-3v6"/></svg>差异</button>
+      <button id="close-session" class="ghost" aria-label="关闭会话" title="关闭会话" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v3H5zM6 9v10h12V9m-8 4h4"/></svg>
+      </button>
+    </div>
+    <div id="caution" hidden></div>
+    <div id="notice" role="alert" hidden></div>
+    <div id="scroll">
+      <div id="intro" hidden>
+        <img src="./sky.svg" width="176" height="176" alt="" />
+        <h2>开始新会话</h2>
+        <p>选好驱动，输入任务。也可以接管终端已有的会话。</p>
+      </div>
+      <div id="timeline" role="log" aria-label="会话时间线"></div>
+      <div id="approvals"></div>
+    </div>
+    <div class="compose-zone">
+      <div id="security" hidden></div>
+      <form id="compose" autocomplete="off">
+        <div id="chips"></div>
+        <textarea id="prompt" rows="3" aria-label="消息" placeholder="描述你想完成的任务…"></textarea>
+        <div class="composer-tools">
+          <select id="drivers" aria-label="驱动"></select>
+          <select id="models" aria-label="模型" hidden></select>
+          <button type="button" id="settings" title="Skill、文件与参数" aria-label="Skill、文件与参数" class="ghost">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+          </button>
+          <button type="button" id="stop" class="danger" hidden>中断</button>
+          <button id="send" class="primary"><span id="send-caption">发送</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </form>
+      <div class="footnote"><span id="usage"></span><span id="shortcut">Ctrl + Enter 发送</span></div>
+    </div>
+  </div>
+  <dialog id="drawer" aria-labelledby="drawer-title">
+    <div class="toolbar"><h2 id="drawer-title"></h2><button id="dismiss" class="ghost" aria-label="关闭弹窗">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18"/></svg>
+    </button></div>
+    <div id="drawer-body"></div>
+  </dialog>
+</template>

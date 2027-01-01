@@ -1,10 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Auriga Tauri 2 桌面壳后端骨架。
-//!
-//! 阶段 1 切片接入 Tauri 2 运行时后，桌面专属能力（sidecar、托盘等）将隔离在桌面条件编译边界内，
-//! 仅依赖 `auriga-protocol` 与 `auriga-platform`，严禁直接访问节点数据库。
-
 /// 桌面端运行时标识摘要。
 pub fn desktop_shell_identity() -> String {
     format!(

@@ -817,3 +817,6 @@ mod tests {
     }
 }
 pub mod job;
+
+#[cfg(feature = "secrets")]
+pub mod secrets;

@@ -208,7 +208,7 @@ if (isMain) {
     const cargoMeta = spawnSync(
       'cargo',
       ['metadata', '--locked', '--format-version', '1'],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
     );
     if (cargoMeta.status !== 0) {
       errors.push(`cargo metadata --locked failed:\n${cargoMeta.stderr.trim()}`);

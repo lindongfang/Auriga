@@ -5,9 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+secrets = ["dep:keyring", "dep:sha2"]
+
 [dependencies]
 cap-std = "4.0.3"
 dunce = "1.0.5"
+keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
+sha2 = { version = "0.10", optional = true }
 soft-canonicalize = "0.5.6"
 uds_windows = "1.2"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
