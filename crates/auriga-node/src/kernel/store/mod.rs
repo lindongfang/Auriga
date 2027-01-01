@@ -1,9 +1,8 @@
-//! 最小必要控制元数据单写入者持久化与启动恢复抽象骨架。
-//!
-//! 边界纪律：
-//! - 全节点仅本模块允许引入 `rusqlite`（阶段 1 接入 SQLite WAL 单写入者时启用）；
-//! - 严禁在本模块持久化会话正文、Prompt 历史或逐字流式 delta，
-//!   会话正文权威始终归所属节点上的 Harness 原生存储所有。
+//! 节点控制元数据与启动恢复。会话正文由 Harness 原生存储维护。
+
+mod access;
+
+pub use access::{AccessStore, Credentials, Device, Grant, REFRESH_TTL_SECS, Refresh, Workspace};
 
 /// 启动恢复上下文。
 #[derive(Debug, Clone, PartialEq, Eq)]
