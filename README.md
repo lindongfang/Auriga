@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="packages/auriga-ui/brand/auriga-mark-dark.svg" />
+  <img src="packages/auriga-ui/brand/auriga-mark-light.svg" width="88" height="88" alt="" />
+</picture>
+
 # Auriga
 
 Auriga 是一个统一管理多个 AI Harness 后台节点的任务控制与编排平台。用户可通过桌面端、Web 网页端或手机浏览器/PWA 同时连接多个自包含后台节点，与节点上的 AI Harness 对话、处理远程多步骤审批、组织多 Harness 并行协作，以及定义、启动和监督结构化任务流程。
