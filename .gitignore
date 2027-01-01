@@ -1,6 +1,8 @@
 node_modules/
 coverage/
 dist/
+target/
+*.tsbuildinfo
 .env
 .env.*
 !.env.example

@@ -10,5 +10,5 @@
     "target": "ES2022",
     "types": ["node"]
   },
-  "include": ["src/**/*.js", "scripts/**/*.mjs", "test/**/*.js"]
+  "include": ["scripts/**/*.mjs", "scripts/**/*.js", "test/**/*.mjs", "test/**/*.js"]
 }

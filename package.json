@@ -2,8 +2,12 @@
   "name": "auriga",
   "version": "0.1.0",
   "private": true,
-  "description": "Auriga project scaffold with pstack workflow foundations.",
+  "description": "Auriga multi-node AI harness control and orchestration platform.",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "engines": {
     "node": ">=22.20.0 <23",
     "npm": ">=10.9.3 <11"
@@ -11,12 +15,13 @@
   "scripts": {
     "format": "node scripts/format-check.mjs",
     "lint": "node scripts/lint.mjs",
-    "typecheck": "tsc --noEmit -p jsconfig.json",
+    "typecheck": "node scripts/typecheck.mjs",
+    "arch:check": "node scripts/arch-check.mjs",
     "secret-scan": "node scripts/secret-scan.mjs",
     "deps:check": "node scripts/dependency-check.mjs",
-    "test": "node --test",
+    "test": "node scripts/test.mjs",
     "build": "node scripts/build.mjs",
-    "verify": "npm run format && npm run lint && npm run typecheck && npm run secret-scan && npm run deps:check && npm test && npm run build"
+    "verify": "npm run deps:check && npm run format && npm run lint && npm run typecheck && npm run arch:check && npm run secret-scan && npm run build && npm test"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

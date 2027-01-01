@@ -6,30 +6,40 @@
 - 禁止直接修改或推送 `main`。
 - 每个任务使用独立分支或 Git worktree。
 - 一个 PR 只处理一个需求或 Issue。
-- 当前仓库没有业务需求，初始化阶段只维护工程底座和验证能力。
+- 仓库已完成三阶段产品需求、架构设计与 Monorepo 工程底座；功能开发严格按阶段 1（V0.1）垂直切片递增推进，不提前创建阶段 2/3 空壳代码。
+
+## 权威文档入口
+
+编码或修改架构前，必须以以下定版文档为单一事实源：
+
+- 三阶段产品路线：[docs/requirements/000-auriga-product-roadmap.md](docs/requirements/000-auriga-product-roadmap.md)
+- 阶段 1 需求与验收表：[docs/requirements/002-direct-session-and-remote-approval.md](docs/requirements/002-direct-session-and-remote-approval.md)
+- 总架构与模块边界：[docs/architecture/auriga-architecture.md](docs/architecture/auriga-architecture.md)
+- Harness 运行时与三环插件模型：[docs/architecture/auriga-harness-runtime.md](docs/architecture/auriga-harness-runtime.md)
+- 架构裁剪与关键边界决策：[docs/decisions/004-architecture-pruning-and-boundaries.md](docs/decisions/004-architecture-pruning-and-boundaries.md)
 
 ## 固定运行时
 
-- Node.js 22.20.x
-- npm 10.9.x
-- `package-lock.json` 使用 lockfile v3
-- 以 `package.json` 的 `engines` 字段为准
+- Node.js `22.20.x`、npm `10.9.x`、`package-lock.json`（lockfile v3，以 `package.json` 的 `engines` 字段为准）
+- Rust `1.101.x`（`x86_64-pc-windows-msvc`，edition 2024，`rust-version = "1.101.0"`）与 `Cargo.lock`
+- 首版后台节点与 CI 运行平台：Windows（`windows-latest`）
 
 ## 标准命令
 
-| 检查项 | 命令 |
-|---|---|
-| 格式化检查 | `npm run format` |
-| Lint | `npm run lint` |
-| 类型检查 | `npm run typecheck` |
-| 密钥扫描 | `npm run secret-scan` |
-| 依赖和 lockfile 检查 | `npm run deps:check` |
-| 单元测试 | `npm test` |
-| 集成测试或端到端测试 | 当前没有业务服务，暂不适用 |
-| 构建 | `npm run build` |
-| 全量门禁 | `npm run verify` |
+| 检查项 | 命令 | 覆盖范围 |
+| --- | --- | --- |
+| 依赖和锁文件检查 | `npm run deps:check` | 动态发现全部 npm workspaces 并校验 `package-lock.json`（含 `name`/`version`/`peerDependencies`）、`Cargo.lock` 完整依赖图（`--locked`）与 `rustc` 版本基线 |
+| 格式化检查 | `npm run format` | 全仓文本/配置/文档格式检查（含 `crates/` 配置）+ `cargo fmt --all -- --check` |
+| Lint | `npm run lint` | JS/TS 语法与禁令检查 + `cargo clippy --locked --workspace --all-targets -- -D warnings` |
+| 类型检查 | `npm run typecheck` | 校验全部含 `tsconfig.json` 的 workspace 均纳入根 `references`，执行全量严格 `tsc --build`（含 `.ts`/`.tsx`）+ `scripts/`/`test/`（`.mjs`/`.js`）JS 类型检查 |
+| 架构边界机检 | `npm run arch:check` | `cargo metadata --locked` 真实成员依赖图（不靠前缀、含条件依赖与未配置成员拦阻）、全非 platform target `#![forbid(unsafe_code)]`、非 `gateway/` 禁 HTTP、双前端零 Tauri/桌面 PWA 内容识别、多 SW 监听器 VM 实测、TypeScript AST 禁裸调 `navigator.locks`、协议版本同步、高风险目录与全仓 Markdown 断链 |
+| 密钥扫描 | `npm run secret-scan` | 扫描 `crates/`、`packages/`、`apps/`、`scripts/`、`test/`、`.github/` 硬编码凭据 |
+| 单元测试 | `npm test` | `cargo test --locked --workspace` + 自动发现 `test/**/*.test.{mjs,js}`（`node --test`） |
+| 集成测试或端到端测试 | 待阶段 1 垂直切片接入后启用 | 当前尚未接入真实运行态服务，未执行项记录于 `docs/verification/` |
+| 构建 | `npm run build` | 先清空输出目录，防 `public/` 覆盖编译入口，构建 `apps/web/dist`、`apps/desktop/dist`（含 SW 字节一致/多监听器 VM 自检与桌面零 PWA 内容自检）与 Rust workspace `--locked` 二进制冒烟检查 |
+| 全量门禁 | `npm run verify` | 以 `deps:check` 置首、先 `build` 后 `test` 顺序执行上述全部 8 项检查（任意 Cargo 步骤均带 `--locked`，连续执行幂等） |
 
-本地命令和 CI 共享 `package.json` 中的脚本定义。没有执行的检查必须在 `docs/verification/` 记录为未执行及其风险。
+本地命令和 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）共享 `package.json` 中的脚本定义。没有执行的检查必须在 `docs/verification/` 记录为未执行及其风险。
 
 ## 必须遵循的工作流
 
@@ -38,23 +48,36 @@
 3. L2、L3 必须读取 `docs/requirements/` 下的需求文件和 `docs/decisions/` 下的设计记录。
 4. 确认任务只有一个目标结果，并且已有适用的验收表。
 5. 在独立分支或 worktree 中工作。
-6. 把命令、输出、跳过的检查和原因记录到 `docs/verification/`。
-7. L2、L3 合并前执行独立的只读审查。L1 至少完成 PR 检查清单。
+6. 实现完成后必须运行 `npm run verify`，并将命令、输出、跳过的检查和原因记录到 `docs/verification/`。
+7. L2、L3 合并前执行独立的只读审查（如 `interrogate`）。L1 至少完成 PR 检查清单。
 
 ## 高风险目录
 
-- `.github/workflows/` CI、发布和部署配置
-- `src/auth/` 认证和授权代码
-- `src/secrets/` 凭据和沙箱边界代码
-- `src/commands/` 命令执行和外部进程启动代码
-- `src/payment/` 支付和计费代码
-- `migrations/` 数据库删除或迁移代码
+- `.github/workflows/` CI、发布与门禁配置
+- `crates/auriga-platform/` 唯一允许 `unsafe` / OS FFI、进程树隔离、路径守卫与 OS 密钥存储
+- `crates/auriga-node/src/gateway/` 设备配对、双凭证鉴权、CORS/`Origin` 校验与 WebSocket 边界
+- `crates/auriga-node/src/workspace/` 授权工作区白名单、路径防逃逸与 Git/Worktree 执行边界
+- `crates/auriga-harness/` 外部 Harness 进程/SDK 托管、信任边界与协议适配
+- `crates/auriga-node/migrations/` 数据库 Schema 变更与数据迁移（阶段 1 接入 SQLite 时启用）
 
-高风险目录的改动必须在编码前获得人工批准，并在合并前复核最终 Diff。初始化创建的 CI 文件属于用户已授权的项目底座范围，后续 CI 修改仍按该规则执行。
+高风险目录的改动必须在编码前获得人工批准，并在合并前复核最终 Diff。
+
+## 架构不可变红线
+
+### 已由 `npm run arch:check` / `npm run build` 自动化机检的红线
+
+- **依赖方向**：`auriga-protocol` 与 `auriga-platform` 零内部依赖；`auriga-harness` 仅允许依赖 `auriga-platform`（严禁依赖 `auriga-protocol`、SQLite 或 HTTP 框架，含 `[target.'cfg(...)'.dependencies]` 条件依赖）；`auriga-node` 仅 `gateway/` 允许依赖 HTTP/WebSocket 框架；`packages/auriga-client`、`packages/auriga-ui`、`apps/web` 严禁依赖或导入 `@tauri-apps/*`；`apps/desktop` 严禁包含任何 PWA manifest（含换名清单与 `<link rel="manifest">`）或 Service Worker。
+- **`unsafe` 单点收口**：除 `crates/auriga-platform` 外，其余所有 Rust crate 的全部 Cargo target 入口（含 `lib`、`main`、`src/bin/*.rs`、`tests/*.rs` 等）必须保持 `#![forbid(unsafe_code)]` 且全目录零 `unsafe`。
+- **Web/PWA 与降级底线**：`apps/web/public/sw.js`（及其发布产物）经 VM 实测必须直接放行 `/api/` 与非 GET 请求；前端仅允许通过 `packages/auriga-client/src/index.ts` 的受控封装做 Web Locks 特征检测，其余模块严禁裸调 `navigator.locks`。
+
+### 运行期集成测试与代码评审守卫红线
+
+- **数据三层所有权**：会话正文、Prompt 历史与流式 delta 权威留在所属节点 Harness 原生存储中，严禁复制到 `node.db`（由阶段 1 存储集成测试与人工复核验证）。
+- **Harness 原生姿态与安全底线**：严禁为无沙箱/无审批的 Harness 伪造安全能力声明；Pi 纯只读历史回看严禁调 `SessionManager.open()`；Pi 列会话必须按规范化 `cwd` 过滤；不信任工作区强制覆写 Pi 全局默认 `sessionDir` 且 `noExtensions: true`（由阶段 1 Harness 集成测试与人工复核验证）。
 
 ## 禁止事项
 
-- 禁止删除、弱化、跳过或忽略测试来让检查变绿。
+- 禁止删除、弱化、跳过或忽略测试来让检查变绿（亦禁止插入 `@ts-ignore`、`@ts-nocheck`、`eslint-disable` 绕过检查）。
 - 禁止把 stub、placeholder 或局部验证通过汇报为完成。
 - 未经人工批准禁止扩大 CI、权限边界或部署配置的改动范围。
 - 未经明确批准和回滚方案，禁止执行破坏性数据操作。
@@ -73,9 +96,7 @@
 - 完成实现后使用 `interrogate` 和按需使用 `blast-radius`。
 - 任务结束时使用 `reflect`。
 
-## 当前初始化状态
+## 当前工程状态
 
 - pstack 技能由 `skills-lock.json` 固定，当前环境已安装到 `.agents/skills/`。如果目录不存在，先运行 `npx skills install`。
-- `docs/verification/pstack-probe.md` 记录阶段 0 探针结果。
-- 第一个业务需求开始前，先补充需求文件和设计记录，再按 pstack 流程推进。
-
+- 仓库已具备 Rust 4-crate + 桌面壳最小可编译骨架、npm workspaces 双前端最小骨架与全量本地/CI 门禁；业务实现将从阶段 1（[002-direct-session-and-remote-approval.md](docs/requirements/002-direct-session-and-remote-approval.md)）垂直切片开始。
