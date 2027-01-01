@@ -2,7 +2,7 @@
 
 Auriga 是一个统一管理多个 AI Harness 后台节点的任务控制与编排平台。用户可通过桌面端、Web 网页端或手机浏览器/PWA 同时连接多个自包含后台节点，与节点上的 AI Harness 对话、处理远程多步骤审批、组织多 Harness 并行协作，以及定义、启动和监督结构化任务流程。
 
-当前仓库已完成三阶段产品需求收敛、两轮 `interrogate` 对抗性审查闭环、统一插件 SPI（7+1 Rust Crate）与节点四层底架重构（详见 [ADR 005](docs/decisions/005-plugin-spi-and-node-kernel.md)）及自动化门禁建设，准备进入阶段 1（V0.1）垂直切片实现。
+当前已进入 [V0.1 的第一个切片](docs/requirements/002-direct-session-and-remote-approval.md#垂直切片)。浏览器可以配对一台 Windows 节点、查看授权工作区，并在节点吊销设备后断开。实时对话、审批和事件补帧尚未接入。
 
 ## 仓库目录结构
 
@@ -38,6 +38,35 @@ Auriga 是一个统一管理多个 AI Harness 后台节点的任务控制与编�
 npx skills install
 npm ci
 ```
+
+## 在 Windows 上配对浏览器
+
+在仓库根目录运行以下命令。示例使用独立的开发数据目录，仅授权当前仓库的 `docs` 目录。
+
+```powershell
+npm run build
+cargo run --locked --bin auriga-node -- --data-dir .agents/demo-node --workspace .\docs
+```
+
+1. 用本机浏览器打开终端的 `PAIR` 链接。默认地址为 `http://127.0.0.1:8787`，只允许本机访问。不要分享终端输出。
+2. 确认地址和设备名称，点击 **配对并连接**。页面应列出 `docs`。刷新页面，浏览器会自动续期。
+3. 在节点终端输入 `devices`，复制设备 ID。输入 `revoke <设备 ID>` 后，页面应显示 **设备授权已失效**。
+4. 输入 `pair` 生成新的配对链接和二维码。每个码限用一次，3 分钟后失效。按 Ctrl+C 停止节点。
+
+要让手机扫码，请在可信局域网中加上 `--bind 192.168.1.20:8787`，将示例 IP 换成本机的局域网地址。明文 HTTP 会暴露传输中的凭证，浏览器使用普通网页并在本地存储刷新凭证。
+
+已有本机 HTTPS 反向代理时，保持回环监听，设置 `--public-url https://你的节点域名`。代理须从 `127.0.0.1` 连接节点、保留外部 Host、设置 `X-Forwarded-Proto: https` 并转发 WebSocket。此时同源浏览器用持久化的 HttpOnly Cookie 续期。
+
+| 启动选项 | 行为 |
+| --- | --- |
+| `--workspace <目录>` | 可重复指定。启动时以本次完整列表替换授权。省略则保留上次列表。所有已配对设备共享该列表。 |
+| `--clear-workspaces` | 清空授权，保留设备登记和目录内容。 |
+| `--data-dir <目录>` | 保存 `node.db`。默认使用 `%LOCALAPPDATA%\Auriga`。每个节点使用独立目录。 |
+| `--web-dir <目录>` | 挂载 Web 构建产物。默认使用 `apps/web/dist`。 |
+| `--no-web` | 只提供 API 和 WebSocket。配对码供独立客户端使用。 |
+| `--allow-origin <源>` | 登记额外可信前端源，可重复指定。 |
+
+详见[单节点接入验证记录](docs/verification/node-device-pairing-2027-01-01.md)。
 
 ## 标准门禁检查
 
