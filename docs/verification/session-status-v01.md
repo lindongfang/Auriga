@@ -4,7 +4,7 @@
 
 ## 新增验收项
 
-以下为新增需求时的基线。[后续探测](session-status-probe-v01.md)对照了原生事件和节点快照。最新进展见[四态实现与回归验证](session-activity-v01.md)，两项仍为 PARTIAL。
+以下为新增需求时的基线。[后续探测](session-status-probe-v01.md)对照了原生事件和节点快照。实践结果见[四态实现与回归验证](session-activity-v01.md)和[缓存与恢复复核](session-acceptance-v01.md)，两项仍为 PARTIAL。
 
 | 项目 | 结果 | 尚缺的证据 |
 | --- | --- | --- |

@@ -12,6 +12,10 @@ import { configure, environment, readJson } from './pi-profile.mjs';
 const release = Promise.withResolvers();
 const releaseWake = Promise.withResolvers();
 const calls = [];
+const retry = process.argv.includes('--retry');
+const toolResults = [];
+if (retry) assert.ok(!process.argv.some(flag => ['--ui', '--wake-tree', '--wake-input'].includes(flag)),
+  'The foreground retry probe runs separately from background wake checks');
 let child, wake, parent, missingEntry;
 
 async function respond(req, res) {
@@ -21,7 +25,19 @@ async function respond(req, res) {
   const { tools, messages } = JSON.parse(body);
   const main = tools.some(t => t.function.name === 'subagent');
   const role = messages.at(-1).role;
-  const phase = !main ? 'child' : !calls.length ? 'launch' : role === 'tool' ? 'return' : 'wake';
+  let phase = !main ? 'child' : !calls.length ? 'launch' : role === 'tool' ? 'return' : 'wake';
+  if (retry) {
+    if (phase === 'child' && calls.length === 1) {
+      calls.push('fail');
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'fixture-child-error' } }));
+      return;
+    }
+    if (phase === 'return') {
+      toolResults.push(messages.at(-1));
+      phase = toolResults.length === 1 ? 'retry' : 'success';
+    }
+  }
   calls.push(phase);
   if (phase === 'return') {
     const result = JSON.stringify(messages.at(-1).content);
@@ -36,15 +52,16 @@ async function respond(req, res) {
   if (phase === 'child') {
     child = res;
     await release.promise;
-  } else if (phase === 'wake') {
+  } else if (phase === 'wake' || phase === 'retry') {
     parent = res;
     await releaseWake.promise;
   }
-  const launch = phase === 'launch';
+  const launch = phase === 'launch' || phase === 'retry';
   const args = {
-    agent: 'scout', task: 'report fixture', async: true, output: false, model: 'loopback/fixture', timeoutMs: 18000,
+    agent: 'scout', task: 'report fixture', async: !retry, output: false, model: 'loopback/fixture', timeoutMs: 18000,
   };
-  const tool = { index: 0, id: 'fixture-call', type: 'function', function: { name: 'subagent', arguments: JSON.stringify(args) } };
+  const toolId = phase === 'retry' ? 'fixture-retry' : 'fixture-call';
+  const tool = { index: 0, id: toolId, type: 'function', function: { name: 'subagent', arguments: JSON.stringify(args) } };
   const payload = launch ? { tool_calls: [tool] } : { content: phase + '-done' };
   const chunks = [{ role: 'assistant', ...payload }, {}];
   for (const [i, delta] of chunks.entries()) {
@@ -57,7 +74,7 @@ async function respond(req, res) {
 async function wait(label, check) {
   const deadline = Date.now() + 18000;
   while (Date.now() < deadline) {
-    if (check()) return;
+    if (await check()) return;
     await sleep(80);
   }
   throw Error('Timeout: ' + label + ' (' + calls.join(',') + ')');
@@ -101,22 +118,46 @@ try {
       }
       const widgets = [];
       for (const e of events) {
-        if (e.type !== 'extension' || e.event_type !== 'setWidget') continue;
+        if (!run || e.type !== 'extension' || e.event_type !== 'setWidget') continue;
         const [key, lines] = JSON.parse(e.payload_json);
         if (key !== 'subagent-async' || !lines?.[0]?.startsWith('PI_SUBAGENT_ASYNC_JSON:')) continue;
         const { runs } = JSON.parse(lines[0].slice('PI_SUBAGENT_ASYNC_JSON:'.length));
         widgets.push(...runs.filter(r => r.id === run.runId).map(r => r.state));
       }
       const session = snap.sessions.find(s => s.session_id === session_id);
-      console.log(JSON.stringify({ phase, native: run.state, node: session.state, activity: session.activity, widgets, calls,
+      console.log(JSON.stringify({ phase, native: run?.state, node: session.state, activity: session.activity, widgets, calls,
         events: events.map(e => e.event_type ?? e.type), approvals: snap.approvals.length }));
-      assert.equal(session.state, 'completed');
+      assert.equal(session.state, retry && status === 'running' ? 'running' : 'completed');
       assert.deepEqual(session.activity, { status, scope: 'tasks', sync: 'current' });
       assert.equal(snap.approvals.length, 0);
       if (check) await check(phase, status);
       return events;
     }
     await api('turns', { session_id, lease_epoch, text: 'Start fixture', idempotency_key: randomUUID() });
+    if (retry) {
+      await wait('failure result', () => parent);
+      const [first] = toolResults;
+      assert.equal(first.tool_call_id, 'fixture-call');
+      assert.ok(first.content.includes('fixture-child-error') && first.content.includes('(failed)'));
+      await sample('main deciding retry after HTTP 400', undefined, 'running');
+      assert.ok(!parent.destroyed && !parent.writableEnded);
+      releaseWake.resolve();
+      await wait('second child request', () => child);
+      await sample('retry child held', undefined, 'running');
+      assert.ok(!child.destroyed && !child.writableEnded);
+      release.resolve();
+      await wait('second child result', () => toolResults.length === 2);
+      const second = toolResults[1];
+      assert.equal(second.tool_call_id, 'fixture-retry');
+      assert.ok(second.content.includes('child-done') && second.content.includes('(completed)'));
+      await wait('main completed', async () =>
+        (await api('snapshot')).sessions.some(s => s.session_id === session_id && s.state === 'completed'));
+      const settled = await sample('retry succeeded', undefined, 'idle');
+      const live = settled.filter(e => e.type === 'stream' && e.role === 'assistant').map(e => e.text).join('');
+      assert.ok(live.includes('success-done'));
+      assert.deepEqual(calls, ['launch', 'fail', 'retry', 'child', 'success']);
+      return;
+    }
     await wait('child request', () => missingEntry || (child && calls.includes('return')));
     await sleep(350);
     assert.ok(!missingEntry, 'plugin mistook the embedded host length for the SDK path');

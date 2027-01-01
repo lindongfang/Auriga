@@ -631,6 +631,8 @@ impl AccessStore {
 }
 #[cfg(test)]
 mod tests {
+    mod boundaries;
+
     use super::*;
     use crate::kernel::events::ReplayCheck;
     use crate::kernel::session::fixture::driver;

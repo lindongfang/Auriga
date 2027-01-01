@@ -9,6 +9,8 @@ import { createPiFixture } from '../../../crates/plugins/auriga-plugin-pi/host/f
 import { configure, discovery, environment, readJson } from './pi-profile.mjs';
 
 const repo = process.cwd();
+const cache = process.argv.includes('--cache');
+let meter;
 const fixture = await createPiFixture({ base: resolve('target/tmp'), onRequest });
 const { dir, cwd, agent } = fixture;
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -17,9 +19,15 @@ let canClean = true;
 
 subscribe('http.server.request.start', ({ request }) => {
   const log = trial;
-  const digest = createHash('sha256');
-  request.on('data', bytes => digest.update(bytes));
-  request.on('end', () => log.bodies.push(digest.digest('hex')));
+  const parts = [];
+  // The fixture sets UTF-8 on its reader. Copy bytes at the input to the
+  // stream, before decoding, without disturbing the reader's backpressure.
+  const push = request.push;
+  request.push = function(bytes, encoding) {
+    if (bytes) parts.push(Buffer.from(bytes));
+    return push.call(this, bytes, encoding);
+  };
+  request.on('end', () => log.bodies.push(Buffer.concat(parts)));
 });
 
 function call(name, args) {
@@ -121,15 +129,38 @@ async function awaitTerminal(s) {
   canClean = true;
 }
 
+async function readOnlyViews(dispatch, state, session) {
+  const native = state.native;
+  const counts = () => [state.requests.length, state.runtimes, state.sessions, state.creates, state.opens, meter.samples().length];
+  const baseline = counts();
+  const view = (command, slot = session) =>
+    dispatch({ command, native, session: slot, workspace: { cwd, trusted: true } });
+  assert.ok((await view('list')).some(row => row.native === native));
+  await view('observe');
+  await view('observe', 'second');
+  const [first, second] = await Promise.all([view('history'), view('history', 'second')]);
+  assert.ok(first.length);
+  assert.deepEqual(first, second);
+  await view('unobserve', 'second');
+  await view('unobserve');
+  await view('observe');
+  assert.deepEqual(await view('history'), first);
+  await delay(600);
+  const current = counts();
+  assert.deepEqual(current, baseline, 'read-only access caused host, model, process or file activity');
+  state.readOnlyChanges = current.reduce((sum, count, i) => sum + count - baseline[i], 0);
+}
+
 async function run(sdk, mode, track, enabled = true) {
+  const start = meter?.samples().length;
   const s = trial = {
-    activities: [], streams: [],
+    activities: [], streams: [], messages: [], runtimes: 0, sessions: 0,
     mode, track, requests: [], states: [], bus: [], bodies: [], interactions: [], creates: 0, opens: 0, wakes: 0,
     job: ['foreground', 'background', 'question', 'discovery', 'continuation'].includes(mode),
   };
   const session = 'parent';
   const bus = sdk.createEventBus();
-  if (track) {
+  if (track || cache) {
     for (const name of ['task:subagent:lifecycle', 'subagent:async-started', 'subagent:async-complete', 'subagent:child-status']) {
       bus.on(name, payload => s.bus.push([name, payload?.status ?? payload?.phase].filter(Boolean).join('/')));
     }
@@ -138,14 +169,22 @@ async function run(sdk, mode, track, enabled = true) {
 
   const dispatch = await createHost({
     ...sdk,
+    ModelRuntime: { create: (...args) => { s.runtimes++; return sdk.ModelRuntime.create(...args); } },
     SessionManager: class extends sdk.SessionManager {
       static create(...args) { s.creates++; return sdk.SessionManager.create(...args); }
       static open(...args) { s.opens++; return sdk.SessionManager.open(...args); }
     },
     createEventBus: track ? () => bus : undefined,
+    createAgentSessionServices(opts) {
+      // Hold the SDK and probe subscriptions constant. Only the host gets
+      // access to the bus in the tracking arm.
+      if (cache) opts.resourceLoaderOptions.eventBus = bus;
+      return sdk.createAgentSessionServices(opts);
+    },
     async createAgentSessionFromServices(opts) {
+      s.sessions++;
       const out = await sdk.createAgentSessionFromServices(opts);
-      if (track) out.session.subscribe(e => watch(s, e));
+      if (track || cache) out.session.subscribe(e => watch(s, e));
       return out;
     },
   }, ({ event, task_id, turn }) => {
@@ -196,7 +235,8 @@ async function run(sdk, mode, track, enabled = true) {
     }
     if (!canClean) await awaitTerminal(s);
     if (mode !== 'confirm') assert.ok(s.native);
-    if (mode === 'continuation') {
+    if (cache) await readOnlyViews(dispatch, s, session);
+    if (mode === 'continuation' || mode === 'history') {
       await dispatch({
         session, command: 'start', turn: 'followup', native: s.native, workspace: { cwd, trusted: true },
         text: 'followup', attachments: [], config: {},
@@ -205,8 +245,8 @@ async function run(sdk, mode, track, enabled = true) {
       assert.ok(!s.followup.error && !s.followup.cancelled);
     }
     if (s.native) {
-      const path = sdk.SessionManager.findById(cwd, s.native, defaultDirectory(agent, cwd));
-      s.entries = readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line).type);
+      s.path = sdk.SessionManager.findById(cwd, s.native, defaultDirectory(agent, cwd));
+      s.entries = readFileSync(s.path, 'utf8').trim().split('\n').map(line => JSON.parse(line).type);
     }
     console.log(JSON.stringify({
       mode, track, enabled, roles: s.requests.map(x => x.role), tools: mode === 'plain' ? s.tools : undefined,
@@ -217,7 +257,23 @@ async function run(sdk, mode, track, enabled = true) {
       tasks: s.activities.map(([type, , after]) => (after ? 'after/' : 'before/') + type),
     }));
     assert.equal(s.bodies.length, s.requests.length);
+    s.bodies = s.bodies.map((bytes, i) => {
+      const parsed = JSON.parse(bytes);
+      // Only use per-field hashes if reserialization reproduces the exact wire bytes.
+      assert.ok(bytes.equals(Buffer.from(JSON.stringify(parsed))), 'noncanonical wire serialization');
+      const { messages, tools, ...other } = parsed;
+      assert.equal(hash(tools), s.requests[i].tools);
+      assert.equal(hash(messages[0]), s.requests[i].system);
+      assert.equal(hash(messages.slice(1)), s.requests[i].history);
+      if (cache && mode === 'background' && i === 3) {
+        assert.ok(JSON.stringify(messages.at(-1).content).includes('answer'), 'missing plugin wake with child result');
+      }
+      s.requests[i].other = hash(other);
+      s.messages.push(messages.map(m => [m.role, hash(m)]));
+      return createHash('sha256').update(bytes).digest('hex');
+    });
     assert.equal(Boolean(s.tracking), enabled && track && mode !== 'untrusted');
+    if (!track) assert.deepEqual(s.activities, []);
     if (track && s.job) {
       const started = s.activities.filter(([type]) => type === 'task_started').map(([, id]) => id);
       const ended = s.activities.filter(([type]) => type === 'task_ended').map(([, id]) => id);
@@ -231,6 +287,7 @@ async function run(sdk, mode, track, enabled = true) {
       }
     }
     if (mode === 'plain' || mode === 'untrusted') assert.equal(s.requests.length, 1);
+    if (mode === 'history') assert.equal(s.requests.length, 2);
     assert.deepEqual(s.interactions, ['confirm', 'continuation'].includes(mode) ? ['confirm'] : []);
     if (mode === 'continuation') {
       assert.ok(s.reconfirmed, 'read-only tree action lost the in-flight child');
@@ -262,13 +319,24 @@ async function run(sdk, mode, track, enabled = true) {
     return s;
   } finally {
     await dispatch({ session, command: 'close' });
+    if (cache && s.path) {
+      const metrics = s.metrics = meter.measure(meter.samples().slice(start), s.path);
+      assert.deepEqual([s.runtimes, s.sessions, s.creates, s.opens], [1, 1, 1, 0]);
+      assert.equal(metrics.runners, Number(mode === 'background'));
+      assert.deepEqual(metrics.sessions.main.entries, s.entries);
+      assert.equal(Boolean(metrics.sessions.child), s.job);
+      const writes = Object.fromEntries(Object.entries(metrics.sessions).map(([role, value]) => [role, value.writes.length]));
+      console.log(JSON.stringify({ mode, track, runtimes: s.runtimes, sessions: s.sessions, runners: metrics.runners, writes,
+        readOnlyChanges: s.readOnlyChanges, bodyHashes: s.bodies, prefixHashes: s.requests.map(row => row.prefix) }));
+    }
   }
 }
 
 async function pair(sdk, mode) {
   const off = await run(sdk, mode, false);
-  if (mode !== 'plain') compare(mode, 'off/off', off, await run(sdk, mode, false));
-  compare(mode, 'off/on', off, await run(sdk, mode, true));
+  const control = mode !== 'plain' ? compare(mode, 'off/off', off, await run(sdk, mode, false)) : undefined;
+  const tracked = compare(mode, 'off/on', off, await run(sdk, mode, true));
+  if (cache) assert.deepEqual(tracked, control, 'message difference positions changed with tracking');
   return off;
 }
 
@@ -283,6 +351,24 @@ function compare(mode, comparison, off, on) {
   assert.deepEqual(on.entries, off.entries);
   assert.ok(equal.tools.every(Boolean) && equal.system.every(Boolean) && equal.prefix.every(Boolean));
   assert.equal(on.bodies[0], off.bodies[0]);
+  if (cache) {
+    assert.deepEqual(on.metrics, off.metrics);
+    assert.deepEqual(on.requests.map(r => r.other), off.requests.map(r => r.other));
+    const changed = [];
+    for (const [i, messages] of on.messages.entries()) {
+      const baseline = off.messages[i];
+      assert.deepEqual(messages.map(([role]) => role), baseline.map(([role]) => role));
+      for (const [j, [role, h]] of messages.entries()) {
+        if (h === baseline[j][1]) continue;
+        const wake = mode === 'background' && i === 3 && j === messages.length - 1 && role === 'user';
+        assert.ok(wake || (role === 'tool' && mode !== 'history'), 'unexpected changed message');
+        changed.push([i + 1, j + 1, role]);
+      }
+      if (!changed.some(([n]) => n === i + 1)) assert.equal(on.bodies[i], off.bodies[i]);
+    }
+    console.log(JSON.stringify({ mode, comparison, changed }));
+    return changed;
+  }
 }
 
 try {
@@ -290,9 +376,17 @@ try {
   for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
   Object.assign(process.env, env, { PI_INTERCOM_ASK_TIMEOUT_MS: '8000' });
   process.chdir(cwd);
+  if (cache) {
+    const preload = new URL('./pi-cache-meter.mjs', import.meta.url);
+    process.env.AURIGA_PI_PROBE = dir;
+    process.env.NODE_OPTIONS = '--import=' + preload.href;
+    meter = await import(preload);
+  }
   const sdk = await loadSdk();
   assert.equal(sdk.VERSION, '1.12.0');
-  if (process.argv.includes('--continuation')) {
+  if (cache) {
+    for (const mode of ['history', 'foreground', 'background']) await pair(sdk, mode);
+  } else if (process.argv.includes('--continuation')) {
     writeFileSync(join(agent, 'extensions', 'wake.ts'), [
       'export default function(pi) {',
       '  let count = 0;',
