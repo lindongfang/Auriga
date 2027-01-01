@@ -10,4 +10,4 @@
 
 [会话底座加固验证](session-kernel-v01.md)记录审批重放、并发回执、超时隔离和监听清理的回归用例。
 
-[直聊状态与缓存保护](session-status-v01.md)记录 2027-01-02 新增的两项验收要求。两项均待实测。
+[直聊状态与缓存保护](session-status-v01.md)记录 2027-01-02 新增的两项验收要求。[子 Agent 原生事件探测](session-status-probe-v01.md)已复现两处状态缺口，两项验收均为 PARTIAL。
