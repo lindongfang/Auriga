@@ -1,4 +1,4 @@
-import type { NodeConnection, NodeConnectionState, NodeScope } from '@auriga/client';
+import type { NodeConnection, NodeConnectionState, NodeCursor, NodeScope } from '@auriga/client';
 import { approvalCard, type Decision } from '../features/approvals/card.js';
 import { Timeline } from '../features/sessions/timeline.js';
 import { Options, turnFields } from '../features/sessions/options.js';
@@ -39,7 +39,7 @@ export class Workbench {
   private visible = false;
   private historyVersion = 0;
   private firstLoad = true;
-  private snapshotVersion = 0;
+  private reading: { changes: Map<string, NodeCursor>; again: boolean } | undefined;
   private phase: SyncPhase = 'syncing';
   private scheduledSync: ReturnType<typeof setTimeout> | undefined;
   private expiry: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +94,7 @@ export class Workbench {
         compose.requestSubmit();
       }
     };
-    this.unsubscribe = connection.subscribe((data) => this.consume(data));
+    this.unsubscribe = connection.subscribe((data, cursor) => this.consume(data, cursor));
   }
 
   private el<T extends HTMLElement = HTMLElement>(id: string) {
@@ -115,7 +115,7 @@ export class Workbench {
     const prior = this.workspace.value;
     this.workspace.replaceChildren(...online.workspaces.map((w) => new Option(w.name, w.workspaceId)));
     if (online.workspaces.some((w) => w.workspaceId === prior)) this.workspace.value = prior;
-    else this.choose();
+    else this.choose(undefined, this.firstLoad);
     this.connection.viewSession(this.selected || null);
     if (!this.workspace.value) {
       this.notice('节点尚未授权工作区。请在启动节点时指定 --workspace。');
@@ -128,7 +128,7 @@ export class Workbench {
   deactivate() {
     this.visible = false;
     this.phase = 'syncing';
-    this.snapshotVersion++;
+    this.reading = undefined;
     this.historyVersion++;
     clearTimeout(this.expiry);
     this.connection.viewSession(null);
@@ -153,18 +153,26 @@ export class Workbench {
     message(this.el('notice'), text);
   }
 
-  private consume(data: Payload) {
+  private scheduleSync() {
+    this.scheduledSync ??= setTimeout(() => void this.sync(), 32);
+  }
+
+  private consume(data: Payload, cursor: NodeCursor | null) {
     if (data.type === 'external' && data.session_id !== this.selected) return;
     if (data.type === 'reset' || data.type === 'changed' || data.type === 'external') {
-      if (data.type === 'changed' && this.phase !== 'current') this.snapshotVersion++;
       if (data.type === 'reset') {
-        this.snapshotVersion++;
+        this.reading = undefined;
         this.historyVersion++;
         this.phase = 'syncing';
         if (this.visible) this.paint();
       }
       this.needHistory ||= data.type !== 'changed';
-      this.scheduledSync ??= setTimeout(() => void this.sync(), 32);
+      if (this.reading) {
+        this.reading.again = true;
+        if (data.type === 'changed' && typeof data.session_id === 'string' && cursor) {
+          this.reading.changes.set(data.session_id, cursor);
+        }
+      } else this.scheduleSync();
       return;
     }
     if (data.session_id !== this.selected || !this.selected) return;
@@ -184,38 +192,53 @@ export class Workbench {
     this.scheduledSync = undefined;
     if (!this.visible) return;
     this.needHistory ||= forceHistory;
-    const version = ++this.snapshotVersion;
+    const request = { changes: new Map<string, NodeCursor>(), again: false };
+    this.reading = request;
     try {
       const data = await this.connection.api('snapshot');
-      if (version !== this.snapshotVersion) return;
+      if (request !== this.reading) return;
       const state = snapshot(data);
-      if (this.phase !== 'current') await this.connection.waitForSnapshot(data.cursor);
-      if (version !== this.snapshotVersion) return;
+      const through = await this.connection.waitForSnapshot(data.cursor);
+      if (request !== this.reading) return;
+      // Later events only invalidate their own rows. A noisy neighbour must
+      // never prevent an unrelated approval from reaching the screen.
+      const syncing = new Set<string>();
+      for (const [id, cursor] of request.changes) {
+        if (cursor.nodeBootId !== through.nodeBootId || cursor.nodeSequence > through.nodeSequence) syncing.add(id);
+      }
+      state.syncing = syncing;
       this.phase = 'current';
       const old = this.current;
       this.state = state;
       const reload = this.needHistory;
-      this.needHistory = false;
+      this.needHistory = syncing.has(this.selected);
       if (this.firstLoad) {
-        this.firstLoad = false;
         const { activities, approvals } = present(state, this.phase);
         const pending = approvals[0]?.session_id;
         const initial = state.sessions.find((item) => item.session_id === pending)
           ?? state.sessions.find((item) => activities.get(item.session_id)?.status === 'running');
-        if (initial && !this.prompt.value) return this.choose(initial);
+        const untouched = !this.prompt.value && !this.selected && !this.loading;
+        this.firstLoad = untouched && syncing.size > 0 && !initial;
+        if (initial && untouched) return this.choose(initial);
       }
       const session = this.current;
+      if (syncing.has(this.selected)) return this.paint();
       if (this.selected && (!session || session.state === 'closed')) return this.choose();
       this.paint();
       if (session && (reload || (!active(session) &&
           (session.state !== old?.state || session.lease_epoch !== old?.lease_epoch || session.native_ref !== old?.native_ref)))) {
-        await this.history(session);
+        return this.history(session);
       }
     } catch (error) {
-      if (version === this.snapshotVersion) {
+      if (request === this.reading) {
         this.phase = 'failed';
         this.paint();
         this.notice(failure(error));
+      }
+    } finally {
+      if (request === this.reading) {
+        this.reading = undefined;
+        if (request.again) this.scheduleSync();
       }
     }
   }
@@ -235,11 +258,12 @@ export class Workbench {
     }
   }
 
-  private choose(session?: Session) {
+  private choose(session?: Session, keepInitialSelection = false) {
     if (session && !Array.from(this.workspace.options).some((w) => w.value === session.workspace_id)) {
       this.notice('此会话的工作区已取消授权。');
       return;
     }
+    this.firstLoad = keepInitialSelection;
     this.selection++;
     this.drawer.close();
     this.menu(false);
@@ -489,6 +513,7 @@ export class Workbench {
   }
 
   private async create(nativeRef?: string) {
+    this.firstLoad = false;
     const selected = this.selection;
     try {
       const result = await this.commands.send('sessions', {

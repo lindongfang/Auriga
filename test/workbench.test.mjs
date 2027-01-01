@@ -6,6 +6,8 @@ import { mergeHistory } from '../packages/auriga-ui/dist/features/sessions/timel
 import { turnFields } from '../packages/auriga-ui/dist/features/sessions/options.js';
 import { Commands } from '../packages/auriga-ui/dist/query/commands.js';
 import { toolDetails } from '../packages/auriga-ui/dist/features/approvals/tool.js';
+import { Workbench } from '../packages/auriga-ui/dist/shell/workbench.js';
+import { setImmediate as flush } from 'node:timers/promises';
 
 test('pairing links stay bound to the selected node and never enter the saved address', () => {
   const code = 'A'.repeat(32);
@@ -42,6 +44,100 @@ const completed = {
   lease_epoch: 2, state: 'completed', input_tokens: 12, output_tokens: 3,
 };
 const activity = { scope: 'tasks', sync: 'current', status: 'running' };
+
+// Hold each HTTP response while unrelated WebSocket changes arrive. Keep the
+// production workbench's scheduling and replay logic, without a browser clock.
+function delayedWorkbench() {
+  const approval = {
+    approval_id: 'command', session_id: 's', lease_epoch: 2, options: [],
+    kind: 'tool_call', title: 'Review', detail_json: '{}', expires_at: 4_000_000_000,
+  };
+  const sessions = [completed, { ...completed, session_id: 'other' }];
+  /** @type {Array<() => void>} */
+  const responses = [];
+  const connection = {
+    api() {
+      const cursor = { node_boot_id: 'boot', node_sequence: responses.length ? 23 : 8 };
+      return new Promise(resolve => responses.push(() => resolve({ sessions, approvals: [approval], cursor })));
+    },
+    /** @param {{node_sequence:number}} cursor */
+    async waitForSnapshot(cursor) { return { nodeBootId: 'boot', nodeSequence: cursor.node_sequence }; },
+  };
+  const view = Object.assign(Object.create(Workbench.prototype), {
+    connection, visible: true, selected: 's', firstLoad: false, phase: 'syncing',
+    historyVersion: 0, state: { sessions, approvals: [] },
+    paint() {}, notice: assert.fail,
+  });
+  return { view, responses, shown: () => present(view.state, view.phase) };
+}
+
+test('an unrelated busy session cannot keep a phone from seeing a pending approval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const phase of ['current', 'syncing']) {
+    const { view, responses, shown } = delayedWorkbench();
+    view.phase = phase;
+    const reading = view.sync();
+    for (let nodeSequence = 9; nodeSequence < 24; nodeSequence++) {
+      view.consume({ type: 'changed', session_id: 'other' }, { nodeBootId: 'boot', nodeSequence });
+      t.mock.timers.tick(105);
+    }
+    responses[0]();
+    await reading;
+    assert.equal(shown().activities.get('s')?.status, 'waiting_approval');
+    assert.equal(shown().approvals.length, 1);
+    assert.equal(shown().activities.get('other')?.status, null);
+    assert.equal(responses.length, 1);
+    t.mock.timers.tick(100);
+    assert.equal(responses.length, 2);
+    responses[1]();
+    await flush();
+    assert.equal(shown().activities.get('other')?.status, 'idle');
+  }
+});
+
+test('first-load replay respects a selection made while another session was syncing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const selected of ['', 'other']) {
+    const { view, responses, shown } = delayedWorkbench();
+    Object.assign(view, {
+      selected: '', firstLoad: true, prompt: { value: '' },
+      /** @param {{ session_id: string }} session */
+      choose(session) { view.selected = session.session_id; },
+    });
+    const reading = view.sync();
+    view.consume({ type: 'changed', session_id: 's' }, { nodeBootId: 'boot', nodeSequence: 9 });
+    responses[0]();
+    await reading;
+    assert.equal(view.selected, '');
+    assert.equal(shown().approvals.length, 0);
+    view.selected = selected;
+    t.mock.timers.tick(100);
+    responses[1]();
+    await flush();
+    assert.equal(view.selected, selected || 's');
+    assert.equal(shown().approvals.length, 1);
+  }
+});
+
+test('replay hides only rows newer than a snapshot and a reset cancels the entire response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const nodeSequence of [8, 9]) {
+    const { view, responses, shown } = delayedWorkbench();
+    const reading = view.sync();
+    responses[0]();
+    await Promise.resolve();
+    view.consume({ type: 'changed', session_id: 's' }, { nodeBootId: 'boot', nodeSequence });
+    await reading;
+    assert.equal(shown().approvals.length, nodeSequence === 8 ? 1 : 0);
+    assert.equal(shown().activities.get('s')?.status, nodeSequence === 8 ? 'waiting_approval' : null);
+    const old = view.sync();
+    view.consume({ type: 'reset' });
+    responses[1]();
+    await old;
+    assert.equal(shown().approvals.length, 0);
+    assert.equal(shown().activities.get('other')?.status, null);
+  }
+});
 
 test('activity can outlive the main turn without changing command eligibility', () => {
   const state = snapshot({ sessions: [{ ...completed, activity }], approvals: [] });

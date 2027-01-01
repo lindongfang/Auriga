@@ -51,7 +51,7 @@ export type Driver = {
 
 export type NativeSession = { native_ref: string; title: string };
 export type Entry = { role: string; text: string };
-export type Snapshot = { sessions: Session[]; approvals: Approval[] };
+export type Snapshot = { sessions: Session[]; approvals: Approval[]; syncing?: ReadonlySet<string> };
 
 export function active(session: Session | undefined): boolean {
   return !!session && ['running', 'waiting_approval', 'waiting_input'].includes(session.state);
@@ -61,9 +61,10 @@ export type SyncPhase = 'current' | 'syncing' | 'failed';
 export type ActivityView = { status: Activity['status']; note: string; result: string };
 
 export function present(state: Snapshot, phase: SyncPhase, now = Date.now()) {
+  const { syncing } = state;
   const leases = new Map(state.sessions.filter((s) => s.state !== 'closed').map((s) => [s.session_id, s.lease_epoch]));
   const approvals = phase !== 'current' ? [] : state.approvals.filter((a) =>
-    leases.get(a.session_id) === a.lease_epoch && now < a.expires_at * 1000);
+    !syncing?.has(a.session_id) && leases.get(a.session_id) === a.lease_epoch && now < a.expires_at * 1000);
   const pending = new Map<string, 'waiting_approval' | 'waiting_input'>();
   for (const a of approvals) {
     if (a.kind === 'tool_call') pending.set(a.session_id, 'waiting_approval');
@@ -73,8 +74,8 @@ export function present(state: Snapshot, phase: SyncPhase, now = Date.now()) {
   for (const session of state.sessions) {
     const { state, session_id, activity } = session;
     const result = Object.hasOwn(results, state) ? results[state as keyof typeof results] : '';
-    if (phase !== 'current') {
-      activities.set(session_id, { status: null, note: phase === 'syncing' ? '同步中' : '同步失败', result: '' });
+    if (phase !== 'current' || syncing?.has(session_id)) {
+      activities.set(session_id, { status: null, note: phase === 'failed' ? '同步失败' : '同步中', result: '' });
       continue;
     }
     const unknown = activity?.sync === 'unknown' || state === 'interrupted';
