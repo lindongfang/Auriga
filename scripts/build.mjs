@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  TAURI_FORBIDDEN_PATTERN,
+  extractInlineScriptsFromHtml,
   stripJsComments,
   validateDesktopNoPwa,
   validateNoRawNavigatorLocks,
@@ -158,9 +160,20 @@ if (isMain) {
   /** @type {Array<{ relPath: string, content: string }>} */
   const distScripts = [];
   for (const file of webDistFiles) {
-    if (!/\.(?:js|mjs)$/.test(file.relPath)) continue;
+    if (/\.(?:html|htm)$/i.test(file.relPath)) {
+      const inlineScripts = extractInlineScriptsFromHtml(file.relPath, file.content);
+      for (const inline of inlineScripts) {
+        distScripts.push(inline);
+        if (TAURI_FORBIDDEN_PATTERN.test(stripJsComments(inline.content))) {
+          console.error(`${inline.relPath} leaked Tauri references`);
+          process.exit(1);
+        }
+      }
+      continue;
+    }
+    if (!/\.(?:js|mjs|cjs)$/i.test(file.relPath)) continue;
     distScripts.push(file);
-    if (/@tauri-apps\/|__TAURI__/.test(stripJsComments(file.content))) {
+    if (TAURI_FORBIDDEN_PATTERN.test(stripJsComments(file.content))) {
       console.error(`${file.relPath} leaked Tauri references`);
       process.exit(1);
     }
@@ -169,8 +182,10 @@ if (isMain) {
   // Desktop 产物边界自检（结合 JSON 内容与 HTML 引用拦截任意换名 PWA 清单及 SW）
   const desktopDistFiles = await readDirectoryFiles(desktopDist, rootDir);
   for (const file of desktopDistFiles) {
-    if (/\.(?:js|mjs)$/.test(file.relPath)) {
+    if (/\.(?:js|mjs|cjs)$/i.test(file.relPath)) {
       distScripts.push(file);
+    } else if (/\.(?:html|htm)$/i.test(file.relPath)) {
+      distScripts.push(...extractInlineScriptsFromHtml(file.relPath, file.content));
     }
   }
   const desktopViolations = validateDesktopNoPwa(desktopDistFiles);

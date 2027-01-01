@@ -5,10 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["builtin-codex", "builtin-pi"]
+builtin-codex = ["dep:auriga-plugin-codex"]
+builtin-pi = ["dep:auriga-plugin-pi"]
+
 [dependencies]
-auriga-protocol = { path = "../auriga-protocol" }
-auriga-platform = { path = "../auriga-platform" }
 auriga-harness = { path = "../auriga-harness" }
+auriga-platform = { path = "../auriga-platform" }
+auriga-plugin-codex = { path = "../plugins/auriga-plugin-codex", optional = true }
+auriga-plugin-pi = { path = "../plugins/auriga-plugin-pi", optional = true }
+auriga-plugin-spi = { path = "../auriga-plugin-spi" }
+auriga-protocol = { path = "../auriga-protocol" }
 
 [lints]
 workspace = true

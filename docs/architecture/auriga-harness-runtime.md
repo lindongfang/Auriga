@@ -7,26 +7,28 @@
 ## 总体分层
 
 ```text
-auriga-node::session
-  只认识 DriverId、DriverRegistry、HarnessDriver trait 与统一结构化意图（不认识具体品牌或方言）
+auriga-node::kernel::{runtime, session}
+  只认识 DriverId、PluginHost、GuardedPlugin 与统一结构化意图（仅 bootstrap/plugins.rs 装配内置插件）
          │
          ▼
-auriga-harness (纯安全 Rust，#![forbid(unsafe_code)])
-├── contract/         # 100% 可序列化传输契约（三环模型：Core + Standard Slots + Open Extension）
-├── registry/         # DriverRegistry: HashMap<DriverId, Arc<dyn HarnessDriver>>
-├── framing/          # 严格 LF (\n) JSONL 帧器 + stdout 持续读防背压
-└── drivers/
-    ├── codex/        # [本期] BuiltinCodexDriver ("builtin.codex")
-    │                 #       -> AF_UNIX WebSocket 直连本机唯一共享 codex app-server daemon
-    ├── pi/           # [本期] BuiltinPiDriver ("builtin.pi")
-    │                 #       -> stdio JSONL 连接本机唯一共享 auriga-pi-host (Pi 官方 SDK)
-    └── plugin/       # [后续] ExternalPluginDriver ("plugin.*")
-                      #       -> manifest + 信任/签名校验 + stdio JSON-RPC 外部插件子进程
+auriga-harness (纯安全 Rust 通用插件宿主，#![forbid(unsafe_code)]，零具体品牌逻辑)
+├── PluginHost / PluginLifecycleState   # 统一注册与故障隔离（单插件 Degraded 不伤节点）
+├── GuardedPlugin                       # 5 条无差别边界守卫（安全姿态/cwd 二次过滤/clearable/不信任策略/超时默认拒绝）
+└── external/                           # 外部第三方插件 manifest + SHA-256 信任校验 + 最小环境变量白名单 + stdio JSON-RPC
+         │
+         ▼ （通过纯安全、零 tokio 的统一契约 auriga-plugin-spi 解耦，内置与外部 100% 同构）
+crates/plugins/ (对等独立内置插件 crate，仅依赖 auriga-plugin-spi + auriga-platform)
+├── auriga-plugin-codex/ ("builtin.codex")  # ExternalSharedDaemon：AF_UNIX WS 直连官方共享 codex app-server daemon
+└── auriga-plugin-pi/    ("builtin.pi")     # NodeManagedSharedHost：托管本 crate 私有自包含 host/auriga-pi-host.mjs
+         │
+         ▼
+auriga-plugin-spi (纯 std 契约单一事实源，零内部依赖，零 tokio，含严格 LF 切帧器)
          │
          ▼
 auriga-platform (唯一允许 OS FFI / unsafe)
-├── process           # 受管子进程树（本期 Windows Job Object；后续 Unix 进程组/cgroup）
-├── fs_guard          # 路径规范化、symlink/junction 逃逸防护、单实例文件锁
+├── process           # 受管子进程树（Win32 Job Object）与脱离启动（外部共享 daemon）
+├── ipc               # Windows AF_UNIX 108 字节 SUN_LEN 路径守卫
+├── fs_guard          # 路径规范化、symlink/junction 逃逸防护、规范化 cwd 比对、单实例文件锁
 ├── paths             # OS 标准应用目录
 └── secrets           # OS 密钥存储
 ```
@@ -81,24 +83,20 @@ auriga-platform (唯一允许 OS FFI / unsafe)
 ## 传输可序列化与存储零复制纪律
 
 ```rust
-// 示意边界签名（完整定义以实现期 crate 代码为准）
-#[async_trait]
-pub trait HarnessDriver: Send + Sync {
-    fn driver_id(&self) -> &DriverId;
-    async fn probe(&self, workspace_root: &Path) -> Result<DriverCapabilities, HarnessError>;
-    async fn list_native_sessions(&self, workspace_root: &Path) -> Result<Vec<NativeSessionSummary>, HarnessError>;
-    async fn read_native_history(
+// 示意边界签名（纯 SPI 契约定义于 `auriga-plugin-spi`，完整实现见各 crate 源码）
+pub trait HarnessPlugin: Send + Sync {
+    fn manifest(&self) -> &PluginManifest;
+    fn probe(&self, workspace: &WorkspaceSecurityContext) -> Result<DriverCapabilities, PluginError>;
+    fn list_native_sessions(
         &self,
-        workspace_root: &Path,
-        native_ref: &str,
-        since_cursor: Option<&str>,
-    ) -> Result<NativeHistoryPage, HarnessError>;
-    async fn open_session(&self, spec: LaunchSpec) -> Result<Box<dyn HarnessHandle>, HarnessError>;
+        workspace: &WorkspaceSecurityContext,
+    ) -> Result<Vec<NativeSessionSummary>, PluginError>;
+    fn translate_skill_intent(&self, skill_name: &str) -> String;
 }
 ```
 
-- **传输层**：全部跨边界请求、响应、实时事件与原生历史投影均为纯可序列化值类型，确保未来外部子进程插件通过 stdio JSON-RPC 无缝挂入 `DriverRegistry`（插件受 manifest 校验、环境变量白名单与 Job Object 约束，严禁访问节点数据库或 `gateway`）。
-- **存储层**：会话正文权威留在 Harness 原生存储中，`auriga-node::store` 严禁复制持久化聊天正文与逐字 delta。
+- **传输层**：全部跨边界请求、响应、实时事件（`PluginSessionEvent::EphemeralStream` / `ControlState` 双轨分型）与原生历史投影均为纯可序列化值类型，确保未来外部子进程插件通过 stdio JSON-RPC（复用 `auriga-plugin-spi::framing::LfFrameDecoder`）无缝挂入 `auriga-harness::PluginHost` 并经过统一 `GuardedPlugin` 守卫（插件受 manifest 校验、Windows 大小写不敏感环境变量白名单与 Job Object 约束，严禁访问节点数据库或 `gateway`）。
+- **存储层**：会话正文权威留在 Harness 原生存储中，`auriga-node::kernel::store` 严禁复制持久化聊天正文与逐字 delta。
 
 ## 本期内置双驱动实测适配架构（共享低内存 + 对称演进）
 

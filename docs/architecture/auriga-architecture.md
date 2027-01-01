@@ -2,11 +2,11 @@
 
 状态为 Draft。
 
-决策依据见 [001 技术选型](../decisions/001-auriga-technology-selection.md)、[003 节点自包含运行时决策](../decisions/003-node-owned-orchestration.md) 与 [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md)。
+决策依据见 [001 技术选型](../decisions/001-auriga-technology-selection.md)、[003 节点自包含运行时决策](../decisions/003-node-owned-orchestration.md)、[004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md) 与 [005 统一插件 SPI、对等内置插件与节点四层底架决策](../decisions/005-plugin-spi-and-node-kernel.md)。
 
 ## 一句话架构
 
-Auriga 由**多节点前端客户端**（1 套共享业务源码 + 2 份目标裁剪产物）与**多个自包含后台节点**（`auriga-node`，后端 4 个 Rust crate）组成。每个节点独立托管本机的 Harness 运行时、受控会话索引、审批队列、工作区与控制面事件；会话正文权威留在 Harness 原生存储中，实现终端 CLI 与 Auriga 桌面/手机的无感切换。
+Auriga 由**多节点前端客户端**（1 套共享业务源码 + 2 份目标裁剪产物，严格 4 个纯净前端 npm Workspaces）与**多个自包含后台节点**（`auriga-node`，后端 7 个正交 Rust crate 单二进制装配）组成。每个节点独立托管本机的插件宿主运行时、受控会话索引、独立审批引擎、工作区与控制面事件；会话正文权威留在 Harness 原生存储中，实现终端 CLI 与 Auriga 桌面/手机的无感切换。
 
 ## 总体拓扑
 
@@ -14,45 +14,55 @@ Auriga 由**多节点前端客户端**（1 套共享业务源码 + 2 份目标�
 Desktop (Tauri 2 壳 + Desktop 产物)     Web / 手机 PWA (纯净 Web 产物)
               |                                       |
               +-------> packages/auriga-client <------+
-                        多节点目录 / 切换 / 双凭证 / cursor
+                        多节点 NodeScope / 切换 / 双凭证 / cursor
                              /                 \
            LAN / Tailscale (HTTPS JSON + WS cursor)
                            /                     \
                Windows Node A               Windows Node B
                auriga-node.exe              auriga-node.exe
-                ├── gateway/ (API+WS+PWA)    ├── gateway/
-                ├── session/ (会话+审批)      ├── session/
-                ├── store/   (SQLite+Buffer) ├── store/
-                ├── workspace/ (Git/Worktree)├── workspace/
-                ├── auriga-harness           ├── auriga-harness
-                │    ├── codex (共享 daemon) │    ├── codex (共享 daemon)
-                │    └── pi    (共享 SDK host)│   └── pi    (共享 SDK host)
-                └── auriga-platform          └── auriga-platform
+                ├── bootstrap/ (唯一插件装配 + 恢复编排)
+                ├── gateway/   (API + WS + 静态 Web)
+                ├── domains/   (阶段 1 仅 direct/)
+                ├── kernel/    (store / events / workspace / runtime / session / approval)
+                ├── auriga-harness (PluginHost / GuardedPlugin / ExternalSubprocess)
+                ├── crates/plugins/
+                │    ├── auriga-plugin-codex (builtin.codex 共享 daemon)
+                │    └── auriga-plugin-pi    (builtin.pi + 私有 host/ 共享 SDK)
+                ├── auriga-plugin-spi (零 tokio 纯契约单一真相源)
+                └── auriga-platform   (唯一 unsafe / Windows OS FFI)
 ```
 
 - 节点 A 与节点 B 完全独立，无节点间控制连接，不跨节点传递会话、群聊、DAG 或产物。
 - 首版后台节点聚焦 Windows，后续通过 `auriga-platform` 条件编译平滑扩展 Linux 与 macOS。
 - 首版网络路径仅覆盖局域网与 Tailscale/VPN（推荐 Tailscale Serve HTTPS + HTTP/2）；公网暴露与自建 Relay 明确后置。
 
-## 后端 4 个 Rust Crate 与职责边界
+## 后端 7 个 Rust Crate 与职责边界
 
-| Crate | `unsafe` 策略 | 职责与边界 | 真实消费者 |
+| Crate（路径） | `unsafe` 策略 | 职责与边界 | 真实消费者 |
 | --- | --- | --- | --- |
-| `auriga-protocol` | `#![forbid(unsafe_code)]` | 前后端唯一共享 DTO 契约（`ManagedSession`、`Turn`、`ApprovalRequest`、`NodeEventEnvelope`、三环能力与开放扩展槽位、统一结构化 `TurnInput`、错误分类），自动导出 TS 类型校验 | `auriga-node`、`apps/desktop`、`packages/auriga-client` |
-| `auriga-platform` | **唯一允许 OS FFI / `unsafe`** | 极薄 OS 原语隔离层：受管进程树（本期 Windows Job Object）、路径守卫（入口拒 `..`/ADS、`cap-std` 目录句柄防 Junction/TOCTOU、`soft-canonicalize` + `dunce::simplified()`）、单实例文件锁、标准目录、OS 密钥存储。本期仅实现 `#[cfg(windows)]`，不写空的 Linux/macOS 桩代码 | `auriga-harness`、`auriga-node`、`apps/desktop` |
-| `auriga-harness` | `#![forbid(unsafe_code)]` | 开放 `DriverId` 注册表、三环可序列化传输契约（Core + Standard Slots + Open Extension）与结构化意图原生翻译；内置 `builtin.codex`（直连官方共享 `app-server daemon`）与 `builtin.pi`（托管单进程共享 `auriga-pi-host` Pi SDK 宿主），预留后续 `ExternalPluginDriver` 桥接。零 SQLite、零 HTTP、零 UI 依赖 | `auriga-node` |
-| `auriga-node` | `#![forbid(unsafe_code)]` | 后台节点唯一部署制品，装配下列内部模块 | 独立无头/一体运行或 Tauri 桌面 sidecar |
+| `auriga-platform` (`crates/auriga-platform`) | **唯一允许 OS FFI / `unsafe`** | 极薄 OS 原语隔离层：受管进程树（Windows Job Object）与脱离启动、路径守卫（入口拒 `..`/ADS、`cap-std` 目录句柄防 Junction/TOCTOU、`soft-canonicalize` + `dunce::simplified()`、规范化 `cwd` 比对）、Windows AF_UNIX 108B `ipc` 校验、单实例文件锁、标准目录、OS 密钥存储。本期仅实现 `#[cfg(windows)]`，不写空的 Linux/macOS 桩代码 | `auriga-harness`、`auriga-plugin-codex`、`auriga-plugin-pi`、`auriga-node`、`apps/desktop` |
+| `auriga-plugin-spi` (`crates/auriga-plugin-spi`) | `#![forbid(unsafe_code)]` | 零内部依赖、零 `tokio` 的纯插件契约单一事实源：`PLUGIN_SPI_VERSION`、`DriverId`、`PluginManifest`、`PluginRuntimeTopology`、`WorkspaceSecurityContext`、三环值契约、`PluginSessionEvent` 双轨枚举、`HarnessPlugin` trait 与严格 LF 切帧器 | `auriga-protocol`、`auriga-harness`、`auriga-plugin-codex`、`auriga-plugin-pi`、`auriga-node`、未来第三方 Rust 插件 |
+| `auriga-protocol` (`crates/auriga-protocol`) | `#![forbid(unsafe_code)]` | 前后端唯一共享控制面 DTO 契约（依赖并重导出 `auriga-plugin-spi` 共享值类型；补齐 `ApprovalScope::Delegation`、`IntervenableTarget`、`WorkspaceRef`、`NodeCursor`、`EventStreamResetReason`），自动同步 TS 类型校验 | `auriga-node`、`apps/desktop`、`packages/auriga-client` |
+| `auriga-harness` (`crates/auriga-harness`) | `#![forbid(unsafe_code)]` | 零具体品牌逻辑的通用插件宿主运行时：`PluginHost`、`PluginLifecycleState`、无差别 5 条边界守卫 `GuardedPlugin` 与 `external` 外部子进程准入/白名单环境过滤。零 SQLite、零 HTTP、零 UI 依赖 | `auriga-node` |
+| `auriga-plugin-codex` (`crates/plugins/auriga-plugin-codex`) | `#![forbid(unsafe_code)]` | 内置官方 `builtin.codex` 插件：实现统一 `HarnessPlugin` SPI，声明 `ExternalSharedDaemon` 直连官方共享 `codex app-server daemon`（不入 Job Object，经 `auriga-platform::ipc` 守 108B 上限） | `auriga-node`（默认 feature，仅限 `bootstrap/plugins.rs`） |
+| `auriga-plugin-pi` (`crates/plugins/auriga-plugin-pi`) | `#![forbid(unsafe_code)]` | 内置官方 `builtin.pi` 插件：实现统一 `HarnessPlugin` SPI，声明 `NodeManagedSharedHost`，托管本 crate 私有自包含的 `host/auriga-pi-host.mjs`（零第三方依赖），尊重原生无门禁并强制规范化 `cwd` 过滤与只读历史解析 | `auriga-node`（默认 feature，仅限 `bootstrap/plugins.rs`） |
+| `auriga-node` (`crates/auriga-node`) | `#![forbid(unsafe_code)]` | 后台节点唯一部署制品，装配下列四层内部模块 | 独立无头/一体运行或 Tauri 桌面 sidecar |
 
-### `auriga-node` 内部模块分层（按三阶段增量生长）
+### `auriga-node` 内部四层模块分层（横向底座稳定 + 纵向业务增量）
 
-| 内部模块 | 所属阶段 | 职责 | 边界纪律 |
+| 内部层次 / 模块 | 所属阶段 | 职责 | 边界纪律 |
 | --- | --- | --- | --- |
-| `gateway/` | 阶段 1 | 节点唯一对外入口：配对与双凭证/一次性 `ws-ticket` 鉴权、受控 CORS 与 `Origin` 校验、HTTP Control API、WebSocket `cursor` 推送（含 20–50ms 微批合并与 `auth.renew`）、独立大产物 HTTP GET、可选内嵌/挂载 Web/PWA 静态资源 | 唯一允许依赖 Axum/HTTP/WS 的模块；不含领域状态机 |
-| `session/` | 阶段 1 | `ManagedSession` 全生命周期（直聊 / 群聊成员 / 流程步骤底座）、`Turn` 调度、统一幂等 `ApprovalQueue`、原生历史回源编排 | 严禁依赖 HTTP/Axum；只通过 `DriverRegistry` 与 `HarnessHandle` 交互 |
-| `store/` | 阶段 1 | SQLite WAL 单写入者 actor/channel、5 类最小控制元数据、Worktree 回收台账、控制面事件 journal（复合游标 `(node_boot_id, node_sequence)`）、内存有界实时流环形缓冲、节点崩溃重启诚实恢复 | 唯一写入 `node.db` 的模块；严禁囤积聊天正文与逐字 delta |
-| `workspace/` | 阶段 1 | opaque `workspace_id` 白名单、调用 `auriga-platform::fs_guard`（`cap-std`/`soft-canonicalize`/`dunce`）、Git diff（节点自调强制 `-c core.hooksPath=NUL`）与 Git Worktree 生命周期管理（活跃上锁、清理前查未提交改动、Windows `pending_cleanup` 后台重试） | 拒绝客户端任意绝对路径、裸 `..`、非法 NTFS ADS 与原始 shell 字符串；明示 Worktree 仅作防并发写冲突而非 OS 强沙箱 |
-| `collaboration/` | 阶段 2 | `GroupRoom`、`MemberBinding`、单调 `room_sequence` 有序消息总线、`Delegation`、Worktree 并行隔离与 `max_hops`/`Abort Room` 护栏 | 复用 `session/`、`store/` 与 `workspace/` |
-| `workflow/` | 阶段 3 | `WorkflowTemplate`、不可变 `TaskPlan`、`WorkflowRun`、DAG 调度、`fan-out`/`join`、有界 `loop`、`ApprovalGate` 与 checkpoint 回滚 | 详见 [阶段 3：节点内流程编排设计](auriga-workflow-orchestration.md)；未来出现外部复用需求再抽独立 `auriga-scheduler` crate |
+| `bootstrap/` | 阶段 1 | 唯一组合根与启动诚实恢复编排器 `RecoveryCoordinator`；`bootstrap/plugins.rs` 装配启用的内置插件与外部插件 | 全节点唯一允许导入 `auriga_plugin_codex`/`auriga_plugin_pi` 的模块 |
+| `gateway/` | 阶段 1 | 节点唯一对外入口：配对与双凭证/一次性 `ws-ticket` 鉴权、受控 CORS 与 `Origin` 校验、HTTP Control API、WebSocket `cursor` 推送（含 20–50ms 微批合并与 `auth.renew`）、独立大产物 HTTP GET、可选内嵌/挂载 Web/PWA 静态资源 | 唯一允许依赖 Axum/HTTP/WS 的模块；严禁直接引用 `rusqlite` 或包含领域状态机 |
+| `kernel/store/` | 阶段 1 | SQLite WAL 单写入者、`WriteTx` Unit-of-Work、5 类最小控制元数据、Worktree 回收台账、`RecoveryContributor` 端口 | 唯一允许引用 `rusqlite` 写入 `node.db` 的模块；严禁囤积聊天正文与逐字 delta |
+| `kernel/events/` | 阶段 1 | 节点单调复合游标 `(node_boot_id, node_sequence)` 定序中枢、控制面提交后同步入环、控制/瞬时双分区有界环形缓冲与 `RESET_REQUIRED` 判定 | 瞬时流绝不触碰 SQLite 且不挤出控制面补帧窗口 |
+| `kernel/workspace/` | 阶段 1 | opaque `workspace_id` 白名单、调用 `auriga-platform::fs_guard`、Git diff（节点自调强制 `-c core.hooksPath=NUL`）、Git Worktree 生命周期台账（含 `pending_cleanup` 后台重试）与内容寻址大产物文件区 | 拒绝任意绝对路径、裸 `..`、非法 NTFS ADS 与原始 shell 字符串 |
+| `kernel/runtime/` | 阶段 1 | 封装 `auriga-harness::PluginHost` 的节点门面、能力缓存与前端活跃观察者引用计数 | 严禁导入具体内置插件 crate |
+| `kernel/session/` | 阶段 1 | `ManagedSession` 全生命周期、`Turn`/`Lease`、`SessionControlMode`（支持阶段 3 纠偏锁）、`BusyDispatchPolicy`（支持阶段 2 排队/纠偏）与 `SessionOwnerHook` 反转端口 | 严禁依赖 `domains/`、`gateway/` 或 HTTP 框架 |
+| `kernel/approval/` | 阶段 1 | 独立 4-Scope 幂等审批引擎（`ToolCall`/`UserInput`/`Delegation`/`WorkflowGate`）、`intervenable_targets`、纠偏防撞锁、超时默认拒绝与 `ApprovalResolutionHandler` 端口 | 独立于 `session/`，横跨三阶段统一队列 |
+| `domains/direct/` | 阶段 1 | 直接对话与原生会话接管业务域 | 阶段 1 唯一纵向业务域，单向依赖 `kernel/` |
+| `domains/collaboration/` | 阶段 2（一期不建） | `GroupRoom`、`MemberBinding`、单调 `room_sequence` 有序消息总线、`Delegation`、Worktree 并行隔离与 `max_hops`/`Abort Room` 护栏 | 复用 `kernel/`，严禁提前创建空壳 |
+| `domains/workflow/` | 阶段 3（一期不建） | `WorkflowTemplate`、不可变 `TaskPlan`、`WorkflowRun`、纯函数 DAG 调度、`fan-out`/`join`、有界 `loop`、`ApprovalGate` 与 checkpoint 回滚 | 详见 [阶段 3：节点内流程编排设计](auriga-workflow-orchestration.md)；严禁提前创建空壳 |
 
 ## 依赖方向与禁止规则
 
@@ -61,17 +71,23 @@ packages/auriga-ui    -> packages/auriga-client
 apps/web              -> packages/auriga-ui + packages/auriga-client (零 Tauri 依赖)
 apps/desktop          -> packages/auriga-ui + packages/auriga-client + auriga-protocol + auriga-platform
 
-auriga-node           -> auriga-protocol + auriga-platform + auriga-harness
-auriga-harness        -> auriga-platform
-auriga-protocol       -> (无内部依赖)
+auriga-node           -> auriga-protocol + auriga-plugin-spi + auriga-platform + auriga-harness + (仅 bootstrap/plugins.rs 可选内置插件)
+auriga-plugin-codex   -> auriga-plugin-spi + auriga-platform
+auriga-plugin-pi      -> auriga-plugin-spi + auriga-platform
+auriga-harness        -> auriga-plugin-spi + auriga-platform
+auriga-protocol       -> auriga-plugin-spi
+auriga-plugin-spi     -> (无内部依赖，零 tokio)
 auriga-platform       -> (无内部依赖)
 ```
 
 禁止出现以下依赖：
-- 前端 -> 节点 SQLite 或 Harness 原生进程
-- `auriga-node::{session, store, workspace, collaboration, workflow}` -> Axum / HTTP 类型
-- `auriga-harness` -> `auriga-protocol` 或节点数据库
-- `auriga-platform` -> 任何业务领域模型或 `auriga-protocol`
+- 前端 -> 节点 SQLite、后端插件私有宿主（`crates/plugins/`）或 Harness 原生进程；前端源码严禁对特定内置 `DriverId` 编写条件硬编码分支
+- `auriga-node` 非 `gateway/` 模块 -> Axum / HTTP 类型；非 `kernel/store/` 模块 -> `rusqlite`
+- `auriga-node::kernel` -> `domains` / `gateway` / `bootstrap`；非 `bootstrap/plugins.rs` -> 具体内置插件 crate
+- `auriga-harness` -> `auriga-protocol`、任何具体插件 crate 或节点数据库
+- `auriga-plugin-codex` / `auriga-plugin-pi` -> `auriga-harness`、`auriga-protocol`、彼此或节点数据库
+- `auriga-plugin-spi` / `auriga-protocol` -> `tokio`、HTTP 框架或数据库
+- `auriga-platform` -> 任何业务领域模型、`auriga-plugin-spi` 或 `auriga-protocol`
 - Node A -> Node B 控制连接
 - 未来外部插件 -> 节点数据库或 `gateway`
 
@@ -124,16 +140,20 @@ apps/
 
 ```text
 Auriga/
-├── Cargo.toml                        # Rust workspace（4 个后端 crate + desktop Tauri 壳）
-├── package.json                      # npm workspaces + 统一门禁 (npm run verify)
+├── Cargo.toml                        # Rust workspace（7 个后端 crate + desktop Tauri 壳）
+├── package.json                      # 严格 4 个纯净前端 npm workspaces + 统一门禁 (npm run verify)
 ├── crates/
-│   ├── auriga-protocol/
 │   ├── auriga-platform/
+│   ├── auriga-plugin-spi/
+│   ├── auriga-protocol/
 │   ├── auriga-harness/
+│   ├── plugins/
+│   │   ├── auriga-plugin-codex/
+│   │   └── auriga-plugin-pi/         # 内聚私有 host/auriga-pi-host.mjs
 │   └── auriga-node/
 ├── packages/
-│   ├── auriga-client/
-│   └── auriga-ui/
+│   ├── auriga-client/                # src/{protocol,auth/refresh-lock.ts,transport,nodes}/
+│   └── auriga-ui/                    # src/{host,query,shell,harness-renderer,features/{nodes,sessions,approvals,workspace}}/
 ├── apps/
 │   ├── web/
 │   └── desktop/

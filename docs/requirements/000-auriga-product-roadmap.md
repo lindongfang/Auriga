@@ -92,5 +92,6 @@ Windows Node (node_id, 授权工作区白名单, 设备授权, 事件 Journal)
 | --- | --- |
 | [001 技术选型](../decisions/001-auriga-technology-selection.md) | 对齐局域网/Tailscale + HTTPS 命令/WebSocket 事件流 + 双凭证记住连接、Windows 首版节点、共享双驱动+三环开放插件与 1 套共享源码 2 份前端产物 |
 | [003 节点自包含运行时决策](../decisions/003-node-owned-orchestration.md) | 扩展为节点自包含托管三阶段统一模型，钉死零正文复制的三层数据所有权红线 |
-| [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md) | 后端收敛为 4 个 Rust crate（含 `auriga-platform` 与 `node::gateway` 内部入口）、双层开放能力模型及三种部署形态 |
+| [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md) | 确立三环开放能力、HTTP+WS 混合架构、零正文复制与 1 源码 2 产物 3 部署形态（其中 Crate 划分与节点内部分层已由 005 演进替代） |
+| [005 统一插件 SPI、对等内置插件与节点四层底架决策](../decisions/005-plugin-spi-and-node-kernel.md) | 后端演进为 7 个正交 Rust crate + 1 桌面壳（纯契约 `auriga-plugin-spi` + 对等内置插件 `crates/plugins/{codex,pi}` + `auriga-node` 四层底架）与严格 4 个纯净前端 npm Workspaces |
 | [总架构与模块边界](../architecture/auriga-architecture.md)、[Harness 运行时](../architecture/auriga-harness-runtime.md)、[流程编排设计](../architecture/auriga-workflow-orchestration.md) | 精简 7 篇高度重叠旧草稿，收敛为 3 篇正交的权威架构文档 |

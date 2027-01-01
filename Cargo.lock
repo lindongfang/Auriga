@@ -15,6 +15,7 @@ name = "auriga-harness"
 version = "0.1.0"
 dependencies = [
  "auriga-platform",
+ "auriga-plugin-spi",
 ]
 
 [[package]]
@@ -23,6 +24,9 @@ version = "0.1.0"
 dependencies = [
  "auriga-harness",
  "auriga-platform",
+ "auriga-plugin-codex",
+ "auriga-plugin-pi",
+ "auriga-plugin-spi",
  "auriga-protocol",
 ]
 
@@ -31,5 +35,28 @@ name = "auriga-platform"
 version = "0.1.0"
 
 [[package]]
+name = "auriga-plugin-codex"
+version = "0.1.0"
+dependencies = [
+ "auriga-platform",
+ "auriga-plugin-spi",
+]
+
+[[package]]
+name = "auriga-plugin-pi"
+version = "0.1.0"
+dependencies = [
+ "auriga-platform",
+ "auriga-plugin-spi",
+]
+
+[[package]]
+name = "auriga-plugin-spi"
+version = "0.1.0"
+
+[[package]]
 name = "auriga-protocol"
 version = "0.1.0"
+dependencies = [
+ "auriga-plugin-spi",
+]

@@ -2,7 +2,7 @@
 
 状态为 Draft。
 
-本文描述阶段 3（V0.3）的节点内流程编排设计，对应需求 [001 流程编排](../requirements/001-workflow-orchestration.md)。本阶段直接构建在阶段 1（[002 直接对话与远程多步骤审批](../requirements/002-direct-session-and-remote-approval.md)）与阶段 2（[003 多 Harness 委派与有序群聊](../requirements/003-multi-harness-collaboration.md)）共享的 `ManagedSession`、统一 `ApprovalRequest` 与单节点事件底座之上，作为 `auriga-node::workflow` 模块增量演进。
+本文描述阶段 3（V0.3）的节点内流程编排设计，对应需求 [001 流程编排](../requirements/001-workflow-orchestration.md)。本阶段直接构建在阶段 1（[002 直接对话与远程多步骤审批](../requirements/002-direct-session-and-remote-approval.md)）与阶段 2（[003 多 Harness 委派与有序群聊](../requirements/003-multi-harness-collaboration.md)）共享的 `ManagedSession`、统一 `ApprovalRequest` 与单节点事件底座之上，作为 `auriga-node::domains::workflow` 模块增量演进（阶段 1 严禁提前建空壳，详见 [ADR 005](../decisions/005-plugin-spi-and-node-kernel.md)）。
 
 ## 设计目标
 
@@ -18,7 +18,7 @@
 ```text
 WorkflowTemplate
         |
-        | compile and resolve on selected node (auriga-node::workflow)
+        | compile and resolve on selected node (auriga-node::domains::workflow)
         v
 TaskPlan (node_id = Node A)
         |
@@ -52,7 +52,7 @@ WorkflowRun (node_id = Node A)
 
 | 节点类型 | 作用 |
 | --- | --- |
-| `agent` | 在目标节点通过 `auriga-node::session` 打开或复用一个 `ManagedSession` 执行任务 |
+| `agent` | 在目标节点通过 `auriga-node::kernel::session` 打开或复用一个 `ManagedSession` 执行任务 |
 | `fan-out` | 根据输入集合或前序结构化结果生成多个同节点子 `WorkItem` |
 | `join` | 等待全部、任意一个或达到 quorum 的子节点完成 |
 | `condition` | 根据结构化输出字段选择分支 |
@@ -69,9 +69,9 @@ WorkflowRun (node_id = Node A)
 
 ## 并行隔离与多 Harness 协作
 
-- `fan-out` 或并行 `agent` 步骤若具备写权限，必须由 `auriga-node::workspace` 分配独立 Git Worktree（明确定位为防并发写覆盖隔离，非防恶意横向穿透的 OS 强沙箱；节点自调 Git 强制加 `-c core.hooksPath=NUL`，由 `node.db` Worktree 回收台账管理活跃锁定、清理前未提交改动检查与 Windows `pending_cleanup` 后台重试），严禁多个写权限 Agent 并发修改同一工作目录。
+- `fan-out` 或并行 `agent` 步骤若具备写权限，必须由 `auriga-node::kernel::workspace` 分配独立 Git Worktree（明确定位为防并发写覆盖隔离，非防恶意横向穿透的 OS 强沙箱；节点自调 Git 强制加 `-c core.hooksPath=NUL`，由 `node.db` Worktree 回收台账管理活跃锁定、清理前未提交改动检查与 Windows `pending_cleanup` 后台重试），严禁多个写权限 Agent 并发修改同一工作目录。
 - 合并改动由显式的 `publish` / 集成步骤或人工确认完成。
-- 流程内的多 Agent 协作步骤可直接复用阶段 2 `auriga-node::collaboration` 的 `GroupRoom` 与有序消息护栏。
+- 流程内的多 Agent 协作步骤可直接复用阶段 2 `auriga-node::domains::collaboration` 的 `GroupRoom` 与有序消息护栏。
 
 ## 有界循环、评分与回滚
 
@@ -118,18 +118,18 @@ waiting_approval
 
 | 能力 | 归属位置 |
 | --- | --- |
-| 流程模板、编译、状态机、有界循环、checkpoint 与纯 DAG 就绪调度 | `auriga-node::workflow`（内部将纯算法与持久化/执行解耦） |
-| 底层 `agent` 步骤执行与会话纠偏 | `auriga-node::session` + `auriga-harness` |
+| 流程模板、编译、状态机、有界循环、checkpoint 与纯 DAG 就绪调度 | `auriga-node::domains::workflow`（内部将纯算法与持久化/执行解耦） |
+| 底层 `agent` 步骤执行与会话纠偏 | `auriga-node::kernel::{session, approval, runtime}` + `auriga-harness` |
 | 节点 API、运行投影、审批提交与 WebSocket 订阅 | `auriga-node::gateway` |
-| 流程控制元数据、journal、lease 与幂等 | `auriga-node::store` |
-| Worktree 隔离、Git diff 与检查点原文件 | `auriga-node::workspace` |
+| 流程控制元数据、journal、lease 与幂等 | `auriga-node::kernel::{store, events}` |
+| Worktree 隔离、Git diff 与检查点原文件 | `auriga-node::kernel::workspace` |
 | 流程设计器、运行图、审批与会话纠偏界面 | `packages/auriga-ui`（阶段 3 增量加入，不在阶段 1 预建空壳） |
 
-当 `auriga-node::workflow` 中的纯 DAG 调度算法稳定且出现外部独立复用需求时，再按 [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md) 提取为独立 `auriga-scheduler` crate。
+当 `auriga-node::domains::workflow` 中的纯 DAG 调度算法稳定且出现外部独立复用需求时，再按 [ADR 004](../decisions/004-architecture-pruning-and-boundaries.md) 与 [ADR 005](../decisions/005-plugin-spi-and-node-kernel.md) 提取为独立 `auriga-scheduler` crate。
 
 ## 阶段 3 实现顺序
 
-1. 在 `auriga-protocol` 与 `auriga-node::store` 增量扩展 `WorkflowTemplate`、`TaskPlan`、`WorkflowRun`、`WorkItem` 与 `Attempt`（均绑定 `node_id`）
+1. 在 `auriga-protocol` 与 `auriga-node::kernel::store` 增量扩展 `WorkflowTemplate`、`TaskPlan`、`WorkflowRun`、`WorkItem` 与 `Attempt`（均绑定 `node_id`）
 2. 实现纯 DAG 拓扑校验、依赖就绪、串行与并行 `agent` 步骤（复用 `ManagedSession` 与 Git Worktree）
 3. 实现 `fan-out`、`join`、重试、协作式暂停与取消
 4. 加入 `CheckpointRef`、产物引用与诚实重启恢复测试

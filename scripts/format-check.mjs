@@ -17,11 +17,16 @@ const ignoredDirs = new Set(['node_modules', 'dist', 'target', '.git']);
 const textExtensions = new Set([
   '.ts',
   '.tsx',
+  '.mts',
+  '.cts',
   '.js',
   '.mjs',
+  '.cjs',
+  '.jsx',
   '.json',
   '.webmanifest',
   '.html',
+  '.htm',
   '.md',
   '.yml',
   '.yaml',
@@ -43,7 +48,7 @@ async function collectFiles(directory) {
     const fullPath = join(directory, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await collectFiles(fullPath)));
-    } else if (textExtensions.has(extname(entry.name))) {
+    } else if (textExtensions.has(extname(entry.name).toLowerCase())) {
       files.push(fullPath);
     }
   }

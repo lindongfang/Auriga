@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 auriga-platform = { path = "../auriga-platform" }
+auriga-plugin-spi = { path = "../auriga-plugin-spi" }
 
 [lints]
 workspace = true

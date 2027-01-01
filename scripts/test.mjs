@@ -20,7 +20,7 @@ export async function discoverNodeTests(testDir = 'test') {
     const fullPath = join(testDir, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await discoverNodeTests(fullPath)));
-    } else if (/\.test\.(?:mjs|js)$/.test(entry.name)) {
+    } else if (/\.test\.(?:mjs|js|cjs)$/i.test(entry.name)) {
       files.push(fullPath);
     }
   }
