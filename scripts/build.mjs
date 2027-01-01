@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { constants, existsSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -110,8 +110,11 @@ if (isMain) {
   // 生成两份独立裁剪的前端产物：apps/web/dist（纯净 Web/PWA）与 apps/desktop/dist（无 PWA/SW）
   const webDist = resolve(rootDir, 'apps/web/dist');
   const desktopDist = resolve(rootDir, 'apps/desktop/dist');
-  await mkdir(webDist, { recursive: true });
-  await mkdir(desktopDist, { recursive: true });
+  const icon = resolve(rootDir, 'packages/auriga-ui/brand/auriga-icon-obsidian.svg');
+  for (const dist of [webDist, desktopDist]) {
+    await mkdir(dist, { recursive: true });
+    await copyFile(icon, join(dist, 'auriga.svg'), constants.COPYFILE_EXCL);
+  }
 
   const conflicts = [
     ...(await copyPublicWithoutOverwrite(resolve(rootDir, 'apps/web/public'), webDist, rootDir)),
