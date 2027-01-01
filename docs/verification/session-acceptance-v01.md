@@ -99,3 +99,18 @@ git diff --cached --check
 `npm run verify` 退出 0，八项门禁通过，Rust 66 项、Node.js 47 项测试通过。`git diff --cached --check` 无输出。
 
 初次 Pi 计量因请求流编码处理失败，已修正并复跑。自动审批策略拒绝了清理首次运行临时目录 `target/tmp/pi-roundtrip-pulSQU` 的操作，没有提供更具体原因。该目录约 1.4 MiB，已被 Git 忽略。
+
+## Windows CI 路径复验
+
+[PR #11 首轮检查](https://github.com/lindongfang/Auriga/actions/runs/53180925994)中，直聊网关 4 个测试均返回 `Rejected(403)`。测试把临时路径原样写入工作区名单，运行时会检查它是否与规范化路径一致。把工作树中已存在的 `target/tmp` 目录改用大写拼法传给测试，稳定复现相同的 4 个失败。
+
+在上述本地构建环境中运行以下命令。只改变当前 PowerShell 进程内的临时路径拼法。
+
+```powershell
+$env:TEMP = Join-Path (Get-Location) 'TARGET/TMP'
+$env:TMP = $env:TEMP
+cargo test --locked -p auriga-node --lib gateway::direct::tests
+npm run verify
+```
+
+[测试准备步骤](../../crates/auriga-node/src/gateway/direct/tests.rs)改用[节点启动时](../../crates/auriga-node/src/bootstrap/start.rs)已有的 `workspace::register_root`。相同命令下定向测试从 0/4 变为 4/4。使用大写临时路径的 `npm run verify` 退出 0，八项门禁、66 项 Rust 测试及 47 项 Node.js 测试均通过。未改运行时授权、路径守卫、测试断言或 CI 配置。本次仅修正测试准备，未重跑前述驱动与真机试验。

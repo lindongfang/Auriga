@@ -18,7 +18,7 @@ fn key(n: u8) -> RequestKey {
 }
 
 fn setup(dir: &std::path::Path) -> Result<(Node, String, String)> {
-    let mut db = AccessStore::open(dir, Some(&[dir.to_owned()]))?;
+    let mut db = AccessStore::open(dir, Some(&[workspace::register_root(dir)?]))?;
     let workspace_id = db.workspaces()?.remove(0).workspace_id;
     let token = db.pair("phone", now())?.access_token;
     let service = SessionService::new(PluginRuntimeFacade::new(fixture::host()));
