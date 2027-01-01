@@ -20,6 +20,8 @@
     "secret-scan": "node scripts/secret-scan.mjs",
     "deps:check": "node scripts/dependency-check.mjs",
     "test": "node scripts/test.mjs",
+    "test:integration": "npm run build && node scripts/test-integration.mjs",
+    "test:renewal": "node crates/auriga-node/tests/renewal.mjs",
     "build": "node scripts/build.mjs",
     "verify": "npm run deps:check && npm run format && npm run lint && npm run typecheck && npm run arch:check && npm run secret-scan && npm run build && npm test"
   },
