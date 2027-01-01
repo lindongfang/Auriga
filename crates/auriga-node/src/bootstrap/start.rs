@@ -104,8 +104,8 @@ impl Options {
             approval_timeout: self.approval_timeout,
             trusted,
         };
-        let app = super::assemble_default_node(store.events().boot_id());
-        listener.serve(store, app.direct, policy).await
+        let direct = super::assemble_default_node();
+        listener.serve(store, direct, policy).await
     }
 }
 

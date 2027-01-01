@@ -15,8 +15,8 @@ const RETRY_WINDOW: i64 = 12;
 pub struct AccessStore {
     pub(super) db: Connection,
     pub(super) events: EventHub,
-    pub(super) running: std::collections::HashMap<String, i64>,
-    pub(super) pending: std::collections::HashMap<String, super::direct::Pending>,
+    pub(super) running: std::collections::HashMap<String, crate::kernel::session::RunningTurn>,
+    pub(super) pending: std::collections::HashMap<String, crate::kernel::approval::Pending>,
     pub(super) changed: watch::Sender<()>,
     node_id: String,
     _writer_lock: File,

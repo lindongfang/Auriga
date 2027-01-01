@@ -1,18 +1,29 @@
-//! 阶段 1 纵向业务域：直接对话与原生会话接管编排骨架。
-//!
-//! 边界纪律：只单向依赖 `crate::kernel` 与 `auriga-protocol`，严禁感知具体内置插件实现或 HTTP 网关。
-
 use auriga_harness::GuardedPlugin;
 use auriga_plugin_spi::{
-    ActionDescriptor, DriverCapabilities, OpenSessionSpec, PluginError, WorkspaceSecurityContext,
-    WorkspaceTrustLevel,
+    ActionDescriptor, ConfigFieldDescriptor, ConfigFieldPatch, DriverCapabilities, OpenSessionSpec,
+    PluginError, WorkspaceSecurityContext, WorkspaceTrustLevel,
 };
 use auriga_protocol::DriverId;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-use crate::kernel::session::SessionService;
+use crate::kernel::session::{Session, SessionOwnerHook, SessionService, TurnFinishedNotice};
 
-/// 阶段 1 直接对话领域服务骨架。
+impl SessionOwnerHook for DirectChatDomain {
+    fn owner_kind(&self) -> auriga_protocol::OwnerKind {
+        auriga_protocol::OwnerKind::Direct
+    }
+
+    fn on_turn_finished(&self, notice: &TurnFinishedNotice, idle_driver: Option<&GuardedPlugin>) {
+        if let Some(driver) = idle_driver
+            && !self.session.runtime().viewed(&notice.session_id)
+            && let Ok(runtime) = driver.direct()
+        {
+            let _ = runtime.unobserve(&notice.session_id);
+        }
+    }
+}
+
 pub struct DirectChatDomain {
     session: SessionService,
 }
@@ -67,21 +78,48 @@ pub struct Driver {
 }
 
 impl Driver {
-    pub fn describe(&self) -> Value {
-        let caps = &self.caps;
-        let posture = &caps.core.security_posture;
-        let fields: Vec<_> = caps
+    pub(crate) fn draft(
+        &self,
+        id: String,
+        node_id: &str,
+        w: &WorkspaceSecurityContext,
+        native: Option<String>,
+    ) -> Result<Option<Session>, PluginError> {
+        if let Some(id) = &native
+            && !self
+                .guarded
+                .list_native_sessions(w)?
+                .iter()
+                .any(|s| s.native_ref == *id)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Session {
+            session_id: id.clone(),
+            node_id: node_id.to_owned(),
+            owner_kind: "direct".into(),
+            owner_id: id,
+            workspace_id: w.workspace_id.clone(),
+            driver_id: self.caps.driver_id.as_str().into(),
+            native_ref: native,
+            lease_epoch: 0,
+            state: "idle".into(),
+            input_tokens: 0,
+            output_tokens: 0,
+            capabilities: self.describe(),
+        }))
+    }
+
+    fn fields(&self) -> impl Iterator<Item = &ConfigFieldDescriptor> {
+        self.caps
             .open_extensions
             .config_schema
             .iter()
             .filter(|f| !matches!(f.key.as_str(), "sandbox" | "sandboxPolicy"))
-            .collect();
-        let config: Vec<_> = fields.iter().map(|f| &f.key).collect();
-        let schema: Vec<_> = fields
-            .iter()
-            .map(|f| json!({"key":f.key,"scope":format!("{:?}",f.scope),"clearable":f.clearable}))
-            .collect();
-        let actions: Vec<_> = caps
+    }
+
+    fn actions(&self) -> impl Iterator<Item = String> + '_ {
+        self.caps
             .open_extensions
             .actions
             .iter()
@@ -91,7 +129,47 @@ impl Driver {
                     format!("/{}", command.trim_start_matches('/'))
                 }
             })
+    }
+
+    pub(crate) fn config_patch(
+        &self,
+        config: BTreeMap<String, Option<String>>,
+    ) -> Option<BTreeMap<String, ConfigFieldPatch>> {
+        let mut patch = BTreeMap::new();
+        for (key, value) in config {
+            let allowed = if key == "action" {
+                value
+                    .as_ref()
+                    .is_some_and(|name| self.actions().any(|action| &action == name))
+            } else {
+                self.fields().any(|f| f.key == key)
+            };
+            if !allowed
+                || value
+                    .as_ref()
+                    .is_some_and(|v| v.len() > 256 || v.chars().any(char::is_control))
+            {
+                return None;
+            }
+            patch.insert(
+                key,
+                value.map_or(ConfigFieldPatch::Clear, ConfigFieldPatch::Set),
+            );
+        }
+        GuardedPlugin::validate_config_patch(&self.caps, &patch).ok()?;
+        Some(patch)
+    }
+
+    pub fn describe(&self) -> Value {
+        let caps = &self.caps;
+        let posture = &caps.core.security_posture;
+        let fields: Vec<_> = self.fields().collect();
+        let config: Vec<_> = fields.iter().map(|f| &f.key).collect();
+        let schema: Vec<_> = fields
+            .iter()
+            .map(|f| json!({"key":f.key,"scope":format!("{:?}",f.scope),"clearable":f.clearable}))
             .collect();
+        let actions: Vec<_> = self.actions().collect();
         let slots = &caps.standard_slots;
         json!({"driver_id":caps.driver_id.as_str(),"name":caps.display_name,
             "isolation_level":format!("{:?}",posture.isolation_level),

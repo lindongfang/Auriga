@@ -1,53 +1,17 @@
 use super::{AccessStore, Change};
+use crate::kernel::approval::{NativeDecision, Pending};
+use crate::kernel::session::{RunningTurn, Session, TurnFinishedNotice};
 use anyhow::{Result, ensure};
+use auriga_harness::GuardedPlugin;
 use auriga_plugin_spi::{
     EphemeralStreamEvent,
-    direct::{DriverEvent, Finish, Reply},
+    direct::{DriverEvent, Finish},
 };
+use auriga_protocol::OwnerKind;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Session {
-    pub session_id: String,
-    pub node_id: String,
-    pub owner_kind: String,
-    pub owner_id: String,
-    pub workspace_id: String,
-    pub driver_id: String,
-    pub native_ref: Option<String>,
-    pub lease_epoch: i64,
-    pub state: String,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub capabilities: Value,
-}
-
-impl Session {
-    pub fn busy(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            "running" | "waiting_input" | "waiting_approval"
-        )
-    }
-}
-
-#[derive(Clone, Serialize)]
-pub struct Pending {
-    pub approval_id: String,
-    pub session_id: String,
-    pub lease_epoch: i64,
-    pub scope: &'static str,
-    pub kind: String,
-    pub title: String,
-    pub options: Vec<String>,
-    pub detail_json: String,
-    pub expires_at: i64,
-    #[serde(skip)]
-    pub request_id: String,
-}
 
 #[derive(Clone)]
 pub struct RequestKey {
@@ -73,11 +37,11 @@ impl std::error::Error for Conflict {}
 
 pub enum Action<'a> {
     Create(&'a Session),
-    Start(&'a str),
+    Start(&'a str, &'a GuardedPlugin),
     Close,
     Interrupt,
     Steer,
-    Decide(&'a Pending, &'static str, &'a str),
+    Decide(&'a Pending, &'a NativeDecision, &'a str),
 }
 
 pub(super) fn recover(tx: &Transaction<'_>) -> Result<()> {
@@ -267,7 +231,7 @@ impl AccessStore {
                     ensure!(count == 1, Conflict);
                     true
                 }
-                Action::Start(turn) => {
+                Action::Start(turn, _) => {
                     let changed = tx.execute(
                         "UPDATE managed_sessions SET state='running', lease_epoch=lease_epoch+1,
                     input_tokens=0,output_tokens=0 WHERE session_id=? AND lease_epoch=? AND state IN
@@ -304,8 +268,8 @@ impl AccessStore {
                 }
                 Action::Decide(p, result, device) => {
                     ensure!(p.lease_epoch == epoch && p.session_id == id, Conflict);
-                    decide(tx, p, result, Some(device))?;
-                    receipt.outcome = result.into();
+                    decide(tx, p, result.outcome(), Some(device))?;
+                    receipt.outcome = result.outcome().into();
                     true
                 }
             };
@@ -317,63 +281,58 @@ impl AccessStore {
             ensure!(count == 1, Conflict);
             Ok(((), change.then(|| Change::Session(id.into()))))
         })?;
-        if matches!(action, Action::Start(_)) {
-            self.running.insert(id.to_owned(), receipt.lease_epoch);
+        if let Action::Start(turn, driver) = action {
+            self.running.insert(
+                id.to_owned(),
+                RunningTurn {
+                    lease_epoch: receipt.lease_epoch,
+                    turn_id: turn.into(),
+                    driver: driver.clone(),
+                    seen_requests: HashSet::new(),
+                },
+            );
         }
         if let Action::Decide(p, ..) = action {
             self.pending.remove(&p.approval_id);
         }
         Ok(receipt)
     }
-}
-impl Pending {
-    pub fn response(
-        &self,
-        decision: &str,
-        value: Option<String>,
-        now: i64,
-    ) -> (&'static str, Reply) {
-        if self.expires_at <= now {
-            return ("timeout", Reply::Deny);
-        }
-        match (self.kind.as_str(), decision, value) {
-            ("tool_call" | "confirm", "approve", None)
-                if self.options.is_empty()
-                    || self.kind == "confirm"
-                    || self.options.iter().any(|opt| opt == "approve") =>
-            {
-                ("approve", Reply::Approve)
-            }
-            ("select", "input", Some(v)) if self.options.contains(&v) => ("input", Reply::Input(v)),
-            ("input" | "editor", "input", Some(v)) if !v.trim().is_empty() => {
-                ("input", Reply::Input(v))
-            }
-            _ => ("deny", Reply::Deny),
-        }
-    }
-}
 
-impl AccessStore {
     fn ephemeral(&mut self, id: &str, mut data: Value) {
         data["session_id"] = json!(id);
         self.events.publish_ephemeral(data.to_string());
         self.changed.send_replace(());
     }
 
-    pub fn on_event(
+    pub(crate) fn active_driver(&self, id: &str, epoch: i64) -> Result<GuardedPlugin> {
+        self.running
+            .get(id)
+            .filter(|turn| turn.lease_epoch == epoch)
+            .map(|turn| turn.driver.clone())
+            .ok_or(Conflict.into())
+    }
+
+    pub(crate) fn running(&self, id: &str) -> bool {
+        self.running.contains_key(id)
+    }
+
+    pub(crate) fn on_event(
         &mut self,
         id: &str,
         epoch: i64,
         event: DriverEvent,
         expires: i64,
-    ) -> Result<()> {
-        let active = self.running.get(id) == Some(&epoch);
+    ) -> Result<Option<(TurnFinishedNotice, GuardedPlugin)>> {
+        let active = self
+            .running
+            .get(id)
+            .is_some_and(|turn| turn.lease_epoch == epoch);
         if !active {
             if !matches!(
                 &event,
                 DriverEvent::ExternalUpdated | DriverEvent::Diverged(_)
             ) {
-                return Ok(());
+                return Ok(None);
             }
             // A rejected start can leave the native observer on the preceding lease.
             // Its invalidation carries no contents and never changes the session state.
@@ -383,7 +342,7 @@ impl AccessStore {
                         || (matches!(&event, DriverEvent::ExternalUpdated)
                             && epoch < s.lease_epoch))
             }) {
-                return Ok(());
+                return Ok(None);
             }
         }
         let change = Some(Change::Session(id.into()));
@@ -391,7 +350,7 @@ impl AccessStore {
             DriverEvent::Bound(native) => {
                 ensure!(!native.is_empty() && native.len() <= 4096, "原生会话标识无效");
                 if self.session(id)?.and_then(|s| s.native_ref).as_ref() == Some(&native) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 self.write(|tx| {
                     let changed = tx.execute(
@@ -422,12 +381,11 @@ impl AccessStore {
                 expires_at,
             } => {
                 let expires = expires_at.map_or(expires, |deadline| expires.min(deadline));
-                ensure!(matches!(kind.as_str(), "tool_call" | "select" | "editor" | "confirm" | "input"), "未知交互");
-                if self.pending.values().any(|p| p.session_id == id && p.request_id == request_id) {
-                    return Ok(());
+                let scope = Pending::scope_for(&kind)?;
+                if self.running[id].seen_requests.contains(&request_id) {
+                    return Ok(None);
                 }
                 let approval_id = hex::encode(super::access::random::<16>()?);
-                let scope = if kind == "tool_call" { "tool_call" } else { "user_input" };
                 self.write(|tx| {
                     tx.execute(
                         "INSERT INTO approval_requests(approval_id,session_id,lease_epoch,scope,kind,
@@ -437,6 +395,7 @@ impl AccessStore {
                     waiting(tx, id, epoch)?;
                     Ok(((), change))
                 })?;
+                self.running.get_mut(id).ok_or(Conflict)?.seen_requests.insert(request_id.clone());
                 self.pending.insert(
                     approval_id.clone(),
                     Pending {
@@ -477,16 +436,22 @@ impl AccessStore {
                     state(tx, id, epoch, status)?;
                     tx.execute(
                         "UPDATE approval_requests SET decision='invalidated',decided_at=unixepoch()
-                    WHERE session_id=? AND decision IS NULL",
-                        [id],
+                    WHERE session_id=? AND lease_epoch=? AND decision IS NULL",
+                        params![id, epoch],
                     )?;
                     Ok(((), change))
                 })?;
-                self.running.remove(id);
+                let turn = self.running.remove(id).ok_or(Conflict)?;
                 self.pending.retain(|_, p| p.session_id != id);
                 if let Finish::Failed(text) = finish {
                     self.ephemeral(id, json!({"type":"error","text":text}))
                 }
+                return Ok(Some((TurnFinishedNotice {
+                    session_id: id.to_owned(),
+                    owner_kind: OwnerKind::Direct,
+                    owner_id: id.to_owned(),
+                    turn_id: turn.turn_id,
+                }, turn.driver)));
             }
             DriverEvent::Stream(chunk) => {
                 let (role, text) = match chunk {
@@ -506,13 +471,14 @@ impl AccessStore {
             DriverEvent::ExternalUpdated => self.ephemeral(id, json!({"type":"external"})),
             DriverEvent::Diverged(text) => self.ephemeral(id, json!({"type":"diverged","text":text})),
         }
-        Ok(())
+        Ok(None)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::kernel::events::ReplayCheck;
+    use crate::kernel::session::fixture::driver;
 
     fn key(n: u8) -> RequestKey {
         RequestKey {
@@ -538,10 +504,10 @@ mod tests {
             capabilities: json!({}),
         };
         db.accept(&key(1), "s", 0, Action::Create(&session))?;
-        let receipt = db.accept(&key(2), "s", 0, Action::Start("t"))?;
+        let receipt = db.accept(&key(2), "s", 0, Action::Start("t", &driver()))?;
         assert_eq!(receipt.lease_epoch, 1);
         assert!(
-            db.accept(&key(3), "s", 0, Action::Start("duplicate"))
+            db.accept(&key(3), "s", 0, Action::Start("duplicate", &driver()))
                 .is_err()
         );
         assert!(db.receipt(&key(3))?.is_none());
@@ -550,19 +516,7 @@ mod tests {
     }
 
     fn request(db: &mut AccessStore, expires: i64) -> Result<Pending> {
-        db.on_event(
-            "s",
-            1,
-            DriverEvent::Interaction {
-                request_id: "request".into(),
-                kind: "tool_call".into(),
-                title: "secret-interaction-text".into(),
-                options: vec!["approve".into(), "deny".into()],
-                detail_json: "{}".into(),
-                expires_at: None,
-            },
-            expires,
-        )?;
+        db.on_event("s", 1, interaction(), expires)?;
         Ok(db.expired(expires).remove(0))
     }
 
@@ -572,15 +526,33 @@ mod tests {
         let mut db = begin(tmp.path())?;
         let p = request(&mut db, i64::MAX)?;
         assert_eq!(db.session("s")?.unwrap().state, "waiting_approval");
-        assert_eq!(p.response("input", Some("yes".into()), 1).0, "deny");
-        assert!(
-            db.accept(&key(4), "s", 2, Action::Decide(&p, "approve", "phone"))
-                .is_err()
+        assert_eq!(
+            p.response("input", Some("yes".into()), 1),
+            NativeDecision::Deny
         );
-        db.accept(&key(4), "s", 1, Action::Decide(&p, "deny", "phone"))?;
         assert!(
-            db.accept(&key(5), "s", 1, Action::Decide(&p, "approve", "desktop"))
-                .is_err()
+            db.accept(
+                &key(4),
+                "s",
+                2,
+                Action::Decide(&p, &NativeDecision::Approve, "phone")
+            )
+            .is_err()
+        );
+        db.accept(
+            &key(4),
+            "s",
+            1,
+            Action::Decide(&p, &NativeDecision::Deny, "phone"),
+        )?;
+        assert!(
+            db.accept(
+                &key(5),
+                "s",
+                1,
+                Action::Decide(&p, &NativeDecision::Approve, "desktop")
+            )
+            .is_err()
         );
         assert!(db.timeout(&p).is_err());
         db.delivered(&key(4), Some("deny"))?;
@@ -607,8 +579,11 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let mut db = begin(tmp.path())?;
         db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
-        assert!(db.accept(&key(3), "s", 0, Action::Start("stale")).is_err());
-        db.accept(&key(4), "s", 1, Action::Start("new"))?;
+        assert!(
+            db.accept(&key(3), "s", 0, Action::Start("stale", &driver()))
+                .is_err()
+        );
+        db.accept(&key(4), "s", 1, Action::Start("new", &driver()))?;
         db.on_event(
             "s",
             2,
@@ -653,10 +628,20 @@ mod tests {
         assert_eq!(s.native_ref.as_deref(), Some("ref"));
         assert!(db.approval(&p.approval_id).is_none());
         assert!(
-            db.accept(&key(5), "s", 1, Action::Decide(&p, "approve", "phone"))
-                .is_err()
+            db.accept(
+                &key(5),
+                "s",
+                1,
+                Action::Decide(&p, &NativeDecision::Approve, "phone")
+            )
+            .is_err()
         );
-        let next = db.accept(&key(6), "s", s.lease_epoch, Action::Start("resume"))?;
+        let next = db.accept(
+            &key(6),
+            "s",
+            s.lease_epoch,
+            Action::Start("resume", &driver()),
+        )?;
         db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
         assert_eq!(db.session("s")?.unwrap().state, "running");
         db.on_event(
@@ -684,15 +669,135 @@ mod tests {
         assert!(db.expired(49).is_empty());
         assert!(matches!(
             p.response("approve", None, 50),
-            ("timeout", Reply::Deny)
+            NativeDecision::Timeout
         ));
         assert!(
-            db.accept(&key(7), "s", 1, Action::Decide(&p, "approve", "phone"))
-                .is_err()
+            db.accept(
+                &key(7),
+                "s",
+                1,
+                Action::Decide(&p, &NativeDecision::Approve, "phone")
+            )
+            .is_err()
         );
         db.timeout(&p)?;
         assert!(db.expired(51).is_empty());
         assert_eq!(db.session("s")?.unwrap().state, "running");
+        Ok(())
+    }
+
+    fn interaction() -> DriverEvent {
+        DriverEvent::Interaction {
+            request_id: "request".into(),
+            kind: "tool_call".into(),
+            title: "secret-interaction-text".into(),
+            options: vec!["approve".into(), "deny".into()],
+            detail_json: "{}".into(),
+            expires_at: None,
+        }
+    }
+
+    #[test]
+    fn resolved_interactions_stay_closed_until_the_next_turn() -> Result<()> {
+        for outcome in ["approve", "deny", "timeout", "dismissed"] {
+            let tmp = tempfile::tempdir()?;
+            let mut db = begin(tmp.path())?;
+            let p = request(&mut db, i64::MAX)?;
+            match outcome {
+                "timeout" => {
+                    db.on_event("s", 1, DriverEvent::TimedOut(p.request_id.clone()), 0)?;
+                }
+                "dismissed" => {
+                    db.on_event("s", 1, DriverEvent::Dismiss(p.request_id.clone()), 0)?;
+                }
+                _ => {
+                    db.accept(
+                        &key(4),
+                        "s",
+                        1,
+                        Action::Decide(&p, &p.response(outcome, None, 1), "phone"),
+                    )?;
+                    db.delivered(&key(4), Some(outcome))?;
+                }
+            }
+            let before = db.events().cursor();
+            db.on_event("s", 1, interaction(), i64::MAX)?;
+            assert!(db.expired(i64::MAX).is_empty(), "{outcome}");
+            assert_eq!(db.session("s")?.unwrap().state, "running");
+            assert_eq!(db.events().cursor(), before);
+
+            db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
+            let next = db.accept(&key(5), "s", 1, Action::Start("next", &driver()))?;
+            db.on_event("s", next.lease_epoch, interaction(), i64::MAX)?;
+            let cards = db.expired(i64::MAX);
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].lease_epoch, next.lease_epoch);
+            assert_ne!(cards[0].approval_id, p.approval_id);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rolled_back_interaction_can_be_registered_again() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        let before = db.events().cursor();
+        db.db.execute_batch(
+            "CREATE TEMP TRIGGER reject_change BEFORE INSERT ON control_events
+             BEGIN SELECT RAISE(ABORT,'test'); END;",
+        )?;
+        assert!(db.on_event("s", 1, interaction(), i64::MAX).is_err());
+        assert_eq!(db.events().cursor(), before);
+        assert!(db.expired(i64::MAX).is_empty());
+        assert_eq!(db.session("s")?.unwrap().state, "running");
+        db.db.execute_batch("DROP TRIGGER reject_change")?;
+        db.on_event("s", 1, interaction(), i64::MAX)?;
+        assert_eq!(db.expired(i64::MAX).len(), 1);
+        assert_eq!(db.session("s")?.unwrap().state, "waiting_approval");
+        Ok(())
+    }
+
+    #[test]
+    fn finish_notifies_once_after_commit_and_never_ends_the_next_turn() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        let p = request(&mut db, i64::MAX)?;
+        let before = db.events().cursor();
+        let completed = || DriverEvent::Finished(Finish::Completed);
+        db.db.execute_batch(
+            "CREATE TEMP TRIGGER reject_finish BEFORE INSERT ON control_events
+             BEGIN SELECT RAISE(ABORT,'test'); END;",
+        )?;
+        assert!(db.on_event("s", 1, completed(), 0).is_err());
+        assert_eq!(db.events().cursor(), before);
+        assert!(db.running("s"));
+        assert_eq!(db.session("s")?.unwrap().state, "waiting_approval");
+        assert!(db.approval(&p.approval_id).is_some());
+
+        db.db.execute_batch("DROP TRIGGER reject_finish")?;
+        let (notice, _) = db.on_event("s", 1, completed(), 0)?.unwrap();
+        assert_eq!(notice.session_id, "s");
+        assert_eq!(notice.owner_kind, OwnerKind::Direct);
+        assert_eq!(notice.owner_id, "s");
+        assert_eq!(notice.turn_id, "t");
+        assert!(!db.running("s"));
+        assert_eq!(db.session("s")?.unwrap().state, "completed");
+        assert!(db.approval(&p.approval_id).is_none());
+        assert!(db.timeout(&p).is_err());
+        assert!(db.on_event("s", 1, completed(), 0)?.is_none());
+
+        let next = db.accept(&key(4), "s", 1, Action::Start("next", &driver()))?;
+        let cursor = db.events().cursor();
+        let late = DriverEvent::Finished(Finish::Failed("late".into()));
+        for event in [late, completed()] {
+            assert!(db.on_event("s", 1, event, 0)?.is_none());
+        }
+        assert_eq!(db.events().cursor(), cursor);
+        let active = db.session("s")?.unwrap();
+        assert_eq!(active.lease_epoch, next.lease_epoch);
+        assert_eq!(active.state, "running");
+        let (notice, _) = db.on_event("s", next.lease_epoch, completed(), 0)?.unwrap();
+        assert_eq!(notice.turn_id, "next");
         Ok(())
     }
 }

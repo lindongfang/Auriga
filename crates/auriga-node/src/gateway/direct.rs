@@ -3,18 +3,19 @@ use super::{
     http_api::bearer,
 };
 use crate::{
-    domains::direct::{Driver, open_spec},
+    domains::direct::open_spec,
     kernel::{
+        approval::Pending,
+        session::{Operation, SessionOwnerHook},
         store::{
             Workspace,
-            direct::{Action, Pending, Receipt, RequestKey, Session},
+            direct::{Action, Receipt, RequestKey},
         },
         workspace,
     },
 };
 use auriga_plugin_spi::{
-    ConfigFieldPatch, PluginError, TurnInput, WorkspaceSecurityContext, WorkspaceTrustLevel,
-    direct::{DriverEvent, Finish, Sink},
+    PluginError, TurnInput, WorkspaceSecurityContext, WorkspaceTrustLevel, direct::Sink,
 };
 use axum::{
     Json, Router,
@@ -30,6 +31,9 @@ use std::{
     sync::{Arc, MutexGuard},
     time::Duration,
 };
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn routes() -> Router<Node> {
     let mut router = Router::new();
@@ -98,20 +102,6 @@ impl Node {
         context(w, trusted)
     }
 
-    fn gate(&self, id: &str) -> Result<Arc<std::sync::Mutex<()>>> {
-        Ok(Self::gate_in(&mut *self.lock()?, id))
-    }
-
-    fn gate_in(a: &mut Access, id: &str) -> Arc<std::sync::Mutex<()>> {
-        a.gates.retain(|_, v| v.strong_count() > 0);
-        if let Some(gate) = a.gates.get(id).and_then(|weak| weak.upgrade()) {
-            return gate;
-        }
-        let gate = Arc::new(std::sync::Mutex::new(()));
-        a.gates.insert(id.into(), Arc::downgrade(&gate));
-        gate
-    }
-
     fn sink(&self, id: String, epoch: i64) -> Sink {
         let domain = Arc::downgrade(&self.direct);
         let handle = tokio::runtime::Handle::current();
@@ -121,30 +111,34 @@ impl Node {
             let Some(access) = access.upgrade() else {
                 return;
             };
-            if let Ok(mut a) = access.lock() {
-                let finished = matches!(event, DriverEvent::Finished(_));
-                if let Err(err) = a.db.on_event(&id, epoch, event, now() + timeout) {
-                    eprintln!("无法记录会话事件 {err}");
-                } else if finished
-                    && a.active.get(&id).is_some_and(|(n, _)| *n == epoch)
-                    && let Some((_, plugin)) = a.active.remove(&id)
-                {
-                    let gate = Self::gate_in(&mut a, &id);
-                    let id = id.clone();
-                    let domain = domain.clone();
-                    let access = access.clone();
-                    handle.spawn_blocking(move || {
-                        let Ok(_guard) = gate.lock() else { return };
-                        if let Some(domain) = domain.upgrade()
-                            && !domain.session_service().runtime().viewed(&id)
-                            && access.lock().is_ok_and(|a| !a.active.contains_key(&id))
-                            && let Ok(driver) = plugin.direct()
-                        {
-                            let _ = driver.unobserve(&id);
-                        }
+            let (domain, notice, idle_driver) = {
+                let Ok(mut a) = access.lock() else { return };
+                let (notice, driver) = match a.db.on_event(&id, epoch, event, now() + timeout) {
+                    Ok(Some(finished)) => finished,
+                    Ok(None) => return,
+                    Err(err) => {
+                        eprintln!("无法记录会话事件 {err}");
+                        return;
+                    }
+                };
+                let Some(domain) = domain.upgrade() else {
+                    return;
+                };
+                let viewed = domain.session_service().runtime().viewed(&id);
+                (domain, notice, (!viewed).then_some(driver))
+            };
+            handle.spawn_blocking(move || {
+                let gate = domain.session_service().gate(&notice.session_id);
+                let Ok(_guard) = gate.lock() else { return };
+                if domain.owner_kind() == notice.owner_kind {
+                    let idle = idle_driver.filter(|_| {
+                        access
+                            .lock()
+                            .is_ok_and(|a| !a.db.running(&notice.session_id))
                     });
+                    domain.on_turn_finished(&notice, idle.as_ref());
                 }
-            }
+            });
         })
     }
 }
@@ -311,53 +305,30 @@ async fn command(
     .map_err(anyhow::Error::from)?
 }
 
-fn draft(
-    node: &Node,
-    w: &WorkspaceSecurityContext,
-    driver: &Driver,
-    native: Option<String>,
-) -> Result<Session> {
-    if let Some(id) = &native
-        && !driver
-            .guarded
-            .list_native_sessions(w)
-            .map_err(unavailable)?
-            .iter()
-            .any(|s| s.native_ref == *id)
-    {
-        return Err(FORBIDDEN);
+fn replay(a: &Access, key: &RequestKey) -> Result<Option<Receipt>> {
+    let previous = a.db.receipt(key)?;
+    match previous.as_ref().map(|r| r.outcome.as_str()) {
+        Some("dispatching") => Err(CONFLICT),
+        Some("undelivered") => Err(Error::Rejected(StatusCode::BAD_GATEWAY)),
+        _ => Ok(previous),
     }
-    let id = secret::<16>()?;
-    Ok(Session {
-        session_id: id.clone(),
-        node_id: node.node_id.to_string(),
-        owner_kind: "direct".into(),
-        owner_id: id,
-        workspace_id: w.workspace_id.clone(),
-        driver_id: driver.caps.driver_id.as_str().into(),
-        native_ref: native,
-        lease_epoch: 0,
-        state: "idle".into(),
-        input_tokens: 0,
-        output_tokens: 0,
-        capabilities: driver.describe(),
-    })
 }
 
 fn execute(node: &Node, token: &str, key: &RequestKey, cmd: Command) -> Result<Receipt> {
-    let device = {
+    let (device, pending) = {
         let a = node.lock()?;
         let grant = a.authenticate(token)?;
-        if let Some(previous) = a.db.receipt(key)? {
-            return match previous.outcome.as_str() {
-                "dispatching" => Err(CONFLICT),
-                "undelivered" => Err(Error::Rejected(StatusCode::BAD_GATEWAY)),
-                _ => Ok(previous),
-            };
+        if let Some(previous) = replay(&a, key)? {
+            return Ok(previous);
         }
-        grant.device_id
+        let pending = match &cmd {
+            Command::Approvals { approval_id, .. } => {
+                Some(a.db.approval(approval_id).ok_or(CONFLICT)?)
+            }
+            _ => None,
+        };
+        (grant.device_id, pending)
     };
-    let mut pending = None;
     let id = match &cmd {
         Command::Sessions {
             workspace_id,
@@ -366,60 +337,57 @@ fn execute(node: &Node, token: &str, key: &RequestKey, cmd: Command) -> Result<R
         } => {
             let w = node.workspace(workspace_id)?;
             let driver = node.direct.probe(driver_id, &w).map_err(unavailable)?;
-            let s = draft(node, &w, &driver, native_ref.clone())?;
+            let s = driver
+                .draft(secret::<16>()?, &node.node_id, &w, native_ref.clone())
+                .map_err(unavailable)?
+                .ok_or(FORBIDDEN)?;
             let mut a = node.lock()?;
             a.authenticate(token)?;
-            if let Some(receipt) = a.db.receipt(key)? {
+            if let Some(receipt) = replay(&a, key)? {
                 return Ok(receipt);
             }
             return Ok(a.db.accept(key, &s.session_id, 0, Action::Create(&s))?);
         }
-        Command::Approvals { approval_id, .. } => {
-            let p = node.lock()?.db.approval(approval_id).ok_or(CONFLICT)?;
-            let id = p.session_id.clone();
-            pending = Some(p);
-            id
-        }
+        Command::Approvals { .. } => pending.as_ref().ok_or(CONFLICT)?.session_id.clone(),
         Command::Interrupt { session_id, .. }
         | Command::Steer { session_id, .. }
         | Command::Turns { session_id, .. }
         | Command::Close { session_id, .. } => session_id.clone(),
     };
-    let gate = node.gate(&id)?;
+    let gate = node.direct.session_service().gate(&id);
     let _guard = gate.lock().map_err(|_| CONFLICT)?;
-    let session = node.lock()?.db.session(&id)?.ok_or(FORBIDDEN)?;
-    let accept = |epoch, action| {
-        let mut a = node.lock()?;
+    let session = {
+        let a = node.lock()?;
         a.authenticate(token)?;
-        if a.db.receipt(key)?.is_some() {
-            return Err(CONFLICT);
+        if let Some(receipt) = replay(&a, key)? {
+            return Ok(receipt);
         }
-        Ok(a.db.accept(key, &id, epoch, action)?)
+        a.db.session(&id)?.ok_or(FORBIDDEN)?
     };
-    let dispatch = |receipt: Receipt, result: std::result::Result<(), PluginError>| {
+    let dispatch = |epoch, plugin: &auriga_harness::GuardedPlugin, operation: Operation| {
+        let runtime = plugin.direct().map_err(unavailable)?;
+        let receipt = {
+            let mut a = node.lock()?;
+            a.authenticate(token)?;
+            operation.accept(&mut a.db, key, &id, epoch, plugin)?
+        };
+        let result = operation.send(runtime, &id, || node.sink(id.clone(), receipt.lease_epoch));
         node.lock()?
             .db
             .delivered(key, result.as_ref().ok().map(|_| receipt.outcome.as_str()))?;
         result.map_err(unavailable)?;
         Ok(receipt)
     };
-    // A running command must remain cancellable even after its directory disappears.
     if let Command::Interrupt { lease_epoch, .. } = &cmd {
-        let (epoch, plugin) = node.lock()?.active.get(&id).cloned().ok_or(CONFLICT)?;
-        if epoch != *lease_epoch {
-            return Err(CONFLICT);
-        }
-        let runtime = plugin.direct().map_err(unavailable)?;
-        let receipt = accept(epoch, Action::Interrupt)?;
-        return dispatch(receipt, runtime.interrupt(&id));
+        let plugin = node.lock()?.db.active_driver(&id, *lease_epoch)?;
+        return dispatch(*lease_epoch, &plugin, Operation::Interrupt);
     }
     let w = node.workspace(&session.workspace_id)?;
     let driver = node
         .direct
         .probe(&session.driver_id, &w)
         .map_err(unavailable)?;
-    let runtime = driver.guarded.direct().map_err(unavailable)?;
-    let (receipt, result) = match cmd {
+    let (epoch, operation) = match cmd {
         Command::Turns {
             lease_epoch,
             text,
@@ -444,28 +412,7 @@ fn execute(node: &Node, token: &str, key: &RequestKey, cmd: Command) -> Result<R
                 workspace::checked_file(w.canonical_cli_root.as_ref(), path)
                     .map_err(|_| FORBIDDEN)?;
             }
-            let schema = driver.describe();
-            let mut config_patch = BTreeMap::new();
-            for (k, v) in config {
-                let allowed = if k == "action" {
-                    schema["actions"]
-                        .as_array()
-                        .is_some_and(|list| list.contains(&json!(v)))
-                } else {
-                    schema["config_keys"]
-                        .as_array()
-                        .is_some_and(|list| list.contains(&json!(k)))
-                };
-                if !allowed
-                    || v.as_ref()
-                        .is_some_and(|v| v.len() > 256 || v.chars().any(char::is_control))
-                {
-                    return Err(INVALID);
-                }
-                config_patch.insert(k, v.map_or(ConfigFieldPatch::Clear, ConfigFieldPatch::Set));
-            }
-            auriga_harness::GuardedPlugin::validate_config_patch(&driver.caps, &config_patch)
-                .map_err(|_| INVALID)?;
+            let config_patch = driver.config_patch(config).ok_or(INVALID)?;
             let input = TurnInput {
                 turn_id: secret::<16>()?,
                 idempotency_key: hex::encode(key.hash),
@@ -474,32 +421,22 @@ fn execute(node: &Node, token: &str, key: &RequestKey, cmd: Command) -> Result<R
                 attachments,
                 config_patch,
             };
-            let receipt = accept(lease_epoch, Action::Start(&input.turn_id))?;
-            node.lock()?
-                .active
-                .insert(id.clone(), (receipt.lease_epoch, driver.guarded.clone()));
-            let sink = node.sink(id.clone(), receipt.lease_epoch);
-            let spec = open_spec(w, session.native_ref);
-            let result = runtime.start(&id, spec, input, sink.clone());
-            if result.is_err() {
-                sink(DriverEvent::Finished(Finish::Failed(
-                    "无法启动回合，请检查本机驱动和模型配置".into(),
-                )))
-            }
-            (receipt, result)
+            (
+                lease_epoch,
+                Operation::Start {
+                    spec: open_spec(w, session.native_ref),
+                    input,
+                },
+            )
         }
-        Command::Close { lease_epoch, .. } => {
-            let receipt = accept(lease_epoch, Action::Close)?;
-            (receipt, runtime.close(&id))
-        }
+        Command::Close { lease_epoch, .. } => (lease_epoch, Operation::Close),
         Command::Steer {
             lease_epoch, text, ..
         } => {
             if text.trim().is_empty() {
                 return Err(INVALID);
             }
-            let receipt = accept(lease_epoch, Action::Steer)?;
-            (receipt, runtime.steer(&id, &text))
+            (lease_epoch, Operation::Steer(text))
         }
         Command::Approvals {
             decision,
@@ -507,34 +444,40 @@ fn execute(node: &Node, token: &str, key: &RequestKey, cmd: Command) -> Result<R
             lease_epoch,
             ..
         } => {
-            let p = pending.as_ref().ok_or(CONFLICT)?;
-            let (outcome, response) = p.response(&decision, value, now());
-            let receipt = accept(lease_epoch, Action::Decide(p, outcome, &device))?;
-            (receipt, runtime.respond(&id, &p.request_id, response))
+            let pending = pending.ok_or(CONFLICT)?;
+            let decision = pending.response(&decision, value, now());
+            (
+                lease_epoch,
+                Operation::Respond {
+                    pending,
+                    decision,
+                    device,
+                },
+            )
         }
         Command::Sessions { .. } | Command::Interrupt { .. } => unreachable!(),
     };
-    dispatch(receipt, result)
+    dispatch(epoch, &driver.guarded, operation)
 }
 
 fn expire(node: &Node, p: Pending) -> Result<()> {
+    let gate = node.direct.session_service().gate(&p.session_id);
+    let _guard = match gate.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::Poisoned(_)) => return Err(CONFLICT),
+    };
     let driver = {
         let mut a = node.lock()?;
-        let (epoch, driver) = a.active.get(&p.session_id).cloned().ok_or(CONFLICT)?;
-        if epoch != p.lease_epoch {
-            return Err(CONFLICT);
-        }
+        let driver = a.db.active_driver(&p.session_id, p.lease_epoch)?;
         a.db.timeout(&p)?;
         driver
     };
-    let runtime = driver.direct().map_err(unavailable)?;
-    runtime
-        .respond(
-            &p.session_id,
-            &p.request_id,
-            auriga_plugin_spi::direct::Reply::Deny,
-        )
-        .map_err(unavailable)
+    p.deliver(
+        driver.direct().map_err(unavailable)?,
+        crate::kernel::approval::NativeDecision::Timeout,
+    )
+    .map_err(unavailable)
 }
 
 pub(super) fn schedule_expiry(node: Node) {
@@ -559,7 +502,7 @@ pub(super) fn schedule_expiry(node: Node) {
 type View = (String, auriga_harness::GuardedPlugin);
 
 fn attach(node: &Node, id: String) -> Result<View> {
-    let gate = node.gate(&id)?;
+    let gate = node.direct.session_service().gate(&id);
     let _guard = gate.lock().map_err(|_| CONFLICT)?;
     let session = node.lock()?.db.session(&id)?.ok_or(FORBIDDEN)?;
     let w = node.workspace(&session.workspace_id)?;
@@ -584,11 +527,13 @@ fn attach(node: &Node, id: String) -> Result<View> {
 }
 
 fn detach(node: &Node, (id, plugin): View) -> Result<()> {
-    let gate = node.gate(&id)?;
+    let gate = node.direct.session_service().gate(&id);
     let _guard = gate.lock().map_err(|_| CONFLICT)?;
-    if node.direct.session_service().runtime().detach_viewer(&id)
-        && !node.lock()?.active.contains_key(&id)
-    {
+    let release = {
+        let a = node.lock()?;
+        node.direct.session_service().runtime().detach_viewer(&id) && !a.db.running(&id)
+    };
+    if release {
         plugin
             .direct()
             .and_then(|runtime| runtime.unobserve(&id))
