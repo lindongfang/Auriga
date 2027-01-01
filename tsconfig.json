@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/auriga-client" },
+    { "path": "./packages/auriga-ui" },
+    { "path": "./apps/web" },
+    { "path": "./apps/desktop" }
+  ]
+}

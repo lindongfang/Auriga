@@ -1,0 +1,12 @@
+{
+  "name": "@auriga/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@auriga/client": "0.1.0",
+    "@auriga/ui": "0.1.0"
+  }
+}

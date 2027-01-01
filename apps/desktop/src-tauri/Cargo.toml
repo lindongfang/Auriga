@@ -1,0 +1,13 @@
+[package]
+name = "auriga-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+auriga-protocol = { path = "../../../crates/auriga-protocol" }
+auriga-platform = { path = "../../../crates/auriga-platform" }
+
+[lints]
+workspace = true

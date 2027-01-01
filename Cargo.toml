@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/auriga-protocol",
+    "crates/auriga-platform",
+    "crates/auriga-harness",
+    "crates/auriga-node",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101.0"
+publish = false
+
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
