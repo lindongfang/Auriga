@@ -15,11 +15,8 @@ impl SessionOwnerHook for DirectChatDomain {
     }
 
     fn on_turn_finished(&self, notice: &TurnFinishedNotice, idle_driver: Option<&GuardedPlugin>) {
-        if let Some(driver) = idle_driver
-            && !self.session.runtime().viewed(&notice.session_id)
-            && let Ok(runtime) = driver.direct()
-        {
-            let _ = runtime.unobserve(&notice.session_id);
+        if let Some(driver) = idle_driver {
+            self.release_if_unviewed(&notice.session_id, driver);
         }
     }
 }
@@ -29,6 +26,14 @@ pub struct DirectChatDomain {
 }
 
 impl DirectChatDomain {
+    pub(crate) fn release_if_unviewed(&self, id: &str, driver: &GuardedPlugin) {
+        if !self.session.runtime().viewed(id)
+            && let Ok(runtime) = driver.direct()
+        {
+            let _ = runtime.unobserve(id);
+        }
+    }
+
     pub fn probe(
         &self,
         id: &str,

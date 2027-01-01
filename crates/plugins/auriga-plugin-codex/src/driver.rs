@@ -3,7 +3,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use auriga_platform::fs_guard::validate_relative_subpath;
-use auriga_plugin_spi::direct::{Catalog, DirectDriver, DriverEvent, HistoryEntry, Reply, Sink};
+use auriga_plugin_spi::direct::{
+    Activity, Catalog, DirectDriver, DriverEvent, HistoryEntry, Reply, Sink,
+};
 use auriga_plugin_spi::{
     ConfigFieldPatch, HarnessPlugin, OpenSessionSpec, PluginError, TurnInput,
     WorkspaceSecurityContext,
@@ -21,14 +23,18 @@ struct Live {
 }
 
 impl Live {
-    fn open(client: Client, thread: String, turn: Option<String>, sink: Sink) -> Result<Self> {
+    fn open(
+        client: Client,
+        thread: String,
+        turn: Option<String>,
+        cwd: String,
+        sink: Sink,
+    ) -> Result<Self> {
+        if turn.is_some() {
+            sink(DriverEvent::Activity(Activity::Tracking));
+        }
         let state = State::new(thread, turn);
-        let mut monitor = Monitor {
-            state: state.clone(),
-            sink,
-            items: HashMap::new(),
-            usage_baseline: None,
-        };
+        let mut monitor = Monitor::new(state.clone(), cwd, sink);
         let control = client.listen(move |message, writer| monitor.receive(message, writer))?;
         Ok(Self { state, control })
     }
@@ -188,7 +194,13 @@ impl DirectDriver for CodexPlugin {
             json!({"threadId":native,"excludeTurns":true}),
         )?;
         let thread = discovery::validate(&response["thread"], &spec.workspace, Some(native))?;
-        *observer = Some(Live::open(client, thread, None, sink)?);
+        *observer = Some(Live::open(
+            client,
+            thread,
+            None,
+            spec.workspace.canonical_cli_root.clone(),
+            sink,
+        )?);
         Ok(())
     }
 
@@ -272,7 +284,13 @@ impl DirectDriver for CodexPlugin {
         if expected.is_none() {
             sink(DriverEvent::Bound(thread.clone()));
         }
-        *session = Some(Live::open(client, thread, Some(turn), sink)?);
+        *session = Some(Live::open(
+            client,
+            thread,
+            Some(turn),
+            spec.workspace.canonical_cli_root,
+            sink,
+        )?);
         Ok(())
     }
 
@@ -297,7 +315,9 @@ impl DirectDriver for CodexPlugin {
 
     fn respond(&self, id: &str, request_id: &str, reply: Reply) -> Result<()> {
         self.sessions.edit(id, |live| {
-            live.current()?;
+            if live.state.disconnected.load(Ordering::Acquire) {
+                return Err(failed("会话已断开"));
+            }
             let request = live
                 .state
                 .requests

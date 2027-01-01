@@ -144,7 +144,7 @@ pub(super) async fn snapshot(State(node): State<Node>, headers: HeaderMap) -> Re
                 .filter(|w| authorized_root(&w.root))
                 .collect();
         let allowed = roots.iter().map(|w| w.workspace_id.clone()).collect();
-        let (sessions, approvals) = a.db.snapshot(&allowed)?;
+        let (sessions, approvals) = a.db.snapshot(&allowed, super::access::now())?;
         let roots: Vec<_> = roots.into_iter().map(summary).collect();
         Ok(Json(json!({
             "node_id":a.db.node_id(),

@@ -11,9 +11,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { withDrivers } from '../../../crates/auriga-node/tests/driver-fixture.mjs';
 import { start, subscribed } from '../../../crates/auriga-node/tests/node-fixture.mjs';
 
-const approval = process.argv.includes('--approval');
+const withdraw = process.argv.includes('--withdraw');
+const late = withdraw || process.argv.includes('--late-approval');
+const approval = late || process.argv.includes('--approval');
 const release = Promise.withResolvers();
-let childResponse, childId;
+let childResponse, childId, commandId, declined;
 const calls = [];
 
 async function respond(req, res) {
@@ -24,27 +26,32 @@ async function respond(req, res) {
   const last = JSON.parse(body).input.at(-1);
   const first = calls.length === 0;
   const child = last?.role === 'user' && last.content[0].text === 'child-probe';
-  const phase = first ? 'spawn' : child ? 'child' : 'parent';
-  calls.push(phase);
+  const commandResult = last?.type === 'function_call_output' && last.call_id === commandId;
+  if (commandResult) declined = last.output.includes('rejected by user');
+  const phase = first ? 'spawn' : child ? 'child' : commandResult ? 'command-result' : 'parent';
+  const seq = calls.push(phase);
   const afterSpawn = last?.type === 'function_call_output' && last.call_id === 'call_1';
   if (afterSpawn) childId = JSON.parse(last.output).agent_id;
-  const id = 'resp_' + calls.length;
+  const id = 'resp_' + seq;
   const send = data => res.write('data: ' + JSON.stringify(data) + '\n\n');
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   send({ type: 'response.created', response: { id, status: 'in_progress' } });
   if (child) {
     childResponse = res;
-    if (!approval) await release.promise;
+    if (!approval || late) await release.promise;
   }
   const tool = (name, args) => ({
-    type: 'function_call', id: 'fc_' + calls.length, call_id: 'call_' + calls.length, name,
+    type: 'function_call', id: 'fc_' + seq, call_id: 'call_' + seq, name,
     ...(name === 'exec_command' ? {} : { namespace: 'multi_agent_v1' }),
     arguments: JSON.stringify(args),
   });
   let item = { type: 'message', role: 'assistant', id: 'msg_' + id, content: [] };
   if (first) item = tool('spawn_agent', { message: 'child-probe' });
-  if (approval && child) item = tool('exec_command', { cmd: 'Get-Location', login: false });
-  if (approval && afterSpawn) item = tool('wait_agent', { targets: [childId], timeout_ms: 30000 });
+  if (approval && child) {
+    item = tool('exec_command', { cmd: 'Get-Location', login: false });
+    commandId = item.call_id;
+  }
+  if (approval && !late && afterSpawn) item = tool('wait_agent', { targets: [childId], timeout_ms: 30000 });
   send({ type: 'response.output_item.added', item, output_index: 0 });
   if (item.type === 'message') {
     const text = phase + '-answer';
@@ -67,7 +74,7 @@ async function waitFor(label, ready) {
   throw new Error('Timeout waiting for ' + label + ' after ' + calls.join(','));
 }
 
-async function inspectPending(env, parentId, sample) {
+async function inspectPending(env, parentId, sample, settle) {
   const sock = join(env.CODEX_HOME, 'app-server-control', 'app-server-control.sock');
   const proxy = spawn('codex.exe', ['app-server', 'proxy', '--sock', sock], { env, windowsHide: true });
   const ws = new WebSocket('ws://localhost/', {
@@ -98,17 +105,18 @@ async function inspectPending(env, parentId, sample) {
       return thread.status;
     }
     const before = await childStatus(2);
+    const interrupt = id => rpc(4, 'turn/interrupt', { threadId: id, turnId: started(env.CODEX_HOME, id) });
     try {
-      await sample('between-native-reads');
+      const snap = await sample('between-native-reads');
       const after = await childStatus(3);
       console.log(JSON.stringify({ before, after }));
       assert.ok([before, after].every(status => status.activeFlags?.includes('waitingOnApproval')),
         'Native approval not reproduced');
-    } finally {
-      if (before.type === 'active') {
-        await rpc(4, 'turn/interrupt', { threadId: childId, turnId: started(env.CODEX_HOME, childId) });
-      }
-      await rpc(5, 'turn/interrupt', { threadId: parentId, turnId: started(env.CODEX_HOME, parentId) });
+      await settle(snap, () => interrupt(childId));
+    } catch (error) {
+      if (before.type === 'active') await interrupt(childId).catch(() => {});
+      if (!late) await interrupt(parentId).catch(() => {});
+      throw error;
     }
   } finally {
     ws.terminate();
@@ -176,39 +184,71 @@ await withDrivers(async fixture => {
           const { item } = JSON.parse(e.payload_json);
           return [e.event_type, item?.tool, item?.status, item?.agentsStates?.[childId]?.status];
         });
-        console.log(JSON.stringify({ phase, state: session(snap).state, approvals: snap.approvals.length,
+        console.log(JSON.stringify({ phase, state: session(snap).state, activity: session(snap).activity, approvals: snap.approvals.length,
           eventTypes: events.map(e => e.type),
           tools, parentText: stream.includes('parent-answer'), childText: stream.includes('child-answer') }));
+        assert.ok(!stream.includes('child-answer') && !stream.includes('command-result-answer'));
+        return snap;
       }
       await api('turns', { session_id, lease_epoch: 0, text: 'parent-probe', idempotency_key: randomUUID() });
       const { native_ref } = session(await api('snapshot'));
       assert.ok(native_ref);
-      if (approval) {
-        try {
-          await waitFor('child command', () => childResponse && childId);
-          let approvals = 0;
-          for (let i = 0; i < 30; i++) {
-            await sleep(250);
-            if ((await api('snapshot')).approvals.length) approvals++;
-            if (i === 2 || i === 29) await sample('waiting-' + (i + 1));
-          }
-          console.log('samples with approvals', approvals, 'of 30');
-        } finally {
-          if (childId) await inspectPending(fixture.env, native_ref, sample);
-        }
-        return;
+      const activity = (snap, status) => assert.deepEqual(session(snap).activity,
+        { status, scope: 'tasks', sync: 'current' });
+      if (!approval || late) {
+        await waitFor('parent native task_complete', () =>
+          childResponse && nativeComplete(home, native_ref, 'parent-answer'));
+        await sleep(250);
+        assert.ok(childId && !childResponse.destroyed && !childResponse.writableEnded);
+        const held = await sample('child-response-held');
+        assert.equal(session(held).state, 'completed');
+        activity(held, 'running');
+        assert.ok(!childResponse.destroyed);
+        release.resolve();
       }
-      await waitFor('parent native task_complete', () =>
-        childResponse && nativeComplete(home, native_ref, 'parent-answer'));
-      await sleep(250);
-      assert.ok(childId && !childResponse.destroyed && !childResponse.writableEnded);
-      await sample('child-response-held');
-      assert.ok(!childResponse.destroyed);
-      release.resolve();
-      await waitFor('child native task_complete', () => nativeComplete(home, childId, 'child-answer'));
-      await sleep(250);
-      await sample('child-native-complete');
-      assert.deepEqual([...calls].sort(), ['child', 'parent', 'spawn']);
+      if (approval) {
+        await waitFor('child command', () => childResponse && childId && commandId);
+        await sleep(300);
+        await inspectPending(fixture.env, native_ref, sample, async (snap, interrupt) => {
+          assert.equal(snap.approvals.length, 1);
+          activity(snap, 'waiting_approval');
+          if (late) assert.equal(session(snap).state, 'completed');
+          const [pending] = snap.approvals;
+          assert.equal(pending.session_id, session_id);
+          assert.equal(pending.scope, 'tool_call');
+          if (late) {
+            const lease_epoch = pending.lease_epoch;
+            await node.api('turns', { session_id, lease_epoch, text: 'do not replace pending work',
+              idempotency_key: randomUUID() }, device.access_token, 409);
+            await node.api('close', { session_id, lease_epoch,
+              idempotency_key: randomUUID() }, device.access_token, 409);
+            assert.equal((await api('snapshot')).approvals[0]?.approval_id, pending.approval_id);
+          }
+          const detail = JSON.parse(pending.detail_json);
+          assert.equal(detail.threadId, childId);
+          assert.equal(detail.turnId, started(home, childId));
+          assert.equal(detail.itemId, commandId);
+          const deny = () => ({ approval_id: pending.approval_id, lease_epoch: pending.lease_epoch,
+            decision: 'deny', idempotency_key: randomUUID() });
+          if (withdraw) await interrupt();
+          else await api('approvals', deny());
+          await waitFor('approval dismissed', async () => !(await api('snapshot')).approvals.length);
+          await node.api('approvals', deny(), device.access_token, 409);
+        });
+        if (!withdraw) {
+          await waitFor('child received denial', () => declined);
+          await waitFor('child complete', () => nativeComplete(home, childId, 'command-result-answer'));
+        }
+        await waitFor('parent complete', () => nativeComplete(home, native_ref, 'parent-answer'));
+      } else {
+        await waitFor('child native task_complete', () => nativeComplete(home, childId, 'child-answer'));
+        assert.deepEqual([...calls].sort(), ['child', 'parent', 'spawn']);
+      }
+      await waitFor('session idle', async () => session(await api('snapshot')).activity?.status === 'idle');
+      const done = await sample('settled');
+      assert.equal(session(done).state, 'completed');
+      assert.equal(done.approvals.length, 0);
+      activity(done, 'idle');
       console.log('provider', calls.join(','));
     });
   } finally {

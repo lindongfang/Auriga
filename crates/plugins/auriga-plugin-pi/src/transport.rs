@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use auriga_platform::job::ManagedJob;
 use auriga_plugin_spi::{
     EphemeralStreamEvent, ExtensionEvent, PLUGIN_SPI_VERSION, PluginError,
-    direct::{DriverEvent, Finish, Sink},
+    direct::{Activity, DriverEvent, Finish, Sink},
     framing::{DEFAULT_MAX_FRAME_BYTES, LfFrameDecoder},
 };
 use serde::Deserialize;
@@ -32,6 +32,14 @@ await host.serve().catch(e => {console.error(String(e));process.exit(1)});
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireEvent {
+    Tracking,
+    TaskStarted {
+        task_id: String,
+        writer: bool,
+    },
+    TaskEnded {
+        task_id: String,
+    },
     Bound {
         native: String,
     },
@@ -77,6 +85,19 @@ enum WireEvent {
 impl From<WireEvent> for DriverEvent {
     fn from(value: WireEvent) -> Self {
         match value {
+            WireEvent::Tracking => Self::Activity(Activity::Tracking),
+            WireEvent::TaskStarted {
+                task_id,
+                writer: true,
+            } => Self::Activity(Activity::Writer {
+                task_id,
+                read_only_actions: vec!["get_tree".into()],
+            }),
+            WireEvent::TaskStarted {
+                task_id,
+                writer: false,
+            } => Self::Activity(Activity::Started(task_id)),
+            WireEvent::TaskEnded { task_id } => Self::Activity(Activity::Ended(task_id)),
             WireEvent::Bound { native } => Self::Bound(native),
             WireEvent::Text { text } => Self::Stream(EphemeralStreamEvent::TextDelta(text)),
             WireEvent::Thinking { text } => {
@@ -148,6 +169,7 @@ enum Frame {
     Event {
         session: String,
         turn: String,
+        task_id: Option<String>,
         event: WireEvent,
     },
 }
@@ -189,11 +211,56 @@ fn receive(command: &str, rx: mpsc::Receiver<Packet>) -> Response {
     }
 }
 
+struct TurnRoute {
+    turn: String,
+    sink: Sink,
+    finished: bool,
+    tasks: HashSet<String>,
+}
+
+impl TurnRoute {
+    fn event(&mut self, task_id: Option<String>, event: DriverEvent) -> Option<DriverEvent> {
+        match &event {
+            DriverEvent::Activity(Activity::Started(id) | Activity::Writer { task_id: id, .. }) => {
+                if !self.tasks.insert(id.clone()) {
+                    return None;
+                }
+            }
+            DriverEvent::Activity(Activity::Ended(id)) => {
+                if !self.tasks.remove(id) {
+                    return None;
+                }
+            }
+            DriverEvent::Diverged(_) => {}
+            _ if self.finished => {
+                let task_id = task_id.filter(|id| self.tasks.contains(id))?;
+                if !matches!(
+                    event,
+                    DriverEvent::Stream(_)
+                        | DriverEvent::Extension(_)
+                        | DriverEvent::Interaction { .. }
+                        | DriverEvent::Dismiss(_)
+                        | DriverEvent::TimedOut(_)
+                ) {
+                    return None;
+                }
+                return Some(DriverEvent::Activity(Activity::Signal {
+                    task_id,
+                    event: Box::new(event),
+                }));
+            }
+            DriverEvent::Finished(_) => self.finished = true,
+            _ => {}
+        }
+        Some(event)
+    }
+}
+
 #[derive(Default)]
 struct Routes {
     next_id: u64,
     requests: HashMap<u64, mpsc::Sender<Packet>>,
-    turns: HashMap<String, (String, Sink)>,
+    turns: HashMap<String, TurnRoute>,
     observers: HashMap<String, Sink>,
     ended: bool,
 }
@@ -223,20 +290,22 @@ impl Routes {
             Frame::Event {
                 session,
                 turn,
+                task_id,
                 event,
             } => {
                 if matches!(event, WireEvent::External) {
                     return Some((self.observers.get(&session)?.clone(), event.into()));
                 }
-                let (active, sink) = self.turns.get(&session)?;
-                if active != &turn {
+                let active = self.turns.get_mut(&session)?;
+                if active.turn != turn {
                     return None;
                 }
-                let sink = sink.clone();
-                if matches!(event, WireEvent::Finished { .. }) {
+                let next = active.event(task_id, event.into())?;
+                let sink = active.sink.clone();
+                if active.finished && active.tasks.is_empty() {
                     self.turns.remove(&session);
                 }
-                return Some((sink, event.into()));
+                return Some((sink, next));
             }
         }
         None
@@ -278,11 +347,16 @@ fn consume(
         state.observers.clear();
         std::mem::take(&mut state.turns)
     };
-    for (_, sink) in turns.into_values() {
-        let _ = events.send((
-            sink,
-            DriverEvent::Finished(Finish::Failed("Pi 宿主异常断开".into())),
-        ));
+    for route in turns.into_values() {
+        if !route.tasks.is_empty() {
+            let _ = events.send((route.sink.clone(), DriverEvent::Activity(Activity::Lost)));
+        }
+        if !route.finished {
+            let _ = events.send((
+                route.sink,
+                DriverEvent::Finished(Finish::Failed("Pi 宿主异常断开".into())),
+            ));
+        }
     }
 }
 
@@ -395,12 +469,23 @@ impl Host {
         params: Value,
         sink: Sink,
     ) -> Result<(), PluginError> {
-        {
+        let previous = {
             let mut routes = lock(&self.routes);
-            if routes.turns.contains_key(id) {
+            if routes.turns.get(id).is_some_and(|route| !route.finished) {
                 return Err(PluginError::Runtime("Pi 会话仍在运行".into()));
             }
-            routes.turns.insert(id.into(), (turn, sink.clone()));
+            routes.turns.insert(
+                id.into(),
+                TurnRoute {
+                    turn,
+                    sink: sink.clone(),
+                    finished: false,
+                    tasks: HashSet::new(),
+                },
+            )
+        };
+        if let Some(previous) = previous {
+            (previous.sink)(DriverEvent::Activity(Activity::Lost));
         }
         if let Err(e) = self.request("start", params) {
             lock(&self.routes).turns.remove(id);
@@ -412,7 +497,9 @@ impl Host {
 
     pub(super) fn close(&self, id: &str) -> Result<(), PluginError> {
         self.request("close", json!({"session":id}))?;
-        lock(&self.routes).observers.remove(id);
+        let mut routes = lock(&self.routes);
+        routes.observers.remove(id);
+        routes.turns.remove(id);
         Ok(())
     }
 }
@@ -457,6 +544,63 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_registered_tasks_can_continue_a_finished_turn() {
+        let mut routes = Routes::default();
+        routes.turns.insert(
+            "s".into(),
+            TurnRoute {
+                turn: "t".into(),
+                sink: Arc::new(|_| {}),
+                finished: false,
+                tasks: HashSet::new(),
+            },
+        );
+        let mut emit = |turn: &str, task: Option<&str>, event| {
+            routes
+                .deliver(Frame::Event {
+                    session: "s".into(),
+                    turn: turn.into(),
+                    task_id: task.map(str::to_owned),
+                    event,
+                })
+                .map(|(_, event)| event)
+        };
+        let start = |id: &str| WireEvent::TaskStarted {
+            task_id: id.into(),
+            writer: false,
+        };
+        let end = |id: &str| WireEvent::TaskEnded { task_id: id.into() };
+        let reply = || WireEvent::Text {
+            text: "answer".into(),
+        };
+        let finish = || WireEvent::Finished {
+            cancelled: false,
+            error: None,
+        };
+        assert!(emit("t", None, start("child")).is_some());
+        assert!(emit("t", None, start("child")).is_none());
+        assert!(matches!(
+            emit("t", None, finish()),
+            Some(DriverEvent::Finished(Finish::Completed))
+        ));
+        assert!(emit("t", Some("child"), finish()).is_none());
+        assert!(emit("old", Some("child"), reply()).is_none());
+        assert!(emit("t", None, reply()).is_none());
+        assert!(emit("t", Some("unknown"), reply()).is_none());
+        assert!(emit("t", None, start("wake")).is_some());
+        assert!(emit("t", None, end("child")).is_some());
+        assert!(emit("t", Some("child"), reply()).is_none());
+        assert!(matches!(
+            emit("t", Some("wake"), reply()),
+            Some(DriverEvent::Activity(Activity::Signal { task_id, event }))
+                if task_id == "wake" && matches!(*event, DriverEvent::Stream(_))
+        ));
+        assert!(emit("t", None, end("wake")).is_some());
+        assert!(emit("t", None, start("late")).is_none());
+        assert!(routes.turns.is_empty());
+    }
 
     #[test]
     fn history_rejects_misaligned_and_truncated_responses() {

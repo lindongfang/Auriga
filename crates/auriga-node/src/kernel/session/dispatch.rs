@@ -7,7 +7,7 @@ use crate::kernel::{
 };
 use auriga_harness::GuardedPlugin;
 use auriga_plugin_spi::{
-    OpenSessionSpec, PluginError, TurnInput,
+    ConfigFieldPatch, OpenSessionSpec, PluginError, TurnInput,
     direct::{DirectDriver, DriverEvent, Finish, Sink},
 };
 
@@ -36,7 +36,14 @@ impl Operation {
         driver: &GuardedPlugin,
     ) -> anyhow::Result<Receipt> {
         let action = match self {
-            Self::Start { input, .. } => Action::Start(&input.turn_id, driver),
+            Self::Start { input, .. } => {
+                let action = match input.config_patch.get("action") {
+                    Some(ConfigFieldPatch::Set(name)) => Some(name.as_str()),
+                    _ => None,
+                };
+                db.check_writer(id, action)?;
+                Action::Start(&input.turn_id, driver)
+            }
             Self::Interrupt => Action::Interrupt,
             Self::Steer(_) => Action::Steer,
             Self::Close => Action::Close,

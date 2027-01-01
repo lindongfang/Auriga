@@ -1,3 +1,6 @@
+mod activity;
+pub(crate) use activity::Observation;
+pub use activity::SessionSnapshot;
 mod dispatch;
 pub(crate) use dispatch::Operation;
 #[cfg(test)]
@@ -40,7 +43,7 @@ impl Session {
 
 pub(crate) struct RunningTurn {
     pub lease_epoch: i64,
-    pub turn_id: String,
+    pub turn_id: Option<String>,
     pub driver: GuardedPlugin,
     pub seen_requests: HashSet<String>,
 }

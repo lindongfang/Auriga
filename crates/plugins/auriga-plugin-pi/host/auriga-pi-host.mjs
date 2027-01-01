@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { lstatSync, readFileSync, realpathSync, statSync, watchFile, unwatchFile } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /** 与 `auriga-plugin-spi::PLUGIN_SPI_VERSION` 强制同步的宿主握手版本号。 */
@@ -165,7 +165,8 @@ export async function loadSdk() {
   const root = process.env.PI_MANAGED_INSTALL_ROOT || join(homedir(), '.pi', 'agent', 'install');
   const version = readFileSync(join(root, 'current-version'), 'utf8').trim();
   if (!/^1\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(version)) throw new Error('不兼容的 Pi SDK 版本');
-  const dist = join(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist');
+  const packageRoot = resolve(root, 'releases', version, 'node_modules', '@earendil-works', 'pi-coding-agent');
+  const dist = join(packageRoot, 'dist');
   const sdk = await import(pathToFileURL(join(dist, 'index.js')).href);
   const { builtInExtensions } = await import(pathToFileURL(join(dist, 'extensions', 'index.js')).href);
   const required = [sdk.createAgentSessionServices, sdk.createAgentSessionFromServices,
@@ -173,6 +174,10 @@ export async function loadSdk() {
     sdk.SettingsManager?.create, sdk.SessionManager?.open, sdk.SessionManager?.create];
   if (version !== sdk.VERSION || !Array.isArray(builtInExtensions) || required.some(f => typeof f !== 'function')) {
     throw new Error('Pi SDK 导出签名不兼容');
+  }
+  // The embedded host's argv[1] is a byte count, so extensions cannot discover the SDK from it.
+  if (!process.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT?.trim()) {
+    process.env.PI_SUBAGENTS_PI_CODING_AGENT_PACKAGE_ROOT = packageRoot;
   }
   return { ...sdk, builtInExtensions };
 }
@@ -339,15 +344,17 @@ function locate(sdk, workspace, native) {
 /** @param {any} sdk @param {any} runtime @param {Workspace} workspace */
 async function services(sdk, runtime, workspace) {
   const { cwd, agentDir, settingsManager, sessionDir } = storage(sdk, workspace);
+  const eventBus = workspace.trusted ? sdk.createEventBus?.() : undefined;
   const services = await sdk.createAgentSessionServices({
     cwd, agentDir, settingsManager, modelRuntime: runtime,
     resourceLoaderOptions: {
       packageCommandOutput: 'capture',
       noExtensions: !workspace.trusted,
       extensionFactories: sdk.builtInExtensions,
+      eventBus,
     },
   });
-  return { services, sessionDir };
+  return { services, sessionDir, eventBus };
 }
 
 /** @param {any} session @param {Record<string, string | null>} config @param {boolean} defaultCompaction */
@@ -430,15 +437,86 @@ class Slot {
   turn = '';
   /** @type {string | undefined} */
   writing;
+  /** @type {Set<string>} */
+  tasks = new Set();
+  tracking = false;
+  /** @type {AbortController | undefined} */
+  continuation;
+  /** @type {string | undefined} */
+  wake;
+  /** @type {string | undefined} */
+  leaf;
+  /** @type {Dialogs | undefined} */
+  dialogs;
 
-  /** @param {(event: Event, turn: string) => void} send */
+  /** @param {(event: Event, turn: string, task_id?: string) => void} send */
   constructor(send) {
     this.send = send;
-    this.dialogs = new Dialogs(event => send(event, this.turn), AbortSignal.abort());
+  }
+
+  /** @param {Event} event */
+  emit(event) {
+    // An extension can ask for input in its agent_start hook before SDK subscribers run.
+    if (event.type === 'interaction' && this.session?.isStreaming) this.beginWake();
+    const task = this.wake ?? (this.tasks.size === 1 ? this.tasks.values().next().value : undefined);
+    this.send(event, this.turn, this.active ? undefined : task);
+  }
+
+  beginWake() {
+    if (this.active || !this.tasks.size || this.wake) return;
+    this.wake = randomUUID();
+    this.task(this.wake, true);
+  }
+
+  announce() {
+    if (!this.tracking) return;
+    this.send({ type: 'tracking' }, this.turn);
+    for (const task_id of this.tasks) {
+      this.send({ type: 'task_started', task_id, writer: task_id === this.wake }, this.turn);
+    }
+  }
+
+  /** @param {string} id @param {boolean} started */
+  task(id, started) {
+    if (typeof id !== 'string' || !id || id.length > 256 || this.tasks.has(id) === started) return;
+    if (started) {
+      if (!this.active && !this.tasks.size) return;
+      this.tasks.add(id);
+    } else {
+      this.tasks.delete(id);
+      if (!this.tasks.size) {
+        this.continuation?.abort();
+        this.continuation = undefined;
+      }
+    }
+    this.send({ type: started ? 'task_started' : 'task_ended', task_id: id, writer: id === this.wake }, this.turn);
+  }
+
+  /** @param {any} session @param {any} bus */
+  track(session, bus) {
+    if (!bus || !session.getAllTools?.().some((/** @type {any} */ tool) =>
+      tool.name === 'subagent' && basename(tool.sourceInfo?.baseDir ?? '') === 'pi-subagents')) return;
+    this.tracking = true;
+    bus.on('task:subagent:lifecycle', (/** @type {any} */ data) => {
+      if (this.session !== session || data?.mode !== 'foreground') return;
+      if (data.status === 'started') this.task(data.id, true);
+      if (['completed', 'failed', 'aborted'].includes(data.status)) this.task(data.id, false);
+    });
+    const owned = (/** @type {any} */ data) => this.session === session && data?.sessionId ===
+      (session.sessionFile ?? session.sessionId);
+    bus.on('subagent:async-started', (/** @type {any} */ data) => {
+      if (owned(data)) this.task(data.id, true);
+    });
+    bus.on('subagent:async-complete', async (/** @type {any} */ data) => {
+      if (!owned(data) || !this.tasks.has(data.id) || (data.runId && data.runId !== data.id)) return;
+      // A result can already have restarted the parent before the extension announces completion.
+      await session.waitForIdle();
+      if (owned(data)) this.task(data.id, false);
+    });
   }
 
   changed = () => {
-    if (this.watched && !this.active && stamp(this.watched) !== this.version) {
+    if (this.watched && !this.active && !this.wake && stamp(this.watched) !== this.version) {
       this.send({ type: 'external' }, '');
     }
   };
@@ -458,14 +536,37 @@ class Slot {
 
   dispose() {
     this.unwatch();
-    this.session?.dispose();
+    this.continuation?.abort();
+    this.continuation = undefined;
+    this.tracking = false;
+    this.tasks.clear();
+    this.wake = undefined;
+    this.leaf = undefined;
+    this.dialogs = undefined;
+    const session = this.session;
     this.session = undefined;
+    session?.dispose();
     this.bound = false;
   }
 
-  /** @param {Event} event */
-  stream(event) {
-    const emit = (/** @type {Event} */ value) => this.send(value, this.turn);
+  /** @param {string} cwd @param {string | undefined} before */
+  checkpoint(cwd, before) {
+    const session = this.session;
+    const version = stamp(session.sessionFile);
+    const entries = readEntries(session.sessionFile, cwd, session.sessionId);
+    if (hasBranch(entries, before) || entries.at(-1)?.id !== session.sessionManager.getLeafId()) {
+      this.version = '';
+      this.send({ type: 'diverged', text: '检测到 Pi 会话并发分叉，请核对会话父链。' }, this.turn);
+      return;
+    }
+    this.leaf = entries.at(-1)?.id;
+    this.version = version;
+  }
+
+  /** @param {Event} event @param {string} cwd */
+  stream(event, cwd) {
+    const emit = (/** @type {Event} */ value) => this.emit(value);
+    if (event.type === 'agent_start') this.beginWake();
     if (!this.bound && stamp(this.session.sessionFile)) {
       this.bound = true;
       emit({ type: 'bound', native: this.session.sessionId });
@@ -480,20 +581,43 @@ class Slot {
     } else if (!['message_end', 'message_start', 'agent_start', 'agent_end', 'turn_start', 'turn_end'].includes(event.type)) {
       emit({ type: 'extension', name: event.type, detail: event });
     }
+    if (this.wake && event.type === 'agent_settled') {
+      try {
+        this.checkpoint(cwd, this.leaf);
+      } catch (error) {
+        this.version = '';
+        this.send({ type: 'diverged', text: String(error) }, this.turn);
+      }
+      this.task(this.wake, false);
+      this.wake = undefined;
+    }
   }
 
   /** @param {Request} req @param {any} sdk @param {any} runtime */
   async run(req, sdk, runtime) {
     const { workspace, native, config } = req;
+    const continuing = this.wake || (this.tasks.size && this.session?.isStreaming);
     const control = new AbortController();
+    this.continuation?.abort();
+    this.continuation = undefined;
     this.active = control;
     this.writing = native;
     this.turn = req.turn;
-    this.dialogs.signal = control.signal;
     let before;
     let error;
     try {
       const file = native ? locate(sdk, workspace, native) : undefined;
+      const scope = JSON.stringify([workspace.cwd, workspace.trusted]);
+      // During a native wake the SDK has already appended the result. Check the leaf at agent_settled.
+      if (this.session && (this.scope !== scope || this.session.sessionId !== native || this.session.sessionFile !== file?.path ||
+          (!continuing && this.version !== stamp(this.session.sessionFile)))) {
+        this.dispose();
+      }
+      if (this.dialogs) this.dialogs.signal = control.signal;
+      this.announce();
+      if (continuing && config.action !== 'get_tree') {
+        throw new Error('Pi 正在接收子任务结果，请等当前回答结束后再发送。');
+      }
       if (config.action) {
         if (!file) throw new Error('先选择已落盘的 Pi 会话');
         if (config.action === 'get_tree') {
@@ -505,11 +629,6 @@ class Slot {
         if (config.action !== 'compact') throw new Error('未知 Pi 结构化动作');
       }
       before = file?.entries.at(-1)?.id;
-      const scope = JSON.stringify([workspace.cwd, workspace.trusted]);
-      if (this.session && (this.scope !== scope || this.session.sessionId !== native || this.session.sessionFile !== file?.path ||
-          this.version !== stamp(this.session.sessionFile))) {
-        this.dispose();
-      }
       if (!this.session) {
         const loaded = await services(sdk, runtime, workspace);
         control.signal.throwIfAborted();
@@ -528,11 +647,18 @@ class Slot {
         this.defaultCompaction = session.settingsManager.getCompactionEnabled();
         this.writing = session.sessionId;
         this.bound = Boolean(native);
-        session.subscribe(/** @param {Event} event */ event => this.stream(event));
+        session.subscribe(/** @param {Event} event */ event => {
+          if (this.session === session) this.stream(event, workspace.cwd);
+        });
         session.agent.subscribe(async () => {
           if (process.stdout.writableNeedDrain) await once(process.stdout, 'drain');
         });
+        this.dialogs = new Dialogs(event => {
+          if (this.session === session) this.emit(event);
+        }, control.signal);
         await session.bindExtensions({ mode: 'rpc', uiContext: this.dialogs.ui(sdk.theme) });
+        this.track(session, loaded.eventBus);
+        this.announce();
       }
       control.signal.throwIfAborted();
       await applyPatch(this.session, config, this.defaultCompaction);
@@ -558,17 +684,12 @@ class Slot {
       control.abort();
       try {
         const session = this.session;
-        if (config.action !== 'get_tree' && session && stamp(session.sessionFile)) {
-          this.version = stamp(session.sessionFile);
+        if (!continuing && config.action !== 'get_tree' && session && stamp(session.sessionFile)) {
           if (!this.bound) {
             this.bound = true;
             this.send({ type: 'bound', native: session.sessionId }, req.turn);
           }
-          const entries = readEntries(session.sessionFile, workspace.cwd, session.sessionId);
-          if (hasBranch(entries, before) || entries.at(-1)?.id !== session.sessionManager.getLeafId()) {
-            this.version = '';
-            this.send({ type: 'diverged', text: '检测到 Pi 会话并发分叉，请核对会话父链。' }, req.turn);
-          }
+          this.checkpoint(workspace.cwd, before);
           if (this.observing) this.watch(session.sessionFile);
         }
       } catch (e) {
@@ -577,6 +698,10 @@ class Slot {
       }
       this.writing = undefined;
       this.active = undefined;
+      if (this.tasks.size && this.dialogs) {
+        this.continuation = new AbortController();
+        this.dialogs.signal = this.continuation.signal;
+      }
       this.send({ type: 'finished', cancelled, error }, req.turn);
     }
   }
@@ -613,12 +738,13 @@ export async function createHost(sdk, output) {
     }
     if (command === 'history') return projectHistory(locate(sdk, workspace, native).entries);
     let slot = slots.get(session);
-    if (command === 'start' && (slot?.active || native && [...slots.values()].some(s => s.writing === native))) {
+    if (command === 'start' && (slot?.active || native && [...slots.values()].some(s =>
+      s.writing === native || (s !== slot && s.wake && s.session?.sessionId === native)))) {
       throw new Error('Pi 会话已有活跃写入者');
     }
     if (command === 'start' || command === 'observe') {
       if (!slot) {
-        slot = new Slot((event, turn) => output({ session, turn, event }));
+        slot = new Slot((event, turn, task_id) => output({ session, turn, event, task_id }));
         slots.set(session, slot);
       }
       if (command === 'observe') {
@@ -644,6 +770,7 @@ export async function createHost(sdk, output) {
       slots.delete(session);
       return;
     }
+    if (command === 'respond' && slot?.dialogs) return slot.dialogs.answer(req.interaction, req.reply);
     if (!slot?.active) throw new Error('Pi 会话未运行');
     switch (command) {
       case 'steer':
@@ -652,8 +779,6 @@ export async function createHost(sdk, output) {
         return;
       case 'interrupt':
         return slot.interrupt();
-      case 'respond':
-        return slot.dialogs.answer(req.interaction, req.reply);
       default:
         throw new Error('未知 Pi 命令');
     }

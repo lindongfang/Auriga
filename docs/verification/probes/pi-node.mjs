@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { start, subscribed, testRoot } from '../../../crates/auriga-node/tests/node-fixture.mjs';
 import { createPiFixture } from '../../../crates/plugins/auriga-plugin-pi/host/fixture.mjs';
-import { configure, discovery, environment, readJson } from './pi-profile.mjs';
+import { configure, environment, readJson } from './pi-profile.mjs';
 
 const release = Promise.withResolvers();
 const releaseWake = Promise.withResolvers();
@@ -55,7 +55,8 @@ async function respond(req, res) {
 }
 
 async function wait(label, check) {
-  for (let i = 0; i < 120; i++) {
+  const deadline = Date.now() + 18000;
+  while (Date.now() < deadline) {
     if (check()) return;
     await sleep(80);
   }
@@ -75,7 +76,8 @@ try {
   writeFileSync(join(agent, 'models.json'), JSON.stringify(models));
   const binary = join(dir, 'auriga-node.exe');
   copyFileSync(join(testRoot(), 'debug', 'auriga-node.exe'), binary);
-  const node = await start({ binary, env, workspace: cwd, stops }, join(dir, 'data'));
+  const ui = process.argv.includes('--ui') ? await import('./activity-ui.mjs') : undefined;
+  const node = await start({ binary, env, workspace: cwd, stops, web: ui?.web }, join(dir, 'data'));
   const device = await node.pair('pi-observer');
   const api = (path, body) => node.api(path, body, device.access_token);
   const { workspace_id } = (await api('snapshot')).workspaces[0];
@@ -83,11 +85,11 @@ try {
     workspace_id, driver_id: 'builtin.pi', idempotency_key: randomUUID(),
   });
   const { cursor } = await api('snapshot');
-  await subscribed(node, device, cursor, async ({ read, send }) => {
+  const run = check => subscribed(node, device, cursor, async ({ read, send }) => {
     assert.equal((await read()).type, 'events');
     send({ type: 'events.view', session_id });
     let through = cursor.node_sequence;
-    async function sample(phase, run) {
+    async function sample(phase, run, status) {
       const snap = await api('snapshot');
       const events = [];
       while (through < snap.cursor.node_sequence) {
@@ -106,27 +108,25 @@ try {
         widgets.push(...runs.filter(r => r.id === run.runId).map(r => r.state));
       }
       const session = snap.sessions.find(s => s.session_id === session_id);
-      console.log(JSON.stringify({ phase, native: run.state, node: session.state, widgets, calls,
+      console.log(JSON.stringify({ phase, native: run.state, node: session.state, activity: session.activity, widgets, calls,
         events: events.map(e => e.event_type ?? e.type), approvals: snap.approvals.length }));
+      assert.equal(session.state, 'completed');
+      assert.deepEqual(session.activity, { status, scope: 'tasks', sync: 'current' });
+      assert.equal(snap.approvals.length, 0);
+      if (check) await check(phase, status);
+      return events;
     }
     await api('turns', { session_id, lease_epoch, text: 'Start fixture', idempotency_key: randomUUID() });
     await wait('child request', () => missingEntry || (child && calls.includes('return')));
     await sleep(350);
-    if (missingEntry) {
-      assert.ok(discovery, 'plugin did not locate host SDK');
-      assert.deepEqual(calls, ['launch', 'return']);
-      const hostBytes = statSync('crates/plugins/auriga-plugin-pi/host/auriga-pi-host.mjs').size;
-      console.log(JSON.stringify({ noRunner: true, missingEntry, hostBytes, calls }));
-      assert.equal(Number(missingEntry), hostBytes);
-      return;
-    }
+    assert.ok(!missingEntry, 'plugin mistook the embedded host length for the SDK path');
     const paths = readdirSync(dir, { recursive: true }).filter(p => basename(p) === 'status.json');
     assert.equal(paths.length, 1);
     const file = join(dir, paths[0]);
     const held = readJson(file);
     assert.ok(held.runId);
     assert.equal(held.state, 'running');
-    await sample('held', held);
+    await sample('held', held, 'running');
     assert.ok(!child.destroyed && !child.writableEnded);
     release.resolve();
     const proof = join(dirname(file), 'process-terminal.json');
@@ -141,11 +141,30 @@ try {
     assert.equal(done.runId, held.runId);
     assert.equal(done.state, 'complete');
     assert.ok(wake.hasChildResult);
-    await sample('parent wake held', done);
+    await sample('parent wake held', done, 'running');
+    if (process.argv.includes('--wake-tree')) {
+      const prior = (await api('snapshot')).sessions.find(s => s.session_id === session_id);
+      await api('turns', { session_id, lease_epoch: prior.lease_epoch, text: '',
+        config: { action: 'get_tree' }, idempotency_key: randomUUID() });
+      await sleep(350);
+      const events = await sample('tree while waking', done, 'running');
+      assert.ok(events.some(e => e.event_type === 'session_tree'));
+    }
+    if (process.argv.includes('--wake-input')) {
+      const prior = (await api('snapshot')).sessions.find(s => s.session_id === session_id);
+      await node.api('turns', { session_id, lease_epoch: prior.lease_epoch, text: 'second writer',
+        idempotency_key: randomUUID() }, device.access_token, 409);
+      const after = (await api('snapshot')).sessions.find(s => s.session_id === session_id);
+      assert.equal(after.lease_epoch, prior.lease_epoch);
+      await sample('write during wake', done, 'running');
+      assert.equal(calls.length, 4);
+    }
     assert.ok(!parent.destroyed && !parent.writableEnded);
     releaseWake.resolve();
     await sleep(2000);
-    await sample('after parent wake', readJson(file));
+    const answer = await sample('after parent wake', readJson(file), 'idle');
+    const live = answer.filter(e => e.type === 'stream' && e.role === 'assistant').map(e => e.text).join('');
+    assert.ok(live.includes('wake-done'), 'the live client did not receive the parent continuation');
     const { entries } = await api('history?session_id=' + encodeURIComponent(session_id));
     const historyHasParentAnswer = entries.some(e => e.role === 'assistant' && e.text.includes('return-done'));
     const historyHasWakeAnswer = entries.some(e => e.role === 'assistant' && e.text.includes('wake-done'));
@@ -153,6 +172,8 @@ try {
     assert.ok(historyHasParentAnswer && historyHasWakeAnswer);
     assert.equal(calls.length, 4);
   });
+  if (ui) await ui.clients(node, dir, run);
+  else await run();
 } finally {
   release.resolve();
   releaseWake.resolve();

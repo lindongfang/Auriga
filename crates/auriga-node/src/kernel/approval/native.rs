@@ -17,6 +17,8 @@ pub struct Pending {
     pub expires_at: i64,
     #[serde(skip)]
     pub request_id: String,
+    #[serde(skip)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

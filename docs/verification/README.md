@@ -13,3 +13,5 @@
 [直聊状态与缓存保护](session-status-v01.md)记录 2027-01-02 新增的两项验收要求。[子 Agent 原生事件探测](session-status-probe-v01.md)已复现两处状态缺口，两项验收均为 PARTIAL。
 
 [Pi 子 Agent 插件复验](pi-subagents-v01.md)记录后台启动、主 Agent 再次回答时的状态误判、内部提问和缓存对照。
+
+[直聊四态与后台任务回归](session-activity-v01.md)记录双驱动改造后的实测结果和复跑步骤。

@@ -94,6 +94,8 @@ type Listener = (data: Record<string, unknown>) => void;
 
 export class NodeConnection {
   private readonly listeners = new Set<Listener>();
+  private readonly replayWaiters = new Set<() => void>();
+  private delivered: NodeScope['cursor'] = null;
   private viewing: string | null = null;
 
   viewSession(id: string | null) {
@@ -211,6 +213,24 @@ export class NodeConnection {
 
   private emit(data: Record<string, unknown>) {
     for (const listener of this.listeners) listener(data);
+  }
+
+  async waitForSnapshot(cursor: unknown) {
+    const target = cursorOf(cursor);
+    const socket = this.socket;
+    while (socket && socket === this.socket) {
+      const seen = this.delivered;
+      if (seen && seen.nodeBootId !== target.nodeBootId) throw new Error('节点已重启。');
+      if (seen && seen.nodeSequence >= target.nodeSequence) return;
+      await new Promise<void>((resolve) => this.replayWaiters.add(resolve));
+    }
+    throw new Error('节点已断开。');
+  }
+
+  private advance(cursor: NodeScope['cursor']) {
+    this.delivered = cursor;
+    for (const resume of this.replayWaiters) resume();
+    this.replayWaiters.clear();
   }
 
   private events(message: Record<string, unknown>) {
@@ -380,6 +400,7 @@ export class NodeConnection {
           this.update({ status: 'online', deviceId, workspaces });
         } else if (message.type === 'events' || message.type === 'RESET_REQUIRED') {
           this.events(message);
+          this.advance(this.scope.cursor);
         } else if (message.type === 'auth.renewed' && Number.isSafeInteger(message.expires_at)) {
           this.scheduleRenewal(socket, { ...access, expiresAt: message.expires_at });
         } else {
@@ -418,6 +439,7 @@ export class NodeConnection {
     const socket = this.socket;
     this.stream = 'pending';
     this.socket = undefined;
+    this.advance(null);
     socket?.close();
   }
 

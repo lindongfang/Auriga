@@ -16,6 +16,7 @@ pub struct AccessStore {
     pub(super) db: Connection,
     pub(super) events: EventHub,
     pub(super) running: std::collections::HashMap<String, crate::kernel::session::RunningTurn>,
+    pub(super) observations: std::collections::HashMap<String, crate::kernel::session::Observation>,
     pub(super) pending: std::collections::HashMap<String, crate::kernel::approval::Pending>,
     pub(super) changed: watch::Sender<()>,
     node_id: String,
@@ -129,6 +130,7 @@ impl AccessStore {
             tx.execute_batch(include_str!("../../../migrations/003_direct.sql"))?;
         }
         super::direct::recover(&tx)?;
+        let observations = super::direct::recover_observations(&tx)?;
         let node_id = tx.query_row("SELECT node_id FROM node_identity", [], |row| row.get(0))?;
         if let Some(roots) = roots {
             replace_workspaces(&tx, roots)?;
@@ -139,6 +141,7 @@ impl AccessStore {
             node_id,
             pending: Default::default(),
             running: Default::default(),
+            observations,
             events: EventHub::new(hex::encode(random::<16>()?), 256, 1024),
             changed: watch::channel(()).0,
             _writer_lock: writer_lock,

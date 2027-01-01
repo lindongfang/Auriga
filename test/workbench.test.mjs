@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { savedNodes, rememberNode, nodeAddress, pairingCode } from '../packages/auriga-ui/dist/features/nodes/address.js';
-import { active, commandKey, security, snapshot } from '../packages/auriga-ui/dist/query/direct.js';
+import { active, commandKey, present, security, snapshot, statuses } from '../packages/auriga-ui/dist/query/direct.js';
 import { mergeHistory } from '../packages/auriga-ui/dist/features/sessions/timeline.js';
 import { turnFields } from '../packages/auriga-ui/dist/features/sessions/options.js';
 import { Commands } from '../packages/auriga-ui/dist/query/commands.js';
@@ -34,6 +34,62 @@ test('pending turns show as active, interrupted turns do not and invalid approva
   assert.equal(active(snapshot({ sessions: [{ ...session, state: 'interrupted' }], approvals: [] }).sessions[0]), false);
   for (const invalid of [{ lease_epoch: 'old' }, { options: [{}] }, { kind: 'unknown' }]) {
     assert.throws(() => snapshot({ sessions: [session], approvals: [{ ...approval, ...invalid }] }));
+  }
+});
+
+const completed = {
+  session_id: 's', workspace_id: 'w', driver_id: 'plugin.test.driver',
+  lease_epoch: 2, state: 'completed', input_tokens: 12, output_tokens: 3,
+};
+const activity = { scope: 'tasks', sync: 'current', status: 'running' };
+
+test('activity can outlive the main turn without changing command eligibility', () => {
+  const state = snapshot({ sessions: [{ ...completed, activity }], approvals: [] });
+  assert.equal(active(state.sessions[0]), false);
+  assert.deepEqual(present(state, 'current').activities.get('s'), { status: 'running', note: '', result: '主回合已完成' });
+  const done = snapshot({ sessions: [{ ...completed, activity: { ...activity, status: 'idle' } }], approvals: [] });
+  assert.deepEqual(present(done, 'current').activities.get('s'), { status: 'idle', note: '', result: '主回合已完成' });
+  assert.deepEqual(statuses, { idle: '空闲', running: '运行中', waiting_approval: '待审批', waiting_input: '待回复' });
+  const legacy = snapshot({ sessions: [completed], approvals: [] });
+  assert.deepEqual(present(legacy, 'current').activities.get('s'), { status: 'idle', note: '仅主回合', result: '主回合已完成' });
+});
+
+test('only live requests on the current lease require attention, even after a main turn completes', () => {
+  const confirm = {
+    approval_id: 'dialog', session_id: 's', lease_epoch: 2, options: [],
+    kind: 'confirm', title: 'Proceed?', detail_json: '{}', expires_at: 25,
+  };
+  const tool = { ...confirm, approval_id: 'command', kind: 'tool_call', expires_at: 10 };
+  const state = snapshot({
+    sessions: [{ ...completed, activity: { ...activity, status: 'waiting_approval' } }],
+    approvals: [confirm, tool, { ...tool, session_id: 'other' }, { ...tool, lease_epoch: 1, expires_at: 100 }],
+  });
+  const start = present(state, 'current', 1_000);
+  assert.equal(start.activities.get('s')?.status, 'waiting_approval');
+  assert.deepEqual(start.approvals, [confirm, tool]);
+  const later = present(state, 'current', 10_000);
+  assert.equal(later.activities.get('s')?.status, 'waiting_input');
+  assert.deepEqual(later.approvals, [confirm]);
+  const expired = present(state, 'current', 25_000);
+  assert.deepEqual(expired.approvals, []);
+  assert.equal(expired.activities.get('s')?.status, null);
+  for (const view of [present(state, 'syncing', 1_000), present(state, 'failed', 1_000)]) {
+    assert.equal(view.activities.get('s')?.status, null);
+    assert.deepEqual(view.approvals, []);
+  }
+});
+
+test('replay, loss of tracking and unknown state never infer idle from a completed turn', () => {
+  const idle = { ...activity, status: 'idle' };
+  const state = snapshot({ sessions: [{ ...completed, activity: idle }], approvals: [] });
+  assert.equal(present(state, 'syncing').activities.get('s')?.status, null);
+  assert.equal(present(state, 'failed').activities.get('s')?.status, null);
+  for (const report of [{ ...idle, sync: 'unknown' }, { ...idle, status: null }]) {
+    const lost = snapshot({ sessions: [{ ...completed, activity: report }], approvals: [] });
+    assert.deepEqual(present(lost, 'current').activities.get('s'), { status: null, note: '状态未同步', result: '主回合已完成' });
+  }
+  for (const invalid of [null, { ...activity, status: 'failed' }, { ...activity, sync: 'ok' }, { ...activity, scope: 'other' }]) {
+    assert.throws(() => snapshot({ sessions: [{ ...completed, activity: invalid }], approvals: [] }));
   }
 });
 

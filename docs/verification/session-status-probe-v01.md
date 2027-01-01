@@ -6,6 +6,8 @@
 
 本次基线未加载 Pi 子 Agent 插件。[后续复验](pi-subagents-v01.md)已确认插件能报告子任务，节点会在子任务仍运行时显示已完成。
 
+以下为改动前的证据。当前分支的节点探针已更新为[修复后的回归检查](session-activity-v01.md)。原探针保留在提交 `374dd99`。
+
 ## 两处可复现的缺口
 
 [节点探针](probes/auriga.mjs)运行现有 Windows 节点、独立 Codex daemon、HTTP 客户端和 WebSocket 订阅。回环模型只控制输出内容和释放时间，线程派生、等待、执行策略与通知由 Codex 处理。

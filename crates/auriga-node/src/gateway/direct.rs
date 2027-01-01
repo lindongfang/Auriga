@@ -9,7 +9,7 @@ use crate::{
         session::{Operation, SessionOwnerHook},
         store::{
             Workspace,
-            direct::{Action, Receipt, RequestKey},
+            direct::{Action, Receipt, RequestKey, TurnChange},
         },
         workspace,
     },
@@ -114,7 +114,8 @@ impl Node {
             let (domain, notice, idle_driver) = {
                 let Ok(mut a) = access.lock() else { return };
                 let (notice, driver) = match a.db.on_event(&id, epoch, event, now() + timeout) {
-                    Ok(Some(finished)) => finished,
+                    Ok(Some(TurnChange::Finished(notice, driver))) => (Some(notice), driver),
+                    Ok(Some(TurnChange::BackgroundEnded(driver))) => (None, driver),
                     Ok(None) => return,
                     Err(err) => {
                         eprintln!("无法记录会话事件 {err}");
@@ -125,18 +126,27 @@ impl Node {
                     return;
                 };
                 let viewed = domain.session_service().runtime().viewed(&id);
-                (domain, notice, (!viewed).then_some(driver))
+                let idle = !viewed && !a.db.running(&id);
+                (domain, notice, idle.then_some(driver))
             };
+            let id = id.clone();
             handle.spawn_blocking(move || {
-                let gate = domain.session_service().gate(&notice.session_id);
+                let gate = domain.session_service().gate(&id);
                 let Ok(_guard) = gate.lock() else { return };
-                if domain.owner_kind() == notice.owner_kind {
-                    let idle = idle_driver.filter(|_| {
-                        access
-                            .lock()
-                            .is_ok_and(|a| !a.db.running(&notice.session_id))
-                    });
-                    domain.on_turn_finished(&notice, idle.as_ref());
+                let idle = idle_driver.filter(|_| {
+                    access.lock().is_ok_and(|a| {
+                        !a.db.running(&id)
+                            && a.db
+                                .session(&id)
+                                .is_ok_and(|s| s.is_some_and(|s| s.lease_epoch == epoch))
+                    })
+                });
+                match notice {
+                    Some(notice) if domain.owner_kind() == notice.owner_kind => {
+                        domain.on_turn_finished(&notice, idle.as_ref());
+                    }
+                    None if let Some(driver) = idle => domain.release_if_unviewed(&id, &driver),
+                    _ => {}
                 }
             });
         })
@@ -504,14 +514,17 @@ type View = (String, auriga_harness::GuardedPlugin);
 fn attach(node: &Node, id: String) -> Result<View> {
     let gate = node.direct.session_service().gate(&id);
     let _guard = gate.lock().map_err(|_| CONFLICT)?;
-    let session = node.lock()?.db.session(&id)?.ok_or(FORBIDDEN)?;
+    let (session, running) = {
+        let a = node.lock()?;
+        (a.db.session(&id)?.ok_or(FORBIDDEN)?, a.db.running(&id))
+    };
     let w = node.workspace(&session.workspace_id)?;
     let driver = node
         .direct
         .probe(&session.driver_id, &w)
         .map_err(unavailable)?;
     let rt = node.direct.session_service().runtime();
-    if rt.attach_viewer(&id) && !session.busy() && session.native_ref.is_some() {
+    if rt.attach_viewer(&id) && !running && session.native_ref.is_some() {
         let spec = open_spec(w, session.native_ref);
         let sink = node.sink(id.clone(), session.lease_epoch);
         if let Err(err) = driver

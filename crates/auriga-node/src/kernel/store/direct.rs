@@ -1,17 +1,19 @@
 use super::{AccessStore, Change};
 use crate::kernel::approval::{NativeDecision, Pending};
-use crate::kernel::session::{RunningTurn, Session, TurnFinishedNotice};
+use crate::kernel::session::{
+    Observation, RunningTurn, Session, SessionSnapshot, TurnFinishedNotice,
+};
 use anyhow::{Result, ensure};
 use auriga_harness::GuardedPlugin;
 use auriga_plugin_spi::{
     EphemeralStreamEvent,
-    direct::{DriverEvent, Finish},
+    direct::{Activity, DriverEvent, Finish},
 };
 use auriga_protocol::OwnerKind;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
 pub struct RequestKey {
@@ -44,6 +46,11 @@ pub enum Action<'a> {
     Decide(&'a Pending, &'a NativeDecision, &'a str),
 }
 
+pub(crate) enum TurnChange {
+    Finished(TurnFinishedNotice, GuardedPlugin),
+    BackgroundEnded(GuardedPlugin),
+}
+
 pub(super) fn recover(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "
@@ -54,6 +61,18 @@ pub(super) fn recover(tx: &Transaction<'_>) -> Result<()> {
             WHERE state IN ('running','waiting_approval','waiting_input');",
     )?;
     Ok(())
+}
+
+pub(super) fn recover_observations(tx: &Transaction<'_>) -> Result<HashMap<String, Observation>> {
+    let mut query = tx.prepare(
+        "SELECT session_id FROM control_events WHERE topic='tasks_open' AND rowid IN (
+            SELECT max(rowid) FROM control_events WHERE topic IN ('tasks_open','tasks_settled')
+            GROUP BY session_id
+        ) AND session_id IN (SELECT session_id FROM managed_sessions WHERE state <> 'closed')",
+    )?;
+    Ok(query
+        .query_map([], |r| Ok((r.get(0)?, Observation::interrupted())))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn state(tx: &Transaction<'_>, id: &str, epoch: i64, value: &str) -> Result<()> {
@@ -75,6 +94,15 @@ fn state(tx: &Transaction<'_>, id: &str, epoch: i64, value: &str) -> Result<()> 
 }
 
 fn waiting(tx: &Transaction<'_>, id: &str, epoch: i64) -> Result<()> {
+    // 后台任务仍可交互，但不能把已经结束的主回合改回运行中。
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM managed_sessions WHERE session_id=? AND lease_epoch=?
+        AND state IN ('running','waiting_approval','waiting_input'))",
+        params![id, epoch],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
     let next: String = tx.query_row(
         "SELECT CASE WHEN count(*)=0 THEN 'running' WHEN max(scope='tool_call') THEN
                     'waiting_approval' ELSE 'waiting_input' END FROM approval_requests WHERE
@@ -83,6 +111,17 @@ fn waiting(tx: &Transaction<'_>, id: &str, epoch: i64) -> Result<()> {
         |r| r.get(0),
     )?;
     state(tx, id, epoch, &next)
+}
+
+fn invalidate(tx: &Transaction<'_>, approvals: &[String]) -> Result<()> {
+    for id in approvals {
+        tx.execute(
+            "UPDATE approval_requests SET decision='invalidated',decided_at=unixepoch()
+            WHERE approval_id=? AND decision IS NULL",
+            [id],
+        )?;
+    }
+    Ok(())
 }
 
 fn decide(
@@ -138,13 +177,32 @@ impl AccessStore {
         Ok(self.sessions(Some(id))?.pop())
     }
 
-    pub fn snapshot(&self, allowed: &HashSet<String>) -> Result<(Vec<Session>, Vec<&Pending>)> {
+    pub fn snapshot(
+        &self,
+        allowed: &HashSet<String>,
+        now: i64,
+    ) -> Result<(Vec<SessionSnapshot>, Vec<&Pending>)> {
         let mut sessions = self.sessions(None)?;
         sessions.retain(|s| allowed.contains(&s.workspace_id));
-        let approvals = self
+        let approvals: Vec<_> = self
             .pending
             .values()
-            .filter(|p| sessions.iter().any(|s| s.session_id == p.session_id))
+            .filter(|p| {
+                p.expires_at > now
+                    && sessions
+                        .iter()
+                        .any(|s| s.session_id == p.session_id && s.lease_epoch == p.lease_epoch)
+            })
+            .collect();
+        let main = Observation::default();
+        let sessions = sessions
+            .into_iter()
+            .map(|s| {
+                self.observations
+                    .get(&s.session_id)
+                    .unwrap_or(&main)
+                    .snapshot(s, &approvals)
+            })
             .collect();
         Ok((sessions, approvals))
     }
@@ -207,6 +265,16 @@ impl AccessStore {
         Ok(())
     }
 
+    pub(crate) fn check_writer(&self, id: &str, action: Option<&str>) -> Result<()> {
+        ensure!(
+            self.observations
+                .get(id)
+                .is_none_or(|s| s.allows_start(action)),
+            Conflict
+        );
+        Ok(())
+    }
+
     pub fn accept(
         &mut self,
         key: &RequestKey,
@@ -220,6 +288,14 @@ impl AccessStore {
             outcome: "accepted".into(),
         };
         self.write(|tx| {
+            if matches!(action, Action::Start(..) | Action::Close) {
+                // 切换租约会切断旧请求的回复路径。先完成原生回复或超时拒绝。
+                let pending = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM approval_requests WHERE session_id=? AND lease_epoch=? AND decision IS NULL)",
+                    params![id,epoch], |row| row.get::<_, bool>(0),
+                )?;
+                ensure!(!pending, Conflict);
+            }
             let change = match action {
                 Action::Create(s) => {
                     let count = tx.execute(
@@ -281,12 +357,20 @@ impl AccessStore {
             ensure!(count == 1, Conflict);
             Ok(((), change.then(|| Change::Session(id.into()))))
         })?;
+        if matches!(action, Action::Close) {
+            self.running.remove(id);
+            self.observations.remove(id);
+        }
         if let Action::Start(turn, driver) = action {
+            self.observations
+                .entry(id.to_owned())
+                .or_default()
+                .next_turn();
             self.running.insert(
                 id.to_owned(),
                 RunningTurn {
                     lease_epoch: receipt.lease_epoch,
-                    turn_id: turn.into(),
+                    turn_id: Some(turn.into()),
                     driver: driver.clone(),
                     seen_requests: HashSet::new(),
                 },
@@ -316,18 +400,81 @@ impl AccessStore {
         self.running.contains_key(id)
     }
 
+    fn update_activity(&mut self, id: &str, event: Activity) -> Result<Option<TurnChange>> {
+        let current = &self.observations[id];
+        let mut next = current.clone();
+        next.apply(&event);
+        if &next == current {
+            return Ok(None);
+        }
+        let ended: Vec<_> = self
+            .pending
+            .values()
+            .filter(|p| {
+                p.session_id == id && p.task_id.as_ref().is_some_and(|task| !next.contains(task))
+            })
+            .map(|p| p.approval_id.clone())
+            .collect();
+        let epoch = self.running[id].lease_epoch;
+        self.write(|tx| {
+            if !ended.is_empty() {
+                invalidate(tx, &ended)?;
+                waiting(tx, id, epoch)?;
+            }
+            Ok((
+                (),
+                Some(Change::Activity {
+                    session: id.to_owned(),
+                    settled: next.settled(),
+                }),
+            ))
+        })?;
+        for key in ended {
+            self.pending.remove(&key);
+        }
+        let release = self.running[id].turn_id.is_none() && !next.running();
+        self.observations.insert(id.to_owned(), next);
+        Ok(if release {
+            Some(TurnChange::BackgroundEnded(
+                self.running.remove(id).ok_or(Conflict)?.driver,
+            ))
+        } else {
+            None
+        })
+    }
+
     pub(crate) fn on_event(
         &mut self,
         id: &str,
         epoch: i64,
         event: DriverEvent,
         expires: i64,
-    ) -> Result<Option<(TurnFinishedNotice, GuardedPlugin)>> {
-        let active = self
+    ) -> Result<Option<TurnChange>> {
+        let lease = self
             .running
             .get(id)
-            .is_some_and(|turn| turn.lease_epoch == epoch);
-        if !active {
+            .filter(|turn| turn.lease_epoch == epoch);
+        let (task_id, event) = match event {
+            DriverEvent::Activity(_) if lease.is_none() => return Ok(None),
+            DriverEvent::Activity(Activity::Signal { task_id, event }) => {
+                if !self.observations[id].contains(&task_id)
+                    || !matches!(
+                        *event,
+                        DriverEvent::Interaction { .. }
+                            | DriverEvent::Dismiss(_)
+                            | DriverEvent::TimedOut(_)
+                            | DriverEvent::Stream(_)
+                            | DriverEvent::Extension(_)
+                    )
+                {
+                    return Ok(None);
+                }
+                (Some(task_id), *event)
+            }
+            DriverEvent::Activity(activity) => return self.update_activity(id, activity),
+            other => (None, other),
+        };
+        if task_id.is_none() && !lease.is_some_and(|turn| turn.turn_id.is_some()) {
             if !matches!(
                 &event,
                 DriverEvent::ExternalUpdated | DriverEvent::Diverged(_)
@@ -347,6 +494,7 @@ impl AccessStore {
         }
         let change = Some(Change::Session(id.into()));
         match event {
+            DriverEvent::Activity(_) => unreachable!("activity already routed"),
             DriverEvent::Bound(native) => {
                 ensure!(!native.is_empty() && native.len() <= 4096, "原生会话标识无效");
                 if self.session(id)?.and_then(|s| s.native_ref).as_ref() == Some(&native) {
@@ -403,6 +551,7 @@ impl AccessStore {
                         session_id: id.into(),
                         lease_epoch: epoch,
                         request_id,
+                        task_id,
                         kind,
                         title,
                         options,
@@ -413,12 +562,12 @@ impl AccessStore {
                 );
             }
             DriverEvent::TimedOut(request) => {
-                if let Some(p) = self.pending.values().find(|p| p.session_id == id && p.request_id == request).cloned() {
+                if let Some(p) = self.pending.values().find(|p| p.session_id == id && p.task_id == task_id && p.request_id == request).cloned() {
                     self.timeout(&p)?;
                 }
             }
             DriverEvent::Dismiss(request) => {
-                if let Some(p) = self.pending.values().find(|p| p.session_id == id && p.request_id == request).cloned() {
+                if let Some(p) = self.pending.values().find(|p| p.session_id == id && p.task_id == task_id && p.request_id == request).cloned() {
                     self.write(|tx| {
                         decide(tx, &p, "dismissed", None)?;
                         Ok(((), change))
@@ -432,26 +581,32 @@ impl AccessStore {
                     Finish::Cancelled => "cancelled",
                     Finish::Failed(_) => "failed",
                 };
+                let closed: Vec<_> = self.pending.values().filter(|p| {
+                    p.session_id == id && p.task_id.is_none()
+                }).map(|p| p.approval_id.clone()).collect();
                 self.write(|tx| {
                     state(tx, id, epoch, status)?;
-                    tx.execute(
-                        "UPDATE approval_requests SET decision='invalidated',decided_at=unixepoch()
-                    WHERE session_id=? AND lease_epoch=? AND decision IS NULL",
-                        params![id, epoch],
-                    )?;
+                    invalidate(tx,&closed)?;
                     Ok(((), change))
                 })?;
-                let turn = self.running.remove(id).ok_or(Conflict)?;
-                self.pending.retain(|_, p| p.session_id != id);
+                for key in closed {
+                    self.pending.remove(&key);
+                }
+                let turn = self.running.get_mut(id).ok_or(Conflict)?;
+                let turn_id = turn.turn_id.take().ok_or(Conflict)?;
+                let driver = turn.driver.clone();
+                if !self.observations[id].running() {
+                    self.running.remove(id);
+                }
                 if let Finish::Failed(text) = finish {
                     self.ephemeral(id, json!({"type":"error","text":text}))
                 }
-                return Ok(Some((TurnFinishedNotice {
+                return Ok(Some(TurnChange::Finished(TurnFinishedNotice {
                     session_id: id.to_owned(),
                     owner_kind: OwnerKind::Direct,
                     owner_id: id.to_owned(),
-                    turn_id: turn.turn_id,
-                }, turn.driver)));
+                    turn_id,
+                }, driver)));
             }
             DriverEvent::Stream(chunk) => {
                 let (role, text) = match chunk {
@@ -479,6 +634,7 @@ mod tests {
     use super::*;
     use crate::kernel::events::ReplayCheck;
     use crate::kernel::session::fixture::driver;
+    use auriga_plugin_spi::direct::Activity;
 
     fn key(n: u8) -> RequestKey {
         RequestKey {
@@ -518,6 +674,254 @@ mod tests {
     fn request(db: &mut AccessStore, expires: i64) -> Result<Pending> {
         db.on_event("s", 1, interaction(), expires)?;
         Ok(db.expired(expires).remove(0))
+    }
+
+    fn snapshot(db: &AccessStore, now: i64) -> Result<Value> {
+        let allowed = HashSet::from([db.workspaces()?.remove(0).workspace_id]);
+        let (sessions, approvals) = db.snapshot(&allowed, now)?;
+        Ok(json!({"session":sessions[0],"approvals":approvals}))
+    }
+
+    fn task(event: DriverEvent) -> DriverEvent {
+        DriverEvent::Activity(Activity::Signal {
+            task_id: "child".into(),
+            event: Box::new(event),
+        })
+    }
+
+    #[test]
+    fn child_approval_and_wake_do_not_reopen_or_mask_the_main_result() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        let emit = |db: &mut AccessStore, e| db.on_event("s", 1, e, i64::MAX);
+        let start = || DriverEvent::Activity(Activity::Started("child".into()));
+        let end = || DriverEvent::Activity(Activity::Ended("child".into()));
+        assert_eq!(snapshot(&db, 0)?["session"]["activity"]["scope"], "main");
+        emit(&mut db, task(interaction()))?;
+        assert!(db.pending.is_empty());
+        emit(&mut db, start())?;
+        let before = db.events().cursor();
+        emit(&mut db, start())?;
+        assert_eq!(db.events().cursor(), before);
+        let mut confirm = interaction();
+        if let DriverEvent::Interaction {
+            request_id, kind, ..
+        } = &mut confirm
+        {
+            *request_id = "parent".into();
+            *kind = "confirm".into();
+        }
+        emit(&mut db, confirm)?;
+        emit(&mut db, task(interaction()))?;
+        let data = snapshot(&db, 0)?;
+        assert_eq!(data["session"]["activity"]["status"], "waiting_approval");
+        assert_eq!(data["approvals"].as_array().unwrap().len(), 2);
+        let p = db
+            .pending
+            .values()
+            .find(|p| p.scope == "tool_call")
+            .unwrap()
+            .clone();
+        assert!(emit(&mut db, DriverEvent::Finished(Finish::Completed))?.is_some());
+        assert!(db.running("s"));
+        let data = snapshot(&db, 0)?;
+        assert_eq!(data["session"]["state"], "completed");
+        assert_eq!(data["session"]["activity"]["status"], "waiting_approval");
+        assert_eq!(data["approvals"].as_array().unwrap().len(), 1);
+        db.accept(
+            &key(4),
+            "s",
+            1,
+            Action::Decide(&p, &NativeDecision::Deny, "phone"),
+        )?;
+        assert_eq!(db.session("s")?.unwrap().state, "completed");
+        assert_eq!(
+            snapshot(&db, 0)?["session"]["activity"]["status"],
+            "running"
+        );
+        emit(&mut db, task(interaction()))?;
+        assert!(db.pending.is_empty());
+        let before = db.events().cursor();
+        let chunk = || DriverEvent::Stream(EphemeralStreamEvent::TextDelta("woken".into()));
+        emit(&mut db, chunk())?;
+        emit(&mut db, task(DriverEvent::Finished(Finish::Cancelled)))?;
+        assert_eq!(db.events().cursor(), before);
+        emit(&mut db, task(chunk()))?;
+        assert!(
+            matches!(db.events().replay_since(&before),ReplayCheck::Resume{missed_events} if missed_events.len()==1 && missed_events[0].payload.contains("woken"))
+        );
+        emit(&mut db, end())?;
+        assert!(!db.running("s"));
+        let before = db.events().cursor();
+        emit(&mut db, end())?;
+        emit(&mut db, start())?;
+        assert_eq!(db.events().cursor(), before);
+        let data = snapshot(&db, 0)?;
+        assert_eq!(
+            data["session"]["activity"],
+            json!({"scope":"tasks","sync":"current","status":"idle"})
+        );
+        assert_eq!(data["session"]["state"], "completed");
+        Ok(())
+    }
+
+    #[test]
+    fn pending_priority_uses_only_live_requests_and_never_replaces_an_unknown_state_with_idle()
+    -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        db.on_event(
+            "s",
+            1,
+            DriverEvent::Activity(Activity::Started("child".into())),
+            0,
+        )?;
+        let mut confirm = interaction();
+        if let DriverEvent::Interaction {
+            request_id, kind, ..
+        } = &mut confirm
+        {
+            *request_id = "reply".into();
+            *kind = "confirm".into();
+        }
+        db.on_event("s", 1, confirm, 25)?;
+        db.on_event("s", 1, task(interaction()), 10)?;
+        let status = |db: &AccessStore, t| -> Result<Value> {
+            Ok(snapshot(db, t)?["session"]["activity"]["status"].clone())
+        };
+        assert_eq!(status(&db, 1)?, "waiting_approval");
+        assert_eq!(status(&db, 10)?, "waiting_input");
+        assert_eq!(status(&db, 25)?, "running");
+        assert_eq!(snapshot(&db, 25)?["approvals"], json!([]));
+        db.on_event("s", 1, DriverEvent::Activity(Activity::Lost), 0)?;
+        assert_eq!(status(&db, 1)?, "waiting_input");
+        assert_eq!(db.pending.len(), 1);
+        assert_eq!(db.session("s")?.unwrap().state, "waiting_input");
+        db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
+        assert_eq!(snapshot(&db, 1)?["session"]["activity"]["sync"], "unknown");
+        assert_eq!(status(&db, 1)?, Value::Null);
+        drop(db);
+        let db = AccessStore::open(tmp.path(), None)?;
+        assert_eq!(status(&db, 1)?, Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_new_lease_can_reestablish_a_task_and_accept_its_requests() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        let start = || DriverEvent::Activity(Activity::Started("child".into()));
+        let end = || DriverEvent::Activity(Activity::Ended("child".into()));
+        let done = || DriverEvent::Finished(Finish::Completed);
+        db.on_event("s", 1, start(), 0)?;
+        db.on_event("s", 1, done(), 0)?;
+        db.on_event("s", 1, task(interaction()), i64::MAX)?;
+        let original = db.expired(i64::MAX).pop().unwrap();
+        assert!(db.accept(&key(8), "s", 1, Action::Close).is_err());
+        assert!(
+            db.accept(&key(8), "s", 1, Action::Start("new", &driver()))
+                .is_err()
+        );
+        assert!(db.approval(&original.approval_id).is_some());
+        db.accept(
+            &key(7),
+            "s",
+            1,
+            Action::Decide(&original, &NativeDecision::Deny, "phone"),
+        )?;
+        let next = db
+            .accept(&key(8), "s", 1, Action::Start("new", &driver()))?
+            .lease_epoch;
+        assert_eq!(snapshot(&db, 0)?["session"]["activity"]["sync"], "unknown");
+        assert!(db.approval(&original.approval_id).is_none());
+        assert!(
+            db.accept(
+                &key(9),
+                "s",
+                1,
+                Action::Decide(&original, &NativeDecision::Approve, "phone")
+            )
+            .is_err()
+        );
+        db.on_event("s", next, start(), 0)?;
+        db.on_event("s", next, done(), 0)?;
+        db.on_event("s", next, task(interaction()), i64::MAX)?;
+        let current = db.expired(i64::MAX).pop().unwrap();
+        assert_ne!(current.approval_id, original.approval_id);
+        let cursor = db.events().cursor();
+        db.on_event("s", 1, end(), 0)?;
+        db.on_event("s", 1, task(DriverEvent::Dismiss("request".into())), 0)?;
+        db.on_event("s", 1, DriverEvent::Activity(Activity::Lost), 0)?;
+        assert_eq!(db.events().cursor(), cursor);
+        assert!(db.approval(&current.approval_id).is_some());
+        db.on_event("s", next, end(), 0)?;
+        assert!(db.approval(&current.approval_id).is_none());
+        assert_eq!(snapshot(&db, 0)?["session"]["activity"]["status"], "idle");
+        drop(db);
+        let db = AccessStore::open(tmp.path(), None)?;
+        assert_eq!(snapshot(&db, 0)?["session"]["activity"]["status"], "idle");
+        Ok(())
+    }
+
+    #[test]
+    fn a_native_writer_keeps_its_channel_for_reads_and_releases_it_on_commit() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        db.on_event(
+            "s",
+            1,
+            DriverEvent::Activity(Activity::Writer {
+                task_id: "writer".into(),
+                read_only_actions: vec!["inspect".into()],
+            }),
+            0,
+        )?;
+        db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
+        db.check_writer("s", Some("inspect"))?;
+        assert!(db.check_writer("s", None).is_err());
+        assert!(db.check_writer("s", Some("compact")).is_err());
+        let end = || DriverEvent::Activity(Activity::Ended("writer".into()));
+        db.db.execute_batch("CREATE TEMP TRIGGER reject_activity BEFORE INSERT ON control_events BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+        let before = db.events().cursor();
+        assert!(db.on_event("s", 1, end(), 0).is_err());
+        assert_eq!(db.events().cursor(), before);
+        assert!(db.check_writer("s", None).is_err());
+        db.db.execute_batch("DROP TRIGGER reject_activity")?;
+        assert!(matches!(
+            db.on_event("s", 1, end(), 0)?,
+            Some(TurnChange::BackgroundEnded(_))
+        ));
+        db.check_writer("s", None)?;
+        assert_eq!(snapshot(&db, 0)?["session"]["activity"]["status"], "idle");
+        Ok(())
+    }
+
+    #[test]
+    fn unconfirmed_background_work_survives_restart_as_unknown_without_native_identifiers()
+    -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = begin(tmp.path())?;
+        let marker = "private-native-task-identity";
+        db.on_event(
+            "s",
+            1,
+            DriverEvent::Activity(Activity::Started(marker.into())),
+            0,
+        )?;
+        db.on_event("s", 1, DriverEvent::Finished(Finish::Completed), 0)?;
+        drop(db);
+        let db = AccessStore::open(tmp.path(), None)?;
+        let data = snapshot(&db, 0)?;
+        assert_eq!(data["session"]["state"], "completed");
+        assert_eq!(data["session"]["activity"]["status"], Value::Null);
+        assert_eq!(data["session"]["activity"]["sync"], "unknown");
+        assert!(db.snapshot(&HashSet::new(), 0)?.0.is_empty());
+        drop(db);
+        for file in std::fs::read_dir(tmp.path())? {
+            let bytes = std::fs::read(file?.path())?;
+            assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()));
+        }
+        Ok(())
     }
 
     #[test]
@@ -775,7 +1179,9 @@ mod tests {
         assert!(db.approval(&p.approval_id).is_some());
 
         db.db.execute_batch("DROP TRIGGER reject_finish")?;
-        let (notice, _) = db.on_event("s", 1, completed(), 0)?.unwrap();
+        let Some(TurnChange::Finished(notice, _)) = db.on_event("s", 1, completed(), 0)? else {
+            panic!("missing turn completion");
+        };
         assert_eq!(notice.session_id, "s");
         assert_eq!(notice.owner_kind, OwnerKind::Direct);
         assert_eq!(notice.owner_id, "s");
@@ -796,7 +1202,11 @@ mod tests {
         let active = db.session("s")?.unwrap();
         assert_eq!(active.lease_epoch, next.lease_epoch);
         assert_eq!(active.state, "running");
-        let (notice, _) = db.on_event("s", next.lease_epoch, completed(), 0)?.unwrap();
+        let Some(TurnChange::Finished(notice, _)) =
+            db.on_event("s", next.lease_epoch, completed(), 0)?
+        else {
+            panic!("missing next turn completion");
+        };
         assert_eq!(notice.turn_id, "next");
         Ok(())
     }

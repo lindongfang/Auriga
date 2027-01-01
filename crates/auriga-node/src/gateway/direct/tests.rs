@@ -133,6 +133,45 @@ async fn expired_reply_cannot_reach_a_replacement_turn() -> Result<()> {
 }
 
 #[test]
+fn background_holds_the_observer_until_the_last_task_ends() -> Result<()> {
+    use auriga_plugin_spi::direct::{Activity, DriverEvent, Finish};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, token, id) = setup(dir.path())?;
+        let view = attach(&node, id.clone())?;
+        execute(&node, &token, &key(2), turn(&id, 0, "wait"))?;
+        let sink = node.sink(id.clone(), 1);
+        for task in ["child", "sibling"] {
+            sink(DriverEvent::Activity(Activity::Started(task.into())));
+        }
+        sink(DriverEvent::Finished(Finish::Completed));
+        detach(&node, view)?;
+        sink(DriverEvent::Activity(Activity::Ended("child".into())));
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert!(!fixture::RELEASED.lock().unwrap().contains(&id));
+        assert_eq!(node.lock()?.db.session(&id)?.unwrap().state, "completed");
+        sink(DriverEvent::Activity(Activity::Ended("sibling".into())));
+        sink(DriverEvent::Activity(Activity::Ended("sibling".into())));
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert_eq!(
+            fixture::RELEASED
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| **s == id)
+                .count(),
+            1
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn last_viewer_and_completion_release_the_observer_once() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)

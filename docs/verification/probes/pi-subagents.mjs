@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { subscribe } from 'node:diagnostics_channel';
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHost, defaultDirectory, loadSdk } from '../../../crates/plugins/auriga-plugin-pi/host/auriga-pi-host.mjs';
@@ -123,8 +123,9 @@ async function awaitTerminal(s) {
 
 async function run(sdk, mode, track, enabled = true) {
   const s = trial = {
+    activities: [], streams: [],
     mode, track, requests: [], states: [], bus: [], bodies: [], interactions: [], creates: 0, opens: 0, wakes: 0,
-    job: ['foreground', 'background', 'question', 'discovery'].includes(mode),
+    job: ['foreground', 'background', 'question', 'discovery', 'continuation'].includes(mode),
   };
   const session = 'parent';
   const bus = sdk.createEventBus();
@@ -141,19 +142,33 @@ async function run(sdk, mode, track, enabled = true) {
       static create(...args) { s.creates++; return sdk.SessionManager.create(...args); }
       static open(...args) { s.opens++; return sdk.SessionManager.open(...args); }
     },
-    createAgentSessionServices(opts) {
-      return sdk.createAgentSessionServices({ ...opts, resourceLoaderOptions: { ...opts.resourceLoaderOptions, eventBus: bus } });
-    },
+    createEventBus: track ? () => bus : undefined,
     async createAgentSessionFromServices(opts) {
       const out = await sdk.createAgentSessionFromServices(opts);
       if (track) out.session.subscribe(e => watch(s, e));
       return out;
     },
-  }, ({ event }) => {
+  }, ({ event, task_id, turn }) => {
+    if (turn === 'followup') {
+      if (event.type === 'finished') s.followup = event;
+      return;
+    }
+    if (turn === 'tree' && event.type === 'finished') {
+      s.tree = event;
+      return;
+    }
+    if (turn === 'tree' && event.type === 'task_started' && event.task_id === s.runId) {
+      s.reconfirmed = true;
+      return;
+    }
+    if (event.type === 'tracking') s.tracking = true;
+    if (event.type.startsWith('task_')) s.activities.push([event.type, event.task_id, Boolean(s.finished)]);
+    if (s.finished && event.type === 'text') s.streams.push(task_id);
     if (event.type === 'finished') s.finished = event;
     if (event.type === 'bound') s.native = event.native;
     if (event.type === 'interaction') {
       s.interactions.push(event.kind);
+      s.interactionTask = task_id;
       void dispatch({ command: 'respond', session, interaction: event.request_id, reply: false });
     }
     if (event.name === 'setWidget') widget(s, event.detail);
@@ -169,10 +184,26 @@ async function run(sdk, mode, track, enabled = true) {
     assert.ok(!s.finished.error && !s.finished.cancelled, 'host error ' + mode);
     if (s.noRunner) {
       canClean = true;
-      assert.equal(mode, 'discovery', 'plugin did not locate host SDK');
+      assert.fail('plugin did not locate host SDK');
+    }
+    if (mode === 'continuation') {
+      await dispatch({
+        session, command: 'start', turn: 'tree', native: s.native, workspace: { cwd, trusted: true },
+        text: '', attachments: [], config: { action: 'get_tree' },
+      });
+      await waitFor('read-only tree', () => s.tree);
+      assert.ok(!s.tree.error && !s.tree.cancelled);
     }
     if (!canClean) await awaitTerminal(s);
     if (mode !== 'confirm') assert.ok(s.native);
+    if (mode === 'continuation') {
+      await dispatch({
+        session, command: 'start', turn: 'followup', native: s.native, workspace: { cwd, trusted: true },
+        text: 'followup', attachments: [], config: {},
+      });
+      await waitFor('next user turn', () => s.followup);
+      assert.ok(!s.followup.error && !s.followup.cancelled);
+    }
     if (s.native) {
       const path = sdk.SessionManager.findById(cwd, s.native, defaultDirectory(agent, cwd));
       s.entries = readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line).type);
@@ -181,11 +212,33 @@ async function run(sdk, mode, track, enabled = true) {
       mode, track, enabled, roles: s.requests.map(x => x.role), tools: mode === 'plain' ? s.tools : undefined,
       creates: s.creates, opens: s.opens, states: s.states, bus: s.bus, wakes: s.wakes, interactions: s.interactions,
       noRunner: s.noRunner, foregroundIds: s.foregroundIds, runnerExit: s.runnerExit,
-      questionAnswered: s.received, entries: s.entries?.length,
+      questionAnswered: s.received, entries: s.entries?.length, tracking: s.tracking,
+      reconfirmed: s.reconfirmed,
+      tasks: s.activities.map(([type, , after]) => (after ? 'after/' : 'before/') + type),
     }));
     assert.equal(s.bodies.length, s.requests.length);
+    assert.equal(Boolean(s.tracking), enabled && track && mode !== 'untrusted');
+    if (track && s.job) {
+      const started = s.activities.filter(([type]) => type === 'task_started').map(([, id]) => id);
+      const ended = s.activities.filter(([type]) => type === 'task_ended').map(([, id]) => id);
+      assert.ok(started.length > 0);
+      assert.equal(new Set(started).size, started.length);
+      assert.deepEqual(started.sort(), ended.sort());
+      if (s.runnerExit === 0) {
+        assert.ok(s.activities.some(([type, id, after]) => type === 'task_started' && id === s.runId && !after));
+        assert.ok(s.activities.some(([type, id, after]) => type === 'task_ended' && id === s.runId && after));
+        assert.ok(s.streams.length && s.streams.every(id => started.includes(id)));
+      }
+    }
     if (mode === 'plain' || mode === 'untrusted') assert.equal(s.requests.length, 1);
-    assert.deepEqual(s.interactions, mode === 'confirm' ? ['confirm'] : []);
+    assert.deepEqual(s.interactions, ['confirm', 'continuation'].includes(mode) ? ['confirm'] : []);
+    if (mode === 'continuation') {
+      assert.ok(s.reconfirmed, 'read-only tree action lost the in-flight child');
+      assert.ok(s.activities.some(([type, id, after]) => type === 'task_started' && id === s.interactionTask && after));
+      assert.equal(s.requests.length, 5);
+      assert.equal(s.creates, 1);
+      assert.equal(s.opens, 0);
+    }
     if (mode !== 'confirm') assert.equal(s.tools.includes('subagent'), enabled && mode !== 'untrusted');
     if (mode === 'foreground') {
       assert.deepEqual(s.requests.map(x => x.role), ['main', 'child', 'main']);
@@ -239,14 +292,24 @@ try {
   process.chdir(cwd);
   const sdk = await loadSdk();
   assert.equal(sdk.VERSION, '1.12.0');
-  if (discovery) await run(sdk, 'discovery', false);
+  if (process.argv.includes('--continuation')) {
+    writeFileSync(join(agent, 'extensions', 'wake.ts'), [
+      'export default function(pi) {',
+      '  let count = 0;',
+      '  pi.on("agent_start", async (_,ctx) => {',
+      '    if (++count === 2) await ctx.ui.confirm("wake", "confirm");',
+      '  });',
+      '}',
+    ].join('\n'));
+    await run(sdk, 'continuation', true);
+  } else if (discovery) await run(sdk, 'discovery', true);
   else {
     const plain = await run(sdk, 'plain', false, false);
     const installed = await pair(sdk, 'plain');
     const first = plain.requests[0], second = installed.requests[0];
     console.log(JSON.stringify({ comparison: 'plugin off/on', equalSystem: first.system === second.system,
       equalTools: first.tools === second.tools, toolCounts: [plain.tools.length, installed.tools.length] }));
-    await run(sdk, 'untrusted', false);
+    await run(sdk, 'untrusted', true);
     await pair(sdk, 'foreground');
     await pair(sdk, 'background');
     await run(sdk, 'question', true);
@@ -257,7 +320,17 @@ try {
   process.exitCode = 1;
 } finally {
   process.chdir(repo);
-  if (canClean) fixture.close();
-  else console.error('Runner not verified. Fixture retained at', dir);
+  if (canClean) {
+    // Let Windows release the extension's working directory between cleanup attempts.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fixture.close();
+        break;
+      } catch (error) {
+        if (error.code !== 'EBUSY' || attempt === 2) throw error;
+        await delay(500);
+      }
+    }
+  } else console.error('Runner not verified. Fixture retained at', dir);
 }
 process.exit(process.exitCode ?? 0);
