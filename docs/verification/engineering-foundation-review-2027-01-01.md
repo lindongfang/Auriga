@@ -113,7 +113,7 @@ for (const [method, path] of [['GET', '/api/v1/sessions'], ['POST', '/submit']])
 
 ### 10. 驱动注册表接受协议无法表达的 ID · A
 
-[注册表](../../crates/auriga-harness/src/lib.rs#L59)只拒绝空白和重复值，[协议解析](../../crates/auriga-protocol/src/lib.rs#L25)限制字符集，[节点查询](../../crates/auriga-node/src/session/mod.rs#L23)只接收已解析的 `DriverId`。
+[注册表](../../crates/auriga-harness/src/lib.rs#L59)只拒绝空白和重复值，[协议解析](../../crates/auriga-protocol/src/lib.rs#L25)限制字符集，原 `crates/auriga-node/src/session/mod.rs`（后随 [ADR 005](../decisions/005-plugin-spi-and-node-kernel.md) 迁至 [kernel/session/mod.rs](../../crates/auriga-node/src/kernel/session/mod.rs)）只接收已解析的 `DriverId`。
 
 在副本 `crates/auriga-node/tests/review_driver.rs` 新增测试，令 `id = "plugin.Acme"`，断言 `DriverRegistry::new().register(id, "Acme").is_err() || DriverId::parse(id).is_ok()`。运行 `cargo test --locked --offline -p auriga-node --test review_driver -- --nocapture` 退出 101，观测到 `register=Ok(())`、`parse=Err(InvalidCharacter('A'))`。当前两个内置 ID 都合法。建议在注册时拒绝无效 ID，并在节点层做两端契约测试，保持 Harness 零协议依赖。
 

@@ -24,7 +24,9 @@
     "verify": "npm run deps:check && npm run format && npm run lint && npm run typecheck && npm run arch:check && npm run secret-scan && npm run build && npm test"
   },
   "devDependencies": {
+    "@ast-grep/cli": "^0.51.4",
     "@types/node": "^24.10.1",
+    "parse5": "^8.1.1",
     "typescript": "^5.9.3"
   }
 }

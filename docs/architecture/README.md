@@ -12,6 +12,7 @@
 - [001 技术选型](../decisions/001-auriga-technology-selection.md)
 - [003 节点自包含运行时决策](../decisions/003-node-owned-orchestration.md)
 - [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md)
+- [005 统一插件 SPI、对等内置插件与节点四层底架决策](../decisions/005-plugin-spi-and-node-kernel.md)
 
 ## 权威架构专题
 

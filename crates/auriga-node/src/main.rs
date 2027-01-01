@@ -2,9 +2,9 @@
 
 //! `auriga-node` 独立后台节点进程入口。
 
+use auriga_node::bootstrap::assemble_default_node;
 use auriga_node::gateway::{GatewayConfig, WebAssetMode};
 use auriga_node::node_identity;
-use auriga_node::session::SessionService;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,12 +22,12 @@ fn main() {
     });
 
     if args.iter().any(|arg| arg == "--health-check") {
-        let service = SessionService::with_builtin_drivers();
+        let app = assemble_default_node("boot-health-check");
         println!(
-            "{} | mode={:?} | drivers={}",
+            "{} | mode={:?} | plugins={}",
             node_identity(),
             config.web_mode,
-            service.registered_driver_count()
+            app.direct.registered_plugin_count()
         );
         return;
     }

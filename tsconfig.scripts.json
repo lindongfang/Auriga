@@ -10,5 +10,15 @@
     "target": "ES2022",
     "types": ["node"]
   },
-  "include": ["scripts/**/*.mjs", "scripts/**/*.js", "test/**/*.mjs", "test/**/*.js"]
+  "include": [
+    "scripts/**/*.mjs",
+    "scripts/**/*.js",
+    "scripts/**/*.cjs",
+    "test/**/*.mjs",
+    "test/**/*.js",
+    "test/**/*.cjs",
+    "crates/plugins/auriga-plugin-pi/host/**/*.mjs",
+    "crates/plugins/auriga-plugin-pi/host/**/*.js",
+    "crates/plugins/auriga-plugin-pi/host/**/*.cjs"
+  ]
 }

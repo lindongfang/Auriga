@@ -2,7 +2,7 @@
 
 状态为 Draft。
 
-本文已结合 [000 产品总纲与三阶段边界](../requirements/000-auriga-product-roadmap.md)、一线实测探针 [harness-probe-2027-01-01.md](../verification/harness-probe-2027-01-01.md) 与 [004 架构裁剪与模块边界决策](004-architecture-pruning-and-boundaries.md) 完成收敛修订。
+本文已结合 [000 产品总纲与三阶段边界](../requirements/000-auriga-product-roadmap.md)、一线实测探针 [harness-probe-2027-01-01.md](../verification/harness-probe-2027-01-01.md)、[004 架构裁剪与模块边界决策](004-architecture-pruning-and-boundaries.md) 与 [005 统一插件 SPI、对等内置插件与节点四层底架决策](005-plugin-spi-and-node-kernel.md) 完成收敛修订。
 
 ## 目标
 
@@ -18,7 +18,7 @@
 | 控制与事件协议 | **HTTPS JSON 命令 + WebSocket（复合游标 `(node_boot_id, node_sequence)` + 一次性 `ws-ticket`）事件流** | 上行命令走标准 HTTP POST（强幂等、状态码清晰、大产物独立 HTTP GET）；下行实时推送走 WS（天然绕开 PWA SW 休眠断流与 HTTP/1.1 六连接池阻塞，高频输出 20–50ms 微批合并，应用层心跳探活，`boot_id` 变化触发显式 `RESET_REQUIRED` 回源，并支持未来远程终端复用） |
 | 认证与记住连接 | **一次扫码配对 + 双凭证（短期 `access_token` + 长期滚动 `refresh_token`）+ 一次性 `ws-ticket`** | 同源 Tailscale HTTPS Web/PWA 走持久化 `HttpOnly/Secure/SameSite=Strict` Cookie；桌面端（OS 密钥环）、跨站多节点、独立静态托管与局域网 HTTP 降级端走受控 CORS 的 JSON Body 续期；安全上下文用 `navigator.locks` + `BroadcastChannel` 互斥刷新，局域网明文 HTTP 降级走 `BroadcastChannel` 协调 + 服务端 10–15s 并发宽限期防多标签页自杀；到期前经 WS `auth.renew` 原地无断流续期 |
 | 远程网络路径 | 局域网 + Tailscale/VPN（推荐 Tailscale Serve HTTPS + WSS；仅信任本机 `127.0.0.1` 的 `X-Forwarded-Proto`） | 首版不做公网暴露、NAT 穿透或自建公网 Relay；局域网明文 HTTP 诚实降级为非 PWA 普通网页 + Body 续期并显式提示风险 |
-| Harness 运行时 | `auriga-harness` 内置 `builtin.codex`（AF_UNIX WebSocket 直连官方共享 `codex app-server daemon`）与 `builtin.pi`（单进程共享 `auriga-pi-host` 加载 Pi 官方 SDK） | 开放 `DriverId` + 三环插件契约（Core + Standard Slots + Open Extension）与结构化意图原生翻译；预留后续外部子进程插件（stdio JSON-RPC）桥接 |
+| Harness 运行时 | 统一纯契约 `auriga-plugin-spi` + 通用宿主 `auriga-harness`（`PluginHost` + `GuardedPlugin`）+ 对等独立内置插件 `crates/plugins/auriga-plugin-codex`（共享官方 daemon）与 `auriga-plugin-pi`（内聚私有 `host/auriga-pi-host.mjs` Pi SDK 宿主） | 开放 `DriverId` + 三环插件契约（Core + Standard Slots + Open Extension）与结构化意图原生翻译；内置与外部子进程插件 100% SPI 同构，仅在 `auriga-node::bootstrap::plugins` 静态装配 |
 | 协议与类型共享 | `auriga-protocol`（Rust Serde 定义 + 自动导出 TS 类型校验） | 前后端单一事实源，防止 DTO 漂移 |
 | 前端共享代码 | React、TypeScript、Vite、TanStack Query + 按节点隔离小型事件 store；`npm workspaces` | `packages/auriga-client` + `packages/auriga-ui`（1 套共享业务源码） |
 | 前端产物与交付 | **2 份裁剪构建产物**：`apps/web`（纯净 Web/PWA 产物，零 Tauri 依赖）+ `apps/desktop`（Tauri 2 薄桌面壳，无 SW） | 支持前后端一体部署（`auriga-node` 内嵌/挂载 Web 产物）、后端纯无头自部署（`--no-web`）与桌面端打包；首期手机走 Web/PWA，Tauri Mobile 保持代码兼容、打包后置 |
@@ -53,7 +53,7 @@
 
 - Linux 与 macOS 后台节点实现（架构已通过 `auriga-platform` 条件编译预留，首版只实现 Windows）
 - 默认 mTLS 认证路径与“把全部命令混跑在单一全双工 RPC WebSocket”（控制命令仍走强幂等标准 HTTP POST，WebSocket 专责事件推送、原地续期与未来终端扩展；企业原生桌面端 mTLS 可按需叠加）
-- 独立签名子进程插件基础设施与第三方插件市场（协议与 `DriverRegistry` 已预留 `ExternalPluginDriver` 桥接位，首版先内置 `codex` 与 `pi` 双驱动）
+- 第三方不可信插件市场（统一契约 `auriga-plugin-spi` 与 `auriga-harness::PluginHost` 已就绪本地受信任外部子进程插件桥接位，首版默认内置 `codex` 与 `pi` 双官方插件）
 - Tauri 2 Mobile 原生安装包（Android APK / iOS IPA）构建与签名流水线（前端与通信层保持兼容，首期手机走 Web/PWA）
 - 公网暴露、NAT 穿透、自建公网 Relay 服务与多租户云同步
 - Wasmtime/WASI 扩展宿主、PostgreSQL、Kafka、NATS、Redis 与中央 `auriga-server`

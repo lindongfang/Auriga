@@ -66,5 +66,5 @@
 
 - **确定性调度与状态机测试**：对 DAG 拓扑校验、并行就绪、重试退避、`loop` 上限、checkpoint 回滚、幂等防重和重启恢复运行基于 Fake Harness 的自动化测试。
 - **真实端到端切片验证**：在 Windows 节点结合真实 Codex CLI / Pi 验证完整垂直切片（含切入对话纠偏、手机端审批和节点强杀重启恢复）。
-- **架构与模块对齐**：已按三阶段需求完成技术栈与模块架构裁剪，对应决策与权威架构见 [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md) 与 [阶段 3：节点内流程编排设计](../architecture/auriga-workflow-orchestration.md)。
+- **架构与模块对齐**：已按三阶段需求完成技术栈、统一插件 SPI 与节点四层底架定版，对应决策与权威架构见 [004 架构裁剪与模块边界决策](../decisions/004-architecture-pruning-and-boundaries.md)、[005 统一插件 SPI、对等内置插件与节点四层底架决策](../decisions/005-plugin-spi-and-node-kernel.md) 与 [阶段 3：节点内流程编排设计](../architecture/auriga-workflow-orchestration.md)。
 - **验证留痕**：所有命令、输出与跳过项风险统一记录到 `docs/verification/`。

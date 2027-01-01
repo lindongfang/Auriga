@@ -9,8 +9,14 @@ const extensions = new Set([
   '.rs',
   '.ts',
   '.tsx',
+  '.mts',
+  '.cts',
   '.js',
   '.mjs',
+  '.cjs',
+  '.jsx',
+  '.html',
+  '.htm',
   '.json',
   '.toml',
   '.yml',
@@ -38,7 +44,7 @@ async function collectFiles(directory) {
     const fullPath = join(directory, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await collectFiles(fullPath)));
-    } else if (extensions.has(extname(entry.name))) {
+    } else if (extensions.has(extname(entry.name).toLowerCase())) {
       files.push(fullPath);
     }
   }

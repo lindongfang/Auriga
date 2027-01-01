@@ -1,9 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/auriga-protocol",
     "crates/auriga-platform",
+    "crates/auriga-plugin-spi",
+    "crates/auriga-protocol",
     "crates/auriga-harness",
+    "crates/plugins/auriga-plugin-codex",
+    "crates/plugins/auriga-plugin-pi",
     "crates/auriga-node",
     "apps/desktop/src-tauri",
 ]

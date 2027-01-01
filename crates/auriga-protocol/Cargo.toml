@@ -5,5 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+auriga-plugin-spi = { path = "../auriga-plugin-spi" }
+
 [lints]
 workspace = true
