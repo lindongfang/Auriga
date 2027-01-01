@@ -2195,6 +2195,7 @@ export async function runArchitectureCheck(rootDir = process.cwd()) {
   const cargoMetaRun = spawnSync('cargo', ['metadata', '--locked', '--format-version', '1'], {
     cwd: rootDir,
     encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
   });
   if (cargoMetaRun.status !== 0) {
     violations.push(`cargo metadata --locked failed: ${cargoMetaRun.stderr.trim()}`);

@@ -306,11 +306,19 @@ export class NodeConnection {
     return value;
   }
 
-  private invalidate(deviceId: string) {
-    if (this.device()?.deviceId === deviceId) this.storage.removeItem(this.key);
+  private async invalidate(deviceId: string) {
     this.access = undefined;
     this.scope.cursor = null;
-    this.update({ status: 'revoked' });
+    try {
+      await this.storage.sync?.();
+      if (this.device()?.deviceId === deviceId) {
+        this.storage.removeItem(this.key);
+        await this.storage.sync?.();
+      }
+    } catch {
+      // If the OS store cannot be read, leave any newer device binding alone.
+    }
+    if (!this.closed) this.update({ status: 'revoked' });
   }
 
   private async authorize(deviceId: string) {
@@ -318,7 +326,7 @@ export class NodeConnection {
       return await this.refresh(deviceId);
     } catch (error) {
       if (!this.closed && error instanceof RequestFailure && [401, 403].includes(error.status)) {
-        this.invalidate(deviceId);
+        await this.invalidate(deviceId);
         return;
       }
       throw error;

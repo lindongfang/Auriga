@@ -91,8 +91,20 @@ export async function copyPublicWithoutOverwrite(publicDir, distDir, rootDir = p
   return conflicts;
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+/**
+ * @param {string} source
+ * @param {string} output
+ * @param {string} dist
+ */
+function browserImports(source, output, dist) {
+  return source.replaceAll(/from (['"])@auriga\/(client|ui)\1/g, (_match, _quote, name) => {
+    const module = join(dist, name === 'ui' ? 'client/ui' : 'client', 'index.js');
+    const path = relative(dirname(output), module).replaceAll('\\', '/');
+    return "from '" + (path.startsWith('../') ? path : './' + path) + "'";
+  });
+}
+
+export async function buildFrontends() {
   const rootDir = process.cwd();
   const rootPkg = JSON.parse(await readFile(join(rootDir, 'package.json'), 'utf8'));
   const workspaceDirs = await discoverWorkspaceDirs(
@@ -117,15 +129,29 @@ if (isMain) {
   }
 
   const client = resolve('packages/auriga-client/dist');
-  for (const file of await readDirectoryFiles(client)) {
-    if (!file.relPath.endsWith('.js')) continue;
-    const output = join(webDist, 'client', file.relPath);
-    await mkdir(dirname(output), { recursive: true });
-    await writeFile(output, file.content, { flag: 'wx' });
+  const shared = resolve('packages/auriga-ui/assets');
+  const shell = await readFile(join(shared, 'shell.html'), 'utf8');
+  for (const dist of [webDist, desktopDist]) {
+    for (const file of await readDirectoryFiles(dist)) {
+      if (!file.relPath.endsWith('.js')) continue;
+      const output = join(dist, file.relPath);
+      await writeFile(output, browserImports(file.content, output, dist));
+    }
+    for (const { folder, target } of [
+      { folder: client, target: 'client' },
+      { folder: resolve('packages/auriga-ui/dist'), target: 'client/ui' },
+    ]) {
+      for (const file of await readDirectoryFiles(folder)) {
+        if (!file.relPath.endsWith('.js')) continue;
+        const output = join(dist, target, file.relPath);
+        await mkdir(dirname(output), { recursive: true });
+        await writeFile(output, browserImports(file.content, output, dist), { flag: 'wx' });
+      }
+    }
+    for (const asset of ['pairing.css', 'sky.svg']) {
+      await copyFile(join(shared, asset), join(dist, asset), constants.COPYFILE_EXCL);
+    }
   }
-  const entry = join(webDist, 'pairing.js');
-  const source = await readFile(entry, 'utf8');
-  await writeFile(entry, source.replaceAll(/from (['"])@auriga\/client\1/g, "from './client/index.js'"));
 
   const conflicts = [
     ...(await copyPublicWithoutOverwrite(resolve(rootDir, 'apps/web/public'), webDist, rootDir)),
@@ -147,6 +173,9 @@ if (isMain) {
       console.error(`build failed: missing required HTML entrypoint ${entryRel}`);
       process.exit(1);
     }
+    const page = await readFile(entryAbs, 'utf8');
+    if (!page.includes('<!--auriga-->')) throw new Error(`Cannot mount shell in ${entryRel}`);
+    await writeFile(entryAbs, page.replace('<!--auriga-->', () => shell));
   }
 
   // Web 产物边界与 SW 字节一致 + 运行时多监听器放行自检
@@ -209,17 +238,24 @@ if (isMain) {
   }
 
   // 校验随双端发布的全部静态/入口脚本均无未受控 navigator.locks 调用
-  const wrapper = 'apps/web/dist/client/auth/refresh-lock.js';
-  const builtWrapper = await readFile(wrapper);
-  if (!builtWrapper.equals(await readFile(join(client, 'auth/refresh-lock.js')))) {
-    throw new Error('Web refresh lock must match the compiled SDK wrapper');
+  const wrappers = ['apps/web', 'apps/desktop'].map((app) => app + '/dist/client/auth/refresh-lock.js');
+  for (const wrapper of wrappers) {
+    const builtWrapper = await readFile(wrapper);
+    if (!builtWrapper.equals(await readFile(join(client, 'auth/refresh-lock.js')))) {
+      throw new Error(`${wrapper} must match the compiled SDK wrapper`);
+    }
   }
-  const distLockViolations = validateNoRawNavigatorLocks(distScripts, [wrapper]);
+  const distLockViolations = validateNoRawNavigatorLocks(distScripts, wrappers);
   if (distLockViolations.length > 0) {
     console.error(distLockViolations.join('\n'));
     process.exit(1);
   }
 
+  return { webDist, desktopDist };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { webDist, desktopDist } = await buildFrontends();
   runStep('cargo', ['build', '--locked', '--workspace'], 'build Rust workspace');
   runStep(
     'cargo',

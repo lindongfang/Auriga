@@ -7,7 +7,11 @@ publish.workspace = true
 
 [dependencies]
 auriga-protocol = { path = "../../../crates/auriga-protocol" }
-auriga-platform = { path = "../../../crates/auriga-platform" }
+auriga-platform = { path = "../../../crates/auriga-platform", features = ["secrets"] }
+tauri = { version = "2", features = ["custom-protocol", "wry"], default-features = false }
+
+[build-dependencies]
+tauri-build = "2"
 
 [lints]
 workspace = true

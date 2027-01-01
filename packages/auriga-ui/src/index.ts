@@ -24,3 +24,4 @@ export type { SessionViewMode, SessionViewSpec } from './features/sessions/sessi
 export { NODES_FEATURE_ID } from './features/nodes/index.js';
 export { APPROVALS_FEATURE_ID } from './features/approvals/index.js';
 export { WORKSPACE_FEATURE_ID } from './features/workspace/index.js';
+export { mountAuriga } from './features/nodes/mount.js';
