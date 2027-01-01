@@ -1,4 +1,4 @@
-# Verification
+# 验证记录
 
 每次验证按 `<id>-<run>.md` 记录，结果使用 `PASS`、`FAIL` 或 `PARTIAL`。
 
