@@ -6,10 +6,56 @@
 
 | 验收项 | 本轮结果 | 还不能据此断言的内容 |
 | --- | --- | --- |
-| 直聊状态与子 Agent | Pi 实际失败重试、Codex 子审批、慢网并发、重启后的未知提示通过。双待办在真实存储与客户端显示层分别验证 | 同一真实驱动没有在同一会话里同时产生两种人工请求。慢网修正后未再次用物理手机操作 |
+| 直聊状态与子 Agent | Pi 实际失败重试、Codex 子审批、慢网并发、重启后的未知提示通过。[Codex 同一会话双待办](#codex-同一会话双待办)的两种到达顺序均通过 | 慢网修正后使用独立的桌面和手机宽度浏览器复验，尚未用物理手机复测 |
 | 状态跟踪不干扰缓存 | 样本内未发现额外模型请求、宿主或会话恢复。系统提示、工具和稳定历史前缀相同 | Codex 未统计每个系统写调用和冷启动进程树。独立任务带动态标识，不能声称所有请求体完全相同。回环服务没有线上缓存命中率数据 |
 
-两项保留 PARTIAL。当前产品改动仅限客户端对快照与事件的处理。没有改动驱动、权限、鉴权、数据库结构、模型配置或用户安装的插件。
+同一会话的审批与提问并存已通过真实驱动验证。两项总体验收仍保留 PARTIAL，分别缺少慢网修正后的物理手机复验和完整的缓存计量。此次补测只改验证脚本与记录。
+
+## Codex 同一会话双待办
+
+2027-01-02，基于 `faab133`，Windows x64、Codex CLI 0.180.0 和 Edge 159.0.4402.78。运行[双待办探针](probes/codex-pending.mjs)。节点、内置驱动、官方 app-server、父子线程和两个独立的浏览器配置均为真实程序。仅模型响应由本机回环服务按步骤返回，以便控制请求先后和子任务结束时机。
+
+Codex 在默认模式开启提问功能的对照中返回 `isBlocking=false`，不满足待回复条件。探针先经节点完成一轮普通对话，再用官方 `thread/settings/update` 仅将这个隔离线程设为 Plan 模式。下一轮仍由 Auriga 发起。主线程提出阻塞问题，子线程申请执行 `Get-Location`。没有修改个人配置、生产代码或原生事件。Pi 没有原生工具审批，扩展确认也归入待回复。
+
+| 观察时刻 | 先到命令审批 | 先到提问 |
+| --- | --- | --- |
+| 第一条请求出现 | 待审批，1 张卡片 | 待回复，1 张卡片 |
+| 两条请求并存，手机宽度页面刷新前后 | 待审批，2 张卡片 | 待审批，2 张卡片 |
+| 手机宽度页面拒绝命令 | 待回复，原提问保留 | 待回复，原提问保留 |
+| 桌面回答 `Two`，主回合完成，子任务仍在运行 | 运行中，0 张卡片 | 运行中，0 张卡片 |
+| 子任务结束 | 空闲，0 张卡片 | 空闲，0 张卡片 |
+
+每一步均核对节点快照、1280 和 390 像素页面的列表与详情，窄屏配置 160 毫秒模拟网络延迟。两条请求属于同一会话和租约，审批 ID 不同。刷新后用原生 `thread/read` 确认父子关系，主线程为 `waitingOnUserInput`，子线程为 `waitingOnApproval`。回环服务分别收到拒绝结果和选项 `Two`，再与原生日志核对回合 ID 和完成事件。另一设备用新的幂等键重交已处理的审批和提问，均收到 HTTP 409。
+
+测试覆盖主线程提问与子线程审批，未假定两个子线程都能向用户发起请求。上一轮真实手机证据见[真机复验](session-activity-v01.md#桌面与手机真机复验)。本次不测线上模型决策或缓存命中率。
+
+### 单独复跑双待办
+
+使用下文的 Windows 工具版本，安装 Edge、Codex CLI 和受管 Pi。共用的测试环境会检查 Pi 安装。选择短路径工作树，以便 Codex 的本机套接字路径符合 Windows 限制。不需要构建缓存对照的旧节点。
+
+```powershell
+npm ci --no-audit --no-fund --prefer-offline
+npm run build
+node docs/verification/probes/codex-pending.mjs
+```
+
+两种顺序各输出 7 行 `PASS`，包括 `both native waits and mobile reload with 160 ms latency` 和 `native turn IDs, command denied, answer Two, duplicate decisions rejected (409)`。脚本在页面可见时才读取状态，窄屏先展开侧栏核对列表，再收起侧栏核对详情与卡片。
+
+独立复核在临时副本中将刷新后的两张卡片设为 `visibility: hidden`，发现默认的 `checkVisibility()` 仍返回真。补上 CSS 可见性和透明度检查后，相同反例在等待两张卡片时按预期失败。首次失败时未决请求拖住了隔离守护进程，已中断这两个测试回合并停止该进程。探针现在遇到断言失败会先尝试中断仍在执行的测试回合。
+
+复用同一套辅助函数的回归命令如下。Codex 的后台任务、审批、迟到审批与撤销均通过。Pi 的桌面与手机宽度页面均在唤醒时显示运行中，结束后显示空闲。
+
+```powershell
+node docs/verification/probes/auriga.mjs
+node docs/verification/probes/auriga.mjs --approval
+node docs/verification/probes/auriga.mjs --late-approval
+node docs/verification/probes/auriga.mjs --withdraw
+node docs/verification/probes/pi-node.mjs --discovery --ui --wake-tree --wake-input
+npm run verify
+npm run test:integration
+```
+
+全仓 8 项检查、66 项 Rust 测试、47 项 Node.js 测试通过。集成命令输出 `Passed 7 integration runs`。本次补测未重跑缓存对照和 15 分钟跨期续签，未改变这两项已有结论。
 
 ## 缓存对照
 

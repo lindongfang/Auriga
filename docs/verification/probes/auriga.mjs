@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { Duplex } from 'node:stream';
-import WebSocket from 'ws';
-import { once, on } from 'node:events';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { withDrivers } from '../../../crates/auriga-node/tests/driver-fixture.mjs';
 import { start, subscribed } from '../../../crates/auriga-node/tests/node-fixture.mjs';
+import { nativeComplete, records, withDaemon } from './codex-fixture.mjs';
 
 const withdraw = process.argv.includes('--withdraw');
 const late = withdraw || process.argv.includes('--late-approval');
@@ -75,28 +73,7 @@ async function waitFor(label, ready) {
 }
 
 async function inspectPending(env, parentId, sample, settle) {
-  const sock = join(env.CODEX_HOME, 'app-server-control', 'app-server-control.sock');
-  const proxy = spawn('codex.exe', ['app-server', 'proxy', '--sock', sock], { env, windowsHide: true });
-  const ws = new WebSocket('ws://localhost/', {
-    createConnection: () => Duplex.from({ readable: proxy.stdout, writable: proxy.stdin }),
-    handshakeTimeout: 5000,
-  });
-  const messages = on(ws, 'message', { close: ['close'], signal: AbortSignal.timeout(8000) });
-  async function rpc(id, method, params) {
-    ws.send(JSON.stringify({ id, method, params }));
-    for (;;) {
-      const msg = await messages.next();
-      assert.ok(!msg.done, 'Fixture daemon closed');
-      const reply = JSON.parse(msg.value[0]);
-      if (reply.id !== id || reply.method) continue;
-      assert.ok(!reply.error, method + ' failed');
-      return reply.result;
-    }
-  }
-  try {
-    await once(ws, 'open');
-    await rpc(1, 'initialize', { clientInfo: { name: 'auriga_probe', title: 'Probe', version: '1' } });
-    ws.send(JSON.stringify({ method: 'initialized' }));
+  await withDaemon(env, async rpc => {
     async function childStatus(id) {
       const { thread } = await rpc(id, 'thread/read', { threadId: childId, includeTurns: false });
       assert.equal(thread.id, childId);
@@ -118,31 +95,13 @@ async function inspectPending(env, parentId, sample, settle) {
       if (!late) await interrupt(parentId).catch(() => {});
       throw error;
     }
-  } finally {
-    ws.terminate();
-    await messages.return();
-    proxy.stdin.end();
-  }
+  });
 }
 
 function started(home, id) {
   const record = records(home, id).find(line => line.payload?.type === 'task_started');
   assert.ok(record?.payload.turn_id, 'Missing fixture turn');
   return record.payload.turn_id;
-}
-
-function records(home, id) {
-  const sessions = join(home, 'sessions');
-  const log = readdirSync(sessions, { recursive: true }).find(x => x.endsWith(id + '.jsonl'));
-  if (!log) return [];
-  const lines = readFileSync(join(sessions, log), 'utf8').split('\n').slice(0, -1);
-  return lines.map(line => JSON.parse(line));
-}
-
-function nativeComplete(home, id, expected) {
-  return records(home, id).some(({ type, payload }) => {
-    return type === 'event_msg' && payload?.type === 'task_complete' && payload.last_agent_message === expected;
-  });
 }
 
 await withDrivers(async fixture => {

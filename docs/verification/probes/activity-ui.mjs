@@ -28,7 +28,7 @@ async function check(tab, status) {
   }, 'list, detail and result ' + status);
 }
 
-export async function clients(node, dir, run) {
+export async function pairedClients(node, dir, run) {
   function profile(width) {
     const temp = join(dir, 'edge-' + width);
     mkdirSync(temp);
@@ -38,16 +38,22 @@ export async function clients(node, dir, run) {
     const desktop = await pair(node, open);
     await withEdge(profile(390), { width: 390 }, async mobile => {
       const phone = await pair(node, mobile);
-      await run(async (phase, status) => {
-        await Promise.all([check(desktop, status), check(phone, status)]);
-        if (phase === 'held') {
-          const previous = await phone.read(() => performance.timeOrigin);
-          await phone.act('Page.reload', { ignoreCache: true });
-          await until(async () => await phone.read(() => performance.timeOrigin) > previous, 'new page');
-          await check(phone, status);
-        }
-        console.log('PASS desktop + mobile', phase, status);
-      });
+      await run(desktop, phone);
+    });
+  });
+}
+
+export async function clients(node, dir, run) {
+  await pairedClients(node, dir, async (desktop, phone) => {
+    await run(async (phase, status) => {
+      await Promise.all([check(desktop, status), check(phone, status)]);
+      if (phase === 'held') {
+        const previous = await phone.read(() => performance.timeOrigin);
+        await phone.act('Page.reload', { ignoreCache: true });
+        await until(async () => await phone.read(() => performance.timeOrigin) > previous, 'new page');
+        await check(phone, status);
+      }
+      console.log('PASS desktop + mobile', phase, status);
     });
   });
 }
