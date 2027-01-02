@@ -152,7 +152,9 @@ test('stream consumers resume in order, deduplicate and request history on evict
   const changes = new EventTarget();
   /** @type {unknown[]} */
   const seen = [];
-  const unsubscribe = client.subscribe((data) => {
+  const unsubscribe = client.subscribe((data, position) => {
+    if (data.type === 'changed') assert.deepEqual(position, { nodeBootId: 'boot', nodeSequence: 1 });
+    if (data.type === 'reset') assert.equal(position, null);
     seen.push(data.type);
     changes.dispatchEvent(new Event('change'));
   });
@@ -166,10 +168,19 @@ test('stream consumers resume in order, deduplicate and request history on evict
     await done;
   }
   await deliver({ type: 'RESET_REQUIRED', cursor: cursor(0) });
+  assert.deepEqual(await client.waitForSnapshot(cursor(0)), { nodeBootId: 'boot', nodeSequence: 0 });
+  let ready = false;
+  const replay = client.waitForSnapshot(cursor(4)).then(() => { ready = true; });
   const event = { cursor: cursor(1), data: { type: 'changed' } };
   await deliver({ type: 'events', events: [event, event], cursor: cursor(1) });
+  assert.equal(ready, false);
   await deliver({ type: 'events', events: [], cursor: cursor(4), history_required: true });
+  await replay;
+  assert.equal(ready, true);
+  await assert.rejects(client.waitForSnapshot({ ...cursor(4), node_boot_id: 'previous' }));
   assert.deepEqual(seen, ['reset', 'changed', 'reset']);
+  const pending = client.waitForSnapshot(cursor(5));
   unsubscribe();
   client.close();
+  await assert.rejects(pending);
 });

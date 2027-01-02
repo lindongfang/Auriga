@@ -7,8 +7,6 @@ pub use start::Options;
 use auriga_harness::PluginHost;
 
 use crate::domains::direct::DirectChatDomain;
-use crate::kernel::approval::ApprovalEngine;
-use crate::kernel::events::EventHub;
 use crate::kernel::runtime::PluginRuntimeFacade;
 use crate::kernel::session::SessionService;
 use crate::kernel::store::{BootRecoveryContext, RecoveryContributor, RecoveryReport, WriteTx};
@@ -39,27 +37,13 @@ impl RecoveryCoordinator {
     }
 }
 
-/// 节点装配结果骨架。
-pub struct NodeApp {
-    /// 阶段 1 直接对话领域入口。
-    pub direct: DirectChatDomain,
-    /// 横向独立审批引擎。
-    pub approval: ApprovalEngine,
-    /// 节点单调事件定序中枢。
-    pub events: EventHub,
-}
-
-/// 按默认配置装配包含内置官方插件与横向内核的节点应用骨架。
-pub fn assemble_default_node(boot_id: impl Into<String>) -> NodeApp {
+/// 装配直聊域，控制事件和待审批请求由已打开的节点存储持有。
+pub fn assemble_default_node() -> DirectChatDomain {
     let mut host = PluginHost::new();
     plugins::register_builtin_plugins(&mut host).expect("默认内置官方插件注册不应冲突");
     let runtime = PluginRuntimeFacade::new(host);
     let session = SessionService::new(runtime);
-    NodeApp {
-        direct: DirectChatDomain::new(session),
-        approval: ApprovalEngine::new(),
-        events: EventHub::new(boot_id, 256, 1024),
-    }
+    DirectChatDomain::new(session)
 }
 
 #[cfg(test)]
@@ -69,22 +53,19 @@ mod tests {
 
     #[test]
     fn default_assembly_matches_enabled_builtin_plugin_features() {
-        let app = assemble_default_node("boot-test-1");
+        let direct = assemble_default_node();
         let codex = DriverId::parse("builtin.codex").expect("合法驱动标识");
         let pi = DriverId::parse("builtin.pi").expect("合法驱动标识");
         let missing = DriverId::parse("plugin.acme.unknown").expect("合法外部驱动标识");
 
         let expected_count = usize::from(cfg!(feature = "builtin-codex"))
             + usize::from(cfg!(feature = "builtin-pi"));
-        assert_eq!(app.direct.registered_plugin_count(), expected_count);
+        assert_eq!(direct.registered_plugin_count(), expected_count);
         assert_eq!(
-            app.direct.supports_driver(&codex),
+            direct.supports_driver(&codex),
             cfg!(feature = "builtin-codex")
         );
-        assert_eq!(
-            app.direct.supports_driver(&pi),
-            cfg!(feature = "builtin-pi")
-        );
-        assert!(!app.direct.supports_driver(&missing));
+        assert_eq!(direct.supports_driver(&pi), cfg!(feature = "builtin-pi"));
+        assert!(!direct.supports_driver(&missing));
     }
 }

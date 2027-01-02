@@ -67,6 +67,14 @@ async function chooseSkill(tab, name) {
 const complete = () => document.querySelector('#turn-status').textContent.includes('已完成');
 const pending = () => document.querySelector('.approval')?.innerText.includes('decline.txt');
 
+async function activity(tab, expected) {
+  const labels = await tab.read(() => [
+    document.querySelector('.session[aria-current="true"] .activity')?.textContent,
+    document.querySelector('#turn-status .activity')?.textContent,
+  ]);
+  assert.deepEqual(labels, [expected, expected]);
+}
+
 async function verify(node, folder, cwd, git, expanded) {
   function profile(name) {
     const dir = join(folder, name);
@@ -82,6 +90,7 @@ async function verify(node, folder, cwd, git, expanded) {
     await select(tab, '#drivers', 'builtin.codex');
     await message(tab, 'decline');
     await wait(tab, pending, 'desktop approval');
+    await activity(tab, '待审批');
   });
   console.log('PASS desktop process exited with command pending');
 
@@ -91,8 +100,10 @@ async function verify(node, folder, cwd, git, expanded) {
     await pair(tab);
     assert.equal(await tab.read(() => innerWidth), 390);
     await wait(tab, pending, 'mobile approval');
+    await activity(tab, '待审批');
     await click(tab, '.approval button.danger');
     await wait(tab, complete, 'decline completed');
+    await activity(tab, '空闲');
     assert.ok(!existsSync(join(cwd, 'decline.txt')));
     console.log('PASS separate mobile profile rejected the command and prevented the write');
 
@@ -128,12 +139,15 @@ async function verify(node, folder, cwd, git, expanded) {
 
     await message(tab, '/dialog');
     await wait(tab, () => document.querySelector('.approval .primary')?.textContent === '确认', 'confirm');
+    await activity(tab, '待回复');
     await click(tab, '.approval button.primary');
     await wait(tab, () => document.querySelector('.approval textarea')?.value === 'before', 'editor');
+    await activity(tab, '待回复');
     await click(tab, '.approval textarea');
     await tab.act('Input.insertText', { text: ' mobile verification' });
     await click(tab, '.approval button.primary');
     await wait(tab, complete, 'Pi dialog completed');
+    await activity(tab, '空闲');
     console.log('PASS mobile Pi confirmation and editor completed');
   });
 }

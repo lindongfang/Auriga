@@ -1,11 +1,11 @@
-import type { NodeConnection, NodeConnectionState, NodeScope } from '@auriga/client';
+import type { NodeConnection, NodeConnectionState, NodeCursor, NodeScope } from '@auriga/client';
 import { approvalCard, type Decision } from '../features/approvals/card.js';
 import { Timeline } from '../features/sessions/timeline.js';
 import { Options, turnFields } from '../features/sessions/options.js';
 import { diffView } from '../features/workspace/diff.js';
 import {
-  active, rows, security, snapshot, states, strings, type Approval,
-  type ConfigField, type Driver, type Entry, type NativeSession, type Session, type Snapshot,
+  active, present, rows, security, snapshot, statuses, strings, type ActivityView, type Approval,
+  type ConfigField, type Driver, type Entry, type NativeSession, type Session, type Snapshot, type SyncPhase,
 } from '../query/direct.js';
 import { Commands } from '../query/commands.js';
 import { button, byId, element, message } from './dom.js';
@@ -39,8 +39,10 @@ export class Workbench {
   private visible = false;
   private historyVersion = 0;
   private firstLoad = true;
-  private snapshotVersion = 0;
+  private reading: { changes: Map<string, NodeCursor>; again: boolean } | undefined;
+  private phase: SyncPhase = 'syncing';
   private scheduledSync: ReturnType<typeof setTimeout> | undefined;
+  private expiry: ReturnType<typeof setTimeout> | undefined;
   private needHistory = false;
   private selection = 0;
   private loading = false;
@@ -92,7 +94,7 @@ export class Workbench {
         compose.requestSubmit();
       }
     };
-    this.unsubscribe = connection.subscribe((data) => this.consume(data));
+    this.unsubscribe = connection.subscribe((data, cursor) => this.consume(data, cursor));
   }
 
   private el<T extends HTMLElement = HTMLElement>(id: string) {
@@ -109,10 +111,11 @@ export class Workbench {
 
   activate(online: Online) {
     this.visible = true;
+    this.phase = 'syncing';
     const prior = this.workspace.value;
     this.workspace.replaceChildren(...online.workspaces.map((w) => new Option(w.name, w.workspaceId)));
     if (online.workspaces.some((w) => w.workspaceId === prior)) this.workspace.value = prior;
-    else this.choose();
+    else this.choose(undefined, this.firstLoad);
     this.connection.viewSession(this.selected || null);
     if (!this.workspace.value) {
       this.notice('节点尚未授权工作区。请在启动节点时指定 --workspace。');
@@ -124,6 +127,10 @@ export class Workbench {
 
   deactivate() {
     this.visible = false;
+    this.phase = 'syncing';
+    this.reading = undefined;
+    this.historyVersion++;
+    clearTimeout(this.expiry);
     this.connection.viewSession(null);
     this.drawer.close();
     this.menu(false);
@@ -134,7 +141,6 @@ export class Workbench {
     this.unsubscribe();
     clearTimeout(this.scheduledSync);
     this.selection++;
-    this.snapshotVersion++;
     this.root.remove();
   }
 
@@ -147,10 +153,26 @@ export class Workbench {
     message(this.el('notice'), text);
   }
 
-  private consume(data: Payload) {
+  private scheduleSync() {
+    this.scheduledSync ??= setTimeout(() => void this.sync(), 32);
+  }
+
+  private consume(data: Payload, cursor: NodeCursor | null) {
+    if (data.type === 'external' && data.session_id !== this.selected) return;
     if (data.type === 'reset' || data.type === 'changed' || data.type === 'external') {
+      if (data.type === 'reset') {
+        this.reading = undefined;
+        this.historyVersion++;
+        this.phase = 'syncing';
+        if (this.visible) this.paint();
+      }
       this.needHistory ||= data.type !== 'changed';
-      this.scheduledSync ??= setTimeout(() => void this.sync(), 32);
+      if (this.reading) {
+        this.reading.again = true;
+        if (data.type === 'changed' && typeof data.session_id === 'string' && cursor) {
+          this.reading.changes.set(data.session_id, cursor);
+        }
+      } else this.scheduleSync();
       return;
     }
     if (data.session_id !== this.selected || !this.selected) return;
@@ -170,30 +192,54 @@ export class Workbench {
     this.scheduledSync = undefined;
     if (!this.visible) return;
     this.needHistory ||= forceHistory;
-    const version = ++this.snapshotVersion;
+    const request = { changes: new Map<string, NodeCursor>(), again: false };
+    this.reading = request;
     try {
-      const state = snapshot(await this.connection.api('snapshot'));
-      if (version !== this.snapshotVersion) return;
+      const data = await this.connection.api('snapshot');
+      if (request !== this.reading) return;
+      const state = snapshot(data);
+      const through = await this.connection.waitForSnapshot(data.cursor);
+      if (request !== this.reading) return;
+      // Later events only invalidate their own rows. A noisy neighbour must
+      // never prevent an unrelated approval from reaching the screen.
+      const syncing = new Set<string>();
+      for (const [id, cursor] of request.changes) {
+        if (cursor.nodeBootId !== through.nodeBootId || cursor.nodeSequence > through.nodeSequence) syncing.add(id);
+      }
+      state.syncing = syncing;
+      this.phase = 'current';
       const old = this.current;
       this.state = state;
       const reload = this.needHistory;
-      this.needHistory = false;
+      this.needHistory = syncing.has(this.selected);
       if (this.firstLoad) {
-        this.firstLoad = false;
-        const pending = state.approvals[0]?.session_id;
+        const { activities, approvals } = present(state, this.phase);
+        const pending = approvals[0]?.session_id;
         const initial = state.sessions.find((item) => item.session_id === pending)
-          ?? state.sessions.find((item) => active(item));
-        if (initial && !this.prompt.value) return this.choose(initial);
+          ?? state.sessions.find((item) => activities.get(item.session_id)?.status === 'running');
+        const untouched = !this.prompt.value && !this.selected && !this.loading;
+        this.firstLoad = untouched && syncing.size > 0 && !initial;
+        if (initial && untouched) return this.choose(initial);
       }
       const session = this.current;
+      if (syncing.has(this.selected)) return this.paint();
       if (this.selected && (!session || session.state === 'closed')) return this.choose();
       this.paint();
       if (session && (reload || (!active(session) &&
           (session.state !== old?.state || session.lease_epoch !== old?.lease_epoch || session.native_ref !== old?.native_ref)))) {
-        await this.history(session);
+        return this.history(session);
       }
     } catch (error) {
-      if (version === this.snapshotVersion) this.notice(failure(error));
+      if (request === this.reading) {
+        this.phase = 'failed';
+        this.paint();
+        this.notice(failure(error));
+      }
+    } finally {
+      if (request === this.reading) {
+        this.reading = undefined;
+        if (request.again) this.scheduleSync();
+      }
     }
   }
 
@@ -205,17 +251,19 @@ export class Workbench {
       const data = await this.connection.api('history?' + new URLSearchParams({ session_id: session.session_id }));
       if (this.selection !== selected || this.historyVersion !== version) return;
       const entries = rows<Entry>(data.entries, ['role', 'text']);
-      if (entries.length) this.timeline.replace(entries, active(this.current));
+      const status = session.activity?.status;
+      if (entries.length) this.timeline.replace(entries, active(this.current) || (!!status && status !== 'idle'));
     } catch (error) {
       if (this.selection === selected && this.historyVersion === version) this.notice('无法读取原生历史。' + failure(error));
     }
   }
 
-  private choose(session?: Session) {
+  private choose(session?: Session, keepInitialSelection = false) {
     if (session && !Array.from(this.workspace.options).some((w) => w.value === session.workspace_id)) {
       this.notice('此会话的工作区已取消授权。');
       return;
     }
+    this.firstLoad = keepInitialSelection;
     this.selection++;
     this.drawer.close();
     this.menu(false);
@@ -288,19 +336,26 @@ export class Workbench {
 
   private paint() {
     const current = this.current;
+    const { activities, approvals } = present(this.state, this.phase);
+    const view = activities.get(this.selected);
     const busy = active(current);
     const available = !!this.workspace.value;
     const driver = this.harness;
     const sessionName = current ? this.name(current) : '新会话';
     this.el('session-title').textContent = sessionName;
-    this.el('turn-status').textContent = [
-      this.workspace.selectedOptions[0]?.text, current ? states[current.state] : '草稿',
-    ].filter(Boolean).join(' · ');
+    const status = this.el('turn-status');
+    status.dataset.state = view?.status ?? '';
+    status.replaceChildren();
+    if (!view) status.append(element('span', '草稿'));
+    if (view?.status) status.append(element('span', statuses[view.status], 'activity'));
+    if (view?.note) status.append(element('span', view.note));
+    if (view?.result) status.append(element('span', view.result, 'turn-result'));
+    status.append(element('span', this.workspace.selectedOptions[0]?.text));
     this.el('intro').hidden = !!current;
     this.el('usage').textContent = current ? '输入 ' + current.input_tokens + ' · 输出 ' + current.output_tokens + ' tokens' : '';
     const canSteer = !busy || driver?.core.steer !== 'Unsupported';
     this.el('stop').hidden = !busy || driver?.core.interrupt === 'Unsupported';
-    this.el('close-session').hidden = !current || busy;
+    this.el('close-session').hidden = !current || busy || approvals.some((a) => a.session_id === this.selected);
     this.el('send-caption').textContent = busy ? '纠偏' : '发送';
     this.el<HTMLButtonElement>('send').disabled = this.loading || !available || !driver || !canSteer;
     this.el<HTMLButtonElement>('new-session').disabled = !available;
@@ -316,9 +371,9 @@ export class Workbench {
     this.driver.title = driver?.notes.join(' ') ?? '';
     const sessions = this.state.sessions.filter((s) => s.workspace_id === this.workspace.value && s.state !== 'closed');
     this.el('sessions').replaceChildren(...sessions.map((session) =>
-      this.sessionButton(session, () => this.choose(session))));
+      this.sessionButton(session, activities.get(session.session_id)!)));
     if (!sessions.length) this.el('sessions').append(element('p', '此工作区还没有会话。'));
-    this.approvals();
+    this.approvals(approvals);
   }
 
   private name(session: Session) {
@@ -328,17 +383,29 @@ export class Workbench {
     return title || name + ' · ' + session.session_id.slice(-6);
   }
 
-  private sessionButton(session: Session, open: () => void) {
-    const item = button('', open, 'session');
+  private sessionButton(session: Session, view: ActivityView) {
+    const item = button('', () => this.choose(session), 'session');
     item.setAttribute('aria-current', String(session.session_id === this.selected));
-    item.append(element('span', this.name(session)), element('small', states[session.state]));
-    item.dataset.state = session.state;
+    item.append(element('span', this.name(session)));
+    if (view.status) {
+      item.append(element('small', statuses[view.status], 'activity'));
+      item.dataset.state = view.status;
+    }
+    if (view.note) item.append(element('small', view.note, 'scope'));
     return item;
   }
 
-  private approvals() {
-    const approvals = this.state.approvals;
+  private approvals(approvals: Approval[]) {
+    clearTimeout(this.expiry);
+    if (approvals.length && this.visible) {
+      const next = approvals.reduce((time, a) => Math.min(time, a.expires_at * 1000), Infinity);
+      this.expiry = setTimeout(() => this.paint(), Math.min(next - Date.now(), 2_147_483_647));
+    }
     message(this.el('pending'), approvals.length ? '待处理 ' + approvals.length : '');
+    const body = this.el('drawer-body');
+    if (this.drawer.open && body.hasAttribute('data-pending')) this.pendingButtons(body, approvals);
+    this.el('approvals').hidden = this.phase !== 'current';
+    if (this.phase !== 'current') return;
     const visible = approvals.filter((a) => a.session_id === this.selected);
     for (const [key, form] of this.cards) {
       if (!visible.some((a) => a.approval_id === key)) {
@@ -358,7 +425,14 @@ export class Workbench {
 
   private pending() {
     const body = this.open('待处理请求');
-    for (const approval of this.state.approvals) {
+    body.setAttribute('data-pending', '');
+    this.pendingButtons(body, present(this.state, this.phase).approvals);
+  }
+
+  private pendingButtons(body: HTMLElement, approvals: Approval[]) {
+    body.replaceChildren();
+    if (!approvals.length) body.append(element('p', '暂无待处理请求。'));
+    for (const approval of approvals) {
       const session = this.state.sessions.find((s) => s.session_id === approval.session_id);
       if (!session) continue;
       body.append(button(approval.title + ' · ' + this.name(session), () => {
@@ -372,6 +446,7 @@ export class Workbench {
   private open(title: string) {
     this.menu(false);
     const body = this.el('drawer-body');
+    body.removeAttribute('data-pending');
     body.replaceChildren();
     this.el('drawer-title').textContent = title;
     this.drawer.showModal();
@@ -438,6 +513,7 @@ export class Workbench {
   }
 
   private async create(nativeRef?: string) {
+    this.firstLoad = false;
     const selected = this.selection;
     try {
       const result = await this.commands.send('sessions', {
@@ -469,6 +545,10 @@ export class Workbench {
       return;
     }
     if (active(this.current)) return this.control('steer', text);
+    if (this.cards.size) {
+      this.notice('请先处理当前会话的审批或提问，再发送新消息。');
+      return;
+    }
     this.notice('');
     const selected = this.selection;
     let outgoing: HTMLElement | undefined;
@@ -523,6 +603,10 @@ export class Workbench {
   }
 
   private async respond(item: Approval, decision: Decision) {
+    if (!present(this.state, this.phase).approvals.some((a) => a.approval_id === item.approval_id)) {
+      this.paint();
+      return;
+    }
     this.notice('');
     try {
       await this.commands.send('approvals', { approval_id: item.approval_id, lease_epoch: item.lease_epoch, ...decision });

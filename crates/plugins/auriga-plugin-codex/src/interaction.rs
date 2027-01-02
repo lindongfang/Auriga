@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 pub struct Request {
     id: Value,
+    pub thread: String,
     action: Action,
 }
 
@@ -13,9 +14,18 @@ enum Action {
 }
 
 impl Request {
+    pub fn key(thread: &str, turn: &str, id: &Value) -> String {
+        json!([thread, turn, id]).to_string()
+    }
+
     pub fn new(message: &Value, item: Option<Value>) -> Option<(Self, DriverEvent)> {
-        let id = message.get("id")?.clone();
+        let id = message
+            .get("id")
+            .filter(|v| v.is_string() || v.is_number())?
+            .clone();
         let mut detail = message["params"].clone();
+        let thread = detail["threadId"].as_str()?.to_owned();
+        let request_id = Self::key(&thread, detail["turnId"].as_str()?, &id);
         let mut options = vec!["approve".to_owned(), "deny".to_owned()];
         let mut kind = "tool_call";
         let (action, title) = match message["method"].as_str()? {
@@ -63,14 +73,14 @@ impl Request {
             detail["item"] = item;
         }
         let event = DriverEvent::Interaction {
-            request_id: id.to_string(),
+            request_id,
             kind: kind.into(),
             title,
             options,
             detail_json: detail.to_string(),
             expires_at: None,
         };
-        Some((Self { id, action }, event))
+        Some((Self { id, thread, action }, event))
     }
 
     pub fn message(self, reply: Reply) -> Value {
@@ -106,7 +116,9 @@ impl Request {
 mod tests {
     use super::*;
 
-    fn decide(method: &str, params: Value, reply: Reply) -> Value {
+    fn decide(method: &str, mut params: Value, reply: Reply) -> Value {
+        params["threadId"] = "thread".into();
+        params["turnId"] = "turn".into();
         let m = json!({"id":"x","method":format!("item/{method}"),"params":params});
         let response = Request::new(&m, None).unwrap().0.message(reply);
         assert_eq!(response["id"], "x");

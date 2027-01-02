@@ -8,6 +8,9 @@
 //! - 超时绝不静默吞掉：常规超时在纠偏期显式返回 `DeferredUntilInterventionEnd` 并在解锁时立转默认拒绝，
 //!   同时提供 `force_expire_default_deny` 应对纠偏卡死的绝对硬超时兜底（F7 修复）。
 
+mod native;
+pub use native::{NativeDecision, Pending};
+
 use std::collections::BTreeMap;
 
 use auriga_protocol::{ApprovalScope, IntervenableTarget, OwnerKind};

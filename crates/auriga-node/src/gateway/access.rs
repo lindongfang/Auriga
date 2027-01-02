@@ -71,8 +71,6 @@ struct Ticket {
 
 pub(super) struct Access {
     pub db: AccessStore,
-    pub gates: HashMap<String, std::sync::Weak<Mutex<()>>>,
-    pub active: HashMap<String, (i64, auriga_harness::GuardedPlugin)>,
     pairing: Option<([u8; 32], Instant)>,
     tickets: HashMap<[u8; 32], Ticket>,
     revoked: broadcast::Sender<String>,
@@ -186,8 +184,6 @@ impl Node {
             policy: Arc::new(policy),
             access: Arc::new(Mutex::new(Access {
                 db,
-                gates: HashMap::new(),
-                active: HashMap::new(),
                 pairing: None,
                 tickets: HashMap::new(),
                 revoked: broadcast::channel(64).0,

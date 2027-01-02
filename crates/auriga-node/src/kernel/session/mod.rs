@@ -1,12 +1,52 @@
-//! 统一受控会话（`ManagedSession`）、回合控制模式与所有者回调内核骨架。
-//!
-//! 边界纪律：
-//! - 严禁依赖 HTTP 框架、具体内置插件 crate 或 `crate::domains`；
-//! - 三阶段（直聊 / 群聊成员 / 流程步骤）共享同一套会话底座，通过 `SessionOwnerHook` 反转通知。
-
-use auriga_protocol::{DriverId, OwnerKind};
+mod activity;
+pub(crate) use activity::Observation;
+pub use activity::SessionSnapshot;
+mod dispatch;
+pub(crate) use dispatch::Operation;
+#[cfg(test)]
+pub(crate) mod fixture;
 
 use crate::kernel::runtime::PluginRuntimeFacade;
+use auriga_harness::GuardedPlugin;
+use auriga_protocol::{DriverId, OwnerKind};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, Weak},
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Session {
+    pub session_id: String,
+    pub node_id: String,
+    pub owner_kind: String,
+    pub owner_id: String,
+    pub workspace_id: String,
+    pub driver_id: String,
+    pub native_ref: Option<String>,
+    pub lease_epoch: i64,
+    pub state: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub capabilities: Value,
+}
+
+impl Session {
+    pub fn busy(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "running" | "waiting_input" | "waiting_approval"
+        )
+    }
+}
+
+pub(crate) struct RunningTurn {
+    pub lease_epoch: i64,
+    pub turn_id: Option<String>,
+    pub driver: GuardedPlugin,
+    pub seen_requests: HashSet<String>,
+}
 
 /// 会话控制权模式（为阶段 3 在 `ApprovalGate` 或失败点切入对话纠偏不误触步骤推进打底）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,18 +87,33 @@ pub trait SessionOwnerHook: Send + Sync {
     fn owner_kind(&self) -> OwnerKind;
 
     /// 当归属该类别的会话回合结束时触发回调。
-    fn on_turn_finished(&self, notice: &TurnFinishedNotice);
+    fn on_turn_finished(&self, notice: &TurnFinishedNotice, idle_driver: Option<&GuardedPlugin>);
 }
 
-/// 节点受控会话内核服务骨架。
+/// 同一会话的命令、超时处理和观察者切换共享一把锁。
 pub struct SessionService {
     runtime: PluginRuntimeFacade,
+    gates: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 
 impl SessionService {
     /// 使用插件运行时门面构造会话服务。
     pub fn new(runtime: PluginRuntimeFacade) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            gates: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn gate(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gate) = gates.get(id).and_then(Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, v| v.strong_count() > 0);
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(id.into(), Arc::downgrade(&gate));
+        gate
     }
 
     /// 检查给定协议驱动标识是否已在当前节点注册。

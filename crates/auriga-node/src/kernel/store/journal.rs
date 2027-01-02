@@ -7,6 +7,7 @@ use tokio::sync::watch;
 pub(super) enum Change {
     Devices,
     Session(String),
+    Activity { session: String, settled: bool },
 }
 
 impl AccessStore {
@@ -31,6 +32,14 @@ impl AccessStore {
         let (topic, session_id): (&str, Option<&str>) = match &change {
             Change::Devices => ("devices", None),
             Change::Session(id) => ("session", Some(id)),
+            Change::Activity { session, settled } => (
+                if *settled {
+                    "tasks_settled"
+                } else {
+                    "tasks_open"
+                },
+                Some(session),
+            ),
         };
         let cursor = self.events.cursor();
         let sequence = cursor.node_sequence + 1;
@@ -39,6 +48,11 @@ impl AccessStore {
             params![cursor.node_boot_id, sequence, topic, session_id],
         )?;
         tx.commit()?;
+        let topic = if session_id.is_some() {
+            "session"
+        } else {
+            topic
+        };
         let data = serde_json::json!({"type":"changed","topic":topic,"session_id":session_id});
         self.events.publish_control(data.to_string());
         self.changed.send_replace(());

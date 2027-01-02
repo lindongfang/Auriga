@@ -14,12 +14,12 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if args.health_check {
-        let app = assemble_default_node("boot-health-check");
+        let direct = assemble_default_node();
         println!(
             "{} | mode={:?} | plugins={}",
             node_identity(),
             args.gateway().web_mode,
-            app.direct.registered_plugin_count()
+            direct.registered_plugin_count()
         );
         return Ok(());
     }

@@ -82,6 +82,7 @@ export function mountAuriga(host: ClientHost) {
       tab.view.activate(state);
       return;
     }
+    tab.view?.deactivate();
     panel.replaceChildren();
     form.hidden = phase === 'connecting' || phase === 'offline';
     byId('retry').hidden = phase !== 'offline';
